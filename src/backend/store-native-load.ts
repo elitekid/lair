@@ -100,6 +100,9 @@ export function checkpointWrite(db: SessionDb, item: Record<string, unknown>): b
   return result.code === 0 || result.code === 1;
 }
 
+/** Request states that slOutcome can replace with an archived result. */
+const OUTCOME_OPEN: ReadonlySet<Turn['status']> = new Set(['running', 'waiting-approval', 'stopping', 'unknown']);
+
 /** Concatenate four fields per row (conversation, order, request ID and body). */
 type Missing = string[];
 export interface IndexState { indexTimer?: NodeJS.Timeout }
@@ -294,12 +297,22 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
     checked(native.slSnapshot(db, false));
   }
   scheduleTurnIndex(db, missing, version, state);
+  // Outcome files stay after their result is stored, so there is about one per request. Only a request that is still open can take one.
+  const open = new Set<string>();
+  for (const session of sessions.values()) {
+    const seen = new Set<string>();
+    for (const turn of session.turns) {
+      if (!seen.has(turn.id) && OUTCOME_OPEN.has(turn.status)) open.add(`${session.id}-${turn.id}.json`);
+      seen.add(turn.id);
+    }
+  }
   for (const cell of checked(native.slOutcomeFiles(db, JSON.stringify(readdirSync(state.outcomeDirectory)))).cells) {
     const [name, valid] = JSON.parse(cell) as [string, number];
     if (!valid) {
       console.warn(`Lair store skipped a non-app file in outcomes: ${JSON.stringify(name)}`);
       continue;
     }
+    if (!open.has(name)) continue;
     const outcome = archivedOutcome(db, readFileSync(join(state.outcomeDirectory, name), 'utf8'));
     const session = sessions.get(outcome.sessionId);
     const byId = new Map<string, Turn[]>();
