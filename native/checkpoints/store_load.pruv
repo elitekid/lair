@@ -83,6 +83,10 @@ fn sl_query(inout book: RuleBook, db: SqConn, sql: str, width: i64, argc: i64, a
       } else if fingerprint == -4 {
         let body: String = sp_shape(inout book,"wDelegationText",cell);
         if len(body) > 0 { cells = vec_push::<String>(move cells,move body); }
+      } else if fingerprint == -5 && col == 2 {
+        let turn: String = sp_shape(inout book,"tBootTurn",cell);
+        if len(turn) == 0 { err = -1; break; }
+        cells = vec_push::<String>(move cells,move turn);
       } else { cells = vec_push::<String>(move cells,string_from(cell)); }
       if fingerprint == col {
         cells = vec_push::<String>(move cells,sl_print(cell,false));

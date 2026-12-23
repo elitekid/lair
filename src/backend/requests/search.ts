@@ -102,7 +102,7 @@ function delegationsByTurn(session: Session) {
 }
 
 /** Searchable fields and positions in display order: request, attachments, extra instructions, reply, result files and delegations. */
-function* searchFields(delegations: (turnId: string) => Iterable<Delegation>, turn: Turn, archivedTasks: () => ReadonlyMap<string, string>, withCode = true): Generator<{ where: SearchWhere; target: string; value: string }> {
+export function* searchFields(delegations: (turnId: string) => Iterable<Delegation>, turn: Turn, archivedTasks: () => ReadonlyMap<string, string>, withCode = true): Generator<{ where: SearchWhere; target: string; value: string }> {
   // Search Codex asynchronous answers as user text to exclude tags and call IDs.
   yield { where: 'prompt', target: turn.id, value: asyncReplyDisplay(turn.prompt) };
   for (const file of turn.attachments ?? []) yield { where: 'attachment', target: turn.id, value: file.name.normalize('NFC') };
@@ -129,6 +129,8 @@ export interface SearchDeps {
   sessionList(): Iterable<Session>;
   /** Look up a session by ID via sessions.get. */
   session(id: string): Session | undefined;
+  /** Narrow a search to the sessions that can contain the text. Undefined when every session has to be read. */
+  mayContain(text: string): ((session: Session) => boolean) | undefined;
   /** Whether the original of a copied request remains (copyKept). */
   copyKept(turn: Turn): boolean;
   /** Whether the session is temporary (store.isTemporary). */
@@ -144,7 +146,7 @@ export function createSearchRequests(deps: SearchDeps) {
 
   /**
    * Search titles, working folders, requests, replies, extra instructions, attachment names, result paths and delegation instructions case-insensitively.
-   * Scan memory without an index. Return up to 50 sessions by latest change, with the 3 latest matches per session and a count of remaining matches.
+   * The index only rules out sessions without the text. The others are scanned. Return up to 50 sessions by latest change, with the 3 latest matches per session and a count of remaining matches.
    */
   function searchSessions(query: unknown): SearchResult { return finishRun(searchRun(query, Infinity)); }
 
@@ -255,6 +257,7 @@ export function createSearchRequests(deps: SearchDeps) {
     let skipped = 0;
     // Exclude temporary sessions from sidebar search too.
     const sessions = [...deps.sessionList()].filter(session => !session.temporary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const mayContain = deps.mayContain(text);
     for (const session of sessions) {
       // Check budgets and allow yielding per session and field to handle many empty sessions or large fields.
       yield;
@@ -266,11 +269,13 @@ export function createSearchRequests(deps: SearchDeps) {
       // For skipped sessions only confirm a match. Skip requests on title matches and otherwise stop at the first hit.
       const skipping = skipped < skip;
       if (skipping && titleMatch) { skipped++; continue; }
+      // Leave the requests of sessions without the text in the database.
+      const turns = mayContain && !mayContain(session) ? [] : session.turns;
       const delegations = delegationsByTurn(session);
       const archivedTasks = onceTasks(() => deps.archivedTasks(session.id));
       // Search newest requests first and follow display order within each request.
-      for (let index = session.turns.length - 1; index >= 0 && !cut && !(skipping && count > 0); index--) {
-        const turn = session.turns[index];
+      for (let index = turns.length - 1; index >= 0 && !cut && !(skipping && count > 0); index--) {
+        const turn = turns[index];
         // Exclude copied requests from global search while their originals remain.
         if (deps.copyKept(turn)) continue;
         for (const { where, target, value } of searchFields(delegations, turn, archivedTasks)) {

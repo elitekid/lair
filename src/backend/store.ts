@@ -33,6 +33,7 @@ export { readRolePolicy, readRolePolicyWithState, readRecoverySetting, readReque
   SKILL_TRANSLATION_LIMIT, SKILL_TRANSLATION_TEXT_MAX, MAX_FOLDER_ROOT_HISTORY, type RolePolicyReadState, type RolePolicyRead } from './store-native-settings';
 export type * from './store-types';
 import * as backupStore from './store-native-backup';
+import { contentRows, type ContentRows } from './store-native-index';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
@@ -460,6 +461,9 @@ export class SessionStore {
 
   /** Drop the turns from memory if they equal the stored rows. The next read of `session.turns` loads them again. */
   releaseTurns(session: Session): boolean { return saving.releaseTurns(this.db, this.state, session); }
+
+  /** Reads that fill the search index. */
+  contentRows(): ContentRows { return contentRows(this.db); }
 
   saveHead(session: Session, withTurns: boolean, currentTurnId?: string): void {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);

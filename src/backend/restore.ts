@@ -20,8 +20,10 @@ const CHUNK = 256 * 1024;
 export const MANIFEST_LIMIT = 50 * 1024 * 1024;
 /** Data directory entries to replace. Move database journals with the old database. */
 /** project-sources contains project material copies. Exclude the rebuildable documents read cache from backup and restore. */
+/** Move the search index away with the old records. The app builds a new one. */
 /** Restore boards card images together with the boards table to keep them consistent. */
-const REPLACED = ['lair.sqlite', 'lair.sqlite-wal', 'lair.sqlite-shm', 'lair.sqlite-journal', 'attachments', 'outcomes', 'project-sources', 'boards'];
+const REPLACED = ['lair.sqlite', 'lair.sqlite-wal', 'lair.sqlite-shm', 'lair.sqlite-journal', 'attachments', 'outcomes', 'project-sources', 'boards',
+  'index.sqlite', 'index.sqlite-wal', 'index.sqlite-shm'];
 /** Replace the archive directory (database, -wal, -shm and files) only if the backup contains an archive field. */
 const ARCHIVE_FOLDER = 'archive';
 /** Old history directory names left in the data directory by applyRestorePlan (oldFolder and stagingFolder). */

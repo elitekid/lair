@@ -1,0 +1,125 @@
+// Search and file index (index.sqlite), separate from the records database. It holds nothing that cannot be rebuilt from turns and delegations.
+// docs has one row per turn (key = position) and per delegation (key = "d:" and its id). text has the folded words of the same row id.
+// indexed.seq is session_stats.save_seq at the time the conversation was read. A different value means the rows are old.
+
+fn sx_ready(db: SqConn) -> StoreResult ! fs, alloc {
+  let mut answer: StoreResult = st_apply(db,"PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
+  if answer.code != 0 { return move answer; }
+  answer = st_scalar(db,"PRAGMA user_version",false);
+  if answer.code != 0 { return move answer; }
+  if answer.value == 1 { return st_scalar(db,"SELECT count(*) FROM indexed",false); }
+  if answer.value != 0 { return st_status(4,answer.value); }
+  return st_apply(db,"BEGIN IMMEDIATE; CREATE TABLE indexed (session_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE docs (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, key TEXT NOT NULL, turn_id TEXT NOT NULL, print TEXT NOT NULL, UNIQUE (session_id, key)); CREATE INDEX docs_turn ON docs (session_id, turn_id); CREATE VIRTUAL TABLE text USING fts5(body, content='', contentless_delete=1, detail=none, tokenize='trigram case_sensitive 1'); CREATE VIRTUAL TABLE terms USING fts5vocab(text, 'instance'); CREATE TABLE session_files (session_id TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, changed INTEGER NOT NULL, file_kind TEXT NOT NULL, needle TEXT NOT NULL, origin TEXT NOT NULL, copy_id TEXT NOT NULL, item TEXT NOT NULL); CREATE INDEX session_files_turn ON session_files (session_id, key, at); CREATE INDEX session_files_at ON session_files (at, kind, changed, file_kind, session_id, origin); CREATE INDEX session_files_origin ON session_files (origin) WHERE origin <> ''; CREATE INDEX session_files_copy ON session_files (session_id, copy_id) WHERE copy_id <> ''; PRAGMA user_version=1; COMMIT");
+}
+
+// Code 4 is another format. Any failure means the caller deletes the file and starts over.
+pub fn sx_open(path: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else { return sd_unopened(); };
+  let answer: StoreResult = sx_ready(db);
+  return sd_hold(move db,move answer,1);
+}
+
+pub fn sx_indexed(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(session_id,seq)) FROM indexed",1,0,"","",-1,0);
+}
+
+pub fn sx_prints(inout s: SessionDb, session: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(key,print)) FROM docs WHERE session_id=?1",1,1,session,"",-1,0);
+}
+
+// {session, docs: [{key, turn, print, text, files: [{at, kind, changed, fileKind, needle, origin, copy, item}]}]}. Replaces the rows of these keys.
+pub fn sx_put(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_apply(db,"BEGIN IMMEDIATE");
+  if out.code != 0 { return move out; }
+  sn_step(db,inout out,"DELETE FROM text WHERE rowid IN (SELECT id FROM docs WHERE session_id=?1->>'$.session' AND key IN (SELECT value->>'key' FROM json_each(?1,'$.docs')))",args,1,0);
+  sn_step(db,inout out,"DELETE FROM docs WHERE session_id=?1->>'$.session' AND key IN (SELECT value->>'key' FROM json_each(?1,'$.docs'))",args,1,0);
+  sn_step(db,inout out,"DELETE FROM session_files WHERE session_id=?1->>'$.session' AND key IN (SELECT value->>'key' FROM json_each(?1,'$.docs'))",args,1,0);
+  sn_step(db,inout out,"INSERT INTO docs (session_id,key,turn_id,print) SELECT ?1->>'$.session',value->>'key',value->>'turn',value->>'print' FROM json_each(?1,'$.docs')",args,1,0);
+  sn_step(db,inout out,"INSERT INTO text (rowid,body) SELECT d.id,j.value->>'text' FROM json_each(?1,'$.docs') j CROSS JOIN docs d ON d.session_id=?1->>'$.session' AND d.key=j.value->>'key'",args,1,0);
+  sn_step(db,inout out,"INSERT INTO session_files (session_id,key,n,at,kind,changed,file_kind,needle,origin,copy_id,item) SELECT ?1->>'$.session',d.value->>'key',f.key,f.value->>'at',f.value->>'kind',f.value->>'changed',f.value->>'fileKind',f.value->>'needle',f.value->>'origin',f.value->>'copy',f.value->>'item' FROM json_each(?1,'$.docs') d, json_each(d.value,'$.files') f",args,1,0);
+  return sn_finish(db,move out,true);
+}
+
+// {session, seq, keys}. Drop rows of keys that no longer exist and record what this conversation was read at.
+pub fn sx_finish(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_apply(db,"BEGIN IMMEDIATE");
+  if out.code != 0 { return move out; }
+  sn_step(db,inout out,"DELETE FROM text WHERE rowid IN (SELECT id FROM docs WHERE session_id=?1->>'$.session' AND key NOT IN (SELECT value FROM json_each(?1,'$.keys')))",args,1,0);
+  sn_step(db,inout out,"DELETE FROM session_files WHERE session_id=?1->>'$.session' AND key NOT IN (SELECT value FROM json_each(?1,'$.keys'))",args,1,0);
+  sn_step(db,inout out,"DELETE FROM docs WHERE session_id=?1->>'$.session' AND key NOT IN (SELECT value FROM json_each(?1,'$.keys'))",args,1,0);
+  sn_step(db,inout out,"INSERT OR REPLACE INTO indexed (session_id,seq) VALUES (?1->>'$.session',?1->>'$.seq')",args,1,0);
+  return sn_finish(db,move out,true);
+}
+
+pub fn sx_remove(inout s: SessionDb, session: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_apply(db,"BEGIN IMMEDIATE");
+  if out.code != 0 { return move out; }
+  sn_step(db,inout out,"DELETE FROM text WHERE rowid IN (SELECT id FROM docs WHERE session_id=?1)",session,1,0);
+  sn_step(db,inout out,"DELETE FROM session_files WHERE session_id=?1",session,1,0);
+  sn_step(db,inout out,"DELETE FROM docs WHERE session_id=?1",session,1,0);
+  sn_step(db,inout out,"DELETE FROM indexed WHERE session_id=?1",session,1,0);
+  return sn_finish(db,move out,true);
+}
+
+// Conversations with a row that can contain the words. With an empty expression, look for three-letter terms in the range [from, to) of the JSON array.
+pub fn sx_match(inout s: SessionDb, expression: str, range: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  if len(expression) > 0 {
+    return sl_read(db,"SELECT DISTINCT session_id FROM docs WHERE id IN (SELECT rowid FROM text WHERE text MATCH ?1)",1,1,expression,"",-1,0);
+  }
+  return sl_read(db,"SELECT DISTINCT session_id FROM docs WHERE id IN (SELECT doc FROM terms WHERE term >= ?1->>0 AND term < ?1->>1)",1,1,range,"",-1,0);
+}
+
+// Distinct originals of copied turns that have files, as "conversation/turn", and whether that turn is in the index.
+pub fn sx_origins(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT origin,CAST(EXISTS(SELECT 1 FROM docs WHERE session_id=substr(o.origin,1,instr(o.origin,'/')-1) AND turn_id=substr(o.origin,instr(o.origin,'/')+1)) AS TEXT) FROM (SELECT DISTINCT origin FROM session_files WHERE origin <> '') o",2,0,"","",-1,0);
+}
+
+// {skip: conversations, hidden: originals, source, kind, words, limit, offset}. Returns how many files are listed and how many of them match.
+pub fn sx_file_count(inout s: SessionDb, args: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CAST(count(*) AS TEXT),CAST(count(*) FILTER (WHERE (?1->>'$.source'='' OR CASE ?1->>'$.source' WHEN 'changed' THEN changed ELSE kind=?1->>'$.source' END) AND (?1->>'$.kind'='' OR file_kind=?1->>'$.kind') AND (?1->>'$.words'='' OR instr(needle,?1->>'$.words')>0)) AS TEXT) FROM session_files WHERE session_id NOT IN (SELECT value FROM json_each(?1,'$.skip')) AND origin NOT IN (SELECT value FROM json_each(?1,'$.hidden'))",2,1,args,"",-1,0);
+}
+
+// Newest first.
+pub fn sx_files(inout s: SessionDb, args: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT session_id,item FROM session_files WHERE session_id NOT IN (SELECT value FROM json_each(?1,'$.skip')) AND origin NOT IN (SELECT value FROM json_each(?1,'$.hidden')) AND (?1->>'$.source'='' OR CASE ?1->>'$.source' WHEN 'changed' THEN changed ELSE kind=?1->>'$.source' END) AND (?1->>'$.kind'='' OR file_kind=?1->>'$.kind') AND (?1->>'$.words'='' OR instr(needle,?1->>'$.words')>0) ORDER BY at DESC,session_id,CAST(key AS INTEGER),n LIMIT ?1->>'$.limit' OFFSET ?1->>'$.offset'",2,1,args,"",-1,0);
+}
+
+// Number of files and the time of the latest one for each conversation, copies included.
+pub fn sx_file_sessions(inout s: SessionDb, skip: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT session_id,CAST(count(*) AS TEXT),max(at) FROM session_files WHERE session_id NOT IN (SELECT value FROM json_each(?1)) GROUP BY session_id",3,1,skip,"",-1,0);
+}
+
+// Attachment copies in the app folder that turns still use.
+pub fn sx_copies(inout s: SessionDb, skip: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT session_id,copy_id FROM session_files WHERE copy_id <> '' AND session_id NOT IN (SELECT value FROM json_each(?1))",2,1,skip,"",-1,0);
+}
+
+// ── Reads from the records database for the index ──
+
+pub fn sx_seqs(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(session_id,save_seq)) FROM session_stats",1,0,"","",-1,0);
+}
+
+// Position, id and record of the turns from a position on, until the records exceed the size. Arguments are the conversation and [position, bytes].
+pub fn sx_turns(inout s: SessionDb, session: str, range: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_query(inout s.book,db,"SELECT CAST(t.position AS TEXT),t.id,t.record FROM (SELECT position,sum(octet_length(record)) OVER (ORDER BY position ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)-octet_length(record) size FROM (SELECT position,record FROM turns WHERE session_id=?1 AND position>=?2->>0 ORDER BY position LIMIT 200)) w CROSS JOIN turns t ON t.session_id=?1 AND t.position=w.position WHERE w.size < ?2->>1 ORDER BY t.position",3,2,session,range,-5,0);
+}
+
+// Id and instruction of every delegation. An archived instruction is longer than the preview in the record.
+pub fn sx_delegations(inout s: SessionDb, session: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT d.id,coalesce(d.record->>'$.task','')||char(10)||coalesce(t.task,'') FROM delegations d LEFT JOIN delegation_tasks t ON t.session_id=d.session_id AND t.delegation_id=d.id WHERE d.session_id=?1 ORDER BY d.seq",2,1,session,"",-1,0);
+}

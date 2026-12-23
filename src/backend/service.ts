@@ -104,7 +104,7 @@ import { createSessionRemovalCleanup } from './session-removal-cleanup';
 import { createSearchRequests, type SearchRequests } from './requests/search';
 import { createExportRequests, exportHandlers, type ExportRequests } from './requests/exports';
 import { delegationBase, createOutputResolver, saveRootScope } from './output-folder';
-import { fileItemKey } from './file-item-key';
+import { createContentIndex, type ContentIndex } from './content-index';
 import { createAppSettingRequests, createScheduleStartOptions, appSettingHandlers, appSettingViews, createSettingsCompareRequests, settingsCompareHandlers, type AppSettingKind, type AppSettingRequests, type SettingsCompareKind } from './requests/app-settings';
 import { favoriteCardState, fileFavoriteHandlers, type FileFavoriteKind } from './requests/file-favorites';
 import { conversationTagHandlers, createConversationTagRequests, type ConversationTagKind } from './requests/conversation-tags';
@@ -208,7 +208,6 @@ import { fitTurnImages, noteSteerImages, type ImageFit } from './engine-image-fi
 import { skipsOcr } from './engine-images';
 import { sourceBudget } from './source-budget';
 import { prepareEngineRun, priorAttachmentsFor, runEngine, settleEngineRun, sheetAttachments, type EngineRunDeps, type PreparedEngineRun } from './engine-run';
-import { fileKind, matchesFileName } from '../shared/file-types';
 import { createChangeStamps } from './change-stamps';
 import { remoteMetaSettings } from './remote-meta-settings';
 import { findRequestIds } from './find-requests';
@@ -226,7 +225,7 @@ import { delegationAccountReadiness, policyAccounts, scheduleOriginOf, scheduled
 import { decisionAccountSource, assertEngineLoginAvailable, engineLoginBlock, pickSendStart, receiptAccountKept, receiptHashSession, type LoginSubject, type StartAccountDeps } from './start-account';
 import { chatFolderProjectCandidates } from './chat-folder-projects';
 import { FileAccess, checkGeneratedImage, unusedFailure, writeNewCopy } from './files';
-import { checkSessionFileItems, placeFileItems } from './session-file-checks';
+import { createSessionFiles } from './session-file-list';
 import { TempArea } from './temp-area';
 import { ARCHIVE_FILES, DocumentsClient } from './documents';
 import { extractorVersionFor } from '../documents/versions';
@@ -692,6 +691,9 @@ export class SessionService {
     steerDeliveries: session => this.steerDeliveries(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
     drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
   });
+  /** Search words and files of the conversations whose turns are not in memory (index.sqlite). */
+  private readonly contentIndex: ContentIndex;
+  private readonly sessionFiles: ReturnType<typeof createSessionFiles>;
   private readonly turnRelease = createTurnRelease({
     sessions: () => this.sessions.values(), paused: () => this.closing || Boolean(this.storage.error), release: session => this.store.releaseTurns(session),
     busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id) || this.turnEnding.has(id),
@@ -922,7 +924,7 @@ export class SessionService {
   private readonly fileTargetDeps: FileTargetDeps = { sessionList: this.cliDeps.sessionList, workspacePath: () => this.workspace.path, session: id => this.sessions.get(id), kept: id => this.kept.get(id),
     checkedProject: path => this.checkedProject(path), dataDir: () => this.store.directory,
     codexHome: turn => this.codexHomeOf(turn), fillTurn: (session, turn) => this.store.fillDetails(session, [turn]), replyPathOf: (session, delegationId, turnId, replyPath) => delegationReplyPath(this.textTable, session, delegationId, turnId, replyPath),
-    projectSourceTarget: value => this.projectSourceTarget(value), copyRecorded: (sessionId, attachmentId) => this.copyKeys(true).has(copyKey(sessionId, attachmentId)),
+    projectSourceTarget: value => this.projectSourceTarget(value), copyRecorded: (sessionId, attachmentId) => this.sessionFiles.recordedCopy(sessionId, attachmentId),
     describeCopy: (sessionId, attachmentId) => this.filesFor(sessionId).describeCopy(sessionId, attachmentId), files: sessionId => this.filesFor(sessionId),
     fileRoot: file => this.fileRoot(file), closing: () => this.closing };
 
@@ -1120,7 +1122,16 @@ export class SessionService {
       changed: sessionId => this.changed(sessionId),
       snapshot: sessionId => this.snapshot(sessionId),
     });
+    this.contentIndex = createContentIndex({
+      path: join(this.store.directory, 'index.sqlite'), rows: this.store.contentRows(), sessions: this.sessions, paused: () => this.closing || Boolean(this.storage.error),
+    });
+    this.sessionFiles = createSessionFiles({
+      sessions: this.sessions, kept: this.kept, index: this.contentIndex, preparing: this.preparing, importing: () => Boolean(this.importing),
+      copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known),
+      workspacePath: () => this.workspace.path, dataDir: () => this.store.directory, outsideProject: path => this.outsideProject(path),
+    });
     this.search = createSearchRequests({
+      mayContain: text => this.contentIndex.mayContain(text),
       sessionList: () => this.sessions.values(),
       session: id => this.sessions.get(id),
       copyKept: turn => this.copyKept(turn),
@@ -7300,146 +7311,16 @@ export class SessionService {
   async listSessionFiles(sessionId: unknown, filterValue: unknown, from = 0): Promise<SessionFileList> {
     if (this.closing) throw new WireError(wire('wireRequests.service.appClosing'), '앱 종료를 준비하고 있어.');
     const filter = sessionFileFilter(filterValue);
-    let sessions: Session[] = [];
-    // Regardless of scope, show only copies unused by every session in the unused files view.
     if (filter.forRestart && (typeof sessionId !== 'string' || filter.unused)) throw new WireError(wire('wireRequests.service.restartLookupOneSession'), '새로 시작 조회는 대화 하나에서만 쓸 수 있어.');
-    if (filter.unused) sessions = [];
-    else if (sessionId === null || sessionId === undefined) sessions = [...this.sessions.values()].filter(session => !session.temporary);
-    else {
-      if (typeof sessionId !== 'string' || !identifier.test(sessionId)) throw new WireError(wire('wireRequests.service.sessionIdInvalid'), '대화 번호가 올바르지 않아.');
-      const session = this.sessions.get(sessionId);
-      // Return an empty list if the pinned session was deleted.
-      if (!session && (this.store.wasRemoved(sessionId) || this.kept.has(sessionId))) return { items: [], total: 0, broken: 0, deleted: true };
-      if (!session) throw new WireError(wire('wireRequests.service.sessionMissing'), '대화를 찾을 수 없어.');
-      sessions = [session];
-    }
-    const listed = filter.unused ? await this.unusedFileItems() : sessions.flatMap(session => this.sessionFileItems(session, sessionId === null || sessionId === undefined));
-    // Fingerprint records before filtering. On a match with the UI's previous fingerprint report unchanged without disk checks.
-    // Include change to detect classifications added after request completion.
-    // Include event sequence, request state, and completion time to detect repeat edits even when path records stay identical.
-    const events = filter.unused ? '' : sessions.map(session => [session.id, this.fileEventSeq.get(session.id) ?? 0,
-      ...session.turns.map(turn => `${turn.id}:${turn.status}:${turn.completedAt ?? ''}`)].join('\u0003')).join('\n');
-    const stamp = filter.unused ? undefined : createHash('sha1')
-      .update(listed.map(item => [item.key ?? '', item.resultSource ?? '', item.via ?? '', item.change ?? ''].join('\u0002')).join('\n'))
-      .update('\u0004').update(events).digest('hex').slice(0, 16);
-    // Include the latest request only for single-session queries. IDs, states, and completion times in the fingerprint already detect new and updated requests.
-    const lastSession = !filter.unused && typeof sessionId === 'string' ? sessions[0] : undefined;
-    const lastEntry = lastSession?.turns[lastSession.turns.length - 1];
-    const lastTurn = lastSession && lastEntry
-      ? { lastTurn: { id: lastEntry.id, index: lastSession.turns.length, status: lastEntry.status, createdAt: lastEntry.createdAt, prompt: asyncReplyDisplay(lastEntry.prompt).slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') } }
-      : {};
-    if (stamp && filter.since === stamp) return { items: [], total: 0, broken: 0, unchanged: true, stamp, listed: listed.length, at: new Date().toISOString(), ...lastTurn };
-    // Filter before limiting to the latest 1,000 so older files remain searchable across the full scope.
-    const items = listed.filter(item => (!filter.source || (filter.source === 'changed' ? item.change !== undefined : item.kind === filter.source))
-      && (!filter.kind || fileKind(item.name) === filter.kind) && (matchesFileName(item.name, filter.query) || matchesFileName(item.path, filter.query)));
-    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const root = this.workspace.path;
-    // Inspect all filtered items to count and hide inaccessible files before limiting to 1,000.
-    await checkSessionFileItems(items, { root, forRestart: filter.forRestart, dataDir: this.store.directory, outsideProject: path => this.outsideProject(path) });
-    const broken = items.reduce((count, item) => count + (item.available ? 0 : 1), 0);
-    const visible = filter.hideBroken ? items.filter(item => item.available) : items;
-    const size = filter.unused ? { size: visible.reduce((sum, item) => sum + (item.size ?? 0), 0) } : {};
-    const shown = visible.slice(from, from + 1000);
-    if (!filter.unused) await placeFileItems(shown, sessions.map(session => ({ id: session.id, projectPath: session.projectPath })));
-    return { items: shown, total: visible.length, broken, ...size, ...(stamp ? { stamp } : {}), listed: listed.length, at: new Date().toISOString(), ...lastTurn };
-  }
-
-  /**
-   * Session attachments and results share counting rules between file listings and per-session scope menu counts.
-   * Include follow-up attachments, queued attachments, and generated images. Assign each item a stable key.
-   */
-  private sessionFileItems(session: Session, hideCopies = false): SessionFileItem[] {
-    const items: SessionFileItem[] = [];
-    const base = { sessionId: session.id, sessionTitle: session.title };
-    // Result and generated image paths for sessions continued on another device belong there. Never resolve them locally.
-    for (const [at, turn] of session.turns.entries()) {
-      // In global scope skip copied requests whose originals remain to prevent duplicate files.
-      if (hideCopies && this.copyKept(turn)) continue;
-      const prompt = asyncReplyDisplay(turn.prompt).slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
-      // Add request ID, status, and time only to request items. Omit for queued requests and pending attachments.
-      const from = items.length;
-      const turnIndex = at + 1;
-      const stampTurn = () => { for (const item of items.slice(from)) { item.turnIndex = turnIndex; item.turnStatus = turn.status; item.turnAt = turn.createdAt; } };
-      for (const file of turn.attachments ?? []) items.push({ ...base, turnId: turn.id, kind: 'attachment', attachmentId: file.id, name: file.name,
-        path: file.path, mode: file.mode, size: file.size, createdAt: turn.createdAt, available: false, prompt });
-      for (const steer of turn.steers ?? []) for (const file of steer.attachments ?? []) items.push({ ...base, turnId: turn.id, kind: 'attachment', via: 'steer',
-        steerId: steer.id, attachmentId: file.id, name: file.name, path: file.path, mode: file.mode, size: file.size, createdAt: steer.createdAt, available: false, prompt });
-      // Prefer checkpoint file lists over request change summaries. Classify only creations and edits.
-      const changed: Array<{ path: string; kind: string }> = turn.checkpoint?.files ?? turn.changes ?? [];
-      const results: SessionFileItem[] = [];
-      for (const file of turn.resultFiles ?? []) {
-        const kind = changed.find(change => change.path === file.path)?.kind;
-        const item: SessionFileItem = { ...base, turnId: turn.id, kind: 'result', name: basename(file.path), path: file.path,
-          resultSource: file.source, size: null, createdAt: turn.completedAt || turn.createdAt, available: false, prompt };
-        if (kind === 'added' || kind === 'modified') item.change = kind;
-        results.push(item);
-      }
-      // Include files detected only by checkpoints (e.g. shell edits) to match the result card's changed files. Exclude deletions.
-      for (const file of turn.checkpoint?.files ?? []) {
-        if (file.kind === 'deleted' || results.some(item => item.path === file.path)) continue;
-        results.push({ ...base, turnId: turn.id, kind: 'result', name: basename(file.path), path: file.path, resultSource: 'changed',
-          change: file.kind, size: null, createdAt: turn.completedAt || turn.createdAt, available: false, prompt });
-      }
-      // If a generated image also appears in the same request's results, keep one entry classified as a generated image.
-      for (const image of turn.generated ?? []) {
-        const same = results.find(item => item.path === image.path);
-        if (same) same.via = 'generated';
-        else results.push({ ...base, turnId: turn.id, kind: 'result', via: 'generated', name: basename(image.path), path: image.path,
-          size: null, createdAt: image.at, available: false });
-      }
-      items.push(...results);
-      stampTurn();
-    }
-    for (const queued of session.queue ?? []) for (const file of queued.attachments ?? []) items.push({ ...base, kind: 'attachment', via: 'queue',
-      queueId: queued.id, attachmentId: file.id, name: file.name, path: file.path, mode: file.mode, size: file.size, createdAt: queued.createdAt, available: false });
-    for (const file of session.pendingAttachments ?? []) items.push({ ...base, kind: 'attachment', via: 'pending', attachmentId: file.id, name: file.name,
-      path: file.path, mode: file.mode, size: file.size, createdAt: file.createdAt, available: false });
-    for (const item of items) item.key = fileItemKey(item.sessionId, item.turnId ?? '', item.via ?? item.kind, item.steerId ?? item.queueId ?? '', item.attachmentId ?? item.path);
-    return items;
-  }
-
-  /** Attachment copies retained from deleted sessions without titles or request text. */
-  private keptFileItems(): SessionFileItem[] {
-    return [...this.kept].flatMap(([sessionId, kept]) => kept.files.map(file => ({ sessionId, sessionTitle: '', kind: 'attachment' as const,
-      attachmentId: file.id, name: file.name, path: file.path, mode: file.mode, size: file.size, createdAt: file.createdAt, available: false,
-      key: fileItemKey('unused', sessionId, file.id, '') })));
-  }
-
-  /**
-   * Collect copy locations for request, queued, and pending attachments. With withKept include retained deleted session copies
-   * to cover all recorded copies.
-   */
-  private copyKeys(withKept: boolean): Set<string> {
-    const keys = new Set<string>();
-    const add = (sessionId: string, list: Attachment[] | undefined) => {
-      for (const file of list ?? []) if (file.mode === 'copy') keys.add(copyKey(sessionId, file.id));
-    };
-    for (const session of this.sessions.values()) {
-      for (const turn of session.turns) {
-        add(session.id, turn.attachments);
-        for (const steer of turn.steers ?? []) add(session.id, steer.attachments);
-      }
-      for (const item of session.queue ?? []) add(session.id, item.attachments);
-      add(session.id, session.pendingAttachments);
-      add(session.id, session.excludedScenes);
-    }
-    if (withKept) for (const [sessionId, kept] of this.kept) add(sessionId, kept.files);
-    return keys;
-  }
-
-  /**
-   * Unused files include retained deleted session copies and unrecorded copies.
-   * Exclude folders preparing attachments and unrecorded copies during production Lair imports because records may still be pending.
-   */
-  private async unusedFileItems(): Promise<SessionFileItem[]> {
-    const items = this.keptFileItems();
-    if (this.importing) return items;
-    const recorded = this.copyKeys(true);
-    const loose = await this.files.scanCopies((sessionId, attachmentId) =>
-      this.preparing.has(sessionId) || recorded.has(copyKey(sessionId, attachmentId)));
-    return items.concat(loose.map(copy => ({ sessionId: copy.sessionId, sessionTitle: '', kind: 'attachment' as const, attachmentId: copy.attachmentId,
-      name: copy.name, path: copy.path, mode: 'copy' as const, size: copy.size, createdAt: copy.modifiedAt, available: false, loose: true,
-      key: fileItemKey('unused', copy.sessionId, copy.attachmentId, 'loose') })));
+    // Regardless of scope, show only copies unused by every session in the unused files view.
+    if (filter.unused) return this.sessionFiles.list(null, filter, from);
+    if (sessionId === null || sessionId === undefined) return this.sessionFiles.listAll(filter, from);
+    if (typeof sessionId !== 'string' || !identifier.test(sessionId)) throw new WireError(wire('wireRequests.service.sessionIdInvalid'), '대화 번호가 올바르지 않아.');
+    const session = this.sessions.get(sessionId);
+    // Return an empty list if the pinned session was deleted.
+    if (!session && (this.store.wasRemoved(sessionId) || this.kept.has(sessionId))) return { items: [], total: 0, broken: 0, deleted: true };
+    if (!session) throw new WireError(wire('wireRequests.service.sessionMissing'), '대화를 찾을 수 없어.');
+    return this.sessionFiles.list(session, filter, from);
   }
 
   /**
@@ -7454,7 +7335,7 @@ export class SessionService {
     if (this.exporting) throw new WireError(wire('wireWork.unused.exporting'));
     if (this.cleaning) throw new WireError(wire('wireWork.save.cleaningLocked'));
     const targets = unusedTargets(value);
-    const used = this.copyKeys(false);
+    const used = this.sessionFiles.usedCopies(targets.map(target => target.sessionId));
     // Disable session undo after removing even one recently deleted session copy because restoring would leave missing attachments.
     // undoDelete blocks restoration throughout cleanup so sessions cannot reappear during deletion.
     const slot = this.undoable;
@@ -7514,15 +7395,7 @@ export class SessionService {
   /** List only sessions with files in the scope menu, most recent file first. Skip disk access. */
   listFileSessions(): SessionFileCount[] {
     if (this.closing) throw new WireError(wire('wireRequests.service.appClosing'), '앱 종료를 준비하고 있어.');
-    const rows: SessionFileCount[] = [];
-    for (const session of this.sessions.values()) {
-      if (session.temporary) continue;
-      const items = this.sessionFileItems(session);
-      if (!items.length) continue;
-      const lastAt = items.reduce((latest, item) => item.createdAt > latest ? item.createdAt : latest, '');
-      rows.push({ sessionId: session.id, title: session.title, count: items.length, lastAt });
-    }
-    return rows.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+    return this.sessionFiles.counts();
   }
 
   /** App menu history backup. Accept only destinations selected through the desktop OS folder picker. */
@@ -10750,6 +10623,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const unblockKept = this.keepalive.block(() => true); // Block connection retention during shutdown.
     if (this.maintenance) { clearInterval(this.maintenance.timer); this.maintenance = null; }
     this.turnRelease.stop();
+    this.contentIndex.stop();
     await this.retention.stop();
     this.boards.dispose();
     if (this.unknownRecheck) { clearTimeout(this.unknownRecheck); this.unknownRecheck = undefined; }
