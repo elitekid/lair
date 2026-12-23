@@ -108,7 +108,7 @@ const delegation = v.looseObject({
   deliveredTurnId: v.optional(idSchema), correctionDeliveredTurnId: v.optional(idSchema), retryOf: v.optional(idSchema), followupOf: v.optional(idSchema),
 });
 const session = v.object({
-  sourceId: idSchema, parentSourceId: v.optional(idSchema),
+  sourceId: idSchema, parentSourceId: v.optional(idSchema), parentRole: v.optional(v.literal('screen')),
   title: v.pipe(v.string(), v.maxLength(2000)), customTitle: v.optional(v.boolean()), excluded: v.optional(v.picklist(['running', 'empty'])),
   tag: v.optional(v.object({ name: text, color: v.optional(v.pipe(v.string(), v.maxLength(40))) })),
   folderName: v.optional(text), projectName: v.optional(text), projectPath: v.pipe(v.string(), v.maxLength(4096)), noFolder: v.optional(v.literal(true)),

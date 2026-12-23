@@ -164,7 +164,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
     const folderName = session.folderId ? deps.folderNameOf(session.folderId) : undefined;
     const projectName = session.projectId ? projects.find(project => project.id === session.projectId)?.name : undefined;
     const head: TransferSession = {
-      sourceId: session.id, ...(session.parent && parentAt !== undefined && parentAt < index ? { parentSourceId: session.parent.sessionId } : {}),
+      sourceId: session.id, ...(session.parent && parentAt !== undefined && parentAt < index ? { parentSourceId: session.parent.sessionId, ...(session.parent.role ? { parentRole: session.parent.role } : {}) } : {}),
       title: session.title, ...(session.customTitle ? { customTitle: true } : {}),
       ...(tag?.name ? { tag: { name: tag.name, color: tag.color } } : {}),
       ...(folderName !== undefined ? { folderName } : {}), ...(projectName !== undefined ? { projectName } : {}), projectPath: session.projectPath,
@@ -360,7 +360,7 @@ function createFrom(input: SessionApplyInput, source: TransferSession, title: st
     const tagId = tagFor(deps, source.tag);
     const request: CreateSessionRequest = { kind: 'create-session', ...(noFolder ? { noFolder: true as const } : { projectPath: projectPath! }), model: source.model ?? '',
       ...(source.engine ? { engine: source.engine } : {}), ...(source.effort !== undefined ? { effort: source.effort } : {}),
-      ...(project ? { projectId: project.id } : {}), ...(folderId !== undefined ? { folderId } : {}), ...(parentId !== undefined ? { parentSessionId: parentId } : {}) };
+      ...(project ? { projectId: project.id } : {}), ...(folderId !== undefined ? { folderId } : {}), ...(parentId !== undefined ? { parentSessionId: parentId, ...(source.parentRole ? { parentRole: source.parentRole } : {}) } : {}) };
     const session = deps.createSession(request, created => {
       const converted = convert(store.directory, created.id, source, source.turns, source.delegations);
       created.title = title;

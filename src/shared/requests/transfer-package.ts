@@ -12,6 +12,8 @@ export interface TransferSession {
   sourceId: string;
   /** Parent sourceId if the parent is in this package. */
   parentSourceId?: string;
+  /** Delegated screen work of that parent. Versions that do not know this field import it as an ordinary sub-conversation. */
+  parentRole?: 'screen';
   title: string; customTitle?: boolean;
   /** Preview exclusion code. running indicates an active or queued turn or active delegation. empty means no finished turns. The receiver selects the message. */
   excluded?: 'running' | 'empty';
