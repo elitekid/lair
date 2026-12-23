@@ -7,7 +7,7 @@ import { settingsPageNow, openSettings, type SettingsPage } from './settings-vie
 import { toast } from './modals.js';
 import { t } from '../shared/i18n/shell.js';
 import type { EngineId } from '../shared/contracts.js';
-import { app, allPanes, carryRestoredNewText, chooseNewChatTarget, flushLayoutSave, looseNewChatText, newChatTexts, newChoice, focusedPane, focusPane, isTemporarySession, openSession, refreshPane, scheduleRender, setCarriedNewChoice, setNewChatIssue, setNewChatProjectPath, setNewChatText, setNewTemporary, setTurnWindow, rememberDraft, TURN_WINDOW, type NewChoice, type Pane } from './state.js';
+import { app, allPanes, carryRestoredNewText, chooseNewChatTarget, flushLayoutSave, newChatTexts, previewInput, restorePreviewInput, newChoice, focusedPane, focusPane, isTemporarySession, openSession, refreshPane, scheduleRender, setCarriedNewChoice, setNewChatIssue, setNewChatProjectPath, setNewChatText, setNewTemporary, setTurnWindow, rememberDraft, TURN_WINDOW, type NewChoice, type Pane } from './state.js';
 
 const KEY = 'lair.reloadSnapshot';
 const VERSION = 3;
@@ -25,6 +25,8 @@ interface SavedNewChat { projectPath: string; engine: EngineId; model: string; a
 interface Snapshot {
   version: typeof VERSION; savedAt: number; layout: string; panes: SavedPane[]; newPanes: SavedNewPane[]; terminals: SavedTerminalDraft[];
   settingsPage: string | null; newChatText: string; newChat: SavedNewChat | null;
+  /** Input of the new chat preview, which is outside the layout. */
+  preview?: ReturnType<typeof previewInput>;
 }
 
 function storage(): Storage | null {
@@ -91,11 +93,11 @@ export function saveReloadSnapshot(): void {
       } else if (pane.showingNew) newPanes.push({ paneId: pane.id, temporary: pane.newTemporary === true, ...(pane.newText?.trim() ? { text: pane.newText } : {}), ...(pane.newChoice ? { choice: savedChoice(pane.newChoice) } : {}) });
     });
     const chat = app.newChat;
-    const snapshot: Snapshot = { version: VERSION, savedAt: Date.now(), layout: layoutSignature(paneKeys()), panes, newPanes, terminals, settingsPage: settingsPageNow(), newChatText: looseNewChatText(),
+    const snapshot: Snapshot = { version: VERSION, savedAt: Date.now(), layout: layoutSignature(paneKeys()), panes, newPanes, terminals, settingsPage: settingsPageNow(), newChatText: chat.text, preview: previewInput(),
       newChat: { projectPath: chat.projectPath, ...savedChoice(chat) } };
     text = JSON.stringify(snapshot);
     // If oversized, reduce the snapshot by dropping text only when no input needs preservation. Never omit required input.
-    if (text.length > MAX_BYTES && !mustKeep) text = JSON.stringify({ ...snapshot, layout: '', panes: [], newPanes: [], terminals: [], newChatText: '' });
+    if (text.length > MAX_BYTES && !mustKeep) text = JSON.stringify({ ...snapshot, layout: '', panes: [], newPanes: [], terminals: [], newChatText: '', preview: null });
   } catch { if (mustKeep) fail(); return; }
   if (text.length > MAX_BYTES) { if (mustKeep) fail(); try { store?.removeItem(KEY); } catch { /* Nothing to clear. */ } return; }
   try {
@@ -124,8 +126,10 @@ function read(): Snapshot | null {
       && typeof item.id === 'string' && typeof item.draft === 'string');
     const chat = value.newChat;
     const newChat = chat && typeof chat === 'object' && typeof chat.engine === 'string' && typeof chat.model === 'string' ? chat : null;
+    const input = value.preview?.input;
+    const preview = value.preview && input && typeof input.text === 'string' && typeof input.temporary === 'boolean' && typeof input.workspace === 'string' ? value.preview : null;
     return { version: VERSION, savedAt: value.savedAt, layout: value.layout, panes, newPanes, terminals, settingsPage: typeof value.settingsPage === 'string' ? value.settingsPage : null,
-      newChatText: typeof value.newChatText === 'string' ? value.newChatText : '', newChat };
+      newChatText: typeof value.newChatText === 'string' ? value.newChatText : '', newChat, preview };
   } catch { return null; }
 }
 
@@ -168,7 +172,7 @@ export function restoreReloadSnapshot(): void {
       if (item.choice) restoreChoice(pane, item.choice, Boolean(item.text));
     }
   }
-  // Restore text from closed panes, previews or older formats into an empty focused new conversation pane. Otherwise the next new chat takes it.
+  // Restore text from closed panes or older formats into an empty focused new conversation pane. Otherwise the next new chat takes it.
   const target = focusedPane();
   if (snapshot.newChatText && target.showingNew && !target.terminal && !target.newText) setNewChatText(snapshot.newChatText, target);
   else if (snapshot.newChatText) carryRestoredNewText(snapshot.newChatText);
@@ -201,6 +205,8 @@ export function restoreReloadSnapshot(): void {
     settleScroll(pane, item);
   }
   if (focusTarget) focusPane(focusTarget);
+  // Reopen last because focusing a pane closes the preview.
+  if (snapshot.preview) restorePreviewInput(snapshot.preview);
   if (snapshot.settingsPage) {
     try { openSettings({ page: snapshot.settingsPage as SettingsPage }); } catch { /* Restore the rest even if settings fail to open. */ }
   }

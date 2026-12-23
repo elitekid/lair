@@ -14,7 +14,7 @@ import { homeProject } from './project-paths.js';
 import { SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_CUT_MARK } from '../shared/app-action-wire.js';
 import { SCREEN_TERMINAL_NOT_FOUND } from '../shared/screen-ai-commands.js';
 import { bytes, done, fail, invalid, isFailure, isPreview, num, pageOffset, pagedData, previewDone, reasonArgs, shown, shownTail, str, type Failure, type Handler, type HandlerContext, st } from './screen-ai-result.js';
-import { app, closeTerminalNow, createEngineTerminal, createShellTerminal, openTerminalSession, paneVisible, terminalSlotReason, type Pane, type TerminalOpenResult } from './state.js';
+import { app, closeTerminalNow, createEngineTerminal, createShellTerminal, openTerminalSession, paneVisible, peekPane, terminalSlotReason, type Pane, type TerminalOpenResult } from './state.js';
 import { closeTerminalSearch, openTerminalSearch, recentOutput, SCROLLBACK, sendTerminalInput, TERMINAL_PRESS_IDS, terminalSettings, terminalShells, terminalTitle, whenTerminalSettled, type TerminalState } from './terminal.js';
 import { inputBlockReason, inputOpen, } from './view-only.js';
 
@@ -347,8 +347,11 @@ export const terminalCreate: Handler = async (args, callerPane, context) => {
   // Without a target use the calling pane unless it switched chats or became a new chat composer while awaiting the shell list.
   const seat = callerPane && { sessionId: callerPane.sessionId, showingNew: callerPane.showingNew };
   const callerSeat = (): Pane | undefined => (callerPane && callerPane.sessionId === seat!.sessionId && callerPane.showingNew === seat!.showingNew ? callerPane : undefined);
-  const choosePlace = (): Pane | undefined => (target ? placeFor(target.id, context?.sessionId) : callerSeat());
-  const noPlace = (): Failure => (target ? fail('failed', st('appActions.screen.terminalNoPlace')) : fail('target-not-visible', st('appActions.screen.noTarget')));
+  // A caller in the preview has no set pane of its own, so choose a set pane as for a target.
+  const previewed = callerPane !== undefined && callerPane === peekPane;
+  const owner = target ?? (previewed ? scope.summary : undefined);
+  const choosePlace = (): Pane | undefined => (owner ? placeFor(owner.id, context?.sessionId) : callerSeat());
+  const noPlace = (): Failure => (owner ? fail('failed', st('appActions.screen.terminalNoPlace')) : fail('target-not-visible', st('appActions.screen.noTarget')));
   if (!choosePlace()) return noPlace();
   // New engine terminals for folderless targets are also folderless. Hide their neutral folder path.
   const engineFolder = target?.noFolder ? t('appActions.screen.terminalNoWorkFolder') : folder;
@@ -386,7 +389,7 @@ export const terminalCreate: Handler = async (args, callerPane, context) => {
     const opened = engine !== undefined && engineTerminalSupported(engine)
       ? await createEngineTerminal(engine, pane, undefined, {
         keepFocus: true,
-        ...(target ? { dest: { path: folder, ...(target.noFolder ? { noFolder: true as const } : {}), ...(target.projectId ? { projectId: target.projectId } : {}), ...(target.folderId ? { folderId: target.folderId } : {}) }, placeAfter: choosePlace } : {}),
+        ...(owner ? { dest: { path: folder, ...(owner.noFolder ? { noFolder: true as const } : {}), ...(owner.projectId ? { projectId: owner.projectId } : {}), ...(owner.folderId ? { folderId: owner.folderId } : {}) }, placeAfter: choosePlace } : {}),
       })
       : createShellTerminal(pane, { cwd: folder, keepFocus: true, ...(shell !== undefined ? { shellId: shell } : {}) });
     if (!opened.ok) {

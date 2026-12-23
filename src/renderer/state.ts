@@ -1238,10 +1238,15 @@ export function setNewChatText(text: string, pane: Pane = focusedPane()) { pane.
 export function newChatTexts(): string[] {
   return [app.newChat.text, heldNewChat?.text ?? '', ...sessionPanes().filter(pane => pane.showingNew && !pane.terminal).map(pane => pane.newText ?? '')].filter(item => item.trim());
 }
-/** New chat text outside the layout, for the reload snapshot: text from closed panes, the open preview and the last closed preview. */
-export function looseNewChatText(): string {
-  const preview = peekPane?.showingNew && !peekPane.terminal ? newChatText(peekPane) : '';
-  return [app.newChat.text, heldNewChat?.text ?? '', preview].filter(item => item.trim()).join('\n\n');
+/** Unsent input of the open or last closed new chat preview, for the reload snapshot. */
+export function previewInput(): { input: NewChatInput; open: boolean } | null {
+  if (peekPane?.showingNew && !peekPane.terminal && hasNewChatInput(peekPane)) return { input: newChatInput(peekPane), open: true };
+  return heldNewChat && { input: heldNewChat, open: false };
+}
+/** Put back previewInput after a reload, reopening the preview if it was open. */
+export function restorePreviewInput({ input, open }: { input: NewChatInput; open: boolean }) {
+  heldNewChat = input;
+  if (open) peekNewChat({ temporary: input.temporary, keepChoice: true });
 }
 /** Leave text restored after a reload for the next new chat. */
 export function carryRestoredNewText(text: string) { if (!app.newChat.text) app.newChat.text = text; }
@@ -2277,7 +2282,7 @@ function applyPaneDest(pane: Pane, dest: NewChatDest) {
 }
 
 /** The new chat that openNewChat reuses instead of opening a preview: an open new chat preview, or a sole pane already showing a new chat. */
-function reusableNewChat(): Pane | undefined {
+export function reusableNewChat(): Pane | undefined {
   if (peekPane?.showingNew && !peekPane.terminal) return peekPane;
   const sole = app.panes.length === 1 && !peekPane ? app.panes[0] : undefined;
   return sole?.showingNew && !sole.terminal ? sole : undefined;
@@ -2686,6 +2691,11 @@ export function createShellTerminal(from = focusedPane(), options: { cwd?: strin
   if (!options.cwd && !loginEntry && newPaneNoFolder(from)) return terminalOpenFailure('workspace', commonText('common.noWorkFolderChat'));
   const cwd = options.cwd || (loginEntry && newPaneNoFolder(from) ? app.snapshot?.workspace.path ?? '' : paneFolder(from));
   if (!cwd) return terminalOpenFailure('workspace', workMiscText('workMisc.state.block.noWorkspace'));
+  // As in terminalSlot, a shell opened from the preview goes into the set behind it.
+  if (from === peekPane) {
+    peekPane.peek.close();
+    from = layoutFocus();
+  }
   let pane = from;
   if (!from.showingNew || from.terminal) {
     const failure = !app.tree || app.display.narrow ? terminalOpenFailure('narrow', workMiscText('workMisc.state.narrow'))

@@ -9,7 +9,7 @@ import { draftSaveBusy, draftWritable, saveDraftFile } from './files-panel.js';
 import { activeEditorRow, editorRowByKey, noteDraftTab, openProjectFile, openQuietly, pinViewerTabByKey, setActiveDocMode, type ActiveEditorRow, type TextDoc } from './panels/viewer.js';
 import { existingProjectFiles, relativePath } from './screen-ai-image.js';
 import { bytes, done, fail, invalid, isPreview, noTarget, num, pageOffset, previewDone, reasonArgs, shown, str, type Failure, type Handler, type HandlerContext, st, withReasonKey } from './screen-ai-result.js';
-import { app, paneSession, paneVisible } from './state.js';
+import { app, livePane, paneSession, paneVisible } from './state.js';
 
 const FIND_DIRECTIONS = SCREEN_AI_COMMANDS['editor-find'].args.direction.values;
 const MODES: readonly string[] = SCREEN_AI_COMMANDS['editor-mode'].args.mode.values;
@@ -315,7 +315,7 @@ export const openFile: Handler = async (args, pane) => {
   if (!existing.length) return fail('failed', st('appActions.screen.fileMissing'));
   // Do not open the previous conversation's file if the pane closed or switched conversations or folders while waiting.
   const after = paneSession(target);
-  if (!app.panes.includes(target) || target.terminal || !paneVisible(target) || !after || after.id !== sessionId || after.projectPath !== folder) return noTarget();
+  if (!livePane(target) || target.terminal || !paneVisible(target) || !after || after.id !== sessionId || after.projectPath !== folder) return noTarget();
   const path = existing[0];
   const opening = openQuietly(() => openProjectFile(folder, path, target.host ?? document.body, line === undefined ? { focus: false } : { line, focus: false }));
   // Fail if opening could not start because the runtime is absent or restarting. Use the shell dictionary's connection status as the reason.

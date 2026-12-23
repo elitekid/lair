@@ -3,7 +3,7 @@
 // Keep build synchronous and cheap. Read only rendered elements and existing state without IPC, disk access or await. Defer expensive work to run.
 import { requestSourceActions } from './request-source.js';
 import { registerContextMenu, type ContextMenuRegistration, type MenuContext, type MenuGroup, type MenuItem } from './context-menu.js';
-import { active as activeStatus, app, focusedPane, metadataBlocked, paneSession, type Pane } from './state.js';
+import { active as activeStatus, app, focusedPane, metadataBlocked, paneSession, sessionPanes, type Pane } from './state.js';
 import { inputBlockReason, inputOpen, remoteGuestWindow } from './view-only.js';
 import { isWebClient } from './web-notify.js';
 import { toast } from './modals.js';
@@ -68,7 +68,7 @@ function copyText(text: string): void {
 /** Find the containing pane by the data-pane-id ancestor of the body. */
 function paneOf(el: Element): Pane | undefined {
   const id = el.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;
-  return id ? app.panes.find(pane => pane.id === id) : undefined;
+  return id ? sessionPanes().find(pane => pane.id === id) : undefined;
 }
 
 /** Look up one request by ID without rendering or scanning the list. Older requests live in the pane's anchor range. */

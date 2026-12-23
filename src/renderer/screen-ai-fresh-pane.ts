@@ -1,4 +1,4 @@
-import { app, refreshFailureCount, refreshPane, type Pane } from './state.js';
+import { app, livePane, refreshFailureCount, refreshPane, type Pane } from './state.js';
 
 /**
  * Hidden windows skip conversation updates and may retain stale turns. Refresh just this pane before consulting its turn list.
@@ -19,7 +19,7 @@ export const freshenHiddenPane = async (target: Pane): Promise<'ok' | 'stale' | 
     return 'ok' as const;
   })().catch(() => 'late' as const);
   const got = await Promise.race([fetched, limit]).finally(() => clearTimeout(timer));
-  if (!app.panes.includes(target) || target.sessionId !== sessionId || target.showingNew) return 'gone';
+  if (!livePane(target) || target.sessionId !== sessionId || target.showingNew) return 'gone';
   // Renderer-wide failure counts cannot identify panes. On any failure during the wait decline execution and suggest retry. A retry resolves false refusals without acting on stale turns.
   if (got === 'late' || app.backendUnavailable || refreshFailureCount() !== failures) return 'stale';
   return 'ok';
