@@ -232,6 +232,8 @@ export const FEATURES = [
   // Session placement, restart files and rewind
   'session-project', 'create-place', 'restart-files',
   'rewind',
+  // session.delete moves to the trash, and session.readTrash lists it. Older PCs delete for good after the undo window.
+  'session-trash',
   // Tool prompts, response language, engine versions and updates, and local app update status
   'answer-language', 'engine-versions', 'app-update-view',
   // Document sources, project materials, cited web search and common memory
@@ -5243,11 +5245,22 @@ export const ACTIONS = {
     permission: 'change',
     feature: 'sessions',
   }),
+  /** Also takes back a conversation that is still in the trash after undoUntil, on PCs with session-trash. */
   'session.undoDelete': action({
     args: v.object({ sessionId: Id }),
     result: NoResult,
     permission: 'change',
     feature: 'sessions',
+  }),
+  /** Conversations in the trash, newest first. Without deleteAt or keepDays they are kept until deleted on the PC. */
+  'session.readTrash': action({
+    args: NoArgs,
+    result: v.object({
+      items: readList(v.object({ sessionId: Id, title: v.string(), movedAt: IsoTime, deleteAt: v.optional(IsoTime), bytes: v.optional(v.number()) })),
+      keepDays: v.optional(v.number()),
+    }),
+    permission: 'view',
+    feature: 'session-trash',
   }),
   'session.markSeen': action({
     args: v.object({ sessionId: Id, through: IsoTime }),

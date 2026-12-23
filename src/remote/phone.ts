@@ -28,6 +28,7 @@ import type { BoardFileVariant } from '../shared/board-video';
 import { ACTIONS, EVENTS, BOARD_FILE_VARIANTS_PHONE, BOARD_UPLOAD_SOURCES_PHONE, type UploadCommitBoardResponse, ANSWER_DETAILS_PHONE, ANSWER_LANGUAGE_PHONE, DELEGATION_PRESET_PHONE, MEMORY_PASTE_APPS_PHONE, CONTRACT_ACCEPTS, BASE_FEATURES, TAG_NAME_MAX, TAG_PRESET_COLORS, RelocateBlockCodes, PROJECT_FILTER_ACTIVITIES_PHONE, PROJECT_FILTER_STATES_PHONE, Settings as PhoneSettings, SettingsProposalItemView, SettingsProposalView, SettingsTopicsView as SettingsTopicsPhoneView, type ActionName, type Feature, type PolicyScope, type PushPrefs } from './phone-contract';
 import type { ReleaseNotesView } from '../shared/requests/release-notes';
 import type { PaneSetRecord, PaneSetResult, PaneSetsSaveRequest } from '../shared/requests/pane-sets';
+import type { TrashView } from '../shared/requests/trash';
 import { parseLayout, type SavedLayout } from '../renderer/pane-tree';
 import { COMMON_RULE_FILE_KEEPS, COMMON_RULE_TITLE_MAX, COMMON_RULE_FILE_TEXT_MAX } from './phone-contract';
 import type { ActionArgs, ApprovalBrowserAction, PaneSetLayoutShape, PaneSetRecordShape } from './phone-contract';
@@ -137,6 +138,7 @@ export const PHONE_FEATURES = [...BASE_FEATURES, 'files', 'upload', 'media', 'ca
   // Phones send files.session filter.forRestart only when the handshake advertises this feature.
   'restart-files',
   'rewind',
+  'session-trash',
   // Answer language, engine versions and app update status.
   'answer-language', 'engine-versions', 'app-update-view',
   // Document evidence, project sources, web search with citations and shared memory. Servers also provide document workers and memory access.
@@ -996,6 +998,12 @@ export function createPhone(host: PhoneHost) {
       return { undoUntil: new Date(Date.now() + 12_000).toISOString() };
     },
     'session.undoDelete': async ctx => none(request(ctx, 'undo-delete-session', { sessionId: ctx.args.sessionId })),
+    'session.readTrash': async ctx => {
+      const view = await request(ctx, 'read-trash') as unknown as TrashView;
+      return { items: view.items.map(({ id, title, movedAt, deleteAt, bytes }) => ({ sessionId: id, title, movedAt: new Date(movedAt).toISOString(),
+        ...(deleteAt === null ? {} : { deleteAt: new Date(deleteAt).toISOString() }), ...(bytes === undefined ? {} : { bytes }) })),
+        ...(view.keepDays === null ? {} : { keepDays: view.keepDays }) };
+    },
     'session.markSeen': async ctx => none(request(ctx, 'mark-seen', { sessionId: ctx.args.sessionId, through: ctx.args.through })),
 
     // New sessions and folder selection
