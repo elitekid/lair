@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "Windows와 Linux에서는 추가할 수 없는 Antigravity ‘계정 추가’ 버튼이 보이던 문제를 고치고, 그 이유를 화면에 바로 표시합니다.",
+        "en": "Fixed the Antigravity Add account button appearing on Windows and Linux where extra accounts are not supported; the reason is now shown on the page."
+      }
+    ]
   },
   "versions": [
     {
