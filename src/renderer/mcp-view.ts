@@ -13,7 +13,7 @@ import { chooseFolder } from './host-folder.js';
 import { confirmDialog, openModal, toast } from './modals.js';
 import type { McpAddLink } from '../shared/cli-bridge.js';
 import { afterLeavingSettings, openSettings } from './settings-view.js';
-import { app, chatPaneFor, focusedPane, focusPane, homeWorkspace, newChatText, openSession, refreshAllAndWait, scheduleRender, sessionExists, setNewChatText, showNewChat } from './state.js';
+import { app, focusedPane, homeWorkspace, newChatText, openNewChat, openSession, refreshAllAndWait, scheduleRender, sessionExists, setNewChatText } from './state.js';
 import { messageOf, node } from './util.js';
 import { candidateRow, reconnectLine, sourceName } from './mcp-import-row.js';
 import { browserLink, clearMcpSecret, httpsAddress, mcpSecretStatus, remoteAccountsOpen, remoteWindow, storeMcpSecret } from './remote-secrets.js';
@@ -212,8 +212,8 @@ let composerHooks = { sync: () => {}, focus: () => {}, dictating: () => false };
 export function bindMcpComposer(sync: () => void, focus: () => void, dictating: () => boolean): void { composerHooks = { sync, focus, dictating }; }
 
 /**
- * Insert the request without sending. Leave settings and reuse a fresh chat in the target pane or the chat beside a terminal,
- * preserving temporary status, model and folder. Otherwise open a new chat. Append after a blank line without replacing drafts.
+ * Insert the request without sending. Leave settings and reuse a fresh chat in the focused pane,
+ * preserving temporary status, model and folder. Otherwise open a new chat outside the set. Append after a blank line without replacing drafts.
  * Skip insertion during conversation creation or runtime disconnection. During dictation, prompt a retry afterward because dictation overwrites text.
  */
 function askAi(text: string): void {
@@ -223,11 +223,9 @@ function askAi(text: string): void {
   afterLeavingSettings(() => {
     if (app.creating || app.backendUnavailable) return;
     if (composerHooks.dictating()) { toast(minimalText('mcpSkills.mcp.dictationBusy'), 4000); return; }
-    const target = chatPaneFor(focusedPane());
-    if (!target) return;
-    if (target.showingNew) focusPane(target); else showNewChat(target);
-    const pane = focusedPane();
-    if (!pane.showingNew) return;
+    const focused = focusedPane();
+    const pane = focused.showingNew && !focused.terminal ? focused : openNewChat();
+    if (!pane) return;
     const before = newChatText(pane);
     setNewChatText(before ? `${before}${before.endsWith('\n') ? '\n' : '\n\n'}${text}` : text, pane);
     composerHooks.sync();

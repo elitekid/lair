@@ -1850,7 +1850,7 @@ async function captureWindow(forRecord = false) {
 /** Resolve the frozen target pane without reselecting from focus. Return undefined if absent. */
 function paneOfTarget(target: DraftTarget): PaneOf | undefined {
   // A new conversation pane remains eligible only while still new. Opening another conversation there invalidates the target.
-  if (target.fresh) { const paneId = target.fresh.paneId; return app.panes.find(item => item.id === paneId && item.showingNew && !paneSession(item)); }
+  if (target.fresh) { const paneId = target.fresh.paneId; return sessionPanes().find(item => item.id === paneId && item.showingNew && !paneSession(item)); }
   return sessionPanes().find(item => paneSession(item)?.id === target.sessionId);
 }
 

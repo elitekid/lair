@@ -4,7 +4,7 @@ import { composerOpen, createSessionFor, focusComposerEnd, promptLocked, syncCom
 import { DRAFT_MAX } from './drafts.js';
 import { toast } from './modals.js';
 import {
-  app, clearMultiPanes, drafts, executionBlock, focusedPane, openSession, paneSession, refreshSession,
+  app, clearMultiPanes, drafts, executionBlock, focusedPane, openSession, paneSession, refreshSession, sessionPanes,
   scheduleRender, setAttachmentBusy, type Pane,
 } from './state.js';
 
@@ -16,11 +16,11 @@ export async function receiveBrowserPrefill(
   const focus = focusedPane();
   const last = focus.terminal ? app.panes.find(pane => pane.id === app.lastChatId) : focus;
   const current = last && !last.showingNew && !last.terminal ? last.sessionId ?? undefined : undefined;
-  const usable = (id: string): boolean => app.panes.some(item => paneSession(item)?.id === id) || Boolean(app.snapshot?.sessions.some(s => s.id === id && !s.terminal && !s.ending));
+  const usable = (id: string): boolean => sessionPanes().some(item => paneSession(item)?.id === id) || Boolean(app.snapshot?.sessions.some(s => s.id === id && !s.terminal && !s.ending));
   // If a tab references a missing conversation ended or deleted before restart, use the current conversation as for unmarked tabs so older tabs can be shared again.
   const marked = request.op === 'resolve' ? request.target : undefined;
   const target = request.op === 'resolve' ? (marked && usable(marked) ? marked : current) : request.sessionId;
-  const shown = target && app.panes.find(item => paneSession(item)?.id === target);
+  const shown = target && sessionPanes().find(item => paneSession(item)?.id === target);
   if (target && !usable(target)) return;
   // Stop before opening an empty pane if creation is unavailable. Return a reason only for an unready working folder so the extension can explain. Saving, pending results and storage errors use generic failure with a Lair toast.
   const block = !target ? executionBlock() : '';

@@ -14,8 +14,8 @@ import { toast } from './modals.js';
 import { trustFolder } from './projects.js';
 import { startBlocked, startGateClosed } from './start-gate.js';
 import {
-  app, chooseNewChatTarget, drafts, focusedPane, newChatAccountId, newChoice, onPaneDestChanged, onPaneNewEnded, onStateAccepted, openSession, paneDest, paneSession, refreshAllAndWait, scheduleRender, sessionExists,
-  setAttachmentBusy, newChatText, setNewChatIssue, setNewChatText, setPaneDestPath, showNewChat, type Pane,
+  app, chooseNewChatTarget, drafts, focusedPane, newChatAccountId, newChoice, onPaneDestChanged, onPaneNewEnded, onStateAccepted, openSession, paneDest, paneSession, sessionPanes, refreshAllAndWait, scheduleRender, sessionExists,
+  setAttachmentBusy, newChatText, setNewChatIssue, setNewChatText, setPaneDestPath, openNewChat, type Pane,
 } from './state.js';
 import { messageOf, node } from './util.js';
 import { inputOpen } from './view-only.js';
@@ -24,7 +24,7 @@ import { inputOpen } from './view-only.js';
 const NEW_PREFIX = 'new:';
 const newKey = (pane: Pane) => `${NEW_PREFIX}${pane.id}`;
 const isNewKey = (key: string) => key.startsWith(NEW_PREFIX);
-const paneOfNewKey = (key: string) => app.panes.find(pane => newKey(pane) === key);
+const paneOfNewKey = (key: string) => sessionPanes().find(pane => newKey(pane) === key);
 /** Maximum queued prefills. Reject overflow as busy, oldest first. */
 const MAX_QUEUE = 16;
 /** Maximum remembered ticket notifications. Evict oldest first. */
@@ -98,7 +98,7 @@ function holdActive(pane: Pane): boolean {
 }
 
 function sessionOf(id: string): Session | null {
-  for (const pane of app.panes) { const session = paneSession(pane); if (session?.id === id) return session; }
+  for (const pane of sessionPanes()) { const session = paneSession(pane); if (session?.id === id) return session; }
   return null;
 }
 
@@ -137,10 +137,10 @@ function settle(key: string) {
 
 /** Reuse a focused new chat pane or invoke the existing new chat action, preserving draft text, engine and model. */
 function newChatPane(): Pane | null {
-  let pane = focusedPane();
+  const pane = focusedPane();
   // Preserve the chosen engine and model when opening. Keep the draft intact until replacement is approved.
-  if (!pane.showingNew || pane.terminal || pane.newTemporary) { showNewChat(pane, false, true); pane = focusedPane(); }
-  return pane.showingNew && !pane.terminal ? pane : null;
+  if (!pane.showingNew || pane.terminal || pane.newTemporary) return openNewChat(false, { keepChoice: true });
+  return pane;
 }
 
 /** Apply folder, engine and model to new chat setup. Skip unlisted engines or models and report them in notes. */

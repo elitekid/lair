@@ -1750,7 +1750,7 @@ function noteTarget(pane: Pane): { parent: HTMLElement; after: Element | null } 
   if (pane.terminal) return null;
   // Look for the initial single-pane start screen first because it has no host (host: null).
   if (pane.showingNew) {
-    const welcome = app.panes.length === 1 ? document.querySelector<HTMLElement>('#view-container > .welcome-screen') : null;
+    const welcome = app.panes.length === 1 && pane === app.panes[0] ? document.querySelector<HTMLElement>('#view-container > .welcome-screen') : null;
     if (welcome) {
       const banners = welcome.querySelectorAll(':scope > .lair-folder-banner');
       const last = banners[banners.length - 1];

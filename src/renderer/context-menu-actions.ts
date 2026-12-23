@@ -92,7 +92,7 @@ export function quoteSelectionItem(chat: DraftTarget, text: string): MenuItem & 
   const tooLong = text.length > QUOTE_MAX ? contextText('contextMenu.selection.tooLong') : undefined;
   return { label: contextText('contextMenu.selection.toChat'), icon: 'chat-circle', disabled: chat.reason ?? tooLong, run: () => {
     const body = quoted(text);
-    const freshPane = chat.fresh ? app.panes.find(item => item.id === chat.fresh!.paneId) : undefined;
+    const freshPane = chat.fresh ? sessionPanes().find(item => item.id === chat.fresh!.paneId) : undefined;
     const base = (chat.sessionId ? drafts.get(chat.sessionId)?.text : freshPane ? newChatText(freshPane) : '') ?? '';
     const total = (base.trim() ? base.replace(/\s+$/, '').length + 2 : 0) + body.length;
     if (total > DRAFT_MAX) { toast(draftTooLongMessage(total), 4000); return; }

@@ -10,7 +10,7 @@ import { KEYS } from './keys.js';
 import { toast } from './modals.js';
 import { folderMissing } from './projects.js';
 import { remoteTempOpen } from './remote-secrets.js';
-import { app, focusPane, openEngineTerminal, openingDest, openShellTerminal, showNewChat, temporaryChatBlock, type Pane } from './state.js';
+import { app, focusPane, isFocusedPane, livePane, openEngineTerminal, openingDest, openNewChat, openShellTerminal, showNewChat, temporaryChatBlock, type Pane } from './state.js';
 import { inputBlockReason, inputOpen, onInputOpenChange } from './view-only.js';
 
 /** Current header or empty pane button menu, or null. */
@@ -19,14 +19,16 @@ let current: { anchor: HTMLElement; pane: Pane } | null = null;
 /** Use the header plus items with the target pane's folder. */
 export function newOpenGroups(pane: Pane, anchor: HTMLElement): MenuItem[][] {
   // Do nothing if the pane closed after the menu opened.
-  const onPane = (run: () => void) => () => { if (!app.panes.includes(pane)) return; run(); };
-  const basics: MenuItem[] = [{ label: convoText('convo.newMenu.chat'), icon: 'plus', shortcut: KEYS.newChat || undefined, run: onPane(() => { showNewChat(pane); focusComposer(); }) }];
+  const onPane = (run: () => void) => () => { if (!livePane(pane)) return; run(); };
+  const basics: MenuItem[] = [{ label: convoText('convo.newMenu.chat'), icon: 'plus', shortcut: KEYS.newChat || undefined, run: onPane(() => { openNewChat(); focusComposer(); }) },
+    // Only this item turns the target pane itself into a new chat.
+    { label: convoText('convo.newMenu.chatHere'), icon: 'chat-circle', run: onPane(() => { showNewChat(pane); focusComposer(); }) }];
   // Temporary conversations leave no history. Disable for Grok and show the reason on the item.
   // Omit temporary creation in read-only mode, older connections and phones where unavailable.
   // Show the same options locally and on remote connections supporting temporary views.
   if (remoteTempOpen()) {
-    const temporary: MenuItem = { label: convoText('convo.newMenu.temporary'), icon: 'circle', run: onPane(() => { showNewChat(pane, true); focusComposer(); }) };
-    if (temporaryChatBlock(pane)) temporary.disabled = convoText('convo.newMenu.temporaryBlocked', { engine: ENGINE_LABELS.grok });
+    const temporary: MenuItem = { label: convoText('convo.newMenu.temporary'), icon: 'circle', run: onPane(() => { openNewChat(true); focusComposer(); }) };
+    if (temporaryChatBlock()) temporary.disabled = convoText('convo.newMenu.temporaryBlocked', { engine: ENGINE_LABELS.grok });
     else {
       temporary.shortcut = convoText('convo.newMenu.temporaryNote');
       if (window.lair.remote.mode === 'remote') temporary.hint = convoText('convo.newMenu.temporaryNoteRemote');
@@ -52,8 +54,8 @@ export function newOpenGroups(pane: Pane, anchor: HTMLElement): MenuItem[][] {
       icon: 'tag',
       disabled: folderMissing(issuePath) ? convoText('convo.newMenu.folderMissing') : undefined,
       run: onPane(() => {
-        // Focus the target pane first since issues start a new conversation in the focused pane.
-        if (app.focusedId !== pane.id) focusPane(pane);
+        // Focus the target pane first since the picker continues in the focused chat when its folder matches.
+        if (!isFocusedPane(pane)) focusPane(pane);
         openIssuePicker(issuePath, anchor, issueGithub);
       }),
     });
@@ -101,7 +103,7 @@ onInputOpenChange(() => {
   if (!open) return;
   closeContextMenu();
   current = null;
-  if (open.anchor.isConnected && app.panes.includes(open.pane)) toggleNewOpenMenu(open.anchor, open.pane);
+  if (open.anchor.isConnected && livePane(open.pane)) toggleNewOpenMenu(open.anchor, open.pane);
 });
 
 // Open on right-click only in empty new conversation panes. Exclude loading and error placeholders sharing .pane-placeholder and terminal panes.

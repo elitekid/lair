@@ -20,7 +20,7 @@ import { projectViewMenuGroups } from './project-view.js';
 import { enterWorkspace, folderMissing, openProjectRules, unregister } from './projects.js';
 import { createFolder, folderHeaderInfo, folderSlot, historyScopeInfo, moveFolderStep, newChatInFolder, relinkFolder, removeFolder, renameFolder, setHistoryScope } from './sidebar.js';
 import { isHistoryCollapsed, isWorkingExpanded, setDockCollapsed, setHistoryCollapsed, setWorkingExpanded } from './sidebar-fold.js';
-import { app, metadataBlocked, showNewChat } from './state.js';
+import { app, metadataBlocked, openNewChat } from './state.js';
 import { inputBlockReason, inputOpen, remoteGuestWindow } from './view-only.js';
 import { refreshTransferPeers, transferFolderMenuGroup } from './transfer-menu.js';
 import { worktreeOf } from './worktree-ui.js';
@@ -91,7 +91,7 @@ function listBlankGroups(): MenuGroup[] | null {
     main.push({
       label: convoText('convo.newMenu.chat'), icon: 'plus', shortcut: KEYS.newChat || undefined,
       disabled: app.creating || app.backendUnavailable ? contextText('contextMenu.blocked.busy') : undefined,
-      run: () => { showNewChat(); focusComposer(); },
+      run: () => { openNewChat(); focusComposer(); },
     });
     main.push({ label: `${sidebarText('sidebar.folder.newTitle')}…`, icon: 'folder', disabled: inputOpen() ? undefined : inputBlockReason(), run: () => { void createFolder(); } });
   }

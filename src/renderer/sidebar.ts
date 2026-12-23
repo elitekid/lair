@@ -38,7 +38,7 @@ import {
 import { applyPanelWidth, panelWidthBounds, resetPanelWidth, scheduleWidthSeparatorSync, wireWidthDrag } from './right-split.js';
 import { hostScoped } from './storage-scope.js';
 import {
-  allPanes, app, drafts, focusPane, focusedPane, byListOrder, listedSessions, metadata, editSessions, metadataBlocked, openSession, paneFolder, paneSession, paneShowing, paneTargetSession, refreshAllAfter, runningCompaction, setSearch, setSidebarOpen, showNewChatInFolder, swapPanes, temporarySessions, type Pane,
+  allPanes, app, drafts, focusPane, focusedPane, byListOrder, listedSessions, metadata, editSessions, metadataBlocked, openSession, paneFolder, paneSession, paneShowing, paneTargetSession, refreshAllAfter, runningCompaction, setSearch, setSidebarOpen, openNewChat, swapPanes, temporarySessions, type Pane,
 } from './state.js';
 import { endTemporary } from './temporary-end.js';
 import { modelLabel } from './model-picker.js';
@@ -2834,7 +2834,7 @@ export async function newChatInFolder(folder: SessionFolder) {
     if (!linked) return;
     path = linked;
   }
-  showNewChatInFolder({ folderId: folder.id, path });
+  openNewChat(false, { dest: { folderId: folder.id, path } });
   setSidebar(false);
   focusCurrentPane();
 }
