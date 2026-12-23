@@ -72,7 +72,10 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     for (const session of sessions) {
       const facts = unreadFacts(session);
       if (!facts || covers?.(session)) continue;
-      read.set(facts, turnFilesOf(session));
+      const files = turnFilesOf(session);
+      read.set(facts, files);
+      // Looking up an original can read its conversation. Do it here, where other requests get their turn, so the answer is at hand when merging.
+      for (const turn of files.files) deps.copyKept(turn);
       if (performance.now() - mark < READ_MS) continue;
       await new Promise(resolve => setImmediate(resolve));
       mark = performance.now();
