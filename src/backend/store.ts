@@ -35,6 +35,7 @@ export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
+import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
 import * as checkpoints from './store-native-checkpoints';
 import * as settings from './store-native-settings';
 import * as notes from './store-native-notes';
@@ -355,6 +356,11 @@ export class SessionStore {
     this.automation = createAutomationTables(this.db);
     this.actions = createActionStore(this.db);
     this.transfer = createTransferTables(this.db);
+    this.outcomeCleanup = createOutcomeCleanup({
+      directory: this.outcomeDirectory, walPath: join(directory, 'lair.sqlite-wal'),
+      finishedTurn: (sessionId, turnId) => loading.finishedTurn(this.db, sessionId, turnId),
+      matches: (raw, sessionId, turn) => saving.outcomeMatches(this.db, raw, sessionId, turn),
+    });
     this.state = {
       temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
       removed: this.removed, removedFavorites: this.removedFavorites, removedSummaries: this.removedSummaries,
@@ -366,6 +372,7 @@ export class SessionStore {
       fillDetails: (session, turns) => this.fillDetails(session, turns),
       filledText: (session, position) => loading.filledText(this.db, this.state, session, position),
       forget: id => this.forget(id), syncOutcomeDirectory: () => this.syncOutcomeDirectory(),
+      outcomeSettled: path => this.outcomeCleanup.settled(path),
       readFolders: () => this.readFolders(), save: session => this.save(session),
       saveTurn: (session, id, recovery) => this.saveTurn(session, id, recovery),
       saveHead: (session, fresh) => this.saveHead(session, fresh),
@@ -388,6 +395,9 @@ export class SessionStore {
   /** Return command output paths pruned during reads once. The caller deletes them. */
   takeStaleOutputFiles(): string[] { return staleOutputFiles.splice(0); }
   takeDroppedWriteIds(): string[] { return droppedWriteIds.splice(0); }
+  private readonly outcomeCleanup: OutcomeCleanup;
+  sweepOutcomes(closing: () => boolean): Promise<void> { return this.outcomeCleanup.sweep(closing); }
+  holdOutcomes(): () => void { return this.outcomeCleanup.hold(); }
   private syncOutcomeDirectory(): void {
     // Windows lacks directory handle fsync. Retain file fsync and SQLite FULL.
     if (process.platform === 'win32') return;
@@ -402,7 +412,7 @@ export class SessionStore {
     return backupStore.compactAfterBulkMigration(this.db, this.directory, BULK_MIGRATION_FORMAT, versionBefore, onStart);
   }
   private stopTurnIndex(): void { loading.stopTurnIndex(this.db, this.state); }
-  close(): void { this.stopTurnIndex(); backupStore.close(this.db); }
+  close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); backupStore.close(this.db); }
   snapshotTo(path: string): boolean { return backupStore.snapshotTo(this.db, this.directory, path); }
   health() { return backupStore.health(this.db, this.directory); }
   relocateProjectRows(input: RelocateRowsInput): void { places.relocateRows(this.db, this.state, input); }

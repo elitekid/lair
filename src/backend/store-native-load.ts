@@ -100,6 +100,16 @@ export function checkpointWrite(db: SessionDb, item: Record<string, unknown>): b
   return result.code === 0 || result.code === 1;
 }
 
+/** The turn SQLite holds in full, or undefined when it is absent or can still take an archived result. */
+export function finishedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
+  const [, , record, detail] = arrayStatement(db, 'slDetailsById', sessionId, [turnId]);
+  if (record === undefined) return;
+  const turn = JSON.parse(record) as Turn;
+  if (OUTCOME_OPEN.has(turn.status)) return;
+  const { delivery, ...rest } = JSON.parse(detail) as Partial<Turn>;
+  return { ...turn, ...rest, ...(turn.delivery && delivery ? { delivery: { ...turn.delivery, ...delivery } } : {}) };
+}
+
 /** Request states that slOutcome can replace with an archived result. */
 const OUTCOME_OPEN: ReadonlySet<Turn['status']> = new Set(['running', 'waiting-approval', 'stopping', 'unknown']);
 

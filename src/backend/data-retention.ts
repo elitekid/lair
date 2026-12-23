@@ -32,6 +32,8 @@ export interface RetentionDeps {
     takeDroppedWriteIds(): Iterable<string>;
     /** Check for remaining checkpoints before deleting an unapplied copy. */
     readCheckpoint(id: string): unknown;
+    /** Queue leftover result files that SQLite already holds. */
+    sweepOutcomes(closing: () => boolean): Promise<void>;
   };
   closing(): boolean;
   writeRunActive(): boolean;
@@ -289,6 +291,7 @@ export function createDataRetention(deps: RetentionDeps): DataRetention {
           logLine('backend', /* i18n-keep: app log */ `앱 데이터 정리: 끝난 작업트리 기록 ${count}개`);
           deps.changed();
         },
+        () => deps.store.sweepOutcomes(deps.closing),
         () => pruneClaudeTranscripts(deps, report, Date.now()),
         () => pruneCodexRollouts(deps, report, Date.now()),
       ];

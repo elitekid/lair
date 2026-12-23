@@ -184,8 +184,12 @@ async function copyTree(sourceRoot: string, targetRoot: string, backupRoot: stri
     const target = join(targetRoot, entry.name);
     if (entry.isDirectory()) await copyTree(source, target, backupRoot, files, job);
     else if (entry.isFile()) {
-      const copied = await copyFile(source, target, job);
-      files.push({ path: relative(backupRoot, target).split(sep).join('/'), ...copied });
+      const copied = await copyFile(source, target, job).catch(error => {
+        // One removal already under way when the backup started can finish now. SQLite held that result before it was copied.
+        if (error?.code === 'ENOENT' && error.path === source && relative(backupRoot, targetRoot) === 'outcomes') return;
+        throw error;
+      });
+      if (copied) files.push({ path: relative(backupRoot, target).split(sep).join('/'), ...copied });
     }
   }
   await syncDirectory(targetRoot);
@@ -290,7 +294,9 @@ export async function createRecordsBackup(store: SessionStore, destination: stri
     // Capture the real path, dev and ino to verify folder identity immediately before deletion.
     const made = await lstat(folder);
     identity = { dev: made.dev, ino: made.ino };
-    const result = await fillBackup(store, dataDirectory, parent, folder, job, updateJob);
+    // The database copy can hold a running turn whose answer is only in its result file.
+    const release = store.holdOutcomes();
+    const result = await fillBackup(store, dataDirectory, parent, folder, job, updateJob).finally(release);
     // Never report success after the 15-second deadline. Retirement already reported an unknown outcome.
     if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredFinished'));
     job?.finish('done');

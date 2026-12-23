@@ -1,4 +1,4 @@
-import { archivedOutcome, deferReplies, recordText } from './store-native-load';
+import { archivedOutcome, deferReplies, finishedTurn, recordText } from './store-native-load';
 import { sqliteError, type SessionDb } from './store-native';
 import { type Session, type Turn, type EngineId, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
@@ -39,6 +39,7 @@ export interface SaveState {
   filledText(session: Session, position: number): string;
   forget(id: string): void;
   syncOutcomeDirectory(): void;
+  outcomeSettled(path: string): void;
 }
 
 function check<T extends Pick<Result, 'code' | 'value' | 'message' | 'draft'>>(r: T): T {
@@ -537,6 +538,17 @@ function sameOutcome(db: SessionDb, a: unknown, b: unknown): boolean {
   return check(swNative().swSameOutcome(db, [JSON.stringify(a ?? null), JSON.stringify(b ?? null)])).value === 1;
 }
 
+/** Whether an archived result file holds exactly this stored turn. */
+export function outcomeMatches(db: SessionDb, raw: string, sessionId: string, turn: Turn): boolean {
+  const outcome = archivedOutcome(db, raw);
+  return outcome.sessionId === sessionId && sameOutcome(db, outcome.turn, turn);
+}
+
+/** Fields that identify one received result. Later saves can add notices to the same turn. */
+function resultOf(turn: Turn) {
+  return { attemptId: turn.attemptId, engineTurnId: turn.engineTurnId, status: turn.status, completedAt: turn.completedAt, reply: turn.reply, usage: turn.usage };
+}
+
 export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Turn, receipt?: { hostId: string; requestId: string } | Array<{ hostId: string; requestId: string }>): void {
   const temporarySession = ctx.isTemporary(session.id);
   if (temporarySession) ctx.refuseEndedTemporary(session.id);
@@ -570,6 +582,11 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
       throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
     }
   } else {
+    // The file is removed once SQLite holds the result, so compare a repeated save with the stored turn.
+    const kept = finishedTurn(db, session.id, turn.id);
+    if (kept && !sameOutcome(db, resultOf(kept), resultOf(outcome.turn))) {
+      throw new WireError(wire('wireRecords.store.resultAlreadyKept'), '같은 요청 번호에 다른 결과가 이미 보관돼 있어. 기존 결과는 덮어쓰지 않았어.');
+    }
     // Retain failed temporary files as evidence. Use a different name for the next retry.
     const temporary = `${path}.${randomUUID()}.pending`;
     const fd = openSync(temporary, 'wx', 0o600);
@@ -586,4 +603,5 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   if (receipt) for (const item of Array.isArray(receipt) ? receipt : [receipt]) completeReceiptInTx(db, rows, item.hostId, item.requestId, turn.id);
   writeSession(db, ctx, session, false, undefined, rows);
   commitSessions(db, ctx, rows, () => swNative().swFinish(db, rows.complete, ...rows.sessionValues()));
+  ctx.outcomeSettled(path);
 }
