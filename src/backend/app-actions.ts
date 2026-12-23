@@ -12,7 +12,7 @@ import { AUTO_OUTPUT_HEAD_CHARS, type AutoGapRow } from './store-automation';
 import { drawCardParts } from './app-action-change';
 import type { AppActionBridgeMessage, AppActionCall, AppActionDisplay, AppActionDisplayEffect, AppActionOutcome, AppActionReply } from '../shared/app-action-wire';
 import { APP_ACTION_CHANNELS, APP_ACTION_FAIL_CODES, APP_ACTION_CHAIN_EXTEND, APP_ACTION_CHAIN_LIMIT, APP_ACTION_DUP_WINDOW_MS, APP_ACTION_PLAN_MAX_BYTES, APP_ACTION_PLAN_MAX_STEPS, APP_ACTION_RECORDS_PER_TURN, SCREEN_COMMAND_ARGS_MAX_BYTES, SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_PREVIEW_ARG } from '../shared/app-action-wire';
-import { ENGINE_LABELS, type AppActionPlanCard, type AppActionRecord, type Approval, type ApprovalMode, type EngineId, type SentFrom, type SentFromRoot, type Session, type Turn, type WorktreeMergePreview } from '../shared/contracts';
+import { ENGINE_LABELS, type AppActionPlanCard, type AppActionRecord, type Approval, type ApprovalMode, type EngineId, type SentFrom, type SentFromRoot, type Session, type SessionParent, type Turn, type WorktreeMergePreview } from '../shared/contracts';
 import { APPROVAL_RANK, REMOTE_AI_TITLE_MAX } from '../shared/core-types';
 import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
 import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
@@ -214,7 +214,7 @@ const SHELL_NAMES: ReadonlySet<string> = new Set(SHELL_ACTIONS);
 /** Exempt reversible pairs and reads such as list-restore-leftovers from irreversible name matches. */
 const REVERSIBLE_PAIR: ReadonlySet<string> = new Set(['boards.board-delete-cards', 'boards.board-restore-cards', 'app.list-restore-leftovers', 'app.records-restore-inspect']);
 /** Strip model-supplied gate and origin fields. The main process derives origin, the channel and kind determine kind, and obsolete allowParent is ignored. */
-const STRIPPED_ARGS: ReadonlySet<string> = new Set(['by', 'byDevice', 'byFrom', 'remote', 'actor', 'sentFrom', 'kind', 'appAction', 'tempVisible', 'noApprovalMode', 'noElicitation', 'allowParent', 'planStepToken', 'budgetSize', 'omitMissingFolders']);
+const STRIPPED_ARGS: ReadonlySet<string> = new Set(['by', 'byDevice', 'byFrom', 'remote', 'actor', 'sentFrom', 'kind', 'appAction', 'tempVisible', 'noApprovalMode', 'noElicitation', 'allowParent', 'planStepToken', 'budgetSize', 'omitMissingFolders', 'parentRole']);
 /**
  * Actions that start AI requests in this or another chat or edit queued text.
  * Apply chain counts, destination and duplicate checks and attach AI sentFrom. Include request.branch-create only with an initial prompt.
@@ -1798,8 +1798,9 @@ export class AppActionRunner {
    * Check enablement and request status, validate the name and arguments, fill defaults, then check closure and AI permission changes.
    * Validate destination, chain and duplicates before approval. Recheck after waiting, dispatch to the main process, then classify and record.
    * On rejection skip execution, return a brief reason and log activity with ok:false. runPlan prechecks each step in the same order.
+   * Only the app passes parentRole, to mark the conversation it creates for delegated screen work.
    */
-  async run(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+  async run(session: Session, turn: Turn, input: Record<string, unknown>, signal: AbortSignal, parentRole?: SessionParent['role']): Promise<ToolResult> {
     const language = this.host.engineLanguageOf(session);
     const textLanguage = this.host.textLanguageOf(session);
     const { note, refuse, ended, off } = this.reporters(session, turn, language);
@@ -2042,7 +2043,7 @@ export class AppActionRunner {
 
     // Dispatch to the main process and await a matching ID. Missing channels were rejected earlier.
     // Only reads from unknown origins in old records reach this point. Run them locally since they cannot increase permissions.
-    const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind, args: { ...stripCreateExtras(entry.name, pin ? { ...args, ...pin } : args), ...(previewedScreen ? { [SCREEN_PREVIEW_ARG]: previewedScreen } : {}), ...(approvedRevoke ? { approved: approvedRevoke } : {}) }, sentFrom: claim.sentFrom ?? { via: 'local' },
+    const call: AppActionCall = { id: randomUUID(), sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind, args: { ...stripCreateExtras(entry.name, pin ? { ...args, ...pin } : args), ...(previewedScreen ? { [SCREEN_PREVIEW_ARG]: previewedScreen } : {}), ...(approvedRevoke ? { approved: approvedRevoke } : {}), ...(parentRole ? { parentRole } : {}) }, sentFrom: claim.sentFrom ?? { via: 'local' },
       ...(entry.channel === 'screen' && (previewedScreen ? previewUnattended : unattendedScreen(turn)) ? { unattended: true as const } : {}) };
     const summaryId = typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : session.id;
     const stopWasRunning = entry.name === 'request.stop' && hadRunningTurn(this.host.session(summaryId));

@@ -6,7 +6,7 @@ import type { ApprovalMode, Project, WorktreeRecord, ChildResult, ChildResultKin
 import { engineText, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import { WireError, wire, wireLocal, type WireText } from '../shared/i18n/wire';
-import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
+import { SUB_SESSION_LIMITS, type CreateSessionParent } from '../shared/sub-session-types';
 import { autoApproves } from './session-approval';
 import { narrowerApproval } from './app-actions';
 import { hasOpenWait } from './browser-wait';
@@ -535,16 +535,30 @@ export function childrenOf(parentId: string, deps: Pick<SubSessionDeps, 'session
   return deps.sessions().filter(session => session.parent?.sessionId === parentId && !session.temporary);
 }
 
+/** Delegated screen work of this conversation, with the screen work below it. It goes to the trash and comes back with the conversation. */
+export function screenWorkOf(parentId: string, childLinks: (parentId: string) => Iterable<Session>): Session[] {
+  const found = new Map<string, Session>();
+  const add = (id: string) => {
+    for (const child of childLinks(id)) {
+      if (child.parent?.role !== 'screen' || child.id === parentId || found.has(child.id)) continue;
+      found.set(child.id, child);
+      add(child.id);
+    }
+  };
+  add(parentId);
+  return [...found.values()];
+}
+
 /**
  * Resolve a new session's parent field. Return undefined without a parent ID. Throw a localized keyed error for missing parents or temporary parents or children.
  * New sessions cannot create cycles because they have no children yet. Depth is unlimited.
  */
-export function parentLinkFor(request: { parentSessionId?: string; parentBy?: 'ai' }, now: string, deps: SubSessionDeps): SessionParent | undefined {
+export function parentLinkFor(request: CreateSessionParent, now: string, deps: SubSessionDeps): SessionParent | undefined {
   if (request.parentSessionId === undefined) return undefined;
   const parent = deps.session(request.parentSessionId);
   if (!parent) throw new WireError(wire('wireWork.request.parentMissing'), '부모 대화를 찾을 수 없어.');
   if (parent.temporary) throw parentUnavailable();
-  return { sessionId: parent.id, createdAt: now, by: request.parentBy ?? 'user' };
+  return { sessionId: parent.id, createdAt: now, by: request.parentBy ?? 'user', ...(request.parentRole ? { role: request.parentRole } : {}) };
 }
 
 /** Maximum hops through nested worktrees. */

@@ -48,7 +48,7 @@ import { workGroup } from './work-line.js';
 import { versionFolder } from './version-folder.js';
 import { t as resultI18n } from '../shared/i18n/result.js';
 import { syncWorkLine, workStatusEls } from './work-status.js';
-import { attachProgress, progressKey, reportedChildren } from './work-delegation-line.js';
+import { attachProgress, progressKey, reportedChildren, screenWork, screenWorkCard } from './work-delegation-line.js';
 import { changedFilesList, filesPartial, listedPaths } from './work-files.js';
 import { closeContextMenuIfDetached, closeContextMenuIn, contextMenuTarget, openContextMenuFor, registerContextMenu } from './context-menu.js';
 import { bindTurnPark, parkedTurns, reviveTurns, turnsPlaced } from './turn-park.js';
@@ -2196,9 +2196,13 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   const nextNow = nextView ? JSON.stringify([nextView, app.sending.has(session.id), app.pending.has(session.id)]) : '';
   // import-card.ts supplies continuation state only for imported last requests outside history. Use a constant empty string otherwise to avoid unrelated redraws.
   const cardNow = pane.anchor ? '' : importCardKey(session);
+  // Children are not part of the session, so their rows need a key of their own. Stopping state changes the button.
+  const screens = screenWork(session, id => turnIdsOf(pane, session).includes(id), detailNow === 'simple');
+  const screensNow = screens ? JSON.stringify([...screens].map(([id, rows]) => [id, rows.map(({ id: rowId, title, who, state, status, since, child }) =>
+    [rowId, title, who, state, status, since, child!.stop, app.stopping.has(child!.sessionId)])])) : '';
   const inputsNow = (): unknown[] => [session, pane.turnLimit, pane.anchor, pane.anchorRecords, pane.olderTurnIds, pane.expandedRestart, pane.documents, session.turns, session.turns.length,
     session.queue, session.compactions, session.relocations, session.restores, session.delegations, session.childResults, shared, restoreBusyNow, delegationBusyNow, detailNow, proposalsNow,
-    respondingNow, approvalErrorsNow, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow];
+    respondingNow, approvalErrorsNow, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow, screensNow];
   // Capture previously rendered session state before overwriting renderedInputs below.
   const previousSession = pane.renderedInputs?.[0] as Session | undefined;
   if (!changedSession && pane.renderedKey && pane.renderedInputs) {
@@ -2237,7 +2241,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   const key = JSON.stringify([shared, hidden, after, folded, foldedDay, anchor ? anchor.map(turn => turn.id) : [pane.turnLimit, shown, session.queue], anchor ? pane.anchorRecords : null, session.compactions,
     session.relocations, session.restores, restoreBusyNow, session.delegations, session.childResults?.map(r => [r.id, r.kind, r.deliveredTurnId, r.droppedAt]), delegationBusyNow, detailNow, proposalsNow, respondingNow, approvalErrorsNow,
     // Refresh attachment chips even on completed or stopped requests when reading finishes later.
-    pane.documents ? shown.flatMap(turn => turn.attachments ?? []).map(item => pane.documents?.[item.id]) : null, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow, session.budget?.card ?? null]);
+    pane.documents ? shown.flatMap(turn => turn.attachments ?? []).map(item => pane.documents?.[item.id]) : null, expansionNow, startNow, nextNow, accountsNow, renderDay, cardNow, screensNow, session.budget?.card ?? null]);
   if (key === pane.renderedKey) { pane.renderedInputs = inputsNow(); return; }
   // Forced redraws with cleared keys also rebuild request fragments, including result card actions.
   if (!pane.renderedKey || changedSession) { pane.turnNodes.clear(); pane.rowNodes.clear(); }
@@ -2322,6 +2326,8 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
         item.querySelectorAll<HTMLElement>('[data-act="read"]').forEach(paintReadButton);
       }
     }
+    const placed = screens?.get(turn.id);
+    if (placed) row(`screen-work:${turn.id}`, JSON.stringify([shared, screensNow]), () => screenWorkCard(placed, startDelegationTicker));
     for (const item of moves.get(turn.id) ?? []) row(`relocation:${item.id}`, JSON.stringify(item), () => relocationRow(item));
     for (const item of restores.get(turn.id) ?? []) row(`restore:${item.id}`, JSON.stringify([item, restoreBusy(session.id), app.backendUnavailable, app.restarting]), () => restoreRow(session, item));
   }
@@ -2334,6 +2340,8 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
     // Group direct user delegations without matching requests at session end using the same approval, stop, results and retry cards.
     const direct = directDelegationsOf(session);
     if (direct.length) row('delegations:direct', JSON.stringify([shared, delegationKey(session, direct)]), () => directDelegationCards(session, direct)[0]);
+    const loose = screens?.get('');
+    if (loose) row('screen-work:', JSON.stringify([shared, screensNow]), () => screenWorkCard(loose, startDelegationTicker));
     // Show pending requests only in the queue below.
     if (nextView) row(`settings-next:${session.id}`, JSON.stringify([shared, nextNow]), () => settingsNextBlock(pane, session, nextView));
     // Show continuation only while the last request is imported. A new request clears cardNow. Key by last request, target, summary state and plan time. Read folder data only when rebuilding.

@@ -9,11 +9,25 @@ import type { ApprovalMode, SentFromRoot } from './core-types';
 export const SUB_SESSION_LIMITS = { running: 3, runningMin: 1, runningMax: 8 } as const;
 
 /** Child fields. reportedTurnId tracks the last request reported to the parent for deduplication and startup recovery. */
-export type SessionParent = { sessionId: string; createdAt: string; by: 'ai' | 'user'; reportedTurnId?: string; reportedAt?: string };
+export type SessionParent = { sessionId: string; createdAt: string; by: 'ai' | 'user'; reportedTurnId?: string; reportedAt?: string;
+  /** Made by a delegation of screen work. The parent shows it as a card and takes it along to the trash. */
+  role?: 'screen' };
+
+/** Parent fields of a create-session request. */
+export interface CreateSessionParent {
+  /** Parent chat ID. AI may supply only its own chat ID. */
+  parentSessionId?: string;
+  /** Set by the gateway: 'ai' for requests from an AI app action, absent for people. @gatewayOnly */
+  parentBy?: 'ai';
+  /** Set by the gateway for delegated screen work. @gatewayOnly */
+  parentRole?: 'screen';
+}
 
 export interface SessionParentSummary {
   /** Parent session ID for children, omitted if the parent is outside the current list. */
   parentId?: string;
+  /** The parent delegated this chat as screen work. Set only together with parentId. */
+  parentRole?: 'screen';
   /** Parent request that sent the last instruction directly and the child request that received it. */
   parentTurnId?: string;
   childTurnId?: string;

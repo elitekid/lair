@@ -54,7 +54,7 @@ import { graphRowSvg, graphWidth, layoutGraph } from './history-graph.js';
 import { t as changesText } from '../shared/i18n/changes.js';
 import { basename, type DateBucketCode, DATE_BUCKET_ORDER, dateBucket, dateBucketLabel, escapeHtml, formatElapsed, formatRelativeTime, messageOf, node } from './util.js';
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
-import { hasBrowserWait } from './sub-session-strip.js';
+import { rowWait } from './sub-session-strip.js';
 import { attachableParentIds, buildSubTree, type SubTree, hasScatteredSubs, moveBusyReason, scatteredParentIds, setParent, summaryIndex } from './sub-sessions.js';
 
 const COLLAPSE_KEY = hostScoped('lair-collapsed-folders');
@@ -244,7 +244,9 @@ function activityOf(summary: SessionSummary): { text: string; tone: string; dot?
     default: break;
   }
   // Waiting for the user to return a browser tab uses the approval attention dot. Running states already returned above.
-  if (hasBrowserWait(summary.id)) return { text: sidebarText('sidebar.row.browserWait'), tone: 'attention', dot: 'warn' };
+  // Delegated screen work has no row of its own, so its parent shows that it waits.
+  const waiting = rowWait(summary.id);
+  if (waiting) return { text: waiting, tone: 'attention', dot: 'warn' };
   // Background delegation status
   if (summary.delegating) {
     return { text: delegationText(summary), held: summary.held ? sidebarText('sidebar.row.held', { n: summary.held }) : undefined, tone: 'busy',
@@ -888,14 +890,14 @@ function temporaryBlocks(): Block[] {
   // Include any new temporaryRow inputs in this content key too.
   return labeledBody('temp', sidebarText('sidebar.temp.group'), rows.map(summary => ({
     key: `temp:${summary.id}`,
-    content: JSON.stringify([summary, modelLabel(engineOf(summary), summary.model), terminalPart(summary), uiLanguage(), hasBrowserWait(summary.id)]),
+    content: JSON.stringify([summary, modelLabel(engineOf(summary), summary.model), terminalPart(summary), uiLanguage(), rowWait(summary.id)]),
     make: () => temporaryRow(summary),
   })));
 }
 
 /** Temporary row appearance key. Redraw the list when rows change. */
 function temporaryShape() {
-  return temporarySessions().map(summary => [summary.id, summary.model, summary.engine, summary.status, summary.compacting, summary.queued, summary.updatedAt, hasBrowserWait(summary.id), summary.unreadOutcome?.answerOnly]);
+  return temporarySessions().map(summary => [summary.id, summary.model, summary.engine, summary.status, summary.compacting, summary.queued, summary.updatedAt, rowWait(summary.id), summary.unreadOutcome?.answerOnly]);
 }
 
 /** Expanded branch groups by rootId. Collapsed groups show only the most recently used conversation. */
@@ -948,7 +950,7 @@ function terminalPart(summary: SessionSummary) {
 
 // Delta restoration reuses summary objects. Compare non-summary values separately.
 const rowKeys = new WeakMap<SessionSummary, {
-  context: number; tag: string | null; schedule: string; waiting: boolean;
+  context: number; tag: string | null; schedule: string; waiting: string;
   level?: number; depth?: number; noChip: boolean; content: string;
 }>();
 let rowContext = '';
@@ -966,7 +968,7 @@ let rowRevision = 0;
 function rowContent(summary: SessionSummary, extra: { shadow?: boolean; child?: boolean; chip?: ChipSpec | null; elapsed?: boolean; grace?: boolean; sub?: SubSpec; noChip?: boolean }) {
   // Always read dynamic card, shadow, terminal and branch group properties.
   const reusable = !extra.chip && !extra.child && !extra.shadow && !summary.terminal && extra.elapsed === undefined;
-  const tag = tagKey(tagOf(summary.tagId)), schedule = scheduleMarkKey(summary), waiting = hasBrowserWait(summary.id);
+  const tag = tagKey(tagOf(summary.tagId)), schedule = scheduleMarkKey(summary), waiting = rowWait(summary.id);
   const level = extra.sub?.level, depth = extra.sub?.depth, noChip = Boolean(extra.noChip);
   const prior = reusable && rowKeys.get(summary);
   if (prior && prior.context === rowRevision && prior.tag === tag
@@ -1394,6 +1396,12 @@ export function setDrawnFolderCollapsed(key: string, now: boolean): 'missing' | 
   return setFolderSectionCollapsed(section, header, key, now, true);
 }
 
+/** Conversations with a sidebar row. Delegated screen work is a card in its parent, so only a search lists it. */
+function rowSessions(): SessionSummary[] {
+  const sessions = listedSessions();
+  return app.search.trim() ? sessions : sessions.filter(item => item.parentRole !== 'screen');
+}
+
 /** One AI-readable collapse group entry. key matches the future data-folder-key. */
 export interface FolderFoldRow { key: string; label: string; collapsed: boolean; count: number }
 
@@ -1406,7 +1414,7 @@ export function folderFoldRows(): FolderFoldRow[] {
   const snapshot = app.snapshot;
   if (!snapshot || app.search.trim()) return [];
   if (projectListShowing()) return projectGroupFoldRows();
-  const all = listedSessions();
+  const all = rowSessions();
   const scope = scopeProject();
   const sessions = scope ? all.filter(inScope) : all;
   // Use the same definitions as listBlocks (sessionFoldGroups and isActiveShadow in sidebar-list-model.ts).
@@ -1689,7 +1697,7 @@ function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: Se
   return JSON.stringify([hasSnapshot, listRevision, rowRevision, terminals, shells, [...collapsed], [...expandedBundles], folders, outside, search,
     // Shared tag name or color changes redraw matching pills. Include only each conversation's tag display key per row instead of the full tag array.
     // Include pending tab returns from outstanding actions separately so closing a tab triggers row comparison even with an unchanged summary.
-    sessions.map(summary => [dateBucket(summary.createdAt || summary.updatedAt), isWorking(summary) && cardElapsed(summary) > 0, scheduleMarkKey(summary), tagKey(tagOf(summary.tagId)), hasBrowserWait(summary.id)]),
+    sessions.map(summary => [dateBucket(summary.createdAt || summary.updatedAt), isWorking(summary) && cardElapsed(summary) > 0, scheduleMarkKey(summary), tagKey(tagOf(summary.tagId)), rowWait(summary.id)]),
     // Search results omit active cards, so grace changes need no rebuild.
     query ? 0 : [...delegGrace.keys()].sort(), isWorkingExpanded()]);
 }
@@ -2153,7 +2161,7 @@ export function renderSidebar() {
   renderPaneDock();
   const list = document.getElementById('session-list')!;
   const snapshot = app.snapshot;
-  const all = listedSessions();
+  const all = rowSessions();
   // Build the ID-to-summary Map for menu providers here and reuse it for unchanged lists.
   // Also build the set of parents with scattered children once for the gather children menu.
   if (snapshot) { summaryIndex(snapshot.sessions); scatteredParentIds(snapshot.sessions); }

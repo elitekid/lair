@@ -1,22 +1,25 @@
 // Compact per-request list. Render only status and title in the body and fetch cards and child history on selection.
 import type { ChildResult, Delegation, Session, SessionSummary, Turn } from '../shared/contracts.js';
 import { t } from '../shared/i18n/convo.js';
+import { t as resultText } from '../shared/i18n/result.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { fileKind } from '../shared/file-types.js';
 import { active, app, followChatLink, paneSession, type Pane } from './state.js';
-import { childIndex, chipState, subRunning } from './sub-session-strip.js';
+import { childIndex, chipState, stopSubSession, subRunning } from './sub-session-strip.js';
+import { summaryIndex } from './sub-sessions.js';
+import { inputOpen } from './view-only.js';
 import { basename, formatElapsed, messageOf, node } from './util.js';
 import { closeContextMenuIn, registerContextMenu, isContextMenuOpen } from './context-menu.js';
 import { lazyThumb } from './attach-preview.js';
 import type { ReplyFilesDeps } from './reply-files.js';
 import { viewedImagesRow, type ViewedDeps } from './work-viewed.js';
 
-type Kind = 'child' | 'delegate' | 'command';
+type Kind = 'child' | 'screen' | 'delegate' | 'command';
 type State = 'attention' | 'running' | 'done' | 'wait';
 interface Row {
   id: string; kind: Kind; title: string; state: State; status: string; who?: string;
   approval?: () => HTMLElement;
-  child?: { sessionId: string; turnId: string; updatedAt: string; live: boolean };
+  child?: { sessionId: string; turnId: string; updatedAt: string; live: boolean; stop?: boolean };
   nested?: boolean; wait?: boolean; since?: string; pending?: boolean; delegationId?: string; detail?: (root: HTMLElement) => void;
 }
 interface Actions extends ViewedDeps {
@@ -133,12 +136,15 @@ export function reportedChildren(session: Session, turn: Turn) {
   return byTurn.get(turn.id);
 }
 
+/** Delegated screen work gets its own kind name and a stop button. Other children keep theirs. */
+const childKind = (child?: SessionSummary): Kind => child?.parentRole === 'screen' ? 'screen' : 'child';
+
 function reportedRow(result: ChildResult): Row {
   const wait = !result.deliveredTurnId && !result.droppedAt;
   const failed = result.kind === 'failed' || result.kind === 'unknown';
   const status = failed ? label('failed') : result.kind === 'stopped' ? label('stopped') : label('done');
   return {
-    id: 'child:' + result.childSessionId + ':' + result.childTurnId, kind: 'child', title: result.childTitle,
+    id: 'child:' + result.childSessionId + ':' + result.childTurnId, kind: childKind(summaryIndex(app.snapshot?.sessions ?? []).get(result.childSessionId)), title: result.childTitle,
     child: { sessionId: result.childSessionId, turnId: result.childTurnId, updatedAt: result.createdAt, live: false },
     state: failed ? 'attention' : 'done', wait, pending: failed && wait, status: status + (wait ? ' · ' + label('wait') : ''),
   };
@@ -149,12 +155,24 @@ function childRow(child: SessionSummary, nested: boolean): Row {
   const state = info.dot === 'sdot-warn' || info.dot === 'sdot-danger' ? 'attention'
     : subRunning(child) || child.queued || child.delegating ? 'running' : 'done';
   return {
-    id: 'child:' + child.id + ':' + child.childTurnId, kind: 'child', title: child.title, state, nested,
+    id: 'child:' + child.id + ':' + child.childTurnId, kind: childKind(child), title: child.title, state, nested,
     child: { sessionId: child.id, turnId: child.childTurnId!, updatedAt: child.updatedAt,
-      live: state === 'running' || info.dot === 'sdot-warn' },
+      live: state === 'running' || info.dot === 'sdot-warn',
+      stop: child.parentRole === 'screen' && (subRunning(child) || child.status === 'waiting-approval') },
     who: child.delegating ? label('delegate') + ' ' + child.delegating : undefined,
     status: info.text, since: child.workingSince, pending: state === 'attention',
   };
+}
+
+function stopButton(sessionId: string) {
+  const el = button('', () => { void stopSubSession(sessionId); el.disabled = true; el.textContent = resultText('result.deleg.stopping'); });
+  const sync = (on?: boolean) => {
+    const stopping = app.stopping.has(sessionId);
+    el.hidden = !on;
+    el.disabled = stopping || app.backendUnavailable || !inputOpen();
+    el.textContent = resultText(stopping ? 'result.deleg.stopping' : 'result.deleg.stop');
+  };
+  return { el, sync };
 }
 
 // Batch change notifications only while a child is open and read them once per existing delegation timer tick.
@@ -165,7 +183,9 @@ function childDetail(child: NonNullable<Row['child']>, actions: Actions) {
   const text = node('div', '', t('convo.progress.loading'));
   const cards = node('div');
   const files = node('div');
-  body.append(button(t('convo.progress.chat'), () => followChatLink(sessionId)), text, cards, files);
+  const stop = stopButton(sessionId);
+  stop.sync(child.stop);
+  body.append(button(t('convo.progress.chat'), () => followChatLink(sessionId)), stop.el, text, cards, files);
   let busy = false;
   let session: Session | undefined;
   let mediaKey = '';
@@ -175,6 +195,7 @@ function childDetail(child: NonNullable<Row['child']>, actions: Actions) {
     if (view.live !== next.live || (next.live && view.updatedAt !== next.updatedAt)) view.dirty = true;
     view.live = next.live;
     view.updatedAt = next.updatedAt;
+    stop.sync(next.stop);
     if (view.dirty) actions.startDelegationTicker();
   }
   async function load() {
@@ -242,6 +263,43 @@ function rowButton(row: Row, select: (id: string) => void, close: () => void) {
   }
   el.append(status, node('span', 'work-line-chevron', '›'));
   return el;
+}
+
+/**
+ * Delegated screen work without a row inside a reply, by the request to place it after ('' for the conversation end).
+ * Compact replies already list the work of their own request (inReply). The rest has no request here: a person delegated or continued it, or a rewind removed the request.
+ */
+export function screenWork(session: Session, known: (turnId: string) => boolean, inReply: boolean): Map<string, Row[]> | null {
+  let found: Map<string, Row[]> | null = null;
+  // The list is sorted by last change. Keep the order they were delegated in so rows do not jump.
+  const children = (childIndex(app.snapshot?.sessions ?? []).get(session.id) ?? emptyChildren).filter(child => child.parentRole === 'screen')
+    .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+  for (const child of children) {
+    const row = childRow(child, false);
+    const report = row.child!.live ? undefined : session.childResults?.filter(item => item.childSessionId === child.id).at(-1);
+    const place = [child.childTurnId && child.parentTurnId, report?.parentTurnId ?? report?.deliveredTurnId].find(id => id && known(id)) || '';
+    if (inReply && place) continue;
+    found ??= new Map();
+    found.set(place, [...(found.get(place) ?? []), row]);
+  }
+  return found;
+}
+
+/** Rows open the conversation of the work, which shows its progress. */
+export function screenWorkCard(rows: Row[], startTicker: () => void): HTMLElement {
+  const group = node('div', 'lair-delegations screen-work');
+  for (const row of rows) {
+    const id = row.child!.sessionId;
+    const open = rowButton(row, () => followChatLink(id), () => {});
+    open.removeAttribute('aria-expanded');
+    const stop = stopButton(id);
+    stop.sync(row.child!.stop);
+    const line = node('div', 'screen-work-line');
+    line.append(open, stop.el);
+    group.append(line);
+  }
+  if (rows.some(row => row.since)) startTicker();
+  return group;
 }
 
 export function tickProgress(pane: Pane, turnId: string) {
@@ -465,7 +523,7 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
     const live = rows.filter(r => r.state === 'running' || r.state === 'wait');
     const ended = rows.filter(r => r.state === 'done' || (r.state === 'attention' && !running && !r.pending));
     const shown: HTMLElement[] = [];
-    const totals = (entries: Row[]) => (['child', 'delegate', 'command'] as const).map(kind => {
+    const totals = (entries: Row[]) => (['child', 'screen', 'delegate', 'command'] as const).map(kind => {
       const n = entries.filter(r => r.kind === kind).length;
       return n ? label(kind) + ' ' + n : '';
     }).filter(Boolean).join(' · ');
@@ -508,7 +566,8 @@ export function attachProgress(pane: Pane, session: Session, turn: Turn, items: 
   const refresh: ProgressView['refresh'] = (children, index) => {
     const next = children.flatMap(child => {
       const currentRow = childRow(child, false);
-      const parent = currentRow.child?.live ? currentRow : reportsById.get(currentRow.id) ?? currentRow;
+      const report = currentRow.child?.live ? undefined : reportsById.get(currentRow.id);
+      const parent = report ? { ...report, kind: currentRow.kind } : currentRow;
       const nested = byRequest(index.get(child.id) ?? emptyChildren).get(child.childTurnId!) ?? emptyChildren;
       return [parent, ...nested.map(c => childRow(c, true))];
     });

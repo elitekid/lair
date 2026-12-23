@@ -2497,7 +2497,7 @@ export class SessionService {
       if (provider && !await screenToolsReady(picked.selected, provider, signal)) return refuse(engineText(DELEGATION_TEXT.screen, heard).noTools);
       const request = screenRequest(session, picked.selected, String(args.task), contract, heard);
       if (direct) return directScreen(sessionId, direct.requestId, request.args, next => this.handle(next, { sentFrom: direct.sentFrom }));
-      return this.appActions.run(session, askingTurn!, request, signal);
+      return this.appActions.run(session, askingTurn!, request, signal, 'screen');
     }
     if (requestedMode !== 'research' && requestedMode !== 'generate' && requestedMode !== 'write' && requestedMode !== 'check') return refuse(R.modeInvalid);
     if (requestedMode === 'write' && !policy.rules.allowWrite) return refuse(engineText(SERVICE_ENGINE_TEXT.policyNoWrite, heard));

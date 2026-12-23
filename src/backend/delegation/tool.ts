@@ -3,6 +3,7 @@ import { selectedLocalModel } from '../provider-accounts';
 import { localLightRun, warmLinkContextFor, type ProviderLink } from '../local-context';
 import { parseDelegateFolder, roleDefaultMode } from '../role-policy-resolve';
 import { parseContractInput } from './contract';
+import { cutTitle, firstLine } from '../requests/common';
 import { ROLE_IDS, type RoleTarget, type ResolvedPolicy, type RoleId, type WorkerModeId } from '../../shared/role-policy';
 import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, WRITE_ATTEMPTS_MAX, WRITE_TIMEOUT_DEFAULT, type Session, type DelegateTargetInput, type Delegation } from '../../shared/contracts';
 import { CONTRACT_LIMITS } from '../../shared/delegation-types';
@@ -141,7 +142,8 @@ export function screenRequest(session: Pick<Session, 'noFolder' | 'projectPath'>
   return { name: 'request.create-session', args: {
     parentSessionId: 'this', ...(session.noFolder ? { noFolder: true as const } : { projectPath: session.projectPath, place: 'here' as const }),
     engine, model, ...(account ? { account } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed } : {}),
-    requestTitle: screen.title,
+    // The task names the conversation, not the fixed instruction in front of it.
+    title: cutTitle(firstLine(task).replace(/\p{Cc}/gu, ' ')) || screen.title, requestTitle: screen.title,
     text: [screen.child, task, ...contract.done, contract.returns].filter(Boolean).join('\n'),
   } };
 }

@@ -5122,6 +5122,13 @@ a.md-link.cite-unknown { text-decoration: underline dotted; text-underline-offse
 /* Wrap the complete deadline countdown such as 56 minutes 45 seconds remaining as one unit. */
 
 .dd-direct-group { margin-top: 8px; }
+/* Delegated screen work outside a reply: a row that opens its conversation and a stop button. */
+.screen-work { margin-top: 8px; font-size: var(--ux-fs-md); line-height: 1.5; }
+.screen-work-line { display: flex; align-items: center; gap: 4px; }
+.screen-work-line > .progress-row { flex: 1; width: auto; }
+.screen-work-line > .progress-action { flex: none; }
+/* A long status such as a handback wraps before it hides the title in a narrow pane. */
+.screen-work-line .progress-state { max-width: 38%; }
 .dd-direct-title { margin: 0 0 4px; font-size: var(--ux-fs-sm); font-weight: 600; opacity: 0.7; }
 
 /* ---- Shared components using design tokens ----

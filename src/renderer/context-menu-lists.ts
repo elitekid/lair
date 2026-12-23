@@ -8,7 +8,7 @@ import { DOCK_EDGES } from '../shared/screen-ai-commands.js';
 import { workFolderGroup } from './context-menu-surfaces.js';
 import { copyText, revealItem } from './context-menu-actions.js';
 import { t as contextText } from '../shared/i18n/context-menu.js';
-import { app, closePane, collapseToOne, focusedPane, metadataBlocked, movePanes, openSession, paneFolder, paneSession, refreshAllAndWait, scheduleRender, setStopping, splitPane, splitVertically, type Pane } from './state.js';
+import { app, closePane, collapseToOne, focusedPane, metadataBlocked, movePanes, openSession, paneFolder, paneSession, splitPane, splitVertically, type Pane } from './state.js';
 import { narrowHint } from './pane-tree.js';
 import { openInEmptyPaneFromMenu } from './pane-place.js';
 import { toggleSoloPane } from './panes.js';
@@ -16,12 +16,11 @@ import { openGit } from './git-panel.js';
 import { toggleWorkMaterials } from './work-materials.js';
 import { sessionCommands } from './sidebar.js';
 import { detachFromParent, subSessionItems, summaryIndex } from './sub-sessions.js';
-import { mergeableWorktree, subRunning } from './sub-session-strip.js';
+import { mergeableWorktree, stopSubSession, subRunning } from './sub-session-strip.js';
 import { budgetMenuGroups } from './budget-bar.js';
 import { startMergeDialog, worktreeBusy } from './worktree-ui.js';
 import { toast } from './modals.js';
 import { convTagMenu, tagIdOfSession } from './conversation-color.js';
-import { messageOf } from './util.js';
 import { copyChatRef, equalizeMenuItem } from './command-handlers.js';
 import { openAttentionItem, paintedAttentionItem } from './attention.js';
 import { openInstructions, openCommonMemory } from './common-memory.js';
@@ -39,7 +38,6 @@ import { t as commandsText } from '../shared/i18n/commands.js';
 import { t as libraryText } from '../shared/i18n/library.js';
 import { t as panesText } from '../shared/i18n/panes.js';
 import { t as sidebarText } from '../shared/i18n/sidebar.js';
-import { t as composerText } from '../shared/i18n/composer.js';
 import { t as workGitText } from '../shared/i18n/work-git.js';
 import { t as startText } from '../shared/i18n/start.js';
 
@@ -164,18 +162,6 @@ function paneGroups(el: Element): MenuGroup[] | null {
 }
 
 // Child chat strip chips
-
-/**
- * Stop children even outside panes. Share composer stopRequest's app.stopping lock until list refresh
- * to prevent duplicate stops from stale running summaries on menu reopen.
- */
-async function stopSubSession(sessionId: string): Promise<void> {
-  if (app.stopping.has(sessionId)) return;
-  setStopping(sessionId, true); scheduleRender();
-  try { await window.lair.request({ kind: 'stop', sessionId }); }
-  catch (reason) { toast(composerText('composer.stopUnconfirmed', { reason: messageOf(reason) }), 5000); }
-  finally { await refreshAllAndWait(); setStopping(sessionId, false); scheduleRender(); }
-}
 
 /**
  * Build chip menus synchronously from render-time indexes and summaries only.

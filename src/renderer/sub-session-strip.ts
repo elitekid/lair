@@ -3,20 +3,23 @@
 // renderPane calls this for every pane on every render. Index once per array and leave DOM untouched for matching appearance keys.
 // Determine chip states here independently of the sidebar's unexported activityOf. Reuse existing dictionary keys.
 import type { AttentionItem, SessionSummary, WorktreeView } from '../shared/contracts.js';
-import { app, followChatLink, paneSession, type Pane } from './state.js';
+import { app, followChatLink, paneSession, refreshAllAndWait, scheduleRender, setStopping, type Pane } from './state.js';
 import { summaryIndex } from './sub-sessions.js';
 import { closeContextMenu, closeContextMenuIn, contextMenuTarget, openContextMenu, setContextMenuOrigin, updateContextMenuText, type MenuGroup } from './context-menu.js';
-import { node } from './util.js';
+import { messageOf, node } from './util.js';
+import { toast } from './modals.js';
 import { engineIdOf } from './engine-label.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as sidebarText } from '../shared/i18n/sidebar.js';
 import { t as attentionText } from '../shared/i18n/attention.js';
+import { t as composerText } from '../shared/i18n/composer.js';
 
 type AnswerKind = Extract<AttentionItem['kind'], 'question' | 'approval' | 'browser-wait'>;
 
 /** Chip dot class (sidebar sdot-* or neutral fallback) and short label. */
 interface ChipState { dot: string; text: string }
 
+const noSessions: SessionSummary[] = [];
 const childIndexes = new WeakMap<SessionSummary[], Map<string, SessionSummary[]>>();
 const attentionIndexes = new WeakMap<AttentionItem[], Map<string, Set<AnswerKind>>>();
 const worktreeIndexes = new WeakMap<WorktreeView[], Map<string, WorktreeView>>();
@@ -51,8 +54,8 @@ function attentionIndex(items: AttentionItem[]): Map<string, Set<AnswerKind>> {
   return index;
 }
 
-/** Check for pending handbacks. Build the index once per snapshot array and share it with sidebar rows. */
-export function hasBrowserWait(sessionId: string): boolean {
+/** Check for pending handbacks. Build the index once per snapshot array and share it with chips and rows. */
+function hasBrowserWait(sessionId: string): boolean {
   const items = app.snapshot?.attention;
   return items ? Boolean(attentionIndex(items).get(sessionId)?.has('browser-wait')) : false;
 }
@@ -74,6 +77,18 @@ function worktreeRecord(summary: SessionSummary): WorktreeView | undefined {
 /** Check actual execution independently of display status to determine stop availability. */
 export function subRunning(summary: SessionSummary): boolean {
   return summary.status === 'running' || summary.status === 'stopping' || Boolean(summary.compacting);
+}
+
+/**
+ * Stop children even outside panes. Share composer stopRequest's app.stopping lock until list refresh
+ * to prevent duplicate stops from stale running summaries on menu reopen.
+ */
+export async function stopSubSession(sessionId: string): Promise<void> {
+  if (app.stopping.has(sessionId)) return;
+  setStopping(sessionId, true); scheduleRender();
+  try { await window.lair.request({ kind: 'stop', sessionId }); }
+  catch (reason) { toast(composerText('composer.stopUnconfirmed', { reason: messageOf(reason) }), 5000); }
+  finally { await refreshAllAndWait(); setStopping(sessionId, false); scheduleRender(); }
 }
 
 /** Worktree record eligible for the existing row merge button, or undefined. Reuse for the chip merge action. */
@@ -105,6 +120,17 @@ export function chipState(summary: SessionSummary): ChipState {
   if (summary.status === 'idle') return { dot: '', text: sidebarText('sidebar.sub.chipIdle') };
   if (worktreeRecord(summary)?.merged?.length) return { dot: 'sdot-success', text: sidebarText('sidebar.sub.chipMerged') };
   return { dot: '', text: sidebarText('sidebar.sub.chipDone') };
+}
+
+/** Text for a row whose own tab or delegated screen work waits for the user, or an empty string. */
+export function rowWait(sessionId: string): string {
+  if (hasBrowserWait(sessionId)) return sidebarText('sidebar.row.browserWait');
+  for (const child of childIndex(app.snapshot?.sessions ?? noSessions).get(sessionId) ?? []) {
+    if (child.parentRole !== 'screen') continue;
+    const state = chipState(child);
+    if (state.dot === 'sdot-warn') return state.text;
+  }
+  return '';
 }
 
 function chipOf(summary: SessionSummary, state: ChipState): HTMLButtonElement {
@@ -270,7 +296,9 @@ export function renderSubStrip(pane: Pane, host: HTMLElement): void {
   if (!strip) return;
   const sessions = app.snapshot?.sessions;
   const session = sessions && !pane.terminal && !pane.showingNew ? paneSession(pane) : null;
-  const children = session && sessions ? childIndex(sessions).get(session.id) : undefined;
+  // Delegated screen work has a card in the conversation. Show a chip only while it waits for the user, because the card may be scrolled away.
+  const children = session && sessions
+    ? childIndex(sessions).get(session.id)?.filter(child => child.parentRole !== 'screen' || chipState(child).dot === 'sdot-warn') : undefined;
   if (!session || !sessions || !children?.length) { clearStrip(strip, host); return; }
   // Prepare the menu provider index at render time to avoid scanning on menu open.
   summaryIndex(sessions);

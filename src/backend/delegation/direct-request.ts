@@ -91,11 +91,12 @@ export function directArguments(request: Extract<AppRequest, { kind: 'delegate-d
 }
 
 export async function directScreen(parentSessionId: string, requestId: string,
-  args: Omit<Extract<AppRequest, { kind: 'create-session' }>, 'kind'> & { requestTitle: string; text: string },
+  args: Omit<Extract<AppRequest, { kind: 'create-session' }>, 'kind'> & { title: string; requestTitle: string; text: string },
   handle: (request: AppRequest) => Promise<unknown>) {
-  const { text, requestTitle, ...create } = args;
-  const created = await handle({ kind: 'create-session', ...create, parentSessionId }) as Snapshot;
+  const { text, title, requestTitle, ...create } = args;
+  const created = await handle({ kind: 'create-session', ...create, parentSessionId, parentRole: 'screen' }) as Snapshot;
   const sessionId = created.session!.id;
+  await handle({ kind: 'rename-session', sessionId, title });
   await handle({ kind: 'send', sessionId, requestId, text, requestTitle });
   return { text: sessionId };
 }

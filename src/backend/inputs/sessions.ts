@@ -46,6 +46,7 @@ const createSessionSchema = v.object({
   speed: v.optional(v.nullable(speedSchema)),
   parentSessionId: v.optional(idSchema),
   parentBy: v.optional(v.literal('ai')),
+  parentRole: v.optional(v.literal('screen')),
 });
 
 /** First creation request shape issue or undefined. Safe for AI actions before approval cards because this has no side effects. */

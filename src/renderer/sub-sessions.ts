@@ -137,7 +137,7 @@ export function scatteredParentIds(sessions: SessionSummary[]): Set<string> {
   const byId = summaryIndex(sessions);
   for (const child of sessions) {
     const parent = child.parentId ? byId.get(child.parentId) : undefined;
-    if (!parent || (parent.folderId ?? null) === (child.folderId ?? null)) continue;
+    if (!parent || child.parentRole === 'screen' || (parent.folderId ?? null) === (child.folderId ?? null)) continue;
     let up: SessionSummary | undefined = parent;
     while (up && !marked.has(up.id)) {
       marked.add(up.id);

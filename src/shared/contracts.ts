@@ -119,7 +119,7 @@ import type { MigrateRequest, MigrateResult } from './requests/migrate';
 export type TurnStatus = 'running' | 'waiting-approval' | 'stopping' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 
 export type { ApprovalMode } from './core-types';
-import type { ChildResult, SessionParent, SessionParentSummary, SubSessionChild } from './sub-session-types';
+import type { ChildResult, CreateSessionParent, SessionParent, SessionParentSummary, SubSessionChild } from './sub-session-types';
 import type { WorktreeStage, WorktreeMergeMethod, WorktreeMergeStep, WorktreeMerged, WorktreeSetup, WorktreeCleanPreview, WorktreeMergeResult, WorktreeIncludePreview } from './worktree-types';
 import type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
 export type { SpeechLanguage, SpeechRunnerChoice, SpeechStatus } from './speech-types';
@@ -1821,10 +1821,7 @@ export type AppRequest =
     projectId?: string;
     /** Create a worktree in the projectPath repository on the first run request. base names the base branch. */
     isolation?: { kind: 'worktree'; base?: string } | { kind: 'copy' };
-    /** Parent chat ID. AI may supply only its own chat ID. */
-    parentSessionId?: string;
-    /** Set by the gateway: 'ai' for requests from an AI app action, absent for people. @gatewayOnly */
-    parentBy?: 'ai' } & CreateSessionAutoCompact
+  } & CreateSessionParent & CreateSessionAutoCompact
   | WorktreeReadRequest
   /**
    * Read one folder's current status. Return FolderStatus or null if out of scope or unavailable.
