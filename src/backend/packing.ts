@@ -98,16 +98,18 @@ export function createPacking(deps: PackingDeps) {
       try {
         const written = await store.writePack(id, part, job.level, signal);
         await files.syncFile(part);
+        // Hash before the check and again in place: damage at any point in between shows up as a difference.
+        const sha256 = await files.hashOf(part);
         const checked = await store.verifyPack(part, id, signal);
         if (!checked.ok || checked.saveSeq !== written.saveSeq) throw new Error(`pack check failed: ${checked.ok ? 'changed' : checked.reason}`);
         const attached = await files.packAttachments(directory, root, id, signal);
-        const sha256 = await files.hashOf(part);
         const { size } = await stat(part);
         const name = `${id}.${written.saveSeq}.pack`;
         signal.throwIfAborted();
         target = join(chats, name);
         await rename(part, target);
         await syncDirectory(chats);
+        if (await files.hashOf(target) !== sha256) throw new Error(`pack differs: ${name}`);
         if (signal.aborted) return false;
         recorded = job.commit({
           sessionId: id, saveSeq: written.saveSeq, location: `chats/${name}`, sha256, bytes: size,
