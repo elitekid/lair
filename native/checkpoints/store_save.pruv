@@ -699,14 +699,6 @@ fn sw_do_remove(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> 
   return e;
 }
 
-fn sw_do_remove_turns(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,1,"DELETE FROM turns WHERE session_id=?",false,inout out);
-}
-
-fn sw_do_remove_turn_details(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,1,"DELETE FROM turn_details WHERE session_id=?",false,inout out);
-}
-
 fn sw_do_favorites(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
   return sw_run(db,args,i,1,"SELECT json_array('f',json_object('id',id,'scope',scope,'owner_id',owner_id,'path',path,'path_key',path_key,'added_at',added_at,'seen_mtime',seen_mtime,'seen_at',seen_at,'has_text',seen_text IS NOT NULL)),0 FROM file_favorites WHERE scope='session' AND owner_id=? ORDER BY added_at,rowid",true,inout out);
 }
@@ -1588,10 +1580,7 @@ pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_ro
   if err == 0 && out.code == 0 { err = sw_do_remove(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_run(db,clear_archive_rows,0,1,"DELETE FROM packed_files WHERE session_id=?1",false,inout out); }
   if err == 0 && out.code == 0 { err = sw_run(db,clear_archive_rows,0,1,"DELETE FROM packed_sessions WHERE session_id=?1",false,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_remove_turns(db,clear_archive_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_remove_turn_details(db,clear_archive_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_remove_delegations(db,clear_archive_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_remove_session_compactions(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sp_clear(db,clear_archive_rows,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_favorites(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_drop_favorites(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_summaries(db,clear_archive_rows,0,inout out); }
