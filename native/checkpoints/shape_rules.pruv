@@ -1,0 +1,39 @@
+// Rule syntax for a value (T).
+//   'name'             Named check (shape.pruv sh_code). '@name' references another entry here or in the value table.
+//   ['a','b',1]        One of these values    ['|',T,T] any match    ['&',T,T] all match
+//   {'o':{..}}         Object   {'a':T} array   {'m':T} object with arbitrary keys
+//   {'s':[1,60]}       String length in UTF-16 units    {'n':[0,9]} integer range
+//   {'by':'kind','of':{'x':T},'else':T}     Select a rule by field value.
+//   {'map':{'x':'y'},'t':T}                 Replace x with y and apply T to other values.
+// Named checks include any str bool true false null num finite int (safe integer) count (nonnegative safe integer) whole (integer) positive ts uuid ident (UUID or engine thread ID)
+//   thread account hex64 (lowercase) sha (64 characters, either case) oid (40–64 characters, either case) hex40 model text (nonempty) filled (nonblank) trimmed plain (no controls) nonul nfc wire obj arr abs (absolute path).
+// For {'o':{..}}, '!field' is required, '?field' must be valid if present, '~field' drops invalid fields and '-field' always drops the field. 'only':1 drops unknown fields.
+//   If x exists without y, 'must':{'x':'y'} rejects the object and 'need':{'x':'y'} drops x. 'fn':'name' calls sh_hook last.
+// For {'a':T}, 'drop' discards invalid elements instead of rejecting the array. 'min' and 'max' bound the original count. 'head' or 'tail' keeps the first or last n. 'filled' drops empty fields. 'uniq':'id' rejects later duplicates ('fold' ignores case).
+// For {'s':[min,max]}, 'trim' rejects blank text, 'c' adds a check, 'clip' keeps n units ('ell' keeps n-1 plus …, 'end' keeps the suffix), and 'filled' drops empty strings.
+// For {'m':T}, use 'key' to validate names, plus 'drop', 'max' and 'filled'. Numeric arguments can reference value table numbers via '@name'.
+fn sh_rules() -> String ! alloc {
+  let mut s: String = string_from("'none':{'o':{}}");
+  s = sn_add(move s,",'path':['&','abs',{'s':[1,8192]}]");
+  s = sn_add(move s,",'folder':{'o':{'!id':'uuid','!name':{'s':[1,60],'c':['&','plain','nfc','trimmed']},'?path':['&','@path','plain'],'~auto':'true','!createdAt':'ts','~order':'whole'},'only':1}");
+  s = sn_add(move s,",'project':{'o':{'!id':'uuid','!name':{'s':[1,255],'c':'plain'},'!path':'@path','~folders':{'a':{'o':{'!path':['&','@path','nonul']},'only':1},'drop':1,'max':'@FOLDERS','filled':1},'~rolePolicy':'any','~autoCompactTokens':'@AUTO_COMPACT_TOKENS','~defaultFolderId':'uuid','!createdAt':'ts','~groupId':'uuid'},'only':1}");
+  s = sn_add(move s,",'worktree':['&','@worktreeBody',{'by':'kind','of':{'worktree':{'o':{'!branch':{'s':[1,255]},'!baseOid':'oid','-copy':'any'}},'copy':{'o':{'!branch':{'s':[0,0]},'!baseRef':{'s':[0,0]},'!baseOid':{'s':[0,0]},'!copy':'@copyInfo'}}}}]");
+  s = sn_add(move s,",'worktreeBody':{'o':{'!id':'uuid','!kind':'str','!sourceRoot':'@path','?prepRoot':'@path','?projectId':'uuid','!dir':'@path','?managedDir':'@path','!branch':{'s':[0,255]},'!baseRef':{'s':[0,255]},'!baseOid':'str','!stage':['creating','preparing','setup-failed','ready','merging','recovery-needed','removed','broken'],'!sessionIds':{'a':'uuid','max':1000},'!requestId':'uuid','!createdAt':'ts','!lastUsedAt':'ts','?error':{'s':[0,2000]},'~errorI18n':'wire','?port':{'n':[1024,65500]},'?setup':'@setup','?merge':'@mergeStep','?merged':{'a':{'o':{'!sourceOid':'oid','!resultOid':'oid','!method':['squash','merge'],'!at':'ts'}},'max':1000},'?recoveryStatus':{'s':[0,8000]},'?remoteMerges':{'a':{'o':{'!number':'positive','!url':{'s':[0,2048]},'!mergedAt':'ts','!headOid':'oid'}},'max':20},'?copy':'any'},'only':1,'need':{'errorI18n':'error'}}");
+  s = sn_add(move s,",'copyInfo':{'o':{'!manifestFile':'@path','!included':'count','!bytes':'count','!excluded':'count','?lastApply':{'o':{'!at':'ts','!written':'count','!skipped':'count','!failed':'count','?backupDir':{'s':[0,8192]}}}}}");
+  s = sn_add(move s,",'mergeStep':{'o':{'!phase':['start','merge','squash','squash-commit'],'!sourceHead':'oid','!worktreeHead':'oid','!method':['squash','merge'],'!startedAt':'ts','?sourceTree':'oid','?worktreeTree':'oid','?message':{'s':[0,4000]},'?planned':{'a':{'s':[0,4096]},'max':500}}}");
+  s = sn_add(move s,",'setup':{'o':{'!command':{'s':[0,10000]},'!startedAt':'ts','?finishedAt':'ts','?exitCode':'whole','?tail':{'s':[0,40000]},'!logFile':{'s':[0,8192]},'?skipped':'true'}}");
+  s = sn_add(move s,",'worktreeSettings':{'o':{'!sourceRoot':'str','?setupCommand':{'s':[0,10000],'filled':1},'?includeApproval':{'o':{'!hash':'hex64','!approvedAt':'ts','!count':'count','!bytes':'count'},'only':1}},'only':1}");
+  s = sn_add(move s,",'scene':{'o':{'!clipId':'uuid','!ms':'count','!durationMs':'count','!kind':'text'}}");
+  s = sn_add(move s,",'attachment':['&',{'o':{'!id':'uuid','!name':'text','!path':'abs','!mode':'str','!size':'count','!createdAt':'ts','?sha256':'sha','?uploadId':'uuid','?scene':'@scene','?origin':['ai']}},{'by':'mode','of':{'reference':'any','copy':{'o':{'!sha256':'any'}}}}]");
+  s = sn_add(move s,",'keptFiles':{'o':{'!deletedAt':'ts','!files':{'a':['&','@attachment',{'o':{'!mode':['copy']}}],'min':1,'uniq':'id','fold':1}},'only':1}");
+  // The original String(kind) also coerces a single-element array to the same string while retaining the original value.
+  s = sn_add(move s,",'placeSourceKind':['|','@DOC_KIND_VALUES',{'a':'@placeSourceKind','min':1,'max':1}]");
+  s = sn_add(move s,",'projectSource':{'o':{'!id':'uuid','!projectId':'uuid','!name':{'s':[1,300]},'!path':{'s':[1,32768],'c':'abs'},'!mode':['reference','copy'],'!kind':'@placeSourceKind','!addedAt':'ts','~from':{'s':[0,300]},'~size':'count','~mtimeMs':'finite','~extractor':{'s':[0,500]},'~failedSize':'count','~failedMtimeMs':'finite','~sourceVersion':'hex64','~version':'hex64','~readAt':'ts','~state':['queued','reading','done','partial','failed','unsupported'],'~reason':{'s':[0,1000]},'~reasonI18n':'@tSized','~missing':{'a':{'s':[0,500]},'max':50},'~missingI18n':{'a':'any'},'~notes':{'a':{'s':[0,500]},'max':50},'~notesI18n':{'a':'any'},'~chunkCount':'count','~charCount':'count'},'only':1,'need':{'sourceVersion':'version','version':'sourceVersion','reasonI18n':'reason','missingI18n':'missing','notesI18n':'notes'}}");
+  s = sh_rules_turn(move s);
+  s = sh_rules_work(move s);
+  return move s;
+}
+fn sh_hook(name: [u8], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if len(name) > 2 && name[0] == 119 && name[1] == 45 { return sh_hook_work(name,ds,dt,d,inout st); }
+  return sh_hook_turn(name,ds,dt,d,inout st);
+}

@@ -1,0 +1,284 @@
+{
+  "steps": [
+    {
+      "step": "save-titled",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "내보낼 제목\n둘째 줄 본문\n",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "내보낼 제목",
+          "body": "내보낼 제목\n둘째 줄 본문\n",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 15
+        }
+      }
+    },
+    {
+      "step": "save-unsafe-title",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "보고서: 1/2 \"초안\"\n본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "title": "보고서: 1/2 \"초안\"",
+          "body": "보고서: 1/2 \"초안\"\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 16
+        }
+      }
+    },
+    {
+      "step": "save-untitled",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "  \n\n",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-3>",
+          "title": "",
+          "body": "  \n\n",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 4
+        }
+      }
+    },
+    {
+      "step": "info-titled",
+      "request": {
+        "kind": "note-export-info",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "name": "내보낼 제목.md"
+        }
+      }
+    },
+    {
+      "step": "info-unsafe-title",
+      "request": {
+        "kind": "note-export-info",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "name": "보고서_ 1_2 _초안_.md"
+        }
+      }
+    },
+    {
+      "step": "export-titled",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": "<root>/exports/내보낼 제목.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/내보낼 제목.md",
+          "size": 35,
+          "sha256": "57b657304a73bb5c1d03a50b46d213a98287d2377be728bd92e1d4ca9a710ed2"
+        }
+      }
+    },
+    {
+      "step": "export-untitled",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-3>",
+        "destination": "<root>/exports/blank.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/blank.md",
+          "size": 4,
+          "sha256": "b94f13a5c07a89598ff9c517dbb26d84a29b460a8d2c3671699886e9458ccabf"
+        }
+      }
+    },
+    {
+      "step": "info-missing-id",
+      "request": {
+        "kind": "note-export-info",
+        "id": "<id-4>"
+      },
+      "response": {
+        "error": "내보낼 메모를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.note.exportMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-empty-id",
+      "request": {
+        "kind": "note-export-info",
+        "id": ""
+      },
+      "response": {
+        "error": "내보낼 메모를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.note.exportMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-number-id",
+      "request": {
+        "kind": "note-export-info",
+        "id": 7
+      },
+      "response": {
+        "error": "내보낼 메모를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.note.exportMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-missing-id",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-4>",
+        "destination": "<root>/exports/내보낼 제목.md"
+      },
+      "response": {
+        "error": "내보낼 메모를 찾지 못했습니다.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.note.exportMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-relative-destination",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": "exports/relative.md"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-number-destination",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": 5
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-empty-destination",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": ""
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-existing-destination",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": "<root>/exports/내보낼 제목.md"
+      },
+      "response": {
+        "error": "같은 이름의 파일이나 폴더가 이미 있어 저장하지 못했습니다. 다른 이름을 선택하세요.",
+        "code": "save-conflict",
+        "i18n": {
+          "key": "wireWork.save.conflict"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-missing-folder",
+      "request": {
+        "kind": "export-note",
+        "id": "<id-1>",
+        "destination": "<root>/no-such-folder/memo.md"
+      },
+      "response": {
+        "error": "저장할 폴더가 없습니다. 저장 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.save.folderMissing"
+        },
+        "rejectedSend": false
+      }
+    }
+  ],
+  "rows": {
+    "notes": [
+      {
+        "id": "<id-1>",
+        "title": "내보낼 제목",
+        "body": "내보낼 제목\n둘째 줄 본문\n",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      },
+      {
+        "id": "<id-2>",
+        "title": "보고서: 1/2 \"초안\"",
+        "body": "보고서: 1/2 \"초안\"\n본문",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      },
+      {
+        "id": "<id-3>",
+        "title": "",
+        "body": "  \n\n",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ]
+  }
+}

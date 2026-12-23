@@ -1,0 +1,19 @@
+[package]
+name = "action_search_pruv"
+version = "0.1.0"
+edition = "2024"
+build = "../build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "=3.8.0"
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

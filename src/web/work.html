@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="ko" data-i18n-pending class="lair-web-work is-booting" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self'; connect-src 'self' wss: ws: blob:; object-src 'none'; base-uri 'none'" />
+    <title>Lair</title>
+    <link rel="stylesheet" href="/lair/web/renderer/styles.css" />
+    <link rel="stylesheet" href="/lair/web/work.css" />
+  </head>
+  <!-- Follow the structure of public/index.html, omitting header tools outside the initial public release. -->
+  <body>
+    <div id="app">
+      <!-- Use the desktop boot veil and its boot-veil.ts dismissal logic. Keep it first inside #app because boot-work.ts transplants only #app. -->
+      <div id="boot-veil" class="boot-veil" role="status" aria-live="polite">
+        <div class="boot-veil-logo" aria-hidden="true"><!--lair:veil-logo--></div>
+        <p class="boot-veil-wait" data-i18n="shell.boot.wait" hidden></p>
+      </div>
+      <!-- The title bar spans the top of the window. The session list and right panel start below it. -->
+      <header id="header">
+        <div class="header-left">
+          <button id="sidebar-toggle" class="icon-btn" type="button" data-i18n-title="shell.sidebarToggle.title" data-i18n-aria-label="shell.sidebarToggle.title">
+            <span data-licon="list" data-size="20"></span>
+          </button>
+          <h1 class="logo"><!--lair:wordmark--></h1>
+          <!-- Show this group only in remote windows. When space is tight, shrink only the host name. -->
+          <div id="remote-bar" class="lair-remote-bar">
+            <!-- The host and connection status pill toggles only the connection details popover. The renderer inserts the host screen button after it. -->
+            <button id="remote-pill" class="lair-remote-pill" type="button" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+            <!-- Always offer one action to disconnect and return to this computer in remote windows. Shorten the label in narrow windows. -->
+            <button id="remote-return" class="lair-remote-return" type="button" hidden><span class="lair-remote-return-long" data-i18n="shell.remoteReturn.remoteReturnLong"></span><span class="lair-remote-return-short" data-i18n="shell.remoteReturn.remoteReturnShort"></span></button>
+          </div>
+        </div>
+        <!-- Conversation titles and engine indicators belong in pane headers. -->
+        <div class="header-right">
+          <button id="browser-summary" class="lair-remote-pill browser-summary" type="button" aria-haspopup="menu" hidden></button>
+          <button id="palette-btn" class="icon-btn" type="button" data-i18n-title="shell.paletteBtn.title" data-i18n-aria-label="shell.paletteBtn.label">
+            <span data-licon="magnifying-glass" data-size="14"></span>
+            <span class="palette-btn-label" data-i18n="shell.paletteBtn.label"></span>
+            <kbd class="palette-btn-kbd"></kbd>
+          </button>
+          <!-- Git and browser controls toggle the right panel for the focused conversation's working directory. Hide the browser control when unavailable. -->
+          <button id="git-btn" class="icon-btn git-header-btn" type="button" aria-pressed="false" data-i18n-title="shell.gitBtn.title" data-i18n-aria-label="shell.gitBtn.title">
+            <span data-licon="git-branch" data-size="18"></span>
+            <span id="git-sync-badge" class="header-sync-badge hidden" aria-hidden="true"></span>
+          </button>
+          <button id="browser-btn" class="icon-btn browser-header-btn" type="button" aria-pressed="false" data-i18n-title="shell.browserBtn.title" data-i18n-aria-label="shell.browserBtn.title" hidden>
+            <span data-licon="globe" data-size="18"></span>
+            <span id="browser-work-dot" class="header-work-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button id="schedule-btn" data-command="schedule" class="icon-btn header-cmd-only" type="button" aria-pressed="false" data-i18n-title="shell.scheduleBtn.title" data-i18n-aria-label="shell.scheduleBtn.title">
+            <span data-licon="clock" data-size="18"></span>
+          </button>
+          <button id="notepad-btn" data-command="notepad" class="icon-btn" type="button" aria-pressed="false" data-i18n-title="shell.notepadBtn.title" data-i18n-aria-label="shell.notepadBtn.title">
+            <span data-licon="note-pencil" data-size="18"></span>
+          </button>
+          <!-- board-panel.ts fills in the capture board label. -->
+          <button id="board-btn" data-command="board" class="icon-btn" type="button" aria-pressed="false" data-i18n-title="shell.boardBtn.title" data-i18n-aria-label="shell.boardBtn.title">
+            <span data-licon="crop" data-size="16"></span>
+          </button>
+          <button id="file-btn" data-command="file-library" class="icon-btn header-opt" type="button" aria-pressed="false" data-i18n-title="shell.fileBtn.title" data-i18n-aria-label="shell.fileBtn.title">
+            <span data-licon="folder" data-size="18"></span>
+          </button>
+          <!-- Separate workspace tools from global controls for remote access, notifications and settings. -->
+          <span class="header-sep" aria-hidden="true"></span>
+          <button id="attention-btn" class="icon-btn attention-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="attention-panel" data-i18n-title="shell.attentionBtn.title" data-i18n-aria-label="shell.attentionBtn.title">
+            <span data-licon="bell" data-size="17"></span>
+            <span id="attention-count" class="attention-count hidden" aria-hidden="true"></span>
+          </button>
+          <button id="settings-btn" data-command="settings" class="icon-btn" type="button" data-i18n-title="shell.settingsBtn.title" data-i18n-aria-label="shell.settingsBtn.title">
+            <span data-licon="gear-six" data-size="16"></span>
+          </button>
+          <button id="pane-split-btn" class="icon-btn header-opt header-cmd-only" type="button" data-i18n-title="shell.paneSplitBtn.title" aria-pressed="false">
+            <span data-licon="squares-four" data-size="18"></span>
+          </button>
+          <button id="new-chat-btn" class="new-chat-btn" type="button" data-i18n-title="shell.newChatBtn.title" data-i18n-aria-label="shell.newChatBtn.title" aria-haspopup="menu" aria-expanded="false">+</button>
+        </div>
+      </header>
+      <aside id="sidebar" class="sidebar hidden" data-i18n-aria-label="shell.sidebarToggle.title">
+        <!-- pane-sets-sidebar.ts shows one row of sets above the conversation and project tabs. Hide it when empty. -->
+        <div id="pane-sets-bar" class="sidebar-pane-sets hidden"></div>
+        <!-- Conversation and project switcher and project view header. -->
+        <div id="project-bar" class="sidebar-project"></div>
+        <div class="sidebar-search">
+          <input id="search-input" type="text" data-i18n-placeholder="shell.searchInput.placeholder" autocomplete="off" data-i18n-aria-label="shell.searchInput.aria" />
+        </div>
+        <div id="project-head" class="sidebar-project-headbar"></div>
+        <!-- Project files and conversations. Hide in conversation and project list views. -->
+        <section id="project-tree" class="sidebar-tree hidden" data-i18n-aria-label="shell.projectTree.aria">
+          <div id="project-tree-head" class="folder-header folder-header-band sidebar-section-head"></div>
+          <div id="project-tree-body" class="sidebar-tree-body"></div>
+        </section>
+        <div id="sidebar-split" class="sidebar-split hidden" role="separator" aria-orientation="horizontal" data-i18n-aria-label="shell.sidebarSplit.aria" tabindex="0"></div>
+        <!-- Show project worktrees only when app-created worktrees exist. -->
+        <section id="project-worktrees" class="sidebar-worktrees hidden" data-i18n-aria-label="shell.projectWorktrees.aria">
+          <div id="project-worktrees-head" class="folder-header folder-header-band sidebar-section-head"></div>
+          <div id="project-worktrees-body" class="sidebar-worktrees-body"></div>
+        </section>
+        <div id="sidebar-split-worktrees" class="sidebar-split hidden" role="separator" aria-orientation="horizontal" data-i18n-aria-label="shell.sidebarSplitWorktrees.aria" tabindex="0"></div>
+        <div id="sessions-head" class="folder-header folder-header-band sidebar-section-head hidden"></div>
+        <div id="session-list" class="session-list"></div>
+        <!-- Project history sits below the conversation list at the bottom of the sidebar. -->
+        <div id="sidebar-split-history" class="sidebar-split hidden" role="separator" aria-orientation="horizontal" data-i18n-aria-label="shell.sidebarSplitHistory.aria" tabindex="0"></div>
+        <section id="project-history" class="sidebar-history hidden" data-i18n-aria-label="shell.projectHistory.aria">
+          <div id="project-history-head" class="folder-header folder-header-band sidebar-section-head"></div>
+          <div id="project-history-body" class="sidebar-history-body"></div>
+        </section>
+        <button id="update-ready" type="button" class="btn btn-ghost" hidden><span aria-hidden="true">↑</span><span></span></button>
+        <div class="sidebar-resize-handle ux-resize-handle" role="separator" aria-orientation="vertical" data-i18n-aria-label="shell.resizeHandle.title"></div>
+      </aside>
+      <div id="sidebar-overlay" class="sidebar-overlay hidden"></div>
+
+      <div id="workspace">
+        <main id="main">
+          <div id="connection-banner" class="connection-banner hidden"></div>
+
+          <div id="view-container"></div>
+
+          <footer id="input-area">
+            <!-- Keep pending attachment pills and @ conversation chips on a separate row directly above .input-wrapper. -->
+            <div id="composer-attachments" class="att-zone">
+              <div class="att-scroll">
+                <div id="file-preview" data-i18n-aria-label="shell.filePreview.aria" class="hidden"></div>
+              </div>
+              <button id="composer-more" class="more-pill" type="button" hidden></button>
+            </div>
+            <div class="input-wrapper">
+              <label class="sr-only" for="prompt-input" data-i18n="shell.inputArea.srOnly"></label>
+              <button id="attach-btn" class="icon-btn" type="button" data-i18n-title="shell.attachBtn.title" data-i18n-aria-label="shell.attachBtn.title" aria-haspopup="menu">
+                <span data-licon="plus" data-size="20"></span>
+              </button>
+              <textarea id="prompt-input" spellcheck="false" data-i18n-placeholder="shell.promptInput.placeholder" rows="1"></textarea>
+              <button id="model-btn" class="composer-model-trigger" type="button" data-i18n-title="shell.modelBtn.title" data-i18n-aria-label="shell.modelBtn.aria">
+                <span class="composer-model-summary">
+                  <span class="composer-model-item">
+                    <span class="composer-model-role" data-i18n="shell.modelBtn.composerModelRole"></span>
+                    <span id="main-engine-summary" class="composer-model-engine">Codex</span>
+                    <!-- Show the account name in the composer summary for engines with additional accounts. -->
+                    <span id="main-account-summary" class="composer-model-acct" hidden></span>
+                    <span id="main-model-summary" class="composer-model-name" data-i18n="shell.mainModelSummary"></span>
+                  </span>
+                </span>
+              </button>
+              <span class="composer-sep" aria-hidden="true"></span>
+              <div class="input-actions">
+                <button id="voice-btn" class="icon-btn hidden" type="button" data-i18n-title="shell.voiceBtn.title" data-i18n-aria-label="shell.voiceBtn.aria" aria-pressed="false">
+                  <span data-licon="speaker-high" data-size="20"></span>
+                </button>
+                <button id="mic-btn" class="icon-btn hidden" type="button" data-i18n-title="shell.micBtn.title" data-i18n-aria-label="shell.micBtn.aria">
+                  <span data-licon="microphone" data-size="20"></span>
+                </button>
+                <button id="send-btn" class="btn btn-icon btn-primary" type="button" data-i18n-title="shell.sendBtn.title" data-i18n-aria-label="shell.sendBtn.aria">
+                  <span data-licon="paper-plane-tilt" data-size="20"></span>
+                </button>
+                <button id="stop-btn" class="btn btn-icon btn-danger hidden" type="button" data-i18n-title="shell.stopBtn.title" data-i18n-aria-label="shell.stopBtn.title">
+                  <span data-licon="stop" data-size="20"></span>
+                </button>
+              </div>
+            </div>
+          </footer>
+
+          <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+            <div class="drop-overlay-card">
+              <span data-licon="upload-simple" data-size="40"></span>
+              <span class="drop-overlay-title" data-i18n="shell.dropOverlay.dropOverlayTitle"></span>
+              <span class="drop-overlay-sub" data-i18n="shell.dropOverlay.dropOverlaySub"></span>
+            </div>
+          </div>
+        </main>
+
+        <div id="file-panel" class="file-panel right-split-panel hidden" data-i18n-aria-label="shell.filePanel.aria">
+          <div class="resize-handle ux-resize-handle" role="separator" aria-orientation="vertical" data-i18n-aria-label="shell.resizeHandle.title"></div>
+          <div class="file-panel-header rsplit-header">
+            <div class="file-tool-tabs" id="file-tool-tabs" hidden></div>
+            <div class="file-tabs" id="file-tabs">
+              <div class="file-tab active"><span id="file-tab-name" class="file-tab-name" data-i18n="shell.filePanel.aria"></span></div>
+            </div>
+            <div class="file-panel-actions">
+              <div id="file-mode-seg" class="ux-seg" role="group" hidden data-i18n-aria-label="shell.fileModeGroup.aria">
+                <button id="file-mode-preview" class="se-opt" type="button" data-mode="preview" data-i18n-title="shell.fileModePreview.title" aria-pressed="false" hidden data-i18n="shell.fileModePreview.title"></button>
+                <button id="file-mode-code" class="se-opt" type="button" data-mode="code" data-i18n-title="shell.fileModeCode.title" aria-pressed="false" hidden data-i18n="shell.fileModeCode.title"></button>
+                <button id="file-mode-canvas" class="se-opt" type="button" data-mode="canvas" data-i18n-title="shell.fileModeCanvas.title" aria-pressed="false" hidden data-i18n="shell.fileModeCanvas.title"></button>
+              </div>
+              <button id="file-save-copy" class="icon-btn file-head-btn" type="button" hidden data-i18n-title="shell.fileSaveCopy" data-i18n-aria-label="shell.fileSaveCopy"></button>
+              <button id="file-text-action" class="icon-btn file-head-btn" type="button" hidden></button>
+              <button id="file-versions" class="icon-btn file-head-btn" type="button" hidden data-i18n-title="shell.fileVersions.title" data-i18n-aria-label="shell.fileVersions"></button>
+              <button id="file-follow-up" class="icon-btn file-head-btn" type="button" hidden data-i18n-title="shell.fileFollowUp" data-i18n-aria-label="shell.fileFollowUp"></button>
+              <button id="file-panel-focus" class="icon-btn file-head-btn" type="button" data-i18n-title="panes.rightSplit.focusHint" data-i18n-aria-label="panes.rightSplit.focusHint"></button>
+              <button id="file-attach" class="icon-btn file-head-btn" type="button" hidden></button>
+              <button id="file-open-browser" class="icon-btn file-head-btn" type="button" hidden></button>
+              <button id="file-reveal" class="icon-btn file-head-btn" type="button" hidden></button>
+              <span id="file-more-wrap" class="changes-editor-wrap file-more-wrap" hidden><button id="file-more" class="icon-btn file-head-btn" type="button" aria-haspopup="menu" data-i18n-title="shell.fileMore.title" data-i18n-aria-label="shell.fileMore.title"></button></span>
+              <button id="file-panel-close" class="icon-btn" type="button" data-i18n-title="shell.filePanelClose.title" data-i18n-aria-label="shell.filePanelClose.aria"><span data-licon="x" data-size="16"></span></button>
+            </div>
+          </div>
+          <div id="file-pathbar" class="file-pathbar hidden"></div>
+          <p id="file-notice" class="file-notice hidden" role="status" aria-live="polite"></p>
+        <div id="file-band" class="file-band hidden" role="alert"></div>
+          <div class="file-panel-body">
+            <p id="file-export-status" class="lair-export-status" role="status" aria-live="polite"></p>
+            <div id="file-preview-content" class="file-preview-content" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div id="browser-panel" class="browser-side-panel right-split-panel hidden" data-i18n-aria-label="panes.projectTab.browser">
+          <div class="resize-handle ux-resize-handle" role="separator" aria-orientation="vertical" data-i18n-aria-label="shell.resizeHandle.title"></div>
+          <div class="file-panel-header rsplit-header">
+            <div id="browser-panel-tabs" class="file-tabs">
+              <div class="file-tab active"><span class="file-tab-name" data-i18n="panes.projectTab.browser"></span></div>
+            </div>
+            <div class="file-panel-actions">
+              <button id="browser-panel-window" class="icon-btn file-head-btn" type="button" hidden data-i18n-title="browser.window.buttonHint" data-i18n-aria-label="browser.window.button"><span data-licon="arrow-square-out"></span></button>
+              <button id="browser-panel-focus" class="icon-btn file-head-btn" type="button" data-i18n-title="panes.rightSplit.focusHint" data-i18n-aria-label="panes.rightSplit.focus"></button>
+              <button id="browser-panel-close" class="icon-btn" type="button" data-i18n-title="shell.filePanelClose.title" data-i18n-aria-label="shell.browserPanelClose.aria"><span data-licon="x" data-size="16"></span></button>
+            </div>
+          </div>
+          <div class="file-panel-body">
+            <div id="browser-panel-content" class="file-preview-content" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div id="file-library-panel" class="file-library-panel right-split-panel hidden" data-i18n-aria-label="shell.fileBtn.title"></div>
+        <div id="work-materials-panel" class="work-materials-panel right-split-panel hidden"></div>
+
+        <!-- Attention popover below the header bell (attention.ts, popover.ts). Dismiss with an outside click, Esc or another bell click. -->
+        <div id="attention-panel" class="attention-panel attention-popover" role="dialog" data-i18n-aria-label="shell.attentionBtn.title" hidden>
+          <div class="settings-panel-header rsplit-header">
+            <span data-i18n="shell.attentionBtn.title"></span>
+            <div class="settings-panel-actions">
+              <button id="attention-mark-all" class="btn btn-ghost attention-mark-all" type="button" data-i18n-title="shell.attentionMarkAll.title" data-i18n="shell.attentionMarkAll"></button>
+            </div>
+          </div>
+          <div class="settings-panel-body" id="attention-body"></div>
+        </div>
+        <div id="schedule-panel" class="settings-panel schedule-panel right-split-panel hidden" data-i18n-aria-label="shell.scheduleBtn.title">
+          <div class="settings-panel-header rsplit-header">
+            <span data-i18n="shell.scheduleBtn.title"></span>
+            <div class="settings-panel-actions">
+              <button id="schedule-new" class="icon-btn" type="button" data-i18n-title="shell.scheduleNew.title" data-i18n-aria-label="shell.scheduleNew.title"><span data-licon="plus" data-size="16"></span></button>
+              <button id="schedule-panel-close" class="icon-btn" type="button" data-i18n-title="shell.filePanelClose.title" data-i18n-aria-label="shell.schedulePanelClose.aria"><span data-licon="x" data-size="16"></span></button>
+            </div>
+          </div>
+          <div class="settings-panel-body cron-panel-body" id="schedule-body"></div>
+        </div>
+        <div id="notepad-panel" class="settings-panel notepad-panel right-split-panel hidden" data-i18n-aria-label="shell.notepadBtn.title">
+          <div class="settings-panel-header rsplit-header">
+            <span data-i18n="shell.notepadBtn.title"></span>
+            <div class="settings-panel-actions">
+              <button id="notepad-new" class="icon-btn" type="button" data-i18n-title="shell.notepadNew.title" data-i18n-aria-label="shell.notepadNew.title">+</button>
+              <button id="notepad-list" class="icon-btn" type="button" aria-pressed="false" data-i18n-title="shell.notepadList.title" data-i18n-aria-label="shell.notepadList.title"><span data-licon="list" data-size="16"></span></button>
+              <button id="notepad-panel-close" class="icon-btn" type="button" data-i18n-title="shell.filePanelClose.title" data-i18n-aria-label="shell.notepadPanelClose.aria"><span data-licon="x" data-size="16"></span></button>
+            </div>
+          </div>
+          <div class="notepad-body" id="notepad-body"></div>
+        </div>
+        <div id="board-panel" class="settings-panel board-panel right-split-panel hidden">
+          <div class="settings-panel-header rsplit-header">
+            <span id="board-title"></span>
+            <span id="board-selected" class="bd-selected hidden"></span>
+            <div class="settings-panel-actions">
+              <button id="board-capture" class="btn btn-ghost bd-capture-btn" type="button" aria-haspopup="menu"></button>
+              <button id="board-add-text" class="icon-btn" type="button"><span data-licon="text-aa" data-size="16"></span></button>
+              <button id="board-more" class="icon-btn" type="button" aria-haspopup="menu"><span data-licon="dots-three" data-size="16"></span></button>
+              <button id="board-panel-close" class="icon-btn" type="button"><span data-licon="x" data-size="16"></span></button>
+            </div>
+          </div>
+          <div class="board-body" id="board-body"></div>
+        </div>
+      </div>
+      <!-- status-bar.ts populates the status bar at the bottom of the window. -->
+      <footer id="status-bar" class="status-bar" data-i18n-aria-label="shell.statusBar.aria" tabindex="0"></footer>
+      <!-- Until onboarding ends or when reopened, the start screen covers the content below the header. Settings appear above it.
+           Show exactly one state at a time (board, connect or pending). start-board.ts renders the board. -->
+      <div id="start-view" class="start-view" role="region" data-i18n-aria-label="shell.view.aria" tabindex="-1" hidden>
+        <div class="start-scroll">
+          <section class="start-part sb-part" data-part="board" aria-labelledby="sb-title" hidden>
+            <div id="start-board" class="sb-root"></div>
+          </section>
+          <section class="start-part start-connect" data-part="connect" aria-labelledby="start-connect-title" hidden>
+            <header class="start-connect-head">
+              <h2 id="start-connect-title" class="start-connect-title" tabindex="-1" data-i18n="shell.remoteConnectTitle"></h2>
+              <p class="start-connect-desc" data-i18n="shell.start.connectDescWeb"></p>
+            </header>
+            <div id="start-connect-slot" class="start-connect-slot"></div>
+            <div class="start-connect-foot">
+              <button type="button" class="btn btn-ghost" data-role="start-back" data-i18n="shell.start.back"></button>
+              <button type="button" class="start-skip" data-role="start-connect-skip" data-i18n="shell.start.skip"></button>
+            </div>
+          </section>
+          <section class="start-part start-pending" data-part="pending" hidden>
+            <div class="start-logo" aria-hidden="true"><!--lair:logo--></div>
+            <p class="start-wait" data-i18n="shell.start.wait"></p>
+          </section>
+          <p id="start-note" class="start-note" role="status" hidden></p>
+        </div>
+      </div>
+      <!-- Settings cover everything below the header. Keep conversation panes mounted and block interaction while open. -->
+      <div id="settings-panel" class="settings-view hidden" role="region" data-i18n-aria-label="shell.settingsBtn.title">
+        <div class="sv-head">
+          <h1 class="sv-title" data-i18n="shell.settingsBtn.title"></h1>
+          <!-- Remote window target radiogroup. Only the selected option is a Tab stop. -->
+          <div id="sv-target" class="sv-target" role="radiogroup" data-i18n-aria-label="shell.target.aria" hidden>
+            <button type="button" class="sv-target-opt" role="radio" data-sv-target="host" aria-checked="true"><span data-licon="monitor" data-size="15"></span><span class="sv-target-label"><span data-i18n="shell.settings.targetHostLabel"></span> <span id="sv-target-host" data-i18n="shell.settings.targetHostFallback"></span></span></button>
+            <button type="button" class="sv-target-opt" role="radio" data-sv-target="device" aria-checked="false" tabindex="-1"><span data-licon="user" data-size="15"></span><span class="sv-target-label" data-i18n="shell.settings.targetDevice"></span></button>
+          </div>
+          <button id="settings-panel-close" class="sv-back" type="button"><span data-licon="arrow-bend-up-left" data-size="15"></span><span data-i18n="shell.settings.back"></span><kbd class="sv-kbd">Esc</kbd></button>
+        </div>
+        <div class="sv-body">
+        <nav class="sv-nav" data-i18n-aria-label="shell.settings.navAria">
+          <div class="sv-search"><span data-licon="magnifying-glass" data-size="15"></span>
+            <label class="sr-only" for="sv-search" data-i18n="shell.settings.searchLabel"></label>
+            <input id="sv-search" class="sv-search-input" type="search" data-i18n-placeholder="shell.settings.searchLabel" autocomplete="off" spellcheck="false" aria-controls="sv-results">
+          </div>
+          <p id="sv-nav-note" class="sv-page-note" role="status" hidden></p>
+          <ul id="sv-toc" class="sv-toc"></ul>
+          <div id="sv-results" class="sv-results" role="listbox" data-i18n-aria-label="shell.settings.resultsAria" hidden></div>
+        </nav>
+        <div id="settings-panel-body" class="sv-content">
+        <div class="sv-content-inner">
+          <button id="sv-list-back" class="sv-list-back" type="button"><span data-licon="caret-left" data-size="14"></span><span data-i18n="shell.settings.listBack"></span></button>
+          <div id="sv-banner" class="sv-banner" role="note" hidden></div>
+          <p id="sv-page-note" class="sv-page-note" role="status" hidden></p>
+        <section class="sv-page" data-page="general" aria-labelledby="sv-h-general" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-general" class="sv-page-title" tabindex="-1" data-i18n="shell.general"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageGeneral.pageDesc.desc" data-i18n="shell.pageGeneral.pageDesc.desc"></p><span class="cv-chip cv-scope-chip" data-i18n="shell.general.scopeChip"></span></header>
+          <section class="cv-section" aria-labelledby="cv-h-gen-look">
+            <div class="cv-section-head"><h3 id="cv-h-gen-look" data-i18n="shell.general.sectionLook"></h3></div>
+            <div class="sp-card cv-card">
+            <!-- UI language belongs to this computer (this browser on the web), independently of reply language. Remote windows also use their local setting. -->
+            <div id="row-ui-language" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.language.label"></span></span><span class="cv-desc" data-cv-desc="shell.language.descWeb"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="ui-language" data-i18n="shell.language.label"></label>
+                <select id="ui-language" class="lair-input lair-auto-compact">
+                  <option value="system"></option>
+                  <option value="ko"></option>
+                  <option value="en"></option>
+                </select>
+              </div>
+              <p class="cv-lang-note" role="status" hidden></p>
+              <details class="cv-more cv-lang-fold">
+                <summary data-i18n="shell.general.langFold.summary"></summary>
+                <p data-i18n="shell.general.langFold.lead"></p>
+                <h4 data-i18n="shell.general.langFold.keptHead"></h4>
+                <ul>
+                  <li data-i18n="shell.general.langFold.kept1"></li>
+                  <li data-i18n="shell.general.langFold.kept2"></li>
+                  <li data-i18n="shell.general.langFold.kept3"></li>
+                  <li data-i18n="shell.general.langFold.kept4"></li>
+                  <li data-i18n="shell.general.langFold.kept5"></li>
+                  <li data-i18n="shell.general.langFold.kept6"></li>
+                </ul>
+                <h4 data-i18n="shell.general.langFold.askHead"></h4>
+                <ul>
+                  <li data-i18n="shell.general.langFold.ask1"></li>
+                  <li data-i18n="shell.general.langFold.ask2"></li>
+                  <li data-i18n="shell.general.langFold.ask3"></li>
+                </ul>
+                <p data-i18n="shell.general.langFold.tail"></p>
+              </details>
+              <button type="button" class="sv2-link cv-lang-link" id="ui-language-answer-link" data-i18n="shell.general.answerLangLink"></button>
+            </div>
+            <!-- Three theme preview cards for this device. -->
+            <div class="sp-row sp-stack" id="row-theme">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTheme.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowTheme.webDesc"></span><span id="ui-theme-state" class="sp-desc"></span></div>
+              <div class="sv-theme-tiles" role="group" data-i18n-aria-label="shell.rowTheme.spLabel">
+                <button type="button" class="sv-theme-tile" data-ui-theme="system" aria-pressed="false"><span class="sv-theme-preview is-system" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowTheme.themeName"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-ui-theme="light" aria-pressed="false"><span class="sv-theme-preview is-light" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowTheme.themeName2"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-ui-theme="dark" aria-pressed="false"><span class="sv-theme-preview is-dark" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowTheme.themeName3"></span></span></button>
+              </div>
+            </div>
+            <!-- settings-theme-list.ts fills the custom theme radio list and labels, with swatches and a menu per row. Keep it hidden without a customization bridge. -->
+            <div class="sp-row sp-stack" id="row-theme-custom" hidden>
+              <div class="sp-label"><span class="cv-name"><span id="theme-list-label"></span></span><span class="sp-desc" id="theme-list-desc"></span><span class="sp-desc" id="theme-list-state"></span></div>
+              <div class="sv-theme-list" id="theme-list" role="radiogroup"></div>
+            </div>
+            <!-- Theme scene playback preferences for this device. -->
+            <div class="sp-row" id="row-ui-motion" hidden>
+              <label class="sp-label" for="ui-motion-speed"><span class="cv-name" data-i18n="shell.rowUiMotion.spLabel"></span><span class="cv-desc" data-cv-desc="shell.rowUiMotion.spDesc"></span></label>
+              <input id="ui-motion-speed" class="lair-input" type="number" inputmode="decimal" />
+            </div>
+            <div class="sp-row" id="row-theme-motion">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowThemeMotion.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowThemeMotion.webDesc"></span></div>
+              <div class="sp-seg ux-seg" role="group" data-i18n-aria-label="shell.rowThemeMotion.spLabel">
+                <button type="button" class="se-opt" data-theme-motion-mode="auto" aria-pressed="false" data-i18n="shell.rowThemeMotion.auto"></button>
+                <button type="button" class="se-opt" data-theme-motion-mode="on" aria-pressed="false" data-i18n="shell.rowThemeMotion.on"></button>
+                <button type="button" class="se-opt" data-theme-motion-mode="off" aria-pressed="false" data-i18n="shell.rowThemeMotion.off"></button>
+              </div>
+            </div>
+            <div class="sp-row" id="row-theme-motion-battery">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowThemeMotionBattery.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowThemeMotionBattery.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="theme-motion-battery" data-i18n-aria-label="shell.rowThemeMotionBattery.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-gen-help">
+            <div class="cv-section-head"><h3 id="cv-h-gen-help" data-i18n="shell.general.sectionHelp"></h3></div>
+            <div class="sp-card cv-card">
+            <!-- Reopen the onboarding board even after completion. Place this high because only the command palette offers another route, outside the app menu and Help. -->
+            <div id="row-start-guide" class="sp-row">
+              <div class="sp-label"><span data-i18n="shell.startGuide.label"></span><span class="sp-desc" data-i18n="shell.startGuide.desc"></span></div>
+              <div class="lair-setup-side">
+                <button id="open-start-guide" type="button" class="btn btn-ghost" data-i18n="shell.startGuide.open"></button>
+              </div>
+            </div>
+            </div>
+          </section>
+          <details class="sv-more sv-advanced" id="adv-general">
+            <summary data-i18n="shell.adv.summary"></summary>
+            <div class="sv-more-body">
+              <p class="sp-desc sv-adv-hint" data-i18n="shell.adv.hint.general"></p>
+            <div class="sp-card cv-card">
+            <!-- Display style is independent of brightness and reuses the theme tiles. -->
+            <div class="sp-row sp-stack" id="row-style">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowStyle.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowStyle.spDesc"></span></div>
+              <div class="sv-theme-tiles" role="group" data-i18n-aria-label="shell.rowStyle.spLabel">
+                <button type="button" class="sv-theme-tile" data-ui-style-choice="main" aria-pressed="false"><span class="sv-theme-preview is-light is-style-main" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.modelBtn.composerModelRole"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-ui-style-choice="line" aria-pressed="false"><span class="sv-theme-preview is-light is-style-line" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowStyle.themeName"></span></span></button>
+              </div>
+            </div>
+            <!-- Conversation colors for this view reuse theme tiles. Show strength only for background coloring. -->
+            <div class="sp-row sp-stack" id="row-conv-color">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowConvColor.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowConvColor.spDesc"></span></div>
+              <div class="sv-theme-tiles" role="group" data-i18n-aria-label="shell.rowConvColor.spLabel">
+                <button type="button" class="sv-theme-tile" data-conv-color-style="header" aria-pressed="false"><span class="sv-theme-preview is-conv-header" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowConvColor.header"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-conv-color-style="background" aria-pressed="false"><span class="sv-theme-preview is-conv-background" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowConvColor.background"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-conv-color-style="accent" aria-pressed="false"><span class="sv-theme-preview is-conv-accent" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowConvColor.accent"></span></span></button>
+                <button type="button" class="sv-theme-tile" data-conv-color-style="gradient" aria-pressed="false"><span class="sv-theme-preview is-conv-gradient" aria-hidden="true"><span></span><span></span></span><span class="sv-theme-name"><span class="sv-theme-dot" aria-hidden="true"></span><span data-i18n="shell.rowConvColor.gradient"></span></span></button>
+              </div>
+            </div>
+            <div class="sp-row" id="row-conv-color-strength" hidden>
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowConvColor.strength"></span></span></div>
+              <div class="sp-seg ux-seg" role="group" data-i18n-aria-label="shell.rowConvColor.strength">
+                <button type="button" class="se-opt" data-conv-color-strength="mild" aria-pressed="false" data-i18n="shell.rowConvColor.mild"></button>
+                <button type="button" class="se-opt" data-conv-color-strength="medium" aria-pressed="false" data-i18n="shell.rowConvColor.medium"></button>
+                <button type="button" class="se-opt" data-conv-color-strength="strong" aria-pressed="false" data-i18n="shell.rowConvColor.strong"></button>
+              </div>
+            </div>
+            <!-- settings-theme-list.ts populates and reveals window background video (settings-theme-video.ts) and icon weight (settings-icon-set.ts) on mount. -->
+            <div class="sp-row sp-stack" id="row-theme-video" hidden></div>
+            <div class="sp-row sp-stack" id="row-icon-set" hidden></div>
+            <div id="row-close-behavior" class="sp-row" hidden>
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowCloseBehavior.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowCloseBehavior.spDesc"></span></div>
+              <div class="sp-seg ux-seg" role="group" data-i18n-aria-label="shell.rowCloseBehavior.spSeg.aria">
+                <button type="button" class="se-opt" data-close-mode="quit" aria-pressed="false" data-i18n="shell.rowCloseBehavior.seOpt"></button>
+                <button type="button" class="se-opt" data-close-mode="background" aria-pressed="false" data-i18n="shell.rowCloseBehavior.seOpt2"></button>
+              </div>
+            </div>
+            <div id="row-sidebar-mode" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.sidebarToggle.title"></span></span><span class="cv-desc" data-cv-desc="shell.rowSidebarMode.webDesc"></span></div>
+              <div class="sp-seg ux-seg" role="group" data-i18n-aria-label="shell.rowSidebarMode.spSeg.aria">
+                <button type="button" class="se-opt" data-sidebar-mode="push" aria-pressed="false" data-i18n="shell.rowSidebarMode.seOpt"></button>
+                <button type="button" class="se-opt" data-sidebar-mode="overlay" aria-pressed="false" data-i18n="shell.rowSidebarMode.seOpt2"></button>
+              </div>
+            </div>
+            <div id="row-status-bar" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowStatusBar.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowStatusBar.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="status-bar-toggle" data-i18n-aria-label="shell.rowStatusBar.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-capture-shortcut" class="sp-row" hidden></div>
+            <div id="row-suggest" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowSuggest.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowSuggest.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="suggest-toggle" data-i18n-aria-label="shell.rowSuggest.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            </div>
+            </div>
+          </details>
+          <section class="cv-section" aria-labelledby="cv-h-gen-peek">
+            <div class="cv-section-head"><h3 id="cv-h-gen-peek" data-i18n="shell.rowSetPeek.click"></h3></div>
+            <div class="sp-card cv-card">
+              <div id="row-set-peek" class="sp-row">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowSetPeek.spLabel"></span></span><span class="cv-desc" data-i18n="shell.rowSetPeek.spDesc"></span>
+                  <div id="set-peek-options" role="radiogroup" data-i18n-aria-label="shell.rowSetPeek.click">
+                    <label><input type="radio" name="set-peek-click" id="set-peek-always"><span data-i18n="shell.rowSetPeek.always"></span></label>
+                    <label><input type="radio" name="set-peek-click" id="set-peek-prefer"><span data-i18n="shell.rowSetPeek.prefer"></span></label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </section>
+        <section class="sv-page" data-page="engines" aria-labelledby="sv-h-engines" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-engines" class="sv-page-title" tabindex="-1" data-i18n="shell.engines"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageEngines.pageDesc.desc" data-i18n-desc-remote="shell.pageEngines.pageDesc.descRemote" data-i18n="shell.pageEngines.pageDesc.desc"></p></header>
+          <!-- acp-engines-view.ts renders the engine and account overview. -->
+          <div id="eng-overview" class="eng-overview">
+            <div class="eng-toolbar"><h3 class="eng-section-title" data-i18n="shell.engines.mainHeading"></h3><div class="eng-head-side"><span id="eng-head-status" class="eng-head-status" aria-live="polite"></span><button id="engine-recheck" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.engineRecheck"></button><span id="eng-head-actions" class="eng-head-actions"></span></div></div>
+            <p id="eng-head-note" class="sp-desc eng-head-note" hidden></p>
+            <div id="eng-main" class="sp-card cv-card eng-main" role="group"></div>
+            <div id="eng-providers" class="eng-providers-host" hidden></div>
+            <details class="sv-more" id="more-engines">
+              <summary data-i18n="shell.moreEngines.summary"></summary>
+              <div class="sv-more-body">
+                <div id="eng-more-lines"></div>
+                <div id="acp-engine-caps"></div>
+                <p class="sv-more-line"><span class="sv-more-name" data-i18n="shell.moreEngines.moreName"></span> <span class="sp-desc" data-i18n="shell.moreEngines.spDesc"></span></p>
+              </div>
+            </details>
+          </div>
+          <!-- accounts-view.ts renders per-engine account details within this settings page. -->
+          <div id="eng-detail" class="eng-detail" data-engine="" hidden>
+            <div class="eng-detail-nav">
+              <button id="eng-detail-back" class="btn btn-ghost eng-back" type="button"></button>
+              <p id="eng-detail-crumb" class="eng-crumb"></p>
+            </div>
+            <div class="eng-detail-head">
+              <h3 id="eng-detail-title" class="eng-detail-title" tabindex="-1"></h3>
+              <div id="eng-detail-actions" class="eng-detail-actions"></div>
+            </div>
+            <p id="eng-detail-lead" class="eng-detail-lead" hidden></p>
+            <p id="eng-detail-host" class="eng-detail-host" hidden></p>
+            <div id="eng-detail-install" class="sp-card eng-detail-install" hidden></div>
+            <div id="eng-detail-list" class="sp-card eng-detail-list"></div>
+            <div id="eng-detail-policy" class="eng-detail-policy"></div>
+          </div>
+        </section>
+        <section class="sv-page" data-page="mcp-skills" aria-labelledby="sv-h-mcp-skills" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-mcp-skills" class="sv-page-title" tabindex="-1" data-i18n="mcpSkills.title"></h2><p class="sv-page-desc" data-i18n-desc-local="mcpSkills.pageDesc" data-i18n-desc-remote="mcpSkills.pageDescRemote" data-i18n="mcpSkills.pageDesc"></p></header>
+          <div id="mcp-skills-root"></div>
+          <input type="checkbox" id="claude-user-mcp" hidden>
+          <input type="checkbox" id="codex-user-mcp" hidden>
+        </section>
+        <section class="sv-page" data-page="migrate" aria-labelledby="sv-h-migrate" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-migrate" class="sv-page-title" tabindex="-1"></h2></header>
+          <div id="migrate-root"></div>
+        </section>
+        <section class="sv-page" data-page="conversation" aria-labelledby="sv-h-conversation" hidden>
+          <header class="sv-page-head cv-head">
+            <div class="cv-head-main"><h2 id="sv-h-conversation" class="sv-page-title" tabindex="-1" data-i18n="shell.conversation"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageConversation.pageDesc.desc" data-i18n-desc-remote="shell.pageConversation.pageDesc.descRemote" data-i18n="shell.pageConversation.pageDesc.desc"></p></div>
+            <div id="row-settings-assistant" class="cv-head-aside">
+              <button id="settings-assistant-open" type="button" class="btn btn-sm btn-ghost se-opt"></button>
+            </div>
+          </header>
+          <p id="conversation-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <section class="cv-section" aria-labelledby="cv-h-new-chat">
+            <div class="cv-section-head"><h3 id="cv-h-new-chat" data-i18n="shell.cv.sectionNewChat"></h3><span class="cv-scope" data-i18n="shell.cv.scopeNewChat"></span></div>
+            <div class="sp-card cv-card">
+            <div id="row-new-chat-model" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowNewChatModel.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowNewChatModel.spDesc"></span></div>
+              <div id="new-chat-default"></div>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-can-do">
+            <div class="cv-section-head"><h3 id="cv-h-can-do" data-i18n="shell.cv.sectionCanDo"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <div id="row-new-chat-approval" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowNewChatApproval.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowNewChatApproval.spDesc"></span></div>
+              <div id="new-chat-approval"></div>
+            </div>
+            <div id="row-app-actions" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="appActions.row.label"></span></span><span class="cv-desc" data-cv-desc="appActions.row.desc"></span></div>
+              <label class="toggle"><input type="checkbox" id="app-actions" data-i18n-aria-label="appActions.row.label"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-approval-consent" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="appActions.consent.label"></span></span><span class="cv-desc" data-cv-desc="appActions.consent.desc"></span></div>
+              <label class="toggle"><input type="checkbox" id="approval-consent" data-i18n-aria-label="appActions.consent.label"><span class="toggle-slider"></span></label>
+            </div>
+            </div>
+          </section>
+          <details class="sv-more sv-advanced" id="adv-conversation">
+            <summary data-i18n="shell.adv.summary"></summary>
+            <div class="sv-more-body">
+              <p class="sp-desc sv-adv-hint" data-i18n="shell.adv.hint.conversation"></p>
+          <section class="cv-section" aria-labelledby="cv-h-reply">
+            <div class="cv-section-head"><h3 id="cv-h-reply" data-i18n="shell.cv.sectionReply"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <!-- The app sends the reply language to the engine with every request, independently of dictation language. -->
+            <div id="row-answer-language" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowAnswerLanguage.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowAnswerLanguage.spDesc" data-cv-desc-remote="shell.rowAnswerLanguage.spDescRemote"></span><span id="answer-language-state" class="sp-desc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="answer-language" data-i18n="shell.rowAnswerLanguage.spLabel"></label>
+                <select id="answer-language" class="lair-input lair-auto-compact">
+                  <option value="screen" data-i18n="shell.answerLanguage.option"></option>
+                  <option value="written" data-i18n="shell.answerLanguage.option2"></option>
+                  <option value="ko" data-i18n="shell.answerLanguage.optionKo"></option>
+                  <option value="en">English</option>
+                  <option value="ja">日本語</option>
+                  <option value="zh">中文</option>
+                </select>
+              </div>
+            </div>
+            <!-- Quick reply summaries show name, description and status in one row. reply-summary-settings.ts fills per-engine selectors on expansion. -->
+            <div id="row-reply-summary-model" class="sp-row" hidden>
+              <div class="sp-label"><span class="cv-name"><span id="rs-model-name"></span></span><span class="cv-desc" id="rs-model-desc"></span></div>
+              <span id="rs-model-state" class="rs-model-state"></span>
+              <details id="rs-model-more" class="cv-more rs-model-more"><summary id="rs-model-expand"></summary><div id="reply-summary-models" class="rs-model-list"></div></details>
+              <p id="rs-model-status" class="sp-desc" role="status" hidden></p>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-long">
+            <div class="cv-section-head"><h3 id="cv-h-long" data-i18n="shell.cv.sectionLong"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <div id="row-auto-compact" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowAutoCompact.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowAutoCompact.spDesc"></span></div>
+              <div id="auto-compact" class="sp-seg ux-seg cv-seg3" role="group" data-i18n-aria-label="shell.rowAutoCompact.srOnly">
+                <button type="button" class="se-opt" data-auto-compact="" aria-pressed="false" data-i18n="shell.autoCompact.option"></button>
+                <button type="button" class="se-opt" data-auto-compact="150000" aria-pressed="false" data-i18n="shell.autoCompact.option2"></button>
+                <button type="button" class="se-opt" data-auto-compact="200000" aria-pressed="false" data-i18n="shell.autoCompact.option4"></button>
+                <button type="button" class="se-opt" data-auto-compact="250000" aria-pressed="false" data-i18n="shell.autoCompact.option3"></button>
+              </div>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-stopped">
+            <div class="cv-section-head"><h3 id="cv-h-stopped" data-i18n="shell.cv.sectionStopped"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <div id="recovery-settings" hidden></div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-display">
+            <div class="cv-section-head"><h3 id="cv-h-display" data-i18n="shell.cv.sectionDisplay"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <!-- Control how far delegation cards, result cards and progress logs expand without changing reply content or model instructions. -->
+            <div id="row-answer-detail" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowAnswerDetail.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowAnswerDetail.spDesc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="answer-detail" data-i18n="shell.rowAnswerDetail.spLabel"></label>
+                <select id="answer-detail" class="lair-input lair-auto-compact">
+                  <option value="simple" data-i18n="shell.answerDetail.optionSimple"></option>
+                  <option value="standard" data-i18n="shell.answerDetail.optionStandard"></option>
+                  <option value="full" data-i18n="shell.answerDetail.optionFull"></option>
+                </select>
+              </div>
+            </div>
+            <!-- Disabling document change indicators disables both the highlight button and version comparisons. -->
+            <div id="row-change-marks" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowChangeMarks.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowChangeMarks.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="change-marks" data-i18n-aria-label="shell.rowChangeMarks.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <!-- Fallback when a request targets an empty pane and none is available. -->
+            <div id="row-empty-pane-open" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowEmptyPaneOpen.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowEmptyPaneOpen.spDesc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="empty-pane-open" data-i18n="shell.rowEmptyPaneOpen.spLabel"></label>
+                <select id="empty-pane-open" class="lair-input lair-auto-compact">
+                  <option value="grow" data-i18n="shell.emptyPaneOpen.optionGrow"></option>
+                  <option value="sidebar" data-i18n="shell.emptyPaneOpen.optionSidebar"></option>
+                  <option value="new-set" data-i18n="shell.emptyPaneOpen.optionNewSet"></option>
+                </select>
+              </div>
+            </div>
+            <!-- One checkbox per @ mention type. Exclude disabled types from lists and queries and store them in snapshot.viewOptions.mentionHidden. -->
+            <div id="row-mention-kinds" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowMentionKinds.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowMentionKinds.spDesc"></span></div>
+            </div>
+            <div id="row-mention-file" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.file"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-file" data-mention-kind="file" data-i18n-aria-label="shell.mentionKind.file"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-chat" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.chat"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-chat" data-mention-kind="chat" data-i18n-aria-label="shell.mentionKind.chat"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-tab" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.tab"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-tab" data-mention-kind="tab" data-i18n-aria-label="shell.mentionKind.tab"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-mcp" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.mcp"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-mcp" data-mention-kind="mcp" data-i18n-aria-label="shell.mentionKind.mcp"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-changes" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.changes"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-changes" data-mention-kind="changes" data-i18n-aria-label="shell.mentionKind.changes"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-terminal" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.terminal"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-terminal" data-mention-kind="terminal" data-i18n-aria-label="shell.mentionKind.terminal"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-mention-note" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.mentionKind.note"></span></span></div>
+              <label class="toggle"><input type="checkbox" id="mention-kind-note" data-mention-kind="note" data-i18n-aria-label="shell.mentionKind.note"><span class="toggle-slider"></span></label>
+            </div>
+            </div>
+          </section>
+            </div>
+          </details>
+        </section>
+        <section class="sv-page" data-page="delegation" aria-labelledby="sv-h-delegation" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-delegation" class="sv-page-title" tabindex="-1" data-i18n="shell.delegation"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageDelegation.pageDesc.desc" data-i18n-desc-remote="shell.pageDelegation.pageDesc.descRemote" data-i18n="shell.pageDelegation.pageDesc.desc"></p></header>
+          <p id="delegation-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <section class="cv-section" aria-labelledby="cv-h-delegation">
+            <div class="cv-section-head"><h3 id="cv-h-delegation" data-i18n="shell.cv.sectionDelegation"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <div id="row-delegation" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowDelegation.spLabel"></span></span><span id="delegation-state" class="sp-desc"></span><span class="cv-desc" data-cv-desc="shell.rowDelegation.spDesc"></span></div>
+              <div class="cv-side">
+                <button id="delegation-command-open" type="button" class="btn btn-sm btn-ghost se-opt" data-i18n="shell.delegationCommandOpen" hidden></button>
+                <label class="toggle"><input type="checkbox" id="delegation-toggle" data-i18n-aria-label="shell.rowDelegation.spLabel"><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+            </div>
+          </section>
+          <section id="cv-request-budget" class="cv-section" aria-labelledby="cv-h-budget">
+            <div class="cv-section-head"><h3 id="cv-h-budget"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
+            <div class="sp-card cv-card">
+            <div id="row-request-budget" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span id="request-budget-title"></span></span><span id="request-budget-hint" class="cv-desc"></span></div>
+              <div id="request-budget-presets" class="lair-settings-actions budget-presets" role="group">
+                <button id="request-budget-preset-unlimited" class="btn btn-ghost btn-sm" type="button" aria-pressed="false"></button>
+                <button id="request-budget-preset-light" class="btn btn-ghost btn-sm" type="button" aria-pressed="false"></button>
+                <button id="request-budget-preset-standard" class="btn btn-ghost btn-sm" type="button" aria-pressed="false"></button>
+                <button id="request-budget-preset-long" class="btn btn-ghost btn-sm" type="button" aria-pressed="false"></button>
+              </div>
+              <div class="budget-settings">
+                <label class="budget-field" for="request-budget-time"><span id="request-budget-time-name" class="budget-field-name"></span><input id="request-budget-time" class="lair-input" type="number" inputmode="numeric" step="1" /><span id="request-budget-time-range" class="budget-field-range"></span></label>
+                <label class="budget-field" for="request-budget-delegations"><span id="request-budget-delegations-name" class="budget-field-name"></span><input id="request-budget-delegations" class="lair-input" type="number" inputmode="numeric" step="1" /><span id="request-budget-delegations-range" class="budget-field-range"></span></label>
+                <label class="budget-field" for="request-budget-commands"><span id="request-budget-commands-name" class="budget-field-name"></span><input id="request-budget-commands" class="lair-input" type="number" inputmode="numeric" step="1" /><span id="request-budget-commands-range" class="budget-field-range"></span></label>
+                <label class="budget-field" for="request-budget-reviews"><span id="request-budget-reviews-name" class="budget-field-name"></span><input id="request-budget-reviews" class="lair-input" type="number" inputmode="numeric" step="1" /><span id="request-budget-reviews-range" class="budget-field-range"></span></label>
+                <label class="budget-field" for="request-budget-checks"><span id="request-budget-checks-name" class="budget-field-name"></span><input id="request-budget-checks" class="lair-input" type="number" inputmode="numeric" step="1" /><span id="request-budget-checks-range" class="budget-field-range"></span></label>
+              </div>
+              <p id="request-budget-error" class="sp-note lair-folder-problem" role="alert" hidden></p>
+            </div>
+            </div>
+          </section>
+          <details class="sv-more sv-advanced" id="adv-delegation">
+            <summary data-i18n="shell.adv.summary"></summary>
+            <div class="sv-more-body">
+              <p class="sp-desc sv-adv-hint" data-i18n="shell.adv.hint.delegation"></p>
+              <div id="row-delegation-models" class="sp-row sp-stack">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowDelegationModels.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowDelegationModels.spDesc"></span></div>
+                <div id="delegation-models"></div>
+              </div>
+              <div id="row-role-policy" class="sp-row sp-stack"><div id="role-policy-editor"></div></div>
+              <div id="row-sub-session-running" class="sp-row">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowSubSessionRunning.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowSubSessionRunning.spDesc"></span></div>
+                <div class="lair-setup-side">
+                  <label class="sr-only" for="sub-session-running" data-i18n="shell.rowSubSessionRunning.spLabel"></label>
+                  <select id="sub-session-running" class="lair-input lair-auto-compact"></select>
+                </div>
+              </div>
+            </div>
+          </details>
+        </section>
+        <section class="sv-page" data-page="ai-instructions" aria-labelledby="sv-h-ai-instructions" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-ai-instructions" class="sv-page-title" tabindex="-1" data-i18n="shell.aiInstructions"></h2></header>
+          <div class="ai-columns">
+            <section class="cv-section" id="ai-preview"></section>
+            <div class="sp-seg ux-seg" id="ai-tabs" role="group" data-i18n-aria-label="shell.aiInstructions"></div>
+            <section class="cv-section" id="row-common-rules">
+              <div id="ai-rules" class="eng-detail"></div>
+              <div id="ai-memory" hidden></div>
+            </section>
+          </div>
+        </section>
+        <section class="sv-page" data-page="workspace" aria-labelledby="sv-h-workspace" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-workspace" class="sv-page-title" tabindex="-1" data-i18n="shell.workspace"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageWorkspace.pageDesc.desc" data-i18n-desc-remote="shell.pageWorkspace.pageDesc.descRemote" data-i18n="shell.pageWorkspace.pageDesc.desc"></p></header>
+          <p id="workspace-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <section class="cv-section" aria-labelledby="cv-h-ws-folder">
+            <div class="cv-section-head"><h3 id="cv-h-ws-folder" data-i18n="shell.workspace.sectionFolder"></h3></div>
+            <div class="sp-card cv-card">
+            <div id="row-workspace" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowWorkspace.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowWorkspace.spDesc"></span></div>
+              <p id="workspace-current" class="sp-note lair-wrap"></p>
+              <p id="workspace-inside-app" class="sp-note lair-wrap lair-folder-problem" role="status" hidden data-i18n="shell.workspaceInsideApp"></p>
+              <div class="lair-folder-row">
+                <label class="sr-only" for="workspace-path" data-i18n="shell.rowWorkspace.srOnly"></label>
+                <input id="workspace-path" class="lair-input" readonly />
+                <button id="workspace-choose" class="btn btn-ghost" type="button" data-i18n="shell.workspaceChoose"></button>
+              </div>
+              <div class="lair-settings-actions">
+                <button id="workspace-save" class="btn btn-primary" type="button" data-i18n="shell.workspaceSave"></button>
+                <button id="workspace-restart" class="btn btn-ghost" type="button" hidden data-i18n="shell.workspaceRestart"></button>
+              </div>
+              <p id="workspace-status" class="sp-note lair-wrap" role="status"></p>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-ws-rules">
+            <div class="cv-section-head"><h3 id="cv-h-ws-rules" data-i18n="shell.pageWorkspace.spCaption"></h3></div>
+          <details class="cv-more" id="more-rules">
+            <summary data-i18n="shell.moreRules.summary"></summary>
+            <p class="sv-more-line"><span class="sp-desc" data-i18n="shell.moreRules.spDesc"></span></p>
+          </details>
+          </section>
+          <details class="sv-more sv-advanced" id="adv-workspace">
+            <summary data-i18n="shell.adv.summary"></summary>
+            <div class="sv-more-body">
+              <p class="sp-desc sv-adv-hint" data-i18n="shell.adv.hint.workspace"></p>
+              <div class="sp-card cv-card">
+            <div id="row-output-folder" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowOutputFolder.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowOutputFolder.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="output-folder" data-i18n-aria-label="shell.rowOutputFolder.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-folder-root" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowFolderRoot.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowFolderRoot.spDesc"></span></div>
+              <div id="folder-root"></div>
+            </div>
+            <div id="row-output-root" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowOutputRoot.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowOutputRoot.spDesc"></span></div>
+              <div id="output-root"></div>
+            </div>
+            <div id="row-worktree-root" class="sp-row sp-stack">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowWorktreeRoot.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowWorktreeRoot.spDesc"></span></div>
+              <div id="worktree-root"></div>
+            </div>
+            <div id="row-app-instructions" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowAppInstructions.spLabel"></span></span><span id="app-instructions-desc" class="cv-desc"></span></div>
+              <div class="lair-setup-side">
+                <button id="app-instructions-open" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.appInstructionsOpen"></button>
+              </div>
+            </div>
+              </div>
+            </div>
+          </details>
+        </section>
+        <section class="sv-page" data-page="keyboard" aria-labelledby="sv-h-keyboard" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-keyboard" class="sv-page-title" tabindex="-1" data-i18n="keyboard.title"></h2><p class="sv-page-desc" data-i18n="keyboard.desc"></p><span class="cv-chip cv-scope-chip" data-i18n="shell.general.scopeChip"></span></header>
+          <div id="row-keyboard" class="kb-body"></div>
+        </section>
+        <section class="sv-page" data-page="git" aria-labelledby="sv-h-git" hidden></section>
+        <section class="sv-page" data-page="browser" aria-labelledby="sv-h-browser" hidden></section>
+        <section class="sv-page" data-page="terminal" aria-labelledby="sv-h-terminal" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-terminal" class="sv-page-title" tabindex="-1" data-i18n="shell.terminal"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageTerminal.pageDesc.desc" data-i18n-desc-remote="shell.pageTerminal.pageDesc.descRemote" data-i18n="shell.pageTerminal.pageDesc.desc"></p><span class="cv-chip cv-scope-chip" data-i18n="shell.general.scopeChip"></span></header>
+          <section class="cv-section" aria-labelledby="cv-h-term-new">
+            <div class="cv-section-head"><h3 id="cv-h-term-new" data-i18n="shell.terminal.sectionNew"></h3></div>
+            <div class="sp-card cv-card">
+            <div id="row-terminal-shell" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTerminalShell.spLabel"></span></span><span class="cv-desc" id="terminal-shell-desc" data-cv-desc="shell.terminalShellDesc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="terminal-shell" data-i18n="shell.rowTerminalShell.spLabel"></label>
+                <select id="terminal-shell" class="lair-input lair-auto-compact"></select>
+              </div>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-term-look">
+            <div class="cv-section-head"><h3 id="cv-h-term-look" data-i18n="shell.terminal.sectionLook"></h3></div>
+            <div class="sp-card cv-card">
+            <div id="row-terminal-look" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTerminalLook.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.terminalLookDesc"></span><span id="terminal-look-desc" class="sp-desc cv-look-note"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="terminal-look" data-i18n="shell.rowTerminalLook.srOnly"></label>
+                <select id="terminal-look" class="lair-input lair-auto-compact"></select>
+              </div>
+            </div>
+            <div id="row-terminal-theme" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTerminalTheme.spLabel"></span></span><span class="cv-desc" id="terminal-theme-desc" data-cv-desc="shell.terminalThemeDesc"></span>
+                <span class="terminal-theme-swatch" id="terminal-theme-swatch" aria-hidden="true"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="terminal-theme" data-i18n="shell.rowTerminalTheme.srOnly"></label>
+                <select id="terminal-theme" class="lair-input lair-auto-compact"></select>
+              </div>
+            </div>
+            <div id="row-terminal-font" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTerminalFont.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowTerminalFont.spDesc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="terminal-font-size" data-i18n="shell.rowTerminalFont.srOnly"></label>
+                <select id="terminal-font-size" class="lair-input lair-auto-compact">
+                  <option value="12">12</option>
+                  <option value="13">13</option>
+                  <option value="14">14</option>
+                  <option value="15">15</option>
+                  <option value="16">16</option>
+                </select>
+              </div>
+            </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-term-input">
+            <div class="cv-section-head"><h3 id="cv-h-term-input" data-i18n="shell.terminal.sectionInput"></h3></div>
+            <div class="sp-card cv-card">
+            <div id="row-terminal-composer" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowTerminalComposer.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowTerminalComposer.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="terminal-composer" data-i18n-aria-label="shell.rowTerminalComposer.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            </div>
+          </section>
+        </section>
+        <section class="sv-page" data-page="speech" aria-labelledby="sv-h-speech" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-speech" class="sv-page-title" tabindex="-1" data-i18n="shell.speech"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageSpeech.pageDesc.desc" data-i18n-desc-remote="shell.pageSpeech.pageDesc.descRemote" data-i18n="shell.pageSpeech.pageDesc.desc"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-speech-dict">
+          <div class="cv-section-head"><h3 id="cv-h-speech-dict" data-i18n="shell.speech.sectionDictation"></h3></div>
+          <p id="speech-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <div class="sp-card cv-card" id="speech-card">
+            <div class="sp-row" id="speech-microphone-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.speechMicrophoneRow.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.speechMicrophoneRow.spDesc" data-cv-desc-web="shell.speechMicrophoneRow.spDescWeb"></span><span id="speech-microphone-state" class="sp-desc cv-state-note" role="status"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="speech-microphone" data-i18n="shell.speechMicrophoneRow.spLabel"></label>
+                <select id="speech-microphone" class="lair-input lair-auto-compact">
+                  <option value="" data-i18n="shell.speechMicrophone.option"></option>
+                </select>
+                <button id="speech-microphone-reveal" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.speechMicrophone.reveal"></button>
+                <div class="speech-mic-test">
+                  <span class="speech-mic-meter" aria-hidden="true"><i></i></span>
+                  <button id="speech-microphone-test" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.speechMicrophone.test"></button>
+                </div>
+              </div>
+            </div>
+            <div id="row-speech-model" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowSpeechModel.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowSpeechModel.spDesc" data-cv-desc-web="composer.dict.webModelDesc"></span><span id="speech-state" class="sp-desc cv-state-note"></span></div>
+              <div class="lair-setup-side">
+                <button id="speech-download" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.speechDownload"></button>
+                <button id="speech-cancel" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.speechCancel"></button>
+                <button id="speech-delete" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.speechDelete"></button>
+              </div>
+            </div>
+          </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-speech-read">
+          <div class="cv-section-head"><h3 id="cv-h-speech-read" data-i18n="shell.readCard.spLabel"></h3></div>
+          <p id="read-state" class="cv-section-desc"></p>
+          </section>
+          <details class="sv-more sv-advanced" id="adv-speech">
+            <summary data-i18n="shell.adv.summary"></summary>
+            <div class="sv-more-body">
+              <p class="sp-desc sv-adv-hint" data-i18n="shell.adv.hint.speech"></p>
+          <section class="cv-section" aria-labelledby="cv-h-speech-anywhere">
+          <div class="cv-section-head"><h3 id="cv-h-speech-anywhere" data-i18n="shell.dictationAnywhere.title"></h3></div>
+          <div class="sp-card cv-card" id="speech-anywhere-card">
+            <div class="sp-row" id="speech-anywhere-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.dictationAnywhere.enabled"></span></span><span class="cv-desc" data-cv-desc="shell.dictationAnywhere.enabledDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="speech-anywhere-enabled" data-i18n-aria-label="shell.dictationAnywhere.enabled"><span class="toggle-slider"></span></label>
+            </div>
+            <div class="sp-row" id="speech-anywhere-button-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.dictationAnywhere.button"></span></span><span class="cv-desc" data-cv-desc="shell.dictationAnywhere.buttonDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="speech-anywhere-button" data-i18n-aria-label="shell.dictationAnywhere.button"><span class="toggle-slider"></span></label>
+            </div>
+            <div class="sp-row" id="speech-anywhere-shortcut-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.dictationAnywhere.shortcut"></span></span><span class="cv-desc" data-cv-desc="shell.dictationAnywhere.shortcutDesc"></span></div>
+              <div class="lair-setup-side">
+                <kbd id="speech-anywhere-key" class="bd-sc-key"></kbd>
+                <button id="speech-anywhere-change" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.dictationAnywhere.changeShortcut"></button>
+              </div>
+            </div>
+          </div>
+          </section>
+          <div class="sp-card cv-card">
+            <div class="sp-row" id="speech-runner-row" hidden>
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.speechRunnerRow.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.speechRunnerRow.spDesc" data-cv-desc-web="composer.dict.webRunnerDesc"></span><span id="speech-runner-state" class="sp-desc cv-state-note"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="speech-runner" data-i18n="shell.speechRunnerRow.spLabel"></label>
+                <select id="speech-runner" class="lair-input lair-auto-compact">
+                  <option value="auto" data-i18n="shell.speechRunner.option"></option>
+                  <option value="this" data-i18n="shell.speechRunner.option2"></option>
+                  <option value="host" data-i18n="shell.settings.targetHostFallback"></option>
+                </select>
+              </div>
+            </div>
+            <div class="sp-row" id="speech-language-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.speechLanguageRow.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.speechLanguageRow.spDesc"></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="speech-language" data-i18n="shell.speechLanguageRow.spLabel"></label>
+                <select id="speech-language" class="lair-input lair-auto-compact">
+                  <option value="ko" data-i18n="shell.answerLanguage.optionKo"></option>
+                  <option value="auto" data-i18n="shell.speechLanguage.option"></option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="sp-card cv-card" id="read-card">
+            <div class="sp-row" id="read-voice-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.readVoiceRow.spLabel"></span></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="read-voice" data-i18n="shell.readVoiceRow.spLabel"></label>
+                <select id="read-voice" class="lair-input lair-auto-compact">
+                  <option value="auto" data-i18n="shell.readVoice.option"></option>
+                </select>
+              </div>
+            </div>
+            <div class="sp-row" id="read-rate-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.readRateRow.spLabel"></span></span></div>
+              <div class="lair-setup-side">
+                <label class="sr-only" for="read-rate" data-i18n="shell.readRateRow.spLabel"></label>
+                <select id="read-rate" class="lair-input lair-auto-compact">
+                  <option value="0.8">0.8×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.2">1.2×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+              </div>
+            </div>
+            <div class="sp-row" id="read-sample-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.readSampleRow.spLabel"></span></span></div>
+              <div class="lair-setup-side">
+                <button id="read-sample" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.readSampleRow.spLabel"></button>
+              </div>
+            </div>
+          </div>
+            </div>
+          </details>
+        </section>
+        <!-- Remote settings cover access from other devices (setup, devices, screen control, away options and troubleshooting) and connecting to another computer. Remote windows show a single host page under host remote settings. -->
+        <section class="sv-page" data-page="remote" aria-labelledby="sv-h-remote" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote" class="sv-page-title" tabindex="-1" data-i18n="shell.remote"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemote.pageDesc.desc" data-i18n-desc-remote="shell.pageRemote.pageDesc.descRemote" data-i18n="shell.pageRemote.pageDesc.desc"></p></header>
+          <section class="cv-section" id="remote-access-section" aria-labelledby="cv-h-remote-access">
+          <div class="cv-section-head"><h3 id="cv-h-remote-access" data-i18n="shell.remote.sectionAccess"></h3></div>
+          <p class="cv-section-desc" data-i18n="shell.remote.step1Desc"></p>
+          <p id="remote-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <div class="sp-card cv-card rs-hero" id="remote-card">
+            <div class="rs-hero-row" id="row-remote-door">
+              <span class="rs-hero-icon" id="remote-hero-icon" aria-hidden="true"></span>
+              <div class="sp-label rs-hero-text"><span data-i18n="shell.rowRemoteDoor.spLabel"></span><span id="remote-state" class="sp-desc lair-wrap"></span></div>
+              <span class="rs-badge" id="remote-badge"></span>
+              <label class="toggle"><input type="checkbox" id="remote-toggle" data-i18n-aria-label="shell.rowRemoteDoor.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-remote-outside" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowRemoteOutside.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowRemoteOutside.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="remote-outside-toggle" data-i18n-aria-label="shell.rowRemoteOutside.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+          </section>
+          <section class="cv-section" id="remote-route-section" aria-labelledby="cv-h-remote-step2">
+            <div class="cv-section-head"><h3 id="cv-h-remote-step2" data-i18n="shell.remote.step2Title"></h3></div>
+            <p class="cv-section-desc" data-i18n="shell.remote.step2Desc"></p>
+            <div id="remote-route-body" class="sv-stack"></div>
+          </section>
+          <section class="cv-section" id="remote-pair-section" aria-labelledby="cv-h-remote-step3">
+            <div class="cv-section-head"><h3 id="cv-h-remote-step3" data-i18n="shell.remote.step3Title"></h3></div>
+            <p class="cv-section-desc" data-i18n="shell.remote.step3Desc"></p>
+            <div id="row-remote-pair"><div id="remote-pair-slot" class="sv-stack"></div></div>
+            <details class="sv-more" id="more-remote-pair">
+              <summary data-i18n="shell.moreRemotePair.summary"></summary>
+              <div class="sv-more-body">
+                <p class="sv-more-line sp-desc lair-wrap"><span class="sv-more-name" data-i18n="shell.moreRemotePair.moreName"></span><span data-i18n="shell.moreRemotePair.moreLineWeb"></span></p>
+                <p class="sv-more-line sp-desc lair-wrap"><span class="sv-more-name" data-i18n="shell.moreRemotePair.moreName2"></span><span data-i18n="shell.moreRemotePair.moreLine2"></span></p>
+              </div>
+            </details>
+          </section>
+          <section class="cv-section" id="remote-next-section" aria-labelledby="cv-h-remote-next" hidden>
+            <div class="cv-section-head"><h3 id="cv-h-remote-next" data-i18n="shell.remoteNextSection.spCaption"></h3></div>
+            <div class="rs-next" id="remote-next"></div>
+          </section>
+          <!-- Connected host in a remote window. -->
+          <div id="remote-guest-card" hidden></div>
+        </section>
+        <section class="sv-page" data-page="remote-devices" aria-labelledby="sv-h-remote-devices" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-devices" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteDevices"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteDevices.pageDesc.desc" data-i18n="shell.pageRemoteDevices.pageDesc.desc"></p></header>
+          <div id="row-remote-devices"><div id="remote-device-slot" class="sv-stack"></div></div>
+        </section>
+        <section class="sv-page" data-page="remote-help" aria-labelledby="sv-h-remote-help" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-help" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteHelp"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteHelp.pageDesc.desc" data-i18n="shell.pageRemoteHelp.pageDesc.desc"></p></header>
+          <section class="cv-section" id="remote-check-section" aria-labelledby="cv-h-remote-check">
+            <div class="cv-section-head"><h3 id="cv-h-remote-check" data-i18n="shell.remoteCheckSection.spCaption"></h3></div>
+            <div class="sp-card cv-card rs-check" id="remote-check"></div>
+          </section>
+          <details class="sv-more" id="more-remote-overview">
+            <summary data-i18n="shell.moreRemoteOverview.summary"></summary>
+            <div class="sv-more-body" id="remote-overview-more"></div>
+          </details>
+        </section>
+        <section class="sv-page" data-page="remote-screen" aria-labelledby="sv-h-remote-screen" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-screen" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteScreen"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteScreen.pageDesc.desc" data-i18n="shell.pageRemoteScreen.pageDesc.desc"></p></header>
+          <div id="remote-screen-body" class="sv-stack"></div>
+        </section>
+        <section class="sv-page" data-page="remote-keep" aria-labelledby="sv-h-remote-keep" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-keep" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteKeep"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteKeep.pageDesc.desc" data-i18n="shell.pageRemoteKeep.pageDesc.desc"></p></header>
+          <div id="remote-keep-body" class="sv-stack"></div>
+        </section>
+        <section class="sv-page" data-page="remote-connect" aria-labelledby="sv-h-remote-connect" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-connect" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteConnectTitle"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteConnect.pageDesc.descWeb" data-i18n="shell.pageRemoteConnect.pageDesc.descWeb"></p></header>
+          <!-- In remote windows move this group to this device's remote settings. While the local start screen shows the connection view,
+               move the group there and show the line below in its place. -->
+          <p id="remote-connect-away" class="sp-card rs-connect-away" role="note" hidden data-i18n="shell.remoteConnectAway"></p>
+          <div class="rs-connect" id="remote-connect-body">
+            <div class="rs-section">
+              <h3 class="sp-caption" data-i18n="shell.remoteConnectBody.spCaption"></h3>
+              <div class="sp-card rs-list" id="remote-hosts"></div>
+            </div>
+            <div class="rs-section">
+              <h3 class="sp-caption" data-i18n="shell.remoteConnectBody.spCaption2"></h3>
+              <div class="sp-card rs-form-card" id="remote-connect-card"></div>
+            </div>
+          </div>
+        </section>
+        <section class="sv-page" data-page="remote-device" aria-labelledby="sv-h-remote-device" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-remote-device" class="sv-page-title" tabindex="-1" data-i18n="shell.remoteConnectTitle"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageRemoteDevice.pageDesc.descWeb" data-i18n="shell.pageRemoteDevice.pageDesc.descWeb"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-remote-device-current"><div class="cv-section-head"><h3 id="cv-h-remote-device-current" data-i18n="shell.remoteGuest.sectionHost"></h3></div><div class="sp-card cv-card" id="remote-device-card"></div></section>
+        </section>
+        <section class="sv-page" data-page="notify" aria-labelledby="sv-h-notify" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-notify" class="sv-page-title" tabindex="-1" data-i18n="shell.notify"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageNotify.pageDesc.desc" data-i18n="shell.pageNotify.pageDesc.desc"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-notify-where">
+          <div class="cv-section-head"><h3 id="cv-h-notify-where" data-i18n="shell.notify.sectionWhere"></h3></div>
+          <p id="notify-lock" class="sv2-notice cv-lock" role="status" hidden></p>
+          <div class="sp-card cv-card" id="notify-card">
+            <div id="row-notify-os" class="sp-row">
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowNotifyOs.spLabelWeb"></span></span><span class="cv-desc" data-cv-desc="shell.rowNotifyOs.spDesc" data-cv-desc-web="shell.rowNotifyOs.spDescWeb"></span><span id="notify-web-hint" class="sp-desc cv-state-note"></span></div>
+              <label class="toggle"><input type="checkbox" id="notify-os" data-i18n-aria-label="shell.rowNotifyOs.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <div id="row-notify-host" class="sp-row" hidden>
+              <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowNotifyHost.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowNotifyHost.spDesc"></span></div>
+              <label class="toggle"><input type="checkbox" id="notify-host" data-i18n-aria-label="shell.rowNotifyHost.spLabel"><span class="toggle-slider"></span></label>
+            </div>
+            <!-- Remote settings render phone notification controls on the host. Remote windows show guidance only. -->
+            <div id="row-phone-push" class="sp-row"></div>
+          </div>
+          </section>
+        </section>
+        <section class="sv-page" data-page="data-backup" aria-labelledby="sv-h-data-backup" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-data-backup" class="sv-page-title" tabindex="-1" data-i18n="shell.dataBackup"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageDataBackup.pageDesc.desc" data-i18n-desc-remote="shell.pageDataBackup.pageDesc.descRemoteWeb" data-i18n="shell.pageDataBackup.pageDesc.desc"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-data-backup">
+            <div class="cv-section-head"><h3 id="cv-h-data-backup" tabindex="-1" data-i18n="shell.data.sectionBackup"></h3></div>
+            <div class="sp-card cv-card">
+              <div id="row-backup" class="sp-row">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowBackup.spLabel"></span></span><span class="cv-desc" data-i18n-desc-local="shell.rowBackup.spDesc.desc" data-i18n-desc-remote="shell.rowBackup.spDesc.descRemote" data-i18n="shell.rowBackup.spDesc.desc"></span></div>
+                <div class="lair-setup-side"><button id="records-backup" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.recordsBackup"></button></div>
+              </div>
+              <div id="row-restore" class="sp-row">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowRestore.spLabel"></span></span><span class="cv-desc" data-i18n="shell.rowRestore.spDesc"></span></div>
+                <div class="lair-setup-side"><button id="records-restore" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.recordsRestore"></button></div>
+              </div>
+              <div id="row-backup-state" class="sp-row">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowBackupState.spLabel"></span></span><span id="backup-state" class="cv-desc"></span></div>
+              </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-data-import">
+            <div class="cv-section-head"><h3 id="cv-h-data-import" tabindex="-1" data-i18n="shell.data.sectionImport"></h3></div>
+            <details class="cv-more" id="more-import">
+              <summary data-i18n="shell.importMore.summary"></summary>
+              <div class="sp-card cv-card">
+                <div id="row-import" class="sp-row">
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowImport.spLabel"></span></span><span class="cv-desc" data-i18n="shell.rowImport.spDesc"></span></div>
+                  <div class="lair-setup-side"><button id="records-import" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.recordsImport"></button></div>
+                </div>
+                <div id="row-import-folders" class="sp-row" hidden>
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowImportFolders.spLabel"></span></span><span class="cv-desc" data-i18n="shell.rowImportFolders.spDesc"></span></div>
+                  <div class="lair-setup-side"><button id="records-import-folders" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.recordsImportFolders"></button></div>
+                </div>
+              </div>
+            </details>
+          </section>
+          <section class="cv-section" id="data-leftovers" aria-labelledby="cv-h-data-leftovers" hidden>
+            <div class="cv-section-head"><h3 id="cv-h-data-leftovers" tabindex="-1" data-i18n="shell.restoreLeftoversCard.spLabel"></h3></div>
+            <p class="cv-section-desc" data-i18n="shell.restoreLeftoversCard.spDesc"></p>
+            <div class="sp-card cv-card" id="restore-leftovers-card" aria-live="polite"></div>
+          </section>
+        </section>
+        <section class="sv-page" data-page="data-about" aria-labelledby="sv-h-data-about" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-data-about" class="sv-page-title" tabindex="-1" data-i18n="shell.dataAbout"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageDataAbout.pageDesc.desc" data-i18n-desc-remote="shell.pageDataAbout.pageDesc.descRemoteWeb" data-i18n="shell.pageDataAbout.pageDesc.desc"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-about-version">
+            <div class="cv-section-head"><h3 id="cv-h-about-version" tabindex="-1" data-i18n="shell.about.sectionVersion"></h3></div>
+            <div class="sp-card cv-card" id="about-card">
+              <div class="sp-row" id="row-about">
+                <div class="sp-label"><span class="start-logo about-logo" aria-hidden="true"><!--lair:logo--></span><span class="cv-name lair-wrap" id="about-name"></span></div>
+              </div>
+              <div class="sp-row" id="update-card" hidden>
+                <div class="sp-label"><span class="upd-dot" id="upd-dot" aria-hidden="true"></span><span class="cv-name lair-wrap" id="upd-state" role="status"></span></div>
+                <div class="lair-setup-side">
+                  <button id="upd-check" class="btn btn-ghost lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd-download" class="btn btn-primary lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd-cancel" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.stopBtn.title"></button>
+                  <button id="upd-apply" class="btn btn-primary lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd-folder" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.updFolder"></button>
+                </div>
+                <div class="upd-bar" id="upd-prog-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-i18n-aria-label="shell.updProgress.aria" hidden><span id="upd-prog-fill"></span></div>
+                <span class="cv-desc lair-wrap" id="upd-note" hidden></span>
+                <details class="cv-more" id="upd-error-more" hidden><summary data-i18n="shell.updErrorMore"></summary><p class="cv-desc lair-wrap upd-selectable" id="upd-error-text"></p></details>
+              </div>
+              <div class="sp-row" id="upd-row-auto" hidden>
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.updRowAuto.spLabel"></span></span><span class="cv-desc" data-i18n="shell.updRowAuto.spDesc"></span><span class="cv-desc" id="upd-auto-reason" hidden></span></div>
+                <label class="toggle"><input type="checkbox" id="upd-auto" data-i18n-aria-label="shell.updRowAuto.spLabel"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="sp-row" id="row-release-notes-after">
+                <div class="sp-label"><span class="cv-name" id="rn-after-name"></span><span class="cv-desc" id="rn-after-desc"></span></div>
+                <label class="toggle"><input type="checkbox" id="rn-after"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="sp-row" id="rn-row-history">
+                <details class="cv-more rn-history" id="rn-history"><summary id="rn-history-summary"></summary><div class="rn-groups" id="rn-groups"></div></details>
+              </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-about-help">
+            <div class="cv-section-head"><h3 id="cv-h-about-help" tabindex="-1" data-i18n="shell.about.sectionHelp"></h3></div>
+            <div class="sp-card cv-card" id="about-help-card">
+              <div class="sp-row" id="row-trademark-notice">
+                <div class="sp-label"><span class="cv-name" data-i18n="shell.about.trademarkTitle"></span><span class="cv-desc lair-wrap" data-i18n="shell.about.trademarkNotice"></span></div>
+              </div>
+              <div class="sp-row" id="row-report">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.reportRow.spLabel"></span></span><span class="cv-desc" data-i18n="shell.reportRow.spDesc"></span></div>
+                <div class="lair-setup-side">
+                  <button id="diagnostics-open" class="btn btn-ghost lair-engine-recheck" type="button" aria-controls="diagnostics-card" aria-expanded="false" data-i18n="shell.diagnosticsOpen"></button>
+                  <button id="diagnostics-logs" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.diagnosticsLogs"></button>
+                </div>
+              </div>
+            </div>
+            <div class="sp-card cv-card upd-diag" id="diagnostics-card" hidden>
+              <div id="row-diag-items" class="sp-row sp-stack">
+                <div class="sp-label"><span class="cv-name" data-i18n="shell.diagnosticsOptions.aria"></span><span class="cv-desc" data-i18n="shell.diagnosticsCard.spDesc"></span></div>
+                <div class="lair-diag-options" id="diagnostics-options" role="group" data-i18n-aria-label="shell.diagnosticsOptions.aria"></div>
+              </div>
+              <div id="row-diag-build" class="sp-row">
+                <div class="sp-label"><span class="cv-desc lair-diag-status" id="diagnostics-status" aria-live="polite"></span></div>
+                <div class="lair-setup-side">
+                  <button id="diagnostics-build" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.diagnosticsBuild"></button>
+                </div>
+              </div>
+              <pre class="lair-diag-text" id="diagnostics-text" tabindex="0" data-i18n-aria-label="shell.diagnosticsText.aria" hidden></pre>
+              <div class="sp-row" id="diagnostics-actions" hidden>
+                <div class="sp-label"><span class="cv-desc" id="diagnostics-note"></span></div>
+                <div class="lair-setup-side">
+                  <button id="diagnostics-copy" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.diagnosticsCopy"></button>
+                  <button id="diagnostics-save" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.diagnosticsSave"></button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-about-advanced">
+            <div class="cv-section-head"><h3 id="cv-h-about-advanced" tabindex="-1" data-i18n="shell.about.sectionAdvanced"></h3></div>
+            <details class="cv-more" id="more-about">
+              <summary id="more-about-summary" data-i18n="shell.moreAbout.summary"></summary>
+              <div class="sp-card cv-card">
+                <div class="sp-row" id="row-about-build">
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.aboutBuild.spLabel"></span></span><span class="cv-desc upd-selectable" id="about-build"></span></div>
+                </div>
+                <div class="sp-row" id="row-about-data-dir">
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.aboutDataDir.spLabel"></span></span><span class="cv-desc upd-selectable" id="about-data-dir"></span></div>
+                </div>
+                <div class="sp-row" id="row-about-backup-dir">
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.aboutBackupDir.spLabel"></span></span><span class="cv-desc upd-selectable" id="about-backup-dir"></span></div>
+                </div>
+                <div class="sp-row" id="upd-row-result" hidden>
+                  <div class="sp-label"><span class="cv-name"><span data-i18n="shell.updRowResult"></span></span><span class="cv-desc upd-selectable" id="upd-result"></span></div>
+                </div>
+              </div>
+            </details>
+          </section>
+        </section>
+        <section class="sv-page" data-page="about-device" aria-labelledby="sv-h-about-device" hidden>
+          <header class="sv-page-head"><h2 id="sv-h-about-device" class="sv-page-title" tabindex="-1" data-i18n="shell.dataAbout"></h2><p class="sv-page-desc" data-i18n-desc-local="shell.pageAboutDevice.pageDesc.desc" data-i18n-desc-remote="shell.pageAboutDevice.pageDesc.descWeb" data-i18n="shell.pageAboutDevice.pageDesc.desc"></p></header>
+          <section class="cv-section" aria-labelledby="cv-h-about-device-version">
+            <div class="cv-section-head"><h3 id="cv-h-about-device-version" tabindex="-1" data-i18n="shell.about.sectionVersion"></h3></div>
+            <div class="sp-card cv-card" id="about-device-version-card">
+              <div class="sp-row" id="row-about-device">
+                <div class="sp-label"><span class="cv-name" id="about-device-version">Lair</span></div>
+              </div>
+              <div class="sp-row" id="upd2-row-state" hidden>
+                <div class="sp-label"><span class="upd-dot" id="upd2-dot" aria-hidden="true"></span><span class="cv-name lair-wrap" id="upd2-state" role="status"></span></div>
+                <div class="lair-setup-side">
+                  <button id="upd2-check" class="btn btn-ghost lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd2-download" class="btn btn-primary lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd2-cancel" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.stopBtn.title"></button>
+                  <button id="upd2-apply" class="btn btn-primary lair-engine-recheck" type="button" hidden></button>
+                  <button id="upd2-folder" class="btn btn-ghost lair-engine-recheck" type="button" hidden data-i18n="shell.updFolder"></button>
+                </div>
+                <div class="upd-bar" id="upd2-prog-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-i18n-aria-label="shell.updProgress.aria" hidden><span id="upd2-prog-fill"></span></div>
+                <span class="cv-desc lair-wrap" id="upd2-note" hidden></span>
+                <details class="cv-more" id="upd2-error-more" hidden><summary data-i18n="shell.updErrorMore"></summary><p class="cv-desc lair-wrap upd-selectable" id="upd2-error-text"></p></details>
+              </div>
+              <div class="sp-row" id="upd2-row-auto" hidden>
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.updRowAuto.spLabel"></span></span><span class="cv-desc" data-i18n="shell.updRowAuto.spDesc"></span></div>
+                <label class="toggle"><input type="checkbox" id="upd2-auto" data-i18n-aria-label="shell.updRowAuto.spLabel"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="sp-row sp-stack" id="upd2-row-result" hidden>
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.updRowResult"></span></span><span class="cv-desc upd-selectable" id="upd2-result"></span></div>
+              </div>
+            </div>
+          </section>
+          <section class="cv-section" aria-labelledby="cv-h-about-device-help">
+            <div class="cv-section-head"><h3 id="cv-h-about-device-help" tabindex="-1" data-i18n="shell.about.sectionHelp"></h3></div>
+            <div class="sp-card cv-card" id="about-device-card">
+              <div class="sp-row" id="row-device-trademark-notice">
+                <div class="sp-label"><span class="cv-name" data-i18n="shell.about.trademarkTitle"></span><span class="cv-desc lair-wrap" data-i18n="shell.about.trademarkNotice"></span></div>
+              </div>
+              <div class="sp-row" id="row-device-logs">
+                <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowDeviceLogs.spLabel"></span></span><span class="cv-desc" data-i18n="shell.rowDeviceLogs.spDesc"></span></div>
+                <div class="lair-setup-side"><button id="device-logs" class="btn btn-ghost lair-engine-recheck" type="button" data-i18n="shell.diagnosticsLogs"></button></div>
+              </div>
+            </div>
+          </section>
+        </section>
+        </div>
+        </div>
+        </div>
+        <!-- Pin Quit and build information below the contents list. In narrow windows both list and content share this footer. -->
+        <div class="sv-foot">
+          <button id="quit-app-btn" class="sv-quit" type="button" aria-describedby="quit-app-desc"><span data-licon="x-circle" data-size="15"></span><span id="quit-app-label" data-i18n="shell.rowCloseBehavior.seOpt"></span></button>
+          <span id="quit-app-desc" class="sr-only" data-i18n="shell.quitAppDesc"></span>
+          <div id="sv-build" class="sv-build"></div>
+        </div>
+      </div>
+    </div>
+    
+  </body>
+</html>

@@ -1,0 +1,79 @@
+:root {
+  color-scheme: dark;
+  /* Use workspace tokens prepended by scripts/web-tokens.mjs to keep colors consistent through registration. Use --border, --brand and --danger directly. */
+  --bg: var(--bg-primary);
+  --surface: var(--bg-secondary);
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --on-brand: #111;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+/* Registration and connection screens follow the light theme via data-theme on html, set by theme-init.js and bridge.ts. */
+:root[data-theme="light"] { color-scheme: light; --on-brand: #fff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
+.web-shell { max-width: 560px; margin: 0 auto; padding: 68px 16px 48px; }
+/* Match the wordmark across registration, connection, boot veil and workspace using the 48px header and 1.2rem, 600 weight logo.
+   Left offset is padding + 28px menu button + gap, or 16+28+12 at 961px and up and 8+28+4 below (work.css). Hide at 375px and below.
+   The line style loses 1px of height to the bottom border. Reserve an empty menu button slot. */
+:root { --web-logo-left: 56px; --web-logo-line: 48px; }
+:root[data-ui-style="line"] { --web-logo-line: 47px; }
+.web-header { position: fixed; top: 0; left: 0; right: 0; height: 48px; z-index: 1; }
+/* Back the logo only while registration or session panels are visible so scrolling text cannot show through. */
+.web-shell:has(> .web-card:not([hidden])) .web-header { background: var(--bg); }
+.web-shell .web-header .logo {
+  position: absolute; top: 0; left: var(--web-logo-left);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased;
+  font-size: 1.2rem; font-weight: 600; letter-spacing: -0.5px; line-height: var(--web-logo-line);
+}
+.logo .ai { color: var(--brand); }
+@media (max-width: 960px) { :root { --web-logo-left: 40px; } }
+@media (max-width: 375px) { .web-shell .web-header .logo { display: none; } }
+.web-status { margin-bottom: 20px; }
+.web-sub { color: var(--muted); margin: 0; }
+/* Match the connecting bar and label to the workspace boot veil's styling and spacing (renderer/app.css .boot-veil). */
+.web-bar, .web-logo { display: none; }
+.web-logo .lair-logo { width: auto; height: 76px; }
+.lair-logo.is-light-only { display: none; }
+[data-theme="light"] .lair-logo.is-light-only { display: inline; }
+[data-theme="light"] .lair-logo.is-dark-only { display: none; }
+.web-shell:not(:has(> .web-card:not([hidden]))) .web-header .logo { display: none; }
+.web-shell:not(:has(> .web-card:not([hidden]))) .web-logo { display: flex; line-height: 0; }
+.web-shell:not(:has(> .web-card:not([hidden]))) .web-status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; margin: 0; }
+.web-shell:not(:has(> .web-card:not([hidden]))) .web-bar { display: block; position: relative; width: 140px; height: 2px; overflow: hidden; border-radius: 1px; background: var(--border); }
+.web-bar > span { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: inherit; background: var(--muted); animation: web-bar-slide 1.3s ease-in-out infinite; }
+@keyframes web-bar-slide { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
+.web-shell:not(:has(> .web-card:not([hidden]))) .web-sub { font-size: 0.8rem; word-break: keep-all; }
+@media (prefers-reduced-motion: reduce) { .web-bar > span { width: 100%; animation: none; opacity: 0.5; } }
+.web-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+.web-card h1 { margin: 0 0 12px; font-size: 20px; }
+.web-card h2 { margin: 20px 0 8px; font-size: 15px; color: var(--muted); }
+.web-help, .web-note { color: var(--muted); line-height: 1.5; margin: 0 0 16px; }
+.web-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.web-field span { font-size: 13px; color: var(--muted); }
+.web-field input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit; }
+.web-modes { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 0 0 16px; }
+/* Match app checkboxes with zero margin and a neutral accent. Space radio buttons away from their labels. */
+.web-modes label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.web-modes input[type="radio"] { flex: none; margin: 0; accent-color: var(--text); }
+.web-actions { display: flex; gap: 8px; margin-top: 8px; }
+/* Scope to the registration shell so extra padding cannot shrink icons inside workspace buttons. */
+:where(.web-shell) button { font: inherit; border-radius: 8px; padding: 10px 14px; cursor: pointer; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.web-primary { background: var(--brand); border-color: transparent; color: var(--on-brand); font-weight: 600; }
+.web-danger { border-color: var(--danger); color: var(--danger); }
+:where(.web-shell) button:disabled { opacity: 0.55; cursor: default; }
+.web-error { color: var(--danger); margin-top: 12px; white-space: pre-wrap; }
+.web-badge { color: var(--brand); font-size: 12px; margin-left: 6px; }
+
+.lair-web-offline-banner {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 9999;
+  background: #5a1e1e; color: #fff; text-align: center; padding: 6px 12px; font-size: 13px;
+  display: none;
+}
+html.lair-web-offline .lair-web-offline-banner { display: block; }
+
+/* Hide the first paint during localization. Match the 3s fallback in workspace styles.css if scripts fail. */
+html[data-i18n-pending] body { visibility: hidden; animation: lair-i18n-reveal 0s 3s forwards; }
+@keyframes lair-i18n-reveal { to { visibility: visible; } }
+/* The untranslated wordmark stays visible during localization. */
+html[data-i18n-pending] .web-header .logo, html[data-i18n-pending] .web-logo { visibility: visible; }

@@ -1,0 +1,362 @@
+{
+  "table": [
+    {
+      "label": "pick:relative-path",
+      "ok": false,
+      "error": "고를 폴더와 목적을 확인해 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.browsePathCheck"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:bad-purpose",
+      "ok": false,
+      "error": "고를 폴더와 목적을 확인해 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.browsePathCheck"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:no-args",
+      "ok": false,
+      "error": "고를 폴더와 목적을 확인해 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.browsePathCheck"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:folder-missing",
+      "ok": false,
+      "error": "그 폴더를 찾지 못했어.",
+      "code": "not-found",
+      "i18n": {
+        "key": "wireRemote.refuse.folderNotFound"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:files-on-folder",
+      "ok": false,
+      "error": "그 파일을 찾지 못했어.",
+      "code": "not-found",
+      "i18n": {
+        "key": "wireRemote.refuse.fileNotFound"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:folder-on-file",
+      "ok": false,
+      "error": "그 폴더를 찾지 못했어.",
+      "code": "not-found",
+      "i18n": {
+        "key": "wireRemote.refuse.folderNotFound"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:files",
+      "ok": true,
+      "value": "<root>/pick-folder/a.txt",
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:through-link",
+      "ok": true,
+      "value": "<root>/pick-folder",
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:new-chat-outside-workspace",
+      "ok": true,
+      "value": "<root>/pick-folder",
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "limit:first-not-picked-yet",
+      "ok": false,
+      "error": "가져올 운영 Lair 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.importFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "limit:first-after-31-more",
+      "ok": false,
+      "error": "가져온 대화를 둘 작업 폴더를 먼저 정해 줘(첫 화면의 작업 폴더).",
+      "i18n": {
+        "key": "wireExtra.import.needWorkspace"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "inspect-lair-import",
+          "remote": false
+        }
+      ]
+    },
+    {
+      "label": "limit:first-after-32-more",
+      "ok": false,
+      "error": "가져올 운영 Lair 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.importFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "limit:latest-after-32-more",
+      "ok": false,
+      "error": "가져온 대화를 둘 작업 폴더를 먼저 정해 줘(첫 화면의 작업 폴더).",
+      "i18n": {
+        "key": "wireExtra.import.needWorkspace"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "inspect-lair-import",
+          "remote": false
+        }
+      ]
+    },
+    {
+      "label": "watch-workspace:null",
+      "ok": true,
+      "value": false,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-workspace",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "watch-workspace:folder",
+      "ok": false,
+      "error": "찾을 작업 폴더를 확인해 줘.",
+      "i18n": {
+        "key": "wireRequests.service.folderLookupCheck"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-workspace",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "watch-workspace:bad",
+      "ok": false,
+      "error": "찾을 작업 폴더를 확인해 줘.",
+      "i18n": {
+        "key": "wireRequests.service.folderLookupCheck"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-workspace",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "watch-file:null",
+      "ok": true,
+      "value": false,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-file",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "watch-file:file",
+      "ok": true,
+      "value": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-file",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "watch-file:bad",
+      "ok": false,
+      "error": "지켜볼 파일을 확인해 줘.",
+      "i18n": {
+        "key": "wireRequests.runtime.watchFileInvalid"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "watch-file",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "commit:no-args",
+      "ok": false,
+      "error": "올린 파일 번호가 올바르지 않아.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.uploadIdInvalid"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "commit:bad-id",
+      "ok": false,
+      "error": "올린 파일 번호가 올바르지 않아.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.uploadIdInvalid"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "commit:dot-name",
+      "ok": false,
+      "error": "올린 파일 번호가 올바르지 않아.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.uploadIdInvalid"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "commit:path-name",
+      "ok": false,
+      "error": "올린 파일 번호가 올바르지 않아.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.uploadIdInvalid"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "commit:no-name",
+      "ok": false,
+      "error": "올린 파일 번호가 올바르지 않아.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.uploadIdInvalid"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "commit:missing-session",
+      "ok": false,
+      "error": "첨부할 대화를 찾지 못했어.",
+      "code": "not-found",
+      "i18n": {
+        "key": "wireRemote.refuse.attachChatNotFound"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "find-upload",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "commit:missing-file",
+      "ok": false,
+      "error": "파일이 이동되었거나 없어졌습니다. 목록에서 빼거나 다시 선택하세요.",
+      "i18n": {
+        "key": "wireWork.file.missing"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "find-upload",
+          "remote": true
+        },
+        {
+          "kind": "import-files",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "commit:first",
+      "ok": true,
+      "value": {
+        "attachmentId": "<id-1>"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "find-upload",
+          "remote": true
+        },
+        {
+          "kind": "import-files",
+          "remote": true
+        },
+        {
+          "kind": "find-upload",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "commit:again",
+      "ok": true,
+      "value": {
+        "attachmentId": "<id-1>"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "find-upload",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "commit:pending-after",
+      "ok": true,
+      "pending": [
+        {
+          "id": "<id-1>",
+          "name": "note.txt",
+          "mode": "copy",
+          "size": 21
+        }
+      ]
+    }
+  ]
+}

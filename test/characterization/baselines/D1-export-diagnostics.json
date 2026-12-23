@@ -1,0 +1,1134 @@
+{
+  "steps": [
+    {
+      "step": "diag-bad-not-array",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": "app"
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-bad-object",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": {
+          "app": true
+        }
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-bad-missing",
+      "request": {
+        "kind": "build-diagnostics"
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-bad-unknown-item",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app",
+          "nope"
+        ]
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-bad-item-not-string",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app",
+          7
+        ]
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-bad-too-many",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app",
+          "app",
+          "app",
+          "app",
+          "app",
+          "app",
+          "app",
+          "app",
+          "app"
+        ]
+      },
+      "response": {
+        "error": "담을 항목을 다시 고르세요.",
+        "i18n": {
+          "key": "wireWork.export.sectionsAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-main",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "name": "내보낼 대화_ 1_2 _초안_-<date>.md"
+        }
+      }
+    },
+    {
+      "step": "info-blank-title",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "name": "대화-<date>.md"
+        }
+      }
+    },
+    {
+      "step": "info-missing-session",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-3>"
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-bad-id-string",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "not-a-uuid"
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-bad-id-number",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": 7
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-temporary",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-4>"
+      },
+      "response": {
+        "error": "임시 대화는 내보내지 않습니다.",
+        "i18n": {
+          "key": "wireWork.export.temporary"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "info-missing-field",
+      "request": {
+        "kind": "session-export-info"
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-info-temporary",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-4>"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-info-main",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "name": "내보낼 대화_ 1_2 _초안_-<date>.md"
+        }
+      }
+    },
+    {
+      "step": "diag-build-no-log",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app",
+          "engines",
+          "storage",
+          "failures",
+          "errors",
+          "settings",
+          "workspace"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-5>",
+          "text": "# Lair 진단 자료\n\n- 만든 시각: <time>\n- 담은 것: 앱과 운영체제, 엔진 상태, 기록 저장 상태, 최근 실패, 이번 실행의 앱 오류, 설정, 작업 폴더 경로\n- 담지 않은 것: 대화 제목·요청·답, 첨부·결과 파일의 이름과 내용, 진행 기록, 위임 결과 전문, 인계 글, 규칙 파일 내용, 고르지 않은 항목(최근 로그)\n- 가린 곳: 비밀값 모양 1곳, 이메일 1곳, 사용자 폴더 경로 1곳. 가림은 자동이라 완벽하지 않습니다. 보내기 전에 직접 확인하세요.\n- 이 앱은 진단 자료를 어디에도 보내지 않습니다. 저장하거나 복사한 뒤 직접 전달하세요.\n\n## 앱과 운영체제\n\n- <Lair 버전·설치 종류 줄>\n- <Electron·Chromium·Node 버전 줄>\n- <운영체제 줄>\n- <실행부 가동 시간 줄>\n\n## 엔진 상태\n\n- Codex: <상태>\n- Claude: <상태>\n- Antigravity: <상태>\n- Grok: <상태>\n- OpenCode: <상태>\n- Kiro: <상태>\n- Qwen Code: <상태>\n- Gemini CLI: <상태>\n- GitHub Copilot: <상태>\n- Cursor: <상태>\n\n## 기록 저장 상태\n\n- 데이터 폴더: <dir>\n- 저장 형식 68 · 기록 파일 <size>(쓰기 기록 <size>) · 빠른 무결성 검사: ok\n- 대화 2개 · 요청 3개 · 대화 폴더 0개 · 대기 요청 0개(멈춘 대기 0개) · 보류 중인 결과 0개\n- 저장 오류: 없음\n- 요청 상태: 완료 1 · 실패 2\n- 실패 분류: 사용 한도 1 · 기타 1\n\n## 최근 실패\n\n요청 글·답·대화 제목은 담지 않았습니다. 종류마다 최근 20개까지.\n\n- 요청 · <time> · Codex · 실패 · 분류 없는 실패\n- 요청 · <time> · Codex · 실패(사용 한도) · API 키 <redacted> 가 거절됐어. 담당자 <email> 확인: <home>/work 에서 실패\n- 위임 · <time> · Claude sonnet · 실패 · 위임 실패 이유\n\n## 이번 실행의 앱 오류\n\n실행부가 요청을 처리하다 돌려준 오류와, 화면·음성 처리가 끝나 버린 것처럼 주 프로세스가 알린 오류입니다. 메모리에만 두고 앱을 다시 시작하면 비워집니다. 지난 실행의 일은 최근 로그에서 보세요.\n\n- <time> · session-export-info · 대화를 찾을 수 없습니다.\n- <time> · session-export-info · 내보낼 대화를 찾지 못했습니다.\n- <time> · session-export-info · 임시 대화는 내보내지 않습니다.\n- <time> · session-export-info · 내보낼 대화를 찾지 못했습니다.\n- <time> · session-export-info · 내보낼 대화를 찾지 못했습니다.\n- <time> · session-export-info · 내보낼 대화를 찾지 못했습니다.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n- <time> · build-diagnostics · 담을 항목을 다시 고르세요.\n\n## 설정\n\n- 새 대화 기본: Codex gpt-6-astra\n- 자동 문맥 줄이기: 150,000 토큰\n- 위임: 꺼짐\n- 내 Claude Code MCP도 쓰기: 꺼짐\n- 앱 MCP 서버: 0개 중 0개 켜짐 · Codex 자체 설정 MCP 켜짐 (명령·주소·환경·헤더 값은 싣지 않습니다)\n- 운영체제 알림: 켜짐\n\n## 작업 폴더 경로\n\n- 지금 작업 폴더: <workspace>\n",
+          "sections": [
+            "app",
+            "engines",
+            "storage",
+            "failures",
+            "errors",
+            "settings",
+            "workspace"
+          ],
+          "redactions": {
+            "secrets": 1,
+            "emails": 1,
+            "paths": 1
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-reordered-two",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "workspace",
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-6>",
+          "text": "# Lair 진단 자료\n\n- 만든 시각: <time>\n- 담은 것: 앱과 운영체제, 작업 폴더 경로\n- 담지 않은 것: 대화 제목·요청·답, 첨부·결과 파일의 이름과 내용, 진행 기록, 위임 결과 전문, 인계 글, 규칙 파일 내용, 고르지 않은 항목(엔진 상태, 기록 저장 상태, 최근 실패, 이번 실행의 앱 오류, 설정, 최근 로그)\n- 가린 곳: 비밀값 모양 0곳, 이메일 0곳, 사용자 폴더 경로 0곳. 가림은 자동이라 완벽하지 않습니다. 보내기 전에 직접 확인하세요.\n- 이 앱은 진단 자료를 어디에도 보내지 않습니다. 저장하거나 복사한 뒤 직접 전달하세요.\n\n## 앱과 운영체제\n\n- <Lair 버전·설치 종류 줄>\n- <Electron·Chromium·Node 버전 줄>\n- <운영체제 줄>\n- <실행부 가동 시간 줄>\n\n## 작업 폴더 경로\n\n- 지금 작업 폴더: <workspace>\n",
+          "sections": [
+            "app",
+            "workspace"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-empty",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": []
+      },
+      "response": {
+        "value": {
+          "id": "<id-7>",
+          "text": "# Lair 진단 자료\n\n- 만든 시각: <time>\n- 담은 것: 없음\n- 담지 않은 것: 대화 제목·요청·답, 첨부·결과 파일의 이름과 내용, 진행 기록, 위임 결과 전문, 인계 글, 규칙 파일 내용, 고르지 않은 항목(앱과 운영체제, 엔진 상태, 기록 저장 상태, 최근 실패, 이번 실행의 앱 오류, 설정, 작업 폴더 경로, 최근 로그)\n- 가린 곳: 비밀값 모양 0곳, 이메일 0곳, 사용자 폴더 경로 0곳. 가림은 자동이라 완벽하지 않습니다. 보내기 전에 직접 확인하세요.\n- 이 앱은 진단 자료를 어디에도 보내지 않습니다. 저장하거나 복사한 뒤 직접 전달하세요.\n",
+          "sections": [],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "export-main",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<root>/exports/내보낼 대화_ 1_2 _초안_-<date>.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/내보낼 대화_ 1_2 _초안_-<date>.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "disk-export-main",
+      "disk": {
+        "exists": true,
+        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
+      }
+    },
+    {
+      "step": "export-blank",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-2>",
+        "destination": "<root>/exports/대화-<date>.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/대화-<date>.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "disk-export-blank",
+      "disk": {
+        "exists": true,
+        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
+      }
+    },
+    {
+      "step": "export-existing-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-2>",
+        "destination": "<root>/exports/내보낼 대화_ 1_2 _초안_-<date>.md"
+      },
+      "response": {
+        "error": "같은 이름의 파일이나 폴더가 이미 있어 저장하지 못했습니다. 다른 이름을 선택하세요.",
+        "code": "save-conflict",
+        "i18n": {
+          "key": "wireWork.save.conflict"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "disk-export-existing-unchanged",
+      "disk": {
+        "exists": true,
+        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
+      }
+    },
+    {
+      "step": "export-relative-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "exports/relative.md"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-empty-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": ""
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-number-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": 5
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-missing-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-nul-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<root>/exports/with\u0000nul.md"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-too-long-destination",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<33015 chars>"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-unsafe-name",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<root>/exports/con.md"
+      },
+      "response": {
+        "error": "저장할 새 파일의 전체 경로와 파일 이름을 확인하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.save.pathInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-missing-folder",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<root>/no-such-folder/chat.md"
+      },
+      "response": {
+        "error": "저장할 폴더가 없습니다. 저장 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.save.folderMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-missing-session",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-3>",
+        "destination": "<root>/exports/missing.md"
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-bad-session-number",
+      "request": {
+        "kind": "export-session",
+        "sessionId": 7,
+        "destination": "<root>/exports/number.md"
+      },
+      "response": {
+        "error": "내보낼 대화를 찾지 못했습니다.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "export-temporary-session",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-4>",
+        "destination": "<root>/exports/temporary.md"
+      },
+      "response": {
+        "error": "임시 대화는 내보내지 않습니다.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.temporary"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-export-temporary",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-4>",
+        "destination": "<root>/exports/remote-temporary.md"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-export-blank",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-2>",
+        "destination": "<root>/exports/remote-export.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/remote-export.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "disk-remote-export-blank",
+      "disk": {
+        "exists": true,
+        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
+      }
+    },
+    {
+      "step": "lock-session-then-note",
+      "request": {
+        "first": {
+          "kind": "export-session",
+          "sessionId": "<id-1>",
+          "destination": "<root>/exports/lock-session.md"
+        },
+        "second": {
+          "kind": "export-note",
+          "id": "<id-8>",
+          "destination": "<root>/exports/lock-note.md"
+        }
+      },
+      "response": {
+        "first": {
+          "value": {
+            "path": "<root>/exports/lock-session.md",
+            "size": "<bytes>",
+            "sha256": "<sha256>"
+          }
+        },
+        "second": {
+          "error": "진행 중인 저장이나 앱 종료가 끝난 뒤 다시 시도하세요.",
+          "code": "save-refused",
+          "i18n": {
+            "key": "wireWork.save.exportLocked"
+          },
+          "rejectedSend": false
+        }
+      }
+    },
+    {
+      "step": "lock-note-then-session",
+      "request": {
+        "first": {
+          "kind": "export-note",
+          "id": "<id-8>",
+          "destination": "<root>/exports/lock-note-first.md"
+        },
+        "second": {
+          "kind": "export-session",
+          "sessionId": "<id-2>",
+          "destination": "<root>/exports/lock-session-second.md"
+        }
+      },
+      "response": {
+        "first": {
+          "value": {
+            "path": "<root>/exports/lock-note-first.md",
+            "size": "<bytes>",
+            "sha256": "<sha256>"
+          }
+        },
+        "second": {
+          "error": "진행 중인 저장이나 앱 종료가 끝난 뒤 다시 시도하세요.",
+          "code": "save-refused",
+          "i18n": {
+            "key": "wireWork.save.exportLocked"
+          },
+          "rejectedSend": false
+        }
+      }
+    },
+    {
+      "step": "lock-released-export",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-2>",
+        "destination": "<root>/exports/after-lock.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports/after-lock.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "save-diagnostics",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-5>",
+        "destination": "<root>/diag/diagnostics.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/diag/diagnostics.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "save-existing-destination",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-5>",
+        "destination": "<root>/diag/diagnostics.md"
+      },
+      "response": {
+        "error": "같은 이름의 파일이나 폴더가 이미 있어 저장하지 못했습니다. 다른 이름을 선택하세요.",
+        "code": "save-conflict",
+        "i18n": {
+          "key": "wireWork.save.conflict"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-diagnostics-again",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-5>",
+        "destination": "<root>/diag/diagnostics-again.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/diag/diagnostics-again.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "save-unknown-id",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-3>",
+        "destination": "<root>/diag/unknown.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-id-number",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": 7,
+        "destination": "<root>/diag/number.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-id-missing",
+      "request": {
+        "kind": "save-diagnostics",
+        "destination": "<root>/diag/no-id.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-relative-destination",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": "diag/relative.md"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-empty-destination",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": ""
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-number-destination",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": 5
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-nul-destination",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": "<root>/diag/with\u0000nul.md"
+      },
+      "response": {
+        "error": "저장할 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.targetAgain"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-unsafe-name",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": "<root>/diag/con.md"
+      },
+      "response": {
+        "error": "저장할 새 파일의 전체 경로와 파일 이름을 확인하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.save.pathInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-missing-folder",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": "<root>/no-such-folder/diag.md"
+      },
+      "response": {
+        "error": "저장할 폴더가 없습니다. 저장 위치를 다시 선택하세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.save.folderMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "diag-build-more-1",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-9>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-more-2",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-10>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-more-3",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-11>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-more-4",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-12>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-more-5",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-13>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "diag-build-more-6",
+      "request": {
+        "kind": "build-diagnostics",
+        "sections": [
+          "app"
+        ]
+      },
+      "response": {
+        "value": {
+          "id": "<id-14>",
+          "chars": "<n>",
+          "sections": [
+            "app"
+          ],
+          "redactions": {
+            "secrets": 0,
+            "emails": 0,
+            "paths": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "save-newest-after-more",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-14>",
+        "destination": "<root>/diag/latest.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/diag/latest.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "save-oldest-kept-after-more",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-10>",
+        "destination": "<root>/diag/oldest-kept.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/diag/oldest-kept.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "save-evicted-sixth-from-last",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-9>",
+        "destination": "<root>/diag/evicted-1.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-evicted-first-built",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-5>",
+        "destination": "<root>/diag/evicted-built.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-evicted-shuffled",
+      "request": {
+        "kind": "save-diagnostics",
+        "diagnosticsId": "<id-6>",
+        "destination": "<root>/diag/evicted-shuffled.md"
+      },
+      "response": {
+        "error": "저장할 진단 자료를 찾지 못했습니다. 다시 만드세요.",
+        "code": "save-refused",
+        "i18n": {
+          "key": "wireWork.export.diagnosticsMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "en-info-main",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "name": "내보낼 대화_ 1_2 _초안_-<date>.md"
+        }
+      }
+    },
+    {
+      "step": "en-info-blank-title",
+      "request": {
+        "kind": "session-export-info",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "name": "chat-<date>.md"
+        }
+      }
+    },
+    {
+      "step": "en-export-main",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-1>",
+        "destination": "<root>/exports-en/내보낼 대화_ 1_2 _초안_-<date>.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports-en/내보낼 대화_ 1_2 _초안_-<date>.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "disk-en-export-main",
+      "disk": {
+        "exists": true,
+        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- Working folder: `<root>/work/proj`\n- Chat started <time> · last changed <time> · requests: 3\n- Exported: <time> · Lair\n- Included: requests and replies, attachment names and paths, steering added while running, approvals and questions, agent reports, changed and result file paths, delegation instructions, engine handoff and context compaction marks, usage\n- Not included: contents of attached and result files, progress log (tool output), full delegation results, full handoff text and compaction summaries\n\n---\n\n## Request 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\nAttachments:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\nSteering added while running:\n- <time> · 표도 넣어 줘\n\n### Reply · Completed · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\nAgent report:\n- Checked: 표를 넣었다\n- Not checked: 다른 운영체제\n- Remaining: 검토\n\nResult files:\n- `<root>/work/out/report.md` · changed file\n- `<root>/work/out/notes.md`\n\nDelegations:\n- Claude sonnet · Research · Failed: 하위 조사\n- Claude sonnet · Real check · Completed: 실제 확인\n- Codex gpt-6-astra · Generate · Completed: 글 만들기\n\nUsage: input 12,345 · output 678 tokens\n\n---\n\n## Request 2 · <time> · Codex\n\n둘째 요청\n\n### Reply · Failed · <time>\n\n> Why it failed: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## Request 3 · <time> · Codex\n\n셋째 요청\n\n### Reply · Failed · <time>\n\n> Why it failed: 분류 없는 실패\n"
+      }
+    },
+    {
+      "step": "en-export-blank",
+      "request": {
+        "kind": "export-session",
+        "sessionId": "<id-2>",
+        "destination": "<root>/exports-en/chat-<date>.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/exports-en/chat-<date>.md",
+          "size": "<bytes>",
+          "sha256": "<sha256>"
+        }
+      }
+    },
+    {
+      "step": "disk-en-export-blank",
+      "disk": {
+        "exists": true,
+        "text": "# Untitled\n\n- Working folder: `<root>/work/proj`\n- Chat started <time> · last changed <time> · requests: 0\n- Exported: <time> · Lair\n- Included: requests and replies, attachment names and paths, steering added while running, approvals and questions, agent reports, changed and result file paths, delegation instructions, engine handoff and context compaction marks, usage\n- Not included: contents of attached and result files, progress log (tool output), full delegation results, full handoff text and compaction summaries\n"
+      }
+    }
+  ]
+}

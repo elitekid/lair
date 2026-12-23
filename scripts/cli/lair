@@ -1,0 +1,42 @@
+#!/bin/sh
+# lair CLI wrapper for macOS (Contents/Resources/bin/lair) and Linux (<install>/resources/bin/lair).
+# Like VS Code's code script, run the app binary as Node with ELECTRON_RUN_AS_NODE=1
+# to execute the bundled dist/cli/lair.cjs. scripts/package-*-preview.py installs this wrapper as executable.
+# Keep this hand-written packaging input in scripts/cli for all three packagers.
+
+# Resolve symlinks such as ~/.local/bin/lair or /usr/bin/lair manually because older Macs lack readlink -f.
+self="$0"
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P) || exit 1
+
+# This wrapper lives in <resources>/bin and the app in <resources>/app. Use Contents/Resources on macOS and <install>/resources on Linux.
+script="$here/../app/dist/cli/lair.cjs"
+executable=""
+case "$(uname -s)" in
+  Darwin)
+    # Find the sole executable in Contents/MacOS. Its name varies by bundle.
+    for candidate in "$here/../../MacOS/"*; do
+      if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+        executable="$candidate"
+        break
+      fi
+    done
+    ;;
+  *)
+    executable="$here/../../lair"
+    ;;
+esac
+if [ -z "$executable" ] || [ ! -x "$executable" ] || [ ! -f "$script" ]; then
+  echo "lair: could not find the Lair app files next to $here" >&2
+  exit 1
+fi
+
+# Prevent the environment from changing the Node loader. The CLI also clears ELECTRON_RUN_AS_NODE before launching the app.
+unset NODE_OPTIONS NODE_REPL_EXTERNAL_MODULE
+ELECTRON_RUN_AS_NODE=1 exec "$executable" "$script" "$@"

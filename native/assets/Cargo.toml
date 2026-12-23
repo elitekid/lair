@@ -1,0 +1,36 @@
+[package]
+name = "assets_pruv"
+version = "0.1.0"
+edition = "2024"
+build = "../build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sha1 = "=0.10.6"
+sha2 = "=0.10.9"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast","hazmat"] }
+# Pruv bridge/crypto and bridge/fs are linked from PRUV_ROOT by the native build.
+getrandom = "=0.4.4"
+napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "=3.8.0"
+
+# RustCrypto 0.10 selects the ARMv8 SHA2 implementation only with asm.
+# Its feature probe retains the portable path on CPUs without SHA2.
+[target.'cfg(all(target_arch = "aarch64", not(windows)))'.dependencies]
+sha2 = { version = "=0.10.9", features = ["asm"] }
+sha1 = { version = "=0.10.6", features = ["asm"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "try_close"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

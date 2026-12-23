@@ -1,0 +1,1717 @@
+{
+  "steps": [
+    {
+      "step": "a-all",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {}
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 7,
+          "broken": 0,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "all-sessions",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": null,
+        "filter": {}
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-2>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-8>",
+              "name": "b-ref.md",
+              "path": "<root>/work/refs/b-ref.md",
+              "mode": "reference",
+              "size": 20,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-2>\u0001\u0001pending\u0001\u0001<id-8>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/b-ref.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-2>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-9>",
+              "name": "shared-b1.txt",
+              "path": "<dir>/attachments/<id-2>/<id-9>/shared-b1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-2>\u0001\u0001pending\u0001\u0001<id-9>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-2>/<id-9>/shared-b1.txt",
+                "folder": "<dir>/attachments/<id-2>/<id-9>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 9,
+          "broken": 0,
+          "stamp": "<stamp-2>",
+          "listed": 9,
+          "at": "<t>"
+        }
+      }
+    },
+    {
+      "step": "query-shared",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": null,
+        "filter": {
+          "query": "shared"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-2>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-9>",
+              "name": "shared-b1.txt",
+              "path": "<dir>/attachments/<id-2>/<id-9>/shared-b1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-2>\u0001\u0001pending\u0001\u0001<id-9>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-2>/<id-9>/shared-b1.txt",
+                "folder": "<dir>/attachments/<id-2>/<id-9>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            }
+          ],
+          "total": 3,
+          "broken": 0,
+          "stamp": "<stamp-2>",
+          "listed": 9,
+          "at": "<t>"
+        }
+      }
+    },
+    {
+      "step": "a-source-attachment",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "source": "attachment"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            }
+          ],
+          "total": 4,
+          "broken": 0,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-source-result",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "source": "result"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 3,
+          "broken": 0,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-kind-doc",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "kind": "doc"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            }
+          ],
+          "total": 6,
+          "broken": 0,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-kind-code",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "kind": "code"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 1,
+          "broken": 0,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-broken",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {}
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": false,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "problem": "missing",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 7,
+          "broken": 1,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-hide-broken",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "hideBroken": true
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 6,
+          "broken": 1,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-since-unchanged",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "since": "<stamp-1>"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [],
+          "total": 0,
+          "broken": 0,
+          "unchanged": true,
+          "stamp": "<stamp-1>",
+          "listed": 7,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "a-since-changed",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-1>",
+        "filter": {
+          "since": "<stamp-1>"
+        }
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-10>",
+              "name": "ref-three.json",
+              "path": "<root>/work/refs/ref-three.json",
+              "mode": "reference",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-10>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-three.json",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": false,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "problem": "missing",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 8,
+          "broken": 1,
+          "stamp": "<stamp-3>",
+          "listed": 8,
+          "at": "<t>",
+          "lastTurn": {
+            "id": "<id-7>",
+            "index": 1,
+            "status": "completed",
+            "createdAt": "<t>",
+            "prompt": "보고서를 만들어 줘"
+          }
+        }
+      }
+    },
+    {
+      "step": "all-after-delete-b",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": null,
+        "filter": {}
+      },
+      "response": {
+        "value": {
+          "items": [
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-10>",
+              "name": "ref-three.json",
+              "path": "<root>/work/refs/ref-three.json",
+              "mode": "reference",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-10>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-three.json",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-3>",
+              "name": "ref-two.md",
+              "path": "<root>/work/refs/ref-two.md",
+              "mode": "reference",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": false,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-3>",
+              "problem": "missing",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/ref-two.md",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-4>",
+              "name": "shared-ref.txt",
+              "path": "<root>/work/refs/shared-ref.txt",
+              "mode": "reference",
+              "size": 28,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-4>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/refs/shared-ref.txt",
+                "folder": "refs"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-5>",
+              "name": "a2.txt",
+              "path": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+              "mode": "copy",
+              "size": 14,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-5>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-5>/a2.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-5>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "kind": "attachment",
+              "via": "pending",
+              "attachmentId": "<id-6>",
+              "name": "shared-a1.txt",
+              "path": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+              "mode": "copy",
+              "size": 21,
+              "createdAt": "<t>",
+              "available": true,
+              "key": "<id-1>\u0001\u0001pending\u0001\u0001<id-6>",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": false,
+                "realPath": "<dir>/attachments/<id-1>/<id-6>/shared-a1.txt",
+                "folder": "<dir>/attachments/<id-1>/<id-6>"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "report.md",
+              "path": "<root>/work/out/report.md",
+              "resultSource": "changed",
+              "size": 12,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "change": "added",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/report.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/report.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "notes.md",
+              "path": "<root>/work/out/notes.md",
+              "resultSource": "mentioned",
+              "size": 9,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/out/notes.md",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/out/notes.md",
+                "folder": "out"
+              }
+            },
+            {
+              "sessionId": "<id-1>",
+              "sessionTitle": "New chat",
+              "turnId": "<id-7>",
+              "kind": "result",
+              "name": "changed.js",
+              "path": "<root>/work/src/changed.js",
+              "resultSource": "changed",
+              "change": "modified",
+              "size": 29,
+              "createdAt": "<t>",
+              "available": true,
+              "prompt": "보고서를 만들어 줘",
+              "turnIndex": 1,
+              "turnStatus": "completed",
+              "turnAt": "<t>",
+              "key": "<id-1>\u0001<id-7>\u0001result\u0001\u0001<root>/work/src/changed.js",
+              "modifiedAt": "<t>",
+              "place": {
+                "temporary": false,
+                "inside": true,
+                "realPath": "<root>/work/src/changed.js",
+                "folder": "src"
+              }
+            }
+          ],
+          "total": 8,
+          "broken": 1,
+          "stamp": "<stamp-3>",
+          "listed": 8,
+          "at": "<t>"
+        }
+      }
+    },
+    {
+      "step": "b-after-delete",
+      "request": {
+        "kind": "list-session-files",
+        "sessionId": "<id-2>",
+        "filter": {}
+      },
+      "response": {
+        "value": {
+          "items": [],
+          "total": 0,
+          "broken": 0,
+          "deleted": true
+        }
+      }
+    }
+  ]
+}

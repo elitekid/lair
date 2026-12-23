@@ -1,0 +1,1092 @@
+// OPC paths and XML tokens. All offsets are byte offsets in a single part.
+fn wx_add(inout out:String, s:str) -> () ! alloc {
+  if len(out)<=314572800 && len(s)<=314572800 { out=string_push_str(move out,s); }
+}
+
+fn wx_slice(s:str,a:i64,b:i64) -> String ! alloc {
+  if a<0 || b<a || b>len(s) || b>314572800 || !is_char_boundary(s,a) || !is_char_boundary(s,b) { return string_new(); }
+  return string_from(subview(s,a,b));
+}
+
+fn wx_join3(a:str,b:str,c:str) -> String ! alloc {
+  let mut out:String=string_new();
+  wx_add(inout out,a);
+  wx_add(inout out,b);
+  wx_add(inout out,c);
+  return move out;
+}
+
+fn wx_join(a:str,b:str) -> String ! alloc {
+  let mut out:String=string_new();
+  wx_add(inout out,a);
+  wx_add(inout out,b);
+  return move out;
+}
+
+fn wx_find(s:str,at:i64,c:i64) -> i64
+  ensures 0<=result && result<=len(s)
+{
+  if c<0 || c>255 || at<0 || at>=len(s) { return len(s); }
+  let i:i64=find_byte(s,c,at,len(s));
+  if i<at || i>=len(s) { return len(s); }
+  return i;
+}
+
+fn wx_raw_attr(s:str,key:str) -> ref str from(s) {
+  let mut i:i64=0;
+  while i<len(s)
+    invariant 0<=i && i<=len(s)
+    decreases len(s)-i
+  {
+    if s[i]<=32 { i=i+1; continue; }
+    let a:i64=i;
+    while i<len(s) && s[i]>32 && s[i]!=61
+      invariant a<=i && i<=len(s)
+      decreases len(s)-i
+    { i=i+1; }
+    let b:i64=i;
+    while i<len(s) && s[i]<=32
+      invariant b<=i && i<=len(s)
+      decreases len(s)-i
+    { i=i+1; }
+    if i>=len(s) || s[i]!=61 { break; }
+    i=i+1;
+    while i<len(s) && s[i]<=32
+      invariant a<i && i<=len(s)
+      decreases len(s)-i
+    { i=i+1; }
+    if i>=len(s) || (s[i]!=34 && s[i]!=39) { break; }
+    let end:i64=wx_find(s,i+1,s[i]);
+    if end<=i || end>=len(s) { break; }
+    if is_char_boundary(s,a) && is_char_boundary(s,b) && string_eq(subview(s,a,b),key) {
+      if end<=314572800 && is_char_boundary(s,i+1) && is_char_boundary(s,end) {
+        return subview(s,i+1,end);
+      }
+    }
+    i=end+1;
+  }
+  return subview(s,0,0);
+}
+
+// Decode only escaped attributes. Ordinary comparisons use the XML view.
+fn wx_decode(raw:str) -> String ! alloc {
+  if len(raw)>314572800 || wx_find(raw,0,38)==len(raw) { return string_new(); }
+  return crate::rich::decode_entities(raw);
+}
+fn wx_value(raw:str,decoded:str) -> ref str from(raw,decoded) {
+  if len(decoded)>0 { return subview(decoded,0,len(decoded)); }
+  return subview(raw,0,len(raw));
+}
+fn wx_attr(s:str,key:str) -> String ! alloc {
+  let raw:ref str=wx_raw_attr(s,key);
+  if len(raw)>314572800 { return string_new(); }
+  if wx_find(raw,0,38)==len(raw) { return string_from(raw); }
+  return crate::rich::decode_entities(raw);
+}
+
+struct WxTag { a:i64, b:i64, end:i64, close:bool, empty:bool, next:i64, start:i64 }
+
+fn wx_tag(s:str,at:i64) -> WxTag
+  ensures 0<=result.a && result.a<=result.b && result.b<=result.end && result.end<=len(s)
+{
+  let start:i64=wx_find(s,at,60);
+  let mut i:i64=start;
+  if i<len(s) { i=i+1; }
+  let close:bool=i<len(s) && s[i]==47;
+  if close { i=i+1; }
+  let a:i64=i;
+  while i<len(s) && s[i]>32 && s[i]!=47 && s[i]!=62
+    invariant a<=i && i<=len(s)
+    decreases len(s)-i
+  { i=i+1; }
+  let b:i64=i;
+  let mut q:i64=0;
+  while i<len(s)
+    invariant b<=i && i<=len(s)
+    decreases len(s)-i
+  {
+    let c:i64=s[i];
+    if q==0 && c==62 { break; }
+    if q==c { q=0; } else if q==0 && (c==34 || c==39) { q=c; }
+    i=i+1;
+  }
+  let empty:bool=i>b && s[i-1]==47;
+  let end:i64=if empty { i-1 } else { i };
+  if i<len(s) { i=i+1; }
+  return WxTag {a:a,b:b,end:end,close:close,empty:empty,next:i,start:start};
+}
+
+struct WxEntry { key:String, value:String }
+fn wx_note_put(inout map:Vec<WxEntry>,key:str,value:str) -> () ! alloc {
+  if len(map)<314572800 && len(key)<=314572800 && len(value)<=314572800 {
+    map=vec_push::<WxEntry>(move map,WxEntry {key:string_from(key),value:string_from(value)});
+  }
+}
+// Store first occurrences in one arena. A lookup borrows the indexed range.
+struct WxRange { a:i64, b:i64 }
+struct WxMap { keys:HashMap<String,i64>, ranges:Vec<WxRange>, pool:String }
+fn wx_map() -> WxMap ! alloc {
+  return WxMap {keys:map_new::<String,i64>(),ranges:vec_new::<WxRange>(),pool:string_new()};
+}
+fn wx_put(inout map:WxMap,take key:String,value:str) -> () ! alloc {
+  let a:i64=len(map.pool);
+  if len(map.keys)>=314572800 || len(key)>314572800 || len(value)>314572800 || a>1099197054976 || len(map.ranges)>=314572800 { return; }
+  if map_contains::<String,i64>(map.keys,key) { return; }
+  let index:i64=len(map.ranges);
+  map.keys=map_insert::<String,i64>(move map.keys,move key,index);
+  map.ranges=vec_push::<WxRange>(move map.ranges,WxRange {a:a,b:a+len(value)});
+  map.pool=string_push_str(move map.pool,value);
+}
+fn wx_get(map:WxMap,key:str) -> ref str from(map.pool) {
+  let Some(pos)=map_get::<String,i64>(map.keys,key) else { return subview(map.pool,0,0); };
+  if pos<0 || pos>=len(map.ranges) { return subview(map.pool,0,0); }
+  let row:ref WxRange=vec_get::<WxRange>(map.ranges,pos);
+  let a:i64=row.a;
+  let b:i64=row.b;
+  if a<0 || b<a || b>len(map.pool) || !is_char_boundary(map.pool,a) || !is_char_boundary(map.pool,b) { return subview(map.pool,0,0); }
+  return subview(map.pool,a,b);
+}
+
+// Index styles, numbering levels and relationship targets before consuming runs.
+fn wx_index(s:str,inout map:WxMap) -> () ! alloc {
+  let mut i:i64=0;
+  let mut id:String=string_new();
+  let mut level:String=string_new();
+  while i<len(s)
+    invariant 0<=i && i<=len(s)
+    decreases len(s)-i
+  {
+    let t:WxTag=wx_tag(s,i);
+    if t.next<=i || t.next>len(s) || stopped() { break; }
+    i=t.next;
+    if !is_char_boundary(s,t.a) || !is_char_boundary(s,t.b) || !is_char_boundary(s,t.end) { continue; }
+    let tag:ref str=subview(s,t.a,t.b);
+    let attrs:ref str=subview(s,t.b,t.end);
+    if t.close { continue; }
+    if string_eq(tag,"Relationship") {
+      let target_raw:ref str=wx_raw_attr(attrs,"Target");
+      let target_decoded:String=wx_decode(target_raw);
+      let target:ref str=wx_value(target_raw,target_decoded);
+      let kind_raw:ref str=wx_raw_attr(attrs,"Type");
+      let kind_decoded:String=wx_decode(kind_raw);
+      let kind:ref str=wx_value(kind_raw,kind_decoded);
+      let a:i64=wx_dir(kind);
+      let tail:String=wx_slice(kind,a,len(kind));
+      wx_put(inout map,move tail,target);
+      let rid_raw:ref str=wx_raw_attr(attrs,"Id");
+      let rid_decoded:String=wx_decode(rid_raw);
+      let rid:ref str=wx_value(rid_raw,rid_decoded);
+      let rkey:String=wx_join("@",rid);
+      wx_put(inout map,move rkey,target);
+    } else if string_eq(tag,"w:style") { id=wx_attr(attrs,"w:styleId"); }
+    else if string_eq(tag,"w:name") {
+      let key:String=wx_join("style:",id);
+      let val_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let val_decoded:String=wx_decode(val_raw);
+      let val:ref str=wx_value(val_raw,val_decoded);
+      wx_put(inout map,move key,val);
+    }
+    else if string_eq(tag,"w:abstractNum") { id=wx_attr(attrs,"w:abstractNumId"); }
+    else if string_eq(tag,"w:lvl") {
+      level=wx_attr(attrs,"w:ilvl");
+      if len(level)==0 { level=string_from("0"); }
+    }
+    else if string_eq(tag,"w:pStyle") && len(level)>0 {
+      let style_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let style_decoded:String=wx_decode(style_raw);
+      let style:ref str=wx_value(style_raw,style_decoded);
+      let key:String=wx_join("list:",style);
+      let head:String=wx_join(id,":");
+      let val:String=wx_join(head,level);
+      wx_put(inout map,move key,val);
+      let lkey:String=wx_join("level:",style);
+      wx_put(inout map,move lkey,level);
+    }
+    else if string_eq(tag,"w:numFmt") {
+      let head:String=wx_join(id,":");
+      let key:String=wx_join(head,level);
+      let val_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let val_decoded:String=wx_decode(val_raw);
+      let val:ref str=wx_value(val_raw,val_decoded);
+      wx_put(inout map,move key,val);
+    }
+    else if string_eq(tag,"w:num") { id=wx_attr(attrs,"w:numId"); }
+    else if string_eq(tag,"w:abstractNumId") {
+      let key:String=wx_join("num:",id);
+      let val_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let val_decoded:String=wx_decode(val_raw);
+      let val:ref str=wx_value(val_raw,val_decoded);
+      wx_put(inout map,move key,val);
+    }
+  }
+}
+
+fn wx_dir(s:str) -> i64
+  ensures 0<=result && result<=len(s)
+{
+  let mut a:i64=0;
+  for i in 0..len(s) invariant 0<=a && a<=i { if s[i]==47 { a=i+1; } }
+  return a;
+}
+
+fn wx_path(base:str,target:str) -> String ! alloc {
+  if len(target)>0 && target[0]==47 { return wx_slice(target,1,len(target)); }
+  let mut end:i64=wx_dir(base);
+  let mut i:i64=0;
+  while i+2<len(target) && target[i]==46 && target[i+1]==46 && target[i+2]==47
+    invariant 0<=i && i<=len(target) && 0<=end && end<=len(base)
+    decreases len(target)-i
+  {
+    if end>0 {
+      let up:String=wx_slice(base,0,end-1);
+      end=wx_dir(up);
+      if end>len(base) { return string_new(); }
+    }
+    i=i+3;
+  }
+  let head:String=wx_slice(base,0,end);
+  let tail:String=wx_slice(target,i,len(target));
+  return wx_join(head,tail);
+}
+
+fn wx_part(zip:[u8],plan:[i64],data:[u8],path:str) -> ref str from(data) {
+  let p:(i64,i64)=office_part(zip,plan,data,path);
+  if p.0<0 || p.1<=p.0 || p.1>len(data) || p.1-p.0>314572800 { return ""; }
+  let Some(xml)=str_from_utf8_view(subview(data,p.0,p.1)) else { return ""; };
+  return xml;
+}
+
+fn wx_related(zip:[u8],plan:[i64],data:[u8],map:WxMap,base:str,kind:str) -> ref str from(data) ! alloc {
+  let name:ref str=wx_get(map,kind);
+  if len(name)>0 {
+    let path:String=wx_path(base,name);
+    let part:ref str=wx_part(zip,plan,data,path);
+    if len(part)>0 { return part; }
+  }
+  let path:String=wx_join3("word/",kind,".xml");
+  return wx_part(zip,plan,data,path);
+}
+
+// Depth-first events use the same kind numbers as the pinned rich renderer.
+// Delay opening a paragraph and its inline wrappers until its first visible run.
+pub struct WxEvent { depth:i64, kind:i64, value:String, a:i64, b:i64, col:i64, merge:i64 }
+struct WxFlow { events:Vec<WxEvent>, lists:[i64], levels:i64, base:i64,
+  paragraph:i64, heading:i64, list:i64, level:i64, active:[i64], link:i64 }
+
+fn wx_emit(inout out:Vec<WxEvent>,depth:i64,kind:i64,take value:String,col:i64,merge:i64) -> () ! alloc {
+  if len(out)<1099511627775 {
+    out=vec_push::<WxEvent>(move out,WxEvent {depth:depth,kind:kind,value:move value,a:0,b:0,col:col,merge:merge});
+  }
+}
+
+// A text box is delayed until its enclosing paragraph ends. Transfer the
+// buffered events in order, preserving text offsets into the main XML.
+fn wx_append(inout out:Vec<WxEvent>,inout rows:Vec<WxEvent>) -> () ! alloc {
+  let n:i64=len(rows);
+  for i in 0..n invariant len(rows)==n {
+    if len(out)>=1099511627775 { break; }
+    let item:WxEvent=replace(inout rows[i],WxEvent {depth:0,kind:0,value:string_new(),a:0,b:0,col:0,merge:0});
+    out=vec_push::<WxEvent>(move out,move item);
+  }
+}
+
+fn wx_open(inout f:WxFlow) -> i64 ! alloc
+  ensures 1<=result && result<=128
+{
+  if f.paragraph>=1 && f.paragraph<=128 { return f.paragraph; }
+  if f.base<0 || f.base>110 { return 1; }
+  let mut d:i64=f.base;
+  if f.list>=10 && f.list<=11 && f.level>=0 && f.level<5 && len(f.lists)==5 && f.heading==1 {
+    for i in 0..5
+      invariant len(f.lists)==5 && 0<=d && d<=110+2*i
+    {
+      if i>f.level { break; }
+      let kind:i64=if i==f.level { f.list } else { 10 };
+      if i>=f.levels || (i==f.level && f.lists[i]!=kind) {
+        wx_emit(inout f.events,d,kind,string_new(),0,0);
+        f.lists[i]=kind;
+        wx_emit(inout f.events,d+1,12,string_new(),0,0);
+      } else if i==f.level { wx_emit(inout f.events,d+1,12,string_new(),0,0); }
+      d=d+2;
+    }
+    f.levels=if f.level>=0 && f.level<5 { f.level+1 } else { 0 };
+  } else {
+    f.levels=0;
+    wx_emit(inout f.events,d,f.heading,string_new(),0,0);
+    d=d+1;
+  }
+  if d<1 || d>128 { return 1; }
+  f.paragraph=d;
+  return d;
+}
+
+fn wx_inline(inout f:WxFlow,styles:[i64],href:str) -> i64 ! alloc
+  ensures 1<=result && result<=135
+{
+  let mut d:i64=wx_open(inout f);
+  if len(f.active)!=6 || len(styles)!=6 { return d; }
+  let mut fresh:bool=len(href)>0;
+  if f.link>=0 && f.link<len(f.events) {
+    let prev:ref WxEvent=vec_get::<WxEvent>(f.events,f.link);
+    fresh=!string_eq(prev.value,href);
+  }
+  if len(href)==0 { f.link=-1; }
+  for i in 0..6
+    invariant len(f.active)==6 && 1<=d && d<=128+i
+  {
+    let k:i64=if i==0 && len(href)>0 { 25 } else { styles[i] };
+    if k!=f.active[i] { fresh=true; }
+    f.active[i]=k;
+    if k!=0 {
+      if fresh {
+        if k==25 {
+          // Only a new link needs an owned value for the renderer.
+          f.link=len(f.events);
+          wx_emit(inout f.events,d,k,string_from(href),0,0);
+        }
+        else { wx_emit(inout f.events,d,k,string_new(),0,0); }
+      }
+      d=d+1;
+    }
+  }
+  return d;
+}
+
+fn wx_run(inout f:WxFlow,styles:[i64],map:WxMap,key:str,href:str,field:str) -> i64 ! alloc
+  ensures 1<=result && result<=135
+{
+  if len(href)>0 { return wx_inline(inout f,styles,href); }
+  if len(key)>0 {
+    let target:ref str=wx_get(map,key);
+    if len(target)>0 { return wx_inline(inout f,styles,target); }
+  }
+  return wx_inline(inout f,styles,field);
+}
+
+fn wx_number(s:str,radix:i64) -> i64
+  ensures -1<=result && result<=10000000
+{
+  if len(s)==0 || (radix!=10 && radix!=16) { return -1; }
+  let mut n:i64=0;
+  for i in 0..len(s) invariant 0<=n && n<=10000000 {
+    let c:i64=s[i];
+    let mut x:i64=c-48;
+    if c>=65 && c<=70 { x=c-55; }
+    else if c>=97 && c<=102 { x=c-87; }
+    else if c<48 || c>57 { return -1; }
+    if x>=radix { return -1; }
+    n=n*radix+x;
+    if n>10000000 { return -1; }
+  }
+  return n;
+}
+
+fn wx_heading(id:str,name:str) -> i64 {
+  if string_eq(id,"Heading") || string_eq(name,"Heading") { return 2; }
+  if string_eq(id,"Heading1") || string_eq(name,"Heading 1") || string_eq(name,"heading 1") { return 2; }
+  if string_eq(id,"Heading2") || string_eq(name,"Heading 2") || string_eq(name,"heading 2") { return 3; }
+  if string_eq(id,"Heading3") || string_eq(name,"Heading 3") || string_eq(name,"heading 3") { return 4; }
+  if string_eq(id,"Heading4") || string_eq(name,"Heading 4") || string_eq(name,"heading 4") { return 5; }
+  if string_eq(id,"Heading5") || string_eq(name,"Heading 5") || string_eq(name,"heading 5") { return 6; }
+  if string_eq(id,"Heading6") || string_eq(name,"Heading 6") || string_eq(name,"heading 6") { return 7; }
+  return 1;
+}
+
+fn wx_field(s:str) -> String ! alloc {
+  let a:i64=crate::zip::whitespace(s,0);
+  if a<0 || a>=len(s) || !is_char_boundary(s,a) { return string_new(); }
+  let b:i64=crate::zip::skip(s,a,"HYPERLINK");
+  if b<0 || b>=len(s) || s[b]>32 { return string_new(); }
+  let mut start:i64=crate::zip::whitespace(s,b);
+  if start<0 || start>=len(s) { return string_new(); }
+  let anchor:bool=s[start]==92 && start+2<len(s) && s[start+1]==108 && s[start+2]<=32;
+  if anchor { start=crate::zip::whitespace(s,start+2); }
+  if start<0 || start>=len(s) || s[start]==92 { return string_new(); }
+  let mut end:i64=start;
+  if s[start]==34 {
+    start=start+1;
+    end=wx_find(s,start,34);
+  } else {
+    while end<len(s) && s[end]>32
+      invariant 0<=end && end<=len(s)
+      decreases len(s)-end
+    { end=end+1; }
+  }
+  let target:String=wx_slice(s,start,end);
+  if anchor { return wx_join("#",target); }
+  return move target;
+}
+
+fn wx_note_id(kind:str,id:str,back:bool) -> String ! alloc {
+  if back { return wx_join3(kind,"-ref-",id); }
+  return wx_join3(kind,"-",id);
+}
+
+fn wx_notes(s:str,kind:str,inout map:WxMap) -> () ! alloc {
+  let name:String=wx_join("w:",kind);
+  let mut id:String=string_new();
+  let mut start:i64=0;
+  let mut i:i64=0;
+  while i<len(s)
+    invariant 0<=i && i<=len(s)
+    decreases len(s)-i
+  {
+    let t:WxTag=wx_tag(s,i);
+    if t.next<=i || t.next>len(s) || stopped() { break; }
+    i=t.next;
+    if !is_char_boundary(s,t.a) || !is_char_boundary(s,t.b) || !is_char_boundary(s,t.end) { continue; }
+    let tag:ref str=subview(s,t.a,t.b);
+    let attrs:ref str=subview(s,t.b,t.end);
+    if string_eq(tag,name) {
+      if t.close {
+        if start>=0 && start<=t.start && t.start<=len(s) && is_char_boundary(s,start) && is_char_boundary(s,t.start) {
+          wx_put(inout map,string_from(id),subview(s,start,t.start));
+        }
+      }
+      else {
+        start=i;
+        let nid_raw:ref str=wx_raw_attr(attrs,"w:id");
+        let nid_decoded:String=wx_decode(nid_raw);
+        let nid:ref str=wx_value(nid_raw,nid_decoded);
+        id=wx_note_id(kind,nid,false);
+      }
+    }
+  }
+}
+
+fn wx_flow(base:i64) -> WxFlow ! alloc {
+  return WxFlow {events:vec_new::<WxEvent>(),lists:alloc(5,0),levels:0,base:base,
+    paragraph:0,heading:1,list:0,level:0,active:alloc(6,0),link:-1};
+}
+
+fn wx_read(s:str,map:WxMap,inout f:WxFlow,inout notes:Vec<WxEntry>) -> bool ! alloc {
+  if len(s)>314572800 { return false; }
+  let mut styles:[i64]=alloc(6,0);
+  let mut href:String=string_new();
+  let mut href_key:String=string_new();
+  let mut field:String=string_new();
+  let mut instr:String=string_new();
+  let mut picture:bool=false;
+  let mut skip:i64=0;
+  let mut num_key:String=string_new();
+  let mut level:String=string_new();
+  let mut default_level:bool=false;
+  let mut header:bool=false;
+  let mut section:i64=0;
+  let mut sections:[i64]=alloc(128,0);
+  let mut headers:[i64]=alloc(128,0);
+  let mut tables:i64=0;
+  let mut cell:bool=false;
+  let mut span:i64=1;
+  let mut merge:i64=0;
+  let mut row:bool=false;
+  let mut i:i64=0;
+  let mut in_run:bool=false;
+  let note_body:bool=f.base==2;
+  let mut body:bool=note_body;
+  let mut finished:bool=false;
+  let mut boxed:bool=false;
+  let mut outer:WxFlow=wx_flow(0);
+  let mut after:Vec<WxEvent> =vec_new::<WxEvent>();
+  while i<len(s)
+    invariant 0<=i && i<=len(s) && len(styles)==6
+    invariant 0<=tables && tables<=128 && len(sections)==128 && len(headers)==128
+    decreases len(s)-i
+  {
+    let t:WxTag=wx_tag(s,i);
+    if t.next<=i || t.next>len(s) || stopped() || len(f.events)>10000000 || f.base<0 || f.base>110 { return false; }
+    i=t.next;
+    if !is_char_boundary(s,t.a) || !is_char_boundary(s,t.b) || !is_char_boundary(s,t.end) { continue; }
+    let tag:ref str=subview(s,t.a,t.b);
+    let attrs:ref str=subview(s,t.b,t.end);
+    if string_eq(tag,"w:body") {
+      body=true;
+      if t.close || t.empty { finished=true; break; }
+      continue;
+    }
+    if !body { continue; }
+    let hidden:i64=if string_eq(tag,"w:del") { 1 } else if string_eq(tag,"mc:Choice") { 2 }
+      else if string_eq(tag,"w:fldSimple") { 3 } else if string_eq(tag,"w:sdtPr") { 4 }
+      else if string_eq(tag,"w:moveFrom") { 5 } else if string_eq(tag,"w:rPrChange") { 6 } else { 0 };
+    if skip!=0 {
+      if t.close && hidden==skip { skip=0; }
+      continue;
+    }
+    if hidden!=0 {
+      if !t.close && !t.empty { skip=hidden; }
+      continue;
+    }
+    if string_eq(tag,"w:txbxContent") && !t.empty {
+      if !t.close && !boxed {
+        boxed=true;
+        let base:i64=f.base;
+        outer=replace(inout f,wx_flow(base));
+      } else if t.close && boxed {
+        boxed=false;
+        let mut content:WxFlow=replace(inout f,move outer);
+        outer=wx_flow(0);
+        wx_append(inout after,inout content.events);
+      }
+      continue;
+    }
+    if t.close {
+      if string_eq(tag,"w:r") { in_run=false; }
+      if string_eq(tag,"pic:pic") { picture=false; }
+      if string_eq(tag,"w:hyperlink") { href=string_new(); href_key=string_new(); }
+      if string_eq(tag,"w:p") {
+        f.paragraph=0;
+        if !boxed && len(after)>0 {
+          wx_append(inout f.events,inout after);
+          after=vec_new::<WxEvent>();
+        }
+      }
+      if string_eq(tag,"w:tc") {
+        if cell { wx_emit(inout f.events,f.base,if header { 19 } else { 18 },string_new(),span,merge); cell=false; }
+        else { f.base=f.base-1; }
+        f.levels=0;
+      }
+      if string_eq(tag,"w:tr") { f.base=f.base-1; row=false; }
+      if string_eq(tag,"w:tbl") {
+        if tables==0 { return false; }
+        tables=tables-1;
+        f.base=f.base-1;
+        if section>0 { f.base=f.base-1; }
+        section=sections[tables];
+        header=headers[tables]==1;
+      }
+      continue;
+    }
+    if string_eq(tag,"w:tbl") {
+      if cell {
+        wx_emit(inout f.events,f.base,if header { 19 } else { 18 },string_new(),span,merge);
+        f.base=f.base+1; cell=false;
+      }
+      f.levels=0;
+      if tables>=128 { return false; }
+      sections[tables]=section;
+      headers[tables]=if header { 1 } else { 0 };
+      tables=tables+1;
+      wx_emit(inout f.events,f.base,13,string_new(),0,0);
+      f.base=f.base+1;
+      section=0;
+    } else if string_eq(tag,"w:tr") { header=false; row=true; }
+    else if string_eq(tag,"w:tblHeader") { header=true; }
+    else if string_eq(tag,"w:tc") {
+      if row {
+        if section==0 && header {
+          wx_emit(inout f.events,f.base,14,string_new(),0,0);
+          section=14; f.base=f.base+1;
+        } else if section==14 && !header {
+          wx_emit(inout f.events,f.base-1,15,string_new(),0,0);
+          section=15;
+        }
+        wx_emit(inout f.events,f.base,17,string_new(),0,0);
+        f.base=f.base+1;
+        row=false;
+      }
+      span=1; merge=0; cell=true;
+    } else if string_eq(tag,"w:gridSpan") {
+      let v_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let v_decoded:String=wx_decode(v_raw);
+      let v:ref str=wx_value(v_raw,v_decoded);
+      span=wx_number(v,10);
+    }
+    else if string_eq(tag,"w:vMerge") {
+      let v_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let v_decoded:String=wx_decode(v_raw);
+      let v:ref str=wx_value(v_raw,v_decoded);
+      merge=if string_eq(v,"restart") { 1 } else { 2 };
+    } else if string_eq(tag,"w:p") {
+      if cell {
+        wx_emit(inout f.events,f.base,if header { 19 } else { 18 },string_new(),span,merge);
+        f.base=f.base+1; cell=false;
+      }
+      f.paragraph=0; f.heading=1; f.list=0; f.level=0;
+      if len(f.active)==6 { for j in 0..6 invariant len(f.active)==6 { f.active[j]=0; } }
+      f.link=-1;
+      num_key=string_new(); level=string_new(); default_level=true;
+    } else if string_eq(tag,"w:pStyle") {
+      let id_raw:ref str=wx_raw_attr(attrs,"w:val");
+      let id_decoded:String=wx_decode(id_raw);
+      let id:ref str=wx_value(id_raw,id_decoded);
+      let skey:String=wx_join("style:",id);
+      let sname:ref str=wx_get(map,skey);
+      f.heading=wx_heading(id,sname);
+      let lkey:String=wx_join("list:",id);
+      let key:ref str=wx_get(map,lkey);
+      if len(key)>0 {
+        let vkey:String=wx_join("level:",id);
+        let lv:ref str=wx_get(map,vkey);
+        f.level=wx_number(lv,10);
+        let kind:ref str=wx_get(map,key);
+        f.list=if string_eq(kind,"bullet") { 10 } else { 11 };
+      }
+    } else if string_eq(tag,"w:ilvl") || string_eq(tag,"w:numId") {
+      if string_eq(tag,"w:ilvl") { default_level=false; level=wx_attr(attrs,"w:val"); }
+      else {
+        let v_raw:ref str=wx_raw_attr(attrs,"w:val");
+        let v_decoded:String=wx_decode(v_raw);
+        let v:ref str=wx_value(v_raw,v_decoded);
+        num_key=wx_join("num:",v);
+      }
+      if default_level { level=string_from("0"); default_level=false; }
+      let abstract_id:ref str=if len(num_key)>0 { wx_get(map,num_key) } else { "" };
+      let fkey:String=wx_join3(abstract_id,":",level);
+      let fmt:ref str=wx_get(map,fkey);
+      if len(fmt)>0 { f.list=if string_eq(fmt,"bullet") { 10 } else { 11 }; f.level=wx_number(level,10); }
+    } else if string_eq(tag,"w:r") {
+      for j in 0..6 invariant len(styles)==6 { styles[j]=0; }
+      in_run=!t.empty;
+    }
+    else if string_eq(tag,"w:hyperlink") {
+      let anchor_raw:ref str=wx_raw_attr(attrs,"w:anchor");
+      let anchor_decoded:String=wx_decode(anchor_raw);
+      let anchor:ref str=wx_value(anchor_raw,anchor_decoded);
+      let rid_raw:ref str=wx_raw_attr(attrs,"r:id");
+      let rid_decoded:String=wx_decode(rid_raw);
+      let rid:ref str=wx_value(rid_raw,rid_decoded);
+      href_key=wx_join("@",rid);
+      href=string_new();
+      if len(anchor)>0 {
+        let base:ref str=wx_get(map,href_key);
+        let fragment:i64=wx_find(base,0,35);
+        if is_char_boundary(base,fragment) { href=wx_join3(subview(base,0,fragment),"#",anchor); }
+      }
+    } else if string_eq(tag,"w:bookmarkStart") {
+      let id_raw:ref str=wx_raw_attr(attrs,"w:name");
+      let id_decoded:String=wx_decode(id_raw);
+      let id:ref str=wx_value(id_raw,id_decoded);
+      if !string_eq(id,"_GoBack") {
+        let d:i64=wx_open(inout f);
+        wx_emit(inout f.events,d,25,string_new(),0,0);
+        f.active=alloc(6,0); f.link=-1;
+      }
+    } else if in_run {
+      if string_eq(tag,"w:b") || string_eq(tag,"w:i") || string_eq(tag,"w:strike") ||
+         string_eq(tag,"w:vertAlign") || string_eq(tag,"w:rStyle") {
+        let val_raw:ref str=wx_raw_attr(attrs,"w:val");
+        let val_decoded:String=wx_decode(val_raw);
+        let val:ref str=wx_value(val_raw,val_decoded);
+        let on:bool=!string_eq(val,"0") && !string_eq(val,"false") && !string_eq(val,"off");
+        if string_eq(tag,"w:b") && on { styles[2]=20; }
+        else if string_eq(tag,"w:i") && on { styles[3]=21; }
+        else if string_eq(tag,"w:strike") && on { styles[5]=-1; }
+        else if string_eq(tag,"w:vertAlign") {
+          if string_eq(val,"superscript") { styles[4]=23; }
+          if string_eq(val,"subscript") { styles[4]=24; }
+        } else if string_eq(tag,"w:rStyle") {
+          let skey:String=wx_join("style:",val);
+          let sname:ref str=wx_get(map,skey);
+          if string_eq(sname,"Strong") { styles[1]=20; }
+        }
+      } else if string_eq(tag,"w:fldChar") {
+        let action_raw:ref str=wx_raw_attr(attrs,"w:fldCharType");
+        let action_decoded:String=wx_decode(action_raw);
+        let action:ref str=wx_value(action_raw,action_decoded);
+        if string_eq(action,"begin") { instr=string_new(); }
+        if string_eq(action,"separate") { field=wx_field(instr); }
+        if string_eq(action,"end") { field=string_new(); }
+      } else if string_eq(tag,"pic:pic") { picture=true; }
+      else {
+        let mut value:String=string_new();
+        let mut kind:i64=0;
+        if (string_eq(tag,"w:t") || string_eq(tag,"w:instrText")) && !t.empty {
+          let end:i64=wx_find(s,i,60);
+          if end<i || !is_char_boundary(s,i) || !is_char_boundary(s,end) { return false; }
+          let start:i64=i;
+          i=end;
+          if !note_body && string_eq(tag,"w:t") {
+            if end>start {
+              let depth:i64=wx_run(inout f,styles,map,href_key,href,field);
+              if len(f.events)>=1099511627775 { return false; }
+              f.events=vec_push::<WxEvent>(move f.events,WxEvent {depth:depth,kind:0,value:string_new(),a:start,b:end,col:0,merge:0});
+            }
+            continue;
+          }
+          value=crate::rich::decode_entities(subview(s,start,end));
+          if string_eq(tag,"w:instrText") { wx_add(inout instr,value); continue; }
+        } else if string_eq(tag,"w:tab") { value=string_push_char(string_new(),9); }
+        else if string_eq(tag,"w:noBreakHyphen") { value=string_push_char(string_new(),8209); }
+        else if string_eq(tag,"w:softHyphen") { value=string_push_char(string_new(),173); }
+        else if string_eq(tag,"w:br") {
+          let typ_raw:ref str=wx_raw_attr(attrs,"w:type");
+          let typ_decoded:String=wx_decode(typ_raw);
+          let typ:ref str=wx_value(typ_raw,typ_decoded);
+          if len(typ)==0 || string_eq(typ,"textWrapping") { kind=8; }
+        } else if string_eq(tag,"w:sym") {
+          let font_raw:ref str=wx_raw_attr(attrs,"w:font");
+          let font_decoded:String=wx_decode(font_raw);
+          let font:ref str=wx_value(font_raw,font_decoded);
+          let code_raw:ref str=wx_raw_attr(attrs,"w:char");
+          let code_decoded:String=wx_decode(code_raw);
+          let code:ref str=wx_value(code_raw,code_decoded);
+          value=wx_symbol(font,code);
+        }
+        else if picture && string_eq(tag,"a:blip") {
+          let embed_raw:ref str=wx_raw_attr(attrs,"r:embed");
+          let embed_decoded:String=wx_decode(embed_raw);
+          let embed:ref str=wx_value(embed_raw,embed_decoded);
+          let linked_raw:ref str=wx_raw_attr(attrs,"r:link");
+          let linked_decoded:String=wx_decode(linked_raw);
+          let linked:ref str=wx_value(linked_raw,linked_decoded);
+          if len(embed)==0 && len(linked)==0 { continue; }
+          kind=9;
+        } else if string_eq(tag,"v:imagedata") {
+          let rid_raw:ref str=wx_raw_attr(attrs,"r:id");
+          let rid_decoded:String=wx_decode(rid_raw);
+          let rid:ref str=wx_value(rid_raw,rid_decoded);
+          if len(rid)>0 { kind=9; }
+        }
+        else if string_eq(tag,"w:footnoteReference") || string_eq(tag,"w:endnoteReference") { kind=23; }
+        if kind==0 && len(value)==0 { continue; }
+        let d:i64=wx_run(inout f,styles,map,href_key,href,field);
+        if kind==23 {
+          let id_raw:ref str=wx_raw_attr(attrs,"w:id");
+          let id_decoded:String=wx_decode(id_raw);
+          let id:ref str=wx_value(id_raw,id_decoded);
+          let mut label:String=string_from("footnote");
+          if string_eq(tag,"w:endnoteReference") { label=string_from("endnote"); }
+          let key:String=wx_note_id(label,id,false);
+          let back:String=wx_note_id(label,id,true);
+          wx_note_put(inout notes,key,back);
+          wx_emit(inout f.events,d,23,string_new(),0,0);
+          let target:String=wx_join("#",key);
+          wx_emit(inout f.events,d+1,25,move target,0,0);
+          let n:String=string_push_str(string_push_int(string_from("["),len(notes)),"]");
+          wx_emit(inout f.events,d+2,0,move n,0,0);
+        } else { wx_emit(inout f.events,d,kind,move value,0,0); }
+      }
+    }
+  }
+  return body && (finished || note_body);
+}
+
+fn wx_events(zip:[u8],plan:[i64],data:[u8],main:str,xml:str,inout detail:String) -> Option<Vec<WxEvent>> ! alloc {
+  let slash:i64=wx_dir(main);
+  let dir:String=wx_slice(main,0,slash);
+  let file:String=wx_slice(main,slash,len(main));
+  let mut rels:String=wx_join3(dir,"_rels/",file);
+  wx_add(inout rels,".rels");
+  let mut map:WxMap=wx_map();
+  let relxml:ref str=wx_part(zip,plan,data,rels);
+  wx_index(relxml,inout map);
+  let styles:ref str=wx_related(zip,plan,data,map,main,"styles");
+  wx_index(styles,inout map);
+  let numbering:ref str=wx_related(zip,plan,data,map,main,"numbering");
+  wx_index(numbering,inout map);
+  let mut f:WxFlow=wx_flow(0);
+  let mut notes:Vec<WxEntry> =vec_new::<WxEntry>();
+  if !wx_read(xml,map,inout f,inout notes) {
+    detail=string_from("Could not find the body element: are you sure this is a docx file?");
+    return None;
+  }
+  if len(notes)>0 {
+    let foot:ref str=wx_related(zip,plan,data,map,main,"footnotes");
+    let end:ref str=wx_related(zip,plan,data,map,main,"endnotes");
+    wx_notes(foot,"footnote",inout map);
+    wx_notes(end,"endnote",inout map);
+    wx_emit(inout f.events,0,11,string_new(),0,0);
+    for note in notes.iter() {
+      wx_emit(inout f.events,1,12,string_new(),0,0);
+      let body:ref str=wx_get(map,note.key);
+      let mut nested:Vec<WxEntry> =vec_new::<WxEntry>();
+      f.base=2; f.levels=0;
+      let start:i64=len(f.events);
+      if !wx_read(body,map,inout f,inout nested) { return None; }
+      let mut paragraph:bool=false;
+      let n:i64=len(f.events);
+      if start<=n {
+        for j in start..n {
+          let ev:ref WxEvent=vec_get::<WxEvent>(f.events,j);
+          if ev.depth==2 { paragraph=ev.kind==1; }
+        }
+      }
+      if !paragraph { wx_emit(inout f.events,2,1,string_new(),0,0); }
+      wx_emit(inout f.events,3,0,string_from(" "),0,0);
+      let target:String=wx_join("#",note.value);
+      wx_emit(inout f.events,3,25,move target,0,0);
+      wx_emit(inout f.events,4,0,string_from("↑"),0,0);
+    }
+  }
+  return Some::<Vec<WxEvent>>(replace(inout f.events,vec_new::<WxEvent>()));
+}
+
+// A continuation cell contributes to the previous cell's rowspan and has
+// no children of its own in the result. Negative entries are suppressed.
+pub fn word_spans(events:Vec<WxEvent>) -> [i64] ! alloc {
+  let n:i64=len(events);
+  if n>=1099511627776 { return alloc(0,0); }
+  let mut spans:[i64]=alloc(n,1);
+  let mut columns:[i64]=alloc(16384,-1);
+  let mut col:i64=0;
+  let mut hidden:i64=129;
+  let mut table:i64=0;
+  for i in 0..n
+    invariant len(spans)==n && len(columns)==16384 && 0<=col && col<=100000000
+  {
+    let e:ref WxEvent=vec_get::<WxEvent>(events,i);
+    if e.depth>hidden { spans[i]=-1; continue; }
+    hidden=129;
+    if e.kind==13 { table=i; }
+    if e.kind==17 { col=0; }
+    if (e.kind==18 || e.kind==19) && col<16384 {
+      let prev:i64=columns[col];
+      if e.merge==2 && prev>=0 && prev>table && prev<i && spans[prev]>0 && spans[prev]<n {
+        spans[prev]=spans[prev]+1;
+        spans[i]=-1;
+        hidden=e.depth;
+      } else { columns[col]=i; }
+      if e.col>1 && e.col<=10000000 { col=col+e.col; } else { col=col+1; }
+    }
+  }
+  return move spans;
+}
+
+fn wx_span(n:i64) -> String ! alloc {
+  if n>1 { return string_push_int(string_new(),n); }
+  return string_new();
+}
+
+// Stable depth order keeps each parent's children contiguous for render_rich.
+// Compute child counts while discarding merged cells, without tokenizing HTML.
+fn wx_tree(xml:str,inout events:Vec<WxEvent>) -> Option<crate::html::Tree> ! alloc {
+  let n:i64=len(events);
+  if n>=1099511627776 { return None; }
+  let spans:[i64]=word_spans(events);
+  if len(spans)!=n { return None; }
+  let mut levels:[i64]=alloc(129,0);
+  let mut parent:[i64]=alloc(129,-1);
+  let mut children:[i64]=alloc(n,0);
+  for i in 0..n
+    invariant len(levels)==129 && len(parent)==129 && len(children)==n
+  {
+    let e:ref WxEvent=vec_get::<WxEvent>(events,i);
+    if spans[i]<0 { continue; }
+    let d:i64=e.depth;
+    if d<0 || d>128 || levels[d]>=n || stopped() { return None; }
+    levels[d]=levels[d]+1;
+    parent[d]=i;
+    if d>0 {
+      let p:i64=parent[d-1];
+      if p<0 || p>=i || children[p]>=n { return None; }
+      children[p]=children[p]+1;
+    }
+  }
+  let roots:i64=levels[0];
+  let mut size:i64=0;
+  for i in 0..129 invariant len(levels)==129 && 0<=size && size<=n {
+    let count:i64=levels[i];
+    if count<0 || count>n-size { return None; }
+    levels[i]=size;
+    size=size+count;
+  }
+  let mut order:[i64]=alloc(size,0);
+  for j in 0..n invariant len(levels)==129 && len(order)==size {
+    let e:ref WxEvent=vec_get::<WxEvent>(events,j);
+    if spans[j]<0 { continue; }
+    if e.depth<0 || e.depth>128 { return None; }
+    let at:i64=levels[e.depth];
+    if at<0 || at>=size { return None; }
+    order[at]=j;
+    levels[e.depth]=at+1;
+  }
+  let mut out:crate::html::Tree=crate::html::Tree {roots:roots,kind:alloc(size,0),first:alloc(size,0),count:alloc(size,0),
+    text:vec_new::<String>(),colspan:vec_new::<String>(),rowspan:vec_new::<String>(),href:vec_new::<String>(),images:0};
+  let mut pos:i64=roots;
+  for i in 0..size
+    invariant len(out.kind)==size && len(out.first)==size && len(out.count)==size && out.images<=i
+    invariant len(out.text)==i && len(out.href)==i && len(out.colspan)==i && len(out.rowspan)==i
+  {
+    let k:i64=order[i];
+    if k<0 || k>=n || pos<0 || pos>size || children[k]<0 || children[k]>size-pos || stopped() { return None; }
+    let e:ref WxEvent=vec_get::<WxEvent>(events,k);
+    out.kind[i]=e.kind;
+    out.first[i]=pos;
+    out.count[i]=children[k];
+    pos=pos+children[k];
+    let col:i64=e.col;
+    let mut text:String=string_new();
+    let mut href:String=string_new();
+    if e.kind==9 { out.images=out.images+1; }
+    if e.kind==0 && e.b>e.a {
+      if e.a<0 || e.b>len(xml) || e.b>314572800 || !is_char_boundary(xml,e.a) || !is_char_boundary(xml,e.b) { return None; }
+      let raw:ref str=subview(xml,e.a,e.b);
+      if wx_find(raw,0,38)==len(raw) { text=string_from(raw); }
+      else { text=crate::rich::decode_entities(raw); }
+    } else if e.kind==0 || e.kind==25 {
+      match vec_at_mut::<WxEvent>(inout events,k) {
+        Some(item) => {
+          if item.kind==0 { text=replace(inout item.value,string_new()); }
+          else { href=replace(inout item.value,string_new()); }
+        }
+        None => { return None; }
+      }
+    }
+    out.text=vec_push::<String>(move out.text,move text);
+    out.href=vec_push::<String>(move out.href,move href);
+    out.colspan=vec_push::<String>(move out.colspan,wx_span(col));
+    out.rowspan=vec_push::<String>(move out.rowspan,wx_span(spans[k]));
+  }
+  return Some::<crate::html::Tree>(move out);
+}
+
+fn wx_space_lead(c:i64) -> bool {
+  return c==194 || c==225 || c==226 || c==227 || c==239;
+}
+
+// The fast path ends only with "</w:p></w:body>"; check that before building
+// anything so documents with a trailing w:sectPr fall through at once.
+fn wx_plain_tail(s:str) -> bool {
+  let mut j:i64=len(s)-9;
+  let stop:i64=if len(s)>4096 { len(s)-4096 } else { 0 };
+  while j>=stop && j>=6 && j<len(s)
+    invariant j<=len(s)
+    decreases j
+  {
+    if s[j]==60 && is_char_boundary(s,j) && crate::zip::skip(s,j,"</w:body>")>=0 {
+      return is_char_boundary(s,j-6) && crate::zip::skip(s,j-6,"</w:p>")==j;
+    }
+    j=j-1;
+  }
+  return false;
+}
+
+// Single-run paragraphs can feed the chunker and both outputs directly.
+// Accept only text unchanged by entity decoding, HTML escaping and collapse.
+fn wx_plain(s:str,limit:i64,budget:i64) -> Option<RichBody> ! alloc
+  requires 2<=limit && limit<=10000000
+{
+  if len(s)>314572800 || !wx_plain_tail(s) { return None; }
+  let mut i:i64=0;
+  while i<len(s)
+    invariant 0<=i && i<=len(s)
+    decreases len(s)-i
+  {
+    let t:WxTag=wx_tag(s,i);
+    if t.next<=i || t.next>len(s) || stopped() { return None; }
+    i=t.next;
+    if is_char_boundary(s,t.a) && is_char_boundary(s,t.b) && string_eq(subview(s,t.a,t.b),"w:body") {
+      if t.empty || t.close { return None; }
+      break;
+    }
+  }
+  if i>=len(s) || !is_char_boundary(s,i) || crate::zip::skip(s,i,"<w:p><w:r><w:t>")<0 { return None; }
+  let reserve:i64=if len(s)>1048576 { 1048576 } else { len(s) };
+  let mut html:String=string_with_capacity(reserve);
+  let mut table:String=string_push_str(string_with_capacity(reserve/4),"[");
+  let mut g:crate::chunker::Group=crate::chunker::empty();
+  let mut n:i64=0;
+  while i<len(s)
+    invariant 0<=i && i<=len(s) && is_char_boundary(s,i) && 0<=n && n<=5000001
+    invariant 0<=g.size && g.size<=limit+1 && len(g.joined)<=4*g.size
+    decreases len(s)-i
+  {
+    if stopped() || n>5000000 { return None; }
+    let a:i64=crate::zip::skip(s,i,"<w:p><w:r><w:t>");
+    if a<=i {
+      if crate::zip::skip(s,i,"</w:body>")<0 || len(table)>=1099511627776 { return None; }
+      crate::chunker::flush(inout g,true);
+      table=string_push_str(move table,"]");
+      return Some::<RichBody>(RichBody {body:cap(replace(inout g.out,vec_new::<crate::chunker::Draft>()),budget),
+        table:move table,html:move html,blocks:n,images:0});
+    }
+    let mut end:i64=a;
+    let mut units:i64=0;
+
+    while end<len(s)
+      invariant a<=end && end<=len(s) && 0<=units && units<=2*(end-a)
+      decreases len(s)-end
+    {
+      let c:i64=s[end];
+      if c==60 { break; }
+      if c<=32 {
+        if c!=32 || end==a || s[end-1]==32 { return None; }
+      }
+      if c==38 || c==62 { return None; }
+      if c<128 || c>=192 { units=units+1; }
+      if c>=240 { units=units+1; }
+      end=end+1;
+    }
+    if end<=a || s[end-1]==32 || !is_char_boundary(s,end) { return None; }
+    // Only edge whitespace can be trimmed by collapse_text.
+    if wx_space_lead(s[a]) || (end-a>=2 && s[end-2]==194) || (end-a>=3 && wx_space_lead(s[end-3])) { return None; }
+    let next:i64=crate::zip::skip(s,end,"</w:t></w:r></w:p>");
+    if next<=end || len(html)>1000000000 || len(table)>1000000000 { return None; }
+    i=next;
+    let text:ref str=subview(s,a,end);
+    if n>0 { table=string_push_str(move table,","); }
+    n=n+1;
+    crate::chunker::add(inout g,true,usize(n),text,units,limit);
+    table=string_push_str(move table,"{\"n\":");
+    table=string_push_int(move table,n);
+    table=string_push_str(move table,",\"kind\":\"p\",\"chars\":");
+    table=string_push_int(move table,units);
+    table=string_push_str(move table,"}");
+    html=string_push_str(move html,"<p data-block=\"");
+    html=string_push_int(move html,n);
+    html=string_push_str(move html,"\">");
+    html=string_push_str(move html,text);
+    html=string_push_str(move html,"</p>");
+  }
+  return None;
+}
+
+pub fn word_document(zip:[u8],plan:[i64],data:[u8],limit:i64,budget:i64,inout detail:String) -> Option<RichBody> ! alloc
+  requires 2<=limit && limit<=10000000
+{
+  let mut root:WxMap=wx_map();
+  let top:ref str=wx_part(zip,plan,data,"_rels/.rels");
+  wx_index(top,inout root);
+  let office:ref str=wx_get(root,"officeDocument");
+  let mut main:String=wx_path("",office);
+  let primary:ref str=wx_part(zip,plan,data,main);
+  if len(primary)==0 { main=string_from("word/document.xml"); }
+  let xml:ref str=if len(primary)>0 { primary } else { wx_part(zip,plan,data,main) };
+  if len(xml)==0 { return None; }
+  match wx_plain(xml,limit,budget) {
+    Some(plain) => { return Some::<RichBody>(move plain); }
+    None => {}
+  }
+  let Some(rows)=wx_events(zip,plan,data,main,xml,inout detail) else { return None; };
+  let mut events:Vec<WxEvent> =move rows;
+  let Some(t)=wx_tree(xml,inout events) else { return None; };
+  let mut out:RichBody=render_rich(t.roots,t.kind,t.first,t.count,t.text,t.colspan,t.rowspan,t.href,limit,budget);
+  out.images=t.images;
+  return Some::<RichBody>(move out);
+}
+
+// The parts word_document follows from one main part: its relationships,
+// the four related kinds and their fixed fallbacks.
+fn word_mark(zip:[u8],plan:[i64],data:[u8],main:str,inout keep:[i64]) -> () ! alloc {
+  office_mark(zip,plan,main,inout keep);
+  let slash:i64=wx_dir(main);
+  let dir:String=wx_slice(main,0,slash);
+  let file:String=wx_slice(main,slash,len(main));
+  let mut rels:String=wx_join3(dir,"_rels/",file);
+  wx_add(inout rels,".rels");
+  let mut map:WxMap=wx_map();
+  wx_index(wx_part(zip,plan,data,rels),inout map);
+  for k in 0..4 {
+    let kind:str=if k==0 { "styles" } else if k==1 { "numbering" } else if k==2 { "footnotes" } else { "endnotes" };
+    let name:ref str=wx_get(map,kind);
+    if len(name)>0 {
+      let path:String=wx_path(main,name);
+      office_mark(zip,plan,path,inout keep);
+    }
+    let fixed:String=wx_join3("word/",kind,".xml");
+    office_mark(zip,plan,fixed,inout keep);
+  }
+}
+
+pub fn word_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc {
+  let plan:Vec<i64> = office_entries(zip,budget,false);
+  let mut keep:[i64]=office_rels(zip,plan);
+  let head:Vec<i64> = office_only(plan,keep);
+  let Some(rels)=office_unpack(zip,head) else { return None; };
+  let mut root:WxMap=wx_map();
+  wx_index(wx_part(zip,head,rels,"_rels/.rels"),inout root);
+  let main:String=wx_path("",wx_get(root,"officeDocument"));
+  word_mark(zip,head,rels,main,inout keep);
+  if main != "word/document.xml" { word_mark(zip,head,rels,"word/document.xml",inout keep); }
+  return office_second(zip,plan,keep,head,rels);
+}

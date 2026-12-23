@@ -1,0 +1,12 @@
+node_modules/
+dist/
+artifacts/
+.local/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+# Symlink to the pinned Pruv source created by native/build.mjs
+native/ocr/pruv
+native/checkpoints/pruv

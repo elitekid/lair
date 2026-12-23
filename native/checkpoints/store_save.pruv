@@ -1,0 +1,1871 @@
+// Each entry point fixes the transaction order. Repeated arguments concatenate rows of the same shape.
+pub struct Sw_Result {
+  code: i64, value: i64, message: String, rows: Vec<String>, nested: bool,
+  notices: Vec<String>, prints: Vec<String>, stale: Vec<String>, temporary: Vec<String>, decision: i64, draft: String, write_draft: bool
+}
+
+fn sw_empty() -> Sw_Result ! alloc {
+  return Sw_Result { code: 0, value: 0, message: string_new(), rows: vec_new::<String>(), nested: false, notices: vec_new::<String>(), prints: vec_new::<String>(), stale: vec_new::<String>(), temporary: vec_new::<String>(), decision: 0, draft: string_new(), write_draft: false };
+}
+
+// Count UTF-16 units from UTF-8 lead bytes and truncate at a character boundary.
+fn sw_clip(text: str, limit: i64, line: bool) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut units: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 128 && c < 192 { continue; }
+    if units < 0 || units > MAX_LEN { break; }
+    units = units+1;
+    if c >= 240 { units = units+1; }
+    if units > limit || (line && c == 10) {
+      let part: ref [u8] = subview(b,0,i);
+      return string_from_utf8_lossy(part);
+    }
+  }
+  return string_from(text);
+}
+
+fn sw_run(db: SqConn, args: Vec<String>, start: i64, n: i64, sql: str, query: bool, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if start < 0 || start > MAX_LEN || n < 0 || n > 32 || start+n > len(args) { return 25; }
+  let Some(q) = sq_prepare(db,sql) else { return 1; };
+  for j in 0..n {
+    if !sq_bind_text(inout q,j+1,vec_get::<String>(args,start+j)) { sq_finalize(move q); return 25; }
+  }
+  out.decision = 0;
+  if !query {
+    let changed: i64 = sq_execute(inout q);
+    sq_finalize(move q);
+    if changed < -2147483647 { return 1; }
+    if changed < 0 { return -changed; }
+    out.value = changed;
+    return 0;
+  }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  for step in 0..MAX_LEN {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    if let Some(code) = sq_int(row,1) { out.decision = code; }
+    if out.decision == 22 { out.code = 22; sq_release(move row); break; }
+    if out.decision == 31 {
+      let Some(body) = sq_text(row,2) else { sq_release(move row); err = 11; break; };
+      if len(out.prints) >= MAX_LEN { sq_release(move row); err = 18; break; }
+      out.prints = vec_push::<String>(move out.prints,sl_print(body,false));
+      if let Some(meta) = sq_text(row,0) {
+        if len(out.rows) >= MAX_LEN { sq_release(move row); err = 18; break; }
+        out.rows = vec_push::<String>(move out.rows,string_from(meta));
+      }
+    } else if out.decision == 32 {
+      if len(out.notices) >= 2147483644 { sq_release(move row); err = 18; break; }
+      if let Some(meta) = sq_text(row,0) { out.notices = vec_push::<String>(move out.notices,string_from(meta)); }
+      if let Some(title) = sq_text(row,2) { out.notices = vec_push::<String>(move out.notices,sw_clip(title,200,true)); }
+      if let Some(body) = sq_text(row,3) { out.notices = vec_push::<String>(move out.notices,sw_clip(body,2000,false)); }
+    } else if out.decision == 21 {
+      if let Some(payload) = sq_text(row,2) {
+        if too_long(payload,200000) { out.code = 22; sq_release(move row); break; }
+      }
+      if let Some(record) = sq_text(row,0) {
+        if len(out.rows) >= MAX_LEN { sq_release(move row); err = 18; break; }
+        out.rows = vec_push::<String>(move out.rows,string_from(record));
+      }
+    } else if let Some(txt) = sq_text(row,2) {
+      if too_long(txt,50000) { out.decision = 16; }
+      out.write_draft = out.decision == 1;
+      if let Some(raw) = sq_text(row,0) { out.draft = string_from(raw); }
+    } else if let Some(v) = sq_text(row,0) {
+      if len(out.rows) >= MAX_LEN { sq_release(move row); err = 18; break; }
+      out.rows = vec_push::<String>(move out.rows,string_from(v));
+    }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  return err;
+}
+
+fn sw_do_delegations(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"SELECT json_object('session_id',session_id,'id',id,'seq',max(seq) OVER (PARTITION BY session_id),'record',record),31,record FROM delegations ORDER BY session_id,seq",true,inout out);
+}
+
+fn sw_do_compactions(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"SELECT json_object('session_id',session_id,'id',id,'seq',max(seq) OVER (PARTITION BY session_id),'record',record),31,record FROM session_compactions ORDER BY session_id,seq,id",true,inout out);
+}
+
+fn sw_do_delegation_meta(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"SELECT json_object('id',id,'status',json_extract(record,'$.status'),'write',CAST(json_extract(record,'$.write') AS TEXT)),0 FROM delegations WHERE session_id=? AND id=?",true,inout out);
+}
+
+fn sw_do_settled(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"WITH recent AS (SELECT session_id sid,id did,record doc,record->>'completedAt' at_time,rowid n FROM delegations WHERE record->>'status' IN ('completed','failed') AND record->>'completedAt'>? ORDER BY at_time DESC,n LIMIT 500) SELECT json_patch(json_object('sessionId',sid,'delegationId',did,'state',doc->>'status'),json_object('requestId',CASE WHEN json_type(doc,'$.turnId')='text' THEN nullif(doc->>'turnId','') END,'at',CASE WHEN json_type(doc,'$.completedAt')='text' THEN nullif(doc->>'completedAt','') END)),32,coalesce(CASE WHEN json_type(doc,'$.description')='text' THEN nullif(doc->>'description','') END,CASE WHEN json_type(doc,'$.task')='text' THEN nullif(doc->>'task','') END,''),coalesce(CASE WHEN json_type(doc,'$.result')='text' THEN nullif(doc->>'result','') END,CASE WHEN json_type(doc,'$.partialResult')='text' THEN nullif(doc->>'partialResult','') END,CASE WHEN json_type(doc,'$.error')='text' THEN nullif(doc->>'error','') END,'') FROM recent ORDER BY at_time,n DESC",true,inout out);
+}
+
+fn sw_do_children(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"SELECT json_object('sessionId',session_id,'title',title,'record',record),0 FROM removed_delegations r WHERE parent_id=? AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=r.session_id) ORDER BY session_id,rowid",true,inout out);
+}
+
+fn sw_do_body(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+2 > len(args) { return 25; }
+  if !sw_identifier(vec_get::<String>(args,i),false) || !sw_identifier(vec_get::<String>(args,i+1),true) { return 0; }
+  let Some(q) = sq_prepare(db,"SELECT CAST(rowid AS TEXT),id FROM removed_delegations r WHERE session_id=?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=r.session_id)") else { return 1; };
+  if !sq_bind_text(inout q,1,vec_get::<String>(args,i)) { sq_finalize(move q); return 25; }
+  let prefix: str = string_into_str(text_lower(vec_get::<String>(args,i+1)));
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut found: String = string_new();
+  for step in 0..MAX_LEN {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(id) = sq_text(row,1) else { sq_release(move row); continue; };
+    let folded: str = string_into_str(text_lower(id));
+    if sn_starts(str_bytes(folded),0,str_bytes(prefix)) {
+      if len(found) > 0 { found = string_new(); sq_release(move row); break; }
+      let Some(key) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+      found = string_from(key);
+    }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 || len(found) == 0 { return err; }
+  let mut selected: Vec<String> = vec_new::<String>();
+  selected = vec_push::<String>(move selected,move found);
+  selected = vec_push::<String>(move selected,string_from(vec_get::<String>(args,i)));
+  return sw_run(db,selected,0,2,"SELECT json_object('record',record,'result',result,'partial',partial,'command',record->>'mode'='command','task',CASE WHEN json_type(record,'$.task')='text' THEN record->>'task' ELSE '' END,'language',CASE WHEN record->>'instructionLanguage'='en' THEN 'en' ELSE 'ko' END,'unfinished',result IS NULL AND record->>'status' IS NOT 'completed' AND coalesce(partial,'')<>''),0 FROM removed_delegations r WHERE rowid=?1 AND session_id=?2 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=r.session_id)",true,inout out);
+}
+
+fn sw_do_receipt(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"SELECT json_patch('{}',json_object('hostId',host_id,'requestId',request_id,'sessionId',session_id,'kind',kind,'contentHash',content_hash,'canonicalPayload',canonical_payload,'draftRevision',draft_revision,'executionId',execution_id,'bootGeneration',boot_generation,'state',state,'preparedAt',prepared_at,'acceptedAt',accepted_at,'dispatchedAt',dispatched_at,'completedAt',completed_at,'discardedAt',discarded_at,'dismissedAt',dismissed_at)),CASE WHEN (host_id GLOB '????????-????-????-????-????????????' AND length(replace(host_id,'-',''))=32 AND replace(host_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (request_id GLOB '????????-????-????-????-????????????' AND length(replace(request_id,'-',''))=32 AND replace(request_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (session_id GLOB '????????-????-????-????-????????????' AND length(replace(session_id,'-',''))=32 AND replace(session_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND kind='send' AND length(content_hash)=64 AND content_hash NOT GLOB '*[^a-fA-F0-9]*' AND typeof(canonical_payload)='text' AND typeof(boot_generation)='integer' AND boot_generation BETWEEN 0 AND 9007199254740991 AND state IN ('prepared','accepted','queued','dispatching','running','completed','held','unknown','discarded') AND julianday(prepared_at) IS NOT NULL AND (draft_revision IS NULL OR (typeof(draft_revision)='integer' AND draft_revision BETWEEN 0 AND 9007199254740991)) AND (execution_id IS NULL OR (execution_id GLOB '????????-????-????-????-????????????' AND length(replace(execution_id,'-',''))=32 AND replace(execution_id,'-','') NOT GLOB '*[^a-fA-F0-9]*')) AND (accepted_at IS NULL OR julianday(accepted_at) IS NOT NULL) AND (dispatched_at IS NULL OR julianday(dispatched_at) IS NOT NULL) AND (completed_at IS NULL OR julianday(completed_at) IS NOT NULL) AND (discarded_at IS NULL OR julianday(discarded_at) IS NOT NULL) AND (dismissed_at IS NULL OR julianday(dismissed_at) IS NOT NULL) THEN 21 ELSE 22 END,canonical_payload FROM request_receipts WHERE host_id=? AND request_id=?",true,inout out);
+}
+
+fn sw_do_prepared(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"SELECT json_patch('{}',json_object('hostId',host_id,'requestId',request_id,'sessionId',session_id,'kind',kind,'contentHash',content_hash,'canonicalPayload',canonical_payload,'draftRevision',draft_revision,'executionId',execution_id,'bootGeneration',boot_generation,'state',state,'preparedAt',prepared_at,'acceptedAt',accepted_at,'dispatchedAt',dispatched_at,'completedAt',completed_at,'discardedAt',discarded_at,'dismissedAt',dismissed_at)),CASE WHEN (host_id GLOB '????????-????-????-????-????????????' AND length(replace(host_id,'-',''))=32 AND replace(host_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (request_id GLOB '????????-????-????-????-????????????' AND length(replace(request_id,'-',''))=32 AND replace(request_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (session_id GLOB '????????-????-????-????-????????????' AND length(replace(session_id,'-',''))=32 AND replace(session_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND kind='send' AND length(content_hash)=64 AND content_hash NOT GLOB '*[^a-fA-F0-9]*' AND typeof(canonical_payload)='text' AND typeof(boot_generation)='integer' AND boot_generation BETWEEN 0 AND 9007199254740991 AND state IN ('prepared','accepted','queued','dispatching','running','completed','held','unknown','discarded') AND julianday(prepared_at) IS NOT NULL AND (draft_revision IS NULL OR (typeof(draft_revision)='integer' AND draft_revision BETWEEN 0 AND 9007199254740991)) AND (execution_id IS NULL OR (execution_id GLOB '????????-????-????-????-????????????' AND length(replace(execution_id,'-',''))=32 AND replace(execution_id,'-','') NOT GLOB '*[^a-fA-F0-9]*')) AND (accepted_at IS NULL OR julianday(accepted_at) IS NOT NULL) AND (dispatched_at IS NULL OR julianday(dispatched_at) IS NOT NULL) AND (completed_at IS NULL OR julianday(completed_at) IS NOT NULL) AND (discarded_at IS NULL OR julianday(discarded_at) IS NOT NULL) AND (dismissed_at IS NULL OR julianday(dismissed_at) IS NOT NULL) THEN 21 ELSE 22 END,canonical_payload FROM request_receipts WHERE host_id=? AND session_id=? AND state='prepared' AND dismissed_at IS NULL ORDER BY prepared_at",true,inout out);
+}
+
+fn sw_do_all_prepared(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"SELECT json_patch('{}',json_object('hostId',host_id,'requestId',request_id,'sessionId',session_id,'kind',kind,'contentHash',content_hash,'canonicalPayload',canonical_payload,'draftRevision',draft_revision,'executionId',execution_id,'bootGeneration',boot_generation,'state',state,'preparedAt',prepared_at,'acceptedAt',accepted_at,'dispatchedAt',dispatched_at,'completedAt',completed_at,'discardedAt',discarded_at,'dismissedAt',dismissed_at)),CASE WHEN (host_id GLOB '????????-????-????-????-????????????' AND length(replace(host_id,'-',''))=32 AND replace(host_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (request_id GLOB '????????-????-????-????-????????????' AND length(replace(request_id,'-',''))=32 AND replace(request_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (session_id GLOB '????????-????-????-????-????????????' AND length(replace(session_id,'-',''))=32 AND replace(session_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND kind='send' AND length(content_hash)=64 AND content_hash NOT GLOB '*[^a-fA-F0-9]*' AND typeof(canonical_payload)='text' AND typeof(boot_generation)='integer' AND boot_generation BETWEEN 0 AND 9007199254740991 AND state IN ('prepared','accepted','queued','dispatching','running','completed','held','unknown','discarded') AND julianday(prepared_at) IS NOT NULL AND (draft_revision IS NULL OR (typeof(draft_revision)='integer' AND draft_revision BETWEEN 0 AND 9007199254740991)) AND (execution_id IS NULL OR (execution_id GLOB '????????-????-????-????-????????????' AND length(replace(execution_id,'-',''))=32 AND replace(execution_id,'-','') NOT GLOB '*[^a-fA-F0-9]*')) AND (accepted_at IS NULL OR julianday(accepted_at) IS NOT NULL) AND (dispatched_at IS NULL OR julianday(dispatched_at) IS NOT NULL) AND (completed_at IS NULL OR julianday(completed_at) IS NOT NULL) AND (discarded_at IS NULL OR julianday(discarded_at) IS NOT NULL) AND (dismissed_at IS NULL OR julianday(dismissed_at) IS NOT NULL) THEN 21 ELSE 22 END,canonical_payload FROM request_receipts WHERE host_id=? AND state='prepared' AND dismissed_at IS NULL ORDER BY prepared_at DESC",true,inout out);
+}
+
+// Draft reads and saves use identical SQL to share the prepared statement cache.
+fn sw_draft_sql() -> str {
+  return "WITH d(r) AS (SELECT coalesce((SELECT CASE WHEN json_valid(record) THEN record ELSE '{}' END FROM drafts WHERE session_id=?1),json_object('text','','revision',0))), fields AS (SELECT r,json_extract(r,'$.revision') rev,json_extract(r,'$.text') txt FROM d) SELECT json_object('text',txt,'revision',rev),CASE WHEN json_type(r,'$.text') IS NOT 'text' OR json_type(r,'$.revision') NOT IN ('integer','real') OR typeof(rev) NOT IN ('integer','real') OR rev<0 OR rev>9007199254740991 OR rev<>CAST(rev AS INTEGER) THEN 16 ELSE 0 END,txt,CAST(rev AS INTEGER) FROM fields WHERE ?3 IS NOT NULL";
+}
+
+// Result of scanning a draft record once with a tape. Set slow to defer unusual cases to the SQL above, including escaped or duplicate keys,
+// noninteger version text and equivalent strings with different escapes. Code 0 means read or identical retry, 1 write, 16 invalid format, 17 mismatch and 20 maximum version.
+struct SwDraft { err: i64, code: i64, slow: bool, json: String }
+
+fn sw_draft_bad(code: i64, slow: bool) -> SwDraft ! alloc { return SwDraft { err: 0, code: code, slow: slow, json: string_new() }; }
+
+// Check whether the string validated by the tape exceeds limit in JS UTF-16 units. Four-byte characters count as two units
+// and each escape counts as one. Start with a branchless estimate by subtracting continuation bytes and adding four-byte character counts.
+// Escapes can only reduce this estimate. Recount exactly only if it exceeds limit and contains backslashes (plain is false).
+fn sw_units_over(b: [u8], plain: bool, limit: i64) -> bool {
+  let mut cont: i64 = 0;
+  let mut four: i64 = 0;
+  for k in 0..len(b) invariant 0 <= cont && cont <= k && 0 <= four && four <= k {
+    let c: i64 = b[k];
+    if c >= 128 && c < 192 { cont = cont+1; }
+    if c >= 240 { four = four+1; }
+  }
+  if len(b)-cont+four <= limit { return false; }
+  if plain { return true; }
+  let mut i: i64 = 0;
+  let mut units: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) && 0 <= units && units <= 2*i decreases len(b)-i {
+    let c: i64 = b[i];
+    if c == 92 {
+      let mut w: i64 = 2;
+      if i+1 < len(b) && b[i+1] == 117 { w = 6; }
+      if i+w > len(b) { w = len(b)-i; }
+      i = i+w;
+      units = units+1;
+    }
+    else {
+      if c < 128 || c >= 192 { units = units+1; }
+      if c >= 240 { units = units+1; }
+      i = i+1;
+    }
+  }
+  return units > limit;
+}
+
+// Inspect stored record rec. For reads only, ignore expected and text when save is false.
+fn sw_draft_view(rec: str, save: bool, expected: i64, src: str) -> SwDraft ! alloc {
+  let text: ref [u8] = str_bytes(src);
+  if expected < 0 || expected > 9007199254740991 { return sw_draft_bad(25,false); }
+  if len(rec) > 33554432 { return sw_draft_bad(0,true); }
+  let s: ref [u8] = str_bytes(rec);
+  let t: [i64] = sv_tape(rec);
+  if len(t) < 6 { return sw_draft_bad(0,true); }
+  if t[0] != 6 { return sw_draft_bad(16,false); }
+  if !sv_plain(t,0) { return sw_draft_bad(0,true); }
+  let stop: i64 = sh_stop(t,0);
+  let mut tx: i64 = -1;
+  let mut rv: i64 = -1;
+  let mut j: i64 = 1;
+  while j < stop-1 invariant 0 <= j && stop <= len(t)/6 decreases stop-j {
+    let k: ref [u8] = sh_in(s,t,j);
+    if sh_is(k,"text") { if tx >= 0 { return sw_draft_bad(0,true); } tx = j+1; }
+    else if sh_is(k,"revision") { if rv >= 0 { return sw_draft_bad(0,true); } rv = j+1; }
+    j = sh_next(t,j+1);
+  }
+  if sh_f(t,tx,0) != 4 || sh_f(t,rv,0) != 3 { return sw_draft_bad(16,false); }
+  let n: ShInt = sh_integer(sh_raw(s,t,rv));
+  if !n.ok { return sw_draft_bad(0,true); }
+  if n.v < 0 { return sw_draft_bad(16,false); }
+  let inner: ref [u8] = sh_in(s,t,tx);
+  // UTF-16 units cannot outnumber body bytes, so skip counting at or below 50,000 bytes.
+  if len(inner) > 50000 && sw_units_over(inner,sh_f(t,tx,5) == 1,50000) { return sw_draft_bad(16,false); }
+  let mut code: i64 = 0;
+  if save {
+    if n.v != expected {
+      code = 17;
+      if n.v == expected+1 {
+        if sh_f(t,tx,5) == 1 { if sh_eq(inner,text) { code = 0; } }
+        else {
+          let esc: str = string_into_str(sw_json_text(string_new(),src));
+          if !sh_eq(inner,str_bytes(esc)) { return sw_draft_bad(0,true); }
+          code = 0;
+        }
+      }
+    }
+    else if n.v == 9007199254740991 { code = 20; }
+    else { code = 1; }
+  }
+  // On a version conflict (17), return the current draft so the UI can offer a choice in the conflict banner. On acceptance (0 or 1),
+  // the result is {submitted text, expected+1}, so skip rebuilding the current record.
+  if code != 17 && (code > 1 || save) { return sw_draft_bad(code,false); }
+  let json: String = sv_put(string_from("{\"text\":"),rec,t,tx);
+  return SwDraft { err: 0, code: code, slow: false, json: sn_addc(m_int(sn_add(move json,",\"revision\":"),n.v),125) };
+}
+
+// Inspect one draft row. A missing row represents an empty draft at revision 0.
+fn sw_draft_fast(db: SqConn, sid: str, save: bool, expected: i64, text: str) -> SwDraft ! fs, alloc {
+  let Some(q) = sq_prepare(db,"SELECT record FROM drafts WHERE session_id=?1") else { return SwDraft { err: 1, code: 0, slow: false, json: string_new() }; };
+  if !sq_bind_text(inout q,1,sid) { sq_finalize(move q); return SwDraft { err: 25, code: 0, slow: false, json: string_new() }; }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut v: SwDraft = SwDraft { err: 0, code: 0, slow: false, json: string_from("{\"text\":\"\",\"revision\":0}") };
+  let mut found: bool = false;
+  for step in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    found = true;
+    if let Some(rec) = sq_text(row,0) { v = sw_draft_view(rec,save,expected,text); }
+    else { v = sw_draft_bad(16,false); }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { v.err = err; return move v; }
+  if !found && save {
+    if expected != 0 { v.code = 17; }
+    else { v.code = 1; }
+  }
+  return move v;
+}
+
+fn sw_do_read_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
+  let mut v: SwDraft = sw_draft_fast(db,vec_get::<String>(args,i),false,0,"");
+  if v.err != 0 { return v.err; }
+  if !v.slow {
+    out.decision = v.code;
+    out.write_draft = false;
+    if v.code > 1 { out.code = v.code; return 0; }
+    let got: String = move v.json;
+    v.json = string_new();
+    out.draft = move got;
+    return 0;
+  }
+  let sql: str = sw_draft_sql();
+  let a: i64 = sw_run(db,args,i,3,sql,true,inout out);
+  if a != 0 { return a; }
+  if out.decision > 1 { out.code = out.decision; }
+  return 0;
+}
+
+// New draft record {"text":…,"revision":n}.
+fn sw_draft_json(text: str, revision: i64) -> String ! alloc {
+  let mut room: i64 = 64;
+  if len(text) <= 1048576 { room = len(text)+len(text)/8+64; }
+  let j: String = sw_json_text(sn_add(string_with_capacity(room),"{\"text\":\""),text);
+  return sn_addc(m_int(sn_add(move j,"\",\"revision\":"),revision),125);
+}
+
+// Escape only quotes, backslashes and control characters in the JSON string body. Append other bytes in runs.
+fn sw_json_text(take s: String, text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: String = move s;
+  let mut from: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { continue; }
+    if from >= 0 && from < i && i <= len(b) { out = sv_put_at(move out,text,from,i); }
+    from = i+1;
+    if c == 10 { out = sn_add(move out,"\\n"); continue; }
+    out = sn_addc(move out,92);
+    if c == 34 || c == 92 { out = sn_addc(move out,c); }
+    else if c == 13 { out = sn_addc(move out,114); }
+    else if c == 9 { out = sn_addc(move out,116); }
+    else if c == 8 { out = sn_addc(move out,98); }
+    else if c == 12 { out = sn_addc(move out,102); }
+    else {
+      out = sn_add(move out,"u00");
+      out = sn_addc(move out,48+c/16);
+      let low: i64 = c%16;
+      if low < 10 { out = sn_addc(move out,48+low); } else { out = sn_addc(move out,87+low); }
+    }
+  }
+  if from >= 0 && from < len(b) { out = sv_put_at(move out,text,from,len(b)); }
+  return move out;
+}
+
+fn sw_do_head(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
+  if string_eq(vec_get::<String>(args,i+2),"1") { return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END)",false,inout out); }
+  return sw_run(db,args,i,2,"INSERT INTO sessions (id,record) VALUES (?1,CASE WHEN json_type(?2,'$.rolePolicyRaw') IS NOT NULL THEN json_set(json_remove(?2,'$.rolePolicyRaw','$.rolePolicyState'),'$.rolePolicy',?2->'rolePolicyRaw') WHEN json_type(?2,'$.rolePolicyState') IS NOT NULL THEN json_remove(?2,'$.rolePolicyState') ELSE ?2 END) ON CONFLICT(id) DO UPDATE SET record=excluded.record WHERE sessions.record<>excluded.record",false,inout out);
+}
+
+// Parse the source once for notifications, ordering, deletions and fingerprints.
+// Keep one list per transaction. For duplicate ids, retain both the position and body of the last occurrence.
+fn sw_stage_records(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+2 > len(args) { return 25; }
+  let e: i64 = sq_exec(db,"CREATE TEMP TABLE IF NOT EXISTS sw_records(item TEXT PRIMARY KEY,idx INTEGER,body TEXT) WITHOUT ROWID");
+  if e != 0 { return e; }
+  return sw_run(db,args,i+1,1,"INSERT OR REPLACE INTO temp.sw_records(item,idx,body) SELECT value->>'id',key,value FROM json_each(?1) ORDER BY key",false,inout out);
+}
+
+fn sw_do_notice(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"WITH ended AS (SELECT ?1 sid,d.id did,j.body doc FROM temp.sw_records j JOIN delegations d ON d.session_id=?1 AND d.id=j.item WHERE j.body->>'status' IN ('completed','failed') AND coalesce(d.record->>'status','') NOT IN ('completed','failed') ORDER BY j.idx) SELECT json_patch(json_object('sessionId',sid,'delegationId',did,'state',doc->>'status'),json_object('requestId',CASE WHEN json_type(doc,'$.turnId')='text' THEN nullif(doc->>'turnId','') END,'at',CASE WHEN json_type(doc,'$.completedAt')='text' THEN nullif(doc->>'completedAt','') END)),32,coalesce(CASE WHEN json_type(doc,'$.description')='text' THEN nullif(doc->>'description','') END,CASE WHEN json_type(doc,'$.task')='text' THEN nullif(doc->>'task','') END,''),coalesce(CASE WHEN json_type(doc,'$.result')='text' THEN nullif(doc->>'result','') END,CASE WHEN json_type(doc,'$.partialResult')='text' THEN nullif(doc->>'partialResult','') END,CASE WHEN json_type(doc,'$.error')='text' THEN nullif(doc->>'error','') END,'') FROM ended",true,inout out);
+}
+
+// Preserve stored positions and append new items. Skip writes for rows with unchanged bodies.
+fn sw_do_cold_del(db: SqConn, args: Vec<String>, i: i64, watch: bool, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let stage: i64 = sw_stage_records(db,args,i,inout out);
+  if stage != 0 { return stage; }
+  if watch {
+    let notice: i64 = sw_do_notice(db,args,i,inout out);
+    if notice != 0 { return notice; }
+  }
+  let e0: i64 = sw_run(db,args,i,1,"WITH input AS (SELECT row_number() OVER (ORDER BY idx)-1 pos,item,body FROM temp.sw_records), plan AS (SELECT pos,item,body,d.seq old,row_number() OVER (ORDER BY pos) n,row_number() OVER (ORDER BY d.seq IS NULL,d.seq,item,pos) prior,sum(d.id IS NULL) OVER (ORDER BY pos) added FROM input LEFT JOIN delegations d ON d.session_id=?1 AND d.id=item), bounds AS (SELECT coalesce((SELECT max(seq) FROM delegations WHERE session_id=?1),-1) top,0 reset) INSERT INTO delegations(session_id,id,seq,record) SELECT ?1,item,CASE WHEN reset THEN pos ELSE coalesce(old,top+added) END,body FROM plan,bounds WHERE true ORDER BY pos ON CONFLICT(session_id,id) DO UPDATE SET record=excluded.record WHERE delegations.record<>excluded.record",false,inout out);
+  if e0 != 0 { return e0; }
+  if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
+  if string_eq(vec_get::<String>(args,i+2),"0") {
+    let e1: i64 = sw_run(db,args,i,1,"DELETE FROM delegations WHERE session_id=?1 AND id NOT IN (SELECT item FROM temp.sw_records)",false,inout out);
+    if e1 != 0 { return e1; }
+  }
+  let e2: i64 = sw_run(db,args,i,1,"SELECT json_array('Del',?1,coalesce(max(seq),-1)),0 FROM delegations WHERE session_id=?1",true,inout out);
+  if e2 != 0 { return e2; }
+  let fingerprints: i64 = sw_run(db,args,i,1,"SELECT json_array('DelPrint',?1,item),31,body FROM temp.sw_records ORDER BY idx",true,inout out);
+  if fingerprints != 0 { return fingerprints; }
+  return sq_exec(db,"DELETE FROM temp.sw_records");
+}
+
+// Keep the last duplicate and renumber the entire list only if the existing order changed.
+fn sw_do_cold_compact(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let stage: i64 = sw_stage_records(db,args,i,inout out);
+  if stage != 0 { return stage; }
+  let e0: i64 = sw_run(db,args,i,1,"WITH input AS (SELECT row_number() OVER (ORDER BY idx)-1 pos,item,body FROM temp.sw_records), plan AS (SELECT pos,item,body,d.seq old,row_number() OVER (ORDER BY pos) n,row_number() OVER (ORDER BY d.seq IS NULL,d.seq,item,pos) prior,sum(d.id IS NULL) OVER (ORDER BY pos) added FROM input LEFT JOIN session_compactions d ON d.session_id=?1 AND d.id=item), bounds AS (SELECT coalesce((SELECT max(seq) FROM session_compactions WHERE session_id=?1),-1) top,EXISTS(SELECT 1 FROM plan WHERE old IS NOT NULL AND n<>prior) reset) INSERT INTO session_compactions(session_id,id,seq,record) SELECT ?1,item,CASE WHEN reset THEN pos ELSE coalesce(old,top+added) END,body FROM plan,bounds WHERE true ORDER BY pos ON CONFLICT(session_id,id) DO UPDATE SET record=excluded.record,seq=excluded.seq WHERE session_compactions.record<>excluded.record OR session_compactions.seq<>excluded.seq",false,inout out);
+  if e0 != 0 { return e0; }
+  let e1: i64 = sw_run(db,args,i,1,"DELETE FROM session_compactions WHERE session_id=?1 AND id NOT IN (SELECT item FROM temp.sw_records)",false,inout out);
+  if e1 != 0 { return e1; }
+  let e2: i64 = sw_run(db,args,i,1,"SELECT json_array('Compact',?1,coalesce(max(seq),-1)),0 FROM session_compactions WHERE session_id=?1",true,inout out);
+  if e2 != 0 { return e2; }
+  let fingerprints: i64 = sw_run(db,args,i,1,"SELECT json_array('CompactPrint',?1,item),31,body FROM temp.sw_records ORDER BY idx",true,inout out);
+  if fingerprints != 0 { return fingerprints; }
+  return sq_exec(db,"DELETE FROM temp.sw_records");
+}
+
+fn sw_do_turn(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,4,"INSERT INTO turns(session_id,position,id,record) VALUES (?,?,?,?) ON CONFLICT(session_id,position) DO UPDATE SET id=excluded.id,record=excluded.record",false,inout out);
+  if a != 0 { return a; }
+  let b: i64 = sw_run(db,args,i,5,"INSERT INTO turn_details(session_id,position,id,record) VALUES (?1,?2,?3,?5) ON CONFLICT(session_id,position) DO UPDATE SET id=excluded.id,record=excluded.record",false,inout out);
+  if b != 0 { return b; }
+  if i < 0 || i > MAX_LEN || i+6 > len(args) { return 25; }
+  if !string_eq(vec_get::<String>(args,i+5),"completed") { return 0; }
+  return sw_run(db,args,i,2,"INSERT INTO turns_start SELECT session_id,position,id,json_replace(record,'$.reply',null) FROM turns WHERE json_extract(record,'$.status')='completed' AND json_type(record,'$.reply')='text' AND session_id=?1 AND position=?2",false,inout out);
+}
+
+fn sw_do_trim(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
+  let before: i64 = sw_count_value(vec_get::<String>(args,i+2));
+  if before >= 0 && before <= sw_count_value(vec_get::<String>(args,i+1)) { return 0; }
+  let a: i64 = sw_run(db,args,i,2,"DELETE FROM turns WHERE session_id=? AND position>=?",false,inout out);
+  if a != 0 { return a; }
+  return sw_run(db,args,i,2,"DELETE FROM turn_details WHERE session_id=? AND position>=?",false,inout out);
+}
+
+fn sw_do_memory(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let e0: i64 = sw_run(db,args,i,8,"INSERT INTO common_memories(id,scope,project_id,session_id,text,rev,created_at,updated_at,how,source_session_id,source_turn_id,expires_at) VALUES (?1,'session',NULL,?2,?3,1,?4,?4,?5,?6,nullif(?7,''),nullif(?8,''))",false,inout out);
+  if e0 != 0 { return e0; }
+  let e1: i64 = sw_run(db,args,i,9,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) VALUES (?1,1,'add',?5,'session',NULL,?2,?3,?6,nullif(?7,''),?9,nullif(?8,''))",false,inout out);
+  if e1 != 0 { return e1; }
+  return 0;
+}
+
+fn sw_do_pane_drop(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM pane_sets WHERE id=?",false,inout out);
+}
+
+fn sw_do_pane(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+4 > len(args) { return 25; }
+  if string_eq(vec_get::<String>(args,i+2),"") { return sw_run(db,args,i,4,"UPDATE pane_sets SET position=?2 WHERE id=?1 AND ?4 IS NOT NULL",false,inout out); }
+  return sw_run(db,args,i,4,"INSERT INTO pane_sets (id,position,record,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET position=excluded.position,record=excluded.record,updated_at=excluded.updated_at",false,inout out);
+}
+
+fn sw_do_folder(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT INTO session_folders (id,record) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,inout out);
+}
+
+fn sw_do_project(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT INTO projects (id,record) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,inout out);
+}
+
+fn sw_do_worktree(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT INTO worktrees (id,record) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,inout out);
+}
+
+fn sw_do_text(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT OR REPLACE INTO delegation_texts(session_id,delegation_id,record) SELECT ?1,value->>'delegationId',value->'record' FROM json_each(?2) WHERE json_type(value,'$.record')='object'",false,inout out);
+}
+
+fn sw_do_task(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT OR REPLACE INTO delegation_tasks(session_id,delegation_id,task) SELECT ?1,value->>'delegationId',value->>'task' FROM json_each(?2) WHERE json_type(value,'$.task')='text'",false,inout out);
+}
+
+fn sw_do_remove_delegation_texts(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM delegation_texts WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_delegation_tasks(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM delegation_tasks WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_delegations(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM delegations WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_session_compactions(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM session_compactions WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_orphans(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let e: i64 = sw_run(db,args,i,0,"SELECT json_array(session_id),0 FROM session_compactions WHERE session_id NOT IN (SELECT id FROM sessions) GROUP BY session_id ORDER BY min(rowid)",true,inout out);
+  if e != 0 { return e; }
+  return sw_run(db,args,i,0,"DELETE FROM session_compactions WHERE session_id NOT IN (SELECT id FROM sessions)",false,inout out);
+}
+
+// Even an empty list marks a specified conversation, distinct from an empty id.
+fn sw_stage_keep(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let e: i64 = sq_exec(db,"CREATE TEMP TABLE IF NOT EXISTS sw_keep(sid TEXT,item TEXT,present INTEGER,PRIMARY KEY(sid,item,present)) WITHOUT ROWID");
+  if e != 0 { return e; }
+  return sw_run(db,args,0,1,"INSERT OR IGNORE INTO temp.sw_keep SELECT k.key,coalesce(v.value,''),v.value IS NOT NULL FROM json_each(?1) k LEFT JOIN json_each(k.value) v ON true",false,inout out);
+}
+
+fn sw_do_prune_delegation_texts(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"DELETE FROM delegation_texts WHERE CASE WHEN EXISTS (SELECT 1 FROM temp.sw_keep k WHERE k.sid=delegation_texts.session_id) THEN NOT EXISTS (SELECT 1 FROM temp.sw_keep k WHERE k.sid=delegation_texts.session_id AND k.item=delegation_texts.delegation_id AND k.present=1) ELSE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=delegation_texts.session_id) END",false,inout out);
+}
+
+fn sw_do_prune_delegations(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"DELETE FROM delegations WHERE CASE WHEN EXISTS (SELECT 1 FROM temp.sw_keep k WHERE k.sid=delegations.session_id) THEN NOT EXISTS (SELECT 1 FROM temp.sw_keep k WHERE k.sid=delegations.session_id AND k.item=delegations.id AND k.present=1) ELSE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=delegations.session_id) END RETURNING json_array(session_id,id),0",true,inout out);
+}
+
+fn sw_do_prune_archive(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"DELETE FROM removed_delegations WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=removed_delegations.parent_id)",false,inout out);
+}
+
+fn sw_do_prune_tasks(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,0,"DELETE FROM delegation_tasks WHERE NOT EXISTS (SELECT 1 FROM delegations d WHERE d.session_id=delegation_tasks.session_id AND d.id=delegation_tasks.delegation_id)",false,inout out);
+}
+
+fn sw_do_save_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+4 > len(args) { return 25; }
+  // UTF-16 units cannot outnumber bytes, so skip counting at or below 50,000 bytes.
+  let text: ref str = vec_get::<String>(args,i+2);
+  if len(text) > 50000 && too_long(text,50000) { out.code = 25; return 0; }
+  // Stored revisions must be decimal integers from 0 through 2^53-1 without leading zeros (25). Code 26 marks a deleted conversation.
+  let rev: ref [u8] = str_bytes(vec_get::<String>(args,i+1));
+  if sw_count_value(vec_get::<String>(args,i+1)) < 0 || (len(rev) > 1 && rev[0] == 48) { out.code = 25; return 0; }
+  let removed: ref [u8] = str_bytes(vec_get::<String>(args,i+3));
+  if len(removed) == 1 && removed[0] == 49 { out.code = 26; return 0; }
+  // Return 16 for invalid format, 17 for a version mismatch (0 if identical text already advanced one revision), 20 for the maximum revision and 1 for a write.
+  let expected: i64 = sw_count_value(vec_get::<String>(args,i+1));
+  if expected < 0 || expected > 9007199254740991 { out.code = 25; return 0; }
+  let mut v: SwDraft = sw_draft_fast(db,vec_get::<String>(args,i),true,expected,text);
+  if v.err != 0 { return v.err; }
+  if !v.slow {
+    out.decision = v.code;
+    out.write_draft = v.code == 1;
+    if v.code == 1 { out.draft = sw_draft_json(text,expected+1); }
+    if v.code > 1 { out.code = v.code; }
+    if v.code == 17 {
+      let got: String = move v.json;
+      v.json = string_new();
+      out.draft = move got;
+    }
+    if v.code <= 1 { out.value = expected+1; }
+    return 0;
+  }
+  let sql: str = sw_draft_sql();
+  let Some(q) = sq_prepare(db,sql) else { return 1; };
+  for j in 0..3 {
+    if !sq_bind_text(inout q,j+1,vec_get::<String>(args,i+j)) { sq_finalize(move q); return 25; }
+  }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  out.decision = 0;
+  for step in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let mut code: i64 = 16;
+    if let Some(c) = sq_int(row,1) { code = c; }
+    if code == 0 {
+      code = 16;
+      if let Some(txt) = sq_text(row,2) {
+        if let Some(stored) = sq_int(row,3) {
+          if too_long(txt,50000) { code = 16; }
+          else if stored != expected { if stored == expected+1 && sh_eq(str_bytes(txt),str_bytes(text)) { code = 0; } else { code = 17; } }
+          else if stored == 9007199254740991 { code = 20; }
+          else { code = 1; }
+        }
+      }
+    }
+    if code == 1 {
+      out.draft = sw_draft_json(text,expected+1);
+    } else if let Some(raw) = sq_text(row,0) { out.draft = string_from(raw); }
+    out.decision = code;
+    out.write_draft = code == 1;
+    if code <= 1 { out.value = expected+1; }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return err; }
+  if out.decision > 1 { out.code = out.decision; }
+  return 0;
+}
+
+// Draft-only write. The read above already supplied the new record.
+fn sw_do_put_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if !out.write_draft { return 0; }
+  let Some(q) = sq_prepare(db,"INSERT INTO drafts(session_id,record) VALUES (?1,?2) ON CONFLICT(session_id) DO UPDATE SET record=excluded.record") else { return 1; };
+  if i < 0 || i >= len(args) { sq_finalize(move q); return 25; }
+  if !sq_bind_text(inout q,1,vec_get::<String>(args,i)) { sq_finalize(move q); return 25; }
+  if !sq_bind_text(inout q,2,out.draft) { sq_finalize(move q); return 25; }
+  let changed: i64 = sq_execute(inout q);
+  sq_finalize(move q);
+  if changed < -2147483647 { return 1; }
+  if changed < 0 { return -changed; }
+  return 0;
+}
+
+fn sw_do_write_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if !out.write_draft { return 0; }
+  // Separate the write from reading the new record because RETURNING adds 0.14 ms per transaction.
+  let wrote: i64 = sw_run(db,args,i,3,"INSERT INTO drafts(session_id,record) VALUES (?1,json_object('text',?3,'revision',CAST(?2 AS INTEGER)+1)) ON CONFLICT(session_id) DO UPDATE SET record=excluded.record",false,inout out);
+  if wrote != 0 { return wrote; }
+  return sw_run(db,args,i,3,"SELECT json_object('text',?3,'revision',CAST(?2 AS INTEGER)+1),0,'' WHERE ?1 IS NOT NULL",true,inout out);
+}
+
+fn sw_do_retract_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,3,"WITH d(r) AS (SELECT coalesce((SELECT CASE WHEN json_valid(record) THEN record ELSE '{}' END FROM drafts WHERE session_id=?1),json_object('text','','revision',0))), fields AS (SELECT r,json_extract(r,'$.revision') rev,json_extract(r,'$.text') txt FROM d) SELECT json_object('text',txt,'revision',rev),CASE WHEN json_type(r,'$.text') IS NOT 'text' OR json_type(r,'$.revision') NOT IN ('integer','real') OR typeof(rev) NOT IN ('integer','real') OR rev<0 OR rev>9007199254740991 OR rev<>CAST(rev AS INTEGER) THEN 16 WHEN rev<>CAST(?2 AS INTEGER) THEN 19 WHEN rev=9007199254740991 THEN 20 ELSE 1 END,txt FROM fields WHERE ?3 IS NOT NULL",true,inout out);
+  if a != 0 { return a; }
+  if out.decision > 1 { out.code = out.decision; }
+  return 0;
+}
+
+fn sw_do_withdraw(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,4,"UPDATE request_receipts SET state='discarded',discarded_at=? WHERE host_id=? AND request_id=? AND session_id=? AND state IN ('accepted','queued')",false,inout out);
+}
+
+fn sw_content_hash(payload: str) -> String ! alloc {
+  let bytes: ref [u8] = str_bytes(payload);
+  let mut h: Sl_Sha = sl_begin();
+  sl_update(inout h,bytes);
+  let digest: [u8] = sl_finish(move h);
+  let alphabet: ref [u8] = str_bytes("0123456789abcdef");
+  let mut dst: [u8] = alloc(64,0);
+  for i in 0..32 invariant len(dst) == 64 {
+    dst[2*i] = alphabet[digest[i]/16];
+    dst[2*i+1] = alphabet[digest[i]%16];
+  }
+  return string_from_utf8_lossy(dst);
+}
+
+fn sw_do_tombstone(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+5 > len(args) { return 25; }
+  if !sw_identifier(vec_get::<String>(args,i),false) || !sw_identifier(vec_get::<String>(args,i+1),false) { return 0; }
+  let mut fields: Vec<String> = vec_new::<String>();
+  fields = vec_push::<String>(move fields,string_from(vec_get::<String>(args,i)));
+  fields = vec_push::<String>(move fields,string_from(vec_get::<String>(args,i+1)));
+  fields = vec_push::<String>(move fields,string_from(vec_get::<String>(args,i+2)));
+  fields = vec_push::<String>(move fields,sw_content_hash(vec_get::<String>(args,i+3)));
+  fields = vec_push::<String>(move fields,string_from(vec_get::<String>(args,i+3)));
+  fields = vec_push::<String>(move fields,string_from(vec_get::<String>(args,i+4)));
+  return sw_run(db,fields,0,6,"INSERT INTO request_receipts (host_id,request_id,session_id,kind,content_hash,canonical_payload,boot_generation,state,prepared_at,discarded_at) SELECT ?1,?2,?3,'send',?4,?5,0,'discarded',?6,?6 WHERE NOT EXISTS (SELECT 1 FROM request_receipts WHERE host_id=?1 AND request_id=?2)",false,inout out);
+}
+
+fn sw_do_cancel(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,4,"UPDATE request_receipts SET state='discarded',discarded_at=? WHERE host_id=? AND request_id=? AND session_id=?",false,inout out);
+}
+
+fn sw_do_accept_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,4,"WITH d(r) AS (SELECT coalesce((SELECT CASE WHEN json_valid(record) THEN record ELSE '{}' END FROM drafts WHERE session_id=?1),json_object('text','','revision',0))), fields AS (SELECT r,json_extract(r,'$.revision') rev,json_extract(r,'$.text') txt FROM d) SELECT json_object('text',txt,'revision',rev),CASE WHEN json_type(r,'$.text') IS NOT 'text' OR json_type(r,'$.revision') NOT IN ('integer','real') OR typeof(rev) NOT IN ('integer','real') OR rev<0 OR rev>9007199254740991 OR rev<>CAST(rev AS INTEGER) THEN 16 WHEN ?2='' OR rev<>CAST(?2 AS INTEGER) OR txt IS NOT coalesce(json_extract(?3,'$'),json_extract(?4,'$')) THEN 0 WHEN rev=9007199254740991 THEN 20 ELSE 1 END,txt FROM fields WHERE ?3 IS NOT NULL",true,inout out);
+  if a != 0 { return a; }
+  if out.decision > 1 { out.code = out.decision; }
+  return 0;
+}
+
+fn sw_do_accept(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,7,"UPDATE request_receipts SET state=?4,accepted_at=?5,execution_id=nullif(?6,'') WHERE host_id=?1 AND request_id=?2 AND session_id=?3 AND state='prepared' AND ?7 IS NOT NULL",false,inout out);
+  if a != 0 || out.value == 1 { return a; }
+  let b: i64 = sw_run(db,args,i,7,"SELECT NULL,CASE WHEN state='accepted' AND ?7='1' AND ?6<>'' THEN 3 WHEN execution_id<>'' AND ?6<>'' AND execution_id<>?6 THEN 2 ELSE 1 END FROM request_receipts WHERE host_id=?1 AND request_id=?2 AND session_id=?3 AND state IN ('accepted','queued','dispatching','running','completed')",true,inout out);
+  if b != 0 { return b; }
+  if out.decision == 3 { return sw_run(db,args,i,7,"UPDATE request_receipts SET execution_id=?6 WHERE host_id=?1 AND request_id=?2 AND session_id=?3 AND state='accepted' AND ?7='1'",false,inout out); }
+  if out.decision == 0 { out.code = 13; }
+  if out.decision == 2 { out.code = 14; }
+  return 0;
+}
+
+fn sw_do_validate_receipt(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+11 > len(args) { return 25; }
+  if too_long(vec_get::<String>(args,i+4),200000) { out.code = 23; return 0; }
+  let e: i64 = sw_run(db,args,i,11,"WITH input(host_id,request_id,content_hash,session_id,canonical_payload,draft_revision,boot_generation,prepared_at,kind,state,removed) AS (VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)) SELECT NULL,CASE WHEN (host_id GLOB '????????-????-????-????-????????????' AND length(replace(host_id,'-',''))=32 AND replace(host_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (request_id GLOB '????????-????-????-????-????????????' AND length(replace(request_id,'-',''))=32 AND replace(request_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND (session_id GLOB '????????-????-????-????-????????????' AND length(replace(session_id,'-',''))=32 AND replace(session_id,'-','') NOT GLOB '*[^a-fA-F0-9]*') AND kind='send' AND length(content_hash)=64 AND content_hash NOT GLOB '*[^a-fA-F0-9]*' AND typeof(canonical_payload)='text' AND boot_generation=CAST(CAST(boot_generation AS INTEGER) AS TEXT) AND CAST(boot_generation AS INTEGER) BETWEEN 0 AND 9007199254740991 AND state='prepared' AND julianday(prepared_at) IS NOT NULL AND (draft_revision='' OR (draft_revision=CAST(CAST(draft_revision AS INTEGER) AS TEXT) AND CAST(draft_revision AS INTEGER) BETWEEN 0 AND 9007199254740991)) THEN CASE WHEN removed='1' THEN 24 ELSE 0 END ELSE 23 END FROM input",true,inout out);
+  if e == 0 { out.code = out.decision; }
+  return e;
+}
+
+fn sw_do_prepare_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+3 > len(args) { return 25; }
+  if string_eq(vec_get::<String>(args,i+1),"") { return 0; }
+  let a: i64 = sw_run(db,args,i,3,"WITH d(r) AS (SELECT coalesce((SELECT CASE WHEN json_valid(record) THEN record ELSE '{}' END FROM drafts WHERE session_id=?1),json_object('text','','revision',0))), fields AS (SELECT r,json_extract(r,'$.revision') rev,json_extract(r,'$.text') txt FROM d) SELECT json_object('text',txt,'revision',rev),CASE WHEN json_type(r,'$.text') IS NOT 'text' OR json_type(r,'$.revision') NOT IN ('integer','real') OR typeof(rev) NOT IN ('integer','real') OR rev<0 OR rev>9007199254740991 OR rev<>CAST(rev AS INTEGER) THEN 16 WHEN rev<>CAST(?2 AS INTEGER) THEN 18 ELSE 0 END,txt FROM fields WHERE ?3 IS NOT NULL",true,inout out);
+    if a != 0 { return a; }
+    if out.decision > 1 { out.code = out.decision; }
+    return 0;
+}
+
+fn sw_do_prepare(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,3,"SELECT NULL,CASE WHEN content_hash=?3 THEN 1 ELSE 2 END FROM request_receipts WHERE host_id=?1 AND request_id=?2",true,inout out);
+  if a != 0 { return a; }
+  if out.decision == 2 { out.code = 15; return 0; }
+  if out.decision == 1 { out.value = 0; return 0; }
+  return sw_run(db,args,i,8,"INSERT INTO request_receipts(host_id,request_id,content_hash,session_id,canonical_payload,draft_revision,boot_generation,prepared_at,kind,state) VALUES (?1,?2,?3,?4,?5,nullif(?6,''),?7,?8,'send','prepared')",false,inout out);
+}
+
+fn sw_do_dispatch(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,4,"UPDATE request_receipts SET state='dispatching',dispatched_at=?3,boot_generation=?4 WHERE host_id=?1 AND request_id=?2 AND state IN ('accepted','queued')",false,inout out);
+  if a != 0 || out.value == 1 { return a; }
+  let b: i64 = sw_run(db,args,i,4,"SELECT NULL,1 FROM request_receipts WHERE host_id=?1 AND request_id=?2 AND state IN ('dispatching','running','completed') AND ?4 IS NOT NULL",true,inout out);
+  if out.decision != 1 { out.code = 11; }
+  return b;
+}
+
+fn sw_do_complete(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let a: i64 = sw_run(db,args,i,4,"UPDATE request_receipts SET state='completed',completed_at=?4,execution_id=?3 WHERE host_id=?1 AND request_id=?2 AND state IN ('dispatching','running','accepted')",false,inout out);
+  if a != 0 || out.value == 1 { return a; }
+  let b: i64 = sw_run(db,args,i,4,"SELECT NULL,1 FROM request_receipts WHERE host_id=?1 AND request_id=?2 AND state='completed' AND execution_id=?3 AND ?4 IS NOT NULL",true,inout out);
+  if out.decision != 1 { out.code = 12; }
+  return b;
+}
+
+fn sw_do_discard(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,4,"UPDATE request_receipts SET state='discarded',discarded_at=? WHERE host_id=? AND request_id=? AND session_id=? AND state='prepared' RETURNING request_id,0",true,inout out);
+}
+
+fn sw_do_dismiss(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,4,"UPDATE request_receipts SET dismissed_at=? WHERE host_id=? AND request_id=? AND session_id=? AND dismissed_at IS NULL RETURNING request_id,0",true,inout out);
+}
+
+fn sw_do_recover(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"UPDATE request_receipts SET state='unknown' WHERE host_id=? AND boot_generation<>? AND state IN ('dispatching','running')",false,inout out);
+}
+
+fn sw_do_clear_archive(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM removed_delegations WHERE session_id=?1 AND EXISTS(SELECT 1 FROM sessions WHERE id=?1)",false,inout out);
+}
+
+// Compare redacted values with the source in the same transaction. Keep the source out of JS when no keys are registered.
+fn sw_do_archive(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if i < 0 || i > MAX_LEN || i+2 > len(args) { return 25; }
+  if !string_eq(vec_get::<String>(args,i+1),"null") {
+    let e: i64 = sw_run(db,args,i,2,"WITH source AS MATERIALIZED (SELECT p.id parent,s.id sid,d.id did,coalesce(s.record->>'title','') title,s.record->>'instructionLanguage' lang,d.record doc,CASE WHEN json_valid(t.record) THEN t.record END saved,coalesce(a.task,CASE WHEN json_type(d.record,'$.task')='text' THEN d.record->>'task' END,'') task,d.seq seq FROM sessions s JOIN sessions p ON p.id=CASE WHEN json_valid(s.record) THEN s.record->>'$.parent.sessionId' END JOIN delegations d ON d.session_id=s.id LEFT JOIN delegation_texts t ON t.session_id=s.id AND t.delegation_id=d.id LEFT JOIN delegation_tasks a ON a.session_id=s.id AND a.delegation_id=d.id WHERE s.id=?1 AND CASE WHEN json_valid(d.record) THEN json_type(d.record)='object' END) SELECT DISTINCT v,30 FROM (SELECT task v FROM source UNION ALL SELECT doc->>'$.error' FROM source WHERE json_type(doc,'$.error')='text') x WHERE ?2<>'null' AND v<>'' AND NOT EXISTS(SELECT 1 FROM json_each(?2) m WHERE m.value->>0=x.v)",true,inout out);
+    if e != 0 { return e; }
+    if out.decision == 30 { out.code = 30; return 0; }
+  }
+  return sw_run(db,args,i,2,"WITH source AS MATERIALIZED (SELECT p.id parent,s.id sid,d.id did,coalesce(s.record->>'title','') title,s.record->>'instructionLanguage' lang,d.record doc,CASE WHEN json_valid(t.record) THEN t.record END saved,coalesce(a.task,CASE WHEN json_type(d.record,'$.task')='text' THEN d.record->>'task' END,'') task,d.seq seq FROM sessions s JOIN sessions p ON p.id=CASE WHEN json_valid(s.record) THEN s.record->>'$.parent.sessionId' END JOIN delegations d ON d.session_id=s.id LEFT JOIN delegation_texts t ON t.session_id=s.id AND t.delegation_id=d.id LEFT JOIN delegation_tasks a ON a.session_id=s.id AND a.delegation_id=d.id WHERE s.id=?1 AND CASE WHEN json_valid(d.record) THEN json_type(d.record)='object' END), fields AS MATERIALIZED (SELECT *,CASE WHEN json_type(doc,'$.error')='text' AND doc->>'$.error'<>'' THEN CASE WHEN ?2='null' THEN doc->>'$.error' ELSE coalesce((SELECT m.value->>1 FROM json_each(?2) m WHERE m.value->>0=doc->>'$.error'),'') END END me,CASE WHEN json_type(doc,'$.mainApply')='object' THEN doc->'mainApply' END ap,CASE WHEN json_type(doc,'$.write')='object' THEN doc->'write' END wr,CASE WHEN json_type(doc,'$.write.ops[#-1]')='object' THEN doc->'$.write.ops[#-1]' END op FROM source) INSERT INTO removed_delegations(parent_id,session_id,id,title,record,result,partial) SELECT parent,sid,did,title,json_set(json_remove(json_set(json_remove(json_set(json_remove(json_set(json_remove(json_set(json_remove(json_set(json_remove(json_set((SELECT json_group_object(key,json(doc->key)) FROM json_each(doc) WHERE key IN ('id','origin','mode','status','engine','model','speed','account','createdAt','completedAt','interruption','usage','costUsd','exitCode')),'$.error',CASE WHEN length(CAST(fields.me AS BLOB))<=1000 THEN fields.me ELSE (WITH RECURSIVE cut(n,units) AS (VALUES(0,0) UNION ALL SELECT n+1,units+1+(unicode(substr(fields.me,n+1,1))>65535) FROM cut WHERE n<length(fields.me) AND units<1000) SELECT substr(fields.me,1,max(n)) FROM cut WHERE units<=1000) END),CASE WHEN fields.me IS NOT NULL THEN '$.__absent' ELSE '$.error' END),'$.errorI18n',json_object('key',doc->>'$.errorI18n.key')),CASE WHEN json_type(doc,'$.errorI18n.key')='text' THEN '$.__absent' ELSE '$.errorI18n' END),'$.priorUsage',json((SELECT json_group_array(json((SELECT json_group_object(key,json(pu.value->key)) FROM json_each(pu.value) WHERE key IN ('engine','account','usage','costUsd')))) FROM json_each(doc,'$.priorUsage') pu WHERE pu.type='object'))),CASE WHEN json_type(doc,'$.priorUsage')='array' THEN '$.__absent' ELSE '$.priorUsage' END),'$.mainApply',json((SELECT json_group_object(key,json(ap->key)) FROM json_each(ap) WHERE key IN ('attempt','state','detail')))),CASE WHEN json_type(doc,'$.mainApply')='object' THEN '$.__absent' ELSE '$.mainApply' END),'$.write',json(json_remove(json_set(json_set((SELECT json_group_object(key,json(wr->key)) FROM json_each(wr) WHERE key IN ('attemptsRequested','outcome')),'$.attempts',json((SELECT json_group_array(json(json_remove(json_set(json_remove(json_set((SELECT json_group_object(key,json(att.value->key)) FROM json_each(att.value) WHERE key IN ('id','index','status','engine','speed','account','defaultAccount','workerStarted','usage','costUsd','engineModels')),'$.priorUsage',json((SELECT json_group_array(json((SELECT json_group_object(key,json(pu.value->key)) FROM json_each(pu.value) WHERE key IN ('engine','account','usage','costUsd')))) FROM json_each(att.value,'$.priorUsage') pu WHERE pu.type='object'))),CASE WHEN json_type(att.value,'$.priorUsage')='array' THEN '$.__absent' ELSE '$.priorUsage' END),'$.files',json((SELECT json_group_array(json('{}')) FROM json_each(att.value,'$.files')))),CASE WHEN json_type(att.value,'$.files')='array' THEN '$.__absent' ELSE '$.files' END))) FROM json_each(wr,'$.attempts') att WHERE att.type='object'))),'$.ops',json(json_array(json_set((SELECT json_group_object(key,json(op->key)) FROM json_each(op) WHERE key IN ('id','kind','stage','attemptId','startedAt','completedAt','error')),'$.files',json((SELECT json_group_array(json((SELECT json_group_object(key,json(fl.value->key)) FROM json_each(fl.value) WHERE key IN ('result')))) FROM json_each(op,'$.files') fl WHERE fl.type='object')))))),CASE WHEN op IS NOT NULL THEN '$.__absent' ELSE '$.ops' END))),CASE WHEN wr IS NOT NULL THEN '$.__absent' ELSE '$.write' END),'$.instructionLanguage',json(json_quote('en'))),CASE WHEN lang='en' THEN '$.__absent' ELSE '$.instructionLanguage' END),'$.task',CASE WHEN ?2='null' THEN CASE WHEN length(CAST(fields.task AS BLOB))<=2000 THEN fields.task ELSE (WITH RECURSIVE cut(n,units) AS (VALUES(0,0) UNION ALL SELECT n+1,units+1+(unicode(substr(fields.task,n+1,1))>65535) FROM cut WHERE n<length(fields.task) AND units<2000) SELECT substr(fields.task,1,max(n)) FROM cut WHERE units<=2000) END ELSE coalesce((SELECT m.value->>1 FROM json_each(?2) m WHERE m.value->>0=fields.task),'') END),CASE WHEN json_type(doc,'$.result')='text' THEN doc->>'result' WHEN coalesce(json_type(doc,'$.result'),'null')='null' AND json_type(saved,'$.result')='text' THEN saved->>'result' END,CASE WHEN json_type(doc,'$.partialResult')='text' THEN doc->>'partialResult' WHEN coalesce(json_type(doc,'$.partialResult'),'null')='null' AND json_type(saved,'$.partialResult')='text' THEN saved->>'partialResult' END FROM fields ORDER BY seq",false,inout out);
+}
+
+fn sw_do_remove(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let e: i64 = sw_run(db,args,i,1,"DELETE FROM sessions WHERE id=?1",false,inout out);
+  if e == 0 && out.value != 1 { out.code = 10; }
+  return e;
+}
+
+fn sw_do_remove_turns(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM turns WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_turn_details(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM turn_details WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_favorites(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"SELECT json_array('f',json_object('id',id,'scope',scope,'owner_id',owner_id,'path',path,'path_key',path_key,'added_at',added_at,'seen_mtime',seen_mtime,'seen_at',seen_at,'has_text',seen_text IS NOT NULL)),0 FROM file_favorites WHERE scope='session' AND owner_id=? ORDER BY added_at,rowid",true,inout out);
+}
+
+fn sw_do_drop_favorites(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM file_favorites WHERE scope='session' AND owner_id=?",false,inout out);
+}
+
+fn sw_do_summaries(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"SELECT json_array('s',json_object('id',id,'session_id',session_id,'turn_id',turn_id,'scope',scope,'quote',quote,'text',text,'engine',engine,'model',model,'created_at',created_at,'target_hash',target_hash)),0 FROM reply_summaries WHERE session_id=? ORDER BY rowid",true,inout out);
+}
+
+fn sw_do_remove_reply_summaries(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM reply_summaries WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_drafts(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM drafts WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_remove_mcp_calls(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM mcp_calls WHERE session_id=?",false,inout out);
+}
+
+fn sw_do_kept(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT INTO kept_files(session_id,record) SELECT ?1,?2 WHERE ?2<>''",false,inout out);
+}
+
+fn sw_do_removed_import(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT OR REPLACE INTO removed_imports (origin,removed_at) SELECT ?1,?2 WHERE ?1<>''",false,inout out);
+}
+
+fn sw_do_favorite(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"INSERT INTO file_favorites (id,scope,owner_id,path,path_key,added_at,seen_mtime,seen_at) VALUES (json_extract(?1,'$.id'),json_extract(?1,'$.scope'),json_extract(?1,'$.owner_id'),json_extract(?1,'$.path'),json_extract(?1,'$.path_key'),json_extract(?1,'$.added_at'),json_extract(?1,'$.seen_mtime'),json_extract(?1,'$.seen_at'))",false,inout out);
+}
+
+fn sw_do_summary(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"INSERT OR IGNORE INTO reply_summaries (id,session_id,turn_id,scope,quote,text,engine,model,created_at,target_hash) VALUES (json_extract(?1,'$.id'),json_extract(?1,'$.session_id'),json_extract(?1,'$.turn_id'),json_extract(?1,'$.scope'),json_extract(?1,'$.quote'),json_extract(?1,'$.text'),json_extract(?1,'$.engine'),json_extract(?1,'$.model'),json_extract(?1,'$.created_at'),json_extract(?1,'$.target_hash'))",false,inout out);
+}
+
+fn sw_do_restore_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"INSERT INTO drafts(session_id,record) SELECT ?1,?2 WHERE (?2->>'text')<>'' OR (?2->>'revision')<>0",false,inout out);
+}
+
+fn sw_do_remove_kept_files(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,2,"DELETE FROM kept_files WHERE session_id=?1 AND ?2='1'",false,inout out);
+}
+
+fn sw_do_restore_import(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  return sw_run(db,args,i,1,"DELETE FROM removed_imports WHERE origin=?1 AND ?1<>''",false,inout out);
+}
+
+fn sw_end(db: SqConn, err: i64, started: bool, scope: i64, inout out: Sw_Result) -> () ! fs, alloc {
+  if err != 0 {
+    out.code = 2;
+    out.value = err;
+    out.message = sq_error_message(db);
+    if out.message == "not an error" { out.message = sq_error_text(err); }
+  }
+  if started && out.code != 0 {
+    if scope == 1 { let ignored: i64 = sq_exec(db,"ROLLBACK TO sw_save; RELEASE sw_save"); }
+    if scope == 2 { let ignored: i64 = sq_exec(db,"ROLLBACK"); }
+  }
+  out.nested = sq_in_tx(db);
+}
+
+fn sw_same_print(text: str, prior: str) -> bool ! alloc {
+  let fingerprint: String = sl_print(text,false);
+  return string_eq(fingerprint,prior);
+}
+
+// Duplicate ids can hide ids that need deletion. Compare order for compactions too.
+fn sw_same_cold(args: Vec<String>, start: i64, count: i64, compact: bool) -> bool ! alloc {
+  if count == 0 { return true; }
+  if start < 0 || start > MAX_LEN || count < 0 || count > MAX_LEN { return false; }
+  let mut seen: HashSet<String> = set_new::<String>();
+  for k in 0..count {
+    if k < 0 || k > MAX_LEN { return false; }
+    let j: i64 = start+k*4;
+    if j < 0 || j > MAX_LEN || j+4 > len(args) || len(seen) >= MAX_LEN { return false; }
+    let id: ref str = vec_get::<String>(args,j);
+    if compact && !string_eq(id,vec_get::<String>(args,j+3)) { return false; }
+    let added: bool = set_insert::<String>(inout seen,string_from(id));
+    if !added || !sw_same_print(vec_get::<String>(args,j+1),vec_get::<String>(args,j+2)) { return false; }
+  }
+  return true;
+}
+
+fn sw_cold(db: SqConn, args: Vec<String>, notices: Vec<String>, compact: bool, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let mut next: i64 = 0;
+  let mut slot: i64 = 0;
+  for i in 0..len(args) {
+    if i != next { continue; }
+    if i < 0 || i > MAX_LEN || i+5 > len(args) { return 25; }
+    let count: i64 = sw_count_value(vec_get::<String>(args,i+3));
+    if count < 0 || count > MAX_LEN { return 25; }
+    next = i+5+count*4;
+    if next > len(args) { return 25; }
+    let mut watch: bool = false;
+    if !compact {
+      if slot < 0 || slot >= len(notices) || slot >= MAX_LEN { return 25; }
+      watch = string_eq(vec_get::<String>(notices,slot),"1");
+      slot = slot+1;
+    }
+    if count == sw_count_value(vec_get::<String>(args,i+4)) && sw_same_cold(args,i+5,count,compact) { continue; }
+    let mut err: i64 = 0;
+    if compact { err = sw_do_cold_compact(db,args,i,inout out); }
+    else { err = sw_do_cold_del(db,args,i,watch,inout out); }
+    if err != 0 || out.code != 0 { return err; }
+  }
+  return 0;
+}
+
+fn sw_sessions(db: SqConn, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(head_rows) {
+      if i % 3 == 0 { err = sw_do_head(db,head_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    err = sw_cold(db,cold_del_rows,notice_rows,false,inout out);
+  }
+  if err == 0 && out.code == 0 {
+    err = sw_cold(db,cold_compact_rows,cold_compact_rows,true,inout out);
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(turn_rows) {
+      if i % 6 == 0 { err = sw_do_turn(db,turn_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(trim_rows) {
+      if i % 3 == 0 { err = sw_do_trim(db,trim_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  return err;
+}
+
+pub fn sw_delegations(inout s: SessionDb) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let empty: Vec<String> = vec_new::<String>();
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_delegations(db,empty,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_compactions(inout s: SessionDb) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let empty: Vec<String> = vec_new::<String>();
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_compactions(db,empty,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_delegation_meta(inout s: SessionDb, delegation_meta_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_delegation_meta(db,delegation_meta_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_settled(inout s: SessionDb, settled_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_settled(db,settled_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_children(inout s: SessionDb, children_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_children(db,children_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_removed_children(inout s: SessionDb, children_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_run(db,children_rows,0,1,"SELECT json_object('sessionId',session_id,'sessionTitle',title,'delegations',json_group_array(json(record))),0 FROM (SELECT session_id,title,record FROM removed_delegations r WHERE parent_id=? AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=r.session_id) ORDER BY session_id,rowid) GROUP BY session_id ORDER BY session_id",true,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_body(inout s: SessionDb, body_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  // Read the candidate rowid and body from the same snapshot.
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if started { err = sw_do_body(db,body_rows,0,inout out); }
+  if err == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_receipt(inout s: SessionDb, receipt_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_receipt(db,receipt_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_prepared(inout s: SessionDb, prepared_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_prepared(db,prepared_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+pub fn sw_all_prepared(inout s: SessionDb, all_prepared_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_all_prepared(db,all_prepared_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return move out;
+}
+
+// Pass only necessary draft fields to JS. Creating a property for every field of Sw_Result adds 2 µs per call.
+// value holds the SQLite error code or the new revision on acceptance. Include draft only for reads and version mismatches (17).
+pub struct Sw_Draft_Result { code: i64, value: i64, message: String, draft: String }
+
+fn sw_draft_answer(take r: Sw_Result, keep: bool) -> Sw_Draft_Result ! alloc {
+  let mut v: Sw_Result = move r;
+  let m: String = move v.message;
+  v.message = string_new();
+  let mut d: String = string_new();
+  if keep {
+    let got: String = move v.draft;
+    v.draft = string_new();
+    d = move got;
+  }
+  return Sw_Draft_Result { code: v.code, value: v.value, message: move m, draft: move d };
+}
+
+pub fn sw_read_draft(inout s: SessionDb, read_draft_rows: Vec<String>) -> Sw_Draft_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return sw_draft_answer(move out,false); };
+  let mut err: i64 = 0;
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_read_draft(db,read_draft_rows,0,inout out); }
+  sw_end(db,err,started,0,inout out);
+  return sw_draft_answer(move out,true);
+}
+
+pub fn sw_save(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(memory_rows) {
+      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_drop_rows) {
+      err = sw_do_pane_drop(db,pane_drop_rows,i,inout out);
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_rows) {
+      if i % 4 == 0 { err = sw_do_pane(db,pane_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_write_session(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_save_turn(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_save_head(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_save_heads(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(memory_rows) {
+      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_drop_rows) {
+      err = sw_do_pane_drop(db,pane_drop_rows,i,inout out);
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_rows) {
+      if i % 4 == 0 { err = sw_do_pane(db,pane_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_save_default_folder(inout s: SessionDb, folder_rows: Vec<String>, project_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_folder(db,folder_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_project(db,project_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_save_worktree(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, worktree_rows: Vec<String>, memory_rows: Vec<String>, pane_drop_rows: Vec<String>, pane_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_worktree(db,worktree_rows,0,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(memory_rows) {
+      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_drop_rows) {
+      err = sw_do_pane_drop(db,pane_drop_rows,i,inout out);
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(pane_rows) {
+      if i % 4 == 0 { err = sw_do_pane(db,pane_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_write_delegations(inout s: SessionDb, notice_rows: Vec<String>, cold_del_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    err = sw_cold(db,cold_del_rows,notice_rows,false,inout out);
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_write_compactions(inout s: SessionDb, cold_compact_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    err = sw_cold(db,cold_compact_rows,cold_compact_rows,true,inout out);
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_put_delegation_texts(inout s: SessionDb, text_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_text(db,text_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_task(db,text_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_remove_delegation_texts(inout s: SessionDb, remove_delegation_texts_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_remove_delegation_texts(db,remove_delegation_texts_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_delegation_tasks(db,remove_delegation_texts_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_remove_delegations(inout s: SessionDb, remove_delegations_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_remove_delegations(db,remove_delegations_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_remove_session_compactions(inout s: SessionDb, remove_session_compactions_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_remove_session_compactions(db,remove_session_compactions_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_orphans(inout s: SessionDb) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let empty: Vec<String> = vec_new::<String>();
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_orphans(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_prune_delegations(inout s: SessionDb, prune_delegation_texts_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let empty: Vec<String> = vec_new::<String>();
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_stage_keep(db,prune_delegation_texts_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_delegation_texts(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_delegations(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"DELETE FROM temp.sw_keep"); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_archive(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_tasks(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_orphans(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_prune_rows(inout s: SessionDb, prune_delegations_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let empty: Vec<String> = vec_new::<String>();
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_stage_keep(db,prune_delegations_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_delegations(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"DELETE FROM temp.sw_keep"); }
+  if err == 0 && out.code == 0 { err = sw_do_prune_archive(db,empty,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+// Run one parameterless statement through the prepared statement cache to avoid reparsing SQL.
+fn sw_step(db: SqConn, sql: str) -> i64 ! fs {
+  let Some(q) = sq_prepare(db,sql) else { return sq_exec(db,sql); };
+  let changed: i64 = sq_execute(inout q);
+  sq_finalize(move q);
+  if changed < -2147483647 { return 1; }
+  if changed < 0 { return -changed; }
+  return 0;
+}
+
+// Write units[lo..hi] directly into dst[at..] as a UTF-8 JSON string body and return the next offset. Each unit needs at most six bytes.
+// Return -1 for an unpaired surrogate.
+fn sw_put_units(inout dst: [u8], at: i64, units: [u16], lo: i64, hi: i64) -> i64
+  requires 0 <= at && at <= MAX_LEN && 0 <= lo && lo <= hi && hi <= len(units) && hi-lo <= 65536 && at+6*(hi-lo) <= len(dst)
+  ensures len(dst) == len(old(dst)) && result <= at+6*(hi-lo) && (result == -1 || result >= at)
+{
+  let mut o: i64 = at;
+  let mut i: i64 = lo;
+  while i < hi invariant lo <= i && i <= hi && at <= o && o <= at+6*(i-lo) && len(dst) == len(old(dst)) decreases hi-i {
+    let c: i64 = units[i];
+    i = i+1;
+    if c < 128 {
+      if c >= 32 && c != 34 && c != 92 { dst[o] = c; o = o+1; continue; }
+      dst[o] = 92;
+      let mut e: i64 = 0;
+      if c == 10 { e = 110; } else if c == 34 || c == 92 { e = c; } else if c == 13 { e = 114; }
+      else if c == 9 { e = 116; } else if c == 8 { e = 98; } else if c == 12 { e = 102; }
+      if e > 0 { dst[o+1] = e; o = o+2; continue; }
+      dst[o+1] = 117; dst[o+2] = 48; dst[o+3] = 48;
+      if c >= 16 { dst[o+4] = 49; } else { dst[o+4] = 48; }
+      let low: i64 = c%16;
+      if low < 10 { dst[o+5] = 48+low; } else { dst[o+5] = 87+low; }
+      o = o+6;
+      continue;
+    }
+    if c < 2048 { dst[o] = 192+c/64; dst[o+1] = 128+c%64; o = o+2; continue; }
+    if c < 55296 || c > 57343 { dst[o] = 224+c/4096; dst[o+1] = 128+c/64%64; dst[o+2] = 128+c%64; o = o+3; continue; }
+    if c > 56319 || i >= hi { return -1; }
+    let d: i64 = units[i];
+    if d < 56320 || d > 57343 { return -1; }
+    i = i+1;
+    let p: i64 = 65536+(c-55296)*1024+(d-56320);
+    dst[o] = 240+p/262144; dst[o+1] = 128+p/4096%64; dst[o+2] = 128+p/64%64; dst[o+3] = 128+p%64;
+    o = o+4;
+  }
+  return o;
+}
+
+// Write a nonnegative integer in decimal at dst[at..] and return the next offset.
+fn sw_put_count(inout dst: [u8], at: i64, v: i64) -> i64
+  requires 0 <= at && at <= MAX_LEN && 0 <= v && at+19 <= len(dst)
+  ensures len(dst) == len(old(dst)) && at < result && result <= at+19
+{
+  let mut width: i64 = 1;
+  let mut rest: i64 = v/10;
+  while rest > 0 && width < 19 invariant 0 <= rest && 1 <= width && width <= 19 decreases 19-width { rest = rest/10; width = width+1; }
+  let mut k: i64 = width;
+  rest = v;
+  while k > 0 invariant 0 <= k && k <= width && width <= 19 && 0 <= rest && len(dst) == len(old(dst)) decreases k {
+    k = k-1;
+    dst[at+k] = 48+rest%10;
+    rest = rest/10;
+  }
+  return at+width;
+}
+
+// Build {"text":…,"revision":n} directly at the start of dst from the input characters and return its length without creating an intermediate string.
+// Return -1 for unpaired surrogates so the full transaction handles them as before.
+fn sw_put_draft(inout dst: [u8], units: [u16], revision: i64) -> i64 ! alloc ensures result <= len(dst) {
+  if revision < 0 || len(units) > 65536 { return -1; }
+  if len(dst) < 4096 { dst = resize(dst,4096,0); }
+  copy_range(inout dst,0,"{\"text\":\"",0,9);
+  let mut o: i64 = 9;
+  let mut i: i64 = 0;
+  while i < len(units) invariant 0 <= i && i <= len(units) && 9 <= o && o <= 9+6*i && o+64 <= len(dst) decreases len(units)-i {
+    let mut to: i64 = len(units);
+    if to-i > 4096 {
+      to = i+4096;
+      if units[to-1] >= 55296 && units[to-1] <= 56319 { to = to-1; }
+    }
+    let need: i64 = o+6*(to-i)+64;
+    if len(dst) < need { dst = resize(dst,need+need/2,0); }
+    o = sw_put_units(inout dst,o,units,i,to);
+    if o < 0 { return -1; }
+    i = to;
+  }
+  copy_range(inout dst,o,"\",\"revision\":",0,13);
+  o = sw_put_count(inout dst,o+13,revision);
+  dst[o] = 125;
+  return o+1;
+}
+
+// Wrap the first n bytes of the buffer as a string.
+fn sw_bind_part(inout q: SqStmt, i: i64, v: [u8], n: i64) -> bool ! fs requires 0 <= n && n <= len(v) {
+  let part: ref [u8] = subview(v,0,n);
+  return sq_bind_text_bytes(inout q,i,part);
+}
+
+// Insert the first draft (expected revision 0) in one statement. The statement itself is a transaction, avoiding separate begin, read and commit steps.
+// Return the inserted row count. Zero means a row already exists and the full transaction must recheck it. Negative values indicate SQLite errors.
+// Finish work before writing because disk waits leave caches cold and multiply the cost. Once the write succeeds, just swap buffers.
+fn sw_first_draft(db: SqConn, id: str, text: [u16], inout kept: DraftKept) -> i64 ! fs, alloc {
+  let size: i64 = sw_put_draft(inout kept.next,text,1);
+  if size < 0 || size > len(kept.next) { return 0; }
+  kept.next_id = string_from(id);
+  let Some(q) = sq_prepare(db,"INSERT INTO drafts(session_id,record) VALUES (?1,?2) ON CONFLICT(session_id) DO NOTHING") else { return 0; };
+  if !sq_bind_text(inout q,1,id) { sq_finalize(move q); return 0; }
+  if !sw_bind_part(inout q,2,kept.next,size) { sq_finalize(move q); return 0; }
+  let changed: i64 = sq_execute(inout q);
+  sq_finalize(move q);
+  if changed <= 0 { return changed; }
+  swap(inout kept.id,inout kept.next_id);
+  dk_turn(inout kept,size,1);
+  return changed;
+}
+
+// Stage the prepared text in the next record slot.
+fn dk_ready(inout kept: DraftKept, id: str, record: str) -> () ! alloc {
+  kept.next_id = string_from(id);
+  if len(kept.next) < len(record) { kept.next = resize(kept.next,len(record),0); }
+  copy_range(inout kept.next,0,record,0,len(record));
+}
+
+// Promote the staged record to the last written record by swapping buffers without copying text.
+fn dk_turn(inout kept: DraftKept, size: i64, revision: i64) -> () {
+  swap(inout kept.record,inout kept.next);
+  kept.size = size;
+  kept.revision = revision;
+}
+
+// Save the next draft on this connection with a single update only if the on-disk text exactly matches the last write.
+// That match guarantees revision and shape checks still hold. An intervening change updates zero rows and triggers a full transaction check.
+fn sw_next_draft(db: SqConn, text: [u16], revision: i64, inout kept: DraftKept) -> i64 ! fs, alloc {
+  let size: i64 = sw_put_draft(inout kept.next,text,revision);
+  if size < 0 || size > len(kept.next) || kept.size < 0 || kept.size > len(kept.record) { return 0; }
+  let Some(q) = sq_prepare(db,"UPDATE drafts SET record=?2 WHERE session_id=?1 AND record=?3") else { return 0; };
+  if !sq_bind_text(inout q,1,kept.id) { sq_finalize(move q); return 0; }
+  if !sw_bind_part(inout q,2,kept.next,size) { sq_finalize(move q); return 0; }
+  if !sw_bind_part(inout q,3,kept.record,kept.size) { sq_finalize(move q); return 0; }
+  let changed: i64 = sq_execute(inout q);
+  sq_finalize(move q);
+  if changed <= 0 { return changed; }
+  dk_turn(inout kept,size,revision);
+  return revision;
+}
+
+// Save a draft in one statement and return the new revision. Zero means nothing was written and sw_save_draft must decide.
+// For negative SQLite errors, get the message from sw_draft_error. Use scalar arguments and results because this runs on every keystroke.
+pub fn sw_quick_draft(inout s: SessionDb, id: str, text: [u16], expected: i64) -> i64 ! fs, alloc {
+  let Some(db) = inout s.db else { return 0; };
+  if expected < 0 || expected >= 9007199254740991 || len(text) > 50000 || sq_in_tx(db) { return 0; }
+  if expected == 0 { return sw_first_draft(db,id,text,inout s.kept); }
+  if expected != s.kept.revision || id != s.kept.id { return 0; }
+  return sw_next_draft(db,text,expected+1,inout s.kept);
+}
+
+pub fn sw_draft_error(inout s: SessionDb, code: i64) -> Sw_Draft_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return sw_draft_answer(move out,false); };
+  sw_end(db,code,false,0,inout out);
+  return sw_draft_answer(move out,false);
+}
+
+pub fn sw_save_draft(inout s: SessionDb, save_draft_rows: Vec<String>) -> Sw_Draft_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return sw_draft_answer(move out,false); };
+  let mut err: i64 = sw_step(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_save_draft(db,save_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_put_draft(db,save_draft_rows,0,inout out); }
+  let size: i64 = len(out.draft);
+  let keep_it: bool = err == 0 && out.code == 0 && out.decision == 1 && out.value > 0 && size <= MAX_LEN;
+  if keep_it && len(save_draft_rows) > 0 {
+    dk_ready(inout s.kept,vec_get::<String>(save_draft_rows,0),out.draft);
+  }
+  if err == 0 && out.code == 0 { err = sw_step(db,"COMMIT"); }
+  if keep_it && err == 0 { swap(inout s.kept.id,inout s.kept.next_id); dk_turn(inout s.kept,size,out.value); }
+  sw_end(db,err,started,2,inout out);
+  let keep: bool = out.code == 17;
+  return sw_draft_answer(move out,keep);
+}
+
+pub fn sw_withdraw_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, withdraw_rows: Vec<String>, tombstone_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,retract_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_write_draft(db,retract_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(withdraw_rows) {
+      if i % 4 == 0 { err = sw_do_withdraw(db,withdraw_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(tombstone_rows) {
+      if i % 5 == 0 { err = sw_do_tombstone(db,tombstone_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_cancel_sent_turn(inout s: SessionDb, retract_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, cancel_rows: Vec<String>, tombstone_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_retract_draft(db,retract_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_write_draft(db,retract_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(cancel_rows) {
+      if i % 4 == 0 { err = sw_do_cancel(db,cancel_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(tombstone_rows) {
+      if i % 5 == 0 { err = sw_do_tombstone(db,tombstone_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_accept(inout s: SessionDb, accept_draft_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, accept_rows: Vec<String>, write_draft_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_accept_draft(db,accept_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(accept_rows) {
+      if i % 7 == 0 { err = sw_do_accept(db,accept_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sw_do_write_draft(db,write_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_prepare_receipt(inout s: SessionDb, prepare_draft_rows: Vec<String>, prepare_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 { err = sw_do_validate_receipt(db,prepare_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prepare_draft(db,prepare_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_prepare(db,prepare_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_mark_dispatched(inout s: SessionDb, dispatch_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(dispatch_rows) {
+      if i % 4 == 0 { err = sw_do_dispatch(db,dispatch_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_complete_receipt(inout s: SessionDb, complete_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(complete_rows) {
+      if i % 4 == 0 { err = sw_do_complete(db,complete_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_discard_receipts(inout s: SessionDb, discard_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(discard_rows) {
+      if i % 4 == 0 { err = sw_do_discard(db,discard_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_dismiss_receipts(inout s: SessionDb, dismiss_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(dismiss_rows) {
+      if i % 4 == 0 { err = sw_do_dismiss(db,dismiss_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_recover_receipts(inout s: SessionDb, recover_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_recover(db,recover_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_accept_receipt(inout s: SessionDb, accept_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(accept_rows) {
+      if i % 7 == 0 { err = sw_do_accept(db,accept_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_archive(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_clear_archive(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_archive(db,archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_rows: Vec<String>, kept_rows: Vec<String>, removed_import_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_do_clear_archive(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_archive(db,archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_turns(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_turn_details(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_delegations(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_session_compactions(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_favorites(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_drop_favorites(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_summaries(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_reply_summaries(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_drafts(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_mcp_calls(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_kept(db,kept_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_removed_import(db,removed_import_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_restore(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, favorite_rows: Vec<String>, summary_rows: Vec<String>, restore_draft_rows: Vec<String>, remove_kept_files_rows: Vec<String>, restore_import_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(favorite_rows) {
+      err = sw_do_favorite(db,favorite_rows,i,inout out);
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 {
+    for i in 0..len(summary_rows) {
+      err = sw_do_summary(db,summary_rows,i,inout out);
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sw_do_restore_draft(db,restore_draft_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_remove_kept_files(db,remove_kept_files_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_do_restore_import(db,restore_import_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_finish(inout s: SessionDb, complete_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    for i in 0..len(complete_rows) {
+      if i % 4 == 0 { err = sw_do_complete(db,complete_rows,i,inout out); }
+      if err != 0 || out.code != 0 { break; }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sw_first_position(inout s: SessionDb, ids: Vec<String>, wanted: str) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  out.nested = sq_in_tx(db);
+  out.value = len(ids);
+  for i in 0..len(ids) {
+    if string_eq(vec_get::<String>(ids,i),wanted) { out.value = i; break; }
+  }
+  return move out;
+}
+
+pub fn sw_merge_prepared(inout s: SessionDb, receipts: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,receipts,0,2,"WITH stored AS (SELECT key,value->0 doc FROM json_each(?1) WHERE value->>1 ORDER BY key LIMIT 500), all_rows AS (SELECT 0 src,key,doc FROM stored UNION ALL SELECT 1,key,value->0 FROM json_each(?2) WHERE value->>1) SELECT doc,0 FROM all_rows ORDER BY julianday(doc->>'preparedAt'),src,key",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+// Receive the position, deferred marker's conversation and position, and preview flag alongside the source.
+pub fn sw_changed_turns(inout s: SessionDb, session: str, texts: Vec<String>, prior: Vec<String>, marks: Vec<String>, with_head: bool) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  out.nested = sq_in_tx(db);
+  if with_head { out.value = 1; }
+  for i in 0..len(texts) {
+    if i < 0 || i > MAX_LEN { out.code = 25; break; }
+    let j: i64 = i*4;
+    if j+4 > len(marks) { out.code = 25; break; }
+    let deferred: bool = !string_eq(vec_get::<String>(marks,j+1),"");
+    let moved: bool = deferred && (!string_eq(vec_get::<String>(marks,j+1),session) || !string_eq(vec_get::<String>(marks,j+2),vec_get::<String>(marks,j)));
+    let preview: bool = deferred && string_eq(vec_get::<String>(marks,j+3),"1");
+    let fingerprint: String = sl_print(vec_get::<String>(texts,i),preview);
+    if len(out.prints) >= MAX_LEN || len(out.rows) >= MAX_LEN || len(out.stale) >= MAX_LEN { out.code = 2; out.value = 18; break; }
+    if moved || i >= len(prior) || !string_eq(fingerprint,vec_get::<String>(prior,i)) {
+      out.value = 1;
+      out.rows = vec_push::<String>(move out.rows,string_from(vec_get::<String>(marks,j)));
+      if deferred { out.stale = vec_push::<String>(move out.stale,string_from(vec_get::<String>(marks,j))); }
+    }
+    out.prints = vec_push::<String>(move out.prints,move fingerprint);
+  }
+  return move out;
+}
+
+pub fn sw_save_scope(inout s: SessionDb, removed: bool, full: bool, size: i64, saved: i64, position: i64) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  out.nested = sq_in_tx(db);
+  if removed { out.value = 0; }
+  else if full || saved != size || position >= size { out.value = 2; }
+  else { out.value = 1; }
+  return move out;
+}
+
+fn sw_identifier(text: str, short: bool) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  if len(b) > 36 || len(b) < 8 || (!short && len(b) != 36) { return false; }
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if !short && (i == 8 || i == 13 || i == 18 || i == 23) {
+      if c != 45 { return false; }
+    } else if !(short && c == 45) && !(c >= 48 && c <= 57) && !(c >= 65 && c <= 70) && !(c >= 97 && c <= 102) { return false; }
+  }
+  return true;
+}
+
+fn sw_count_value(text: str) -> i64 {
+  let b: ref [u8] = str_bytes(text);
+  if len(b) == 0 || len(b) > 16 { return -1; }
+  let mut n: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 48 || c > 57 || n < 0 || n > 900719925474099 { return -1; }
+    n = n*10+c-48;
+  }
+  if n > 9007199254740991 { return -1; }
+  return n;
+}
+
+fn sw_count(text: str) -> bool {
+  return sw_count_value(text) >= 0;
+}
+
+pub fn sw_valid_ids(inout s: SessionDb, ids: Vec<String>) -> bool ! fs, alloc {
+  for i in 0..len(ids) {
+    if !sw_identifier(vec_get::<String>(ids,i),false) { return false; }
+  }
+  return len(ids) > 0;
+}
+
+pub fn sw_valid_generation(inout s: SessionDb, host: str, generation: str) -> bool ! fs, alloc {
+  return sw_identifier(host,false) && sw_count(generation);
+}
+
+pub fn sw_retract_ready(inout s: SessionDb, removed: bool, text: str, revision: str, target: str, ids: Vec<String>) -> i64 ! fs, alloc {
+  if removed { return 0; }
+  if !sw_count(revision) || too_long(text,50000) { return 2; }
+  if len(target) != 0 {
+    for i in 0..len(ids) {
+      if string_eq(target,vec_get::<String>(ids,i)) { return 3; }
+    }
+  }
+  return 1;
+}
+
+pub fn sw_accept_ready(inout s: SessionDb, removed: bool, revision: str) -> i64 ! fs, alloc {
+  if len(revision) != 0 && !sw_count(revision) { return 27; }
+  if removed { return 28; }
+  return 0;
+}
+
+pub fn sw_restore_ready(inout s: SessionDb, session: str, text: str, revision: str) -> i64 ! fs, alloc {
+  if !sw_identifier(session,false) { return 29; }
+  if !sw_count(revision) || too_long(text,50000) { return 16; }
+  return 0;
+}
+
+pub fn sw_masked_tasks(inout s: SessionDb, tasks: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  for i in 0..len(tasks) {
+    if len(out.rows) >= MAX_LEN { out.code = 2; out.value = 18; break; }
+    out.rows = vec_push::<String>(move out.rows,sw_clip(vec_get::<String>(tasks,i),2000,false));
+  }
+  return move out;
+}
+
+
+// Retain recovery data for the 16 most recently deleted conversations.
+pub fn sw_restore_evictions(inout s: SessionDb, ids: Vec<String>) -> i64 ! fs, alloc {
+  if len(ids) <= 16 { return 0; }
+  return len(ids)-16;
+}
+
+pub fn sw_outcome_files(inout s: SessionDb, files: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,files,0,3,"SELECT value,0 FROM json_each(?3) WHERE CASE WHEN substr(value,-8)='.pending' THEN substr(value,1,instr(value,'.json')+4) ELSE value END IN (SELECT ?1||'-'||value||'.json' FROM json_each(?2)) ORDER BY key",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+// Ignore JSON object key order while distinguishing array positions and value types.
+// Most serialized values match, so compare JSON trees only when the source strings differ.
+pub fn sw_same_outcome(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(values) != 2 { out.code = 25; return move out; }
+  if string_eq(vec_get::<String>(values,0),vec_get::<String>(values,1)) { out.value = 1; return move out; }
+  let err: i64 = sw_run(db,values,0,2,"WITH nodes AS (SELECT fullkey,type,atom,1 side FROM json_tree(?1) UNION ALL SELECT fullkey,type,atom,-1 FROM json_tree(?2)) SELECT NULL,NOT EXISTS(SELECT 1 FROM nodes GROUP BY fullkey,type,atom HAVING sum(side)<>0)",true,inout out);
+  out.value = out.decision;
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+// Partial saves from legacy callers include the target and any siblings whose source changed.
+// If any existing id disappears or occurs twice, use the full list to determine deletions.
+pub fn sw_changed_delegations(wanted: str, saved: i64, ids: Vec<String>, texts: Vec<String>, prior: Vec<String>, slots: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  if saved < 0 || len(ids) != len(texts) || len(ids) != len(prior) || len(ids) != len(slots) { return move out; }
+  let mut known: i64 = 0;
+  let mut found: bool = false;
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(ids) {
+    if i >= len(texts) || i >= len(prior) || i >= len(slots) { return move out; }
+    if len(seen) >= MAX_LEN || len(out.rows) >= MAX_LEN || known < 0 || known >= MAX_LEN { return move out; }
+    let added: bool = set_insert::<String>(inout seen,string_from(vec_get::<String>(ids,i)));
+    if !added { return move out; }
+    let target: bool = string_eq(vec_get::<String>(ids,i),wanted);
+    if target { found = true; }
+    if !string_eq(vec_get::<String>(prior,i),"") { known = known+1; }
+    else if !target { return move out; }
+    if !target {
+      if sw_same_print(vec_get::<String>(texts,i),vec_get::<String>(prior,i)) { continue; }
+    }
+    out.rows = vec_push::<String>(move out.rows,string_from(vec_get::<String>(slots,i)));
+  }
+  if found && known == saved { out.value = 1; }
+  return move out;
+}
+
+pub fn sw_dispatch_targets(inout s: SessionDb, ids: Vec<String>, temporary: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  if len(ids) == 0 || len(ids) != len(temporary) { out.code = 33; return move out; }
+  for i in 0..len(ids) {
+    if i >= len(temporary) || !sw_identifier(vec_get::<String>(ids,i),false) { out.code = 33; break; }
+    if len(out.rows) >= MAX_LEN || len(out.temporary) >= MAX_LEN { out.code = 33; break; }
+    if string_eq(vec_get::<String>(temporary,i),"1") {
+      out.temporary = vec_push::<String>(move out.temporary,string_from(vec_get::<String>(ids,i)));
+    } else {
+      out.rows = vec_push::<String>(move out.rows,string_from(vec_get::<String>(ids,i)));
+    }
+  }
+  return move out;
+}
+
+pub fn sw_match_turn(inout s: SessionDb, values: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,values,0,2,"WITH docs AS (SELECT json_array(json(coalesce(?1->'attachments','[]')),json(coalesce(?1->'execution','null'))) a,json_array(json(coalesce(?2->'attachments','[]')),json(CASE WHEN json_type(?1,'$.execution')='object' THEN coalesce(?2->'execution','null') ELSE 'null' END)) b),nodes AS (SELECT fullkey,type,atom,1 side FROM docs,json_tree(a) UNION ALL SELECT fullkey,type,atom,-1 FROM docs,json_tree(b)) SELECT NULL,CASE WHEN ?1='null' OR ?1->>'attemptId' IS NOT ?2->>'attemptId' THEN 0 WHEN ?1->>'prompt' IS NOT ?2->>'prompt' OR ?1->>'createdAt' IS NOT ?2->>'createdAt' OR (nullif(?1->>'engineTurnId','') IS NOT NULL AND ?1->>'engineTurnId' IS NOT ?2->>'engineTurnId') OR EXISTS(SELECT 1 FROM nodes GROUP BY fullkey,type,atom HAVING sum(side)<>0) THEN 2 ELSE 1 END",true,inout out);
+  out.value = out.decision;
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}

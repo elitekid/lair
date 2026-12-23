@@ -1,0 +1,88 @@
+{
+  "ready": {
+    "locked": null,
+    "folders": [
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "linked",
+        "worktree": true
+      }
+    ],
+    "changes": "ok"
+  },
+  "moved": {
+    "locked": "wireWork.lock.folder.missing",
+    "folders": [
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "linked",
+        "worktree": true
+      }
+    ],
+    "changes": {
+      "code": "folder-missing",
+      "key": "wireRequests.service.folderCheckFailed"
+    }
+  },
+  "outside-link": {
+    "locked": "wireWork.lock.folder.moved",
+    "folders": [
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "linked",
+        "worktree": true
+      }
+    ],
+    "changes": {
+      "code": null,
+      "key": "wireRequests.service.folderCheckFailed"
+    }
+  },
+  "restored": {
+    "locked": null,
+    "folders": [
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "linked",
+        "worktree": true
+      }
+    ],
+    "changes": "ok"
+  },
+  "pointer-replaced": {
+    "locked": null,
+    "folders": [
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "main"
+      },
+      {
+        "branch": "replacement",
+        "worktree": true
+      }
+    ],
+    "changes": "ok"
+  }
+}

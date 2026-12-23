@@ -1,0 +1,53 @@
+// Sub-session types and policy limits.
+import type { ApprovalMode, SentFromRoot } from './core-types';
+
+/**
+ * Shared limits for backend checks, UI menus and app instructions. Prevent cycles without limiting depth.
+ * running defaults concurrent children per parent when subSessionRunning is unset. Excess requests wait.
+ * runningMin and runningMax bound configurable concurrency.
+ */
+export const SUB_SESSION_LIMITS = { running: 3, runningMin: 1, runningMax: 8 } as const;
+
+/** Child fields. reportedTurnId tracks the last request reported to the parent for deduplication and startup recovery. */
+export type SessionParent = { sessionId: string; createdAt: string; by: 'ai' | 'user'; reportedTurnId?: string; reportedAt?: string };
+
+export interface SessionParentSummary {
+  /** Parent session ID for children, omitted if the parent is outside the current list. */
+  parentId?: string;
+  /** Parent request that sent the last instruction directly and the child request that received it. */
+  parentTurnId?: string;
+  childTurnId?: string;
+}
+
+export type ChildResultKind = 'done' | 'failed' | 'stopped' | 'unknown';
+
+/** Child result pinned to the parent. id joins delegation IDs in the delivery array. text allows 24,000 characters. */
+export type ChildResult = {
+  id: string;
+  childSessionId: string;
+  childTurnId: string;
+  parentTurnId?: string;
+  childTitle: string;
+  kind: ChildResultKind;
+  text: string;
+  createdAt: string;
+  approval: ApprovalMode;
+  chain: { chainId: string; chainCount: number; root: SentFromRoot };
+  deliveredTurnId?: string;
+  deliveredAt?: string;
+  /** Time the user cancelled or cleared a pending delivery. Exclude it from undelivered counts and startup retries. */
+  droppedAt?: string;
+};
+
+/** 'session-children' state precedence is running, waiting, held, failed for a failed last request, then idle. */
+export type SubSessionChild = {
+  sessionId: string;
+  title: string;
+  state: 'running' | 'waiting' | 'held' | 'idle' | 'failed';
+  lastReportedAt?: string;
+  /** Worktree ID for AI merges of worktree children. */
+  worktreeId?: string;
+};
+
+/** Send character counts instead of body text to the UI. */
+export type ChildResultView = Omit<ChildResult, 'text'> & { chars: number; preview?: string };

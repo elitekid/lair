@@ -1,0 +1,87 @@
+/* About (version, help and advanced details), collapsible data and device information, and the update row.
+   Reuse shared settings cards, rows, toggles and buttons from settings-v2-conversation.css (sp-card cv-card > sp-row, cv-name, cv-desc, toggle, btn btn-ghost).
+   Limit local rules to the logo, update status dot and thin progress bar, disclosure card spacing and selectable text. */
+
+/* Version card first-row logo uses the .start-logo font sized to line height. */
+/* Offset the logo's left padding (86.5/240) to align with other row text. */
+[data-page="data-about"] .about-logo { flex: none; margin-left: -13px; }
+[data-page="data-about"] .about-logo .lair-logo { height: 36px; }
+
+/* Update status dot uses data-tone supplied by update.ts. */
+:is([data-page="data-about"], [data-page="about-device"]) .upd-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sv2-muted); }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-dot[data-tone="ok"] { background: var(--sv2-green); }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-dot[data-tone="busy"] { background: var(--sv2-soft-fg); }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-dot[data-tone="action"] { background: var(--action); }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-dot[data-tone="error"] { background: var(--sv2-danger); }
+
+/* Thin update progress bar shows download percentage or indeterminate movement during verification (.is-wait). */
+:is([data-page="data-about"], [data-page="about-device"]) .upd-bar { flex: 1 0 100%; align-self: stretch; width: 100%; height: 3px; margin: 0; border-radius: 2px; background: var(--sv2-neutral-bg); overflow: hidden; }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-bar[hidden] { display: none; }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-bar > span { background: var(--sv2-green); transition: width .3s ease; }
+:is([data-page="data-about"], [data-page="about-device"]) .upd-bar.is-wait > span { width: 40%; transition: none; animation: upd-bar-wait 1.4s ease-in-out infinite; }
+@keyframes upd-bar-wait { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  :is([data-page="data-about"], [data-page="about-device"]) .upd-bar.is-wait > span { width: 100%; opacity: .5; animation: none; }
+}
+
+/* Inline Details disclosure and hiding outside the disclosure. */
+:is([data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row > .cv-more { flex: 1 0 100%; }
+:is([data-page="data-about"], [data-page="about-device"]) .cv-more[hidden] { display: none; }
+:is([data-page="data-about"], [data-page="about-device"]) .cv-more > .cv-desc { margin: 6px 0 0; white-space: pre-wrap; }
+
+/* Cards inside import and advanced disclosures need spacing only below the heading. */
+:is([data-page="data-backup"], [data-page="data-about"]) .cv-more > .cv-card { margin-top: 10px; }
+:is([data-page="data-backup"], [data-page="data-about"]) .cv-section[hidden] { display: none; }
+
+/* Diagnostics expand in matching card style directly below the card containing Report a Problem. */
+[data-page="data-about"] .upd-diag { margin-top: 12px; }
+[data-page="data-about"] .upd-diag[hidden] { display: none; }
+
+/* Per-version release entries share styling across update highlights, About history and the changes card. */
+.rn-changes { flex: 1 0 100%; min-width: 0; margin-top: 6px; }
+.rn-changes[hidden] { display: none; }
+.rn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.rn-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--sv2-ink); }
+.rn-kind { flex: none; padding: 0; border-radius: 0; background: none; color: var(--sv2-neutral-fg); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.rn-text { min-width: 0; }
+.rn-more { margin-top: 6px; font-size: 12px; }
+
+/* Update history groups by release with version, date, current badge and copy button in each header. */
+.rn-groups { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.rn-groups > .rn-older { align-self: flex-start; margin-top: 0; }
+.rn-group { border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); }
+.rn-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; list-style: none; }
+.rn-group-head::-webkit-details-marker { display: none; }
+.rn-ver { font-weight: 600; color: var(--sv2-ink); }
+.rn-date { font-size: 12px; color: var(--sv2-muted); }
+.rn-now { padding: 0; border-radius: 0; background: none; color: var(--sv2-soft-fg); font-size: 11px; line-height: 18px; }
+.rn-copy { margin-left: auto; flex: none; }
+.rn-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 12px; }
+.rn-section-title { margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--sv2-muted); }
+.rn-body .rn-item, .rn-card-body .rn-item { display: list-item; list-style: disc inside; }
+
+/* Center the post-update changes card on screen. */
+.rn-card { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 950; box-sizing: border-box; width: min(420px, calc(100vw - 32px)); max-height: min(70vh, 520px); display: flex; flex-direction: column; gap: 4px; padding: 16px 18px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); color: var(--sv2-ink); box-shadow: var(--shadow-hard-box, 0 8px 28px rgb(from var(--shadow-user-color) r g b / calc(0.28 * alpha * var(--shadow-k)))); }
+.rn-card-title { font-size: 15px; font-weight: 600; }
+.rn-card-meta { font-size: 12px; color: var(--sv2-muted); }
+.rn-card-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; overflow-y: auto; min-height: 0; }
+.rn-card-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+/* Allow selecting and copying paths and raw errors. */
+.upd-selectable { user-select: text; -webkit-user-select: text; cursor: text; }
+
+#sidebar:has(> #update-ready:not([hidden])) { overflow-y: auto; }
+#update-ready { position: sticky; bottom: 8px; z-index: 1; background: var(--bg-secondary); flex: none; margin: auto 10px 8px; align-self: flex-start; max-width: calc(100% - 20px); padding: 7px 10px; font-size: 12px; line-height: 1.35; color: var(--text-primary); border-radius: 4px; }
+#update-ready[hidden] { display: none; }
+#update-ready:hover { background: var(--bg-hover); }
+body.has-app-update .sv-toc-item[data-page="data-about"] .sv-toc-label::after,
+body.has-device-update .sv-toc-item[data-page="about-device"] .sv-toc-label::after {
+  content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-start: 7px; vertical-align: middle; border-radius: 50%; background: var(--notify);
+}
+#update-notices { position: fixed; z-index: 950; right: 14px; bottom: calc(var(--status-bar-height, 24px) + 14px); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 28px); pointer-events: none; }
+#update-notices .update-notice { position: static; transform: none; padding: 12px 14px; max-width: min(360px, 100%); pointer-events: auto; font-size: 13px; border: 1px solid var(--border); border-radius: 7px; white-space: normal; overflow-wrap: anywhere; }
+.update-notice-head, .update-notice-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-notice-head .icon-btn { margin-left: auto; width: 24px; height: 24px; font-size: 18px; }
+.update-notice-detail { color: var(--text-secondary); margin-top: 4px; font-size: 12px; }
+.update-notice-actions { justify-content: flex-end; margin-top: 12px; }
+.update-notice .btn { padding: 7px 10px; font-size: 12px; border-radius: 4px; line-height: 1.25; }

@@ -1,0 +1,328 @@
+{
+  "steps": [
+    {
+      "step": "enable-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "enable-opencode",
+      "response": {
+        "error": "OpenCode 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "OpenCode"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-grok-sites",
+      "response": {
+        "error": "이 엔진은 웹 검색의 사이트 범위를 지원하지 않습니다. 모델 고르기에서 사이트 범위를 비우거나 웹 검색을 끄거나 다른 엔진을 고르세요.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.webSitesUnsupported"
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-kiro-sites",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-opencode-sites",
+      "response": {
+        "error": "OpenCode 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "OpenCode"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-claude-sites",
+      "response": {
+        "ok": true,
+        "engine": "claude",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-codex-sites",
+      "response": {
+        "ok": true,
+        "engine": "codex",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-grok-off-and-sites",
+      "response": {
+        "ok": true,
+        "engine": "grok",
+        "web": {
+          "off": true,
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-grok-temporary-sites",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-kiro-temporary-sites",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "switch-screen-ko-grok",
+      "response": {
+        "ok": true,
+        "engine": "grok",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send-screen-ko-after-switch-grok",
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        }
+      }
+    },
+    {
+      "step": "switch-screen-ko-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "send-screen-ko-after-switch-kiro",
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-grok-sites",
+      "response": {
+        "error": "이 엔진은 웹 검색의 사이트 범위를 지원하지 않습니다. 모델 고르기에서 사이트 범위를 비우거나 웹 검색을 끄거나 다른 엔진을 고르세요.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.webSitesUnsupported"
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-kiro-sites",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-opencode-sites",
+      "response": {
+        "error": "OpenCode 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "OpenCode"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-claude-sites",
+      "response": {
+        "ok": true,
+        "engine": "claude",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-codex-sites",
+      "response": {
+        "ok": true,
+        "engine": "codex",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-grok-off-and-sites",
+      "response": {
+        "ok": true,
+        "engine": "grok",
+        "web": {
+          "off": true,
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-grok-temporary-sites",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-kiro-temporary-sites",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "switch-screen-en-grok",
+      "response": {
+        "ok": true,
+        "engine": "grok",
+        "web": {
+          "sites": [
+            "example.com"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send-screen-en-after-switch-grok",
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        }
+      }
+    },
+    {
+      "step": "switch-screen-en-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "send-screen-en-after-switch-kiro",
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        }
+      }
+    }
+  ]
+}

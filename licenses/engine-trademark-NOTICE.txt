@@ -1,0 +1,14 @@
+Lair - 엔진 이름·로고 비제휴·상표 고지 / Engine names and logos: trademark and non-affiliation notice
+
+Lair 가 화면에 이름이나 로고를 보여 주는 엔진: Claude Code, Codex, Antigravity, Grok, Kiro, OpenCode, Qwen, Gemini CLI, GitHub Copilot, Cursor.
+Engines whose names or logos Lair shows: Claude Code, Codex, Antigravity, Grok, Kiro, OpenCode, Qwen, Gemini CLI, GitHub Copilot, Cursor.
+
+[한국어]
+Lair는 Anthropic, OpenAI, Google, xAI 등과 제휴하거나 보증받지 않은 독립 프로젝트입니다. 언급된 제품명과 상표는 각 소유자의 것이며 호환 도구를 알리는 데만 쓰입니다.
+
+각 AI 엔진을 쓸 때는 그 제공사의 이용 약관과 사용 정책(예: Anthropic Usage Policy)을 따라야 합니다.
+
+[English]
+Lair is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI, Google, xAI, or any other provider. Product names and trademarks belong to their respective owners and are used only to identify compatible tools.
+
+When using each AI engine, you must follow that provider's terms and usage policy (for example, the Anthropic Usage Policy).

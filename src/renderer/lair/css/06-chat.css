@@ -1,0 +1,3017 @@
+/* Chat Container */
+.chat-container {
+  flex: 1;
+  overflow-y: auto;
+  /* Keep vertical scrolling automatic but explicitly hide horizontal
+     overflow. Otherwise visible horizontal overflow computes to auto,
+     letting trackpad or wheel gestures scroll past the left edge when
+     streaming tokens or tool cards temporarily exceed the width. With
+     automatic vertical scrolling, clip would also compute to hidden. */
+  overflow-x: hidden;
+  padding: var(--space-4);
+  /* Scroll instantly because StreamHandler.render() calls scrollToBottom
+     every frame. Smooth scrolling would lag behind growing content. The
+     floating button requests smooth scrolling separately for deliberate jumps. */
+  scroll-behavior: auto;
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Messages */
+.message {
+  display: flex;
+  gap: var(--space-3);
+  max-width: 100%;
+  animation: fadeIn 0.2s ease;
+}
+
+/* Suppress fadeIn when reattaching the host during splits or reparenting to
+   prevent a full flash. New messages fade in normally once the class is removed. */
+.pane-reparenting .message {
+  animation: none !important;
+}
+
+/* Suppress fadeIn throughout session loading, renderChat and restore-chat.
+   pane-reparenting covers only the tree move, when no messages exist. After removal,
+   new messages fade in while existing ones retain their inline animation override. */
+.pane-restoring .message {
+  animation: none !important;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.message.user {
+  flex-direction: row-reverse;
+  align-items: flex-end; /* Align .msg-time with the bottom of the bubble. */
+}
+
+/* Right-aligned user bubbles (.message.user in reverse row order) and flat
+   full-width assistant messages already distinguish roles without You or C avatars. */
+
+.message-content {
+  max-width: 80%;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  line-height: 1.6;
+  font-size: 0.92rem;
+  word-break: break-word;
+  overflow-wrap: anywhere; /* Prevent horizontal overflow from long URLs, paths and hashes. */
+}
+
+/* Isolate reflow only for streaming assistant bubbles marked aria-busy so replacing innerHTML on each
+   tick avoids recalculating layout for earlier messages, the sidebar and panels. Omit size containment
+   to preserve automatic growth and scrollHeight anchoring. Clearing aria-busy ends containment. */
+.message.assistant[aria-busy="true"] .message-content {
+  contain: content;
+}
+
+.message.user .message-content {
+  background: var(--user-bubble);
+  border-bottom-right-radius: 4px;
+  white-space: pre-wrap; /* Preserve user line breaks in plain text escaped by escapeHtml. */
+}
+
+/* Queued and delivering questions correspond to queue chips. Distinguish them
+   from sent messages so they do not look duplicated. .queued-pending marks
+   later pending items and .queued-delivering marks the delivered head item. */
+.message.user.queued-pending .message-content,
+.message.user.queued-delivering .message-content {
+  opacity: 0.6;
+  border: 1px dashed var(--border);
+}
+
+.message.user.queued-pending .message-content::after,
+.message.user.queued-delivering .message-content::after {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  text-align: right;
+  opacity: 0.85;
+}
+
+.message.user.queued-pending .message-content::after {
+  content: '대기 중';
+}
+
+.message.user.queued-delivering .message-content::after {
+  content: '전달 중';
+}
+
+.message.assistant .message-body {
+  /* At 1280px, roughly 140 characters per line is twice the readable 65–72. Cap message-body
+     at 48rem (about 768px, like Claude.ai and ChatGPT) to align progress, tool logs
+     and actions. Keep message-content at full width and scroll long code internally. */
+  max-width: 48rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.message.assistant .message-body .message-content {
+  max-width: 100%;
+}
+
+/* Use flat full-width assistant replies as in Claude.ai. Reserve bubbles for user messages. */
+.message.assistant .message-content {
+  background: transparent;
+  border: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* Assistant hover actions for copying and retrying */
+.message-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.message.assistant:hover .message-actions,
+.message-actions:focus-within {
+  opacity: 1;
+}
+
+/* Suggested replies above the composer. Tab focuses the first chip. Enter or a click sends immediately. */
+/* Reserve space above convo-bar so chips never cover the conversation.
+   Use one row of equal 1fr columns to avoid orphan chips. Wrap and
+   vertically center long prompts in equal-height cells. Light
+   backgrounds and shadows lift chips visually. Stack at 720px or less. */
+/* Query the wrapper’s actual column width so opening a split
+   file viewer can trigger stacking even in a wide window. */
+.next-suggest-wrap { container-type: inline-size; }
+.next-suggest-strip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+  padding: 12px 16px 6px;
+}
+@container (max-width: 720px) {
+  .next-suggest-strip {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: 1fr;   /* Stack full-width chips in narrow columns to avoid orphans. */
+  }
+}
+.next-suggest-strip.hidden { display: none; }
+.next-suggestion-chip {
+  /* Fill the composer evenly edge to edge without left or center clustering. Leave width
+     uncapped on wide screens and use minimum widths to trigger wrapping on narrow screens. */
+  min-width: 0;              /* Let long prompts wrap inside grid cells to prevent overflow. */
+  display: flex;
+  align-items: center;       /* Center text vertically even when a sibling wraps and increases row height. */
+  justify-content: center;
+  padding: 9px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-tertiary);            /* Slightly lighter than the secondary input surface to suggest elevation */
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28); /* Use a subtle shadow without darkening the conversation behind it. */
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-family: inherit;
+  line-height: 1.3;
+  white-space: normal;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.next-suggestion-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+/* Use focus blue for both ring and border on Tab focus. Match the hover background intensity
+   because the change from 0.12 to 0.16 was imperceptible. Distinguish states by color alone. */
+.next-suggestion-chip:focus-visible {
+  outline: none;
+  border-color: var(--focus-ring);
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.12);
+  box-shadow: 0 0 0 3px rgba(var(--focus-rgb), 0.30);
+}
+
+.msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  min-height: 26px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.msg-action-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border-color: var(--accent-active);
+}
+
+/* Show dates and times in the conversation as well as the
+   sidebar. _dateDividerHtml and _timeHtml build date
+   dividers and per-message times from message timestamps. */
+.date-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 4px;
+  color: var(--text-tertiary, var(--text-secondary));
+  font-size: 0.72rem;
+  user-select: none;
+}
+.date-divider::before,
+.date-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.date-divider span {
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.msg-time {
+  flex-shrink: 0;
+  font-size: 0.66rem;
+  color: var(--text-tertiary, var(--text-secondary));
+  opacity: 0.6;
+  user-select: none;
+  white-space: nowrap;
+}
+.message.assistant .msg-time {
+  padding-top: 2px;    /* One line below the body and above actions */
+}
+.message.user .msg-time {
+  padding-bottom: 3px; /* Align with the bubble bottom using the user row’s end alignment. */
+}
+
+/* Tool Call Log */
+.tool-log-wrapper {
+  display: none;
+  font-size: 0.8rem;
+}
+
+.tool-log-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+.tool-log-toggle:hover {
+  background: var(--bg-primary);
+}
+
+.tool-log-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tool-log-icon svg { width: 14px; height: 14px; }
+
+.tool-log-wrapper:not(.finished) .tool-log-icon {
+  color: var(--accent-active);
+  animation: spin 1s linear infinite;
+}
+
+.tool-log-wrapper.finished .tool-log-icon {
+  color: var(--success);
+}
+
+.tool-log-summary {
+  flex: 1;
+  color: var(--text-secondary);
+  /* Truncate long tool inputs such as Bash commands to a single summary line. */
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-log-chevron {
+  color: var(--text-secondary);
+  transition: transform 0.15s;
+}
+
+.tool-log-wrapper.open .tool-log-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-log {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+/* Keep .tl-note narration in the reading flow when collapsed. Fold
+   only .tool-item rows into the header. Opening restores raw tool
+   calls between notes in chronological order for review and replay.
+   Collapse older tool-only groups entirely to avoid empty space. */
+.tool-log-wrapper:not(.open):not(:has(.tl-note)) .tool-log { display: none; }
+.tool-log-wrapper:not(.open) .tool-item { display: none; }
+
+/* Hide the toggle for narration-only turns because there are no tool rows to expand. */
+.tool-log-wrapper:not(:has(.tool-item)) .tool-log-toggle { display: none; }
+
+/* Use CSS for consistent disclosure during streaming, rerenders and
+   revisits. Show only the chip by default. Clicking it reveals narration
+   (.notes-open), then the inner toggle reveals raw tool rows (.open). */
+.tl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  align-self: flex-start; /* Size the pill to its content inside the message-body flex column. */
+  max-width: min(100%, 28rem); /* Keep long chip status text from shifting the layout. */
+  min-width: 0;
+}
+.tl-chip:hover { background: var(--bg-primary); }
+.tl-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.tl-chip-icon { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.tl-chip-icon svg { width: 14px; height: 14px; }
+.tool-log-wrapper:not(.finished) .tl-chip-icon { color: var(--accent-active); animation: spin 1s linear infinite; }
+.tool-log-wrapper.finished .tl-chip-icon { color: var(--success); }
+/* Truncate live tool names, inputs and progress steps. Keep full text in title. */
+.tl-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tl-chip-chevron { color: var(--text-tertiary); transition: transform 0.15s; flex: none; }
+.tool-log-wrapper.notes-open .tl-chip-chevron { transform: rotate(90deg); }
+/* Public explanations stay readable when collapsed. The chip controls only tool details. */
+.tool-log-wrapper:not(.notes-open) .tool-log-toggle,
+.tool-log-wrapper:not(.notes-open):not(:has(.tl-narration)) .tool-log { display: none; }
+.tool-log-wrapper:not(.notes-open) .tl-progress { display: none; }
+
+/* Limit expanded live logs and scroll internally so many tools cannot displace
+   the body or input. _followToolLog follows the bottom to show the latest row.
+   Finished logs default to the collapsed chip, so the limit rarely matters there. */
+.tool-log-wrapper:not(.finished):not(:has(.tl-narration)) .tool-log {
+  max-height: 11rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Disable shrinking in the height-limited .tool-log flex column.
+   Otherwise many rows compress to a few pixels and text
+   overlaps. Keep natural row heights and scroll the overflow. */
+.tool-log > * { flex: none; }
+
+/* After a tool boundary, keep the previous narration in the body to
+   prevent a gap and hide its duplicate note. Removing tl-note-tail
+   reveals the note when new narration replaces the body or the turn ends. */
+.tl-note-tail { display: none; }
+
+/* Let the streaming body grow downward. Final replies also stream through aria-busy,
+   where a bottom-anchored 12em clamp caused jumps on each new line and broke
+   autoscroll by preventing page growth. Moving earlier narration to notes, limiting
+   width to 48rem and keeping replies concise already control text density. */
+
+.tool-item {
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+/* Always show named workflow and skill calls above the reply. Action
+   cards sit outside .tool-log and remain visible when it collapses. */
+.action-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.action-card {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-active);
+  background: var(--bg-secondary);
+}
+.action-card .ac-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.action-card .ac-icon { flex-shrink: 0; display: inline-flex; align-items: center; color: var(--accent-active); }
+.action-card .ac-icon svg { width: 18px; height: 18px; }
+.action-card.done .ac-icon { color: var(--success); }
+.action-card.error .ac-icon { color: var(--danger); }
+/* Use semantic colors for progress counts with circle-notch while running and check when complete. */
+.action-card .ac-group-prog, .si-wf-prog { display: inline-flex; align-items: center; gap: 8px; }
+.ac-prog { display: inline-flex; align-items: center; gap: 2px; }
+.ac-prog-run { color: var(--accent-active); }
+.ac-prog-done { color: var(--success); }
+/* Align inline status icons to the baseline in action cards and the activity layer. */
+.ac-group-prog svg, .ac-prog svg, .si-wf-prog svg, .si-step-icon svg { vertical-align: -0.15em; }
+.si-wf-name svg { vertical-align: -0.18em; }
+.action-card .ac-name {
+  font-weight: 600;
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.action-card .ac-status {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--accent-active);
+}
+.action-card.running .ac-status::before {
+  content: '';
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 4px;
+  vertical-align: -0.14em;
+  background: currentColor;
+  -webkit-mask: url(/icons/ui/circle-notch.svg) center / contain no-repeat;
+  mask: url(/icons/ui/circle-notch.svg) center / contain no-repeat;
+  animation: spin 1s linear infinite;
+}
+.action-card .ac-desc {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.action-card .ac-phases {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.action-card .ac-phase {
+  font-size: 0.7rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+}
+/* Progress by role group */
+.action-card .ac-groups {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.action-card .ac-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.74rem;
+}
+.action-card .ac-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.action-card .ac-group-prog {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.action-card .ac-more {
+  color: var(--text-tertiary);
+  font-size: 0.72rem;
+}
+.action-card.done {
+  border-color: var(--success);
+}
+.action-card.done .ac-status {
+  color: var(--success);
+}
+
+.tool-item-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tool-item-header:hover {
+  background: var(--bg-primary);
+}
+
+.tool-item-icon {
+  width: 16px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tool-item-icon svg { width: 14px; height: 14px; }
+
+.tool-item.running .tool-item-icon {
+  color: var(--accent-active);
+  animation: spin 1s linear infinite;
+}
+
+.tool-item.done .tool-item-icon {
+  color: var(--success);
+}
+
+.tool-item.error .tool-item-icon {
+  color: var(--danger);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.tool-item-label {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.tool-item-input {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.tool-item-chevron {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  transition: transform 0.15s;
+  flex-shrink: 0;
+}
+
+/* Narration rows separate explanations at tool boundaries. Keep them light and borderless
+   to distinguish them from bordered .tool-item cards. Show the first line until tapped. */
+.tl-note {
+  border-radius: 6px;
+  overflow: hidden;
+}
+.tl-narration {
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  line-height: 1.6;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.tl-narration > :first-child { margin-top: 0; }
+.tl-narration > :last-child { margin-bottom: 0; }
+.tl-note-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+}
+.tl-note-line:hover {
+  background: var(--bg-primary);
+}
+/* Disable the toggle for single-line narration because the preview already shows the full text. */
+.tl-note-flat { cursor: default; }
+.tl-note-flat:hover { background: transparent; }
+.tl-note-icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.tl-note-icon svg { width: 14px; height: 14px; }
+.tl-note-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  overflow: hidden;
+  /* Use one element for the truncated first line and the full .open text so
+     both start beside the speech icon without wrapping below it or overlapping. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.tl-note.open .tl-note-text {
+  -webkit-line-clamp: unset;
+}
+.tl-note.open .tl-note-line {
+  align-items: flex-start; /* Align the speech icon and toggle with the first line of expanded text. */
+}
+.tl-note.open .tool-item-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-item.expanded .tool-item-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-item-body {
+  display: none;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border);
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.tool-item.expanded .tool-item-body {
+  display: block;
+}
+
+/* File attachments in messages */
+.message-attachment {
+  margin-top: 8px;
+  padding: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+
+.message-attachment img {
+  max-width: 100%;
+  max-height: 300px;
+  border-radius: 6px;
+  margin-top: 4px;
+}
+
+.message-attachment a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+/* Markdown Content */
+.message-content p {
+  margin-bottom: 8px;
+}
+
+.message-content p:last-child {
+  margin-bottom: 0;
+}
+
+/* Browser defaults of 2em for h1 and 1.5em for h2 overwhelm
+   chat replies. Use relative em sizes 10–30% above the
+   0.92rem body and reduce heading margins for even spacing. */
+.message-content h1,
+.message-content h2,
+.message-content h3,
+.message-content h4,
+.message-content h5,
+.message-content h6 {
+  font-weight: 650;
+  line-height: 1.3;
+  margin: 0.85em 0 0.35em;
+}
+.message-content h1 { font-size: 1.3em; }
+.message-content h2 { font-size: 1.15em; }
+.message-content h3 { font-size: 1.02em; }
+.message-content h4,
+.message-content h5,
+.message-content h6 { font-size: 0.95em; color: var(--text-secondary); }
+/* Remove the first child’s top margin to avoid a gap at the top of the bubble. */
+.message-content > :first-child { margin-top: 0; }
+.message-content hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1em 0;
+}
+
+.message-content pre {
+  background: var(--bg-tertiary); /* Use the tertiary background for contrast. The primary matches the container and leaves only the border visible. */
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.message-content pre code {
+  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  background: none;
+  padding: 0;
+}
+
+.message-content code {
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: 0.85rem;
+  background: rgba(110, 118, 129, 0.2);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.message-content ul, .message-content ol {
+  padding-left: 20px;
+  margin: 8px 0;
+}
+
+.message-content li {
+  margin: 6px 0; /* Space list items vertically to avoid crowding. */
+}
+
+.message-content a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+.message-content a:hover {
+  text-decoration: underline;
+}
+
+.message-content blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 12px;
+  color: var(--text-secondary);
+  margin: 8px 0;
+}
+
+.message-content table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  width: 100%;
+}
+
+.message-content th, .message-content td {
+  border: 1px solid var(--border);
+  padding: 6px 12px;
+  text-align: left;
+}
+
+.message-content th {
+  background: var(--bg-tertiary);
+}
+
+/* Recording video in messages */
+.message-recording {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--media-bg);
+}
+
+.message-recording .recording-label {
+  padding: 6px 12px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.recording-expand {
+  color: var(--accent-active);
+  cursor: pointer;
+  font-size: 0.7rem;
+}
+
+.recording-expand:hover {
+  text-decoration: underline;
+}
+
+.message-recording video {
+  width: 100%;
+  max-height: 300px;
+  display: block;
+  background: var(--media-bg);
+}
+
+/* Keep the code language and line header visible so mobile users can reach Copy without hovering. */
+.code-block-wrapper {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-tertiary);
+}
+
+.code-block-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.68rem;
+  line-height: 1.4;
+}
+
+.code-block-header .code-lang {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.code-block-header .code-lines {
+  color: var(--text-tertiary);
+}
+
+.copy-btn {
+  margin-left: auto;
+  padding: 4px 10px;
+  min-height: 26px; /* Enlarge the touch target beyond the 8px icon. */
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.copy-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border-color: var(--accent-active);
+}
+
+.copy-btn.copied {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+/* Keep the inner pre flush because the wrapper owns the border and rounded corners. */
+.code-block-wrapper pre {
+  border: none;
+  border-radius: 0;
+  margin: 0;
+}
+
+/* Streaming indicator and live agent activity layer */
+.streaming-indicator {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.streaming-indicator.hidden {
+  display: none;
+}
+
+.si-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.streaming-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Show process details only in the bubble timeline card. Replace the separate
+   indicator trail with one status line for spinner, label, elapsed time and restart. */
+
+.dot-pulse {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.dot-pulse::before,
+.dot-pulse > span,
+.dot-pulse::after {
+  content: '';
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-active);
+  animation: pulse 1.4s infinite ease-in-out;
+}
+
+.dot-pulse::before { animation-delay: 0s; }
+.dot-pulse > span { animation-delay: 0.2s; }
+.dot-pulse::after { animation-delay: 0.4s; }
+
+@keyframes pulse {
+  0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1); }
+}
+
+/* File Preview */
+.file-preview {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.file-preview.hidden {
+  display: none;
+}
+
+.file-preview-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+
+.file-preview-item .remove-file {
+  cursor: pointer;
+  color: var(--danger);
+  border: none;
+  background: none;
+  font-size: 1rem;
+  padding: 0 2px;
+}
+
+/* Audio attachment transcription status chip */
+.file-preview-status {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-secondary, rgba(127,127,127,0.15));
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.file-preview-status.status-transcribing { color: var(--accent, #4a9eff); }
+.file-preview-status.status-ready { color: var(--success, #3fb950); }
+.file-preview-status.status-error { color: var(--danger, #f85149); }
+
+/* Place the queue held after stopping just above message-queue in the same bottom strip. */
+.held-queue-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px dashed var(--border);
+  background: var(--bg-tertiary);
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+.pane-host > .held-queue-bar {
+  flex-shrink: 0;
+}
+.held-queue-bar.hidden {
+  display: none;
+}
+.held-queue-bar .held-queue-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.held-queue-bar .held-queue-resume,
+.held-queue-bar .held-queue-clear {
+  flex-shrink: 0;
+  cursor: pointer;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.held-queue-bar .held-queue-resume:hover,
+.held-queue-bar .held-queue-clear:hover {
+  background: var(--bg-hover);
+}
+.held-queue-bar .held-queue-resume {
+  border-color: var(--accent-active);
+  color: var(--accent-active);
+}
+.held-queue-bar .held-queue-clear {
+  color: var(--danger);
+}
+
+/* Message Queue (CLI-like enqueue while streaming) — pane-local [data-role=message-queue] */
+.message-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-top: 1px dashed var(--border);
+}
+/* Keep in flow at the pane bottom after chat-container and before next-suggest-wrap. Prevent shrinking in the flex column. */
+.pane-host > .message-queue {
+  flex-shrink: 0;
+}
+
+.message-queue.hidden {
+  display: none;
+}
+
+.message-queue .queue-header {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+
+.message-queue .queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+
+.message-queue .queue-item-num {
+  font-family: var(--font-mono);
+  color: var(--accent-active);
+  flex-shrink: 0;
+}
+
+.message-queue .queue-item-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.message-queue .queue-item-wait {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.message-queue .queue-item-files {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--accent-active);
+}
+
+.message-queue .queue-item-cancel {
+  cursor: pointer;
+  color: var(--danger, #e34);
+  border: none;
+  background: none;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.message-queue .queue-item-cancel:hover {
+  opacity: 0.7;
+}
+
+/* Reserve space for the delegation tray between .chat-container and
+   .next-suggest-wrap so it never covers chat. Prevent flex shrinkage
+   and limit expanded height with internal scrolling. Full pane width
+   needs no floating button offsets or :has positioning constants.
+   Distinguish it from streaming with an opaque background, a left
+   accent stripe and only a small pulsing status dot. Query the tray’s
+   own width to simplify rows per pane, as with .next-suggest-wrap. */
+.pane-host > .deleg-tray {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  /* Match the suggestion strip’s 12/16/6 padding. */
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  max-height: 40%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  box-shadow: var(--shadow-md);
+  /* Query each pane’s tray width independently of the window. */
+  container-type: inline-size;
+}
+
+.pane-host > .deleg-tray.hidden {
+  display: none;
+}
+
+/* Use engine color only on the left stripe of each row and detail group. Keep backgrounds and text neutral. */
+.deleg-tray-item {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-left: var(--space-1) solid var(--deleg-engine, var(--accent));
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.deleg-tray-item[data-engine="claude"] { --deleg-engine: var(--engine-claude); }
+.deleg-tray-item[data-engine="codex"] { --deleg-engine: var(--engine-codex); }
+.deleg-tray-item[data-engine="grok"] { --deleg-engine: var(--engine-grok); }
+.deleg-tray-item[data-engine="kiro"] { --deleg-engine: var(--engine-kiro); }
+.deleg-tray-item[data-engine="gemini"] { --deleg-engine: var(--engine-gemini); }
+.deleg-tray-item[data-engine="unknown"] { --deleg-engine: var(--engine-unknown); }
+
+.deleg-tray-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  min-height: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.deleg-tray-row:hover {
+  background: var(--bg-hover);
+}
+
+.deleg-tray-row:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: calc(var(--space-1) * -1);
+}
+
+.deleg-tray-running {
+  position: relative;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-active);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-active) 35%, transparent);
+  animation: deleg-tray-running 1.5s ease-in-out infinite;
+}
+
+@keyframes deleg-tray-running {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.88);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-active) 30%, transparent);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+.deleg-tray-mode {
+  flex-shrink: 0;
+  color: var(--accent-active);
+  font-weight: 600;
+}
+
+.deleg-tray-engine {
+  flex-shrink: 0;
+  max-width: 46%;
+  padding: 1px var(--space-1);
+  border: 1px solid color-mix(in srgb, var(--deleg-engine, var(--accent)) 45%, var(--border));
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--deleg-engine, var(--text-tertiary));
+  font-family: var(--font-mono);
+  font-size: calc(var(--text-xs) - 1px);
+  background: color-mix(in srgb, var(--deleg-engine, var(--accent)) 8%, transparent);
+}
+
+.deleg-tray-brief {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.deleg-tray-elapsed {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Show caution at 180 seconds and stronger emphasis at 420. Toggle classes only and use tokens for colors. */
+.deleg-tray-elapsed.is-warn {
+  color: var(--warn);
+}
+
+.deleg-tray-elapsed.is-hot {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.deleg-tray-more {
+  align-self: flex-start;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  background: none;
+  color: var(--link);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.deleg-tray-more:hover {
+  color: var(--text-primary);
+}
+
+/* Expanded details omit session labels and navigation. Preserve
+   line breaks in long briefs and scroll only the brief field.
+   Keep its height limit low enough to fit the tray’s 40% cap. */
+.deleg-tray-detail {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  padding-left: var(--space-3);
+  border-top: 1px solid var(--border);
+  overflow-x: hidden;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.deleg-tray-detail-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  min-width: 0;
+}
+
+.deleg-tray-detail-label {
+  flex-shrink: 0;
+  min-width: calc(var(--space-6) + var(--space-2));
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.deleg-tray-detail-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.deleg-tray-detail-brief {
+  display: block;
+  white-space: pre-wrap;
+  /* Six 32px spacing units give about 192px. Scroll multiple expanded rows within the tray’s 40% limit. */
+  max-height: calc(var(--space-6) * 6);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Adapt to measured tray width. At 380px or less, move the
+   brief below to preserve engine and status. At 270px or less,
+   shrink the engine badge to retain mode and elapsed time,
+   and stack detail labels above values to prevent overlap. */
+@container (max-width: 380px) {
+  .deleg-tray-row {
+    flex-wrap: wrap;
+  }
+  .deleg-tray-brief {
+    order: 5;
+    flex-basis: 100%;
+    padding-left: calc(8px + var(--space-2));
+  }
+}
+
+@container (max-width: 270px) {
+  .deleg-tray-elapsed {
+    margin-left: auto;
+  }
+  .deleg-tray-engine {
+    max-width: 52%;
+  }
+  .deleg-tray-detail-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+  .deleg-tray-detail-label {
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deleg-tray-running {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+/* Work activity tray alongside the delegation tray, without pulsing */
+.pane-host > .work-tray,
+.work-tray-global {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  max-height: 40%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  box-shadow: var(--shadow-md);
+  container-type: inline-size;
+}
+
+.pane-host > .work-tray.hidden,
+.work-tray-global.hidden {
+  display: none;
+}
+
+.work-tray-item {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-left: var(--space-1) solid var(--work-kind, var(--accent));
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.work-tray-item[data-work-kind="bg"] { --work-kind: var(--work-kind-bg); }
+.work-tray-item[data-work-kind="media"],
+.work-tray-item[data-work-kind="media-script"] { --work-kind: var(--work-kind-media); }
+.work-tray-item[data-work-kind="docs"] { --work-kind: var(--work-kind-docs); }
+.work-tray-item[data-work-kind="cron"] { --work-kind: var(--work-kind-cron); }
+.work-tray-item[data-work-kind="pc"] { --work-kind: var(--work-kind-pc); }
+
+.work-tray-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  min-height: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.work-tray-row:hover {
+  background: var(--bg-hover);
+}
+
+.work-tray-row:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: calc(var(--space-1) * -1);
+}
+
+.work-tray-kind {
+  flex-shrink: 0;
+  padding: 0 var(--space-1);
+  border: 1px solid color-mix(in srgb, var(--work-kind, var(--accent)) 45%, var(--border));
+  border-radius: var(--radius-pill);
+  color: var(--work-kind, var(--accent-active));
+  font-weight: 600;
+  background: color-mix(in srgb, var(--work-kind, var(--accent)) 12%, transparent);
+}
+
+.work-tray-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.work-tray-queued {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.work-tray-elapsed {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.work-tray-more {
+  align-self: flex-start;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  background: none;
+  color: var(--link);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.work-tray-more:hover {
+  color: var(--text-primary);
+}
+
+.work-tray-detail {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  padding-left: var(--space-3);
+  border-top: 1px solid var(--border);
+  overflow-x: hidden;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.work-tray-detail-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  min-width: 0;
+}
+
+.work-tray-detail-label {
+  flex-shrink: 0;
+  min-width: calc(var(--space-6) + var(--space-2));
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.work-tray-detail-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.work-tray-detail-pre {
+  display: block;
+  white-space: pre-wrap;
+  max-height: calc(var(--space-6) * 6);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+@container (max-width: 380px) {
+  .work-tray-row {
+    flex-wrap: wrap;
+  }
+  .work-tray-label {
+    order: 5;
+    flex-basis: 100%;
+    padding-left: calc(var(--space-2) + var(--space-2));
+  }
+}
+
+@container (max-width: 270px) {
+  .work-tray-elapsed {
+    margin-left: auto;
+  }
+  .work-tray-detail-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+  .work-tray-detail-label {
+    min-width: 0;
+  }
+}
+
+/* Input Area */
+#input-area {
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.input-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 8px 16px;
+  transition: border-color 0.2s;
+  position: relative; /* anchor for #skills-popover */
+}
+
+/* --- Skills launcher popover --- */
+.skills-popover {
+  position: absolute;
+  bottom: 100%;
+  left: 8px;
+  right: auto;
+  width: min(680px, calc(100% - 16px));
+  margin-bottom: 8px;
+  max-height: min(480px, calc(100vh - 140px));
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  /* Remove padding so rows cannot show through a gap above the
+     sticky bar. Apply insets inside .skills-bars and .skills-rows. */
+  padding: 0;
+  z-index: 50;
+}
+.skills-popover:not(.hidden) {
+  transform-origin: left bottom;
+  animation: skills-popover-in 140ms ease-out;
+}
+@keyframes skills-popover-in {
+  from { opacity: 0; transform: translateY(5px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.skills-rows {
+  position: relative;
+  z-index: 0;
+  padding: 6px;
+  border-top: 1px solid var(--border);
+}
+.skills-popover.hidden { display: none; }
+.skills-popover:focus { outline: none; }
+/* Never use .skill-row for command group headers because it breaks keyboard navigation. */
+.skill-group-header {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 8px 10px 4px;
+  letter-spacing: 0.02em;
+  user-select: none;
+  pointer-events: none;
+}
+.skill-group-header:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.skill-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.skill-row:hover,
+.skill-row[aria-selected="true"] { background: var(--bg-tertiary); }
+.skill-row:focus { outline: none; background: var(--bg-tertiary); }
+.skill-icon { font-size: 1.05rem; flex-shrink: 0; width: 20px; text-align: center; }
+.skill-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.skill-label { font-size: 0.85rem; font-weight: 600; }
+.skill-desc {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skill-meta { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.skill-cmd {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.skill-need {
+  font-size: 0.62rem;
+  color: var(--accent-active);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .skill-row { padding: 11px 10px; }
+  .skill-desc, .skill-cmd { display: none; }
+}
+
+/* Keep the lightning button for commands only. The adjacent card shows just
+   the current main model and reasoning effort and opens full model settings. */
+.skills-trigger {
+  flex: 0 0 auto;
+}
+.composer-model-trigger {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 0;
+  max-width: min(32%, 190px);
+  height: 34px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+.composer-model-trigger:hover,
+.composer-model-trigger[aria-expanded="true"] {
+  border-color: var(--accent-active);
+  background: var(--bg-primary);
+}
+.composer-model-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-active) 30%, transparent);
+}
+.composer-model-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  gap: 6px;
+  width: 100%;
+}
+.composer-model-item {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+  white-space: nowrap;
+}
+.composer-model-item .composer-model-name {
+  flex: 1 1 auto;
+}
+.composer-model-role {
+  display: none;
+}
+.composer-model-engine {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 0.66rem;
+}
+/* Insert a short account label between engine and model only with at least two connected accounts for the engine. */
+.composer-model-acct {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 0.62rem;
+  max-width: 4.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-model-acct[hidden] {
+  display: none !important;
+}
+.composer-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+.composer-model-effort {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--accent-active);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+@media (max-width: 900px) {
+  .composer-model-trigger {
+    max-width: min(34%, 180px);
+  }
+  .composer-model-engine { display: none; }
+}
+
+@media (max-width: 640px) {
+  .input-wrapper { gap: 5px; padding-inline: 8px; margin-inline: 8px; }
+  .composer-model-trigger {
+    max-width: 38%;
+    padding-inline: 6px;
+  }
+  .composer-model-summary { gap: 4px; }
+  .composer-model-item { gap: 3px; }
+  .composer-model-name { font-size: 0.66rem; }
+  .composer-model-effort { padding-inline: 4px; font-size: 0.58rem; }
+}
+
+/* --- Model + Effort segmented controls, pinned at the top of the ⚡ popover --- */
+/* Stick only .skills-bars to the top so both headers stay
+   together. Separate sticky headers at the same offset
+   let .skills-effort cover .skills-model while scrolling.
+   Remove popover padding to close the 4–5px gap above
+   the sticky wrapper where rows showed through beyond
+   its background. Inset the bars and rows internally. */
+.skills-bars {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  background: var(--bg-secondary);
+  padding: 8px;
+}
+.skills-effort,
+.skills-model {
+  padding: 8px;
+  margin-bottom: 0;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.skills-effort {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+}
+.skills-effort-context {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.skills-effort-model {
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: 0.64rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skills-effort-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.skills-effort.hidden { display: none; }
+.skills-model.hidden { display: none; }
+.skills-model {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-width: 0;
+}
+.skills-model-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.skills-model-heading .se-cap {
+  flex: 0 0 auto;
+  min-width: 2rem;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.skills-model-current {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 0.64rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.skills-transition-status {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.64rem;
+  line-height: 1.35;
+}
+.skills-transition-status[hidden] {
+  display: none;
+}
+.skills-transition-status .sts-line {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.msg-model-change {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+}
+.skills-engine-tabs,
+.skills-account-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+}
+/* Account segments follow the four-column engine tab layout, usually with just two columns. */
+.skills-account-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.skills-engine-tab,
+.skills-account-tab {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 0.68rem;
+  font-weight: 650;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+/* Account chips show a name and brief usage percentage. Keep action and status fills off the background. Only numbers use status tokens. */
+.skills-account-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.skills-account-tab .skills-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skills-account-tab .skills-account-pct {
+  flex: 0 0 auto;
+  font-size: 0.6rem;
+  font-weight: 700;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+/* Use tokens without hex literals for normal (0–79), caution (80–89) and danger (90+). */
+.skills-account-tab .skills-account-pct-ok { color: var(--success); }
+.skills-account-tab .skills-account-pct-warn { color: var(--warn); }
+.skills-account-tab .skills-account-pct-danger { color: var(--danger); }
+.skills-engine-tab:hover,
+.skills-account-tab:hover:not(:disabled) {
+  color: var(--accent-active);
+  background: var(--bg-tertiary);
+}
+.skills-engine-tab.active,
+.skills-account-tab.active {
+  color: var(--accent-active);
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.skills-account-tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.skills-model-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  min-width: 0;
+  gap: 4px;
+  max-height: 108px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 1px 2px 1px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}
+.skills-model-options .se-opt {
+  width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg-secondary);
+}
+.skills-model-select-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+}
+.skills-model-select {
+  width: 100%;
+  min-width: 0;
+  height: 29px;
+  padding: 3px 27px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+.skills-model-select:focus {
+  outline: none;
+  border-color: var(--accent-active);
+}
+.skills-model-count {
+  color: var(--text-tertiary);
+  font-size: 0.62rem;
+  white-space: nowrap;
+}
+.skills-agent-mode {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+}
+.skills-agent-mode.hidden { display: none; }
+.skills-agent-mode .sam-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.skills-agent-mode.mode-external .sam-badge {
+  color: var(--accent-active);
+  border-color: var(--accent-active);
+}
+.skills-agent-mode .sam-route {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skills-agent-mode .sam-pending {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+.skills-delegation-select {
+  min-width: 0;
+  max-width: 9.5rem;
+  padding: 3px 22px 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+}
+/* When both children are hidden, as in slash mode, the wrapper collapses to zero height without leaving an empty sticky strip. */
+.se-cap { font-size: 0.68rem; color: var(--text-secondary); margin-right: 2px; }
+.se-opt {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.se-opt:hover:not(:disabled):not(.exhausted) { color: var(--accent-active); border-color: var(--accent-active); }
+.se-opt.active {
+  color: var(--accent-active);
+  border-color: var(--accent-active);
+  background: var(--bg-tertiary);
+}
+/* Scoped weekly balance badge for monitor:usage. Warn at 85% and mark danger at 100% or when is_active. */
+.se-opt .se-usage {
+  font-size: 0.62rem;
+  font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text-tertiary);
+  letter-spacing: -0.02em;
+}
+.se-opt .se-usage-ok { color: var(--text-secondary); }
+.se-opt .se-usage-warn { color: var(--warn); }
+.se-opt .se-usage-danger { color: var(--danger); }
+.se-opt.exhausted,
+.se-opt:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 640px) {
+  .skills-bars {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 6px;
+  }
+  .skills-agent-mode,
+  .skills-effort {
+    grid-column: 1;
+  }
+  .skills-effort {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .skills-effort-options {
+    justify-content: flex-start;
+  }
+  .skills-model-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .skills-engine-tab {
+    padding-inline: 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skills-popover:not(.hidden) { animation: none; }
+}
+
+.input-wrapper:focus-within {
+  border-color: var(--accent-active);
+}
+
+#prompt-input {
+  flex: 1;
+  background: none;
+  border: none;
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-family: inherit;
+  line-height: 1.5;
+  resize: none;
+  max-height: 200px;
+  outline: none;
+}
+
+#prompt-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.input-actions {
+  display: flex;
+  gap: 4px;
+}
+
+#send-btn, #stop-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+#send-btn {
+  background: var(--accent-active);
+  color: var(--text-on-accent);
+}
+
+#send-btn:hover {
+  opacity: 0.85;
+}
+
+#send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+#stop-btn {
+  background: var(--danger);
+  color: var(--text-on-accent);
+}
+
+#stop-btn:hover {
+  opacity: 0.85;
+}
+
+/* Global window drag handlers toggle .active on
+   file drags. The fixed overlay accepts
+   attachments anywhere over the messages or input. */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;              /* Above panels and popovers in the 300s and below modals at 9999 */
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(var(--focus-rgb), 0.14);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  pointer-events: none;       /* Let events pass through except during drags. */
+}
+
+.drop-overlay.active {
+  display: flex;
+  /* The centered card is only a hint. Outline the window with dashes to show that the entire window accepts drops. */
+  outline: 2px dashed var(--focus-ring);
+  outline-offset: -12px;
+}
+
+.drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 56px;
+  border: 2px dashed var(--focus-ring);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  color: var(--text-primary);
+  text-align: center;
+  pointer-events: none;       /* Prevent entering the card from triggering dragleave. */
+  animation: dropPop 0.16s ease;
+}
+
+.drop-overlay-card svg { color: var(--focus-ring); }
+.drop-overlay-title { font-size: 1.05rem; font-weight: 600; }
+.drop-overlay-sub { font-size: 0.82rem; color: var(--text-secondary); }
+
+@keyframes dropPop {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+
+/* Give .tl-progress narration its own row like .tl-note. Reuse the note
+   layout with a more muted tone for delegation and long-running tool stages. */
+.tl-progress .tl-note-icon { color: var(--text-tertiary); opacity: 0.75; }
+.tl-progress .tl-note-text { color: var(--text-tertiary); }
+
+/* Blink the brand or gear icon during delegation. Completed rows omit this class. */
+@keyframes tl-progress-icon-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.tl-progress .tl-note-icon.tl-progress-icon-pulse {
+  opacity: 1; /* Override the muted 0.75 opacity so animation starts fully opaque. */
+  animation: tl-progress-icon-pulse 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-progress .tl-note-icon.tl-progress-icon-pulse {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Mark a partial clear with a dashed divider to show that earlier
+   messages are folded away. Keep it distinct from conversation bubbles. */
+.msg-carryover .message-body {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  padding: 10px 14px;
+}
+.msg-carryover .stub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  padding: 0 0 6px;
+}
+.msg-carryover .stub-head-icon { display: inline-flex; align-items: center; }
+.msg-carryover .stub-head-icon svg { width: 14px; height: 14px; }
+.msg-carryover .message-content.carryover-body {
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+}
+
+/* Cancellation and error stubs retain a muted header, partial body and collapsed timeline. */
+.msg-cancelled-stub { opacity: 0.85; }
+.msg-cancelled-stub .stub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  padding: 2px 0 6px;
+}
+.msg-cancelled-stub .stub-head-icon { display: inline-flex; align-items: center; }
+.msg-cancelled-stub .stub-head-icon svg { width: 14px; height: 14px; }
+.msg-cancelled-stub .message-content.cancelled-partial {
+  color: var(--text-secondary);
+  opacity: 0.9;
+  font-size: 0.95em;
+}
+
+/* Keep completed delegations in the conversation with only the model and result. Hide raw internal notifications. */
+.message.assistant.msg-delegation-notice .message-body {
+  width: fit-content;
+  max-width: min(100%, 32rem);
+  flex: 0 1 auto;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--success);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+.message.assistant.msg-delegation-notice.failed .message-body {
+  border-left-color: var(--danger);
+}
+.delegation-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.delegation-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--success);
+}
+.msg-delegation-notice.failed .delegation-notice-icon { color: var(--danger); }
+.delegation-notice-icon svg { width: 14px; height: 14px; }
+.message.assistant.msg-delegation-notice .msg-time { padding-top: 0; }
+
+/* Pane grid with recursive splits and draggable dividers */
+.pane-grid {
+  display: flex;
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+}
+/* Nest flex containers for side-by-side (h) and stacked (v)
+   splits. JS sets child flexGrow from sizeA. Always scope to
+   .pane-grid because chat-view also marks body.pane-split for
+   multiple leaves. Otherwise body becomes a flex container and
+   #app shrinks to content width (about 660px) before expanding
+   to full width when messages load, causing a flash on refresh. */
+.pane-grid .pane-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.pane-grid .pane-split[data-dir="h"] {
+  flex-direction: row;
+}
+.pane-grid .pane-split[data-dir="v"] {
+  flex-direction: column;
+}
+/* Default to equal shares. Inline flexGrow overrides them using sizeA. Dividers have separate rules. */
+.pane-grid .pane-split > .pane-host,
+.pane-grid .pane-split > .pane-split {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+}
+/* Reserve 1px for the divider. .pane-divider-segment handles hit testing, hover and focus. */
+.pane-divider {
+  position: relative;
+  flex: 0 0 auto;
+  background: transparent;
+  z-index: 2;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.pane-divider[data-dir="h"] {
+  width: 1px;
+  align-self: stretch;
+  cursor: col-resize;
+}
+.pane-divider[data-dir="v"] {
+  height: 1px;
+  align-self: stretch;
+  cursor: row-resize;
+}
+/* Each segment has a virtual handle with a visible line and wider target. The parent still occupies 1px. */
+.pane-divider-segment {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  background: var(--border);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  outline: none;
+}
+.pane-divider[data-dir="h"] > .pane-divider-segment {
+  left: 0;
+  width: 1px;
+  cursor: col-resize;
+}
+.pane-divider[data-dir="h"] > .pane-divider-segment[data-seg="full"] {
+  top: 0;
+  bottom: 0;
+  height: auto;
+}
+.pane-divider[data-dir="v"] > .pane-divider-segment {
+  top: 0;
+  height: 1px;
+  cursor: row-resize;
+}
+.pane-divider[data-dir="v"] > .pane-divider-segment[data-seg="full"] {
+  left: 0;
+  right: 0;
+  width: auto;
+}
+/* Transparent hit area about 7px wide relative to the segment */
+.pane-divider[data-dir="h"] > .pane-divider-segment::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+}
+.pane-divider[data-dir="v"] > .pane-divider-segment::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 7px;
+}
+.pane-divider-segment:hover,
+.pane-divider-segment:focus-visible {
+  background: var(--accent-active);
+  outline: none;
+}
+.pane-divider-segment:focus-visible {
+  box-shadow: 0 0 0 2px rgba(var(--focus-rgb), 0.35);
+}
+/* Preview Shift groups on aligned segments with at least one peer. Use only outlines and
+   existing token variables to preserve hit testing and avoid new restricted literals. */
+.pane-divider-segment.is-shift-preview {
+  background: var(--focus-ring);
+  outline: 1px solid rgba(var(--focus-rgb), 0.45);
+  z-index: 3;
+}
+/* Highlight Shift groups more strongly during drags. */
+.pane-divider-segment.is-shift-active {
+  background: var(--focus-ring);
+  outline: 2px solid rgba(var(--focus-rgb), 0.75);
+  z-index: 4;
+}
+/* Fix the snap guide to the body’s absolute axis. Remove it on pointer release, cancellation, blur or rerender. */
+.pane-snap-guide {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--focus-ring);
+  opacity: 0.85;
+}
+.pane-snap-guide[data-dir="h"] {
+  width: 1px;
+  top: 0;
+  bottom: 0;
+  height: auto;
+}
+.pane-snap-guide[data-dir="v"] {
+  height: 1px;
+  left: 0;
+  right: 0;
+  width: auto;
+}
+/* Use a small Korean hint without emoji and let pointer events pass through. Use
+   border spacing and scaling to avoid literal padding, font size and shadow values. */
+.pane-shift-group-hint {
+  pointer-events: none;
+  position: absolute;
+  z-index: 5;
+  white-space: nowrap;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  color: var(--text-on-scrim);
+  background: var(--focus-ring);
+  border-style: solid;
+  border-color: var(--focus-ring);
+  border-width: 2px 6px;
+  border-radius: var(--radius-sm);
+  opacity: 0.95;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pane-shift-group-hint[data-dir="h"] {
+  top: 50%;
+  left: 8px;
+  transform: translateY(-50%) scale(0.85);
+  transform-origin: left center;
+}
+.pane-shift-group-hint[data-dir="v"] {
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%) scale(0.85);
+  transform-origin: center top;
+}
+/* Prevent text selection and lock the cursor during drags. */
+body.pane-resizing {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.pane-resizing[data-pane-resize-dir="h"],
+body.pane-resizing[data-pane-resize-dir="h"] * {
+  cursor: col-resize !important;
+}
+body.pane-resizing[data-pane-resize-dir="v"],
+body.pane-resizing[data-pane-resize-dir="v"] * {
+  cursor: row-resize !important;
+}
+.pane-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+/* Support flat two-leaf grids with direct children and no divider. */
+.pane-grid > .pane-host + .pane-host {
+  border-left: 1px solid var(--border);
+}
+/* Engine colors for focus rings and badge dots. Leave global --accent and --accent-active unchanged. */
+.pane-host[data-engine="claude"] { --pane-engine: var(--engine-claude); }
+.pane-host[data-engine="codex"] { --pane-engine: var(--engine-codex); }
+.pane-host[data-engine="grok"] { --pane-engine: var(--engine-grok); }
+.pane-host[data-engine="kiro"] { --pane-engine: var(--engine-kiro); }
+.pane-host[data-engine="gemini"] { --pane-engine: var(--engine-gemini); }
+.pane-host[data-engine="unknown"] { --pane-engine: var(--engine-unknown); }
+/* Use the main engine color for the focused pane’s top accent in single mode. Move it to .pane-bar
+   in split mode. Fall back to engine-unknown to avoid confusing neutral actions with Grok. */
+.pane-host.focused {
+  box-shadow: inset 0 2px 0 0 var(--pane-engine, var(--engine-unknown));
+}
+.pane-host {
+  /* SessionPane’s ResizeObserver updates the reserved suggestion height used by the floating button’s bottom offset. */
+  --pane-suggest-h: 0px;
+}
+.pane-host .chat-container {
+  flex: 1;
+  min-height: 0;
+}
+/* Pane suggestions follow chat-container in flow outside the scroller. Query the column width. */
+.pane-host .next-suggest-wrap {
+  flex-shrink: 0;
+}
+.pane-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  font-size: 0.92rem;
+  user-select: none;
+  min-height: 0;
+  padding: 24px 16px;
+}
+.pane-placeholder.hidden {
+  display: none;
+}
+.pane-placeholder-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 280px;
+  text-align: center;
+}
+/* Loading placeholder uses an empty card with three waving dots centered inside, without a bubble outline. */
+.pane-placeholder-inner.is-loading {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  text-align: center;
+  position: relative;
+  padding: 0;
+  gap: 0;
+  /* Pulse the card background subtly using opacity alone to avoid layout changes. */
+  animation: pane-load-breathe 2.4s ease-in-out infinite;
+}
+.pane-placeholder-text {
+  line-height: 1.45;
+}
+/* Visually hide the loading label and keep its wording identical to the screen reader’s aria-label. */
+.pane-placeholder-a11y {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* Center three dots in a horizontal row on the card. */
+.pane-load-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.pane-load-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  /* At 0.35 wave opacity the base color matches rgba(148,163,184,0.35). */
+  background: rgb(148, 163, 184);
+  /* Animate only transform and opacity to avoid layout changes. Set delays inline in the markup. */
+  animation: pane-load-dot-wave 1.4s ease-in-out infinite;
+}
+@keyframes pane-load-breathe {
+  0%, 100% { opacity: 0.97; }
+  50% { opacity: 1; }
+}
+@keyframes pane-load-dot-wave {
+  0%, 100% {
+    transform: translateY(2px);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(-2px);
+    opacity: 0.7;
+  }
+}
+/* Reveal with a 150ms opacity crossfade. Never animate transform or width here. */
+@keyframes pane-ph-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes pane-chat-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* Position the fading placeholder absolutely so chat alone takes up flex space and the height stays constant. */
+.pane-placeholder.pane-ph-reveal {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: 30px; /* Split-mode .pane-bar height */
+  z-index: 2;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+  animation: pane-ph-fade-out 150ms ease forwards;
+}
+/* In single mode the hidden pane-bar lets the overlay cover the entire host. */
+.pane-grid:not(.is-split) .pane-placeholder.pane-ph-reveal {
+  top: 0;
+}
+.pane-host > .chat-container.pane-chat-reveal,
+.pane-host > .next-suggest-wrap.pane-chat-reveal {
+  animation: pane-chat-fade-in 150ms ease forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Stop wave and pulse animations and hold all three dots at 0.5 opacity. */
+  .pane-placeholder-inner.is-loading {
+    animation: none;
+    opacity: 1;
+  }
+  .pane-load-dot {
+    animation: none;
+    opacity: 0.5;
+    transform: none;
+  }
+  .pane-placeholder.pane-ph-reveal,
+  .pane-host > .chat-container.pane-chat-reveal,
+  .pane-host > .next-suggest-wrap.pane-chat-reveal {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+  }
+}
+.pane-host .chat-container.hidden {
+  display: none;
+}
+
+/* Pane title bar */
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  flex-shrink: 0;
+  min-width: 0;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  cursor: default;
+}
+/* In split mode, drag the title area except action buttons to swap panes. Hide the bar in
+   single mode. Use only the grip, ghost and outline as cues and leave the cursor unchanged. */
+body.pane-swapping,
+body.pane-swapping * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+/* Subtle two-column dot grip hidden with the bar in single mode */
+.pane-drag-grip {
+  display: none;
+  width: 6px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.32;
+  background-image: radial-gradient(circle, currentColor 0.9px, transparent 1.1px);
+  background-size: 3px 4px;
+  background-position: 0 0;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.pane-grid.is-split .pane-drag-grip {
+  display: block;
+}
+.pane-grid.is-split .pane-host:hover .pane-drag-grip,
+.pane-grid.is-split .pane-host.focused .pane-drag-grip {
+  opacity: 0.5;
+}
+/* Keep the main engine badge even in narrow panes. Pair the colored dot with a label so color is never the only cue. */
+.pane-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  max-width: none;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-tertiary) 80%, transparent);
+  font-size: 0.65rem;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  user-select: none;
+  pointer-events: none;
+}
+.pane-engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--pane-engine, var(--engine-unknown));
+}
+.pane-engine-name {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.pane-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+/* Place the file dot before the split and close buttons in the flex row. */
+.pane-bar-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* Keep each pane’s file dot smaller and subtler than the header’s #file-btn dot to reduce duplication. */
+.pane-file-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-active);
+  opacity: 0.55;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.pane-file-dot[hidden] {
+  display: none;
+}
+/* Pane bar controls for horizontal split, vertical split and close */
+.pane-action-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+.pane-action-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.pane-action-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+.pane-action-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+/* Draw small direction icons in CSS because LairIcons lacks column icons. */
+.pane-ico-split {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid currentColor;
+  border-radius: 1px;
+  position: relative;
+  box-sizing: border-box;
+}
+.pane-ico-split-h::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: currentColor;
+  transform: translateX(-50%);
+}
+.pane-ico-split-v::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: currentColor;
+  transform: translateY(-50%);
+}
+/* Hide pane-bar in single mode and use only #session-title. Keep the bar
+   in solo focus mode so double-clicking the title can restore the layout. */
+.pane-grid:not(.is-split):not(.is-solo) .pane-bar {
+  display: none;
+}
+/* In solo focus mode show the title bar and double-click restore hint but hide the swap grip. */
+.pane-grid.is-solo .pane-bar {
+  display: flex;
+}
+.pane-grid.is-solo .pane-drag-grip {
+  display: none;
+}
+.pane-grid.is-solo .pane-host.focused .pane-bar {
+  background: var(--bg-tertiary);
+}
+.pane-grid.is-solo .pane-host.focused .pane-title {
+  color: var(--text-primary);
+}
+/* Hide the shell title in split mode because each pane has its own title bar. */
+body.pane-split #session-title,
+body.pane-solo #session-title {
+  display: none;
+}
+/* Collapse the empty center slot in split mode so it stops
+   taking flex space between the logo and tools. The header’s
+   space-between alignment still keeps both groups at the edges. */
+body.pane-split .header-center,
+body.pane-solo .header-center {
+  display: none;
+}
+/* In split mode, mark the active pane with an inset accent
+   ring, a slightly brighter title bar and stronger title
+   text. Dim inactive panes just enough to keep streams
+   readable. An inset shadow leaves layout and dividers in
+   place. Single mode is unaffected. Global reduced-motion
+   rules in 15-responsive-a11y shorten transitions to 0.01ms. */
+.pane-grid.is-split .pane-host {
+  transition: opacity 0.15s ease, box-shadow 0.15s ease;
+}
+.pane-grid.is-split .pane-bar {
+  transition: background-color 0.15s ease;
+}
+/* Dim inactive panes to 0.94 opacity, including the absolutely positioned
+   .scroll-bottom-fab. Opacity creates a stacking context without
+   affecting layout or establishing a fixed containing block. The
+   host has no fixed descendants because the drop overlay is global. */
+.pane-grid.is-split .pane-host:not(.focused) {
+  opacity: 0.94;
+}
+.pane-grid.is-split .pane-host.focused {
+  /* Replace the single pane’s 2px top inset with a 1px ring around the split
+     pane. Draw it above .pane-bar with ::after to avoid layout shifts. */
+  opacity: 1;
+}
+/* A host inset shadow would sit behind the child .pane-bar background. Draw it on a pseudo-element
+   at layer 5, below .scroll-bottom-fab at 50 so the button stays visible and clickable. */
+.pane-grid.is-split .pane-host.focused::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px var(--pane-engine, var(--engine-unknown));
+  pointer-events: none;
+  z-index: 5;
+}
+.pane-grid.is-split .pane-host.focused .pane-bar {
+  background: var(--bg-tertiary);
+  /* Remove the left accent bar to avoid doubling the ring highlight. */
+  box-shadow: none;
+}
+.pane-grid.is-split .pane-host.focused .pane-title {
+  color: var(--text-primary);
+}
+
+/* Distinguish swap roles without heavy dimming. Give the source a
+   subtle dashed border and a small moving-pane badge using
+   pseudo-elements without touching chat DOM. Give the target a solid
+   outline and a centered drop-to-swap hint with both titles. Read
+   JS-truncated titles from data-swap-from and data-swap-to via attr(). */
+.pane-grid.is-split .pane-host.pane-swap-source {
+  /* Preserve readability by keeping opacity near the unfocused value of 0.94 or higher. */
+  opacity: 1;
+}
+/* Small role badge at the top */
+.pane-grid.is-split .pane-host.pane-swap-source::before {
+  content: "옮기는 화면";
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  pointer-events: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px dashed rgba(var(--focus-rgb), 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+/* Subtle dashed border replaces the solid focus ring during drags. */
+.pane-grid.is-split .pane-host.pane-swap-source::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  border: 1.5px dashed rgba(var(--focus-rgb), 0.5);
+  border-radius: inherit;
+  box-shadow: none;
+  background: transparent;
+}
+.pane-grid.is-split .pane-host.pane-swap-target {
+  opacity: 1;
+}
+/* Strong solid outline with a lightly tinted overlay that lets clicks through */
+.pane-grid.is-split .pane-host.pane-swap-target::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2.5px var(--focus-ring);
+  background: rgba(var(--focus-rgb), 0.07);
+  border: none;
+}
+/* Centered hint card with both titles and the action cue. Limit width, wrap text and handle overflow. */
+.pane-grid.is-split .pane-host.pane-swap-target::before {
+  content: attr(data-swap-from) " ↔ " attr(data-swap-to) "\A" "놓아서 자리 바꾸기";
+  white-space: pre-line;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 7;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(90%, 280px);
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(var(--focus-rgb), 0.45);
+  box-shadow: var(--shadow-md);
+  color: var(--focus-ring);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.45;
+  text-align: center;
+  text-shadow: 0 0 8px var(--bg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* Show a floating title card near the pointer only during drags. Keep drop targets clear. */
+.pane-swap-ghost {
+  position: fixed;
+  z-index: 10050;
+  max-width: 180px;
+  padding: 4px 10px;
+  margin: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.96;
+}

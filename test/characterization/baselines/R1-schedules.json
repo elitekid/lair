@@ -1,0 +1,1415 @@
+{
+  "steps": [
+    {
+      "step": "save-once-create",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-1>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": false,
+              "done": false,
+              "hasNext": true,
+              "nextIsOnce": true,
+              "nextSameAsFirst": true,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": false,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 0,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-1>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "save-once-resend",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-1>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": false,
+              "done": false,
+              "hasNext": true,
+              "nextIsOnce": true,
+              "nextSameAsFirst": true,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": false,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 0,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-1>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "save-once-edit",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-3>",
+        "id": "<id-2>",
+        "schedule": {
+          "name": "아침 점검(고침)",
+          "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": false,
+              "done": false,
+              "hasNext": true,
+              "nextIsOnce": true,
+              "nextSameAsFirst": true,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": null,
+              "precheckGen": 0,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-3>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "pause",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "pause"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": null,
+              "precheckGen": 1,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-3>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "resume",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "resume"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": false,
+              "done": false,
+              "hasNext": true,
+              "nextIsOnce": true,
+              "nextSameAsFirst": true,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": null,
+              "precheckGen": 2,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-3>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "pause-again",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "pause"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": null,
+              "precheckGen": 3,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-3>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "pause-twice",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "pause"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑고 요약해 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 3,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-3>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "save-daily-precheck",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-4>",
+        "id": "<id-2>",
+        "schedule": {
+          "name": "아침 점검(고침)",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "daily",
+            "time": "09:30"
+          },
+          "precheck": {
+            "command": "test -f ./ready.flag",
+            "attachOutput": true
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "아침 점검(고침)",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "daily",
+                "time": "09:30"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": {
+                "set": true,
+                "attachOutput": true
+              },
+              "precheckGen": 4,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-4>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "precheck-get-local",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "precheck": {
+            "command": "test -f ./ready.flag",
+            "attachOutput": true
+          }
+        }
+      }
+    },
+    {
+      "step": "remote-precheck-get",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "precheck": {
+            "command": "test -f ./ready.flag",
+            "attachOutput": true
+          }
+        },
+        "valueKeys": [
+          "precheck"
+        ]
+      }
+    },
+    {
+      "step": "remote-save-other-precheck",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-5>",
+        "id": "<id-2>",
+        "schedule": {
+          "name": "원격에서 고침",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "daily",
+            "time": "09:30"
+          },
+          "precheck": {
+            "command": "echo remote",
+            "attachOutput": false
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "원격에서 고침",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "daily",
+                "time": "09:30"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": {
+                "set": true
+              },
+              "precheckGen": 5,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-5>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        },
+        "valueKeys": [
+          "about",
+          "answerLanguage",
+          "appActionsEnabled",
+          "appInstructions",
+          "approvalConsented",
+          "attention",
+          "autoCompact",
+          "autoCompactTokens",
+          "budgetUnit",
+          "claudeUserMcp",
+          "delegation",
+          "draft",
+          "engine",
+          "engineEnabled",
+          "engineUpdates",
+          "engines",
+          "firstRun",
+          "folderRoot",
+          "folderStatus",
+          "folders",
+          "localProviders",
+          "mcp",
+          "newChatDefault",
+          "notifications",
+          "outputFolderOff",
+          "projectFilters",
+          "projectGroups",
+          "projects",
+          "recovery",
+          "releaseNotes",
+          "rulesStamp",
+          "scheduleZone",
+          "schedules",
+          "session",
+          "sessionLockReason",
+          "sessionRelocatable",
+          "sessions",
+          "steerable",
+          "storage",
+          "subSessionRunning",
+          "tags",
+          "viewOptions",
+          "workspace",
+          "worktrees"
+        ]
+      }
+    },
+    {
+      "step": "temp-precheck-get",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "precheck": {
+            "command": "echo remote"
+          }
+        },
+        "valueKeys": [
+          "precheck"
+        ]
+      }
+    },
+    {
+      "step": "temp-save-precheck-edit",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-6>",
+        "id": "<id-2>",
+        "schedule": {
+          "name": "임시 보기에서 고침",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "daily",
+            "time": "09:30"
+          },
+          "precheck": {
+            "command": "test -d ./build"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "임시 보기에서 고침",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "daily",
+                "time": "09:30"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": {
+                "set": true
+              },
+              "precheckGen": 6,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-6>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        },
+        "valueKeys": [
+          "about",
+          "answerLanguage",
+          "appActionsEnabled",
+          "appInstructions",
+          "approvalConsented",
+          "attention",
+          "autoCompact",
+          "autoCompactTokens",
+          "budgetUnit",
+          "claudeUserMcp",
+          "delegation",
+          "draft",
+          "engine",
+          "engineEnabled",
+          "engineUpdates",
+          "engines",
+          "firstRun",
+          "folderRoot",
+          "folderStatus",
+          "folders",
+          "localProviders",
+          "mcp",
+          "newChatDefault",
+          "notifications",
+          "outputFolderOff",
+          "projectFilters",
+          "projectGroups",
+          "projects",
+          "recovery",
+          "releaseNotes",
+          "rulesStamp",
+          "scheduleZone",
+          "schedules",
+          "session",
+          "sessionLockReason",
+          "sessionRelocatable",
+          "sessions",
+          "steerable",
+          "storage",
+          "subSessionRunning",
+          "tags",
+          "viewOptions",
+          "workspace",
+          "worktrees"
+        ]
+      }
+    },
+    {
+      "step": "temp-precheck-get-after-edit",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "precheck": {
+            "command": "test -d ./build"
+          }
+        },
+        "valueKeys": [
+          "precheck"
+        ]
+      }
+    },
+    {
+      "step": "precheck-get-local-after-remote",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "precheck": {
+            "command": "test -d ./build"
+          }
+        }
+      }
+    },
+    {
+      "step": "run-event-key-on-time",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "run",
+        "requestId": "<id-7>",
+        "eventKey": "pr-opened:1"
+      },
+      "response": {
+        "error": "그 이벤트는 이미 처리됐거나 바뀌었어. 다시 골라 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.eventGone"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-github",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-8>",
+        "id": "<id-2>",
+        "schedule": {
+          "name": "이벤트 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "github",
+            "event": "pr-opened",
+            "branch": "main"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": true,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "seen-no-failure",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "seen"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "run-missing-id",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-9>",
+        "action": "run",
+        "requestId": "<id-10>"
+      },
+      "response": {
+        "error": "예약을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireGithub.schedule.notFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "snapshot-before-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "snapshot-after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "save-bad-repeat",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-11>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "yearly"
+          }
+        }
+      },
+      "response": {
+        "error": "주기를 확인해 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.repeatShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-bad-time",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-12>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "daily",
+            "time": "25:00"
+          }
+        }
+      },
+      "response": {
+        "error": "시각은 HH:MM 모양으로 적어 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.timeShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-past-once",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-13>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "2000-01-01T00:00"
+          }
+        }
+      },
+      "response": {
+        "error": "이미 지난 시각이야. 앞으로 올 시각을 골라 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.oncePast"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-empty-prompt",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-14>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "   ",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "error": "보낼 요청은 1자부터 20000자까지 적어 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.promptLength",
+          "args": {
+            "max": 20000
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-empty-name",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-15>",
+        "schedule": {
+          "name": "  ",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "error": "예약 이름은 1자부터 80자까지 적어 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.nameLength",
+          "args": {
+            "max": 80
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-bad-engine",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-16>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "no-such-engine",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "error": "엔진을 확인해 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.engine"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-engine-off",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-17>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "gemini",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "error": "Gemini CLI 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Gemini CLI"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-missing-id",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-18>",
+        "id": "<id-9>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          }
+        }
+      },
+      "response": {
+        "error": "예약을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireGithub.schedule.notFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-precheck-multiline",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-19>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "daily",
+            "time": "09:30"
+          },
+          "precheck": {
+            "command": "echo a\necho b"
+          }
+        }
+      },
+      "response": {
+        "error": "사전 검사 명령은 줄바꿈 없이 한 줄로 적어 줘.",
+        "i18n": {
+          "key": "wireGithub.schedule.precheckCommandOneLine"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "action-bad-action",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "explode"
+      },
+      "response": {
+        "error": "요청 내용을 확인해 줘. action 칸이 맞지 않아(필요: (\"pause\" | \"resume\" | \"run\" | \"delete\" | \"seen\"), 받은 값: \"explode\").",
+        "i18n": {
+          "key": "wireWork.request.inputField",
+          "args": {
+            "field": "action",
+            "expected": "(\"pause\" | \"resume\" | \"run\" | \"delete\" | \"seen\")",
+            "received": "\"explode\""
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "action-missing-pause",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-9>",
+        "action": "pause"
+      },
+      "response": {
+        "error": "예약을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireGithub.schedule.notFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "precheck-get-missing",
+      "request": {
+        "kind": "schedule-precheck-get",
+        "id": "<id-9>"
+      },
+      "response": {
+        "error": "예약을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireWork.schedule.notFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-precheck-on-once",
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-20>",
+        "schedule": {
+          "name": "아침 점검",
+          "prompt": "어제 바뀐 파일을 훑어 줘.",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<once-at>"
+          },
+          "precheck": {
+            "command": "true"
+          }
+        }
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            },
+            {
+              "id": "<id-21>",
+              "name": "아침 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "once",
+                "at": "<once-at>"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": false,
+              "done": false,
+              "hasNext": true,
+              "nextIsOnce": true,
+              "nextSameAsFirst": true,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": false,
+              "updatedSincePrevious": false,
+              "precheck": {
+                "set": true
+              },
+              "precheckGen": 0,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-20>",
+              "failSeq": 0,
+              "github": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "delete-precheck-on-once",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-21>",
+        "action": "delete"
+      },
+      "response": {
+        "value": {
+          "schedules": [
+            {
+              "id": "<id-2>",
+              "name": "이벤트 점검",
+              "prompt": "어제 바뀐 파일을 훑어 줘.",
+              "repeat": {
+                "kind": "github",
+                "event": "pr-opened",
+                "branch": "main"
+              },
+              "engine": "codex",
+              "model": "gpt-char-model",
+              "projectPath": "<root>/work/proj",
+              "paused": true,
+              "done": false,
+              "hasNext": false,
+              "nextIsOnce": false,
+              "nextSameAsFirst": false,
+              "createdSameAsFirst": true,
+              "updatedAfterCreated": true,
+              "updatedSincePrevious": false,
+              "precheck": null,
+              "precheckGen": 7,
+              "runs": 0,
+              "running": false,
+              "saveRequestId": "<id-8>",
+              "failSeq": 0,
+              "github": {
+                "gen": "<clock>",
+                "hasArmed": true,
+                "hasChecked": false,
+                "primed": false,
+                "repo": null,
+                "errorCode": null,
+                "error": null,
+                "pending": 0,
+                "hasLatest": false,
+                "partial": false
+              }
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "delete",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "delete"
+      },
+      "response": {
+        "value": {
+          "schedules": [],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "delete-again",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-2>",
+        "action": "delete"
+      },
+      "response": {
+        "value": {
+          "schedules": [],
+          "attention": []
+        }
+      }
+    },
+    {
+      "step": "final-empty",
+      "request": {
+        "kind": "schedule-action",
+        "id": "<id-9>",
+        "action": "delete"
+      },
+      "response": {
+        "value": {
+          "schedules": [],
+          "attention": []
+        }
+      }
+    }
+  ]
+}

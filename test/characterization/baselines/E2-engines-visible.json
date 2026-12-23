@@ -1,0 +1,120 @@
+{
+  "steps": [
+    {
+      "step": "check-all",
+      "request": {
+        "kind": "check-engine"
+      },
+      "response": {
+        "states": {
+          "agy": "missing",
+          "claude": "unknown",
+          "codex": "unknown",
+          "copilot": "missing",
+          "cursor": "missing",
+          "gemini": "missing",
+          "grok": "unknown",
+          "kiro": "missing",
+          "opencode": "missing",
+          "qwen": "missing"
+        }
+      }
+    },
+    {
+      "step": "quick-setup-codex",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "codex"
+        }
+      },
+      "response": {
+        "accepted": true
+      }
+    },
+    {
+      "step": "quick-setup-claude",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "claude"
+        }
+      },
+      "response": {
+        "accepted": true
+      }
+    },
+    {
+      "step": "quick-setup-grok",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "grok"
+        }
+      },
+      "response": {
+        "accepted": true
+      }
+    },
+    {
+      "step": "quick-setup-agy",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "agy"
+        }
+      },
+      "response": {
+        "accepted": true
+      }
+    },
+    {
+      "step": "quick-setup-opencode",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "opencode"
+        }
+      },
+      "response": {
+        "error": "질문지 답을 확인해 줘."
+      }
+    },
+    {
+      "step": "quick-setup-kiro",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "kiro"
+        }
+      },
+      "response": {
+        "error": "질문지 답을 확인해 줘."
+      }
+    },
+    {
+      "step": "quick-setup-qwen",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "qwen"
+        }
+      },
+      "response": {
+        "error": "질문지 답을 확인해 줘."
+      }
+    },
+    {
+      "step": "quick-setup-gemini",
+      "request": {
+        "kind": "quick-setup",
+        "answers": {
+          "engine": "gemini"
+        }
+      },
+      "response": {
+        "error": "질문지 답을 확인해 줘."
+      }
+    }
+  ]
+}

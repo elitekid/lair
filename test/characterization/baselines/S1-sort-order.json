@@ -1,0 +1,2339 @@
+{
+  "steps": [
+    {
+      "step": "tree-root",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "folder": "<root>/work",
+          "kind": "list-dir",
+          "path": ""
+        }
+      },
+      "response": {
+        "value": {
+          "entries": [
+            {
+              "name": "dir1",
+              "path": "dir1",
+              "kind": "dir"
+            },
+            {
+              "name": "Dir2",
+              "path": "Dir2",
+              "kind": "dir"
+            },
+            {
+              "name": "dir10",
+              "path": "dir10",
+              "kind": "dir"
+            },
+            {
+              "name": "Ébc",
+              "path": "Ébc",
+              "kind": "dir"
+            },
+            {
+              "name": "ebd",
+              "path": "ebd",
+              "kind": "dir"
+            },
+            {
+              "name": "sub",
+              "path": "sub",
+              "kind": "dir"
+            },
+            {
+              "name": "_under.txt",
+              "path": "_under.txt",
+              "kind": "file"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "-dash.txt",
+              "kind": "file"
+            },
+            {
+              "name": "😀.txt",
+              "path": "😀.txt",
+              "kind": "file"
+            },
+            {
+              "name": "a b.txt",
+              "path": "a b.txt",
+              "kind": "file"
+            },
+            {
+              "name": "a-b.txt",
+              "path": "a-b.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Ä.txt",
+              "path": "Ä.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Ab.txt",
+              "path": "Ab.txt",
+              "kind": "file"
+            },
+            {
+              "name": "e.txt",
+              "path": "e.txt",
+              "kind": "file"
+            },
+            {
+              "name": "é.txt",
+              "path": "é.txt",
+              "kind": "file"
+            },
+            {
+              "name": "f.txt",
+              "path": "f.txt",
+              "kind": "file"
+            },
+            {
+              "name": "File1.txt",
+              "path": "File1.txt",
+              "kind": "file"
+            },
+            {
+              "name": "file2.txt",
+              "path": "file2.txt",
+              "kind": "file"
+            },
+            {
+              "name": "file10.txt",
+              "path": "file10.txt",
+              "kind": "file"
+            },
+            {
+              "name": "item 9.txt",
+              "path": "item 9.txt",
+              "kind": "file"
+            },
+            {
+              "name": "item 10.txt",
+              "path": "item 10.txt",
+              "kind": "file"
+            },
+            {
+              "name": "ß.txt",
+              "path": "ß.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x001.txt",
+              "path": "x001.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x01.txt",
+              "path": "x01.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x1.txt",
+              "path": "x1.txt",
+              "kind": "file"
+            },
+            {
+              "name": "z.txt",
+              "path": "z.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Zeta.txt",
+              "path": "Zeta.txt",
+              "kind": "file"
+            },
+            {
+              "name": "가나.txt",
+              "path": "가나.txt",
+              "kind": "file"
+            },
+            {
+              "name": "한글.txt",
+              "path": "한글.txt",
+              "kind": "file"
+            }
+          ],
+          "dropped": 0
+        }
+      }
+    },
+    {
+      "step": "tree-sub",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "folder": "<root>/work",
+          "kind": "list-dir",
+          "path": "sub"
+        }
+      },
+      "response": {
+        "value": {
+          "entries": [
+            {
+              "name": "_under.txt",
+              "path": "sub/_under.txt",
+              "kind": "file"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "sub/-dash.txt",
+              "kind": "file"
+            },
+            {
+              "name": "😀.txt",
+              "path": "sub/😀.txt",
+              "kind": "file"
+            },
+            {
+              "name": "a b.txt",
+              "path": "sub/a b.txt",
+              "kind": "file"
+            },
+            {
+              "name": "a-b.txt",
+              "path": "sub/a-b.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Ä.txt",
+              "path": "sub/Ä.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Ab.txt",
+              "path": "sub/Ab.txt",
+              "kind": "file"
+            },
+            {
+              "name": "e.txt",
+              "path": "sub/e.txt",
+              "kind": "file"
+            },
+            {
+              "name": "é.txt",
+              "path": "sub/é.txt",
+              "kind": "file"
+            },
+            {
+              "name": "f.txt",
+              "path": "sub/f.txt",
+              "kind": "file"
+            },
+            {
+              "name": "File1.txt",
+              "path": "sub/File1.txt",
+              "kind": "file"
+            },
+            {
+              "name": "file2.txt",
+              "path": "sub/file2.txt",
+              "kind": "file"
+            },
+            {
+              "name": "file10.txt",
+              "path": "sub/file10.txt",
+              "kind": "file"
+            },
+            {
+              "name": "item 9.txt",
+              "path": "sub/item 9.txt",
+              "kind": "file"
+            },
+            {
+              "name": "item 10.txt",
+              "path": "sub/item 10.txt",
+              "kind": "file"
+            },
+            {
+              "name": "ß.txt",
+              "path": "sub/ß.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x001.txt",
+              "path": "sub/x001.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x01.txt",
+              "path": "sub/x01.txt",
+              "kind": "file"
+            },
+            {
+              "name": "x1.txt",
+              "path": "sub/x1.txt",
+              "kind": "file"
+            },
+            {
+              "name": "z.txt",
+              "path": "sub/z.txt",
+              "kind": "file"
+            },
+            {
+              "name": "Zeta.txt",
+              "path": "sub/Zeta.txt",
+              "kind": "file"
+            },
+            {
+              "name": "가나.txt",
+              "path": "sub/가나.txt",
+              "kind": "file"
+            },
+            {
+              "name": "한글.txt",
+              "path": "sub/한글.txt",
+              "kind": "file"
+            }
+          ],
+          "dropped": 0
+        }
+      }
+    },
+    {
+      "step": "quick-open",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "folder": "<root>/work",
+          "kind": "quick-open",
+          "query": "txt"
+        }
+      },
+      "response": {
+        "value": {
+          "files": [
+            "Ä.txt",
+            "e.txt",
+            "é.txt",
+            "f.txt",
+            "ß.txt",
+            "z.txt",
+            "sub/Ä.txt",
+            "sub/e.txt",
+            "sub/é.txt",
+            "sub/f.txt",
+            "sub/ß.txt",
+            "sub/z.txt",
+            "😀.txt",
+            "Ab.txt",
+            "x1.txt",
+            "가나.txt",
+            "한글.txt",
+            "sub/😀.txt",
+            "sub/Ab.txt",
+            "sub/x1.txt",
+            "sub/가나.txt",
+            "sub/한글.txt",
+            "a b.txt",
+            "a-b.txt",
+            "x01.txt",
+            "sub/a b.txt",
+            "sub/a-b.txt",
+            "sub/x01.txt",
+            "x001.txt",
+            "Zeta.txt",
+            "sub/x001.txt",
+            "sub/Zeta.txt",
+            "-dash.txt",
+            "File1.txt",
+            "file2.txt",
+            "sub/-dash.txt",
+            "sub/File1.txt",
+            "sub/file2.txt",
+            "_under.txt",
+            "file10.txt",
+            "item 9.txt",
+            "Ébc/needle.txt",
+            "ebd/needle.txt",
+            "sub/_under.txt",
+            "sub/file10.txt",
+            "sub/item 9.txt",
+            "dir1/needle.txt",
+            "Dir2/needle.txt",
+            "dir10/needle.txt",
+            "item 10.txt"
+          ],
+          "total": 51,
+          "cut": false
+        }
+      }
+    },
+    {
+      "step": "quick-open-dirs",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "folder": "<root>/work",
+          "kind": "quick-open",
+          "query": "d",
+          "folders": true
+        }
+      },
+      "response": {
+        "value": {
+          "files": [
+            "-dash.txt",
+            "sub/-dash.txt",
+            "_under.txt",
+            "Ébc/needle.txt",
+            "ebd/needle.txt",
+            "sub/_under.txt",
+            "dir1/needle.txt",
+            "Dir2/needle.txt",
+            "dir10/needle.txt"
+          ],
+          "entries": [
+            {
+              "name": "dir1",
+              "path": "dir1",
+              "kind": "dir"
+            },
+            {
+              "name": "Dir2",
+              "path": "Dir2",
+              "kind": "dir"
+            },
+            {
+              "name": "dir10",
+              "path": "dir10",
+              "kind": "dir"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "-dash.txt",
+              "kind": "file"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "sub/-dash.txt",
+              "kind": "file"
+            },
+            {
+              "name": "ebd",
+              "path": "ebd",
+              "kind": "dir"
+            },
+            {
+              "name": "_under.txt",
+              "path": "_under.txt",
+              "kind": "file"
+            },
+            {
+              "name": "needle.txt",
+              "path": "Ébc/needle.txt",
+              "kind": "file"
+            },
+            {
+              "name": "needle.txt",
+              "path": "ebd/needle.txt",
+              "kind": "file"
+            },
+            {
+              "name": "_under.txt",
+              "path": "sub/_under.txt",
+              "kind": "file"
+            },
+            {
+              "name": "needle.txt",
+              "path": "dir1/needle.txt",
+              "kind": "file"
+            },
+            {
+              "name": "needle.txt",
+              "path": "Dir2/needle.txt",
+              "kind": "file"
+            },
+            {
+              "name": "needle.txt",
+              "path": "dir10/needle.txt",
+              "kind": "file"
+            }
+          ],
+          "total": 51,
+          "cut": false
+        }
+      }
+    },
+    {
+      "step": "replace-preview",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "folder": "<root>/work",
+          "kind": "replace",
+          "mode": "preview",
+          "query": "needle",
+          "replacement": "pin"
+        }
+      },
+      "response": {
+        "value": {
+          "replacePreview": {
+            "files": [
+              {
+                "path": "_under.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "-dash.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "😀.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "a b.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "a-b.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "Ä.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "Ab.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "dir1/needle.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "dir10/needle.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "Dir2/needle.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "e.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "é.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "Ébc/needle.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "ebd/needle.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "f.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "File1.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "file10.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "file2.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "item 10.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "item 9.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "ß.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/_under.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/-dash.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/😀.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/a b.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/a-b.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/Ä.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/Ab.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/e.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/é.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/f.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/File1.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/file10.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/file2.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/item 10.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/item 9.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/ß.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/x001.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/x01.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/x1.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/z.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/Zeta.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/가나.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "sub/한글.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "x001.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "x01.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "x1.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "z.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "Zeta.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "가나.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              },
+              {
+                "path": "한글.txt",
+                "version": "d29210777777dac0b3d12f6a656a073c9ba717cf6932dbc01b0cc6dc1e7779b8",
+                "matches": [
+                  {
+                    "line": 1,
+                    "start": 0,
+                    "end": 6,
+                    "text": "needle",
+                    "after": "pin",
+                    "lineText": "needle"
+                  }
+                ]
+              }
+            ],
+            "skipped": [],
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "step": "workspace-query",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": "txt"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/Ä.txt",
+              "relative": "Ä.txt",
+              "name": "Ä.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/e.txt",
+              "relative": "e.txt",
+              "name": "e.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/é.txt",
+              "relative": "é.txt",
+              "name": "é.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/f.txt",
+              "relative": "f.txt",
+              "name": "f.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/ß.txt",
+              "relative": "ß.txt",
+              "name": "ß.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/z.txt",
+              "relative": "z.txt",
+              "name": "z.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/😀.txt",
+              "relative": "😀.txt",
+              "name": "😀.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Ab.txt",
+              "relative": "Ab.txt",
+              "name": "Ab.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x1.txt",
+              "relative": "x1.txt",
+              "name": "x1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/가나.txt",
+              "relative": "가나.txt",
+              "name": "가나.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/한글.txt",
+              "relative": "한글.txt",
+              "name": "한글.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/a b.txt",
+              "relative": "a b.txt",
+              "name": "a b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/a-b.txt",
+              "relative": "a-b.txt",
+              "name": "a-b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x01.txt",
+              "relative": "x01.txt",
+              "name": "x01.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x001.txt",
+              "relative": "x001.txt",
+              "name": "x001.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Zeta.txt",
+              "relative": "Zeta.txt",
+              "name": "Zeta.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/-dash.txt",
+              "relative": "-dash.txt",
+              "name": "-dash.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/File1.txt",
+              "relative": "File1.txt",
+              "name": "File1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/file2.txt",
+              "relative": "file2.txt",
+              "name": "file2.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Ä.txt",
+              "relative": "sub/Ä.txt",
+              "name": "Ä.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/e.txt",
+              "relative": "sub/e.txt",
+              "name": "e.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/é.txt",
+              "relative": "sub/é.txt",
+              "name": "é.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/f.txt",
+              "relative": "sub/f.txt",
+              "name": "f.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/ß.txt",
+              "relative": "sub/ß.txt",
+              "name": "ß.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/z.txt",
+              "relative": "sub/z.txt",
+              "name": "z.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/_under.txt",
+              "relative": "_under.txt",
+              "name": "_under.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/file10.txt",
+              "relative": "file10.txt",
+              "name": "file10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/item 9.txt",
+              "relative": "item 9.txt",
+              "name": "item 9.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/😀.txt",
+              "relative": "sub/😀.txt",
+              "name": "😀.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Ab.txt",
+              "relative": "sub/Ab.txt",
+              "name": "Ab.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x1.txt",
+              "relative": "sub/x1.txt",
+              "name": "x1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/가나.txt",
+              "relative": "sub/가나.txt",
+              "name": "가나.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/한글.txt",
+              "relative": "sub/한글.txt",
+              "name": "한글.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/item 10.txt",
+              "relative": "item 10.txt",
+              "name": "item 10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/a b.txt",
+              "relative": "sub/a b.txt",
+              "name": "a b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/a-b.txt",
+              "relative": "sub/a-b.txt",
+              "name": "a-b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x01.txt",
+              "relative": "sub/x01.txt",
+              "name": "x01.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x001.txt",
+              "relative": "sub/x001.txt",
+              "name": "x001.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Zeta.txt",
+              "relative": "sub/Zeta.txt",
+              "name": "Zeta.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/-dash.txt",
+              "relative": "sub/-dash.txt",
+              "name": "-dash.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/File1.txt",
+              "relative": "sub/File1.txt",
+              "name": "File1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/file2.txt",
+              "relative": "sub/file2.txt",
+              "name": "file2.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Ébc/needle.txt",
+              "relative": "Ébc/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/ebd/needle.txt",
+              "relative": "ebd/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/_under.txt",
+              "relative": "sub/_under.txt",
+              "name": "_under.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/file10.txt",
+              "relative": "sub/file10.txt",
+              "name": "file10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/item 9.txt",
+              "relative": "sub/item 9.txt",
+              "name": "item 9.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/dir1/needle.txt",
+              "relative": "dir1/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Dir2/needle.txt",
+              "relative": "Dir2/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/item 10.txt",
+              "relative": "sub/item 10.txt",
+              "name": "item 10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/dir10/needle.txt",
+              "relative": "dir10/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "workspace-recent",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/_under.txt",
+              "relative": "_under.txt",
+              "name": "_under.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/-dash.txt",
+              "relative": "-dash.txt",
+              "name": "-dash.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/😀.txt",
+              "relative": "😀.txt",
+              "name": "😀.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/a b.txt",
+              "relative": "a b.txt",
+              "name": "a b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/a-b.txt",
+              "relative": "a-b.txt",
+              "name": "a-b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Ä.txt",
+              "relative": "Ä.txt",
+              "name": "Ä.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Ab.txt",
+              "relative": "Ab.txt",
+              "name": "Ab.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/dir1/needle.txt",
+              "relative": "dir1/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/dir10/needle.txt",
+              "relative": "dir10/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Dir2/needle.txt",
+              "relative": "Dir2/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/e.txt",
+              "relative": "e.txt",
+              "name": "e.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/é.txt",
+              "relative": "é.txt",
+              "name": "é.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Ébc/needle.txt",
+              "relative": "Ébc/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/ebd/needle.txt",
+              "relative": "ebd/needle.txt",
+              "name": "needle.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/f.txt",
+              "relative": "f.txt",
+              "name": "f.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/File1.txt",
+              "relative": "File1.txt",
+              "name": "File1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/file10.txt",
+              "relative": "file10.txt",
+              "name": "file10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/file2.txt",
+              "relative": "file2.txt",
+              "name": "file2.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/item 10.txt",
+              "relative": "item 10.txt",
+              "name": "item 10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/item 9.txt",
+              "relative": "item 9.txt",
+              "name": "item 9.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/ß.txt",
+              "relative": "ß.txt",
+              "name": "ß.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/_under.txt",
+              "relative": "sub/_under.txt",
+              "name": "_under.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/-dash.txt",
+              "relative": "sub/-dash.txt",
+              "name": "-dash.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/😀.txt",
+              "relative": "sub/😀.txt",
+              "name": "😀.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/a b.txt",
+              "relative": "sub/a b.txt",
+              "name": "a b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/a-b.txt",
+              "relative": "sub/a-b.txt",
+              "name": "a-b.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Ä.txt",
+              "relative": "sub/Ä.txt",
+              "name": "Ä.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Ab.txt",
+              "relative": "sub/Ab.txt",
+              "name": "Ab.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/e.txt",
+              "relative": "sub/e.txt",
+              "name": "e.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/é.txt",
+              "relative": "sub/é.txt",
+              "name": "é.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/f.txt",
+              "relative": "sub/f.txt",
+              "name": "f.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/File1.txt",
+              "relative": "sub/File1.txt",
+              "name": "File1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/file10.txt",
+              "relative": "sub/file10.txt",
+              "name": "file10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/file2.txt",
+              "relative": "sub/file2.txt",
+              "name": "file2.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/item 10.txt",
+              "relative": "sub/item 10.txt",
+              "name": "item 10.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/item 9.txt",
+              "relative": "sub/item 9.txt",
+              "name": "item 9.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/ß.txt",
+              "relative": "sub/ß.txt",
+              "name": "ß.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x001.txt",
+              "relative": "sub/x001.txt",
+              "name": "x001.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x01.txt",
+              "relative": "sub/x01.txt",
+              "name": "x01.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/x1.txt",
+              "relative": "sub/x1.txt",
+              "name": "x1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/z.txt",
+              "relative": "sub/z.txt",
+              "name": "z.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/Zeta.txt",
+              "relative": "sub/Zeta.txt",
+              "name": "Zeta.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/가나.txt",
+              "relative": "sub/가나.txt",
+              "name": "가나.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/sub/한글.txt",
+              "relative": "sub/한글.txt",
+              "name": "한글.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x001.txt",
+              "relative": "x001.txt",
+              "name": "x001.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x01.txt",
+              "relative": "x01.txt",
+              "name": "x01.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/x1.txt",
+              "relative": "x1.txt",
+              "name": "x1.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/z.txt",
+              "relative": "z.txt",
+              "name": "z.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/Zeta.txt",
+              "relative": "Zeta.txt",
+              "name": "Zeta.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/가나.txt",
+              "relative": "가나.txt",
+              "name": "가나.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "path": "<root>/work/한글.txt",
+              "relative": "한글.txt",
+              "name": "한글.txt",
+              "size": 7,
+              "modifiedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "folder-root",
+      "request": {
+        "kind": "list-folder",
+        "root": "<root>/work"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "path": "<root>/work",
+          "parent": null,
+          "entries": [
+            {
+              "name": "dir1",
+              "path": "<root>/work/dir1",
+              "kind": "dir"
+            },
+            {
+              "name": "Dir2",
+              "path": "<root>/work/Dir2",
+              "kind": "dir"
+            },
+            {
+              "name": "dir10",
+              "path": "<root>/work/dir10",
+              "kind": "dir"
+            },
+            {
+              "name": "Ébc",
+              "path": "<root>/work/Ébc",
+              "kind": "dir"
+            },
+            {
+              "name": "ebd",
+              "path": "<root>/work/ebd",
+              "kind": "dir"
+            },
+            {
+              "name": "sub",
+              "path": "<root>/work/sub",
+              "kind": "dir"
+            },
+            {
+              "name": "_under.txt",
+              "path": "<root>/work/_under.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "<root>/work/-dash.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "😀.txt",
+              "path": "<root>/work/😀.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "a b.txt",
+              "path": "<root>/work/a b.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "a-b.txt",
+              "path": "<root>/work/a-b.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Ä.txt",
+              "path": "<root>/work/Ä.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Ab.txt",
+              "path": "<root>/work/Ab.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "e.txt",
+              "path": "<root>/work/e.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "é.txt",
+              "path": "<root>/work/é.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "f.txt",
+              "path": "<root>/work/f.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "File1.txt",
+              "path": "<root>/work/File1.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "file2.txt",
+              "path": "<root>/work/file2.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "file10.txt",
+              "path": "<root>/work/file10.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "item 9.txt",
+              "path": "<root>/work/item 9.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "item 10.txt",
+              "path": "<root>/work/item 10.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "ß.txt",
+              "path": "<root>/work/ß.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x001.txt",
+              "path": "<root>/work/x001.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x01.txt",
+              "path": "<root>/work/x01.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x1.txt",
+              "path": "<root>/work/x1.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "z.txt",
+              "path": "<root>/work/z.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Zeta.txt",
+              "path": "<root>/work/Zeta.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "가나.txt",
+              "path": "<root>/work/가나.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "한글.txt",
+              "path": "<root>/work/한글.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "step": "folder-sub",
+      "request": {
+        "kind": "list-folder",
+        "root": "<root>/work",
+        "path": "<root>/work/sub"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "path": "<root>/work/sub",
+          "parent": "<root>/work",
+          "entries": [
+            {
+              "name": "_under.txt",
+              "path": "<root>/work/sub/_under.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "-dash.txt",
+              "path": "<root>/work/sub/-dash.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "😀.txt",
+              "path": "<root>/work/sub/😀.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "a b.txt",
+              "path": "<root>/work/sub/a b.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "a-b.txt",
+              "path": "<root>/work/sub/a-b.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Ä.txt",
+              "path": "<root>/work/sub/Ä.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Ab.txt",
+              "path": "<root>/work/sub/Ab.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "e.txt",
+              "path": "<root>/work/sub/e.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "é.txt",
+              "path": "<root>/work/sub/é.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "f.txt",
+              "path": "<root>/work/sub/f.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "File1.txt",
+              "path": "<root>/work/sub/File1.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "file2.txt",
+              "path": "<root>/work/sub/file2.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "file10.txt",
+              "path": "<root>/work/sub/file10.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "item 9.txt",
+              "path": "<root>/work/sub/item 9.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "item 10.txt",
+              "path": "<root>/work/sub/item 10.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "ß.txt",
+              "path": "<root>/work/sub/ß.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x001.txt",
+              "path": "<root>/work/sub/x001.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x01.txt",
+              "path": "<root>/work/sub/x01.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "x1.txt",
+              "path": "<root>/work/sub/x1.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "z.txt",
+              "path": "<root>/work/sub/z.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "Zeta.txt",
+              "path": "<root>/work/sub/Zeta.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "가나.txt",
+              "path": "<root>/work/sub/가나.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            },
+            {
+              "name": "한글.txt",
+              "path": "<root>/work/sub/한글.txt",
+              "kind": "file",
+              "size": 7,
+              "modifiedAt": "<t>"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    }
+  ]
+}

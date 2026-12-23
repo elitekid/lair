@@ -1,0 +1,1021 @@
+// T.81 eight-bit sequential and progressive Huffman JPEG. Sequential
+// blocks go directly to the sample planes. Only SOF2 retains coefficients.
+struct PdfDctBits { at: i64, word: i64, count: i64 }
+struct PdfDctFrame {
+  w: i64, h: i64, first: i64, colors: i64, sx: i64, sy: i64,
+  units: i64, progressive: bool, rgb: bool
+}
+struct PdfDctPlane {
+  channel: i64, across: i64, down: i64, dx: i64, dy: i64, stride: i64, offset: i64
+}
+struct PdfDctBand { start: i64, last: i64, high: i64, step: i64 }
+
+fn pdf_dct_marker(data: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(data) || data[at] != 255 { return -1; }
+  let mut p: i64 = at+1;
+  while p < len(data) && data[p] == 255
+    invariant at < p && p <= len(data)
+    decreases len(data)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  if p >= len(data) || data[p] == 0 { return -1; }
+  return p;
+}
+
+fn pdf_dct_frame(data: [u8], p: i64, end: i64, w: i64, h: i64, progressive: bool) -> Option<PdfDctFrame> {
+  if p < 0 || end < 9 || end > len(data) || p > end-9 || data[p] != 8 { return None; }
+  if load_be(data,p+1,2) != h || load_be(data,p+3,2) != w { return None; }
+  let n: i64 = data[p+5];
+  if (n != 1 && n != 3 && n != 4) || end != p+6+3*n { return None; }
+  let mut sx: i64 = 1;
+  let mut sy: i64 = 1;
+  let mut units: i64 = 0;
+  for i in 0..n
+    invariant 1 <= sx && sx <= 4 && 1 <= sy && sy <= 4 && 0 <= units && units <= 16*i
+  {
+    let pos: i64 = p+6+3*i;
+    let sampling: i64 = data[pos+1];
+    let x: i64 = sampling/16;
+    let y: i64 = sampling%16;
+    if x < 1 || x > 4 || y < 1 || y > 4 || data[pos+2] > 3 { return None; }
+    for j in 0..i {
+      if data[p+6+3*j] == data[pos] { return None; }
+    }
+    if x > sx { sx = x; }
+    if y > sy { sy = y; }
+    units = units+x*y;
+  }
+  if n == 1 {
+    sx = 1;
+    sy = 1;
+    units = 1;
+  }
+  if units > 10 { return None; }
+  let rgb: bool = n == 3 && data[p+6] == 82 && data[p+9] == 71 && data[p+12] == 66;
+  return Some(PdfDctFrame { w: w, h: h, first: p+6, colors: n, sx: sx, sy: sy,
+                            units: units, progressive: progressive, rgb: rgb });
+}
+
+// Keep the padded block stride fixed across interleaved and single
+// component scans. The latter omit dummy blocks at the right and bottom.
+fn pdf_dct_plane(data: [u8], frame: PdfDctFrame, channel: i64) -> Option<PdfDctPlane> {
+  let first: i64 = frame.first;
+  let sx: i64 = frame.sx;
+  let sy: i64 = frame.sy;
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  if channel < 0 || channel > 3 || first < 0 || first > len(data)-3*channel-3 ||
+     sx < 1 || sx > 4 || sy < 1 || sy > 4 || w < 1 || w > 65535 || h < 1 || h > 65535 { return None; }
+  let cols: i64 = (w+8*sx-1)/(8*sx);
+  let rows: i64 = (h+8*sy-1)/(8*sy);
+  if cols < 1 || cols > 8192 || rows < 1 || rows > 8192 { return None; }
+  let mut prior: i64 = 0;
+  for j in 0..channel
+    invariant 0 <= prior && prior <= 16*j
+  {
+    let v: i64 = data[first+3*j+1];
+    if v/16 > 4 || v%16 > 4 { return None; }
+    prior = prior+(v/16)*(v%16);
+  }
+  let sampling: i64 = data[first+3*channel+1];
+  let x: i64 = if frame.colors == 1 { 1 } else { sampling/16 };
+  let y: i64 = if frame.colors == 1 { 1 } else { sampling%16 };
+  if x < 1 || x > sx || y < 1 || y > sy || sx%x != 0 || sy%y != 0 { return None; }
+  return Some(PdfDctPlane { channel: channel, across: x, down: y, dx: 8*(sx/x), dy: 8*(sy/y),
+                            stride: cols*x, offset: 64*prior*cols*rows });
+}
+
+// Quantizers and coefficients have the same zigzag order. Store only
+// offsets into the borrowed input, and scatter after multiplication.
+fn pdf_dct_quant(data: [u8], at: i64, end: i64, inout quant: [i64]) -> bool {
+  if len(quant) != 4 || at < 0 || at >= end || end > len(data) { return false; }
+  let mut p: i64 = at;
+  while p < end
+    invariant at <= p && p <= end && len(quant) == 4
+    decreases end-p
+  {
+    if p > end-65 || stopped() { return false; }
+    let id: i64 = data[p];
+    if id > 3 { return false; }
+    for k in 0..64 {
+      if data[p+1+k] == 0 { return false; }
+    }
+    quant[id] = p+1;
+    p = p+65;
+  }
+  return true;
+}
+
+// Four DC and four AC tables, 272 entries each.
+// Codes up to eight bits expand to (symbol * 16 + width). Each longer
+// width has an exclusive code limit and an offset into the DHT symbols.
+fn pdf_dct_huffman(data: [u8], at: i64, end: i64, inout lut: [i64]) -> bool {
+  if at < 0 || at >= end || end > len(data) || len(lut) != 2176 { return false; }
+  let mut p: i64 = at;
+  while p < end
+    invariant at <= p && p <= end && len(lut) == 2176
+    decreases end-p
+  {
+    if stopped() || p > end-17 { return false; }
+    let tag: i64 = data[p];
+    if tag > 19 || tag%16 > 3 { return false; }
+    let base: i64 = 272*(4*(tag/16)+tag%16);
+    if base < 0 || base > 1904 { return false; }
+    for i in 0..256
+      invariant len(lut) == 2176
+    { lut[base+i] = 0; }
+    let mut pos: i64 = p+17;
+    let mut next: i64 = 0;
+    let mut space: i64 = 1;
+    for width in 1..17
+      invariant p+17 <= pos && pos <= end && len(lut) == 2176
+      invariant 0 <= next && next < space && space <= 65536
+    {
+      if space > 32768 { return false; }
+      space = space*2;
+      let first: i64 = next*2;
+      let n: i64 = data[p+width];
+      next = first+n;
+      // The all-ones code is reserved for padding before a marker.
+      if next >= space || n > end-pos || pos+n > p+273 { return false; }
+      if width > 8 {
+        let slot: i64 = base+256+2*(width-9);
+        lut[slot] = next;
+        lut[slot+1] = pos-first;
+      }
+      for j in 0..n
+        invariant len(lut) == 2176
+      {
+        let sym: i64 = data[pos+j];
+        if tag < 16 {
+          if sym > 11 { return false; }
+        } else if sym%16 > 10 {
+          return false;
+        }
+        if width <= 8 {
+          let step: i64 = 256/space;
+          if step < 1 || step > 128 { return false; }
+          let start: i64 = (first+j)*step;
+          if start < 0 || start > 256-step { return false; }
+          for k in 0..step
+            invariant len(lut) == 2176
+          { lut[base+start+k] = 16*sym+width; }
+        }
+      }
+      pos = pos+n;
+    }
+    if pos <= p+17 { return false; }
+    p = pos;
+  }
+  return true;
+}
+
+// MSB first. The low count bits of word are live. Leave markers unread
+// and zero-pad lookahead only. Consumers must have all the bits they use.
+fn pdf_dct_peek(data: [u8], inout bits: PdfDctBits, width: i64) -> i64 {
+  let mut n: i64 = bits.count;
+  let mut p: i64 = bits.at;
+  let mut word: i64 = bits.word;
+  if width < 1 || width > 16 || n < 0 || n > 23 || p < 0 || p > len(data) { return -1; }
+  while n < width
+    invariant 0 <= n && n <= 23 && 0 <= p && p <= len(data)
+    decreases 24-n
+  {
+    if p >= len(data) { return -1; }
+    let b: i64 = data[p];
+    if b == 255 {
+      if p >= len(data)-1 || data[p+1] != 0 { break; }
+      p = p+1;
+    }
+    word = (word & 65535)*256+b;
+    p = p+1;
+    n = n+8;
+  }
+  bits.at = p;
+  bits.word = word;
+  bits.count = n;
+  if n < width { return ((word & 65535) << (width-n)) & ((1 << width)-1); }
+  return (word >> (n-width)) & ((1 << width)-1);
+}
+
+fn pdf_dct_symbol(data: [u8], inout bits: PdfDctBits, lut: [i64], base: i64) -> i64 {
+  if base < 0 || base > len(lut)-272 { return -1; }
+  let word: i64 = pdf_dct_peek(data,inout bits,16);
+  let n: i64 = bits.count;
+  if word < 0 || word > 65535 || n < 1 || n > 23 { return -1; }
+  let entry: i64 = lut[base+word/256];
+  if entry > 0 {
+    let used: i64 = entry%16;
+    if used == 0 || used > n { return -1; }
+    bits.count = n-used;
+    return entry/16;
+  }
+  for width in 9..17 {
+    if width > n { return -1; }
+    let slot: i64 = base+256+2*(width-9);
+    let code: i64 = (word >> (16-width)) & 65535;
+    if code < lut[slot] {
+      let offset: i64 = lut[slot+1];
+      if offset < 0-code || offset >= len(data)-code { return -1; }
+      bits.count = n-width;
+      return data[offset+code];
+    }
+  }
+  return -1;
+}
+
+fn pdf_dct_receive(data: [u8], inout bits: PdfDctBits, width: i64) -> i64 {
+  if width == 0 { return 0; }
+  if width < 1 || width > 11 { return -4096; }
+  let value: i64 = pdf_dct_peek(data,inout bits,width);
+  let n: i64 = bits.count;
+  let span: i64 = 1 << width;
+  if n < width || n > 23 || span < 2 || span > 2048 || value < 0 || value >= span { return -4096; }
+  bits.count = n-width;
+  if value < span/2 { return value+1-span; }
+  return value;
+}
+
+fn pdf_dct_order() -> [i64] ! alloc {
+  let mut order: [i64] = alloc(64,0);
+  let mut k: i64 = 0;
+  for d in 0..15
+    invariant len(order) == 64 && 0 <= k && k <= 64
+  {
+    let low: i64 = if d < 8 { 0 } else { d-7 };
+    let high: i64 = d-low;
+    for i in 0..8
+      invariant len(order) == 64 && 0 <= k && k <= 64
+    {
+      if i > high-low || k >= 64 { break; }
+      let row: i64 = if d%2 == 0 { high-i } else { low+i };
+      order[k] = 8*row+d-row;
+      k = k+1;
+    }
+  }
+  return move order;
+}
+
+// Fixed-point Loeffler IDCT. Bias by an exact multiple of the divisor
+// so integer division also rounds negative half cases toward +infinity.
+fn pdf_dct_q12(x: i64) -> i64
+  requires -8796093022208 <= x && x <= 8796093022208
+  ensures -2147483648 <= result && result <= 2147483648
+{
+  return (x+8796093022208+2048)/4096-2147483648;
+}
+
+fn pdf_dct_half(x: i64) -> i64
+  requires -8589934592 <= x && x <= 8589934592
+  ensures -4294967296 <= result && result <= 4294967296
+  ensures x <= 2*result && 2*result <= x+1
+{
+  return (x+8589934592+1)/2-4294967296;
+}
+
+fn pdf_dct_dc(x: i64) -> i64
+  requires -2147483648 <= x && x <= 2147483648
+{
+  return (5793*x+17592186044416+8192)/16384-1073741824;
+}
+
+// Rows retain four fractional bits for the column pass. A coefficient
+// is at most 1024*255 in magnitude, and row results fit in 26 signed bits.
+fn pdf_dct_line(inout block: [i64], i: i64, step: i64) -> bool
+  requires len(block) == 64 && i >= 0 && 1 <= step && step <= 8 && i+7*step < 64
+  ensures len(block) == 64
+{
+  let a: i64 = block[i];
+  let b: i64 = block[i+step];
+  let c: i64 = block[i+2*step];
+  let d: i64 = block[i+3*step];
+  let e: i64 = block[i+4*step];
+  let f: i64 = block[i+5*step];
+  let g: i64 = block[i+6*step];
+  let h: i64 = block[i+7*step];
+  if a < -33554432 || a > 33554432 || b < -33554432 || b > 33554432 ||
+     c < -33554432 || c > 33554432 || d < -33554432 || d > 33554432 ||
+     e < -33554432 || e > 33554432 || f < -33554432 || f > 33554432 ||
+     g < -33554432 || g > 33554432 || h < -33554432 || h > 33554432 { return false; }
+  let scale: i64 = if step == 1 { 16 } else { 1 };
+  if b == 0 && c == 0 && d == 0 && e == 0 && f == 0 && g == 0 && h == 0 {
+    let dc: i64 = if step == 1 { pdf_dct_q12(23172*a) } else { pdf_dct_dc(a) };
+    for j in 0..8
+      invariant len(block) == 64
+    {
+      let pos: i64 = i+j*step;
+      if pos < 0 || pos >= 64 { return false; }
+      block[pos] = dc;
+    }
+    return true;
+  }
+  let v0: i64 = pdf_dct_q12(5793*a*scale);
+  let v1: i64 = pdf_dct_q12(5793*e*scale);
+  let v2: i64 = pdf_dct_q12((1567*c+3784*g)*scale);
+  let v3: i64 = pdf_dct_q12((3784*c-1567*g)*scale);
+  let v4: i64 = pdf_dct_q12(2896*(b-h)*scale);
+  let v7: i64 = pdf_dct_q12(2896*(b+h)*scale);
+  let even0: i64 = pdf_dct_half(v0+v1);
+  let even1: i64 = pdf_dct_half(v0-v1);
+  let p: i64 = pdf_dct_half(v4+f*scale);
+  let q: i64 = pdf_dct_half(v7-d*scale);
+  let r: i64 = pdf_dct_half(v4-f*scale);
+  let s: i64 = pdf_dct_half(v7+d*scale);
+  let x0: i64 = pdf_dct_half(even0+v3);
+  let x1: i64 = pdf_dct_half(even1+v2);
+  let x2: i64 = pdf_dct_half(even1-v2);
+  let x3: i64 = pdf_dct_half(even0-v3);
+  let x4: i64 = pdf_dct_q12(3406*p-2276*s);
+  let x5: i64 = pdf_dct_q12(4017*q-799*r);
+  let x6: i64 = pdf_dct_q12(799*q+4017*r);
+  let x7: i64 = pdf_dct_q12(2276*p+3406*s);
+  block[i] = x0+x7;
+  block[i+step] = x1+x6;
+  block[i+2*step] = x2+x5;
+  block[i+3*step] = x3+x4;
+  block[i+4*step] = x3-x4;
+  block[i+5*step] = x2-x5;
+  block[i+6*step] = x1-x6;
+  block[i+7*step] = x0-x7;
+  return true;
+}
+
+fn pdf_dct_clip(x: i64) -> i64
+  ensures 0 <= result && result <= 255
+{
+  if x < 0 { return 0; }
+  if x > 255 { return 255; }
+  return x;
+}
+
+fn pdf_dct_sample(x: i64) -> i64
+  ensures 0 <= result && result <= 255
+{
+  if x <= -2056 { return 0; }
+  if x >= 2024 { return 255; }
+  return (x+2056)/16;
+}
+
+// Return the next quantized DC predictor, or a value outside its domain.
+fn pdf_dct_block(data: [u8], inout bits: PdfDctBits, lut: [i64], dc: i64, ac: i64,
+                 pred: i64, quant: i64, order: [i64], inout block: [i64]) -> i64 {
+  if len(block) != 64 || len(order) != 64 || quant < 1 || quant > len(data)-64 ||
+     pred < -1024 || pred > 1023 { return -4096; }
+  let size: i64 = pdf_dct_symbol(data,inout bits,lut,dc);
+  let diff: i64 = pdf_dct_receive(data,inout bits,size);
+  if diff < -2047 || diff > 2047 { return -4096; }
+  let value: i64 = pred+diff;
+  if value < -1024 || value > 1023 { return -4096; }
+  let zero: i64 = value*data[quant];
+  let mut k: i64 = 1;
+  while k < 64
+    invariant 1 <= k && k <= 64 && len(block) == 64
+    decreases 64-k
+  {
+    let sym: i64 = pdf_dct_symbol(data,inout bits,lut,ac);
+    if sym < 0 || sym > 255 { return -4096; }
+    if k == 1 {
+      if sym == 0 {
+        // Most blocks on a text page have only a DC coefficient.
+        let row: i64 = pdf_dct_q12(23172*zero);
+        let pixel: i64 = pdf_dct_sample(pdf_dct_dc(row));
+        for i in 0..64
+          invariant len(block) == 64
+        { block[i] = pixel; }
+        return value;
+      }
+      block[0] = zero;
+      for i in 1..64
+        invariant len(block) == 64
+      { block[i] = 0; }
+    }
+    if sym == 0 { break; }
+    if sym == 240 {
+      if k > 48 { return -4096; }
+      k = k+16;
+      continue;
+    }
+    let width: i64 = sym%16;
+    let z: i64 = k+sym/16;
+    if width < 1 || width > 10 || z >= 64 { return -4096; }
+    let coeff: i64 = pdf_dct_receive(data,inout bits,width);
+    let place: i64 = order[z];
+    if coeff < -1023 || coeff > 1023 || place < 1 || place >= 64 { return -4096; }
+    block[place] = coeff*data[quant+z];
+    k = z+1;
+  }
+  if !pdf_dct_idct(inout block) { return -4096; }
+  return value;
+}
+
+fn pdf_dct_idct(inout block: [i64]) -> bool {
+  if len(block) != 64 { return false; }
+  for i in 0..8
+    invariant len(block) == 64
+  {
+    if !pdf_dct_line(inout block,8*i,1) { return false; }
+  }
+  for i in 0..8
+    invariant len(block) == 64
+  {
+    if !pdf_dct_line(inout block,i,8) { return false; }
+  }
+  for i in 0..64
+    invariant len(block) == 64
+  { block[i] = pdf_dct_sample(block[i]); }
+  return true;
+}
+
+fn pdf_dct_unsigned(data: [u8], inout bits: PdfDctBits, width: i64) -> i64 {
+  if width == 0 { return 0; }
+  if width < 1 || width > 14 { return -1; }
+  let value: i64 = pdf_dct_peek(data,inout bits,width);
+  let n: i64 = bits.count;
+  if n < width || n > 23 || value < 0 || value >= (1 << width) { return -1; }
+  bits.count = n-width;
+  return value;
+}
+
+// DC approximation uses two's complement. Refinement adds the next
+// low bit even for a negative value. AC uses sign and magnitude instead.
+fn pdf_dct_progress_dc(data: [u8], inout bits: PdfDctBits, lut: [i64], dc: i64,
+                       band: PdfDctBand, pred: i64, inout coeffs: [u16], at: i64) -> i64 {
+  let step: i64 = band.step;
+  if at < 0 || at >= len(coeffs) || pred < -1024 || pred > 1023 || step < 1 || step > 8192 { return -4096; }
+  if band.high != 0 {
+    let bit: i64 = pdf_dct_unsigned(data,inout bits,1);
+    if bit < 0 || bit > 1 { return -4096; }
+    let next: i64 = coeffs[at]+bit*step;
+    if next > 2047 { return -4096; }
+    coeffs[at] = next;
+    return pred;
+  }
+  let size: i64 = pdf_dct_symbol(data,inout bits,lut,dc);
+  let diff: i64 = pdf_dct_receive(data,inout bits,size);
+  if diff < -2047 || diff > 2047 { return -4096; }
+  let next: i64 = pred+diff;
+  let value: i64 = next*step;
+  if value < -1024 || value > 1023 { return -4096; }
+  coeffs[at] = 1024+value;
+  return next;
+}
+
+// AC zero is stored as zero so the allocation can stay demand-zero.
+// Nonzero AC and all DC values use a bias of 1024.
+// EOBRUN spans blocks but never a restart. A pending run counts only
+// zero coefficients. Nonzeros consume correction bits even during EOBRUN.
+fn pdf_dct_progress_ac(data: [u8], inout bits: PdfDctBits, lut: [i64], ac: i64,
+                       band: PdfDctBand, run: i64, inout coeffs: [u16], at: i64) -> i64 {
+  let start: i64 = band.start;
+  let last: i64 = band.last;
+  let step: i64 = band.step;
+  let refine: bool = band.high != 0;
+  if start < 1 || start > last || last > 63 || step < 1 || step > 8192 ||
+     run < 0 || run > 32767 || at < 0 || at > len(coeffs)-64 { return -1; }
+  if run > 0 && !refine { return run-1; }
+  let mut eob: i64 = run;
+  let mut skip: i64 = 0;
+  let mut fresh: i64 = 0;
+  for k in start..(last+1)
+    invariant at <= len(coeffs)-64 && 0 <= eob && eob <= 32767
+    invariant 0 <= skip && skip <= 16 && -1023 <= fresh && fresh <= 1023
+  {
+    if eob == 0 && skip == 0 && fresh == 0 {
+      let sym: i64 = pdf_dct_symbol(data,inout bits,lut,ac);
+      if sym < 0 || sym > 255 { return -1; }
+      let r: i64 = sym/16;
+      let width: i64 = sym%16;
+      if width > 0 {
+        if width > 10 || (refine && width != 1) { return -1; }
+        let value: i64 = pdf_dct_receive(data,inout bits,width);
+        if value < -1023 || value > 1023 || value == 0 { return -1; }
+        fresh = value*step;
+        if fresh < -1023 || fresh > 1023 { return -1; }
+        skip = r;
+      } else if r == 15 {
+        skip = 16;
+      } else {
+        if r < 0 || r > 14 { return -1; }
+        let extra: i64 = pdf_dct_unsigned(data,inout bits,r);
+        if extra < 0 || extra > 16383 { return -1; }
+        let base: i64 = 1 << r;
+        if base < 1 || base > 16384 { return -1; }
+        eob = base+extra;
+        if !refine { return eob-1; }
+      }
+    }
+    let pos: i64 = at+k;
+    let old: i64 = coeffs[pos];
+    if old != 0 {
+      if !refine { return -1; }
+      let bit: i64 = pdf_dct_unsigned(data,inout bits,1);
+      if bit < 0 || bit > 1 { return -1; }
+      if bit == 1 {
+        let next: i64 = if old < 1024 { old-step } else { old+step };
+        if next < 1 || next > 2047 { return -1; }
+        coeffs[pos] = next;
+      }
+    } else if skip > 0 {
+      skip = skip-1;
+    } else if fresh != 0 {
+      coeffs[pos] = 1024+fresh;
+      fresh = 0;
+    }
+  }
+  if skip != 0 || fresh != 0 { return -1; }
+  if eob > 0 { return eob-1; }
+  return 0;
+}
+
+// Component samples cover dx/8 by dy/8 output pixels. The black plane
+// is temporary so the returned RGB allocation always has exactly 3*w*h bytes.
+fn pdf_dct_write(frame: PdfDctFrame, plane: PdfDctPlane, left: i64, top: i64,
+                 block: [i64], inout out: [u8], inout black: [u8]) -> bool {
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  let channel: i64 = plane.channel;
+  let sx: i64 = plane.dx/8;
+  let sy: i64 = plane.dy/8;
+  if len(block) != 64 || channel < 0 || channel > 3 || w < 1 || w > 65535 || h < 1 || h > 65535 ||
+     sx < 1 || sx > 4 || sy < 1 || sy > 4 || left < 0 || top < 0 { return false; }
+  if left >= w || top >= h { return true; }
+  let nx: i64 = if w-left < 8*sx { w-left } else { 8*sx };
+  let ny: i64 = if h-top < 8*sy { h-top } else { 8*sy };
+  for y in 0..ny {
+    let row: i64 = (top+y)*w+left;
+    let src: i64 = if sy == 1 { 8*y } else { 8*(y/sy) };
+    // A one-channel output (see pdf_dct) holds one byte per sample.
+    let lone: bool = frame.colors == 1 && len(out) == w*h;
+    if row < 0 || src < 0 || src > 56 { return false; }
+    if lone {
+      if row > len(out)-nx { return false; }
+      for x in 0..nx
+        invariant row <= len(out)-nx
+      {
+        let col: i64 = if sx == 1 { x } else { x/sx };
+        if col < 0 || col > 7 { return false; }
+        let sample: i64 = block[src+col];
+        if sample < 0 || sample > 255 { return false; }
+        out[row+x] = sample;
+      }
+      continue;
+    }
+    if 3*row > len(out)-3*nx { return false; }
+    if channel == 3 && row > len(black)-nx { return false; }
+    for x in 0..nx
+      invariant 3*row <= len(out)-3*nx && (channel != 3 || row <= len(black)-nx)
+    {
+      let col: i64 = if sx == 1 { x } else { x/sx };
+      if col < 0 || col > 7 { return false; }
+      let sample: i64 = block[src+col];
+      if sample < 0 || sample > 255 { return false; }
+      if channel == 3 {
+        black[row+x] = sample;
+      } else {
+        let dst: i64 = 3*(row+x);
+        out[dst+channel] = sample;
+        if frame.colors == 1 {
+          out[dst+1] = sample;
+          out[dst+2] = sample;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+fn pdf_dct_render(data: [u8], frame: PdfDctFrame, saved: [i64], coeffs: [u16],
+                  inout out: [u8], inout black: [u8]) -> bool ! alloc {
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  let colors: i64 = frame.colors;
+  if w < 1 || w > 65535 || h < 1 || h > 65535 || colors < 1 || colors > 4 || len(saved) != 4 { return false; }
+  let order: [i64] = pdf_dct_order();
+  if len(order) != 64 { return false; }
+  let mut block: [i64] = alloc(64,0);
+  for channel in 0..colors {
+    let Some(plane) = pdf_dct_plane(data,frame,channel) else { return false; };
+    let quant: i64 = saved[channel];
+    let dx: i64 = plane.dx;
+    let dy: i64 = plane.dy;
+    let stride: i64 = plane.stride;
+    let offset: i64 = plane.offset;
+    if quant < 1 || quant > len(data)-64 || dx < 8 || dx > 32 || dy < 8 || dy > 32 ||
+       stride < 1 || stride > 32768 || offset < 0 || offset > len(coeffs) { return false; }
+    let cols: i64 = (w+dx-1)/dx;
+    let rows: i64 = (h+dy-1)/dy;
+    if cols < 1 || cols > stride || rows < 1 || rows > 8192 { return false; }
+    for y in 0..rows {
+      for x in 0..cols {
+        if x%64 == 0 && stopped() { return false; }
+        let at: i64 = offset+64*(y*stride+x);
+        if at < 0 || at > len(coeffs)-64 || len(block) != 64 { return false; }
+        for k in 0..64
+          invariant len(block) == 64
+        {
+          let pos: i64 = order[k];
+          if pos < 0 || pos >= 64 { return false; }
+          let value: i64 = coeffs[at+k];
+          if k != 0 && value == 0 {
+            block[pos] = 0;
+          } else {
+            block[pos] = (value-1024)*data[quant+k];
+          }
+        }
+        if !pdf_dct_idct(inout block) { return false; }
+        if !pdf_dct_write(frame,plane,x*dx,y*dy,block,inout out,inout black) { return false; }
+      }
+    }
+  }
+  return true;
+}
+
+fn pdf_dct_padding(bits: PdfDctBits) -> bool {
+  let n: i64 = bits.count;
+  if n < 0 || n > 7 { return false; }
+  let mask: i64 = (1 << n)-1;
+  return (bits.word & mask) == mask;
+}
+
+// Each component latches its quantizer on first use. Zero in levels
+// means unseen, otherwise Al+1 records the last bit sent for that band.
+fn pdf_dct_scan(data: [u8], p: i64, end: i64, frame: PdfDctFrame, restart: i64,
+                quant: [i64], lut: [i64], inout saved: [i64], inout levels: [i64],
+                inout coeffs: [u16], inout out: [u8], inout black: [u8]) -> i64 ! alloc {
+  let colors: i64 = frame.colors;
+  let first: i64 = frame.first;
+  let sx: i64 = frame.sx;
+  let sy: i64 = frame.sy;
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  if w < 1 || w > 65535 || h < 1 || h > 65535 || sx < 1 || sx > 4 || sy < 1 || sy > 4 ||
+     (colors != 1 && colors != 3 && colors != 4) || first < 0 || first > len(data)-3*colors ||
+     len(quant) != 4 || len(saved) != 4 || len(levels) != 256 || restart < 0 || restart > 65535 { return -1; }
+  if p < 0 || end < 6 || end > len(data) || p > end-6 { return -1; }
+  let n: i64 = data[p];
+  if n < 1 || n > colors || end != p+4+2*n { return -1; }
+  let start: i64 = data[end-3];
+  let last: i64 = data[end-2];
+  let high: i64 = data[end-1]/16;
+  let low: i64 = data[end-1]%16;
+  if start > last || last > 63 || low > 13 || high > 13 { return -1; }
+  if frame.progressive {
+    if (start == 0 && last != 0) || (start != 0 && n != 1) || (high != 0 && high != low+1) { return -1; }
+  } else if start != 0 || last != 63 || high != 0 || low != 0 { return -1; }
+  let band: PdfDctBand = PdfDctBand { start: start, last: last, high: high, step: 1 << low };
+  let mut planes: Vec<PdfDctPlane> = vec_new::<PdfDctPlane>();
+  let mut tables: [i64] = alloc(4,0);
+  let mut dx: i64 = 8*sx;
+  let mut dy: i64 = 8*sy;
+  for i in 0..n
+    invariant len(tables) == 4 && len(saved) == 4 && len(levels) == 256
+  {
+    let id: i64 = data[p+1+2*i];
+    let selector: i64 = data[p+2+2*i];
+    if selector/16 > 3 || selector%16 > 3 { return -1; }
+    let mut channel: i64 = -1;
+    for j in 0..colors {
+      if data[first+3*j] == id { channel = j; }
+    }
+    if channel < 0 || channel >= colors || channel > 3 { return -1; }
+    if start > 0 && saved[channel] == 0 { return -1; }
+    for k in start..(last+1)
+      invariant len(levels) == 256
+    {
+      let slot: i64 = 64*channel+k;
+      let prior: i64 = levels[slot];
+      if (high == 0 && prior != 0) || (high != 0 && prior != high+1) { return -1; }
+      levels[slot] = low+1;
+    }
+    if saved[channel] == 0 {
+      let q: i64 = data[first+3*channel+2];
+      if q > 3 || quant[q] < 1 { return -1; }
+      saved[channel] = quant[q];
+    }
+    let Some(plane) = pdf_dct_plane(data,frame,channel) else { return -1; };
+    if n == 1 {
+      dx = plane.dx;
+      dy = plane.dy;
+    }
+    if len(planes) >= 4 { return -1; }
+    planes = vec_push::<PdfDctPlane>(move planes,PdfDctPlane {
+      channel: plane.channel, across: plane.across, down: plane.down,
+      dx: plane.dx, dy: plane.dy, stride: plane.stride, offset: plane.offset
+    });
+    tables[i] = selector;
+  }
+  if dx < 8 || dx > 32 || dy < 8 || dy > 32 || len(planes) != n || len(tables) != 4 || len(saved) != 4 { return -1; }
+  let cols: i64 = (w+dx-1)/dx;
+  let rows: i64 = (h+dy-1)/dy;
+  if cols < 1 || cols > 8192 || rows < 1 || rows > 8192 { return -1; }
+  let order: [i64] = pdf_dct_order();
+  let mut block: [i64] = alloc(64,0);
+  let mut predictors: [i64] = alloc(4,0);
+  let mut bits: PdfDctBits = PdfDctBits { at: end, word: 0, count: 0 };
+  let mut rst: i64 = 0;
+  let mut run: i64 = 0;
+  for m in 0..(cols*rows)
+    invariant len(predictors) == 4 && 0 <= rst && rst < 8
+  {
+    if m%16 == 0 && stopped() { return -1; }
+    if restart > 0 && m > 0 && m%restart == 0 {
+      if run != 0 || !pdf_dct_padding(bits) { return -1; }
+      let marker: i64 = pdf_dct_marker(data,bits.at);
+      if marker < 0 || marker >= len(data) || data[marker] != 208+rst { return -1; }
+      rst = (rst+1)%8;
+      bits = PdfDctBits { at: marker+1, word: 0, count: 0 };
+      predictors[0] = 0;
+      predictors[1] = 0;
+      predictors[2] = 0;
+      predictors[3] = 0;
+    }
+    let col: i64 = m%cols;
+    let row: i64 = m/cols;
+    if col < 0 || col >= cols || row < 0 || row >= rows { return -1; }
+    for i in 0..n
+      invariant len(predictors) == 4
+    {
+      let plane: ref PdfDctPlane = vec_get::<PdfDctPlane>(planes,i);
+      let channel: i64 = plane.channel;
+      let tag: i64 = tables[i];
+      if tag < 0 || tag > 51 || channel < 0 || channel > 3 || len(saved) != 4 { return -1; }
+      let dc: i64 = 272*(tag/16);
+      let ac: i64 = 272*(4+tag%16);
+      let across: i64 = if n == 1 { 1 } else { plane.across };
+      let down: i64 = if n == 1 { 1 } else { plane.down };
+      let stride: i64 = plane.stride;
+      let offset: i64 = plane.offset;
+      if across < 1 || across > 4 || down < 1 || down > 4 || plane.dx < 8 || plane.dx > 32 ||
+         plane.dy < 8 || plane.dy > 32 || stride < 1 || stride > 32768 ||
+         offset < 0 || offset > PDF_ARRAY_MAX { return -1; }
+      let mut pred: i64 = predictors[i];
+      for y in 0..down {
+        for x in 0..across {
+          let bx: i64 = col*across+x;
+          let by: i64 = row*down+y;
+          if bx >= stride { return -1; }
+          if frame.progressive {
+            let at: i64 = offset+64*(by*stride+bx);
+            if start == 0 {
+              pred = pdf_dct_progress_dc(data,inout bits,lut,dc,band,pred,inout coeffs,at);
+              if pred < -1024 || pred > 1023 { return -1; }
+            } else {
+              run = pdf_dct_progress_ac(data,inout bits,lut,ac,band,run,inout coeffs,at);
+              if run < 0 { return -1; }
+            }
+          } else {
+            pred = pdf_dct_block(data,inout bits,lut,dc,ac,pred,saved[channel],order,inout block);
+            if pred < -1024 || pred > 1023 { return -1; }
+            if !pdf_dct_write(frame,plane,bx*plane.dx,by*plane.dy,block,inout out,inout black) { return -1; }
+          }
+        }
+      }
+      predictors[i] = pred;
+    }
+  }
+  if run != 0 || !pdf_dct_padding(bits) || stopped() { return -1; }
+  return bits.at;
+}
+
+// DeviceCMYK ink interaction fit (pdf.js DeviceCMYK reference).
+// Input channels are bytes. Coefficients use thousandths of an RGB level,
+// with the two normalizations and rounding deferred until the final divide.
+fn pdf_dct_ink(c: i64, m: i64, y: i64, k: i64, channel: i64) -> i64
+  requires 0 <= c && c <= 255 && 0 <= m && m <= 255
+  requires 0 <= y && y <= 255 && 0 <= k && k <= 255
+  ensures 0 <= result && result <= 255
+{
+  let mut tint: i64 = 0;
+  if channel == 0 {
+    tint = c*(-4387*c+54486*m+18823*y+212257*k-72734415) +
+           m*(1715*m-5610*y-17874*k-1401735) +
+           y*(-2522*y-21249*k+4465560) +
+           k*(-21861*k-48317910);
+  } else if channel == 1 {
+    tint = c*(8841*c+60118*m+6871*y+31159*k-20220735) +
+           m*(-15310*m+17575*y+131353*k-48690975) +
+           y*(4444*y+9863*k-6341085) +
+           k*(-20737*k-47890275);
+  } else {
+    tint = c*(884*c+8079*m+30900*y-239*k-3616920) +
+           m*(10496*m+63024*y+50607*k-28620945) +
+           y*(33*y+115604*k-49363410) +
+           k*(-22338*k-45932130);
+  }
+  let scaled: i64 = 255*65025000+tint;
+  if scaled <= 0 { return 0; }
+  return pdf_dct_clip((scaled+32512500)/65025000);
+}
+
+// APP14 selects the JPEG transform before the PDF Decode mapping.
+// Adobe CMYK stores complemented samples. Explicit Decode pairs take
+// precedence over that default, including explicit identity pairs.
+fn pdf_dct_rgb(frame: PdfDctFrame, adobe: i64, transform: i64, table: [u8],
+               implicit: bool, raw: bool, black: [u8], inout out: [u8]) -> bool {
+  let colors: i64 = frame.colors;
+  let size: i64 = len(out);
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  if colors == 1 && w >= 1 && w <= 65535 && h >= 1 && h <= 65535 && size == w*h {
+    if len(table) == 0 { return true; }
+    if len(table) != 256 || adobe > 0 { return false; }
+    for i in 0..size
+      invariant len(out) == size
+    {
+      if i%4096 == 0 && stopped() { return false; }
+      out[i] = pdf_mapped_byte(table,0,out[i]);
+    }
+    return true;
+  }
+  if size%3 != 0 || (colors != 1 && colors != 3 && colors != 4) { return false; }
+  if len(table) != 0 && len(table) != 256*colors { return false; }
+  if (colors == 1 && adobe > 0) || (colors == 3 && adobe == 2) ||
+     (colors == 4 && (adobe == 1 || len(black) != size/3)) { return false; }
+  let fallback: bool = transform == 1 || (transform < 0 && colors == 3 && !frame.rgb);
+  let convert: bool = if adobe >= 0 { adobe != 0 } else { fallback };
+  if colors != 4 && (colors == 1 || !convert) && len(table) == 0 { return true; }
+  for i in 0..(size/3)
+    invariant len(out) == size
+  {
+    if i%4096 == 0 && stopped() { return false; }
+    let p: i64 = 3*i;
+    let mut a: i64 = out[p];
+    let mut b: i64 = out[p+1];
+    let mut c: i64 = out[p+2];
+    if convert && colors != 1 {
+      // Full-range JPEG YCbCr, Q16 with half a unit of rounding bias.
+      let y: i64 = 65536*a+32768;
+      let cb: i64 = b-128;
+      let cr: i64 = c-128;
+      a = pdf_dct_clip((y+91881*cr)/65536);
+      b = pdf_dct_clip((y-22554*cb-46802*cr)/65536);
+      c = pdf_dct_clip((y+116130*cb)/65536);
+      if colors == 4 {
+        // YCCK encodes the complements of C, M, Y and passes K through.
+        a = 255-a;
+        b = 255-b;
+        c = 255-c;
+      }
+    }
+    if colors == 4 && raw {
+      // The colour key compares C, M and Y here and K from its own plane.
+      out[p] = a;
+      out[p+1] = b;
+      out[p+2] = c;
+    } else if colors == 4 {
+      if i >= len(black) { return false; }
+      let mut k: i64 = black[i];
+      if len(table) == 1024 {
+        a = table[a];
+        b = table[256+b];
+        c = table[512+c];
+        k = table[768+k];
+      } else if implicit && adobe >= 0 {
+        a = 255-a;
+        b = 255-b;
+        c = 255-c;
+        k = 255-k;
+      }
+      out[p] = pdf_dct_ink(a,b,c,k,0);
+      out[p+1] = pdf_dct_ink(a,b,c,k,1);
+      out[p+2] = pdf_dct_ink(a,b,c,k,2);
+    } else if len(table) == 0 {
+      out[p] = a;
+      out[p+1] = b;
+      out[p+2] = c;
+    } else {
+      out[p] = pdf_mapped_byte(table,0,a);
+      out[p+1] = pdf_mapped_byte(table,1,b);
+      out[p+2] = pdf_mapped_byte(table,2,c);
+    }
+  }
+  return true;
+}
+
+// Count padded 8x8 blocks before allocating any coefficient storage.
+// The page's remaining byte budget includes both temporary planes.
+fn pdf_dct_storage(frame: PdfDctFrame, available: i64) -> i64 {
+  if available < 0 { return -1; }
+  if !frame.progressive { return 0; }
+  let w: i64 = frame.w;
+  let h: i64 = frame.h;
+  let sx: i64 = frame.sx;
+  let sy: i64 = frame.sy;
+  let units: i64 = frame.units;
+  if w < 1 || w > 65535 || h < 1 || h > 65535 || sx < 1 || sx > 4 || sy < 1 || sy > 4 ||
+     units < 1 || units > 10 { return -1; }
+  let cols: i64 = (w+8*sx-1)/(8*sx);
+  let rows: i64 = (h+8*sy-1)/(8*sy);
+  if cols < 1 || cols > 8192 || rows < 1 || rows > 8192 { return -1; }
+  let count: i64 = 64*units*cols*rows;
+  if count > available/2 { return -1; }
+  return count;
+}
+
+fn pdf_dct(data: [u8], w: i64, h: i64, cap: i64, colors: i64,
+           transform: i64, table: [u8], implicit: bool, raw: bool) -> Option<PdfPixels> ! alloc {
+  if stopped() || len(data) < 4 || data[0] != 255 || data[1] != 216 { return None; }
+  if w < 1 || w > 65535 || h < 1 || h > 65535 { return None; }
+  // colors 0 asks for gray: a one-component JPEG then comes out as one byte a
+  // sample instead of three equal ones.
+  let total: i64 = 3*w*h;
+  if total <= 0 || total > cap { return None; }
+  let declared: i64 = if colors == 0 { 1 } else { colors };
+  let mut out: [u8] = alloc(0,0);
+  let mut black: [u8] = alloc(0,0);
+  let mut coeffs: [u16] = alloc(0,0);
+  let mut saved: [i64] = alloc(4,0);
+  let mut levels: [i64] = alloc(256,0);
+  let mut quant: [i64] = alloc(4,0);
+  let mut lut: [i64] = alloc(2176,0);
+  let mut frame: PdfDctFrame = PdfDctFrame { w: w, h: h, first: 0, colors: 0, sx: 1, sy: 1,
+                                            units: 0, progressive: false, rgb: false };
+  let mut restart: i64 = 0;
+  let mut adobe: i64 = -1;
+  let mut p: i64 = 2;
+  while p < len(data)
+    invariant 2 <= p && p <= len(data)
+    decreases len(data)-p
+  {
+    if stopped() { return None; }
+    let marker: i64 = pdf_dct_marker(data,p);
+    if marker <= p || marker >= len(data) { return None; }
+    let kind: i64 = data[marker];
+    if kind == 217 {
+      let held: i64 = if colors == 0 && frame.colors == 1 { total/3 } else { total };
+      if len(out) != held || stopped() { return None; }
+      let n: i64 = frame.colors;
+      if n < 1 || n > 4 || len(saved) != 4 { return None; }
+      for channel in 0..n {
+        if saved[channel] == 0 { return None; }
+      }
+      if frame.progressive {
+        if !pdf_dct_render(data,frame,saved,coeffs,inout out,inout black) { return None; }
+        coeffs = alloc(0,0);
+      }
+      if !pdf_dct_rgb(frame,adobe,transform,table,implicit,raw,black,inout out) { return None; }
+      if len(out) != held || stopped() { return None; }
+      if raw && n == 4 {
+        let count: i64 = total/3;
+        if len(black) != count || total > cap-count || count > (cap-total-count)/4 { return None; }
+        let mut inks: [u8] = alloc(4*count,0);
+        for i in 0..count
+          invariant len(inks) == 4*count && len(black) == count && len(out) == total
+        {
+          if i%4096 == 0 && stopped() { return None; }
+          if 3*i+2 >= len(out) { return None; }
+          inks[4*i] = out[3*i];
+          inks[4*i+1] = out[3*i+1];
+          inks[4*i+2] = out[3*i+2];
+          inks[4*i+3] = black[i];
+        }
+        return Some::<PdfPixels>(PdfPixels { width: w, height: h, kind: 4, bytes: move inks });
+      }
+      return Some::<PdfPixels>(PdfPixels { width: w, height: h, kind: 2, bytes: move out });
+    }
+    if marker > len(data)-3 { return None; }
+    let size: i64 = load_be(data,marker+1,2);
+    if size < 2 || size > len(data)-marker-1 { return None; }
+    let start: i64 = marker+3;
+    let end: i64 = marker+1+size;
+    if kind == 192 || kind == 194 {
+      if frame.colors != 0 { return None; }
+      let Some(parsed) = pdf_dct_frame(data,start,end,w,h,kind == 194) else { return None; };
+      if parsed.colors != declared && (parsed.colors == 4 || declared == 4 || !implicit) { return None; }
+      frame = parsed;
+    } else if kind == 219 {
+      if !pdf_dct_quant(data,start,end,inout quant) { return None; }
+    } else if kind == 196 {
+      if !pdf_dct_huffman(data,start,end,inout lut) { return None; }
+    } else if kind == 221 {
+      if size != 4 { return None; }
+      restart = load_be(data,start,2);
+    } else if kind == 218 {
+      if frame.colors == 0 || stopped() { return None; }
+      if len(out) == 0 {
+        let extra: i64 = if frame.colors == 4 { w*h } else { 0 };
+        let held: i64 = if colors == 0 && frame.colors == 1 { total/3 } else { total };
+        if extra > cap-held { return None; }
+        let count: i64 = pdf_dct_storage(frame,cap-held-extra);
+        if count < 0 || count > PDF_ARRAY_MAX/2 { return None; }
+        out = alloc(held,0);
+        if extra > 0 { black = alloc(extra,0); }
+        if count > 0 { coeffs = alloc(count,0); }
+      }
+      let next: i64 = pdf_dct_scan(data,start,end,frame,restart,quant,lut,inout saved,inout levels,
+                                    inout coeffs,inout out,inout black);
+      if next <= end || next >= len(data) { return None; }
+      p = next;
+      continue;
+    } else if kind == 238 && size >= 7 && pdf_xref_word(data,start,"Adobe") {
+      if size < 14 || adobe != -1 || data[start+11] > 2 { return None; }
+      adobe = data[start+11];
+    } else if kind != 254 && (kind < 224 || kind > 239) {
+      return None;
+    }
+    p = end;
+  }
+  return None;
+}

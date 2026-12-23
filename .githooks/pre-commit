@@ -1,0 +1,9 @@
+#!/bin/sh
+# Installed by `npm ci` / `npm install` (npm prepare sets core.hooksPath to .githooks).
+set -e
+node scripts/check-public-hygiene.mjs --staged
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml
+else
+  echo "pre-commit: gitleaks is not installed, so secrets were not checked here (CI still checks). Install: https://github.com/gitleaks/gitleaks#installing" >&2
+fi

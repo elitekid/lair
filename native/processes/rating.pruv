@@ -1,0 +1,1186 @@
+// List lookups and batch account ratings share numeric version rules. Borrow the family name from the input.
+pub struct FamilyRange {
+  start: i64,
+  end: i64
+}
+
+pub fn claude_family(base: str) -> Option<FamilyRange> {
+  let mut end: i64 = 0;
+  if base.starts_with("claude-opus-") { end = len("claude-opus"); }
+  else if base.starts_with("claude-sonnet-") { end = len("claude-sonnet"); }
+  else if base.starts_with("claude-haiku-") { end = len("claude-haiku"); }
+  else { return None; }
+  if end < 0 || end >= len(base) { return None; }
+  let mut digit: bool = false;
+  let version_start: i64 = end + 1;
+  for j in version_start..len(base) {
+    let c: i64 = i64(base[j]);
+    if c >= 48 && c <= 57 { digit = true; }
+    else if c == 45 && digit { digit = false; }
+    else { return None; }
+  }
+  if !digit { return None; }
+  return Some(FamilyRange { start: len("claude-"), end: end });
+}
+
+// Compute the context suffix and family once per request. Preserve case for list comparisons.
+pub fn has_context(engine: str, id: str) -> bool {
+  return engine == "claude" && (id.ends_with("[1m]") || id.ends_with("[1M]"));
+}
+
+// Strip the final [..] for limit comparisons only, regardless of engine.
+pub fn scope_end(id: str) -> i64 {
+  let size: i64 = len(id);
+  if size == 0 || !id.ends_with("]") { return size; }
+  let mut start: i64 = size;
+  for i in 0..(size - 1) {
+    let byte: i64 = i64(id[i]);
+    if byte == 93 { start = size; }
+    else if byte == 91 && start == size { start = i; }
+  }
+  return start;
+}
+
+// Keep the first entry on ties. Stop reading JS entries at the original ID.
+pub struct Lookup {
+  index: i64,
+  rank: i64
+}
+
+pub fn lookup() -> Lookup {
+  return Lookup { index: -1, rank: 0 };
+}
+
+pub fn consider(
+  inout best: Lookup, index: i64, direct: bool, alias: bool,
+  base: bool, alias_base: bool, family: bool
+) -> bool {
+  let mut rank: i64 = 0;
+  if direct {
+    rank = 5;
+  } else if alias {
+    rank = 4;
+  } else if base {
+    rank = 3;
+  } else if alias_base {
+    rank = 2;
+  } else if family {
+    rank = 1;
+  }
+  if rank > best.rank {
+    best.rank = rank;
+    best.index = index;
+  }
+  return rank == 5;
+}
+
+// Treat a model confirmed at scheduling time as unverified only if it disappears from the list.
+pub fn no_model(
+  fixed: bool, found: bool, efforts_known: bool, effort: bool, speeds_known: bool, speed: bool
+) -> bool {
+  if !found { return !fixed; }
+  return (efforts_known && !effort) || (speeds_known && !speed);
+}
+
+pub fn is_default(id: str) -> bool {
+  return id == "default";
+}
+
+pub fn applies(requested: bool, id: str, label: str, scope: str) -> bool {
+  return len(scope) == 0 || (requested && (id == scope || label.starts_with(scope)));
+}
+
+// Collect account blocks and model windows together. Initialize latest to now to indicate no future time.
+pub struct Usage {
+  checking: bool,
+  wait_for_evidence: bool,
+  saw_request: bool,
+  alive: bool,
+  timed: bool,
+  applied: bool,
+  peak: f64,
+  full: bool,
+  undated: bool,
+  latest: f64,
+  scoped: bool
+}
+
+pub fn needs_reset(state: str) -> bool {
+  return state == "usage-limit";
+}
+
+pub fn begin_usage(state: str, reset: f64, now: f64) -> Usage {
+  let blocked: bool = needs_reset(state);
+  let timed: bool = blocked && f64_is_finite(reset) && reset > now;
+  return Usage {
+    checking: state == "checking",
+    wait_for_evidence: blocked && !f64_is_finite(reset),
+    saw_request: false,
+    alive: false,
+    timed: timed,
+    applied: false,
+    peak: 0.0,
+    full: false,
+    undated: false,
+    latest: if timed { reset } else { now },
+    scoped: false
+  };
+}
+
+// Even a low-usage active window can preserve usage-limit status without an unblock time.
+// Only usage at or above 100% can independently block access or supply an unblock time.
+pub fn evidence(inout usage: Usage, checked: f64, minutes: f64, used: f64, now: f64) -> () {
+  usage.saw_request = true;
+  let until: f64 = checked + minutes * 60000.0;
+  if f64_is_finite(checked) && until > now {
+    usage.alive = true;
+    if used >= 100.0 {
+      usage.timed = true;
+      usage.latest = f64_max(usage.latest, until);
+    }
+  }
+}
+
+pub fn window(
+  inout usage: Usage, scope: str, dated: bool, at: f64, used: f64, now: f64, stale_ms: f64
+) -> () {
+  if !f64_is_finite(at) { return; }
+  if dated {
+    if !(at > now) { return; }
+  } else if !(now - at <= stale_ms) {
+    return;
+  }
+  if !usage.applied || used > usage.peak || used != used {
+    usage.peak = used;
+  }
+  usage.applied = true;
+  if used >= 100.0 {
+    if !usage.full || len(scope) == 0 {
+      usage.scoped = len(scope) > 0;
+    }
+    usage.full = true;
+    if dated {
+      usage.latest = f64_max(usage.latest, at);
+    } else {
+      usage.undated = true;
+    }
+  }
+}
+
+pub struct Decision {
+  excluded: bool,
+  no_model: bool,
+  blocked: bool,
+  limited: bool,
+  scoped: bool,
+  has_reset: bool,
+  unknown: bool,
+  room: f64,
+  credit: bool,
+  flags: i64,
+  available: bool
+}
+
+pub fn rate(
+  usage: Usage, no_model: bool, found: bool, unusable: bool, metered: bool, preferred: bool,
+  failed_preferred: bool, allowed: bool, schedule: bool, credit_use: bool,
+  known: bool, unlimited: bool, has_credits: bool
+) -> Decision {
+  let forced: bool = failed_preferred && preferred;
+  let untimed: bool = usage.wait_for_evidence && !usage.timed && (!usage.saw_request || usage.alive);
+  let account: bool = forced || usage.timed || untimed;
+  let blocked: bool = account || usage.full;
+  let unknown: bool = !blocked && (usage.checking || !usage.applied);
+  let balance: bool = unlimited || has_credits || (schedule && !known);
+  let excluded: bool = unusable || (metered && !preferred) || no_model;
+  let missing_model: bool = no_model && !found;
+  let limited: bool = blocked && !missing_model && !unusable && !metered;
+  let scoped: bool = !account && usage.scoped;
+  let credit: bool = blocked && credit_use && (allowed || schedule) && balance;
+  let mut flags: i64 = 0;
+  if excluded { flags = flags | 1; }
+  if no_model { flags = flags | 2; }
+  if limited { flags = flags | 4; }
+  if unknown { flags = flags | 8; }
+  if credit { flags = flags | 16; }
+  if scoped { flags = flags | 64; }
+  else if blocked { flags = flags | 32; }
+  return Decision {
+    excluded: excluded,
+    no_model: no_model,
+    blocked: blocked,
+    limited: limited,
+    scoped: scoped,
+    has_reset: blocked && !forced && !untimed && !usage.undated,
+    unknown: unknown,
+    room: if blocked || unknown { 0.0 } else { 100.0 - usage.peak },
+    credit: credit,
+    flags: flags,
+    available: !excluded && !blocked
+  };
+}
+
+pub fn recovery_first(enabled: bool, limit: bool) -> i64 {
+  if !limit { return 0; }
+  return if enabled { 1 } else { 3 };
+}
+
+pub fn recovery_flags(enabled: bool, limit: bool, same: bool, same_model: bool,
+  requested: str, held: bool, pinned: str) -> i64 {
+  let mut flags: i64 = if held { 8 } else { 0 };
+  if !limit { return flags | 32; }
+  if same && same_model { return 0; }
+  if len(requested) > 0 && (!held || requested == pinned) { flags = flags | 6; }
+  else if (same || held) && !enabled { flags = flags | 2; }
+  if (held && pinned == "default") || (!held && requested == "default") { flags = flags | 16; }
+  return flags | 1;
+}
+
+// Write selection-only output to the preferred row's room slot, falling back to the first row.
+// -4 preferred credits, -3 keep preferred immediately, -2 all blocked, -1 no candidates, otherwise index * 2 + credit bit.
+pub struct Choice {
+  room: i64, amount: f64, credit: i64, unknown: i64, blocked: bool, earliest: f64
+}
+
+pub fn choice() -> Choice {
+  return Choice { room: -1, amount: 0.0, credit: -1, unknown: -1, blocked: false, earliest: 0.0 };
+}
+
+// Request both account fields in order only on a tie.
+pub fn offer(inout state: Choice, index: i64, flags: i64, amount: f64, reset: f64) -> i64 {
+  if (flags & 1) != 0 { return -1; }
+  if (flags & 96) != 0 {
+    if !state.blocked || reset != reset || reset < state.earliest { state.earliest = reset; }
+    state.blocked = true;
+    if (flags & 16) != 0 && state.credit < 0 { state.credit = index; }
+  } else if (flags & 8) != 0 {
+    if state.unknown >= 0 { return state.unknown; }
+    state.unknown = index;
+  } else if state.room < 0 || amount > state.amount {
+    state.room = index;
+    state.amount = amount;
+  } else if !(amount < state.amount) {
+    return state.room;
+  }
+  return -1;
+}
+
+pub fn login_tie(inout state: Choice, index: i64, flags: i64, amount: f64, login: bool, prior_login: bool) -> () {
+  if !login || prior_login { return; }
+  if (flags & 8) != 0 { state.unknown = index; }
+  else { state.room = index; state.amount = amount; }
+}
+
+pub fn chosen(state: Choice, preferred: bool, flags: i64) -> i64 {
+  if preferred && (flags & 97) == 0 { return -3; }
+  if preferred && state.room < 0 && (flags & 18) == 16 { return -4; }
+  if state.room >= 0 && state.room < 4294967296 { return state.room * 2; }
+  if state.credit >= 0 && state.credit < 4294967296 { return state.credit * 2 + 1; }
+  if state.unknown >= 0 && state.unknown < 4294967296 { return state.unknown * 2; }
+  return if state.blocked { -2 } else { -1 };
+}
+
+// Rank recovery candidates by confirmed capacity, credits, then unknown capacity. Preserve input order on ties.
+pub fn recovery_group(flags: i64, metered: bool, preferred: bool) -> i64 {
+  if (flags & 1) != 0 || ((flags & 96) != 0 && ((flags & 16) == 0 || metered)) { return -1; }
+  let rank: i64 = if (flags & 8) != 0 { 4 } else { if (flags & 16) != 0 { 2 } else { 0 } };
+  return if preferred { rank } else { rank + 1 };
+}
+
+pub fn compare_recovery(group: i64, room: f64, prior: i64, amount: f64) -> i64 {
+  if group < prior || (group == prior && room > amount) { return -1; }
+  if group > prior || (group == prior && room < amount) { return 1; }
+  return 0;
+}
+
+pub fn recovery_before(order: i64, login: bool, prior_login: bool) -> bool {
+  return order < 0 || (order == 0 && login && !prior_login);
+}
+
+// Stored replacements alternate original and replacement IDs.
+fn stored_at(table: [String], id: str) -> i64 {
+  for i in 0..len(table) {
+    if i % 2 == 0 && i < 4294967295 && string_eq(vec_get::<String>(table, i), id) { return i + 1; }
+  }
+  return -1;
+}
+
+fn stored_match(table: [String], at: i64, item: str) -> bool {
+  if at < 0 || at >= len(table) { return false; }
+  return string_eq(vec_get::<String>(table, at), item);
+}
+
+fn listed_rank(mode: i64, base: bool, alias_base: bool, stored: bool, stored_base: bool, family: bool) -> i64 {
+  if mode == 1 && stored { return 6; }
+  if base { return 5; }
+  if alias_base { return 4; }
+  if stored { return 3; }
+  if stored_base { return 2; }
+  return if family { 1 } else { 0 };
+}
+
+// Index * 3 + display mode (0 original, 1 with context, 2 requested name).
+fn select_model(engine: str, id: str, ids: [String], table: [String], mode: i64) -> i64 {
+  let extended: bool = mode == 1 || mode == 3;
+  let context: bool = mode != 0 && has_context(engine, id);
+  let mut end: i64 = len(id);
+  if context && end >= 4 { end = end - 4; }
+  if end < 0 || end > len(id) || !is_char_boundary(id, 0) || !is_char_boundary(id, end) { return -1; }
+  let base: ref str = subview(id, 0, end);
+  let stored: i64 = if extended { stored_at(table, id) } else { -1 };
+  let other: i64 = if extended && context { stored_at(table, base) } else { -1 };
+  let mut start: i64 = 0;
+  let mut stop: i64 = 0;
+  if extended {
+    if let Some(span) = claude_family(base) {
+      start = span.start;
+      stop = span.end;
+    }
+  }
+  if start < 0 || stop < start || stop > len(base) || !is_char_boundary(base, start) || !is_char_boundary(base, stop) { return -1; }
+  let family: ref str = subview(base, start, stop);
+  let mut best: i64 = -1;
+  let mut rank: i64 = 0;
+  for i in 0..(len(ids)/6) {
+    if i >= 4294967296 { return -1; }
+    let at: i64 = i*6;
+    if at < 0 || at+1 >= len(ids) { break; }
+    let item: ref str = ids[at];
+    let alternate: ref str = ids[at+1];
+    if mode == 4 {
+      if item == id || alternate == id { return i; }
+      continue;
+    }
+    if item == id { return i * 3; }
+    if rank == 7 { continue; }
+    if len(alternate) > 0 && alternate == id {
+      best = i * 3;
+      rank = 7;
+      continue;
+    }
+    let direct: bool = context && item == base;
+    let alias: bool = context && len(alternate) > 0 && alternate == base;
+    let next: i64 = listed_rank(mode, direct, alias,
+      stored_match(table,stored,item),
+      stored_match(table,other,item), stop > start && item == family);
+    if next > rank {
+      rank = next;
+      let style: i64 = if mode == 1 { 0 } else { if direct || alias { 1 } else { 2 } };
+      best = i * 3 + style;
+    }
+  }
+  return best;
+}
+
+pub struct RecoveryRange { low: i64, high: i64 }
+pub fn recovery_range(size: i64) -> RecoveryRange {
+  return RecoveryRange { low: 0, high: size };
+}
+
+pub fn recovery_probe(state: RecoveryRange) -> i64 {
+  if state.low < 0 || state.high > 4294967295 || state.low >= state.high { return -1; }
+  return state.low + (state.high - state.low) / 2;
+}
+
+pub fn recovery_step(inout state: RecoveryRange, probe: i64, before: bool) -> () {
+  if before { state.high = probe; }
+  else if probe >= 0 && probe < 4294967295 { state.low = probe + 1; }
+}
+
+
+// Separate IDs, aliases and details by UTF-8 byte length.
+fn part(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn field(s: str, inout pos: i64) -> ref str from(s) {
+  let mut size: i64 = 0;
+  for i in 0..len(s) {
+    if pos < 0 || pos >= len(s) || pos >= 4294967295 || size < 0 || size > 4294967295 { break; }
+    let c: i64 = i64(s[pos]);
+    pos = pos + 1;
+    if c == 58 {
+      let start: i64 = pos;
+      pos = start + size;
+      return part(s,start,pos);
+    }
+    if c < 48 || c > 57 { break; }
+    size = size * 10 + c - 48;
+  }
+  pos = len(s);
+  return part(s,0,0);
+}
+
+fn supports(options: str, wanted: str) -> bool {
+  if len(wanted) == 0 || len(options) == 0 { return true; }
+  let mut p: i64 = 1;
+  for i in 0..len(options) {
+    if p >= len(options) { break; }
+    let option: ref str = field(options,inout p);
+    if option == wanted { return true; }
+  }
+  return false;
+}
+
+fn num(data: [f64], at: i64) -> f64 {
+  if at >= 0 && at < len(data) { return data[at]; }
+  return 0.0;
+}
+
+fn slot(data: [f64], at: i64) -> i64 {
+  let x: f64 = num(data,at);
+  if x >= -4.0 && x <= 4294967295.0 { return i64(x); }
+  return -1;
+}
+
+fn put(inout data: [f64], at: i64, value: f64) -> () {
+  if at >= 0 && at < len(data) { data[at] = value; }
+}
+
+// Reuse only the lookup position across accounts sharing a model list.
+struct MatchPosition { list: i64, position: i64 }
+
+// 0 empty string, 1 stored replacements, 2 settings, 3 request-only window ID. The backend manages the remaining slots.
+// Parse length prefixes once per update. Borrow the original data for window and model lookups.
+pub struct DecisionCell { seen: i64, models: i64, words: Vec<String>, values: Vec<u64> }
+pub struct EngineKey { id: i64 }
+pub struct DecisionState { cells: Vec<DecisionCell>, engines: Vec<EngineKey>, engine_epoch: i64 }
+
+pub fn open_decisions() -> DecisionState ! alloc {
+  return DecisionState { cells: vec_new::<DecisionCell>(), engines: vec_new::<EngineKey>(), engine_epoch: 0 };
+}
+
+fn request_only(state: DecisionState, id: str) -> bool {
+  if len(state.cells) <= 3 { return false; }
+  let names: ref DecisionCell = vec_get::<DecisionCell>(state.cells,3);
+  for i in 0..len(names.words) {
+    if string_eq(vec_get::<String>(names.words,i), id) { return true; }
+  }
+  return false;
+}
+
+pub fn replace_cell(inout state: DecisionState, index: i64, text: str, data: [f64]) -> () ! alloc {
+  if index < 0 || index > len(state.cells) || index >= 4294967295 { return; }
+  let mut words: Vec<String> = vec_new::<String>();
+  let mut values: Vec<u64> = vec_new::<u64>();
+  let mut p: i64 = 0;
+  for i in 0..len(text) {
+    if p >= len(text) || len(words) >= 4294967295 { break; }
+    let value: ref str = field(text,inout p);
+    words = vec_push::<String>(move words,string_from(value));
+  }
+  for i in 0..len(data) {
+    if len(values) >= 4294967295 { break; }
+    let mut value: f64 = data[i];
+    if i >= 3 && i < 4294967295 && (i-3)%6 == 0 {
+      let key: i64 = 5+((i-3)/6)*3;
+      if key >= 0 && key < len(words) {
+        let only: bool = request_only(state,vec_get::<String>(words,key));
+        value = if only { 1.0 } else { 0.0 };
+      }
+    }
+    values = vec_push::<u64>(move values,f64_to_bits(value));
+  }
+  if index == len(state.cells) {
+    if len(state.cells) >= 4294967295 { return; }
+    state.cells = vec_push::<DecisionCell>(move state.cells,DecisionCell { seen: 0, models: 0, words: move words, values: move values });
+    return;
+  }
+  match vec_at_mut::<DecisionCell>(inout state.cells,index) {
+    Some(cell) => {
+      cell.words = move words;
+      cell.values = move values;
+    }
+    None => { return; }
+  }
+}
+
+fn value_at(cell: DecisionCell, index: i64) -> f64 {
+  if index >= 0 && index < len(cell.values) { return f64_from_bits(vec_get::<u64>(cell.values,index)); }
+  return 0.0/0.0;
+}
+
+fn word(state: DecisionState, index: i64, at: i64) -> ref str from(state) {
+  if index >= 0 && index < len(state.cells) {
+    let cell: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+    if at >= 0 && at < len(cell.words) {
+      let value: ref str = vec_get::<String>(cell.words,at);
+      return value;
+    }
+  }
+  return "";
+}
+
+pub fn model_choice(state: DecisionState, list: i64, engine: i64, id: i64, mode: i64) -> i64 {
+  if list <= 0 || list >= len(state.cells) || len(state.cells) < 2 { return -1; }
+  let models: ref DecisionCell = vec_get::<DecisionCell>(state.cells,list);
+  let table: ref DecisionCell = vec_get::<DecisionCell>(state.cells,1);
+  return select_model(word(state,engine,0),word(state,id,0),models.words,table.words,mode);
+}
+
+fn locate(list: [String], engine: str, id: str) -> i64 {
+  let context: bool = has_context(engine,id);
+  let base: ref str = part(id,0,if context { len(id)-4 } else { len(id) });
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  if let Some(span) = claude_family(base) { a = span.start; b = span.end; }
+  let family: ref str = part(base,a,b);
+  let mut best: Lookup = lookup();
+  for i in 0..(len(list)/6) {
+    if i >= 4294967295 { break; }
+    let offset: i64 = i*6;
+    if offset < 0 || offset+1 >= len(list) { break; }
+    let key: ref str = list[offset];
+    let alias: ref str = list[offset+1];
+    if consider(inout best,offset,key == id,len(alias) > 0 && alias == id,
+      context && key == base,context && alias == base,b > a && key == family) { break; }
+  }
+  return best.index;
+}
+
+// Numeric account columns hold auth and balance bits, unblock time, reset passes and six slots per window.
+pub fn reset_time(state: DecisionState, index: i64, now: f64) -> f64 {
+  if index < 0 || index >= len(state.cells) { return 0.0/0.0; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let mut latest: f64 = now;
+  for i in 0..(len(row.values)/6) {
+    if i >= 4294967295 { break; }
+    let w: i64 = 3+i*6;
+    let reset: f64 = value_at(row,w+5);
+    if value_at(row,w+1) >= 100.0 && reset > latest && f64_is_finite(reset) && len(word(state,index,3+i*3)) == 0 {
+      latest = reset;
+    }
+  }
+  if latest > now { return latest; }
+  let single: f64 = value_at(row,1);
+  if single > now && f64_is_finite(single) { return single; }
+  return 0.0/0.0;
+}
+
+fn account_bits(row: DecisionCell) -> i64 {
+  let bits: f64 = value_at(row,0);
+  if bits >= 0.0 && bits <= 255.0 { return i64(bits); }
+  return 1;
+}
+
+fn credit_engine(name: str) -> bool {
+  return name == "codex";
+}
+
+pub fn schedule_engine(state: DecisionState, engine: i64) -> bool {
+  return credit_engine(word(state,engine,0));
+}
+
+// 0 pass, 1 pending verification, 2 risk of exhausting credits.
+pub fn spend_state(state: DecisionState, engine: i64, index: i64, now: f64) -> i64 {
+  if !schedule_engine(state,engine) { return 0; }
+  if index <= 0 || index >= len(state.cells) { return 1; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let bits: i64 = account_bits(row);
+  if (bits & 8) != 0 { return 0; }
+  let usage: Usage = account_usage(state,index,row,now);
+  if account_limited(usage) {
+    return if (bits & 16) == 0 || (bits & 96) != 0 { 2 } else { 0 };
+  }
+  return if usage.checking { 1 } else { 0 };
+}
+
+// 0 current limits, 1 user-selected account, 2 disallow credits, 3 check credits just before recovery.
+pub fn limit_blocks(state: DecisionState, index: i64, now: f64, credit_use: bool, mode: i64) -> i64 {
+  if index <= 0 || index >= len(state.cells) { return 0; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let credits: bool = credit_use && (account_bits(row) & 96) != 0;
+  if mode == 3 { return if credits { 1 } else { 0 }; }
+  if mode == 1 && credits { return 0; }
+  let usage: Usage = account_usage(state,index,row,now);
+  let limited: bool = account_limited(usage);
+  // Role readiness flags include blocked without credits (1), actual limit (2) and no account switching (4).
+  if mode == 4 && limited { return if switch_enabled(state) { 3 } else { 7 }; }
+  if limited { return 1; }
+  if (mode == 4 || mode == 2 || (mode == 1 && !credit_use)) && usage.checking && word(state,index,1) == "codex" { return 1; }
+  return 0;
+}
+
+fn account_limited(usage: Usage) -> bool {
+  return usage.timed || (usage.wait_for_evidence && (!usage.saw_request || usage.alive));
+}
+
+fn account_usage(state: DecisionState, index: i64, row: DecisionCell, now: f64) -> Usage {
+  let mut usage: Usage = begin_usage(word(state,index,2),value_at(row,1),now);
+  for i in 0..(len(row.values)/6) {
+    if i >= 4294967295 { break; }
+    let w: i64 = 3+i*6;
+    if value_at(row,w) == 1.0 {
+      evidence(inout usage,value_at(row,w+2),value_at(row,w+3),value_at(row,w+1),now);
+    }
+  }
+  return usage;
+}
+
+fn remedy(state: DecisionState, index: i64) -> i64 {
+  if index < 0 || index >= len(state.cells) || !credit_engine(word(state,index,1)) { return 0; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let bits: i64 = account_bits(row);
+  let mut result: i64 = if (bits & 8) == 0 && (bits & 96) != 0 { 1 } else { 0 };
+  let reset: f64 = value_at(row,2);
+  if reset > 0.0 && reset <= 9007199254740991.0 && f64(i64(reset)) == reset { result = result | 2; }
+  return result;
+}
+
+fn uncertain(status: str) -> bool {
+  return status == "checking" || status == "unknown";
+}
+
+// Cache candidate properties, actions and possible send limits (256) until the next update.
+pub fn replace_decision(inout state: DecisionState, index: i64, text: str, data: [f64]) -> i64 ! alloc {
+  replace_cell(inout state,index,text,data);
+  if index == 2 { return if switch_enabled(state) { 1 } else { 0 }; }
+  if len(data) < 3 || index < 4 || index >= len(state.cells) { return 0; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let engine: i64 = if credit_engine(word(state,index,1)) { 512 } else { 0 };
+  let readiness: i64 = if uncertain(word(state,index,2)) { 4096 } else { 0 };
+  let fix: i64 = remedy(state,index);
+  if fix < 0 || fix > 3 { return 0; }
+  let result: i64 = account_bits(row) | engine | readiness | (fix*1024);
+  if (result & 1) != 0 { return result; }
+  if needs_reset(word(state,index,2)) { return result | 256; }
+  for i in 0..(len(data)/6) {
+    if i >= 4294967295 { break; }
+    if num(data,4+i*6) >= 100.0 { return result | 256; }
+  }
+  return result;
+}
+
+pub fn replace_tokens(inout state: DecisionState, slots: [f64], text: str, count: i64, offset: i64, empty: [f64]) -> () ! alloc {
+  let mut pos: i64 = 0;
+  if offset < 0 || offset > 4294967295 { return; }
+  for i in 0..len(slots) {
+    if i >= count || i >= 4294967295 { break; }
+    let pair: ref str = field(text,inout pos);
+    let index: i64 = slot(slots,offset+i);
+    if index < 4 { break; }
+    replace_cell(inout state,index,pair,empty);
+  }
+}
+
+fn switch_enabled(state: DecisionState) -> bool {
+  if len(state.cells) <= 2 { return false; }
+  let settings: ref DecisionCell = vec_get::<DecisionCell>(state.cells,2);
+  return value_at(settings,0) == 1.0;
+}
+
+pub fn bind_models(inout state: DecisionState, account: i64, models: i64) -> () {
+  match vec_at_mut::<DecisionCell>(inout state.cells,account) {
+    Some(row) => { row.models = models; }
+    None => { return; }
+  }
+}
+
+fn switch_allowed(enabled: bool, missing: bool, sending: bool, fixed: bool) -> bool {
+  if fixed { return false; }
+  return if missing { !sending } else { enabled };
+}
+
+// The header has 14 slots. Models with identical candidates share the source slot column.
+// Result rows hold account bits, account slot, verdict, rank, unblock time and window number within the range.
+fn prepare_rows(state: DecisionState, inout d: [f64], g: i64, base: i64, count: i64, plan: i64) -> i64 {
+  if g < 0 || g > 70000000000 || base < 0 || base > 4294967295 { return -1; }
+  let mode: i64 = slot(d,g+3);
+  let recovering: bool = (mode & 8) != 0;
+  let enabled: bool = recovering && switch_enabled(state);
+  let requested: i64 = slot(d,g+11);
+  let pinned: i64 = slot(d,g+12);
+  let flags: i64 = if !recovering { 0 } else { if g == 0 { recovery_first(enabled,true) } else {
+    recovery_flags(enabled,true,slot(d,g+5) == slot(d,5),slot(d,g+8) == slot(d,8),
+      word(state,requested,0),pinned >= 0,word(state,pinned,0))
+  } };
+  let key: i64 = if (flags & 8) != 0 { pinned } else { requested };
+  let source: i64 = slot(d,g+13);
+  if source < 0 || source > 4294967295 { return -1; }
+  let mut pref: i64 = if plan == -4 { -1 } else { plan };
+  for i in 0..count {
+    if i >= 4294967295 { break; }
+    let r: i64 = base+i*6;
+    let raw: f64 = num(d,source+i);
+    if !(raw >= 0.0 && raw <= 34359738367.0) { continue; }
+    let index: i64 = i64(raw)/8;
+    if index == 0 { return -5; }
+    let modifiers: i64 = i64(raw) & 7;
+    if index < 0 || index >= len(state.cells) { continue; }
+    let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+    let mut bits: i64 = (account_bits(row) & 250) | (modifiers & 5);
+    let sending: bool = (mode & 128) != 0;
+    if recovering || sending {
+      bits = account_bits(row);
+      let status: ref str = word(state,index,2);
+      if uncertain(status) { bits = bits | 1; }
+    }
+    if (mode & 512) != 0 {
+      bits = account_bits(row);
+      if i == slot(d,g+2) { bits = bits | 4; }
+    }
+    if sending && i == slot(d,g+2) { bits = bits | 4; }
+    if recovering {
+      let account: ref str = word(state,index,0);
+      let preferred: bool = if (flags & 16) != 0 { len(account) == 0 } else { account == word(state,key,0) };
+      bits = bits & 251;
+      if preferred { bits = bits | 4; }
+      if flags == 0 || ((flags & 2) != 0 && !preferred) || ((bits & 2) != 0 && (!preferred || (flags & 4) == 0)) {
+        bits = bits | 1;
+      }
+    }
+    if pref == -1 && (bits & 4) != 0 && (plan == -4 || (bits & 1) == 0) { pref = i; }
+    put(inout d,r,f64(bits));
+    put(inout d,r+1,f64(index));
+    let list: f64 = f64(row.models);
+    put(inout d,r+2,list);
+  }
+  return pref;
+}
+
+// Slot 11 in the send, engine selection and recovery tables holds the earliest possible result change.
+fn expire_decision(inout d: [f64], g: i64, now: f64, at: f64) -> () {
+  if g < 0 || g > 70000000000 { return; }
+  if at > now && at < num(d,g+11) { put(inout d,g+11,at); }
+}
+
+fn evaluate(inout d: [f64], inout cached: MatchPosition, state: DecisionState, g: i64, r: i64, stale: f64) -> () {
+  if g < 0 || g > 70000000000 || r < 0 || r > 70000000000 { return; }
+  let index: i64 = slot(d,r+1);
+  if index < 0 || index >= len(state.cells) { return; }
+  let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,index);
+  let mode: i64 = slot(d,g+3);
+  let model: i64 = slot(d,g+8);
+  let id: ref str = word(state,model,0);
+  let requested: bool = (mode & 4) == 0;
+  let list_value: f64 = num(d,r+2);
+  if !(list_value >= 0.0 && list_value < f64(len(state.cells))) { return; }
+  let m: i64 = i64(list_value);
+  if m < 0 || m >= len(state.cells) { return; }
+  if cached.list != m {
+    let list: ref DecisionCell = vec_get::<DecisionCell>(state.cells,m);
+    cached.list = m;
+    cached.position = if requested && m != 0 { locate(list.words,word(state,slot(d,g+5),0),id) } else { -1 };
+  }
+  let p: i64 = cached.position;
+  if p < -1 || p > 4294967295 { return; }
+  let found: bool = p >= 0;
+  let missing: bool = requested && m != 0 && no_model((mode & 1) != 0,found,true,
+    supports(word(state,m,p+4),word(state,slot(d,g+9),0)),true,supports(word(state,m,p+5),word(state,slot(d,g+10),0)));
+  let now: f64 = num(d,g+6);
+  let mut usage: Usage = begin_usage(word(state,index,2),value_at(row,1),now);
+  let timed: bool = (mode & 8) != 0 || (mode & 128) != 0 || (mode & 16384) != 0;
+  if timed { expire_decision(inout d,g,now,value_at(row,1)); }
+  let lower: ref str = word(state,model,1);
+  let scope_id: ref str = part(lower,0,scope_end(lower));
+  let mut scope_index: i64 = 0;
+  for i in 0..(len(row.values)/6) {
+    if i >= 4294967295 { break; }
+    let w: i64 = 3+i*6;
+    let used: f64 = value_at(row,w+1);
+    let checked: f64 = value_at(row,w+2);
+    if value_at(row,w) == 1.0 {
+      let minutes: f64 = value_at(row,w+3);
+      if timed { expire_decision(inout d,g,now,checked+minutes*60000.0); }
+      evidence(inout usage,checked,minutes,used,now);
+      continue;
+    }
+    let scope: ref str = word(state,index,4+i*3);
+    let mut matches: bool = applies(requested,scope_id,"",scope);
+    if !matches && requested {
+      let named: ref str = word(state,m,p+3);
+      if !found { matches = !is_default(id) && word(state,slot(d,g+7),1).starts_with(scope); }
+      else if is_default(id) && len(named) > 0 { matches = part(named,1,len(named)).starts_with(scope); }
+      else { matches = word(state,m,p+2).starts_with(scope); }
+    }
+    if !matches { continue; }
+    let dated: bool = value_at(row,w+4) != 0.0;
+    if timed {
+      if dated { expire_decision(inout d,g,now,value_at(row,w+5)); }
+      else if checked+stale == now { put(inout d,g+11,now); }
+      else { expire_decision(inout d,g,now,checked+stale); }
+    }
+    let was_full: bool = usage.full;
+    window(inout usage,word(state,index,3+i*3),dated,if dated { value_at(row,w+5) } else { checked },used,now,stale);
+    if usage.full && !was_full { scope_index = i+1; }
+  }
+  let flags: i64 = slot(d,r);
+  let credits: i64 = slot(d,g+4);
+  let result: Decision = rate(usage,missing,found,(flags & 1) != 0,(flags & 2) != 0,(flags & 4) != 0,
+    (mode & 2) != 0,credits == 1,credits == 2,(flags & 8) != 0,(flags & 16) != 0,(flags & 32) != 0,(flags & 64) != 0);
+  put(inout d,r+2,f64(result.flags));
+  put(inout d,r+3,result.room);
+  put(inout d,r+4,if result.has_reset { usage.latest } else { 0.0/0.0 });
+  put(inout d,r+5,if result.scoped { f64(scope_index) } else { 0.0 });
+}
+
+// Compare all three fields of recoveryKey and recoveryCreditKey including separators.
+// Avoid splitting or allocating strings even when model and account names contain '/'.
+fn visited(state: DecisionState, data: [f64], at: i64, index: i64, model: i64, credit: bool) -> bool {
+  if at < 0 || at > 70000000000 { return false; }
+  let count: i64 = slot(data,at);
+  if count <= 0 || count > 4294967295 || at+count >= len(data) { return false; }
+  let engine: ref str = word(state,index,1);
+  let account: ref str = word(state,index,0);
+  if credit { return visited_key(state,data,at,count,"credit",engine,account); }
+  return visited_key(state,data,at,count,engine,word(state,model,0),account);
+}
+
+fn visited_key(state: DecisionState, data: [f64], at: i64, count: i64, first: str, second: str, account: str) -> bool {
+  if at < 0 || at > 70000000000 || count <= 0 || count > 4294967295 { return false; }
+  if len(first) > 4294967295 || len(second) > 4294967295 || len(account) > 4294967295 { return false; }
+  let a: i64 = len(first);
+  let b: i64 = a+1+len(second);
+  for i in 0..count {
+    if i >= 4294967295 { break; }
+    let key: ref str = word(state,slot(data,at+1+i),0);
+    if len(key) == b+1+len(account) && key.starts_with(first) && part(key,a,a+1) == "/"
+      && part(key,a+1,b) == second && part(key,b,b+1) == "/" && key.ends_with(account) { return true; }
+  }
+  return false;
+}
+
+fn group_of(d: [f64], r: i64) -> i64 {
+  if r < 0 || r > 70000000000 { return -1; }
+  let bits: i64 = slot(d,r);
+  return recovery_group(slot(d,r+2),(bits & 2) != 0,(bits & 4) != 0);
+}
+
+// Recovery borrows the range column to insert each candidate in order immediately after evaluation.
+fn insert_rank(inout d: [f64], base: i64, size: i64, i: i64) -> i64 {
+  if base < 0 || base > 4294967295 || size < 0 || size > i || i >= 4294967295 { return size; }
+  let r: i64 = base+i*6;
+  let group: i64 = group_of(d,r);
+  if group < 0 { return size; }
+  let mut range: RecoveryRange = recovery_range(size);
+  for k in 0..33 {
+    let probe: i64 = recovery_probe(range);
+    if probe < 0 || probe >= size || probe >= 4294967295 { break; }
+    let prior: i64 = slot(d,base+probe*6+5);
+    if prior < 0 || prior >= 4294967295 { break; }
+    let other: i64 = base+prior*6;
+    let comparison: i64 = compare_recovery(group,num(d,r+3),group_of(d,other),num(d,other+3));
+    recovery_step(inout range,probe,recovery_before(comparison,(slot(d,r) & 128) != 0,(slot(d,other) & 128) != 0));
+  }
+  if size >= 4294967295 || range.low < 0 || range.low > size { return size; }
+  for j in range.low..size {
+    if j < 0 || j >= 4294967295 { break; }
+    let dest: i64 = base+(size-j+range.low)*6+5;
+    let previous: f64 = num(d,dest-6);
+    put(inout d,dest,previous);
+  }
+  put(inout d,base+range.low*6+5,f64(i));
+  return size+1;
+}
+
+// Deduplicate with low bits of shared model slots and emit guidance codes in order of first block.
+fn packed_remedy(state: DecisionState, index: i64) -> i64 {
+  if index < 4 || index > 4294967295 { return 0; }
+  let code: i64 = remedy(state,index);
+  if code <= 0 || code > 3 { return 0; }
+  return index*4+code;
+}
+
+fn collect_remedy(state: DecisionState, inout d: [f64], g: i64, n: i64, i: i64) -> () {
+  if g < 0 || g > 70000000000 || i < 0 || i >= n || n > 4294967295 { return; }
+  let head: i64 = slot(d,g+12);
+  let source: i64 = slot(d,g+13);
+  if head < 0 || head > 4294967295 || source < 0 || source > 4294967295 { return; }
+  let count: i64 = slot(d,head+11);
+  if count < 0 || count >= n { return; }
+  let raw: f64 = num(d,source+i);
+  if !(raw >= 0.0 && raw <= 34359738367.0) { return; }
+  if (i64(raw) & 1) != 0 { return; }
+  let code: i64 = packed_remedy(state,i64(raw)/8);
+  put(inout d,source+i,raw+1.0);
+  if code <= 0 { return; }
+  put(inout d,source+n+count,f64(code));
+  put(inout d,head+11,f64(count+1));
+}
+
+// Apply position and token pairs, then return the first stage position excluding tried and originating engines.
+pub fn engine_positions(inout state: DecisionState, inout data: [f64], changes: i64, count: i64, prefix: i64) -> i64 ! alloc {
+  if changes < 0 || changes > len(data)/2 || count < prefix || prefix < 1 || count > 4294967295 { return 4294967295; }
+  for i in 0..changes {
+    if i >= 4294967295 { return 4294967295; }
+    let at: i64 = slot(data,i*2);
+    let id: i64 = slot(data,i*2+1);
+    if id < 0 || at < 0 || at >= count || at > len(state.engines) { return 4294967295; }
+    if at == len(state.engines) {
+      if len(state.engines) >= 4294967295 { return 4294967295; }
+      state.engines = vec_push::<EngineKey>(move state.engines,EngineKey { id: id });
+    } else {
+      match vec_at_mut::<EngineKey>(inout state.engines,at) {
+        Some(key) => { key.id = id; }
+        None => { return 4294967295; }
+      }
+    }
+  }
+  if count > len(state.engines) { return 4294967295; }
+  // Mark tried and originating engines in token slots first to deduplicate in one pass.
+  let prior: i64 = state.engine_epoch;
+  if prior < 0 || prior >= 9223372036854775807 { return 4294967295; }
+  let epoch: i64 = prior + 1;
+  state.engine_epoch = epoch;
+  let mut end: i64 = 0;
+  for i in 0..count {
+    if i >= len(state.engines) { return 4294967295; }
+    let item: ref EngineKey = vec_get::<EngineKey>(state.engines,i);
+    let id: i64 = item.id;
+    let mut repeated: bool = false;
+    match vec_at_mut::<DecisionCell>(inout state.cells,id) {
+      Some(cell) => {
+        if cell.seen == epoch { repeated = true; } else { cell.seen = epoch; }
+      }
+      None => { return 4294967295; }
+    }
+    if repeated || i < prefix { continue; }
+    if end < 0 || end >= len(data) || end >= 4294967295 { return 4294967295; }
+    put(inout data,end,f64(i-prefix));
+    end = end+1;
+  }
+  return end;
+}
+
+fn single_result(mode: i64) -> i64 {
+  let single: bool = (mode & 65536) != 0 || ((mode & 131072) != 0 && (mode & 262144) != 0);
+  return if (mode & 32768) != 0 && (mode & 4096) == 0 && single { -5 } else { 0 };
+}
+
+// Role candidates already include expanded engine logins.
+pub fn role_single(count: i64, check: bool, preferred: bool) -> i64 {
+  let flags: i64 = if count == 0 { 65536 } else { if count == 1 { 131072 | 262144 } else { 0 } };
+  let limit: i64 = if check || preferred { 4096 } else { 0 };
+  return single_result(32768 | flags | limit);
+}
+
+// Four slots after the send header hold account and lookup flags, check and attempt times, and retry interval.
+fn send_refresh(inout d: [f64], g: i64, stale: f64) -> bool {
+  if g < 0 || g > 70000000000 || (slot(d,g+14) & (65536 | 3)) != 0 { return false; }
+  let now: f64 = num(d,g+6);
+  let checked: f64 = num(d,g+15);
+  if f64_is_finite(checked) && now-checked <= stale {
+    expire_decision(inout d,g,now,checked+stale+1.0);
+    return false;
+  }
+  let attempted: f64 = num(d,g+16);
+  let interval: f64 = num(d,g+17);
+  if f64_is_finite(attempted) && now-attempted < interval {
+    expire_decision(inout d,g,now,attempted+interval);
+    return false;
+  }
+  return true;
+}
+
+// engine_positions already excludes the originating engine, tried engines and duplicates. Stop at the first success.
+pub fn decide(state_data: DecisionState, inout d: [f64], groups: i64, stale: f64, excluded: i64) -> i64 {
+  let first: bool = excluded > 0;
+  let mut blocked: i64 = -1;
+  let mut primary: i64 = -1;
+  for h in 0..groups {
+    if h < 0 || excluded < 0 || excluded > 4294967295 || h >= 4294967295 { break; }
+    let g: i64 = excluded+h*14;
+    if first {
+      let engine: i64 = slot(d,g+5);
+      if engine < 0 || engine >= len(state_data.cells) { continue; }
+    }
+    let base: i64 = slot(d,g);
+    let n: i64 = slot(d,g+1);
+    let mut pref: i64 = slot(d,g+2);
+    let mode: i64 = slot(d,g+3);
+    if base < 0 || base > 4294967295 { continue; }
+    // -4 normal start, -1 require an available candidate. Flag 4096 checks a single candidate's limits.
+    // 32768 selects a starting account. An empty list (65536) or a single account (131072) with engine login blocked (262144)
+    // leaves one candidate. Without a limit check, return -5 so the caller can check for a fallback and retry with 4096.
+    if !first && pref == -4 && single_result(mode) == -5 {
+      put(inout d,base+1,-1.0);
+      put(inout d,base+2,0.0);
+      put(inout d,base+3,-5.0);
+      continue;
+    }
+    if !first && (mode & 512) == 0 && n == 0 && (pref == -4 || pref == -1) {
+      put(inout d,base+1,-1.0);
+      put(inout d,base+2,0.0);
+      put(inout d,base+3,-1.0);
+      continue;
+    }
+    if !first && pref == -4 && n == 1 && (mode & 4096) == 0 {
+      put(inout d,base+1,0.0);
+      put(inout d,base+3,-3.0);
+      continue;
+    }
+    if n <= 0 || n > 4294967295 || base+n*6 > len(d) || pref >= n { continue; }
+    let scheduled: bool = (mode & 512) != 0;
+    // Unrated scheduled runs switch engines only when all options on the first engine are blocked.
+    if scheduled && (mode & 1024) != 0 && blocked < 0 { return -1; }
+    if scheduled && (mode & 2048) != 0 && slot(d,g+5) == slot(d,base-1) { continue; }
+    let send: bool = (mode & 128) != 0;
+    if send || first { put(inout d,g+11,1.0/0.0); }
+    if send {
+      if pref < 0 || n <= 1 || (slot(d,g+14) & 256) == 0 { return -1; }
+      // Pinned runs (256) and recovery of interrupted requests (8192) keep the conversation account.
+      let fixed: bool = (mode & (256 | 8192)) != 0;
+      if !switch_allowed(switch_enabled(state_data),false,true,fixed) { return -1; }
+    }
+    pref = prepare_rows(state_data,inout d,g,base,n,if first { -1 } else { pref });
+    // Reuse this slot for expiry after reading the recovery account token.
+    if (mode & 8) != 0 { put(inout d,g+11,1.0/0.0); }
+    if pref == -5 { return -5; }
+    if pref >= n { continue; }
+    let fallback: i64 = if pref < 0 { 0 } else { pref };
+    let f: i64 = base+fallback*6;
+    let mut cached: MatchPosition = MatchPosition { list: -1, position: -1 };
+    if pref >= 0 {
+      if !send && (slot(d,f) & 1) != 0 {
+        put(inout d,base+1,f64(pref));
+        put(inout d,f+3,-3.0);
+        put(inout d,f+5,0.0);
+        continue;
+      }
+      evaluate(inout d,inout cached,state_data,g,f,stale);
+      if send && ((slot(d,f+2) & 96) == 0 || (slot(d,f+2) & 1) != 0) { return -1; }
+      if (slot(d,f+2) & 97) == 0 {
+        put(inout d,f+3,-3.0);
+        put(inout d,base+1,f64(pref));
+        if scheduled {
+          put(inout d,g+9,if (mode & 2048) != 0 { f64(primary) } else { -1.0 });
+          put(inout d,g+10,-3.0);
+        }
+        if first || scheduled { return h; }
+        continue;
+      }
+    }
+    let mut state: Choice = choice();
+    let mut ranked: i64 = 0;
+    for i in 0..n {
+      if i >= 4294967295 { break; }
+      let r: i64 = base+i*6;
+      if pref == -2 && (slot(d,r) & 1) != 0 {
+        put(inout d,r+2,1.0);
+        continue;
+      }
+      if i != pref { evaluate(inout d,inout cached,state_data,g,r,stale); }
+      let bits: i64 = slot(d,r+2);
+      if pref < -1 {
+        if pref == -2 { ranked = insert_rank(inout d,base,ranked,i); }
+        if (mode & 8) != 0 && groups > 0 && groups <= 4294967295 && (bits & 1) == 0
+          && visited(state_data,d,groups*14,slot(d,r+1),slot(d,g+8),(bits & 16) != 0) {
+          put(inout d,r+2,f64(bits | 128));
+        }
+        continue;
+      }
+      if scheduled && (bits & 4) != 0 { collect_remedy(state_data,inout d,g,n,i); }
+      let amount: f64 = num(d,r+3);
+      let prior: i64 = offer(inout state,i,bits,amount,num(d,r+4));
+      if prior >= 0 && prior < 4294967295 {
+        login_tie(inout state,i,bits,amount,(slot(d,r) & 128) != 0,(slot(d,base+prior*6) & 128) != 0);
+      }
+    }
+    if pref == -2 && ranked >= 0 && ranked < n { put(inout d,base+ranked*6+5,-1.0); }
+    if pref < -1 { continue; }
+    let mut result: i64 = chosen(state,pref >= 0,slot(d,f+2));
+    if result >= 0 && pref >= 0 && (mode & 32) != 0 {
+      let sending: bool = (mode & 64) != 0;
+      let missing: bool = (slot(d,f+2) & 2) != 0;
+      if !switch_allowed(switch_enabled(state_data),missing,sending,sending && result/2 == pref) { result = -3; }
+    }
+    if send {
+      let refresh: bool = send_refresh(inout d,g,stale);
+      if result < 0 && !refresh { return -1; }
+      let scoped: bool = (slot(d,f+2) & 64) != 0;
+      let scope: f64 = num(d,f+5);
+      put(inout d,g+12,if refresh { 1.0 } else { 0.0 });
+      put(inout d,g+7,if scoped { scope } else { -1.0 });
+      return if result >= 0 { result/2 } else { -2 };
+    }
+    if scheduled {
+      let flags: f64 = num(d,f+2);
+      let window_id: f64 = num(d,f+5);
+      put(inout d,g+7,flags);
+      put(inout d,g+8,window_id);
+      put(inout d,g+9,if (mode & 2048) != 0 { f64(primary) } else { -1.0 });
+      put(inout d,g+10,f64(result));
+      if result >= 0 || result == -4 { return h; }
+      let head: i64 = slot(d,g+12);
+      if head < 0 || head > 4294967295 { continue; }
+      if result == -2 {
+        put(inout d,head+4,3.0);
+        if blocked < 0 {
+          blocked = g;
+          if (mode & 2048) == 0 { primary = g; }
+          put(inout d,g+6,state.earliest);
+        } else if blocked <= 70000000000 && (state.earliest != state.earliest || state.earliest < num(d,blocked+6)) {
+          put(inout d,blocked+6,state.earliest);
+        }
+      }
+      continue;
+    }
+    put(inout d,base+1,f64(pref));
+    put(inout d,f+3,f64(result));
+    put(inout d,f+4,state.earliest);
+    if first && (result >= 0 || result == -4) {
+      put(inout d,base+1,f64(if result == -4 { pref } else { result/2 }));
+      return h;
+    }
+  }
+  if blocked >= 0 && blocked <= 70000000000 { return -2-blocked/14; }
+  return -1;
+}
+
+// Initial requests borrow an unused output row for the registration number.
+pub fn decide_fresh(inout state: DecisionState, inout data: [f64], groups: i64, excluded: i64,
+  text: str, count: i64, offset: i64, empty: [f64], stale: f64) -> i64 ! alloc {
+  replace_tokens(inout state,data,text,count,offset,empty);
+  return decide(state,inout data,groups,stale,excluded);
+}
+
+// Ordering and overload plans return indices or recovery bits in the same buffer.
+pub fn steps(state: DecisionState, inout data: [f64], engine: i64, mode: i64, now: f64) -> i64 {
+  let overload: bool = mode == 1;
+  if mode >= 2 {
+    if len(state.cells) < 3 || mode == 2 { return 0; }
+    let settings: ref DecisionCell = vec_get::<DecisionCell>(state.cells,2);
+    if mode == 3 && value_at(settings,1) != 1.0 { return 0; }
+  }
+  let count: i64 = if overload { engine } else { len(data)/2 };
+  if count < 0 || count > 4294967295 { return 0; }
+  let mut end: i64 = 0;
+  for i in 0..count {
+    if i >= 4294967295 || count > 4294967295 { break; }
+    let current: i64 = slot(data,count+i);
+    if overload {
+      let flags: i64 = recovery_flags(false,false,false,false,"",slot(data,i) == 1,"");
+      put(inout data,i,0.0);
+      if current > 0 && current < len(state.cells) {
+        let row: ref DecisionCell = vec_get::<DecisionCell>(state.cells,current);
+        if !account_limited(account_usage(state,current,row,now))
+          && !visited(state,data,count*3,current,slot(data,count*2+i),false) {
+          put(inout data,i,f64(flags));
+        }
+      }
+      continue;
+    }
+    if mode >= 2 {
+      let name: ref str = word(state,2,2+i*3);
+      if len(name) == 0 || name == word(state,engine,0) { continue; }
+      let mut seen: bool = false;
+      for prior in 0..i {
+        if prior >= 4294967295 { break; }
+        if word(state,2,2+prior*3) == name { seen = true; break; }
+      }
+      if !seen && end < 4294967295 { put(inout data,end,f64(i)); end = end+1; }
+      continue;
+    }
+    if current == engine { continue; }
+    let mut duplicate: bool = false;
+    for k in 0..i {
+      if k >= 4294967295 { break; }
+      if slot(data,count+k) == current { duplicate = true; break; }
+    }
+    if !duplicate && end < 4294967295 { put(inout data,end,f64(i)); end = end+1; }
+  }
+  return if overload { count } else { end };
+}

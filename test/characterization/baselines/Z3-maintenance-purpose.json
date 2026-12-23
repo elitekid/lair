@@ -1,0 +1,200 @@
+{
+  "legend": {
+    "session": "<id-1>",
+    "turns": [
+      "<id-2>",
+      "<id-3>"
+    ]
+  },
+  "steps": [
+    {
+      "step": "normal-maintenance-start",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "서버 갱신",
+        "stopRunning": false
+      },
+      "response": {
+        "value": {
+          "id": "<id-5>"
+        }
+      }
+    },
+    {
+      "step": "normal-maintenance-status",
+      "request": {
+        "kind": "maintenance-status",
+        "maintenanceId": "<id-5>"
+      },
+      "response": {
+        "value": {
+          "state": "idle",
+          "since": "<t>",
+          "reason": "서버 갱신",
+          "stopRunning": false,
+          "counts": {
+            "running": 0,
+            "preparing": 0,
+            "exporting": 0,
+            "delegations": 0,
+            "terminals": 0,
+            "installs": 0,
+            "setups": 0,
+            "logins": 0,
+            "checks": 0,
+            "queued": 0
+          }
+        }
+      }
+    },
+    {
+      "step": "normal-maintenance-cancel",
+      "request": {
+        "kind": "maintenance-cancel",
+        "maintenanceId": "<id-5>"
+      },
+      "response": {
+        "value": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "step": "restore-maintenance-start",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "기록 복원",
+        "stopRunning": false,
+        "purpose": "restore"
+      },
+      "response": {
+        "value": {
+          "id": "<id-7>"
+        }
+      }
+    },
+    {
+      "step": "restore-maintenance-cancel",
+      "request": {
+        "kind": "maintenance-cancel",
+        "maintenanceId": "<id-7>"
+      },
+      "response": {
+        "value": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "step": "remote-maintenance-start-rejected",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "기록 복원",
+        "stopRunning": false,
+        "purpose": "restore"
+      },
+      "response": {
+        "error": "허용되지 않은 요청이야.",
+        "i18n": {
+          "key": "wireRequests.service.notAllowedRequest"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "duplicate-first-start",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "서버 갱신",
+        "stopRunning": false
+      },
+      "response": {
+        "value": {
+          "id": "<id-10>"
+        }
+      }
+    },
+    {
+      "step": "duplicate-second-start-rejected",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "기록 복원",
+        "stopRunning": false,
+        "purpose": "restore"
+      },
+      "response": {
+        "error": "이미 유지보수 중이야(서버 갱신).",
+        "i18n": {
+          "key": "wireRequests.service.maintenanceAlready",
+          "args": {
+            "reason": "서버 갱신"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "duplicate-cancel",
+      "request": {
+        "kind": "maintenance-cancel",
+        "maintenanceId": "<id-10>"
+      },
+      "response": {
+        "value": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "step": "purpose-only-start",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "서버 갱신",
+        "stopRunning": false,
+        "purpose": "restore"
+      },
+      "response": {
+        "value": {
+          "id": "<id-12>"
+        }
+      }
+    },
+    {
+      "step": "purpose-only-cancel",
+      "request": {
+        "kind": "maintenance-cancel",
+        "maintenanceId": "<id-12>"
+      },
+      "response": {
+        "value": {
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "step": "reason-only-start",
+      "request": {
+        "kind": "maintenance-start",
+        "reason": "기록 복원",
+        "stopRunning": false
+      },
+      "response": {
+        "value": {
+          "id": "<id-14>"
+        }
+      }
+    },
+    {
+      "step": "reason-only-cancel",
+      "request": {
+        "kind": "maintenance-cancel",
+        "maintenanceId": "<id-14>"
+      },
+      "response": {
+        "value": {
+          "cancelled": true
+        }
+      }
+    }
+  ]
+}

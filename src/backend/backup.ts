@@ -1,0 +1,440 @@
+// Back up a consistent copy of app data in a fresh folder and record verification results in the manifest.
+// Exclude original workspace files, engine credentials, window layout and caches.
+import { createHash } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import type { RecordsBackup } from '../shared/contracts';
+import { WireError, wire, wireKo, wireOf, type WireText } from '../shared/i18n/wire';
+import { archivePaths } from './migrate/archive-db';
+import { wireReason } from './wire-reason';
+import { inspectCopy, type CopyCheck } from './record-digest';
+import { backupNative, cancellable, checked, decoded } from './store-native-backup';
+import type { SessionStore } from './store';
+import { within } from './workspace';
+
+const CHUNK = 256 * 1024;
+/** project-sources contains project material copies. Exclude the rebuildable documents store. */
+/** boards holds capture board card images. copyTree skips missing folders. */
+const COPIED_FOLDERS = ['attachments', 'outcomes', 'project-sources', 'boards'];
+const EXCLUDED_ITEMS = [
+  { ko: '작업 폴더 원본 파일', text: wire('wireRecords.backup.excluded.workspaceFiles') },
+  { ko: '엔진 로그인 정보', text: wire('wireRecords.backup.excluded.engineCredentials') },
+  { ko: '화면 배치(칸 배치·파일함 설정)', text: wire('wireRecords.backup.excluded.screenLayout') },
+  { ko: '캐시', text: wire('wireRecords.backup.excluded.cache') },
+  { ko: '문서 읽기 보관(복원 뒤 다시 읽음)', text: wire('wireRecords.backup.excluded.documentReadCache') },
+  { ko: '프로젝트 자료 중 프로젝트 폴더 안 원본(참조)', text: wire('wireRecords.backup.excluded.projectSourceReferences') },
+  { ko: '원격 등록부', text: wire('wireRecords.backup.excluded.registry') },
+];
+/** Write EXCLUDED in Korean to manifest.json. The results window localizes EXCLUDED_I18N keys in matching order. */
+const EXCLUDED = EXCLUDED_ITEMS.map(item => item.ko);
+const EXCLUDED_I18N = EXCLUDED_ITEMS.map(item => item.text);
+type CopiedFile = { path: string; size: number; sha256: string };
+
+/** failed indicates a copy or finalization error distinct from cancellation. unknown covers deadlines and sync errors after publication. */
+export type BackupState = 'copying' | 'finalizing' | 'done' | 'aborted' | 'failed' | 'unknown';
+export type BackupCleanup = 'none' | 'deleting' | 'deleted' | 'kept';
+
+/**
+ * Manage one backup's state here.
+ * Copying progresses through finalization to completion, with aborted and unknown outcomes possible.
+ * Each of requestAbort and enterFinalize checks and changes state in one step so only one transition can leave copying.
+ */
+export class BackupJob {
+  state: BackupState = 'copying';
+  cleanup: BackupCleanup = 'none';
+  folder = '';
+  detail = '';
+  /** Notify the host immediately after folder creation so it knows the exact path for this request. */
+  onFolder?: (folder: string) => void;
+  private readonly controller = new AbortController();
+  private retiredFlag = false;
+  /** The manifest has been published under its final name. Subsequent errors leave completion uncertain. */
+  published = false;
+  get retired(): boolean { return this.retiredFlag; }
+  /** Read-only signal for copy verification, triggered by cancellation or retirement. */
+  get signal(): AbortSignal { return this.controller.signal; }
+  /** Return accepted on cancellation or the current state if finalizing or finished. */
+  requestAbort(): 'accepted' | 'already-finalizing' | 'already-ended' {
+    if (this.state === 'copying') { this.state = 'aborted'; this.controller.abort(); return 'accepted'; }
+    if (this.state === 'aborted') return 'accepted';
+    return this.state === 'finalizing' ? 'already-finalizing' : 'already-ended';
+  }
+  /** Enter finalization after copying unless cancellation already succeeded. */
+  enterFinalize(): boolean {
+    if (this.state !== 'copying') return false;
+    this.state = 'finalizing';
+    return true;
+  }
+  /** Retire at the 15-second shutdown deadline. No further store access, publication or state updates. */
+  retire(): void {
+    if (this.retiredFlag) return;
+    this.retiredFlag = true;
+    if (this.state === 'copying' || this.state === 'finalizing') this.state = 'unknown';
+    if (this.cleanup === 'deleting') this.detail = wireKo(wire('wireRecords.backup.cleanupUnconfirmed'));
+    this.controller.abort();
+  }
+  /** Check between files and chunks. Throw on accepted cancellation or retirement. */
+  checkpoint(): void {
+    if (this.state === 'aborted') throw new WireError(wire('wireRecords.backup.aborted'));
+    if (this.retiredFlag) throw new WireError(wire('wireRecords.backup.retiredStop'));
+  }
+  finish(state: 'done' | 'aborted'): void {
+    if (this.retiredFlag) return;
+    this.state = state;
+  }
+  /** Errors before publication mean failure. Later errors leave completion uncertain. Save the cause in detail. */
+  fail(reason: string): void {
+    if (this.retiredFlag) return;
+    this.state = this.published ? 'unknown' : 'failed';
+    this.detail = this.published
+      ? `백업 확인표는 게시됐지만 그 뒤 동기화 등에서 오류가 나 완료를 확인하지 못했습니다: ${reason}`
+      : `백업이 실패했습니다: ${reason}`;
+  }
+}
+
+/** Classify backup errors so the parent host can distinguish outcomes during shutdown. */
+export type BackupOutcome = { kind: 'aborted' | 'failed' | 'unknown'; folder?: string; deleted?: boolean; detail: string; detailI18n?: WireText };
+
+/** Attach an outcome to the error before throwing unless already present. */
+function tagOutcome<T>(error: T, outcome: BackupOutcome): T {
+  if (error && typeof error === 'object' && !('backupOutcome' in error)) (error as { backupOutcome?: BackupOutcome }).backupOutcome = outcome;
+  return error;
+}
+
+export function backupOutcomeOf(error: unknown): BackupOutcome | undefined {
+  const value = (error as { backupOutcome?: unknown } | null)?.backupOutcome as BackupOutcome | undefined;
+  return value && typeof value.kind === 'string' ? value : undefined;
+}
+
+/** Report actual folder deletion and any remaining path after cancellation. Pair Korean fallback text with i18n for the display language. */
+export class BackupAbortedError extends WireError {
+  constructor(text: WireText, readonly folder: string, readonly deleted: boolean) { super(text); }
+}
+
+/** Include both Korean fallback and localized result details. */
+function describe(error: unknown): Pick<BackupOutcome, 'detail' | 'detailI18n'> {
+  const i18n = wireOf(error);
+  return { detail: error instanceof Error ? error.message : String(error), ...(i18n ? { detailI18n: i18n } : {}) };
+}
+
+function stamp(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const handle = await open(path, constants.O_RDONLY);
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
+/** Create a backup directory exclusively. Append a number on name collisions to avoid overwriting. */
+async function createFolder(parent: string, base: string): Promise<string> {
+  for (let attempt = 1; attempt <= 50; attempt++) {
+    const path = join(parent, attempt === 1 ? base : `${base}-${attempt}`);
+    try { await mkdir(path, { mode: 0o700 }); return path; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  }
+  throw new WireError(wire('wireRecords.backup.tooManyFolders'));
+}
+
+/** Copy one regular file to a new file while computing SHA-256. Never follow links. */
+async function copyFile(source: string, target: string, job?: BackupJob): Promise<{ size: number; sha256: string }> {
+  const input = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await input.stat();
+    if (!info.isFile()) throw new WireError(wire('wireRecords.backup.notRegular', { source }));
+    const output = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(CHUNK);
+    let position = 0;
+    try {
+      while (true) {
+        job?.checkpoint();
+        const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+        if (!bytesRead) break;
+        const bytes = buffer.subarray(0, bytesRead);
+        hash.update(bytes);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesWritten } = await output.write(bytes, offset, bytes.length - offset, position + offset);
+          if (!bytesWritten) throw new WireError(wire('wireRecords.backup.writeStalled'));
+          offset += bytesWritten;
+        }
+        position += bytesRead;
+      }
+      await output.sync();
+    } finally { await output.close(); }
+    if (position !== info.size) throw new WireError(wire('wireRecords.backup.sizeChanged', { source }));
+    return { size: position, sha256: hash.digest('hex') };
+  } finally { await input.close(); }
+}
+
+/** Copy a directory tree, skipping dot-prefixed temporary files and links. */
+async function copyTree(sourceRoot: string, targetRoot: string, backupRoot: string, files: CopiedFile[], job?: BackupJob): Promise<void> {
+  const info = await lstat(sourceRoot).catch(() => null);
+  if (!info) return;
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new WireError(wire('wireRecords.backup.notFolder', { path: sourceRoot }));
+  await mkdir(targetRoot, { mode: 0o700 });
+  for (const entry of await readdir(sourceRoot, { withFileTypes: true })) {
+    job?.checkpoint();
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+    const source = join(sourceRoot, entry.name);
+    const target = join(targetRoot, entry.name);
+    if (entry.isDirectory()) await copyTree(source, target, backupRoot, files, job);
+    else if (entry.isFile()) {
+      const copied = await copyFile(source, target, job);
+      files.push({ path: relative(backupRoot, target).split(sep).join('/'), ...copied });
+    }
+  }
+  await syncDirectory(targetRoot);
+}
+
+export async function startCopyCheck(path: string, job?: BackupJob, stop?: AbortSignal): Promise<CopyCheck> {
+  const checkpoint = () => {
+    job?.checkpoint();
+    if (stop?.aborted) throw new Error('backup copy check stopped');
+  };
+  checkpoint();
+  try { return await inspectCopy(path, job?.signal, stop); }
+  finally { checkpoint(); }
+}
+
+export async function checkArchiveFile(path: string, readOnly: boolean): Promise<{ integrity: string; userVersion: number; valid: boolean; newer: boolean }> {
+  return decoded(await backupNative().sbCheckArchiveAsync(path, readOnly));
+}
+
+/** Stream large files to measure size and SHA-256 without blocking the event loop for long. */
+async function hashStream(path: string): Promise<{ size: number; sha256: string }> {
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of createReadStream(path, { highWaterMark: CHUNK })) { hash.update(chunk as Buffer); size += (chunk as Buffer).length; }
+  return { size, sha256: hash.digest('hex') };
+}
+
+type ArchiveBackup = { valid?: boolean; entry?: { file: string; userVersion: number; integrity: string; size: number; sha256: string; files: number; missing: number }; excluded?: { ko: string; text: WireText } };
+
+/**
+ * Copy <data>/archive into archive/ in the backup. Omit the manifest archive field if the archive DB is absent.
+ * Run asynchronous backup on a read-only connection for committed transactions only. Copy attachments only when content hashes match filenames.
+ * Skip archives with user_version above ARCHIVE_VERSION and return the reason.
+ */
+async function backupArchive(dataDirectory: string, folder: string, files: CopiedFile[], job?: BackupJob): Promise<ArchiveBackup> {
+  const paths = archivePaths(dataDirectory);
+  // Only ENOENT means no archive. Propagate other access errors to fail the backup.
+  const info = await lstat(paths.db).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!info?.isFile()) return {};
+  job?.checkpoint();
+  const target = join(folder, 'archive', 'archive.sqlite');
+  const version = checked(backupNative().storeFormat(paths.db)).value;
+  if (backupNative().sbArchiveNewer(version)) return { excluded: { ko: /* i18n-keep: Korean manifest text paired with a UI wire key */ '보관함(이 앱보다 새 버전이 만든 것)', text: wire('wireRecords.backup.excluded.archiveNewer') } };
+  await mkdir(join(folder, 'archive'), { mode: 0o700 });
+  checked(await backupNative().sbBackupArchiveAsync(paths.db, target));
+  job?.checkpoint();
+  const verification = await checkArchiveFile(target, false);
+  const { size, sha256 } = await hashStream(target);
+  const start = files.length;
+  const missing = await copyArchiveFiles(paths.files, join(folder, 'archive', 'files'), folder, files, job);
+  await syncDirectory(join(folder, 'archive'));
+  return { valid: verification.valid, entry: { file: 'archive/archive.sqlite', userVersion: verification.userVersion, integrity: verification.integrity, size, sha256, files: files.length - start, missing } };
+}
+
+/** Copy files/<first two characters>/<sha>. Skip malformed names and content hash mismatches, counting only the latter. */
+async function copyArchiveFiles(sourceRoot: string, targetRoot: string, backupRoot: string, files: CopiedFile[], job?: BackupJob): Promise<number> {
+  const info = await lstat(sourceRoot).catch(() => null);
+  if (!info) return 0;
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new WireError(wire('wireRecords.backup.notFolder', { path: sourceRoot }));
+  await mkdir(targetRoot, { mode: 0o700 });
+  let missing = 0;
+  for (const shard of await readdir(sourceRoot, { withFileTypes: true })) {
+    job?.checkpoint();
+    if (!shard.isDirectory() || !/^[0-9a-f]{2}$/.test(shard.name)) continue;
+    const targetShard = join(targetRoot, shard.name);
+    await mkdir(targetShard, { mode: 0o700 });
+    for (const entry of await readdir(join(sourceRoot, shard.name), { withFileTypes: true })) {
+      job?.checkpoint();
+      if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name) || !entry.name.startsWith(shard.name)) continue;
+      const target = join(targetShard, entry.name);
+      // Skip files removed by concurrent archive deletion. Readers tolerate broken references.
+      const copied = await copyFile(join(sourceRoot, shard.name, entry.name), target, job).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!copied) continue;
+      if (copied.sha256 !== entry.name) { await rm(target, { force: true }); missing++; continue; }
+      files.push({ path: relative(backupRoot, target).split(sep).join('/'), ...copied });
+    }
+    await syncDirectory(targetShard);
+  }
+  await syncDirectory(targetRoot);
+  return missing;
+}
+
+/**
+ * Create a backup folder under destination with the database copy, stored attachments, saved results and manifest.
+ * Report ok as false on any failed check and leave the folder available for inspection.
+ */
+export async function createRecordsBackup(store: SessionStore, destination: string, suffix?: string, job?: BackupJob, updateJob?: string): Promise<RecordsBackup> {
+  // Record the folder immediately so the job can report its path even if subsequent queries fail.
+  let folder = '';
+  let parent = '';
+  let identity: { dev: number; ino: number } | undefined;
+  try {
+    const dataDirectory = await realpath(store.directory);
+    if (typeof destination !== 'string' || !isAbsolute(destination) || destination.includes('\0')) throw new WireError(wire('wireRecords.backup.pickDestination'));
+    parent = await realpath(destination);
+    if (parent !== destination || !(await lstat(parent)).isDirectory()) throw new WireError(wire('wireRecords.backup.destinationReal'));
+    if (within(dataDirectory, parent)) throw new WireError(wire('wireRecords.backup.insideData'));
+    job?.checkpoint();
+
+    folder = await createFolder(parent, `lair-backup-${stamp(new Date())}${suffix ? `-${suffix}` : ''}`);
+    if (job) { job.folder = folder; try { job.onFolder?.(folder); } catch { /* Notification failure must not interrupt backup. */ } }
+    // Capture the real path, dev and ino to verify folder identity immediately before deletion.
+    const made = await lstat(folder);
+    identity = { dev: made.dev, ino: made.ino };
+    const result = await fillBackup(store, dataDirectory, parent, folder, job, updateJob);
+    // Never report success after the 15-second deadline. Retirement already reported an unknown outcome.
+    if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredFinished'));
+    job?.finish('done');
+    return result;
+  } catch (error) {
+    if (!job || job.state === 'done') throw error;
+    // Cancellation succeeded or the deadline passed. fillBackup has finished pending I/O and closed its file handles.
+    if (job.retired) {
+      if (!folder) throw tagOutcome(error, { kind: 'unknown', ...describe(error) });
+      const late = new BackupAbortedError(job.published ? wire('wireRecords.backup.lateUnknownPublished', { folder }) : wire('wireRecords.backup.lateUnknownNotPublished', { folder }), folder, false);
+      throw tagOutcome(late, { kind: 'unknown', folder, deleted: false, ...describe(late) });
+    }
+    if (job.state === 'aborted') {
+      if (!folder) { job.finish('aborted'); throw tagOutcome(error, { kind: 'aborted', deleted: false, ...describe(error) }); }
+      if (!identity) {
+        const kept = new BackupAbortedError(wire('wireRecords.backup.keptUnverified', { folder }), folder, false);
+        job.cleanup = 'kept';
+        job.detail = kept.message;
+        job.finish('aborted');
+        throw tagOutcome(kept, { kind: 'aborted', folder, deleted: false, ...describe(kept) });
+      }
+      return await removeAborted(job, folder, parent, identity);
+    }
+    // Record failure or uncertainty and its cause for preparation, copy, sync or publication errors. Propagate the error and retain the folder for inspection.
+    job.fail(error instanceof Error ? error.message : String(error));
+    throw tagOutcome(error, { kind: job.state === 'unknown' ? 'unknown' : 'failed', ...(folder ? { folder } : {}), ...describe(error) });
+  }
+}
+
+async function removeAborted(job: BackupJob, folder: string, parent: string, identity: { dev: number; ino: number }): Promise<never> {
+  job.cleanup = 'deleting';
+  let outcome: BackupAbortedError;
+  try {
+    const now = await lstat(folder);
+    const real = await realpath(folder);
+    if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== identity.dev || now.ino !== identity.ino || real !== folder || dirname(real) !== parent) {
+      outcome = new BackupAbortedError(wire('wireRecords.backup.keptChanged', { folder }), folder, false);
+    } else {
+      await rm(folder, { recursive: true, force: true });
+      outcome = new BackupAbortedError(wire('wireRecords.backup.abortedDeleted'), folder, true);
+    }
+  } catch (error) {
+    outcome = new BackupAbortedError(wire('wireRecords.backup.deleteFailed', { folder, reason: error instanceof Error ? error.message : String(error) }), folder, false);
+  }
+  if (job.retired) throw tagOutcome(outcome, { kind: 'unknown', folder, deleted: outcome.deleted, ...describe(outcome) });
+  job.cleanup = outcome.deleted ? 'deleted' : 'kept';
+  job.detail = outcome.message;
+  job.finish('aborted');
+  throw tagOutcome(outcome, { kind: 'aborted', folder, deleted: outcome.deleted, ...describe(outcome) });
+}
+
+async function fillBackup(store: SessionStore, dataDirectory: string, parent: string, folder: string, job?: BackupJob, updateJob?: string): Promise<RecordsBackup> {
+  job?.checkpoint();
+  const matchesSource = store.snapshotTo(join(folder, 'lair.sqlite'));
+  // Verify the database copy concurrently with file copying. Attach a rejection handler immediately to prevent unhandled rejections.
+  const stopCheck = new AbortController();
+  const check = startCopyCheck(join(folder, 'lair.sqlite'), job, stopCheck.signal);
+  check.catch(() => undefined);
+  const files: CopiedFile[] = [];
+  let archive: ArchiveBackup;
+  try {
+    for (const name of COPIED_FOLDERS) await copyTree(join(dataDirectory, name), join(folder, name), folder, files, job);
+    archive = await backupArchive(dataDirectory, folder, files, job);
+  } catch (error) {
+    // Wait for the verification connection to close before cleanup.
+    stopCheck.abort();
+    await check.catch(() => undefined);
+    throw error;
+  }
+  const copy = await check;
+  const excluded = archive.excluded ? [...EXCLUDED, archive.excluded.ko] : EXCLUDED;
+  const excludedI18n = archive.excluded ? [...EXCLUDED_I18N, archive.excluded.text] : EXCLUDED_I18N;
+
+  job?.checkpoint();
+  const { missing, missingSources, ok } = decoded<{ missing: string[]; missingSources: string[]; ok: boolean }>(
+    await cancellable([job?.signal], flag => backupNative().sbVerifyFilesAsync(flag, JSON.stringify({
+      copies: copy.copies, projectCopies: copy.projectCopies, files, matchesSource, valid: copy.valid, archiveValid: archive.valid ?? true,
+    }))),
+  );
+  job?.checkpoint();
+  const manifest = {
+    format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
+    ...(updateJob ? { updateJob } : {}),
+    database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
+    attachments: { referencedCopies: copy.copies.length, verified: copy.copies.length - missing.length, missing },
+    projectSources: { referencedCopies: copy.projectCopies.length, verified: copy.projectCopies.length - missingSources.length, missing: missingSources },
+    ...(archive.entry ? { archive: archive.entry } : {}),
+    files, excluded,
+    open: '앱을 --data-dir="이 폴더" 인자로 실행하면 이 백업을 기본 데이터와 따로 연다. 열면 이 폴더의 기록이 바뀌니 원본 백업을 보존하려면 복사본을 연다.',
+  };
+  // Only transition from copying to finalizing here. Stop if cancellation already succeeded.
+  if (job && !job.enterFinalize()) job.checkpoint();
+  // Finish and sync a temporary manifest before renaming it into place. Restore checks only the final manifest's format and verification results for completion.
+  const temp = join(folder, 'manifest.json.tmp');
+  const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try { await handle.writeFile(`${JSON.stringify(manifest, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
+  await syncDirectory(folder);
+  if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredNotPublished'));
+  await rename(temp, join(folder, 'manifest.json'));
+  if (job) job.published = true;
+  await syncDirectory(folder);
+  await syncDirectory(parent);
+  const tables = copy.digest.tables;
+  return {
+    path: folder, ok, integrity: copy.integrity, matchesSource,
+    sessions: tables.sessions?.rows ?? 0, drafts: tables.drafts?.rows ?? 0, folders: tables.session_folders?.rows ?? 0,
+    // Count the archive DB copy as one file. Its separate manifest field excludes it from files.
+    files: files.length + (archive.entry ? 1 : 0), bytes: files.reduce((sum, file) => sum + file.size, 0) + (archive.entry?.size ?? 0),
+    attachmentCopies: copy.copies.length, attachmentsMissing: missing.length, excluded, excludedI18n,
+  };
+}
+
+/** Validate the update job ID format (randomUUID). */
+export const UPDATE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Store pre-update backups beside the data directory in a folder named after it with a localized pre-update backup suffix. */
+export function upgradeBackupFolder(dataDirectory: string): string {
+  return join(dirname(dataDirectory), `${basename(dataDirectory)} 갱신 전 백업`);
+}
+
+/** Parse the format change from a pre-update backup directory name if it matches. */
+export function upgradeBackupName(name: string): { from: number; to: number } | undefined {
+  const match = /^lair-backup-\d{8}-\d{6}-format(\d+)-to-(\d+)(?:-\d+)?$/.exec(name);
+  return match ? { from: Number(match[1]), to: Number(match[2]) } : undefined;
+}
+
+/**
+ * Back up records before upgrading their format. Skip new stores (format 0) and unchanged formats.
+ * Block upgrades if DB integrity or source equivalence cannot be verified. Missing attachments in the source are tolerated.
+ * Publish the job ID with the manifest so it persists before the upgrade.
+ */
+export async function backupBeforeUpgrade(store: SessionStore, target: number, updateJob?: string): Promise<RecordsBackup | null> {
+  const from = store.formatVersion();
+  if (!backupNative().sbUpgradeNeeded(from, target)) return null;
+  const folder = upgradeBackupFolder(await realpath(store.directory));
+  let backup: RecordsBackup;
+  try {
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    backup = await createRecordsBackup(store, await realpath(folder), `format${from}-to-${target}`, undefined, updateJob);
+  } catch (error) {
+    throw new WireError(wire('wireRecords.backup.upgradeFailed', { from, to: target, folder, ...wireReason(error) }));
+  }
+  if (!backupNative().sbVerified(backup.integrity, backup.matchesSource)) {
+    throw new WireError(wire(backup.matchesSource ? 'wireRecords.backup.upgradeUnverified' : 'wireRecords.backup.upgradeUnverifiedMismatch', { from, to: target, integrity: backup.integrity, path: backup.path }));
+  }
+  return backup;
+}

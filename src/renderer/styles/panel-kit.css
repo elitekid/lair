@@ -1,0 +1,150 @@
+/* Shared panel component styles use tokens only. Bundled after app.css to override .lair-rules-file at equal specificity. */
+
+/* Navigation row with search, segments and trailing content. Wrap at narrow widths. */
+.pk-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.pk-nav .fl-search-wrap { flex: 1 1 170px; min-width: 140px; }
+.pk-nav .fl-search { height: var(--ux-control-h); padding-top: 0; padding-bottom: 0; font-size: var(--ux-fs-sm); box-sizing: border-box; }
+/* Absolutely positioned icons follow the wrapper's centered align-items. */
+.pk-nav .fl-search-icon { display: inline-flex; align-items: center; justify-content: center; }
+.pk-nav .ux-seg { flex: none; }
+/* Icon-only segment. */
+.ux-seg.ux-seg > .se-opt.se-opt.pk-seg-icon { display: inline-flex; align-items: center; padding: 0 7px; }
+/* File panel and work materials place navigation inside .fl-toolbar, which provides spacing and the bottom rule. */
+.fl-toolbar > .pk-nav { padding: 0; border-bottom: 0; }
+/* In text view, pin navigation full-width at the top of the scrolling .file-panel-body. Remove top padding because sticky positioning stays inside it. */
+.file-panel-body:has(> .file-preview-content > :is(.pk-nav, .pk-back)) { padding-top: 0; }
+.file-panel-body .pk-nav { position: sticky; top: 0; z-index: 1; margin: 0 -20px 8px; padding: 8px 20px; background: var(--bg-content); }
+.pk-nav .lair-common-scope { margin: 0; }
+
+/* In-place detail back row (38px, entire row clickable). Pin above the scrolling .file-panel-body like navigation. */
+.pk-back { display: flex; align-items: center; gap: 4px; height: 38px; width: 100%; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text-secondary); font-size: var(--ux-fs-md); text-align: left; cursor: pointer; }
+.pk-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+.pk-back:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
+.pk-back-icon { flex: none; display: inline-flex; align-items: center; }
+.pk-back-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-panel-body .pk-back { position: sticky; top: 0; z-index: 1; margin: 0 -20px 8px; padding: 0 20px; width: calc(100% + 40px); box-sizing: border-box; background: var(--bg-content); }
+.file-preview-content.has-rule-editor > .pk-back { align-self: stretch; }
+
+/* Match only the outer appearance of shared rule target rows to list rows. */
+.file-preview-content .lair-common-target { min-height: 34px; padding: 6px 8px; border-radius: var(--ux-r-row); background: none; flex-wrap: wrap; }
+.file-preview-content .lair-common-target .lair-rules-path { flex: 1 1 40px; }
+
+.pk-switch { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: var(--ux-fs-sm); color: var(--text-secondary); white-space: nowrap; cursor: pointer; }
+.pk-switch .cron-card-toggle:focus-visible + .cron-card-toggle-slider, .cron-mgmt-row .cron-card-toggle:focus-visible + .cron-card-toggle-slider { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
+
+/* Group heading. */
+.pk-group { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 8px 4px; font-size: var(--ux-fs-xs); font-weight: 600; color: var(--text-secondary); }
+.pk-usage { font-weight: 400; color: var(--text-tertiary); }
+
+.pk-rows { list-style: none; }
+.file-preview-content ul.pk-rows { margin: 0; padding: 0; }
+.file-preview-content ul.lair-rules-files { margin: 0 0 8px; padding-left: 0; }
+
+/* List row. */
+.pk-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; min-height: 34px; padding: 6px 8px; border-radius: var(--ux-r-row); background: none; cursor: pointer; font-size: var(--ux-fs-md); }
+.pk-row:hover { background: var(--bg-hover); }
+.pk-row.is-open { background: var(--bg-tertiary); }
+.pk-mark { flex: none; height: 20px; display: inline-flex; align-items: center; }
+.pk-mark .lair-rules-kind { max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pk-main:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; border-radius: var(--ux-r-row); }
+.pk-title, .pk-name { min-width: 0; color: var(--text-primary); }
+/* Marker and name share one line. Start the description below at the row's left edge. */
+.pk-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pk-name-line .lair-rules-kind { flex: none; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-name-line .pk-name { min-width: 0; overflow-wrap: anywhere; }
+.pk-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 20px; color: var(--text-primary); }
+.pk-row.is-open .pk-clamp { display: block; -webkit-line-clamp: none; white-space: pre-wrap; overflow: visible; }
+.pk-sub, .pk-meta { font-size: var(--ux-fs-xs); color: var(--text-tertiary); white-space: nowrap; }
+.pk-sub { overflow: hidden; text-overflow: ellipsis; }
+.pk-sub > .lair-memory-desc, .pk-sub > .lair-rules-path { display: block; }
+/* Noninteractive rows. */
+.pk-row.is-static { cursor: default; }
+.pk-row.is-static:hover { background: none; }
+.pk-end { flex: none; display: flex; align-items: center; gap: 4px; height: 20px; }
+.pk-act { width: 24px; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; border-radius: var(--ux-r-row); color: var(--text-tertiary); cursor: pointer; }
+.pk-act:hover { background: var(--bg-hover); color: var(--text-primary); }
+.pk-act:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
+/* Inline expansion and editing areas. */
+.pk-open { flex: 1 1 100%; min-width: 0; cursor: default; }
+
+/* Status indicator. */
+.pk-state { padding: 28px 16px; text-align: center; font-size: var(--ux-fs-sm); color: var(--text-secondary); }
+.pk-state strong { display: block; font-size: var(--ux-fs-md); color: var(--text-primary); font-weight: 600; }
+.pk-state p { margin: 0 0 8px; }
+
+/* Memory panel. Align notices with row text and add space around the add form. */
+.file-preview-content .pk-nav + .lair-rule-status { margin: 0 0 4px; padding: 0 8px; }
+.lair-cm-add { margin: 0 0 8px; }
+/* Match collapsible headings to .pk-group sizing and spacing. */
+.file-preview-content .lair-cm-fold { margin: 0; }
+.file-preview-content .lair-cm-fold > summary.lair-rules-heading { margin: 0; padding: 10px 8px 4px; font-size: var(--ux-fs-xs); font-weight: 600; color: var(--text-secondary); }
+.file-preview-content .lair-cm-fold ul.lair-rules-files { padding-left: 8px; }
+
+/* Standalone scheduling panel. List and details scroll separately with a fixed body. Use two columns from 720px via container query alone, preserving state. */
+.schedule-panel .cron-panel-body { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+.pk-nav[hidden] { display: none; }
+.pk-split { flex: 1; min-height: 0; display: flex; container-type: inline-size; overflow: hidden; }
+.pk-list { flex: 1; min-width: 0; overflow: auto; }
+.pk-list > .pk-nav { position: sticky; top: 0; z-index: 1; background: var(--bg-primary); }
+.pk-list-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 6px 12px; outline: none; }
+.pk-detail { display: none; flex: 1; min-width: 0; flex-direction: column; overflow: auto; }
+.pk-split[data-detail] .pk-list { display: none; }
+.pk-split[data-detail] .pk-detail { display: flex; }
+@container (min-width: 720px) {
+  .pk-split[data-detail] .pk-list { display: block; flex: 0 0 340px; border-right: 1px solid var(--border); }
+  .pk-split[data-detail] .pk-detail .pk-back { display: none; }
+}
+.pk-detail > .pk-back { flex: none; }
+.pk-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px 4px; font-size: var(--ux-fs-lg); font-weight: 600; color: var(--text-primary); outline: none; overflow-wrap: anywhere; }
+.pk-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 12px 10px; }
+.pk-detail-actions .lair-handoff-open { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-detail-actions .lair-handoff-open:disabled { opacity: 0.55; cursor: default; }
+.pk-section { padding: 0 12px 16px; }
+.pk-section .cron-card-read { border: 0; border-radius: 0; padding: 0; background: none; box-shadow: none; }
+.pk-section .cron-hist-list { max-height: none; overflow: visible; }
+.pk-detail-host, .pk-form-host { display: contents; }
+.pk-detail-host[hidden], .pk-form-host[hidden] { display: none; }
+.pk-form-host > .cron-preview { margin: 8px 12px 16px; }
+/* Apply list row styling over existing schedule rows (.cron-mgmt-row). */
+.pk-row.cron-mgmt-row { height: auto; align-items: flex-start; gap: 8px; padding: 6px 8px; }
+.pk-row.cron-mgmt-row.is-selected { background: var(--bg-hover); }
+.pk-row.cron-mgmt-row.is-soon { background: color-mix(in srgb, var(--bg-hover) 55%, transparent); }
+.cron-mgmt-row .pk-name-line { flex-wrap: wrap; }
+.pk-soon { flex: none; font-size: var(--ux-fs-xs); font-weight: 600; color: var(--text-primary); }
+.cron-mgmt-block > .cron-mgmt-status { padding-left: 23px; }
+.pk-form-host > .cron-preview:focus { outline: none; }
+
+/* Keep attention group headings and cards together (syncRows). Place navigation below the header outside the scroll area. */
+.attention-panel > .pk-nav { flex: none; }
+.attention-panel .settings-panel-body:focus { outline: none; }
+.attention-panel .attention-row { margin-bottom: 6px; }
+.attention-panel .attention-row + .attention-caption { margin-top: 14px; }
+
+/* Memo list. Scroll only the rows, truncate titles to one line and use the shared tab height. */
+.np-list > .pk-nav { flex: none; }
+.np-rows { display: flex; flex-direction: column; gap: 2px; }
+.np-rows > .pk-row { flex: none; content-visibility: auto; contain-intrinsic-size: auto 34px; }
+.np-row .pk-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-tabs, .bd-tabs { box-sizing: border-box; height: var(--ux-tab-h); padding: 0 10px; }
+.np-tab, .bd-tab { height: var(--ux-control-h-sm); padding: 0 8px; }
+.bd-tab-new { width: var(--ux-control-h-sm); height: var(--ux-control-h-sm); }
+
+/* Script and resource rows. */
+.scripts-row .pk-sub > .scripts-detail { display: block; }
+.sources-row .pk-sub { white-space: normal; }
+.sources-list { display: flex; flex-direction: column; gap: 2px; }
+.sources-list:focus { outline: none; }
+.sources-switch-host { margin-left: auto; }
+/* Keep below the tool tabs without pinning to the top. */
+.sources-body > .pk-nav { position: static; }
+.pk-act:disabled { opacity: 0.45; cursor: default; background: none; }
+
+/* Hidden and inactive segments must override .ux-seg.ux-seg display as .fl-tabs.hidden did. */
+.ux-seg.ux-seg.hidden, .ux-seg.ux-seg > .se-opt.se-opt.hidden { display: none; }
+.ux-seg.ux-seg > .se-opt.se-opt:disabled { opacity: 0.55; cursor: default; }
+/* Wrap the four file view options at narrow widths as in .fl-view-toggle. */
+.fl-view-row .ux-seg.ux-seg, .ux-seg.ux-seg.changes-scope { flex-wrap: wrap; max-width: 100%; }
+/* Share right panel header group values across all four panels. */
+:is(.attention-panel, .schedule-panel, .notepad-panel, .board-panel) .settings-panel-actions { display: flex; align-items: center; gap: 6px; }
+:is(.notepad-panel, .board-panel) .rsplit-header .icon-btn.active, #board-btn.active { background: var(--bg-hover); color: var(--text-primary); }

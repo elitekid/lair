@@ -1,0 +1,15 @@
+# whisper.cpp Node 부품
+
+음성 받아쓰기가 쓰는 기기 안 Whisper 부품이다.
+
+- 원본: https://github.com/mybigday/whisper.node 태그 1.1.3(npm @fugood/whisper.node 1.1.3), whisper.cpp는 그 태그의 하위 모듈. 둘 다 MIT(LICENSE-whisper.node, LICENSE-whisper.cpp).
+- 고친 것: whisper-node-audio-ctx.patch 한 곳. 원본은 계산 창 길이(audioCtx)를 Parakeet에만 넘기고 Whisper에는 넘기지 않는다. 이 패치로 Whisper에도 넘겨 14초 이하 조각을 15초 창(audioCtx 750)으로 계산한다. 넘기지 않거나 0이면 원본과 같다.
+- darwin-arm64/index.node: 위 패치를 넣어 scripts/build-whisper-mac.sh로 빌드한 Mac Apple Silicon용 부품(Metal, macOS 13.3 이상). 원본 빌드 스크립트의 기본 배포 목표 15.0을 13.3으로 낮췄다. CPU 행렬 계산(Accelerate cblas_sgemm)이 13.3부터라 그 아래로는 내리지 않는다. 소스 경로는 whisper.node 로 바꿔 빌드 컴퓨터의 임시 폴더 경로가 들어가지 않는다.
+  - SHA-256 ad4acbeae13d4702b168cf8733ae11e829fd9f3140bc28f79e42a046cf83aee4
+  - npm 원본 부품은 audioCtx를 무시한다.
+- win32-x64/index.node: 위 패치를 넣어 scripts/build-whisper-windows.ps1로 PC에서 빌드한 Windows x64 CPU판. Visual Studio 2022(MSVC 19.44, Windows SDK 10.0.26100)로 AVX2·FMA·F16C·BMI2를 켜고 OpenMP를 껐다. npm 원본 Windows 부품은 교차 빌드용 도구 모음 파일로 빌드돼 이 명령 확장이 모두 꺼져 있다. AVX2가 없는 CPU에서는 돌지 않는다.
+  - SHA-256 a90417cc0fb21c6cdf56f2d490c3ceb6aedd4559c1cb948a3b8c2990f0466ec8
+- ggml-silero-v6.2.0.bin: 말소리 판별(Silero VAD) 모델. https://huggingface.co/ggml-org/whisper-vad 에서 받았다. MIT(LICENSE-silero-vad, https://github.com/snakers4/silero-vad).
+  - SHA-256 2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
+- Windows Vulkan판은 npm 원본(@fugood/node-whisper-win32-x64-vulkan 1.1.3, 계산 창 30초)을 포장 스크립트가 받아 싣는다.
+- 다른 플랫폼은 npm의 원본 부품(@fugood/node-whisper-<플랫폼>)을 node_modules에 설치해 두면 빌드가 싣는다(계산 창 30초). package.json 의존성에는 넣지 않는다.

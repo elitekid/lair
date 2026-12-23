@@ -1,0 +1,2776 @@
+{
+  "steps": [
+    {
+      "step": "snapshot-initial",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {},
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "create-claude-account",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "시험 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-duplicate-name",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "시험 계정"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-duplicate-name-padded",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "  시험 계정  "
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-name-201",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-name-41",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "계정 이름은 앞뒤 공백을 빼고 1~40자여야 하고 줄바꿈·제어 문자는 쓸 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-name-blank",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "   "
+      },
+      "response": {
+        "error": "계정 이름은 앞뒤 공백을 빼고 1~40자여야 하고 줄바꿈·제어 문자는 쓸 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-name-not-string",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": 7
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-engine-opencode",
+      "request": {
+        "kind": "account-create",
+        "engine": "opencode",
+        "name": "시험 계정"
+      },
+      "response": {
+        "error": "OpenCode는 아직 추가 계정을 지원하지 않아.",
+        "i18n": {
+          "key": "wireEngine.account.extraUnsupported",
+          "args": {
+            "engine": "OpenCode"
+          }
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-engine-kiro",
+      "request": {
+        "kind": "account-create",
+        "engine": "kiro",
+        "name": "시험 계정"
+      },
+      "response": {
+        "error": "Kiro는 아직 추가 계정을 지원하지 않아.",
+        "i18n": {
+          "key": "wireEngine.account.extraUnsupported",
+          "args": {
+            "engine": "Kiro"
+          }
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-engine-unknown",
+      "request": {
+        "kind": "account-create",
+        "engine": "nope",
+        "name": "시험 계정"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "create-claude-account-second",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "두번째 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "create-codex-account",
+      "request": {
+        "kind": "account-create",
+        "engine": "codex",
+        "name": "코덱스 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "create-codex-account-same-name",
+      "request": {
+        "kind": "account-create",
+        "engine": "codex",
+        "name": "시험 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "rename-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "이름 바뀐 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "rename-account-same-padded",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "  이름 바뀐 계정  "
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-conflict-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "두번째 계정"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "rename-engine-login-alias",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "default",
+        "name": "내 로그인"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-engine-login-conflict-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "default",
+        "name": "이름 바뀐 계정"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-account-conflict-engine-login",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "내 로그인"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-engine-login-name-41",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "default",
+        "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "계정 이름은 앞뒤 공백을 빼고 1~40자여야 하고 줄바꿈·제어 문자는 쓸 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-name-201",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-missing-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-5>",
+        "name": "없는 계정"
+      },
+      "response": {
+        "error": "계정을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-other-engine-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-3>",
+        "name": "다른 엔진"
+      },
+      "response": {
+        "error": "계정을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-account-id-shape",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "acc_short",
+        "name": "모양 틀림"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-1>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-1>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-engine-login",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "default"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-none",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": null
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-default-other-engine-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-3>"
+      },
+      "response": {
+        "error": "새 대화 기본으로 고른 계정을 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.account.defaultPickNotFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-default-missing-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-5>"
+      },
+      "response": {
+        "error": "새 대화 기본으로 고른 계정을 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.account.defaultPickNotFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-default-account-shape",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "acc_short"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-default-account-undefined",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "default-codex-to-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "codex",
+        "account": "<acc-3>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null,
+            "codex": "<acc-3>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-back-to-engine-login",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "default"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "codex": "<acc-3>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-codex-back-to-engine-login",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "codex",
+        "account": "default"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-remove-without-replacement",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude"
+      },
+      "response": {
+        "error": "엔진 로그인이 새 대화 기본입니다. 제거하기 전에 대신 쓸 계정을 고르거나 기본 없음을 고르세요.",
+        "i18n": {
+          "key": "wireWork.account.removeLoginDefault"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-remove-replacement-other-engine",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude",
+        "replacement": "<acc-3>"
+      },
+      "response": {
+        "error": "대신 쓸 계정을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.account.replaceNotFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-remove-replacement-missing",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude",
+        "replacement": "<acc-5>"
+      },
+      "response": {
+        "error": "대신 쓸 계정을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.account.replaceNotFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-remove-replacement-shape",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude",
+        "replacement": "default"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "remove-with-replacement",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude",
+        "replacement": "<acc-1>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-1>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인",
+              "removed": true
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "remove-again-is-noop",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-1>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인",
+              "removed": true
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-default-engine-login-while-removed",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "default"
+      },
+      "response": {
+        "error": "이 대상은 Lair 에서 제거한 Claude 엔진 로그인을 씁니다. 계정을 바꾸거나 설정에서 엔진 로그인을 다시 등록하세요.",
+        "i18n": {
+          "key": "wireEngine.account.loginRemoved",
+          "args": {
+            "engine": "Claude"
+          }
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-account-while-removed",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-2>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인",
+              "removed": true
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "restore",
+      "request": {
+        "kind": "engine-login-restore",
+        "engine": "claude"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "restore-again-is-noop",
+      "request": {
+        "kind": "engine-login-restore",
+        "engine": "claude"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "restore-never-removed-engine-is-noop",
+      "request": {
+        "kind": "engine-login-restore",
+        "engine": "codex"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-engine-login-after-restore",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "default"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "remove-with-replacement-none",
+      "request": {
+        "kind": "engine-login-remove",
+        "engine": "claude",
+        "replacement": null
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인",
+              "removed": true
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "restore-after-none",
+      "request": {
+        "kind": "engine-login-restore",
+        "engine": "claude"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-second-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-2>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-restore-engine-shape",
+      "request": {
+        "kind": "engine-login-restore",
+        "engine": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "post-provider-keys-empty",
+      "note": {
+        "posted": "provider-keys",
+        "keys": 0
+      }
+    },
+    {
+      "step": "reject-create-provider-custom",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 계정",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [
+            "char-model"
+          ],
+          "needsKey": true
+        }
+      },
+      "response": {
+        "error": "서버 버전은 엔진 설정 파일이나 환경 변수로 직접 연결해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.serverDirect"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-provider-local",
+      "request": {
+        "kind": "account-create",
+        "engine": "codex",
+        "name": "이 컴퓨터 모델",
+        "provider": {
+          "kind": "local",
+          "baseUrl": "http://127.0.0.1:9",
+          "models": [
+            "char-model"
+          ]
+        }
+      },
+      "response": {
+        "error": "로컬 모델 연결은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.localHidden"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-provider-api-key",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "키 계정",
+        "provider": {
+          "kind": "api-key"
+        }
+      },
+      "response": {
+        "error": "서버 버전은 엔진 설정 파일이나 환경 변수로 직접 연결해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.serverDirect"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-provider-not-object",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 계정",
+        "provider": "custom"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-provider-null",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 계정",
+        "provider": null
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-create-provider-duplicate-name",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "두번째 계정",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [],
+          "needsKey": false
+        }
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "state-after-provider-create-rejections",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-not-provider-account",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-2>",
+        "models": [
+          "char-model"
+        ]
+      },
+      "response": {
+        "error": "연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireEngine.account.notProvider"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-missing-account",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-5>",
+        "models": [
+          "char-model"
+        ]
+      },
+      "response": {
+        "error": "계정을 찾을 수 없어. 목록을 다시 확인해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-needs-key-shape",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-2>",
+        "needsKey": "yes"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-models-shape",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-2>",
+        "models": [
+          1
+        ]
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-models-65",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-2>",
+        "models": [
+          "m0",
+          "m1",
+          "m2",
+          "m3",
+          "m4",
+          "m5",
+          "m6",
+          "m7",
+          "m8",
+          "m9",
+          "m10",
+          "m11",
+          "m12",
+          "m13",
+          "m14",
+          "m15",
+          "m16",
+          "m17",
+          "m18",
+          "m19",
+          "m20",
+          "m21",
+          "m22",
+          "m23",
+          "m24",
+          "m25",
+          "m26",
+          "m27",
+          "m28",
+          "m29",
+          "m30",
+          "m31",
+          "m32",
+          "m33",
+          "m34",
+          "m35",
+          "m36",
+          "m37",
+          "m38",
+          "m39",
+          "m40",
+          "m41",
+          "m42",
+          "m43",
+          "m44",
+          "m45",
+          "m46",
+          "m47",
+          "m48",
+          "m49",
+          "m50",
+          "m51",
+          "m52",
+          "m53",
+          "m54",
+          "m55",
+          "m56",
+          "m57",
+          "m58",
+          "m59",
+          "m60",
+          "m61",
+          "m62",
+          "m63",
+          "m64"
+        ]
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-account-shape",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "acc_short"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-not-provider-account",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "<acc-2>"
+      },
+      "response": {
+        "error": "연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireEngine.account.notProvider"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-missing-account",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "<acc-5>"
+      },
+      "response": {
+        "error": "계정을 찾을 수 없어. 목록을 다시 확인해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-account-shape",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "state-after-seed-provider-account",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-provider-server-edition",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-6>",
+        "models": [
+          "char-model",
+          "second-model"
+        ]
+      },
+      "response": {
+        "error": "서버 버전은 연결 계정을 쓰지 않아.",
+        "i18n": {
+          "key": "wireEngine.provider.serverEdition"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-provider-needs-key-server-edition",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-6>",
+        "needsKey": false
+      },
+      "response": {
+        "error": "서버 버전은 연결 계정을 쓰지 않아.",
+        "i18n": {
+          "key": "wireEngine.provider.serverEdition"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-provider-server-edition",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "<acc-6>"
+      },
+      "response": {
+        "error": "서버 버전은 연결 계정을 쓰지 않아.",
+        "i18n": {
+          "key": "wireEngine.provider.serverEdition"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-rename-provider-account-conflict",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-6>",
+        "name": "이름 바뀐 계정"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "rename-provider-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-6>",
+        "name": "바뀐 연결 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-to-provider-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-6>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-6>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "default-back-to-second-account",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-2>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-provider-server-edition",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "이 컴퓨터의 Lair 앱에서만 키를 저장할 수 있어.",
+        "i18n": {
+          "key": "wireWork.secret.localOnly"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-provider-clear-server-edition",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "present": false,
+          "length": 0
+        }
+      },
+      "response": {
+        "error": "이 컴퓨터의 Lair 앱에서만 키를 저장할 수 있어.",
+        "i18n": {
+          "key": "wireWork.secret.localOnly"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-not-provider-account",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-2>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "이 컴퓨터의 Lair 앱에서만 키를 저장할 수 있어.",
+        "i18n": {
+          "key": "wireWork.secret.localOnly"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-missing-account",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-5>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "이 컴퓨터의 Lair 앱에서만 키를 저장할 수 있어.",
+        "i18n": {
+          "key": "wireWork.secret.localOnly"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-not-string",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "type": "number"
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-blank",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "present": true,
+          "length": 3
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-control",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "present": true,
+          "length": 7
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-too-long",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-6>",
+        "value": {
+          "present": true,
+          "length": 4097
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-account-shape",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "nope",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "post-provider-key-stored-without-waiter",
+      "note": {
+        "posted": "provider-key-stored",
+        "ids": [
+          "no-such-request",
+          "no-such-request"
+        ]
+      }
+    },
+    {
+      "step": "state-after-key-stored-without-waiter",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "state-before-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "state-after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "codex": [
+              {
+                "id": "<acc-3>",
+                "name": "코덱스 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "시험 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ],
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "이름 바뀐 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "두번째 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-6>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": {
+            "claude": {
+              "name": "내 로그인"
+            }
+          }
+        }
+      },
+      "events": []
+    }
+  ]
+}

@@ -1,0 +1,1408 @@
+// Name keys use the host locale and UTF-16 truncation. Each row contains
+// the complete key followed by one stem per possible suffix width.
+// Negative suffixes mark collisions with the installed set only.
+pub fn import_names(installed: [String], keys: [String], width: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  if width < 2 || len(keys) % width != 0 || len(keys) > 4294967295 || len(installed) > 4294967295 { return move out; }
+  let mut taken: HashSet<String> = set_new::<String>();
+  for i in 0..len(installed)
+    invariant len(taken) <= i
+  {
+    let old: ref str = subview(installed[i],0,len(installed[i]));
+    let added: bool = set_insert::<String>(inout taken,string_from(old));
+  }
+  let mut at: i64 = 0;
+  while at < len(keys)
+    invariant 0 <= at && at <= len(keys) && len(out) <= at && len(taken) <= len(installed)+at
+    decreases len(keys)-at
+  {
+    if width > len(keys)-at { return vec_new::<i64>(); }
+    let mut suffix: i64 = 1;
+    let original: ref str = subview(keys[at],0,len(keys[at]));
+    if set_contains::<String>(taken,original) {
+      let mut digits: i64 = 1;
+      let mut bound: i64 = 10;
+      for n in 2..(len(installed)+at+3)
+        invariant 1 <= digits && digits <= 11 && 0 < bound && bound <= 100000000000 && len(taken) <= len(installed)+at
+      {
+        if n == bound && bound <= 10000000000 && digits < 11 {
+          digits = digits+1;
+          bound = bound*10;
+        }
+        if digits >= width { return vec_new::<i64>(); }
+        let stem: ref str = subview(keys[at+digits],0,len(keys[at+digits]));
+        if len(stem) > 4294967295 { return vec_new::<i64>(); }
+        let mut name: String = string_from(stem);
+        name = string_push_str(move name," (");
+        name = string_push_int(move name,n);
+        name = string_push_str(move name,")");
+        if !set_contains::<String>(taken,name) {
+          let added: bool = set_insert::<String>(inout taken,move name);
+          suffix = n;
+          break;
+        }
+      }
+      if suffix > 0 && has_text(installed,original) { suffix = -suffix; }
+    } else {
+      let added: bool = set_insert::<String>(inout taken,string_from(original));
+    }
+    out = vec_push::<i64>(move out,suffix);
+    at = at+width;
+  }
+  return move out;
+}
+
+// The same finite choices are used in a preview and its commit result.
+// Rows contain the state followed by allowed choices, default first.
+pub fn import_labels() -> Vec<String> ! alloc {
+  let mut labels: Vec<String> = vec_new::<String>();
+  labels = vec_push::<String>(move labels,string_from("too-large"));
+  labels = vec_push::<String>(move labels,string_from("too-many"));
+  labels = vec_push::<String>(move labels,string_from("new"));
+  labels = vec_push::<String>(move labels,string_from("create"));
+  labels = vec_push::<String>(move labels,string_from("copy"));
+  labels = vec_push::<String>(move labels,string_from("skip"));
+  labels = vec_push::<String>(move labels,string_from("same-name"));
+  labels = vec_push::<String>(move labels,string_from("copy"));
+  labels = vec_push::<String>(move labels,string_from("skip"));
+  return move labels;
+}
+
+// A saved view is restored only if its source and selection agree.
+// 0 skip, 1/2 local without/with body, 3/4 remote without/with body.
+pub fn saved_view(legacy: bool, local: bool, host: bool, valid: bool, empty: bool, body: bool) -> i64 {
+  let offset: i64 = if body { 1 } else { 0 };
+  if legacy || host { return if valid { 3+offset } else { 0 }; }
+  if local && (valid || empty) { return 1+offset; }
+  return 0;
+}
+
+// Compile decisions on live promise identities into tables. No objects or
+// promises need to leave the JS thread.
+pub fn view_accept(late: bool, same: bool, older: bool) -> i64 {
+  if late || (same && older) { return 0; }
+  return 1;
+}
+
+pub fn view_settle(selected: bool, healthy: bool, listed: bool, current: bool) -> i64 {
+  if !selected || !healthy { return 0; }
+  if !listed { return 1; }
+  return if current { 2 } else { 0 };
+}
+
+pub fn view_pick(local: bool, missing: bool, fresh: bool, cached: bool) -> i64 {
+  if local { return if missing { 1 } else { 2 }; }
+  if fresh { return 3; }
+  return if cached { 4 } else { 0 };
+}
+
+// 0 unreachable, 1 unknown, 2 retry, 3 load failed, 4 accept.
+pub fn view_switch(accepted: bool, available: bool, listed: bool, matches: bool, failed: bool) -> i64 {
+  if !accepted {
+    if !available { return 0; }
+    if !listed { return 1; }
+    if !matches { return 2; }
+  }
+  if matches { return 4; }
+  return if failed { 3 } else { 1 };
+}
+
+// 0 keep, 1 plain, 2 plain plus blur, 3 missing source, 4 blur, 5 restore.
+pub fn target_image(replace: bool, changed: bool, blurred: bool, source: bool, image: bool) -> i64 {
+  if replace { return if blurred { 2 } else { 1 }; }
+  if !changed { return 0; }
+  if !source && !image { return 3; }
+  if blurred { return 4; }
+  return if source { 5 } else { 0 };
+}
+
+// 0 reject, 1 reuse, 2 commit, 3 discard, 4 expire without removal.
+pub fn stage_action(expire: bool, discard: bool, owned: bool, expired: bool, busy: bool, committed: bool) -> i64 {
+  if expire {
+    if busy || !expired { return 0; }
+    return if committed { 4 } else { 3 };
+  }
+  if !owned { return 0; }
+  if discard { return if committed { 0 } else { 3 }; }
+  if expired && !busy { return 0; }
+  return if committed { 1 } else { 2 };
+}
+
+pub fn asset_match(present: bool, same: bool, large: bool) -> i64 {
+  if !present { return 0; }
+  if !same { return 1; }
+  return if large { 2 } else { 3 };
+}
+
+// The last complete EOCD wins, including when its comment contains another
+// signature. Never skip an invalid directory in favour of an earlier one.
+pub fn theme_end(tail: [u8]) -> i64 {
+  if len(tail) < 22 { return -1; }
+  let mut pos: i64 = len(tail)-21;
+  while pos > 0
+    invariant 0 <= pos && pos <= len(tail)-21
+    decreases pos
+  {
+    pos = pos-1;
+    if tail[pos] != 80 || load_le(tail,pos,4) != 101010256 ||
+       load_le(tail,pos+20,2) != len(tail)-pos-22 { continue; }
+    return pos;
+  }
+  return -1;
+}
+
+pub fn theme_directory(tail: [u8], pos: i64, size: i64, maximum: i64) -> Option<Directory> {
+  if size < len(tail) { return None; }
+  let Some(dir) = directory_at(tail,pos,size) else { return None; };
+  if dir.count > maximum || dir.start < size-len(tail) { return None; }
+  return Some(dir);
+}
+
+pub fn package_capacity(manifest: bool, equal: bool, above: bool) -> i64 {
+  // The manifest is itself one archive entry.
+  return if above || (manifest && equal) { 0 } else { 1 };
+}
+
+// Both envelopes use the same precedence: shape, version, then contents.
+pub fn package_version(format_ok: bool, integer: bool, positive: bool, newer: bool, older: bool) -> i64 {
+  if !format_ok || !integer || !positive { return 0; }
+  if newer { return 1; }
+  return if older { 2 } else { 3 };
+}
+
+pub fn background_ref(named: bool, found: bool, video: bool, range: bool) -> i64 {
+  if !named { return 1; }
+  if !found { return 0; }
+  if video { return 2; }
+  return if range { 3 } else { 4 };
+}
+
+// The fallback and this recognizer use one catalog. The first two bits
+// in classes select asset alphabets, the next two begin/continue a segment.
+fn package_role(path: str, manifest: str, signature: str, prefixes: [String],
+                classes: [u8], bounds: [i64], extensions: [String]) -> i64 {
+  if string_eq(path,manifest) { return 8; }
+  let directory: bool = has_suffix(path,"/");
+  if directory || part_at(path,0,signature) {
+    let mut first: bool = true;
+    let begin: i64 = if directory { 0 } else { len(signature) };
+    if len(path) <= begin { return -1; }
+    for i in begin..len(path) {
+      let c: i64 = path[i];
+      if c == 47 && !first { first = true; continue; }
+      let mask: i64 = if first { 4 } else { 8 };
+      if c < 0 || c >= len(classes) || (classes[c] & mask) == 0 { return -1; }
+      first = false;
+    }
+    if directory { return 9; }
+    return if first { -1 } else { 7 };
+  }
+  if len(prefixes) != 7 || len(bounds) != 28 { return -1; }
+  let mut offset: i64 = 0;
+  for role in 0..7
+    invariant 0 <= offset && offset <= len(extensions)
+  {
+    let at: i64 = role*4;
+    let n: i64 = bounds[at+3];
+    if n < 0 || n > len(extensions)-offset { return -1; }
+    let start: i64 = len(prefixes[role]);
+    if start < len(path) && part_at(path,0,prefixes[role]) {
+      for j in start..len(path) {
+        let c: i64 = path[j];
+        if c == 46 {
+          if j-start < bounds[at+1] || j-start > bounds[at+2] || !is_char_boundary(path,j+1) { return -1; }
+          let ext: ref str = subview(path,j+1,len(path));
+          for k in offset..(offset+n) {
+            if string_eq(ext,extensions[k]) { return role; }
+          }
+          break;
+        }
+        if c < 0 || c >= len(classes) || (classes[c] & bounds[at]) == 0 { return -1; }
+      }
+    }
+    offset = offset+n;
+  }
+  return -1;
+}
+
+fn package_failure(code: i64, index: i64) -> Vec<i64> ! alloc {
+  let failure: Vec<i64> = vec_push::<i64>(vec_new::<i64>(),code);
+  return vec_push::<i64>(move failure,index);
+}
+
+pub struct ThemeIndex { rows: Vec<Member>, paths: Vec<String>, roles: Vec<i64> }
+
+pub fn theme_index(tail: [u8], end: i64, size: i64, maximum: i64, limit: i64, signatures: i64,
+                   manifest: str, signature: str, prefixes: [String], classes: [u8], bounds: [i64], extensions: [String]) -> Option<ThemeIndex> ! alloc {
+  let Some(d) = theme_directory(tail,end,size,maximum) else { return None; };
+  if size < len(tail) || d.start < size-len(tail) || d.count < 0 || d.count > 65534 { return None; }
+  let base: i64 = d.start-(size-len(tail));
+  if base > end || end > len(tail) || d.size != end-base { return None; }
+  let central: ref [u8] = subview(tail,base,end);
+  let mut rows: Vec<Member> = vec_new::<Member>();
+  let mut paths: Vec<String> = vec_new::<String>();
+  let mut roles: Vec<i64> = vec_new::<i64>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut pos: i64 = 0;
+  let mut local: i64 = 0;
+  let mut total: i64 = 0;
+  let mut signed: i64 = 0;
+  for i in 0..d.count
+    invariant len(rows) == i && len(paths) == i && len(roles) == i && len(seen) <= i
+    invariant 0 <= signed && signed <= i && 0 <= total && total <= i*4294967295
+  {
+    let Some(m) = member(central,pos,local,d.start,true,0,0) else { return None; };
+    if pos < 0 || pos > len(central)-46 || m.name_len <= 0 || m.name_len > len(central)-46-pos ||
+       m.bytes < 0 || m.bytes > 4294967295 { return None; }
+    let raw: ref [u8] = subview(central,pos+46,pos+46+m.name_len);
+    if size == len(tail) {
+      if local < 0 || local > m.data || m.data > len(tail) { return None; }
+      if !matches_local(subview(tail,local,m.data),raw,m,0) { return None; }
+    }
+    let Some(path) = str_from_utf8_view(raw) else { return None; };
+    let role: i64 = package_role(path,manifest,signature,prefixes,classes,bounds,extensions);
+    let mut key: String = folded_path(path);
+    if role == 9 && len(key) <= 4294967295 { key = string_push_str(move key,"/"); }
+    let added: bool = set_insert::<String>(inout seen,move key);
+    paths = vec_push::<String>(move paths,string_from(path));
+    rows = vec_push::<Member>(move rows,copy_member(m));
+    total = total+m.bytes;
+    let mut failure: i64 = 0;
+    if !added { failure = -1; }
+    else if total > limit { failure = -2; }
+    else if role < 0 || (role == 9 && m.bytes != 0) { failure = -1; }
+    else if role == 7 && signed >= signatures { failure = -2; }
+    if failure != 0 {
+      return Some(ThemeIndex { rows: move rows, paths: move paths, roles: package_failure(failure,i) });
+    }
+    if role == 7 { signed = signed+1; }
+    roles = vec_push::<i64>(move roles,role);
+    pos = m.next;
+    local = m.next_local;
+  }
+  if !complete_directory(pos,local,d.size,d.start) { return None; }
+  return Some(ThemeIndex { rows: move rows, paths: move paths, roles: move roles });
+}
+
+pub fn theme_header_offset(m: Member) -> i64 {
+  let n: i64 = theme_header_size(m);
+  if n <= 0 || n > m.data { return 0; }
+  return m.data-n;
+}
+
+pub fn theme_header_size(m: Member) -> i64 {
+  if m.name_len <= 0 || m.name_len > 65535 { return 0; }
+  return 30+m.name_len;
+}
+
+// Local and mapped fonts are kept. One missing reference drops its group.
+// A notice without a destination is omitted, keeping its icon source.
+pub fn reference_action(font: bool, local: bool, mapped: bool) -> i64 {
+  if font && local { return 1; }
+  if mapped { return 2; }
+  return if font { 0 } else { 3 };
+}
+
+pub fn package_fields() -> Vec<String> ! alloc {
+  let mut rows: Vec<String> = vec_new::<String>();
+  rows = vec_push::<String>(move rows,string_from("values"));
+  rows = vec_push::<String>(move rows,string_from("light"));
+  rows = vec_push::<String>(move rows,string_from("dark"));
+  rows = vec_push::<String>(move rows,string_from("backgrounds"));
+  rows = vec_push::<String>(move rows,string_from("fonts"));
+  return move rows;
+}
+
+pub fn license_paths() -> Vec<String> ! alloc {
+  let mut parts: Vec<String> = vec_new::<String>();
+  parts = vec_push::<String>(move parts,string_from("theme/fonts/"));
+  parts = vec_push::<String>(move parts,string_from(".license.txt"));
+  parts = vec_push::<String>(move parts,string_from("theme/icons-notices/"));
+  return move parts;
+}
+
+// Only opening tags cross the boundary. Their parent indices are also
+// the parser stack. A compact document owns only its viewBox and paths.
+// stage is -1 for a complete document. Otherwise check_document resolves the first
+// failure: 0 right after reading the last tag's attributes, 2 after its element
+// name, 3 after every tag. code 1 is bad-svg and 2 is too-large.
+pub struct IconTree { tags: Vec<XmlTag>, compact: bool, invalid: [u8], stage: i64, code: i64, note: String }
+pub struct IconResult { tree: Option<IconTree> }
+pub struct IconBatch { order: Vec<i64>, docs: Vec<IconResult> }
+pub struct IconStyle { error: String, attrs: Vec<XmlAttr>, invalid: bool }
+
+// Only the leading XML declaration may use processing-instruction syntax.
+fn svg_start(s: str) -> i64 {
+  let mut i: i64 = 0;
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let width: i64 = arg_space(s,i);
+    if width == 0 { break; }
+    i = i+width;
+  }
+  if !part_at(s,i,"<?xml") { return 0; }
+  if i+5 >= len(s) || arg_space(s,i+5) == 0 { return -1; }
+  for j in (i+5)..len(s) {
+    if part_at(s,j,"?>") { return j+2; }
+    if s[j] == 63 || s[j] == 60 || s[j] == 62 || s[j] == 38 { return -1; }
+  }
+  return -1;
+}
+
+// The batch reader handles comments, captions and Unicode spaces directly.
+fn space_run(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut i: i64 = start;
+  while i < len(s)
+    invariant start <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let width: i64 = arg_space(s,i);
+    if width == 0 { break; }
+    i = i+width;
+  }
+  return i;
+}
+
+// Spaces and comments between tags. -1 for an unterminated comment.
+fn text_gap(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures result == -1 || (start <= result && result <= len(s))
+{
+  let mut i: i64 = start;
+  while i < len(s)
+    invariant start <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    i = space_run(s,i);
+    if !part_at(s,i,"<!--") { return i; }
+    let mut end: i64 = -1;
+    for j in (i+4)..len(s) {
+      if icon_blocked(s,j) { return -1; }
+      if part_at(s,j,"-->") { end = j; break; }
+    }
+    if end < i+4 || end > len(s)-3 { return -1; }
+    i = end+3;
+  }
+  return i;
+}
+
+pub struct TextTag { name: String, attrs: Vec<XmlAttr>, single: bool, next: i64, named: bool, ok: bool, note: String }
+
+fn text_tag(s: str, start: i64) -> TextTag ! alloc
+  requires 0 <= start && start <= len(s)
+{
+  let mut out: TextTag = TextTag { name: string_from(""), attrs: vec_new::<XmlAttr>(), single: false, next: start, named: false, ok: false, note: string_from("") };
+  if start >= len(s) || s[start] != 60 { return move out; }
+  let last: i64 = xml_name(s,start+1);
+  if last == start+1 || !is_char_boundary(s,start+1) || !is_char_boundary(s,last) { return move out; }
+  out.name = string_from(subview(s,start+1,last));
+  out.named = true;
+  let mut pos: i64 = last;
+  while pos < len(s)
+    invariant last <= pos && pos <= len(s) && len(out.attrs) <= pos
+    decreases len(s)-pos
+  {
+    let begin: i64 = space_run(s,pos);
+    if part_at(s,begin,"/>") {
+      out.single = true;
+      out.next = begin+2;
+      out.ok = true;
+      return move out;
+    }
+    if begin < len(s) && s[begin] == 62 {
+      out.next = begin+1;
+      out.ok = true;
+      return move out;
+    }
+    if begin == pos { return move out; }
+    let end: i64 = xml_name(s,begin);
+    if end == begin || !is_char_boundary(s,begin) || !is_char_boundary(s,end) { return move out; }
+    let eq: i64 = space_run(s,end);
+    if eq == len(s) || s[eq] != 61 { return move out; }
+    let q: i64 = space_run(s,eq+1);
+    if q == len(s) || (s[q] != 34 && s[q] != 39) { return move out; }
+    let mut hi: i64 = q+1;
+    let mut angle: bool = false;
+    while hi < len(s) && s[hi] != s[q]
+      invariant q < hi && hi <= len(s)
+      decreases len(s)-hi
+    {
+      if icon_blocked(s,hi) { return move out; }
+      if s[hi] == 60 { angle = true; }
+      hi = hi+1;
+    }
+    if hi == len(s) || !is_char_boundary(s,q+1) || !is_char_boundary(s,hi) { return move out; }
+    if angle {
+      let cut: i64 = if end-begin > 40 { begin+40 } else { end };
+      if !is_char_boundary(s,cut) { return move out; }
+      out.note = string_push_str(string_from("attr:"),subview(s,begin,cut));
+      return move out;
+    }
+    out.attrs = vec_push::<XmlAttr>(move out.attrs,XmlAttr { name: string_from(subview(s,begin,end)), value: string_from(subview(s,q+1,hi)) });
+    pos = hi+1;
+  }
+  return move out;
+}
+
+fn text_fail(s: str, start: i64, take tags: Vec<XmlTag>, stage: i64, code: i64, take note: String) -> Option<IconTree> ! alloc {
+  if len(tags) == 0 || start < 0 || start > len(s) { return None; }
+  for i in start..len(s) {
+    if icon_blocked(s,i) { return None; }
+  }
+  let invalid: [u8] = alloc(0,0);
+  return Some(IconTree { tags: move tags, compact: false, invalid: move invalid, stage: stage, code: code, note: move note });
+}
+
+// During parsing, style marks tags with a drawn child. Output tags carry
+// merged attributes and no style index.
+pub fn icon_text(s: str, budget: i64, maximum: i64) -> Option<IconTree> ! alloc {
+  let group: str = icon_group();
+  let mut tags: Vec<XmlTag> = vec_new::<XmlTag>();
+  let head: i64 = svg_start(s);
+  if head < 0 || head > len(s) { return None; }
+  let start: i64 = text_gap(s,head);
+  if start < 0 { return None; }
+  let mut root: TextTag = text_tag(s,start);
+  if !root.named { return None; }
+  let after: i64 = root.next;
+  let opened: bool = root.ok && !root.single && string_eq(root.name,"svg");
+  let ok: bool = root.ok;
+  let note: String = move root.note;
+  root.note = string_from("");
+  let name: String = move root.name;
+  root.name = string_from("");
+  let attrs: Vec<XmlAttr> = move root.attrs;
+  root.attrs = vec_new::<XmlAttr>();
+  tags = vec_push::<XmlTag>(move tags,XmlTag { style: -1, name: move name, attrs: move attrs, single: root.single, closing: false, next: root.next, parent: -1 });
+  if !ok { return text_fail(s,start,move tags,0,1,move note); }
+  if after <= start || after > len(s) { return None; }
+  if !opened { return text_fail(s,after,move tags,3,1,string_from("")); }
+  let mut pos: i64 = after;
+  let mut parent: i64 = 0;
+  let mut depth: i64 = 1;
+  let mut count: i64 = 0;
+  let mut deep: bool = false;
+  while depth > 0 && pos <= len(s)
+    invariant 0 <= pos && pos <= len(s)
+    invariant 0 <= depth && depth <= len(tags) && len(tags) <= pos
+    invariant 0 <= count && count <= len(tags)
+    decreases 2*(len(s)-pos)+depth
+  {
+    let at: i64 = text_gap(s,pos);
+    if at < 0 || at >= len(s) || parent < 0 || parent >= len(tags) { return text_fail(s,pos,move tags,3,1,string_from("")); }
+    if at+2 <= len(s) && part_at(s,at,"</") {
+      let end: i64 = xml_name(s,at+2);
+      let opening: ref XmlTag = vec_get::<XmlTag>(tags,parent);
+      if end == at+2 || !is_char_boundary(s,at+2) || !is_char_boundary(s,end) || !string_eq(subview(s,at+2,end),opening.name) {
+        return text_fail(s,pos,move tags,3,1,string_from(""));
+      }
+      let gt: i64 = space_run(s,end);
+      if gt >= len(s) || s[gt] != 62 { return text_fail(s,pos,move tags,3,1,string_from("")); }
+      if parent != 0 && opening.style == 1 && !string_eq(opening.name,group) { return text_fail(s,pos,move tags,3,1,string_from("")); }
+      parent = opening.parent;
+      depth = depth-1;
+      pos = gt+1;
+      continue;
+    }
+    let mut tag: TextTag = text_tag(s,at);
+    if !tag.named { return text_fail(s,pos,move tags,3,1,string_from("")); }
+    if tag.next <= at || tag.next > len(s) { return text_fail(s,pos,move tags,3,1,string_from("")); }
+    let next: i64 = tag.next;
+    let single: bool = tag.single;
+    let caption: bool = string_eq(tag.name,"title") || string_eq(tag.name,"desc");
+    let mut close: i64 = next;
+    let mut failed: i64 = -1;
+    let mut code: i64 = 1;
+    let mut why: String = string_from("");
+    if !tag.ok {
+      failed = 0;
+      why = string_from(tag.note);
+    } else if caption {
+      if !single {
+        let closer: str = if string_eq(tag.name,"title") { "</title" } else { "</desc" };
+        close = -1;
+        for j in next..len(s) {
+          if icon_blocked(s,j) { return None; }
+          if s[j] == 60 { close = j; break; }
+        }
+        if close < next || close >= len(s) || !part_at(s,close,closer) {
+          failed = 0;
+          why = string_push_str(string_from("el:"),tag.name);
+        }
+      }
+    } else {
+      count = count+1;
+      if count > budget {
+        failed = 2;
+        code = 2;
+      }
+      if depth-1 > maximum { deep = true; }
+      if let Some(owner) = vec_at_mut::<XmlTag>(inout tags,parent) { owner.style = 1; }
+    }
+    let index: i64 = len(tags);
+    let label: String = move tag.name;
+    tag.name = string_from("");
+    let fields: Vec<XmlAttr> = move tag.attrs;
+    tag.attrs = vec_new::<XmlAttr>();
+    tags = vec_push::<XmlTag>(move tags,XmlTag { style: -1, name: move label, attrs: move fields, single: single, closing: false, next: next, parent: parent });
+    if failed >= 0 { return text_fail(s,next,move tags,failed,code,move why); }
+    if !single {
+      parent = index;
+      depth = depth+1;
+    }
+    pos = if caption && !single { close } else { next };
+  }
+  let tail: i64 = text_gap(s,pos);
+  if depth != 0 || tail != len(s) || deep { return text_fail(s,pos,move tags,3,1,string_from("")); }
+  let invalid: [u8] = alloc(0,0);
+  return Some(IconTree { tags: move tags, compact: false, invalid: move invalid, stage: -1, code: 0, note: string_from("") });
+}
+
+// ASCII case-insensitive match of a lowercase part at a byte offset.
+fn lower_at(s: str, at: i64, part: str) -> bool {
+  if at < 0 || at > len(s) || len(part) > len(s)-at { return false; }
+  for i in 0..len(part) {
+    let c: i64 = s[at+i];
+    let low: i64 = if c >= 65 && c <= 90 { c+32 } else { c };
+    if low != part[i] { return false; }
+  }
+  return true;
+}
+
+// Check forbidden markup while consuming values, comments and captions.
+// After an XML error the unread suffix still takes priority over a tag note.
+fn icon_blocked(s: str, i: i64) -> bool
+  requires 0 <= i && i < len(s)
+{
+  if s[i] == 38 { return true; }
+  if s[i] != 60 || i+1 >= len(s) { return false; }
+  if s[i+1] == 63 { return true; }
+  return s[i+1] == 33 && (lower_at(s,i+2,"doctype") || lower_at(s,i+2,"entity") || lower_at(s,i+2,"[cdata["));
+}
+
+fn checked_path(value: str, limit: f64, arities: [u8], inout cache: HashMap<String,i64>) -> bool ! alloc {
+  if let Some(hit) = map_get::<String,i64>(cache,value) { return hit == 1; }
+  let ok: bool = svg(value,limit,arities);
+  if len(cache) >= 1099511627776 { return false; }
+  cache = map_insert::<String,i64>(move cache,string_from(value),if ok { 1 } else { 0 });
+  return ok;
+}
+
+fn style_url(s: str, i: i64) -> bool {
+  if i < 0 || i > len(s)-3 || (s[i] | 32) != 117 || (s[i+1] | 32) != 114 || (s[i+2] | 32) != 108 { return false; }
+  if i > 0 && (xml_letter(s[i-1]) || digit(s[i-1])) { return false; }
+  let j: i64 = skip_xml(s,i+3);
+  return j < len(s) && s[j] == 40;
+}
+
+fn style_forbidden(key: str) -> bool {
+  if len(key) >= 2 && (key[0] | 32) == 111 && (key[1] | 32) == 110 { return true; }
+  if len(key) != 4 && len(key) != 10 { return false; }
+  let reference: str = if len(key) == 4 { "href" } else { "xlink:href" };
+  if len(reference) != len(key) { return false; }
+  for i in 0..len(key) {
+    if reference[i] == 58 && key[i] != 58 { return false; }
+    if (key[i] | 32) != reference[i] { return false; }
+  }
+  return true;
+}
+
+fn icon_style(s: str) -> IconStyle ! alloc {
+  let mut out: IconStyle = IconStyle { error: string_from("style"), attrs: vec_new::<XmlAttr>(), invalid: false };
+  if len(s) > 4294967295 { return move out; }
+  let mut first: i64 = 0;
+  let mut last: i64 = 0;
+  let mut colon: i64 = -1;
+  let mut key_end: i64 = 0;
+  let mut value: i64 = 0;
+  let mut blocked: bool = false;
+  for i in 0..(len(s)+1)
+    invariant 0 <= first && first <= i && 0 <= last && last <= i && len(out.attrs) <= i
+    invariant 0 <= value && value <= i && 0 <= key_end && key_end <= i
+  {
+    if i < len(s) && s[i] != 59 {
+      if xml_space(s[i]) {
+        if first == i { first = i+1; }
+        if value == i { value = i+1; }
+        continue;
+      }
+      if colon < 0 && s[i] == 58 {
+        colon = i;
+        key_end = last;
+        value = i+1;
+      }
+      if s[i] == 92 || part_at(s,i,"/*") || style_url(s,i) { blocked = true; }
+      last = i+1;
+      continue;
+    }
+    if first < i {
+      if colon < 0 || first > key_end || !is_char_boundary(s,first) || !is_char_boundary(s,key_end) { return move out; }
+      let key: ref str = subview(s,first,key_end);
+      if blocked {
+        out.error = string_push_str(string_from("style:"),key);
+        return move out;
+      }
+      if icon_attribute(true,string_eq(key,"style"),false,style_forbidden(key)) == 0 {
+        out.error = string_from(key);
+        return move out;
+      }
+      if last < value { last = value; }
+      if !is_char_boundary(s,value) || !is_char_boundary(s,last) { return move out; }
+      let inner: ref str = subview(s,value,last);
+      out.attrs = vec_push::<XmlAttr>(move out.attrs,XmlAttr { name: string_from(key), value: string_from(inner) });
+    }
+    first = i+1;
+    last = i+1;
+    colon = -1;
+    blocked = false;
+  }
+  out.error = string_from("");
+  return move out;
+}
+
+fn icon_in(words: str, key: str) -> bool {
+  if len(key) == 0 { return false; }
+  let mut start: i64 = 0;
+  for i in 0..(len(words)+1)
+    invariant 0 <= start && start <= i
+  {
+    if i == len(words) || words[i] == 32 {
+      if i-start == len(key) && part_at(words,start,key) { return true; }
+      start = i+1;
+    }
+  }
+  return false;
+}
+
+// Keep the decimal spelling (including -0). Only the four validated fields
+// cross the boundary, separated by one ASCII space.
+struct IconNumbers { count: i64, text: String, negative: bool, outside: bool, extent: bool, last: f64 }
+fn icon_numbers(s: str, limit: f64, view: bool, scalar: bool) -> IconNumbers ! alloc {
+  let mut out: IconNumbers = IconNumbers { count: -1, text: string_from(""), negative: false, outside: false, extent: true, last: 0.0 };
+  let mut i: i64 = 0;
+  let mut count: i64 = 0;
+  let mut comma: bool = false;
+  while i < len(s)
+    invariant 0 <= count && count <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let width: i64 = arg_space(s,i);
+    if width > 0 { i = i+width; continue; }
+    if s[i] == 44 {
+      if scalar || (view && count == 0) { return move out; }
+      comma = true;
+      i = i+1;
+      continue;
+    }
+    if (scalar && count > 0) || (view && count >= 4) { return move out; }
+    let begin: i64 = i;
+    while i < len(s)
+      invariant begin <= i && i <= len(s)
+      decreases len(s)-i
+    {
+      let c: i64 = s[i];
+      if !digit(c) && c != 43 && c != 45 && c != 46 && c != 69 && c != 101 { break; }
+      i = i+1;
+    }
+    if begin == i || !is_char_boundary(s,begin) || !is_char_boundary(s,i) { return move out; }
+    let token: ref str = subview(s,begin,i);
+    let Some(n) = str_parse_f64(token) else { return move out; };
+    // Decimal overflow yields infinity. Reject it before later attribute errors.
+    if !(n-n == 0.0) { return move out; }
+    if view || scalar {
+      if len(out.text) > 4294967295 || len(token) > 4294967295 { return move out; }
+      if count > 0 { out.text = string_push_str(move out.text," "); }
+      out.text = string_push_str(move out.text,token);
+    }
+    if n < 0.0 { out.negative = true; }
+    if n < -limit || n > limit { out.outside = true; }
+    if count >= 2 && n <= 0.0 { out.extent = false; }
+    out.last = n;
+    count = count+1;
+    comma = false;
+  }
+  if !view || !comma { out.count = count; }
+  return move out;
+}
+
+fn icon_transform_ok(s: str, limit: f64) -> bool ! alloc {
+  if len(s) > 1536 { return false; }
+  // Valid input contains only ASCII and BMP whitespace.
+  if len(s) > 512 {
+    let mut units: i64 = 0;
+    for k in 0..len(s)
+      invariant 0 <= units && units <= k
+    {
+      if s[k] < 128 || s[k] >= 192 { units = units+1; }
+    }
+    if units > 512 { return false; }
+  }
+  let forms: Vec<String> = icon_transforms();
+  let mut i: i64 = space_run(s,0);
+  if i == len(s) { return false; }
+  while i < len(s)
+    invariant 0 <= i && i <= len(s)
+    decreases len(s)-i
+  {
+    let start: i64 = i;
+    while i < len(s) && s[i] >= 97 && s[i] <= 122
+      invariant start <= i && i <= len(s)
+      decreases len(s)-i
+    { i = i+1; }
+    if i == start || !is_char_boundary(s,start) || !is_char_boundary(s,i) { return false; }
+    let key: ref str = subview(s,start,i);
+    let open: i64 = space_run(s,i);
+    if open >= len(s) || s[open] != 40 { return false; }
+    i = open+1;
+    while i < len(s) && s[i] != 41
+      invariant open < i && i <= len(s)
+      decreases len(s)-i
+    { i = i+1; }
+    if i == len(s) || !is_char_boundary(s,open+1) || !is_char_boundary(s,i) { return false; }
+    let args: IconNumbers = icon_numbers(subview(s,open+1,i),limit,false,false);
+    if args.outside || args.count <= 0 || args.count >= len(forms) || !icon_in(vec_get::<String>(forms,args.count),key) { return false; }
+    i = space_run(s,i+1);
+    if i < len(s) && s[i] == 44 { i = space_run(s,i+1); }
+  }
+  return true;
+}
+
+fn icon_black(s: str) -> bool {
+  let start: i64 = space_run(s,0);
+  if start+5 <= len(s) && lower_at(s,start,"black") { return space_run(s,start+5) == len(s); }
+  if start >= len(s) || s[start] != 35 { return false; }
+  for size in 4..10 {
+    if size > len(s)-start || hex_form(size) == 0 { continue; }
+    let pattern: str = if size == 4 { "#000" } else if size == 5 { "#000f" } else if size == 7 { "#000000" } else { "#000000ff" };
+    if lower_at(s,start,pattern) && space_run(s,start+size) == len(s) { return true; }
+  }
+  return false;
+}
+
+fn icon_value(key: str, s: str, limit: f64, arities: [u8], inout cache: HashMap<String,i64>) -> bool ! alloc {
+  if string_eq(key,"d") { return checked_path(s,limit,arities,inout cache); }
+  if icon_in("fill stroke",key) {
+    if string_eq(s,"none") || string_eq(s,"currentColor") { return true; }
+    if len(s) == 0 || s[0] != 35 || hex_form(len(s)) == 0 { return false; }
+    for i in 1..len(s) {
+      let c: i64 = s[i] | 32;
+      if !digit(s[i]) && (c < 97 || c > 102) { return false; }
+    }
+    return true;
+  }
+  if string_eq(key,"stroke-linecap") { return icon_in("butt round square",s); }
+  if string_eq(key,"stroke-linejoin") { return icon_in("miter round bevel",s); }
+  if icon_in("fill-rule clip-rule",key) { return icon_in("nonzero evenodd",s); }
+  if string_eq(key,"shape-rendering") { return icon_in("auto optimizeSpeed crispEdges geometricPrecision",s); }
+  if string_eq(key,"vector-effect") { return icon_in("none non-scaling-stroke",s); }
+  if string_eq(key,"transform") { return icon_transform_ok(s,limit); }
+  let points: bool = string_eq(key,"points");
+  if points || string_eq(key,"stroke-dasharray") {
+    let list: IconNumbers = icon_numbers(s,limit,false,false);
+    return list.count > 0 && !list.outside && icon_list(points,false,list.count % 2 != 0,list.negative) == 1;
+  }
+  let alpha: bool = icon_in("opacity fill-opacity stroke-opacity",key);
+  let size: bool = icon_in("r rx ry width height stroke-width stroke-miterlimit",key);
+  if !alpha && !size && !icon_in("cx cy x y x1 y1 x2 y2 stroke-dashoffset",key) { return false; }
+  let number: IconNumbers = icon_numbers(s,limit,false,true);
+  let mask: i64 = if alpha { 4 } else if size { 1 } else { 15 };
+  return number.count == 1 && (icon_number(number.negative,number.last == 0.0,number.last > 1.0,number.outside) & mask) != 0;
+}
+
+fn icon_drop(key: str) -> bool {
+  if icon_in("width height class role focusable version xmlns",key) { return true; }
+  if len(key) <= 5 || (!part_at(key,0,"data-") && !part_at(key,0,"aria-")) { return false; }
+  for i in 5..len(key) {
+    if !xml_letter(key[i]) && !digit(key[i]) && key[i] != 45 { return false; }
+  }
+  return true;
+}
+
+// Direct duplicates fail immediately. A declaration replaces a direct
+// attribute and occupies its last position in the style string.
+fn icon_open(tag: XmlTag, inout styles: HashMap<String,i64>, inout results: Vec<IconStyle>) -> IconStyle ! alloc {
+  let mut out: IconStyle = IconStyle { error: string_from(""), attrs: vec_new::<XmlAttr>(), invalid: false };
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let mut id: i64 = -1;
+  for i in 0..len(tag.attrs) {
+    let a: ref XmlAttr = vec_get::<XmlAttr>(tag.attrs,i);
+    let mut duplicate: bool = false;
+    if let Some(old) = map_get::<String,i64>(seen,a.name) { duplicate = true; }
+    let step: i64 = icon_attribute(false,string_eq(a.name,"style"),duplicate,style_forbidden(a.name));
+    if step == 0 || len(seen) >= 1099511627776 {
+      out.error = string_from(a.name);
+      return move out;
+    }
+    seen = map_insert::<String,i64>(move seen,string_from(a.name),i);
+    if step == 2 {
+      if let Some(hit) = map_get::<String,i64>(styles,a.value) { id = hit; }
+      else {
+        if len(styles) >= 1099511627776 || len(results) >= 1099511627776 { out.invalid = true; return move out; }
+        id = len(results);
+        styles = map_insert::<String,i64>(move styles,string_from(a.value),id);
+        let parsed: IconStyle = icon_style(a.value);
+        results = vec_push::<IconStyle>(move results,move parsed);
+      }
+      if id < 0 || id >= len(results) { out.invalid = true; return move out; }
+      let parsed_style: ref IconStyle = vec_get::<IconStyle>(results,id);
+      if len(parsed_style.error) > 0 { out.error = string_from(parsed_style.error); return move out; }
+    }
+  }
+  let mut last: HashMap<String,i64> = map_new::<String,i64>();
+  if id >= 0 && id < len(results) {
+    let declarations: ref IconStyle = vec_get::<IconStyle>(results,id);
+    for j in 0..len(declarations.attrs) {
+      let pair: ref XmlAttr = vec_get::<XmlAttr>(declarations.attrs,j);
+      if len(last) >= 1099511627776 { out.invalid = true; return move out; }
+      last = map_insert::<String,i64>(move last,string_from(pair.name),j);
+    }
+  }
+  for k in 0..len(tag.attrs)
+  {
+    let field: ref XmlAttr = vec_get::<XmlAttr>(tag.attrs,k);
+    if string_eq(field.name,"style") { continue; }
+    if let Some(overridden) = map_get::<String,i64>(last,field.name) { continue; }
+    if len(out.attrs) >= 1099511627776 { out.invalid = true; return move out; }
+    out.attrs = vec_push::<XmlAttr>(move out.attrs,XmlAttr { name: string_from(field.name), value: string_from(field.value) });
+  }
+  if id >= 0 && id < len(results) {
+    let style: ref IconStyle = vec_get::<IconStyle>(results,id);
+    for m in 0..len(style.attrs) {
+      let attr: ref XmlAttr = vec_get::<XmlAttr>(style.attrs,m);
+      if let Some(index) = map_get::<String,i64>(last,attr.name) {
+        if index == m {
+          if len(out.attrs) >= 1099511627776 { out.invalid = true; return move out; }
+          out.attrs = vec_push::<XmlAttr>(move out.attrs,XmlAttr { name: string_from(attr.name), value: string_from(attr.value) });
+        }
+      }
+    }
+  }
+  return move out;
+}
+
+fn icon_error(prefix: str, key: str) -> Option<IconTree> ! alloc {
+  let tags: Vec<XmlTag> = vec_new::<XmlTag>();
+  let invalid: [u8] = alloc(0,0);
+  if len(prefix) > 5 || len(key) > 4294967295 { return None; }
+  // XML element names are ASCII. Attribute diagnostics can include Unicode
+  // style keys, whose final UTF-16 slice belongs to the JS conversion.
+  let mut note: String = string_from(prefix);
+  if string_eq(prefix,"el:") && len(key) > 40 && is_char_boundary(key,40) {
+    note = string_push_str(move note,subview(key,0,40));
+  } else {
+    note = string_push_str(move note,key);
+  }
+  return Some(IconTree { tags: move tags, compact: false, invalid: move invalid, stage: 3, code: 1, note: move note });
+}
+
+struct IconFrame { vb: String, width: String, height: String, outside: bool, extent: bool, w: bool, h: bool }
+fn icon_frame(inout frame: IconFrame, limit: f64) -> bool ! alloc {
+  let mode: i64 = icon_view(len(frame.vb) > 0,frame.w,frame.h);
+  if mode == 0 { return false; }
+  if mode == 2 {
+    let width: IconNumbers = icon_numbers(frame.width,limit,false,true);
+    let height: IconNumbers = icon_numbers(frame.height,limit,false,true);
+    if width.count != 1 || height.count != 1 || len(width.text) > 4294967295 || len(height.text) > 4294967295 { return false; }
+    frame.vb = string_push_str(string_from("0 0 "),width.text);
+    frame.vb = string_push_str(move frame.vb," ");
+    frame.vb = string_push_str(move frame.vb,height.text);
+    frame.extent = icon_extent(width.last > 0.0,height.last > 0.0) == 1;
+    frame.outside = width.outside || height.outside;
+  }
+  return frame.extent;
+}
+
+fn check_document(take tree: IconTree, limit: f64, arities: [u8], inout cache: HashMap<String,i64>,
+                  inout styles: HashMap<String,i64>, inout results: Vec<IconStyle>) -> Option<IconTree> ! alloc {
+  let mut frame: IconFrame = IconFrame { vb: string_from(""), width: string_from(""), height: string_from(""), outside: false, extent: false, w: false, h: false };
+  let mut tags: Vec<XmlTag> = vec_new::<XmlTag>();
+  let mut parents: [i64] = alloc(len(tree.tags),0);
+  let mut compact: bool = true;
+  for i in 0..len(tree.tags)
+    invariant len(tags) <= i && len(parents) == len(tree.tags)
+  {
+    let tag: ref XmlTag = vec_get::<XmlTag>(tree.tags,i);
+    let opened: IconStyle = icon_open(tag,inout styles,inout results);
+    if opened.invalid { return None; }
+    if len(opened.error) > 0 { return icon_error("attr:",opened.error); }
+    let final_tag: bool = i == len(tree.tags)-1;
+    if final_tag && tree.stage == 0 { return icon_error("",tree.note); }
+    let mut parent: i64 = -1;
+    if i == 0 {
+      if !string_eq(tag.name,"svg") { return None; }
+    } else {
+      if string_eq(tag.name,"title") || string_eq(tag.name,"desc") { continue; }
+      if !icon_in("g path circle ellipse rect line polyline polygon",tag.name) { return icon_error("el:",tag.name); }
+      if final_tag && tree.stage == 2 { return Some(move tree); }
+      if tag.parent < 0 || tag.parent >= i { return None; }
+      parent = parents[tag.parent];
+      if !string_eq(tag.name,"path") || len(opened.attrs) != 1 { compact = false; }
+    }
+    let mut attrs: Vec<XmlAttr> = vec_new::<XmlAttr>();
+    for j in 0..len(opened.attrs)
+      invariant len(attrs) <= j
+    {
+      let a: ref XmlAttr = vec_get::<XmlAttr>(opened.attrs,j);
+      if i == 0 {
+        let dropped: bool = icon_drop(a.name);
+        let allowed: bool = icon_in("fill stroke stroke-linecap stroke-linejoin fill-rule clip-rule shape-rendering vector-effect stroke-width stroke-miterlimit opacity fill-opacity stroke-opacity stroke-dashoffset stroke-dasharray",a.name);
+        let step: i64 = icon_root(string_eq(a.name,"viewBox"),dropped,string_eq(a.name,"xmlns") && !string_eq(a.value,"http://www.w3.org/2000/svg"),allowed);
+        if step == 1 {
+          let numbers: IconNumbers = icon_numbers(a.value,limit,true,false);
+          if numbers.count != 4 { return None; }
+          frame.extent = numbers.extent;
+          frame.outside = numbers.outside;
+          frame.vb = string_from(numbers.text);
+          continue;
+        }
+        if step == 2 {
+          if string_eq(a.name,"width") { frame.w = true; frame.width = string_from(a.value); }
+          if string_eq(a.name,"height") { frame.h = true; frame.height = string_from(a.value); }
+          continue;
+        }
+        if step != 3 {
+          if dropped { return None; }
+          return icon_error("attr:",a.name);
+        }
+      }
+      if i == 0 || !string_eq(a.name,"d") { compact = false; }
+      let mut value: String = string_from(a.value);
+      if icon_in("fill stroke",a.name) && icon_black(a.value) { value = string_from("currentColor"); }
+      if !icon_value(a.name,value,limit,arities,inout cache) { return icon_error("attr:",a.name); }
+      attrs = vec_push::<XmlAttr>(move attrs,XmlAttr { name: string_from(a.name), value: move value });
+    }
+    let mut label: String = string_from(tag.name);
+    if i == 0 {
+      if !icon_frame(inout frame,limit) { return None; }
+      label = string_from(frame.vb);
+    }
+    parents[i] = len(tags);
+    tags = vec_push::<XmlTag>(move tags,XmlTag { style: -1, name: move label, attrs: move attrs, single: tag.single, closing: false, next: tag.next, parent: parent });
+  }
+  if tree.stage >= 0 { return Some(move tree); }
+  if len(tags) < 2 || frame.outside { return None; }
+  let invalid: [u8] = alloc(len(tags),0);
+  return Some(IconTree { tags: move tags, compact: compact, invalid: move invalid, stage: -1, code: 0, note: string_from("") });
+}
+
+// allowed is the icon name list joined by newlines, built once by the caller.
+// A few documents scan it directly; larger batches index it once.
+fn name_listed(list: str, name: str) -> bool {
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= len(list)
+    invariant 0 <= start && start <= i && i <= len(list)+1
+    decreases len(list)+1-i
+  {
+    if i == len(list) || list[i] == 10 {
+      if i-start == len(name) && part_at(list,start,name) { return true; }
+      start = i+1;
+    }
+    i = i+1;
+  }
+  return false;
+}
+
+pub fn icon_documents(texts: [String], names: [String], allowed: str, kinds: [u8], maximum: i64, limit: f64, arities: [u8], budget: i64, depth: i64) -> IconBatch ! alloc {
+  let mut batch: IconBatch = IconBatch { order: vec_new::<i64>(), docs: vec_new::<IconResult>() };
+  let few: bool = len(names) <= 16 || len(allowed) > 1048576;
+  let mut keys: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  if !few {
+    let mut start: i64 = 0;
+    let mut at: i64 = 0;
+    while at <= len(allowed)
+      invariant 0 <= start && start <= at && at <= len(allowed)+1 && len(keys) <= at
+      decreases len(allowed)+1-at
+    {
+      if at == len(allowed) || allowed[at] == 10 {
+        if at > start && is_char_boundary(allowed,start) && is_char_boundary(allowed,at) {
+          keys = map_insert::<ref str,i64>(move keys,subview(allowed,start,at),start);
+        }
+        start = at+1;
+      }
+      at = at+1;
+    }
+  }
+  let mut sources: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  let mut styles: HashMap<String,i64> = map_new::<String,i64>();
+  let mut cache: HashMap<String,i64> = map_new::<String,i64>();
+  let mut parsed: Vec<IconStyle> = vec_new::<IconStyle>();
+  for i in 0..len(texts)
+    invariant len(batch.order) == i && len(batch.docs) <= i && len(sources) <= i
+  {
+    let kind: i64 = if i < len(kinds) { kinds[i] } else { 0 };
+    let mut known: bool = false;
+    if i < len(names) {
+      if few { known = name_listed(allowed,names[i]); }
+      else if let Some(key) = map_get::<ref str,i64>(keys,names[i]) { known = true; }
+    }
+    let step: i64 = icon_input(known,kind == 1,len(texts[i]) > maximum);
+    if step != 3 {
+      batch.order = vec_push::<i64>(move batch.order,-1-step);
+      continue;
+    }
+    if let Some(hit) = map_get::<ref str,i64>(sources,texts[i]) {
+      batch.order = vec_push::<i64>(move batch.order,hit);
+      continue;
+    }
+    sources = map_insert::<ref str,i64>(move sources,texts[i],len(batch.docs));
+    let index: i64 = len(batch.docs);
+    batch.order = vec_push::<i64>(move batch.order,index);
+    let Some(tree) = icon_text(texts[i],budget,depth) else {
+      batch.docs = vec_push::<IconResult>(move batch.docs,IconResult { tree: None });
+      continue;
+    };
+    let doc: Option<IconTree> = check_document(move tree,limit,arities,inout cache,inout styles,inout parsed);
+    batch.docs = vec_push::<IconResult>(move batch.docs,IconResult { tree: move doc });
+  }
+  return move batch;
+}
+
+// Cumulative path counts associate each check with its owning icon.
+pub fn icon_paths(paths: [String], limit: f64, arities: [u8], ends: [i64]) -> [u8] ! alloc {
+  let mut valid: [u8] = alloc(0,0);
+  let mut known: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  let mut start: i64 = 0;
+  for i in 0..len(ends)
+    invariant len(known) <= start
+    invariant 0 <= start && start <= len(paths) && (len(valid) == 0 || len(valid) == len(ends))
+  {
+    let end: i64 = ends[i];
+    if end < start || end > len(paths) { valid = alloc(len(ends),0); return move valid; }
+    for j in start..end
+      invariant len(known) <= j
+      invariant len(valid) == 0 || len(valid) == len(ends)
+    {
+      let mut ok: bool = false;
+      if let Some(hit) = map_get::<ref str,i64>(known,paths[j]) { ok = hit == 1; }
+      else {
+        ok = svg(paths[j],limit,arities);
+        known = map_insert::<ref str,i64>(move known,paths[j],if ok { 1 } else { 0 });
+      }
+      if !ok {
+        if len(valid) == 0 { valid = alloc(len(ends),1); }
+        valid[i] = 0;
+        break;
+      }
+    }
+    start = end;
+  }
+  return move valid;
+}
+
+// At pack level an invalid source invalidates the index. Optional fields
+// are copied only when present. Element children are allowed on groups.
+pub fn icon_number(negative: bool, zero: bool, above_one: bool, outside: bool) -> i64 {
+  // Negative coordinates are signed only. Other bits denote nonnegative,
+  // positive and opacity, respectively. Zero cannot be a view-box extent.
+  if outside { return 0; }
+  if negative { return 8; }
+  let size: i64 = if zero { 1 } else { 3 };
+  return if above_one { size } else { size+4 };
+}
+
+pub fn icon_bounds(index: bool, negative: bool, zero: bool, equal: bool, above: bool) -> i64 {
+  if negative || above { return 0; }
+  if index { return if equal { 0 } else { 1 }; }
+  return if zero { 0 } else { 1 };
+}
+
+pub fn icon_source(source: bool, text_ok: bool, notice: bool, notice_ok: bool) -> i64 {
+  if (source && !text_ok) || (notice && !notice_ok) { return 0; }
+  let base: i64 = if source { 2 } else { 1 };
+  return if notice { base+2 } else { base };
+}
+
+fn icon_group() -> str { return "g"; }
+
+pub fn icon_branch(children: bool, group: bool, at_limit: bool) -> i64 {
+  if !children { return 1; }
+  return if group && !at_limit { 2 } else { 0 };
+}
+
+pub fn icon_route(xml: bool, json: bool, named: bool) -> i64 {
+  if xml { return if named { 1 } else { 2 }; }
+  return if json { 3 } else { 0 };
+}
+
+// The shared catalog supplies the allow-list. These are the additional
+// constraints and SVG shorthand expansions for names on that list.
+pub fn icon_rules() -> Vec<String> ! alloc {
+  let mut rules: Vec<String> = vec_new::<String>();
+  rules = vec_push::<String>(move rules,string_from("opacity fill-opacity stroke-opacity"));
+  rules = vec_push::<String>(move rules,string_from("r rx ry width height"));
+  rules = vec_push::<String>(move rules,string_from("stroke-width stroke-miterlimit"));
+  rules = vec_push::<String>(move rules,string_from("stroke-dashoffset stroke-dasharray"));
+  rules = vec_push::<String>(move rules,string_from("fill stroke"));
+  rules = vec_push::<String>(move rules,string_from("black #000 #000f #000000 #000000ff"));
+  rules = vec_push::<String>(move rules,string_from("href xlink:href"));
+  let group: str = icon_group();
+  rules = vec_push::<String>(move rules,string_from(group));
+  return move rules;
+}
+
+// Argument counts are positions, including zero. The browser uses the
+// same table to recognize transform names and to check the argument list.
+pub fn icon_transforms() -> Vec<String> ! alloc {
+  let mut forms: Vec<String> = vec_new::<String>();
+  forms = vec_push::<String>(move forms,string_from(""));
+  forms = vec_push::<String>(move forms,string_from("translate scale rotate"));
+  forms = vec_push::<String>(move forms,string_from("translate scale"));
+  forms = vec_push::<String>(move forms,string_from("rotate"));
+  forms = vec_push::<String>(move forms,string_from(""));
+  forms = vec_push::<String>(move forms,string_from(""));
+  forms = vec_push::<String>(move forms,string_from("matrix"));
+  return move forms;
+}
+
+// Shape lists accept signed pairs. Dash lengths must all be nonnegative.
+pub fn icon_list(points: bool, empty: bool, odd: bool, negative: bool) -> i64 {
+  if empty { return 0; }
+  if points { return if odd { 0 } else { 1 }; }
+  return if negative { 0 } else { 1 };
+}
+
+pub fn icon_limits() -> Vec<i64> ! alloc {
+  let mut limits: Vec<i64> = vec_new::<i64>();
+  limits = vec_push::<i64>(move limits,8);
+  limits = vec_push::<i64>(move limits,1000000);
+  limits = vec_push::<i64>(move limits,512);
+  return move limits;
+}
+
+// The same envelope applies to one SVG and each named entry of a pack.
+pub fn icon_root(view: bool, dropped: bool, wrong_namespace: bool, allowed: bool) -> i64 {
+  if view { return 1; }
+  if dropped { return if wrong_namespace { 0 } else { 2 }; }
+  return if allowed { 3 } else { 0 };
+}
+
+pub fn icon_view(explicit: bool, width: bool, height: bool) -> i64 {
+  if explicit { return 1; }
+  return if width && height { 2 } else { 0 };
+}
+
+pub fn icon_attribute(inner: bool, style: bool, duplicate: bool, forbidden: bool) -> i64 {
+  if forbidden || (inner && style) { return 0; }
+  // A repeated style declaration wins and moves to the end, including
+  // when the original attribute appeared later in the XML start tag.
+  if inner { return if duplicate { 4 } else { 3 }; }
+  if duplicate { return 0; }
+  return if style { 2 } else { 1 };
+}
+
+pub fn icon_input(known: bool, text: bool, oversized: bool) -> i64 {
+  if !known { return 0; }
+  if !text { return 1; }
+  return if oversized { 2 } else { 3 };
+}
+
+
+pub fn style_background(image: bool, known: bool) -> i64 {
+  if !image { return 0; }
+  return if known { 1 } else { 2 };
+}
+
+// Two ternary digits: omitted/shared/explicit, light then dark. A pair
+// of shared values needs just one conversion, even for derived colours.
+pub fn style_pair(shared: bool, light: bool, dark: bool) -> i64 {
+  let base: i64 = if shared { 1 } else { 0 };
+  let first: i64 = if light { 2 } else { base };
+  let second: i64 = if dark { 2 } else { base };
+  return first*3+second;
+}
+
+pub fn style_marks(sidebar: bool, pane: bool, scale: bool, body: bool, mono: bool) -> i64 {
+  let title: i64 = if sidebar || pane { 1 } else { 0 };
+  return if scale || body || mono { title+2 } else { title };
+}
+
+// Independently retain a recognized set and finite scale. A missing
+// label preference is visible, even when the requested set is unknown.
+pub fn style_icons(known: bool, finite: bool, hidden: bool) -> i64 {
+  let selection: i64 = if known { 4 } else { 0 };
+  let scale: i64 = if finite { 2 } else { 0 };
+  return if hidden { selection+scale } else { selection+scale+1 };
+}
+
+// The order is the dispatch order in the renderer and desktop CSS writer.
+// A single generated table also supplies the keys used for presence checks.
+pub fn style_derived() -> Vec<String> ! alloc {
+  let mut rows: Vec<String> = vec_new::<String>();
+  rows = vec_push::<String>(move rows,string_from("status.warn --warn-rgb"));
+  rows = vec_push::<String>(move rows,string_from("accent.action --action-rgb --accent-rgb --focus-rgb"));
+  return move rows;
+}
+
+pub fn style_fits() -> Vec<String> ! alloc {
+  let mut rows: Vec<String> = vec_new::<String>();
+  rows = vec_push::<String>(move rows,string_from("cover cover no-repeat"));
+  rows = vec_push::<String>(move rows,string_from("contain contain no-repeat"));
+  rows = vec_push::<String>(move rows,string_from("tile auto repeat"));
+  rows = vec_push::<String>(move rows,string_from("center auto no-repeat"));
+  return move rows;
+}
+
+pub fn style_keys() -> Vec<String> ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  keys = vec_push::<String>(move keys,string_from("font.ui"));
+  keys = vec_push::<String>(move keys,string_from("font.body"));
+  keys = vec_push::<String>(move keys,string_from("font.mono"));
+  keys = vec_push::<String>(move keys,string_from("font.terminal"));
+  keys = vec_push::<String>(move keys,string_from("title.sidebar"));
+  keys = vec_push::<String>(move keys,string_from("title.pane"));
+  keys = vec_push::<String>(move keys,string_from("text.scale"));
+  keys = vec_push::<String>(move keys,string_from("text.bodyScale"));
+  keys = vec_push::<String>(move keys,string_from("text.monoScale"));
+  keys = vec_push::<String>(move keys,string_from("icons.set"));
+  keys = vec_push::<String>(move keys,string_from("icons.scale"));
+  keys = vec_push::<String>(move keys,string_from("icons.files"));
+  keys = vec_push::<String>(move keys,string_from("icons.fileLabel"));
+  keys = vec_push::<String>(move keys,string_from("regular"));
+  keys = vec_push::<String>(move keys,string_from("off"));
+  keys = vec_push::<String>(move keys,string_from("terminal."));
+  keys = vec_push::<String>(move keys,string_from("code."));
+  keys = vec_push::<String>(move keys,string_from("--term-{scheme}"));
+  return move keys;
+}
+
+pub fn font_policy(known: bool, user: bool, source: bool, valid: bool, notice: bool, legacy: bool) -> i64 {
+  if !known || !valid || (!user && !source) { return 0; }
+  return if notice || !user || legacy { 2 } else { 1 };
+}
+
+pub fn notice_policy(required: bool, text: bool, pinned: bool, matches: bool) -> i64 {
+  return if !required || (text && (!pinned || matches)) { 1 } else { 0 };
+}
+
+// Opacity, lengths, ordinary coordinates, then each viewBox coordinate.
+pub fn icon_masks() -> Vec<i64> ! alloc {
+  let mut masks: Vec<i64> = vec_new::<i64>();
+  masks = vec_push::<i64>(move masks,4);
+  masks = vec_push::<i64>(move masks,1);
+  masks = vec_push::<i64>(move masks,15);
+  masks = vec_push::<i64>(move masks,15);
+  masks = vec_push::<i64>(move masks,15);
+  masks = vec_push::<i64>(move masks,2);
+  masks = vec_push::<i64>(move masks,2);
+  return move masks;
+}
+
+// Reject nonpositive extents before child diagnostics. Enforce the
+// coordinate bound later, at the same point as a normalized pack.
+pub fn icon_extent(width: bool, height: bool) -> i64 {
+  return if width && height { 1 } else { 0 };
+}
+
+pub fn video_limits() -> Vec<i64> ! alloc {
+  let mut limits: Vec<i64> = vec_new::<i64>();
+  limits = vec_push::<i64>(move limits,4096);
+  limits = vec_push::<i64>(move limits,10000);
+  limits = vec_push::<i64>(move limits,16777216);
+  return move limits;
+}
+
+pub fn video_source(present: bool, regular: bool, large: bool) -> i64 {
+  if !present { return 1; }
+  if !regular { return 2; }
+  return if large { 3 } else { 0 };
+}
+
+pub fn video_poster(data: bool, large: bool, width: bool, height: bool) -> i64 {
+  return if data && !large && width && height { 1 } else { 0 };
+}
+
+pub fn video_ref(file: bool, name: bool, integer: bool, positive: bool, large: bool) -> i64 {
+  return if file && name && integer && positive && !large { 1 } else { 0 };
+}
+
+// 0 absent, 1 warn and discard, 2 keep. Window videos need a poster.
+// Only blurred targets can retain a separate original.
+pub fn background_media(window: bool, supplied: bool, image: bool, valid: bool) -> i64 {
+  if !window || !supplied { return 0; }
+  return if image && valid { 2 } else { 1 };
+}
+
+pub fn background_source(target: bool, supplied: bool, image: bool, blurred: bool, distinct: bool) -> i64 {
+  if !target || !supplied { return 0; }
+  return if image && blurred && distinct { 2 } else { 1 };
+}
+
+// A malformed pair cannot introduce an unknown icon. Among complete
+// pairs an unknown name takes precedence over syntax or count errors.
+pub fn file_icon_pair(pair: bool, ext: bool, named: bool, known: bool) -> i64 {
+  if !pair || !ext || !named { return 0; }
+  return if known { 2 } else { 1 };
+}
+
+pub fn file_icon_map(unknown: bool, bad: bool, empty: bool, large: bool) -> i64 {
+  if unknown { return 1; }
+  if bad || empty { return 2; }
+  return if large { 3 } else { 0 };
+}
+
+pub struct LocalHeader { data: [u8] }
+pub struct ZipHeaders { code: i64, local: Vec<LocalHeader>, tail: [u8] }
+fn header_error(code: i64) -> ZipHeaders ! alloc {
+  let empty: [u8] = alloc(0,0);
+  return ZipHeaders { code: code, local: vec_new::<LocalHeader>(), tail: move empty };
+}
+
+pub fn theme_headers(paths: [String], sizes: [f64], bytes: [i64], crcs: [i64], limit: i64, signatures: i64,
+                     zip_limit: i64, manifest: str, signature: str, prefixes: [String], classes: [u8], bounds: [i64], extensions: [String]) -> ZipHeaders ! alloc {
+  let count: i64 = len(paths);
+  if count > 65535 || len(bytes) != count || len(sizes) != count || len(crcs) != count ||
+     limit < 22 || limit > 4294967295 { return header_error(-2); }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut signed: i64 = 0;
+  let mut central: i64 = 0;
+  let mut bodies: i64 = 0;
+  for i in 0..count
+    invariant len(seen) <= i && 0 <= signed && signed <= i
+    invariant 0 <= central && central <= i*65600 && 0 <= bodies && bodies <= i*4295032896
+  {
+    let n: i64 = len(paths[i]);
+    let role: i64 = package_role(paths[i],manifest,signature,prefixes,classes,bounds,extensions);
+    if n > zip_limit || n > 65535 || role < 0 || role == 9 { return header_error(-1); }
+    let added: bool = set_insert::<String>(inout seen,folded_path(paths[i]));
+    if !added { return header_error(-1); }
+    if bytes[i] < 0 || bytes[i] > limit || !valid_version_number(sizes[i],true) || sizes[i] != f64(bytes[i]) { return header_error(-2); }
+    if role == 7 {
+      if signed >= signatures { return header_error(-2); }
+      signed = signed+1;
+    }
+    central = central+46+n;
+    bodies = bodies+30+n+bytes[i];
+  }
+  if central+22+bodies > limit { return header_error(-2); }
+  let mut local: Vec<LocalHeader> = vec_new::<LocalHeader>();
+  let mut tail: [u8] = alloc(central+22,0);
+  let mut at: i64 = 0;
+  let mut payload: i64 = 0;
+  for i in 0..count
+    invariant len(local) == i && len(tail) == central+22
+    invariant 0 <= at && at <= central && 0 <= payload && payload <= bodies
+  {
+    let name: ref [u8] = str_bytes(paths[i]);
+    let n: i64 = len(name);
+    if n > central-at-46 || bytes[i] < 0 || bytes[i] > bodies-payload-30-n { return header_error(-2); }
+    let mut header: [u8] = alloc(30+n,0);
+    emit_theme(inout header,inout tail,at,n,crcs[i],bytes[i],payload);
+    for j in 0..n
+      invariant len(header) == 30+n && len(tail) == central+22
+    {
+      header[30+j] = name[j];
+      tail[at+46+j] = name[j];
+    }
+    local = vec_push::<LocalHeader>(move local,LocalHeader { data: move header });
+    at = at+46+n;
+    payload = payload+30+n+bytes[i];
+  }
+  finish_theme(inout tail,at,count,central,payload);
+  return ZipHeaders { code: 0, local: move local, tail: move tail };
+}

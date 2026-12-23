@@ -1,0 +1,425 @@
+// T.4 tables 1..3. The high bits hold the left-aligned 13-bit prefix,
+// the low nibble the length. Symbols after 63 add multiples of 64.
+fn pdf_fax_table() -> [i64] ! alloc {
+  let mut codes: [i64] = alloc(208,0);
+  codes[0] = 27144;
+  codes[1] = 14342;
+  codes[2] = 57348;
+  codes[3] = 65540;
+  codes[4] = 90116;
+  codes[5] = 98308;
+  codes[6] = 114692;
+  codes[7] = 122884;
+  codes[8] = 77829;
+  codes[9] = 81925;
+  codes[10] = 28677;
+  codes[11] = 32773;
+  codes[12] = 16390;
+  codes[13] = 6150;
+  codes[14] = 106502;
+  codes[15] = 108550;
+  codes[16] = 86022;
+  codes[17] = 88070;
+  codes[18] = 39943;
+  codes[19] = 12295;
+  codes[20] = 8199;
+  codes[21] = 23559;
+  codes[22] = 3079;
+  codes[23] = 4103;
+  codes[24] = 40967;
+  codes[25] = 44039;
+  codes[26] = 19463;
+  codes[27] = 36871;
+  codes[28] = 24583;
+  codes[29] = 1032;
+  codes[30] = 1544;
+  codes[31] = 13320;
+  codes[32] = 13832;
+  codes[33] = 9224;
+  codes[34] = 9736;
+  codes[35] = 10248;
+  codes[36] = 10760;
+  codes[37] = 11272;
+  codes[38] = 11784;
+  codes[39] = 20488;
+  codes[40] = 21000;
+  codes[41] = 21512;
+  codes[42] = 22024;
+  codes[43] = 22536;
+  codes[44] = 23048;
+  codes[45] = 2056;
+  codes[46] = 2568;
+  codes[47] = 5128;
+  codes[48] = 5640;
+  codes[49] = 41992;
+  codes[50] = 42504;
+  codes[51] = 43016;
+  codes[52] = 43528;
+  codes[53] = 18440;
+  codes[54] = 18952;
+  codes[55] = 45064;
+  codes[56] = 45576;
+  codes[57] = 46088;
+  codes[58] = 46600;
+  codes[59] = 37896;
+  codes[60] = 38408;
+  codes[61] = 25608;
+  codes[62] = 26120;
+  codes[63] = 26632;
+  codes[64] = 110597;
+  codes[65] = 73733;
+  codes[66] = 47110;
+  codes[67] = 56327;
+  codes[68] = 27656;
+  codes[69] = 28168;
+  codes[70] = 51208;
+  codes[71] = 51720;
+  codes[72] = 53256;
+  codes[73] = 52744;
+  codes[74] = 52233;
+  codes[75] = 52489;
+  codes[76] = 53769;
+  codes[77] = 54025;
+  codes[78] = 54281;
+  codes[79] = 54537;
+  codes[80] = 54793;
+  codes[81] = 55049;
+  codes[82] = 55305;
+  codes[83] = 55561;
+  codes[84] = 55817;
+  codes[85] = 56073;
+  codes[86] = 38921;
+  codes[87] = 39177;
+  codes[88] = 39433;
+  codes[89] = 49158;
+  codes[90] = 39689;
+  codes[91] = 523;
+  codes[92] = 779;
+  codes[93] = 843;
+  codes[94] = 588;
+  codes[95] = 620;
+  codes[96] = 652;
+  codes[97] = 684;
+  codes[98] = 716;
+  codes[99] = 748;
+  codes[100] = 908;
+  codes[101] = 940;
+  codes[102] = 972;
+  codes[103] = 1004;
+  codes[104] = 7050;
+  codes[105] = 32771;
+  codes[106] = 98306;
+  codes[107] = 65538;
+  codes[108] = 49155;
+  codes[109] = 24580;
+  codes[110] = 16388;
+  codes[111] = 12293;
+  codes[112] = 10246;
+  codes[113] = 8198;
+  codes[114] = 4103;
+  codes[115] = 5127;
+  codes[116] = 7175;
+  codes[117] = 2056;
+  codes[118] = 3592;
+  codes[119] = 6153;
+  codes[120] = 2954;
+  codes[121] = 3082;
+  codes[122] = 1034;
+  codes[123] = 6603;
+  codes[124] = 6667;
+  codes[125] = 6923;
+  codes[126] = 3531;
+  codes[127] = 2571;
+  codes[128] = 1483;
+  codes[129] = 1547;
+  codes[130] = 6476;
+  codes[131] = 6508;
+  codes[132] = 6540;
+  codes[133] = 6572;
+  codes[134] = 3340;
+  codes[135] = 3372;
+  codes[136] = 3404;
+  codes[137] = 3436;
+  codes[138] = 6732;
+  codes[139] = 6764;
+  codes[140] = 6796;
+  codes[141] = 6828;
+  codes[142] = 6860;
+  codes[143] = 6892;
+  codes[144] = 3468;
+  codes[145] = 3500;
+  codes[146] = 6988;
+  codes[147] = 7020;
+  codes[148] = 2700;
+  codes[149] = 2732;
+  codes[150] = 2764;
+  codes[151] = 2796;
+  codes[152] = 3212;
+  codes[153] = 3244;
+  codes[154] = 2636;
+  codes[155] = 2668;
+  codes[156] = 1164;
+  codes[157] = 1772;
+  codes[158] = 1804;
+  codes[159] = 1260;
+  codes[160] = 1292;
+  codes[161] = 2828;
+  codes[162] = 2860;
+  codes[163] = 1388;
+  codes[164] = 1420;
+  codes[165] = 2892;
+  codes[166] = 3276;
+  codes[167] = 3308;
+  codes[168] = 1930;
+  codes[169] = 6412;
+  codes[170] = 6444;
+  codes[171] = 2924;
+  codes[172] = 1644;
+  codes[173] = 1676;
+  codes[174] = 1708;
+  codes[175] = 1741;
+  codes[176] = 1757;
+  codes[177] = 1197;
+  codes[178] = 1213;
+  codes[179] = 1229;
+  codes[180] = 1245;
+  codes[181] = 1837;
+  codes[182] = 1853;
+  codes[183] = 1869;
+  codes[184] = 1885;
+  codes[185] = 1901;
+  codes[186] = 1917;
+  codes[187] = 1325;
+  codes[188] = 1341;
+  codes[189] = 1357;
+  codes[190] = 1373;
+  codes[191] = 1453;
+  codes[192] = 1469;
+  codes[193] = 1613;
+  codes[194] = 1629;
+  codes[195] = 523;
+  codes[196] = 779;
+  codes[197] = 843;
+  codes[198] = 588;
+  codes[199] = 620;
+  codes[200] = 652;
+  codes[201] = 684;
+  codes[202] = 716;
+  codes[203] = 748;
+  codes[204] = 908;
+  codes[205] = 940;
+  codes[206] = 972;
+  codes[207] = 1004;
+  let mut lut: [i64] = alloc(16384,0);
+  for i in 0..208
+    invariant len(lut) == 16384
+  {
+    let code: i64 = codes[i];
+    if code < 1 || code > 131071 || code%16 > 13 { continue; }
+    let count: i64 = 1 << (13-code%16);
+    let base: i64 = code/16+(i/104)*8192;
+    if count < 1 || count > 8192 || base < 0 || base > 16384-count { continue; }
+    let n: i64 = i%104;
+    let run: i64 = if n < 64 { n } else { (n-63)*64 };
+    for j in 0..count
+      invariant len(lut) == 16384
+    { lut[base+j] = run*16+code%16; }
+  }
+  return move lut;
+}
+
+fn pdf_fax_peek(b: [u8], bit: i64) -> i64
+  ensures 0 <= result && result <= 8191
+{
+  if bit < 0 || bit >= len(b)*8 { return 0; }
+  let p: i64 = bit/8;
+  if p < 0 || p >= len(b) { return 0; }
+  let mut v: i64 = b[p]*65536;
+  if p+1 < len(b) { v = v+b[p+1]*256; }
+  if p+2 < len(b) { v = v+b[p+2]; }
+  return (v >> (11-bit%8)) & 8191;
+}
+
+fn pdf_fax_run(b: [u8], inout bit: i64, lut: [i64], black: bool, room: i64) -> i64 {
+  if len(lut) != 16384 || room < 0 || room > PDF_ARRAY_MAX { return -1; }
+  let base: i64 = if black { 8192 } else { 0 };
+  let mut n: i64 = 0;
+  for i in 0..(room/64+1)
+    invariant 0 <= n && n <= room
+  {
+    if i%1024 == 1023 && stopped() { return -1; }
+    let leaf: i64 = lut[base+pdf_fax_peek(b,bit)];
+    if leaf < 1 || leaf > 40973 || leaf%16 == 0 || bit < 0 || bit > len(b)*8-leaf%16 { return -1; }
+    bit = bit+leaf%16;
+    let run: i64 = leaf/16;
+    if run > room-n { return -1; }
+    n = n+run;
+    if run < 64 { return n; }
+  }
+  return -1;
+}
+
+fn pdf_fax_seek(out: [u8], row: i64, start: i64, w: i64, one: bool) -> i64 {
+  if w < 1 || w > PDF_ARRAY_MAX || start < 0 || start > w || row < 0 || row >= len(out) { return -1; }
+  let mut x: i64 = start;
+  while x < w
+    invariant 0 <= x && x <= w
+    decreases w-x
+  {
+    if x%32768 == 0 && stopped() { return -1; }
+    let pos: i64 = row+x/8;
+    if pos < 0 || pos >= len(out) { return -1; }
+    let v: i64 = out[pos];
+    if (((v >> (7-x%8)) & 1) == 1) == one { return x; }
+    if x%8 == 0 && w-x >= 8 && (v == 0 || v == 255) { x = x+8; }
+    else { x = x+1; }
+  }
+  return w;
+}
+
+fn pdf_fax_paint(inout out: [u8], row: i64, start: i64, end: i64) -> bool {
+  if row < 0 || row > len(out) || start < 0 || end < start || end > (len(out)-row)*8 { return false; }
+  if start == end { return true; }
+  let first: i64 = start/8;
+  let last: i64 = (end-1)/8;
+  for i in first..(last+1)
+    invariant row <= len(out) && end <= (len(out)-row)*8
+  {
+    let pos: i64 = row+i;
+    if pos < 0 || pos >= len(out) || (i%32768 == 0 && stopped()) { return false; }
+    let left: i64 = if i == first { start%8 } else { 0 };
+    let right: i64 = if i == last { 7-(end-1)%8 } else { 0 };
+    let mask: i64 = ((255 >> left) & (255 << right)) & 255;
+    let old: i64 = out[pos];
+    out[pos] = (old+mask-2*(old & mask)) & 255;
+  }
+  return true;
+}
+
+struct PdfFax { k: i64, eol: bool, align: bool, black: bool, block: bool, damaged: i64 }
+
+fn pdf_fax_line(b: [u8], inout bit: i64, lut: [i64], inout out: [u8], row: i64,
+                w: i64, two: bool, black_one: bool) -> bool {
+  if w < 1 || w > PDF_ARRAY_MAX || row < 0 || row > len(out)-(w+7)/8 { return false; }
+  let prev: i64 = row-(w+7)/8;
+  let mut x: i64 = 0;
+  let mut black: bool = false;
+  for i in 0..(w+2)
+    invariant 0 <= x && x <= w
+  {
+    if x == w { return true; }
+    if i%1024 == 0 && stopped() { return false; }
+    let code: i64 = if two { pdf_fax_peek(b,bit)/64 } else { 16 };
+    if code < 2 || code > 127 || bit < 0 || bit >= len(b)*8 { return false; }
+    if !two || (code >= 16 && code < 32) {
+      if two { bit = bit+3; }
+      let a: i64 = pdf_fax_run(b,inout bit,lut,black,w-x);
+      if a < 0 || a > w-x || (!two && a == 0 && i > 0) { return false; }
+      let mut z: i64 = 0;
+      if two { z = pdf_fax_run(b,inout bit,lut,!black,w-x-a); }
+      if z < 0 || z > w-x-a || (two && a+z == 0) { return false; }
+      let left: i64 = if black { x } else { x+a };
+      let right: i64 = if black { x+a } else { x+a+z };
+      if left < right {
+        if !pdf_fax_paint(inout out,row,left,right) { return false; }
+      }
+      x = x+a+z;
+      if !two { black = !black; }
+      continue;
+    }
+    // b1 is strictly right of a0 except at the initial imaginary white pixel.
+    let mut b1: i64 = w;
+    if prev >= 0 {
+      let same: bool = black == black_one;
+      let begin: i64 = if i == 0 { 0 } else { pdf_fax_seek(out,prev,x,w,same) };
+      if begin < 0 { return false; }
+      b1 = pdf_fax_seek(out,prev,begin,w,!same);
+      if b1 < x || b1 > w { return false; }
+    }
+    let pass: bool = code >= 8 && code < 16;
+    let mut next: i64 = b1;
+    if code >= 64 { bit = bit+1; }
+    else if code >= 32 {
+      next = if code >= 48 { b1+1 } else { b1-1 };
+      bit = bit+3;
+    } else if pass {
+      if prev < 0 || b1 >= w { return false; }
+      next = pdf_fax_seek(out,prev,b1,w,black == black_one);
+      bit = bit+4;
+    } else if code >= 4 {
+      next = if code >= 6 { b1+2 } else { b1-2 };
+      bit = bit+6;
+    } else {
+      next = if code == 3 { b1+3 } else { b1-3 };
+      bit = bit+7;
+    }
+    if bit > len(b)*8 || next < x || next > w || (i > 0 && next == x) { return false; }
+    if black {
+      if !pdf_fax_paint(inout out,row,x,next) { return false; }
+    }
+    if !pass { black = !black; }
+    x = next;
+  }
+  return false;
+}
+
+fn pdf_fax_decode(b: [u8], w: i64, h: i64, spec: PdfFax, lut: [i64]) -> Option<[u8]> ! alloc {
+  if w < 1 || h < 1 || w > 104857600 || h > 104857600/w || len(b) == 0 || stopped() { return None; }
+  let row: i64 = (w+7)/8;
+  if row < 1 || row > PDF_ARRAY_MAX/h { return None; }
+  let white: i64 = if spec.black { 0 } else { 255 };
+  let mut out: [u8] = alloc(row*h,white);
+  let mut bit: i64 = 0;
+  let mut errors: i64 = 0;
+  for y in 0..h
+    invariant len(out) == row*h && 0 <= errors && errors <= y
+    invariant 0 <= bit && bit <= 8*len(b)
+  {
+    if stopped() { return None; }
+    let start: i64 = bit;
+    if spec.k >= 0 {
+      while bit <= len(b)*8-12 && pdf_fax_peek(b,bit) < 2
+        invariant start <= bit && bit <= len(b)*8
+        decreases len(b)*8-bit
+      {
+        if bit%32768 == 0 && stopped() { return None; }
+        bit = bit+1;
+      }
+      if bit <= len(b)*8-12 && pdf_fax_peek(b,bit)/2 == 1 { bit = bit+12; }
+      else if spec.eol || bit != start { return None; }
+    }
+    let mut two: bool = spec.k < 0;
+    if spec.k > 0 {
+      if bit >= 8*len(b) { return None; }
+      two = pdf_fax_peek(b,bit) < 4096;
+      bit = bit+1;
+    }
+    if !pdf_fax_line(b,inout bit,lut,inout out,y*row,w,two,spec.black) {
+      if !spec.eol || spec.k < 0 || errors >= spec.damaged || stopped() { return None; }
+      errors = errors+1;
+      if start >= len(b)*8 { return None; }
+      bit = start+1;
+      while bit <= len(b)*8-12 && pdf_fax_peek(b,bit)/2 != 1
+        invariant 0 <= bit && bit <= len(b)*8+1
+        decreases len(b)*8+1-bit
+      {
+        if bit%32768 == 0 && stopped() { return None; }
+        bit = bit+1;
+      }
+      if bit > len(b)*8-12 { return None; }
+      for j in 0..row
+        invariant len(out) == row*h
+      {
+        if j%4096 == 0 && stopped() { return None; }
+        let p: i64 = row*y+j;
+        if p < 0 || p >= len(out) { return None; }
+        out[p] = if p >= row { out[p-row] } else { white };
+      }
+    } else if spec.align && bit >= 0 && bit <= len(b)*8 {
+      bit = ((bit+7)/8)*8;
+    }
+    if bit <= start || bit > len(b)*8 || len(out) != row*h { return None; }
+  }
+  if stopped() { return None; }
+  return Some(move out);
+}

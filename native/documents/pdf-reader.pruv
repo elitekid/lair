@@ -1,0 +1,2182 @@
+// Entries from a newer revision shadow every older generation, including
+// free entries. Map only present object numbers, never allocate by /Size.
+struct PdfObjectData { base: i64, payload: PdfInflated, table: PdfObjectRows }
+struct PdfDirectory {
+  repaired_data: i64, repaired_length: i64, repaired_bytes: [u8], repair_used: bool,
+  root: i64, encryption: i64, file_id: i64,
+  lookup: HashMap<i64,i64>,
+  entries: Vec<PdfXrefEntry>,
+  empty_contents: HashSet<i64>,
+  inflated: HashMap<i64,i64>,
+  objects: Vec<PdfObjectData>,
+  pictures: Vec<PdfDictionary>,
+  drawings: Vec<PdfDrawing>, draw_index: HashMap<i64,i64>,
+  // Forms drawn by Type3 glyphs, and the bytes their areas may still read.
+  glyphs: Vec<PdfGlyphForm>, glyph_index: HashMap<i64,i64>, areas: i64,
+  // Where shared DecodeParms start, with 1 for those that read to their end.
+  parms: HashMap<i64,i64>,
+  remaining: i64
+}
+
+// References pack the 16-bit generation in the low bits. An absent key is -1.
+fn pdf_ref_number(id: i64, generation: i64) -> i64 {
+  if id <= 0 || id >= PDF_XREF_OBJECTS || generation < 0 || generation > 65535 { return -1; }
+  return id*65536+generation;
+}
+
+// The first entry for a number wins, within one table as well.
+fn pdf_bind(inout dir: PdfDirectory, take rows: Vec<PdfXrefEntry>) -> bool ! alloc {
+  if len(dir.entries) == 0 {
+    if len(rows) > PDF_XREF_OBJECTS { return false; }
+    for i in 0..len(rows) {
+      if i%512 == 0 && stopped() { return false; }
+      let item: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(rows,i);
+      let number: i64 = i64(item.id);
+      if map_contains::<i64,i64>(dir.lookup,number) { continue; }
+      if len(dir.lookup) >= PDF_XREF_OBJECTS { return false; }
+      dir.lookup = map_insert::<i64,i64>(move dir.lookup,number,i);
+    }
+    dir.entries = move rows;
+    return true;
+  }
+  for k in 0..len(rows) {
+    if k%512 == 0 && stopped() { return false; }
+    let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(rows,k);
+    let id: i64 = i64(r.id);
+    if map_contains::<i64,i64>(dir.lookup,id) { continue; }
+    if len(dir.lookup) >= PDF_XREF_OBJECTS || len(dir.entries) >= PDF_XREF_OBJECTS { return false; }
+    let position: i64 = len(dir.entries);
+    dir.lookup = map_insert::<i64,i64>(move dir.lookup,id,position);
+    dir.entries = vec_push::<PdfXrefEntry>(move dir.entries,PdfXrefEntry {
+      field: r.field, id: r.id, slot: r.slot, generation: r.generation, free: r.free
+    });
+  }
+  return true;
+}
+
+// Some writers point a row at the line break before "N 0 obj". The gap is
+// bounded so that hostile rows cannot rescan one long run of blanks.
+fn pdf_lookup(b: [u8], dir: PdfDirectory, key: i64) -> Option<PdfXrefEntry> {
+  if key <= 0 { return None; }
+  let Some(pos) = map_get::<i64,i64>(dir.lookup,key/65536) else { return None; };
+  if pos < 0 || pos >= len(dir.entries) { return None; }
+  let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(dir.entries,pos);
+  // An object in a stream has no generation of its own to compare.
+  if r.free || (r.slot == 0 && i64(r.generation) != key%65536) { return None; }
+  let mut field: i64 = r.field;
+  if r.slot == 0 && field >= 0 && field < len(b) && pdf_xref_space(b[field]) {
+    let stop: i64 = if len(b)-field > 256 { field+256 } else { len(b) };
+    let skipped: i64 = pdf_dict_skip(subview(b,field,stop),0);
+    if skipped < 0 || skipped > 256 { return None; }
+    field = field+skipped;
+  }
+  return Some(PdfXrefEntry {
+    field: field, id: r.id, slot: r.slot, generation: r.generation, free: false
+  });
+}
+
+fn pdf_resolved_size(b: [u8], dir: PdfDirectory, d: PdfDictionary) -> i64 {
+  if d.filter > 1 { return -1; }
+  return pdf_encoded_size(b,dir,d);
+}
+
+fn pdf_encoded_size(b: [u8], dir: PdfDirectory, d: PdfDictionary) -> i64 {
+  if d.length >= 0 { return d.length; }
+  let mut stated: i64 = 0;
+  match pdf_lookup(b,dir,pdf_ref_number(d.length_ref,d.length_generation)) {
+    Some(row) => { if row.slot == 0 { stated = pdf_indirect_length(b,row.field,d); } }
+    None => {}
+  }
+  return pdf_dict_length(b,d.data,stated);
+}
+
+fn pdf_stream_bind(data: [u8], d: PdfDictionary, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(rows) = pdf_xref_stream(data,d.size,d.widths,d.ranges) else { return false; };
+  let mut stream: PdfStreamRows = move rows;
+  let entries: Vec<PdfXrefEntry> = replace(inout stream.entries,vec_new::<PdfXrefEntry>());
+  return pdf_bind(inout dir,move entries);
+}
+
+fn pdf_stream_revision(b: [u8], d: PdfDictionary, inout dir: PdfDirectory) -> bool ! alloc {
+  if len(d.widths) != 3 { return false; }
+  let n: i64 = pdf_text_size(b,dir,d);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return false; }
+  let data: ref [u8] = subview(b,p,p+n);
+  if d.filter == 0 { return pdf_stream_bind(data,d,inout dir); }
+  let mut spare: i64 = dir.remaining;
+  let Some(decoded) = pdf_stream_content(b,d,data,dir.remaining,inout spare) else {
+    // Many sections may name one broken stream.
+    let charge: i64 = 64*len(data);
+    dir.remaining = if spare > charge { spare-charge } else { 0 };
+    return false;
+  };
+  dir.remaining = spare;
+  if len(decoded.bytes) > dir.remaining { return false; }
+  dir.remaining = dir.remaining-len(decoded.bytes);
+  return pdf_stream_bind(decoded.bytes,d,inout dir);
+}
+
+// The first trailer carrying each entry wins across incremental revisions.
+fn pdf_trailer(d: PdfDictionary, inout dir: PdfDirectory) -> () {
+  if dir.root < 0 { dir.root = pdf_ref_number(d.root,d.root_generation); }
+  if dir.encryption < 0 { dir.encryption = d.encryption; }
+  if dir.file_id < 0 { dir.file_id = d.file_id; }
+}
+
+// Where the value at this place is, following one reference to a plain object.
+fn pdf_value_at(b: [u8], dir: PdfDirectory, at: i64) -> i64 {
+  let key: i64 = pdf_reference(b,at).value;
+  if key <= 0 { return at; }
+  return pdf_value_of(b,dir,key);
+}
+
+fn pdf_value_of(b: [u8], dir: PdfDirectory, key: i64) -> i64 {
+  let Some(row) = pdf_lookup(b,dir,key) else { return -1; };
+  if row.slot != 0 { return -1; }
+  let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let Some(header) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return -1; };
+  if pdf_ref_number(header.id,header.generation) != key { return -1; }
+  return pdf_dict_skip(b,header.next);
+}
+
+// pdf.js follows a queue of offsets, so /Prev may point either way. A section
+// it cannot read loses its own rows and nothing else.
+fn pdf_revisions(b: [u8], inout dir: PdfDirectory, inout repair: bool) -> bool ! alloc {
+  let Some(start) = pdf_startxref(b) else { return false; };
+  let mut offset: i64 = start.offset;
+  let mut visited: HashSet<i64> = set_new::<i64>();
+  for i in 0..PDF_XREF_OBJECTS {
+    if stopped() { return false; }
+    if offset <= 0 || offset >= len(b) || len(visited) >= PDF_XREF_OBJECTS { break; }
+    let fresh: bool = set_insert::<i64>(inout visited,offset);
+    if !fresh { break; }
+    let at: i64 = pdf_dict_skip(b,offset);
+    let mut prev: i64 = -1;
+    if at >= 0 && pdf_xref_word(b,at,"xref") {
+      let Some(table) = pdf_xref_section(b,PdfXrefStart { offset: at, marker: start.marker }) else { break; };
+      let Some(d) = pdf_dictionary(b,table.dictionary) else { break; };
+      pdf_trailer(d,inout dir);
+      if d.xref_stm > 0 && d.xref_stm < len(b) {
+        // A hybrid section's compressed rows take precedence over its free placeholders.
+        let hidden: i64 = pdf_dict_skip(b,d.xref_stm);
+        match pdf_dictionary(b,hidden) {
+          Some(extra) => {
+            let read: bool = pdf_stream_revision(b,extra,inout dir);
+            if !read && stopped() { return false; }
+          }
+          None => {}
+        }
+      }
+      let mut section: PdfXref = move table;
+      let entries: Vec<PdfXrefEntry> = replace(inout section.entries,vec_new::<PdfXrefEntry>());
+      if !pdf_bind(inout dir,move entries) { return false; }
+      prev = d.prev;
+    } else {
+      let Some(stream) = pdf_dictionary(b,at) else { break; };
+      if !pdf_stream_revision(b,stream,inout dir) { break; }
+      pdf_trailer(stream,inout dir);
+      prev = stream.prev;
+    }
+    offset = prev;
+  }
+  if dir.root > 0 && len(dir.entries) > 0 { return true; }
+  // Recovery starts from nothing and only when nothing was read.
+  repair = len(dir.entries) == 0;
+  dir.root = -1;
+  dir.encryption = -1;
+  dir.file_id = -1;
+  return false;
+}
+
+fn pdf_push_text(text: str, inout out: [u8]) -> () ! alloc {
+  if len(text) > PDF_ARRAY_MAX || len(out) > PDF_ARRAY_MAX-len(text) { return; }
+  arr_append(inout out,text,0,len(text));
+}
+
+// Decrypt the string at b[at] and write it as a literal. Returns its end.
+// scan bounds how far strings without an end are followed in all.
+fn pdf_open_string(b: [u8], at: i64, state: [u8], id: i64, generation: i64, inout scan: i64, inout out: [u8]) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || len(out) > PDF_ARRAY_MAX { return -1; }
+  let reach: i64 = if scan > 4096 { scan } else { 4096 };
+  let window: ref [u8] = subview(b,at,if len(b)-at > reach { at+reach } else { len(b) });
+  let size: i64 = pdf_dict_string(window,0);
+  if size <= 0 || size > len(window) {
+    scan = reach-len(window);
+    return -1;
+  }
+  let end: i64 = at+size;
+  let raw: [u8] = pdf_std_string(b,at,end-at);
+  let Some(clear) = pdf_std_decrypt(state,id,generation,raw,true,len(raw)) else { return -1; };
+  arr_push(inout out,40);
+  for i in 0..len(clear.bytes) {
+    if i%4096 == 0 && stopped() { return -1; }
+    let c: i64 = clear.bytes[i];
+    if c == 13 { pdf_push_text("\\r",inout out); continue; }
+    if c == 40 || c == 41 || c == 92 { arr_push(inout out,92); }
+    arr_push(inout out,c);
+  }
+  arr_push(inout out,41);
+  return end;
+}
+
+// The end of one token. A reference counts as one.
+fn pdf_token_end(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: i64 = b[at];
+  if c == 47 { return pdf_dict_name_end(b,at); }
+  if pdf_xref_word(b,at,"<<") || pdf_xref_word(b,at,">>") { return at+2; }
+  if c == 40 || c == 60 { return pdf_dict_string(b,at); }
+  if pdf_dict_boundary(b,at) { return at+1; }
+  let r: PdfXrefNumber = pdf_reference(b,at);
+  if r.value > 0 { return r.next; }
+  return pdf_dict_unknown(b,at,PdfXrefNumber { value: -1, next: -1 });
+}
+
+const PDF_FLAT_MAX: i64 = 1048576;
+
+// One value with each reference in it replaced by what it leads to. A value
+// that is absent becomes null and one that does not fit or end stays a
+// reference.
+fn pdf_flat(b: [u8], dir: PdfDirectory, at: i64) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut end: i64 = pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  // Only a recovered trailer has a value the end of the file cuts short.
+  if end < 0 { end = len(b); }
+  if at < 0 || end <= at || end > len(b) || end-at > PDF_FLAT_MAX { return move out; }
+  arr_append(inout out,b,at,end-at);
+  arr_push(inout out,32);
+  // Values that do not fit, and how much may be read to find them.
+  let mut large: HashSet<i64> = set_new::<i64>();
+  let mut left: i64 = 64*PDF_FLAT_MAX;
+  for i in 0..8 {
+    let old: [u8] = replace(inout out,alloc(0,0));
+    let mut found: bool = false;
+    let mut p: i64 = 0;
+    while p < len(old)
+      invariant 0 <= p && p <= len(old)
+      decreases len(old)-p
+    {
+      if stopped() || len(out) > 4*PDF_FLAT_MAX { return alloc(0,0); }
+      let from: i64 = pdf_dict_skip(old,p);
+      if from < p || from >= len(old) { break; }
+      let next: i64 = pdf_token_end(old,from);
+      if next <= from || next > len(old) { return alloc(0,0); }
+      let mut keep: bool = true;
+      let key: i64 = pdf_reference(old,from).value;
+      if key > 0 {
+        let value: i64 = pdf_value_of(b,dir,key);
+        if value < 0 || value >= len(b) {
+          pdf_push_text("null",inout out);
+          keep = false;
+        } else if len(out) <= PDF_FLAT_MAX && left > 0 && len(large) < PDF_XREF_OBJECTS && !set_contains::<i64>(large,key) {
+          let window: ref [u8] = subview(b,value,if len(b)-value > PDF_FLAT_MAX { value+PDF_FLAT_MAX } else { len(b) });
+          let stop: i64 = pdf_dict_unknown(window,0,pdf_dict_uint(window,0));
+          if stop > 0 && stop <= len(window) {
+            arr_append(inout out,window,0,stop);
+            keep = false;
+            found = true;
+          } else {
+            left = left-len(window);
+            let _fresh: bool = set_insert::<i64>(inout large,key);
+          }
+        }
+      }
+      if keep {
+        if next-from > PDF_ARRAY_MAX || len(out) > PDF_ARRAY_MAX-(next-from) { return alloc(0,0); }
+        arr_append(inout out,old,from,next-from);
+      }
+      arr_push(inout out,32);
+      p = next;
+    }
+    if !found { break; }
+  }
+  return move out;
+}
+
+// Write one plain object with its strings and its stream decrypted. A stream
+// gets a new /Length, which replaces the earlier one. Returns false when the
+// object cannot be read; the caller then treats it as absent.
+fn pdf_open_object(b: [u8], dir: PdfDirectory, row: PdfXrefEntry, state: [u8], secret: [u8],
+                   inout scan: i64, inout spare: i64, inout seen: PdfCryptSeen, inout out: [u8]) -> bool ! alloc {
+  let number: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let Some(h) = pdf_dict_pair(b,number.value,pdf_dict_skip(b,number.next),"obj") else { return false; };
+  // Rows that share one object must not each get a copy of it.
+  if h.id != i64(row.id) || h.generation != i64(row.generation) { return false; }
+  if row.field < 0 || h.next <= row.field || h.next > len(b) || len(out) > PDF_ARRAY_MAX { return false; }
+  let body: i64 = pdf_dict_skip(b,h.next);
+  if body < 0 || body >= len(b) { return false; }
+  if len(out) > PDF_ARRAY_MAX-(h.next-row.field) { return false; }
+  arr_append(inout out,b,row.field,h.next-row.field);
+  let mut close: i64 = -1;
+  let mut nest: PdfLevel = PdfLevel { kinds: 1, value: true };
+  let mut p: i64 = h.next;
+  while p < len(b)
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() || len(out) > PDF_ARRAY_MAX { return false; }
+    let at: i64 = pdf_dict_skip(b,p);
+    if at < p || at >= len(b) { return false; }
+    arr_push(inout out,32);
+    let c: i64 = b[at];
+    let mut next: i64 = at+1;
+    if c == 40 || (c == 60 && !pdf_xref_word(b,at,"<<")) {
+      next = pdf_open_string(b,at,state,h.id,h.generation,inout scan,inout out);
+      nest.value = false;
+    } else {
+      if nest.kinds == 1 && pdf_dict_word(b,at,"endobj") {
+        pdf_push_text("endobj\n",inout out);
+        return true;
+      }
+      next = pdf_token_end(b,at);
+      if next <= at || next > len(b) || next-at > PDF_ARRAY_MAX || len(out) > PDF_ARRAY_MAX-(next-at) { return false; }
+      let step: i64 = pdf_nest_token(b,at,inout nest);
+      if c == 62 && nest.kinds <= 1 { close = len(out); }
+      arr_append(inout out,b,at,next-at);
+      // The stream of an inner dictionary is not copied.
+      if c == 62 { next = step; }
+    }
+    if next <= at || next > len(b) { return false; }
+    p = next;
+    // One value makes the object, whatever comes after it.
+    if nest.kinds <= 1 {
+      if close < 0 || !pdf_dict_word(b,pdf_dict_skip(b,p),"stream") {
+        pdf_push_text(" endobj\n",inout out);
+        return true;
+      }
+      break;
+    }
+  }
+  let Some(d) = pdf_dictionary(b,row.field) else { return false; };
+  let n: i64 = pdf_encoded_size(b,dir,d);
+  if d.data < 0 || d.data > len(b) || n < 0 || n > len(b)-d.data || close < 0 || close > len(out) { return false; }
+  let data: ref [u8] = subview(b,d.data,d.data+n);
+  arr_truncate(inout out,close);
+  pdf_push_text("/Length ",inout out);
+  // The cross-reference stream itself is never encrypted.
+  let mut held: [u8] = alloc(0,0);
+  let mut done: i64 = 0;
+  if d.kind != 1 { done = pdf_crypt_stream(b,dir,d,h.generation,data,state,secret,inout scan,inout spare,inout seen,inout held); }
+  if done == -1 { return false; }
+  if done == -2 {
+    let Some(read) = pdf_std_decrypt(state,h.id,h.generation,data,false,len(data)) else { return false; };
+    let mut clear: PdfInflated = move read;
+    held = replace(inout clear.bytes,alloc(0,0));
+  }
+  let plain: ref [u8] = if done == 0 { data } else { held };
+  let written: bool = pdf_push_number(len(plain),inout out);
+  if !written { return false; }
+  if done > 0 {
+    // Only the filters that are left.
+    pdf_push_text(" /Filter [",inout out);
+    let filters: i64 = pdf_value_at(b,dir,d.filters);
+    let names: i64 = pdf_crypt_list(b,dir,filters,inout seen);
+    pdf_crypt_rest(b,seen,filters,names,done,inout out);
+    pdf_push_text("] /DecodeParms [",inout out);
+    if d.decode_parms >= 0 {
+      let parms: i64 = pdf_value_at(b,dir,d.decode_parms);
+      let list: i64 = pdf_crypt_list(b,dir,parms,inout seen);
+      pdf_crypt_rest(b,seen,parms,list,done,inout out);
+    }
+    pdf_push_text("]",inout out);
+  }
+  pdf_push_text(" >>\nstream\n",inout out);
+  if len(plain) > PDF_ARRAY_MAX || len(out) > PDF_ARRAY_MAX-len(plain) { return false; }
+  arr_append(inout out,plain,0,len(plain));
+  pdf_push_text("\nendstream endobj\n",inout out);
+  return true;
+}
+
+fn pdf_push_number(n: i64, inout out: [u8]) -> bool ! alloc {
+  if n < 0 || n > 999999999999 { return false; }
+  let mut place: i64 = 1;
+  while place <= n/10
+    invariant 1 <= place && place <= 999999999999
+    decreases 1000000000000-place
+  { place = 10*place; }
+  for i in 0..13 {
+    if place <= 0 { break; }
+    arr_push(inout out,48+(n/place)%10);
+    place = place/10;
+  }
+  return true;
+}
+
+// The nth value of a list, or a lone value as its only one. -1 for none.
+fn pdf_crypt_item(b: [u8], dir: PdfDirectory, at: i64, nth: i64) -> i64 {
+  if at < 0 || at >= len(b) || nth < 0 { return -1; }
+  if b[at] != 91 { return if nth == 0 { at } else { -1 }; }
+  let mut p: i64 = at+1;
+  for i in 0..32 {
+    let item: i64 = pdf_dict_skip(b,p);
+    if item < 0 || item < p || item >= len(b) || b[item] == 93 { return -1; }
+    if i == nth { return pdf_value_at(b,dir,item); }
+    p = pdf_dict_unknown(b,item,pdf_dict_uint(b,item));
+    if p <= item { return -1; }
+  }
+  return -1;
+}
+
+// What the DecodeParms of streams with a Crypt filter come to, by where they
+// are. Many streams may share one long list.
+struct PdfCryptItem { from: i64, next: i64, value: i64 }
+struct PdfCryptList { items: Vec<PdfCryptItem> }
+// The place of /Name, and the numbers without references.
+struct PdfCryptDict { name: i64, text: [u8] }
+struct PdfCryptSeen {
+  list_at: HashMap<i64,i64>, lists: Vec<PdfCryptList>, dict_at: HashMap<i64,i64>, dicts: Vec<PdfCryptDict>
+}
+
+fn pdf_crypt_unseen() -> PdfCryptSeen ! alloc {
+  return PdfCryptSeen {
+    list_at: map_new::<i64,i64>(), lists: vec_new::<PdfCryptList>(),
+    dict_at: map_new::<i64,i64>(), dicts: vec_new::<PdfCryptDict>()
+  };
+}
+
+// The place in seen of the list at, or of a lone value as its only one.
+fn pdf_crypt_list(b: [u8], dir: PdfDirectory, at: i64, inout seen: PdfCryptSeen) -> i64 ! alloc {
+  if at < 0 || at >= len(b) { return -1; }
+  match map_get::<i64,i64>(seen.list_at,at) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  let mut items: Vec<PdfCryptItem> = vec_new::<PdfCryptItem>();
+  if b[at] != 91 {
+    items = vec_push::<PdfCryptItem>(move items,PdfCryptItem { from: at, next: -1, value: at });
+  } else {
+    let mut p: i64 = at+1;
+    for i in 0..32 {
+      let item: i64 = pdf_dict_skip(b,p);
+      if item < 0 || item < p || item >= len(b) || b[item] == 93 || len(items) >= 32 { break; }
+      p = pdf_dict_unknown(b,item,pdf_dict_uint(b,item));
+      items = vec_push::<PdfCryptItem>(move items,PdfCryptItem { from: item, next: p, value: pdf_value_at(b,dir,item) });
+      if p <= item { break; }
+    }
+  }
+  // Lists that are not shared must not pile up.
+  if len(seen.lists) >= 4096 {
+    seen.lists = vec_new::<PdfCryptList>();
+    seen.list_at = map_new::<i64,i64>();
+  }
+  let place: i64 = len(seen.lists);
+  if place >= 4096 || len(seen.list_at) >= 4096 { return -1; }
+  seen.lists = vec_push::<PdfCryptList>(move seen.lists,PdfCryptList { items: move items });
+  seen.list_at = map_insert::<i64,i64>(move seen.list_at,at,place);
+  return place;
+}
+
+// Where the nth value of a list is, -1 for none.
+fn pdf_crypt_value(seen: PdfCryptSeen, list: i64, nth: i64) -> i64 {
+  if list < 0 || list >= len(seen.lists) || nth < 0 { return -1; }
+  let held: ref PdfCryptList = vec_get::<PdfCryptList>(seen.lists,list);
+  return if nth < len(held.items) { vec_get::<PdfCryptItem>(held.items,nth).value } else { -1 };
+}
+
+// Copy the values of a list from the nth on, references and all.
+fn pdf_crypt_rest(b: [u8], seen: PdfCryptSeen, at: i64, list: i64, nth: i64, inout out: [u8]) -> () ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 || list < 0 || list >= len(seen.lists) || nth < 0 { return; }
+  let held: ref PdfCryptList = vec_get::<PdfCryptList>(seen.lists,list);
+  for i in 0..len(held.items) {
+    if i < nth { continue; }
+    let item: ref PdfCryptItem = vec_get::<PdfCryptItem>(held.items,i);
+    let from: i64 = item.from;
+    let next: i64 = item.next;
+    if from < 0 || next <= from || next > len(b) || next-from > PDF_ARRAY_MAX-1 || len(out) > PDF_ARRAY_MAX-1-(next-from) { return; }
+    arr_append(inout out,b,from,next-from);
+    arr_push(inout out,32);
+  }
+}
+
+// The place in seen of one DecodeParms dictionary, -1 for anything else.
+fn pdf_crypt_dict(b: [u8], dir: PdfDirectory, at: i64, inout scan: i64, inout seen: PdfCryptSeen) -> i64 ! alloc {
+  if at < 0 || !pdf_xref_word(b,at,"<<") { return -1; }
+  match map_get::<i64,i64>(seen.dict_at,at) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  let given: i64 = pdf_value_at(b,dir,pdf_std_get(b,at,"Name",-1));
+  let name: i64 = if given > 0 && pdf_dict_name_end(b,given) > given { given } else { 0 };
+  let mut text: [u8] = alloc(0,0);
+  pdf_push_text("<<",inout text);
+  for i in 0..5 {
+    let word: str = if i == 0 { "Predictor" } else if i == 1 { "Columns" } else if i == 2 { "Colors" }
+      else if i == 3 { "BitsPerComponent" } else { "EarlyChange" };
+    let value: i64 = pdf_value_at(b,dir,pdf_std_get(b,at,word,-1));
+    let end: i64 = pdf_token_end(b,value);
+    if value < 0 || end <= value || end > len(b) || end-value > 32 || b[value] < 43 || b[value] > 57 || b[value] == 47 { continue; }
+    pdf_push_text("/",inout text);
+    pdf_push_text(word,inout text);
+    pdf_push_text(" ",inout text);
+    if len(text) <= PDF_ARRAY_MAX-32 { arr_append(inout text,b,value,end-value); }
+  }
+  pdf_push_text(">> ",inout text);
+  let end: i64 = pdf_dict_container(b,at);
+  if end > at && end-at <= PDF_ARRAY_MAX && scan >= 0 { scan = scan-7*(end-at); }
+  if len(seen.dicts) >= 4096 {
+    seen.dicts = vec_new::<PdfCryptDict>();
+    seen.dict_at = map_new::<i64,i64>();
+  }
+  let place: i64 = len(seen.dicts);
+  if place >= 4096 || len(seen.dict_at) >= 4096 { return -1; }
+  seen.dicts = vec_push::<PdfCryptDict>(move seen.dicts,PdfCryptDict { name: name, text: move text });
+  seen.dict_at = map_insert::<i64,i64>(move seen.dict_at,at,place);
+  return place;
+}
+
+// Undo the filters from first up to stop, which come before a Crypt filter.
+fn pdf_crypt_decode(b: [u8], dir: PdfDirectory, filters: i64, parms: i64, first: i64, stop: i64, data: [u8],
+                    inout scan: i64, inout spare: i64, inout seen: PdfCryptSeen) -> Option<PdfInflated> ! alloc {
+  if first < 0 || stop > 32 || scan < 0 { return None; }
+  let mut text: [u8] = alloc(0,0);
+  let mut list: [u8] = alloc(0,0);
+  pdf_push_text("1 0 obj <</Length 0 /Filter [",inout text);
+  for i in first..stop {
+    let name: i64 = pdf_crypt_item(b,dir,filters,i);
+    let end: i64 = pdf_dict_name_end(b,name);
+    if name < 0 || end <= name || end > len(b) || end-name > 256 || len(text) > 16384 { return None; }
+    arr_append(inout text,b,name,end-name);
+    let place: i64 = pdf_crypt_value(seen,parms,i);
+    let own: i64 = pdf_crypt_dict(b,dir,place,inout scan,inout seen);
+    if own < 0 || own >= len(seen.dicts) || len(list) > 65536 { pdf_push_text("null ",inout list); continue; }
+    let held: ref PdfCryptDict = vec_get::<PdfCryptDict>(seen.dicts,own);
+    if len(held.text) <= 65536 { arr_append(inout list,held.text,0,len(held.text)); }
+  }
+  if len(list) > 65536 || len(text) > 65536 { return None; }
+  pdf_push_text("] /DecodeParms [",inout text);
+  if len(text) > 131072 { return None; }
+  arr_append(inout text,list,0,len(list));
+  pdf_push_text("]>> stream\n\nendstream endobj\n",inout text);
+  let Some(d) = pdf_dictionary(text,0) else { return None; };
+  if d.filter != 1 && d.chain == 0 { return None; }
+  let cap: i64 = spare;
+  let Some(clear) = pdf_text_content(text,d,data,cap,false,inout spare) else { return None; };
+  if spare < len(clear.bytes) { return None; }
+  spare = spare-len(clear.bytes);
+  return Some::<PdfInflated>(move clear);
+}
+
+// A stream with a Crypt filter names its own cipher, which works on what the
+// filters before it leave. Returns how many filters are undone in out, 0 when
+// the data stays as it is, -2 without a Crypt filter and -1 for no stream.
+fn pdf_crypt_stream(b: [u8], dir: PdfDirectory, d: PdfDictionary, generation: i64, data: [u8], state: [u8], secret: [u8],
+                    inout scan: i64, inout spare: i64, inout seen: PdfCryptSeen, inout out: [u8]) -> i64 ! alloc {
+  if d.filters < 0 { return -2; }
+  let filters: i64 = pdf_value_at(b,dir,d.filters);
+  if filters < 0 || filters >= len(b) { return -2; }
+  let mut parms: i64 = if d.decode_parms >= 0 { pdf_value_at(b,dir,d.decode_parms) } else { -1 };
+  // A list of filters takes a list of parameters and one filter takes one.
+  if parms >= len(b) || (parms >= 0 && (b[parms] == 91) != (b[filters] == 91)) { parms = -1; }
+  let mut done: i64 = -2;
+  let mut list: i64 = -1;
+  for i in 0..32 {
+    let value: i64 = pdf_crypt_item(b,dir,filters,i);
+    let end: i64 = pdf_dict_name_end(b,value);
+    if value < 0 || end <= value { break; }
+    if !pdf_dict_name(b,value,end,"Crypt") { continue; }
+    if done < 0 {
+      done = 0;
+      list = pdf_crypt_list(b,dir,parms,inout seen);
+    }
+    let place: i64 = pdf_crypt_value(seen,list,i);
+    let own: i64 = pdf_crypt_dict(b,dir,place,inout scan,inout seen);
+    let name: i64 = if own >= 0 && own < len(seen.dicts) { vec_get::<PdfCryptDict>(seen.dicts,own).name } else { 0 };
+    let method: i64 = pdf_std_crypt(secret,b,name);
+    if method < 0 || method > 3 { return -1; }
+    if method == 0 { continue; }
+    let mut keyed: [u8] = alloc(0,0);
+    arr_append(inout keyed,state,0,len(state));
+    if len(keyed) < 1 { return -1; }
+    keyed[0] = method;
+    if i > done {
+      let source: ref [u8] = if done == 0 { data } else { out };
+      let Some(read) = pdf_crypt_decode(b,dir,filters,list,done,i,source,inout scan,inout spare,inout seen) else { return -1; };
+      let mut plain: PdfInflated = move read;
+      out = replace(inout plain.bytes,alloc(0,0));
+    }
+    let source: ref [u8] = if i == 0 { data } else { out };
+    let Some(read) = pdf_std_decrypt(keyed,d.id,generation,source,false,len(source)) else { return -1; };
+    let mut clear: PdfInflated = move read;
+    out = replace(inout clear.bytes,alloc(0,0));
+    done = i+1;
+  }
+  return done;
+}
+
+// An encrypted document is read once into a plain copy with its own offsets.
+// Every reader after this point works on that copy and knows no ciphers.
+// Returns 1 when done, 3 when a password is needed and 0 otherwise.
+fn pdf_open(b: [u8], inout dir: PdfDirectory, inout clear: [u8]) -> i64 ! alloc {
+  let secret: [u8] = pdf_flat(b,dir,pdf_value_at(b,dir,dir.encryption));
+  if len(secret) == 0 { return 0; }
+  // pdf.js takes an empty identifier unless there is a first one.
+  let mut ids: i64 = pdf_value_at(b,dir,dir.file_id);
+  if ids < 0 || ids >= len(b) || b[ids] != 91 { ids = -1; }
+  else {
+    let first: i64 = pdf_dict_skip(b,ids+1);
+    if first < 0 || first >= len(b) || b[first] == 93 { ids = -1; }
+  }
+  let mut state: [u8] = alloc(0,0);
+  let status: i64 = pdf_standard(secret,0,b,ids,inout state);
+  if status != 4 { return if status == 3 { 3 } else { 0 }; }
+  let mut out: [u8] = alloc(0,0);
+  arr_reserve(inout out,len(b));
+  // Overlapping objects must not grow the copy far past the document.
+  let mut room: i64 = 3*len(b)+1048576;
+  let mut scan: i64 = 16*len(b)+67108864;
+  // What the filters before a Crypt filter may write in all.
+  let mut spare: i64 = PDF_CONTENT_MAX;
+  let mut seen: PdfCryptSeen = pdf_crypt_unseen();
+  let mut entries: Vec<PdfXrefEntry> = vec_with_capacity::<PdfXrefEntry>(usize(len(dir.entries)));
+  for i in 0..len(dir.entries) {
+    if stopped() || room < 0 || len(entries) >= PDF_XREF_OBJECTS || len(out) > PDF_ARRAY_MAX { return 0; }
+    let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(dir.entries,i);
+    let mut field: i64 = r.field;
+    let mut free: bool = r.free;
+    if !free && r.slot == 0 {
+      free = true;
+      let mut first: i64 = -1;
+      match map_get::<i64,i64>(dir.lookup,i64(r.id)) {
+        Some(pos) => { first = pos; }
+        None => {}
+      }
+      if first == i {
+        match pdf_lookup(b,dir,pdf_ref_number(i64(r.id),i64(r.generation))) {
+          Some(row) => {
+            let start: i64 = len(out);
+            let before: i64 = spare;
+            let done: bool = pdf_open_object(b,dir,row,state,secret,inout scan,inout spare,inout seen,inout out);
+            if start > len(out) { return 0; }
+            if spare < 0 || spare > before || before > PDF_CONTENT_MAX || room > 8*PDF_ARRAY_MAX { return 0; }
+            room = room-(len(out)-start)+(before-spare);
+            if done {
+              field = start;
+              free = false;
+            } else { arr_truncate(inout out,start); }
+          }
+          None => {}
+        }
+      }
+    }
+    entries = vec_push::<PdfXrefEntry>(move entries,PdfXrefEntry {
+      field: field, id: r.id, slot: r.slot, generation: r.generation, free: free
+    });
+  }
+  if stopped() { return 0; }
+  dir.entries = move entries;
+  dir.parms = map_new::<i64,i64>();
+  clear = move out;
+  return 1;
+}
+
+// Object streams are shared by many pages and fonts. Keep decoded data once,
+// using offsets into the original input for unfiltered streams.
+fn pdf_cache_object(b: [u8], id: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  match map_get::<i64,i64>(dir.inflated,id) {
+    Some(pos) => { return pos; }
+    None => {}
+  }
+  let Some(row) = pdf_lookup(b,dir,pdf_ref_number(id,0)) else { return -1; };
+  if row.slot != 0 || len(dir.inflated) >= PDF_XREF_OBJECTS { return -1; }
+  // One that cannot be read is not tried again for each of its members.
+  dir.inflated = map_insert::<i64,i64>(move dir.inflated,id,-1);
+  let Some(d) = pdf_dictionary(b,row.field) else { return -1; };
+  if d.count < 0 || d.first < 0 || d.id != id || d.generation != 0 { return -1; }
+  let n: i64 = pdf_text_size(b,dir,d);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return -1; }
+  let data: ref [u8] = subview(b,p,p+n);
+  let pos: i64 = len(dir.objects);
+  if pos >= PDF_XREF_OBJECTS { return -1; }
+  if d.filter == 0 {
+    let Some(raw) = pdf_object_stream(data,d.count,d.first) else { return -1; };
+    let empty: [u8] = alloc(0,0);
+    dir.objects = vec_push::<PdfObjectData>(move dir.objects,PdfObjectData {
+      base: p, payload: PdfInflated { bytes: move empty }, table: move raw
+    });
+  } else {
+    let mut spare: i64 = dir.remaining;
+    let Some(payload) = pdf_stream_content(b,d,data,dir.remaining,inout spare) else { return -1; };
+    dir.remaining = spare;
+    if len(payload.bytes) > dir.remaining { return -1; }
+    dir.remaining = dir.remaining-len(payload.bytes);
+    let Some(rows) = pdf_object_stream(payload.bytes,d.count,d.first) else { return -1; };
+    dir.objects = vec_push::<PdfObjectData>(move dir.objects,PdfObjectData {
+      base: -1, payload: move payload, table: move rows
+    });
+  }
+  dir.inflated = map_insert::<i64,i64>(move dir.inflated,id,pos);
+  return pos;
+}
+
+fn pdf_reference(b: [u8], at: i64) -> PdfXrefNumber {
+  let n: PdfXrefNumber = pdf_dict_uint(b,at);
+  let Some(r) = pdf_dict_pair(b,n.value,pdf_dict_skip(b,n.next),"R") else {
+    return PdfXrefNumber { value: -1, next: -1 };
+  };
+  return PdfXrefNumber { value: pdf_ref_number(r.id,r.generation), next: r.next };
+}
+
+// Catalog, Pages, Page and Font respectively. The resource name is kept
+// separate from the indirect reference it selects.
+struct PdfNode {
+  kind: i64, kids: Vec<i64>, relation: i64, content: i64, resources: i64,
+  bindings: Vec<PdfBinding>, objects: Vec<PdfBinding>, states: Vec<PdfGState>, paints: [u8], faces: [u8], subtype: i64,
+  differences: [i64], family: i64, family_bare: i64, symbols: i64,
+  // descriptor is -1 when absent, 0 once read and a packed reference until
+  // then. flags is -2 when /Flags is not a plain integer.
+  descriptor: i64, flags: i64, missing: i64, embedded: bool, widths_cid: bool,
+  encoding: i64, unicode: i64, first: i64, dw: i64, widths: PdfWidths,
+  // Deferred references use packed values from 65536. ordering is 1-4 for
+  // Adobe Japan1, GB1, CNS1 and Korea1, and 5 for any other collection.
+  widths_ref: i64, ordering: i64,
+  // /W is kept apart from /Widths until the font kind picks one of them.
+  cid_widths: PdfWidths, cid_ref: i64,
+  // changes is a /Differences array with references in it, base_ref the
+  // reference to a /BaseEncoding.
+  changes: [u8], base_ref: i64,
+  // Values that are not small nonnegative integers. bbox is a FontBBox
+  // height, the descriptor's own when bbox_own. The refs are arrays and
+  // number the last value read from another object.
+  dw_fine: bool, dw_real: f64, missing_fine: bool, missing_real: f64,
+  matrix: PdfAffine, matrix_ref: i64, bbox: f64, bbox_ref: i64,
+  bbox_own: bool, bbox_descriptor: f64, bbox_descriptor_ref: i64, number: f64,
+  // The widths of the same boxes and the glyph streams of a Type3 font.
+  // char_box marks a height taken from the glyphs, late one still to take.
+  bbox_wide: f64, bbox_descriptor_wide: f64, procs: Vec<i64>, procs_ref: i64, char_box: bool, late: bool,
+  // References to the names of /Type, /Subtype and /BaseFont.
+  kind_ref: i64, subtype_ref: i64, family_ref: i64,
+  // total is a plain /Count, total_ref a reference to one.
+  total: i64, total_ref: i64,
+  width: i64, height: i64, media: PdfCrop, crop: PdfCrop
+}
+
+fn pdf_kids(b: [u8], at: i64, inout kids: Vec<i64>) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 { return -1; }
+  kids = vec_new::<i64>();
+  let mut p: i64 = at+1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if len(kids)%512 == 0 && stopped() { return -1; }
+    let next: i64 = pdf_dict_skip(b,p);
+    if next < p || next >= len(b) { return -1; }
+    if b[next] == 93 { return next+1; }
+    let r: PdfXrefNumber = pdf_reference(b,next);
+    if r.next <= next {
+      // Not a reference, so not a page or stream.
+      let after: i64 = pdf_dict_unknown(b,next,pdf_dict_uint(b,next));
+      if after <= next || after > len(b) { return -1; }
+      p = after;
+      continue;
+    }
+    if r.next > len(b) || len(kids) >= PDF_XREF_OBJECTS { return -1; }
+    kids = vec_push::<i64>(move kids,r.value);
+    p = r.next;
+  }
+  return -1;
+}
+
+// XObjects are streams, so only references.
+fn pdf_object_bindings(b: [u8], at: i64, inout objects: Vec<PdfBinding>) -> i64 ! alloc {
+  let mut raw: [u8] = alloc(0,0);
+  return pdf_font_bindings(b,at,false,inout objects,inout raw);
+}
+
+// Whether a value, here or by reference, is a dictionary.
+fn pdf_is_map(b: [u8], at: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if at < 0 || at >= len(b) { return false; }
+  if pdf_xref_word(b,at,"<<") { return true; }
+  let key: i64 = pdf_reference(b,at).value;
+  if key <= 0 { return false; }
+  let mut node: PdfNode = pdf_empty_node();
+  return pdf_encoding_object(b,key,11,inout node,inout dir);
+}
+
+fn pdf_resources(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 { return -1; }
+  if node.resources >= 0 {
+    // A repeated key replaces the earlier value.
+    node.bindings = vec_new::<PdfBinding>();
+    node.objects = vec_new::<PdfBinding>();
+    node.states = vec_new::<PdfGState>();
+    node.paints = alloc(0,0);
+    node.faces = alloc(0,0);
+  }
+  if !pdf_xref_word(b,at,"<<") {
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    node.resources = if r.value > 0 { r.value } else { 0 };
+    return if r.value > 0 { r.next } else { pdf_dict_unknown(b,at,pdf_dict_uint(b,at)) };
+  }
+  node.resources = 0;
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") {
+      return key+2;
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let value: i64 = pdf_dict_skip(b,end);
+    if value <= key || value > len(b)-2 { return -1; }
+    if pdf_dict_name(b,key,end,"XObject") {
+      if len(node.objects) != 0 { node.objects = vec_new::<PdfBinding>(); }
+      let next: i64 = pdf_object_bindings(b,value,inout node.objects);
+      if next <= value || next > len(b) { return -1; }
+      p = next;
+    } else if pdf_dict_name(b,key,end,"Font") {
+      if len(node.bindings) != 0 { node.bindings = vec_new::<PdfBinding>(); node.faces = alloc(0,0); }
+      let next: i64 = pdf_font_bindings(b,value,true,inout node.bindings,inout node.faces);
+      if next <= value || next > len(b) { return -1; }
+      p = next;
+    } else if pdf_dict_name(b,key,end,"ExtGState") {
+      if len(node.states) != 0 { node.states = vec_new::<PdfGState>(); }
+      let next: i64 = pdf_state_bindings(b,value,inout node.states);
+      if next <= value || next > len(b) { return -1; }
+      pdf_paint_keep(b,key,end,value,next,inout node.paints);
+      p = next;
+    } else {
+      let next: i64 = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+      if next <= value || next > len(b) { return -1; }
+      pdf_paint_keep(b,key,end,value,next,inout node.paints);
+      p = next;
+    }
+  }
+  return -1;
+}
+
+// Read rectangles while the object's own byte view is live. A decoded
+// ObjStm offset cannot be used against the document's outer byte array.
+// refs has a bit for each side that names a number elsewhere, and 16 when
+// left names the whole array. An empty rectangle is one pdf.js cannot use.
+struct PdfCrop { present: bool, left: i64, bottom: i64, right: i64, top: i64, refs: i64 }
+
+fn pdf_rect(left: i64, bottom: i64, right: i64, top: i64) -> PdfCrop {
+  return PdfCrop { present: true, left: left, bottom: bottom, right: right, top: top, refs: 0 };
+}
+
+fn pdf_no_crop() -> PdfCrop {
+  return PdfCrop { present: false, left: 0, bottom: 0, right: 0, top: 0, refs: 0 };
+}
+
+fn pdf_crop_copy(c: PdfCrop) -> PdfCrop {
+  return PdfCrop { present: c.present, left: c.left, bottom: c.bottom, right: c.right, top: c.top, refs: c.refs };
+}
+
+fn pdf_usable(c: PdfCrop) -> bool {
+  return c.present && c.refs == 0 && c.right > c.left && c.top > c.bottom;
+}
+
+// The page area is the crop box cut to the media box, or the media box when
+// nothing is left. Without a media box pdf.js assumes US Letter.
+fn pdf_effective_crop(c: PdfCrop, media: PdfCrop) -> PdfCrop {
+  let page: PdfCrop = if pdf_usable(media) { pdf_rect(media.left,media.bottom,media.right,media.top) }
+    else { pdf_rect(0,0,612000000000,792000000000) };
+  if !pdf_usable(c) { return page; }
+  let cut: PdfCrop = pdf_rect(
+    if c.left > page.left { c.left } else { page.left },
+    if c.bottom > page.bottom { c.bottom } else { page.bottom },
+    if c.right < page.right { c.right } else { page.right },
+    if c.top < page.top { c.top } else { page.top });
+  return if pdf_usable(cut) { cut } else { page };
+}
+
+// One side in thousandths of the unit of pdf_txt_number. -1 leaves the box unusable.
+fn pdf_side(b: [u8], at: i64, bit: i64, inout refs: i64, inout side: i64) -> i64 {
+  if at < 0 || at >= len(b) || bit < 1 || bit > 8 || refs < 0 || refs > 15 { return -1; }
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  if key.value > 0 {
+    refs = refs+bit;
+    side = key.value;
+    return key.next;
+  }
+  let n: PdfXrefNumber = pdf_txt_number(b,at);
+  if n.next <= at || n.value < -1000000000000 || n.value > 1000000000000 { return -1; }
+  side = n.value*1000;
+  return n.next;
+}
+
+fn pdf_box_sides(b: [u8], at: i64, inout rect: PdfCrop) -> bool {
+  if at < 0 || at >= len(b) || b[at] != 91 { return false; }
+  let mut refs: i64 = 0;
+  let mut left: i64 = 0;
+  let mut bottom: i64 = 0;
+  let mut right: i64 = 0;
+  let mut top: i64 = 0;
+  let x: i64 = pdf_side(b,pdf_dict_skip(b,at+1),1,inout refs,inout left);
+  let y: i64 = pdf_side(b,pdf_dict_skip(b,x),2,inout refs,inout bottom);
+  let w: i64 = pdf_side(b,pdf_dict_skip(b,y),4,inout refs,inout right);
+  let h: i64 = pdf_side(b,pdf_dict_skip(b,w),8,inout refs,inout top);
+  let close: i64 = pdf_dict_skip(b,h);
+  if x < 0 || y < 0 || w < 0 || h < 0 || close < 0 || close >= len(b) || b[close] != 93 { return false; }
+  rect = PdfCrop { present: true, left: left, bottom: bottom, right: right, top: top, refs: refs };
+  if refs == 0 { pdf_box_order(inout rect); }
+  return true;
+}
+
+fn pdf_box_order(inout rect: PdfCrop) -> () {
+  let left: i64 = if rect.left < rect.right { rect.left } else { rect.right };
+  let right: i64 = if rect.left < rect.right { rect.right } else { rect.left };
+  let bottom: i64 = if rect.bottom < rect.top { rect.bottom } else { rect.top };
+  let top: i64 = if rect.bottom < rect.top { rect.top } else { rect.bottom };
+  rect = pdf_rect(left,bottom,right,top);
+}
+
+// Always passes the value: one that is no rectangle leaves an empty one.
+fn pdf_box(b: [u8], at: i64, inout rect: PdfCrop) -> i64 {
+  rect = pdf_rect(0,0,0,0);
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  if key.value > 0 {
+    rect.left = key.value;
+    rect.refs = 16;
+    return key.next;
+  }
+  if !pdf_box_sides(b,at,inout rect) { rect = pdf_rect(0,0,0,0); }
+  return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+}
+
+fn pdf_box_number(b: [u8], key: i64, inout dir: PdfDirectory, inout ok: bool) -> i64 ! alloc {
+  let Some(v) = pdf_image_keyed(b,key,inout dir) else { ok = false; return 0; };
+  let mut refs: i64 = 0;
+  let mut side: i64 = 0;
+  let next: i64 = pdf_side(v,pdf_dict_skip(v,0),1,inout refs,inout side);
+  if next < 0 || refs != 0 { ok = false; }
+  return side;
+}
+
+fn pdf_resolve_box(b: [u8], inout dir: PdfDirectory, inout rect: PdfCrop) -> () ! alloc {
+  if !rect.present || rect.refs == 0 { return; }
+  if rect.refs == 16 {
+    let key: i64 = rect.left;
+    rect = pdf_rect(0,0,0,0);
+    let Some(v) = pdf_image_keyed(b,key,inout dir) else { return; };
+    if !pdf_box_sides(v,pdf_dict_skip(v,0),inout rect) { rect = pdf_rect(0,0,0,0); return; }
+  }
+  let refs: i64 = rect.refs;
+  if refs <= 0 { return; }
+  let mut ok: bool = true;
+  let mut left: i64 = rect.left;
+  let mut bottom: i64 = rect.bottom;
+  let mut right: i64 = rect.right;
+  let mut top: i64 = rect.top;
+  if refs%2 == 1 { left = pdf_box_number(b,left,inout dir,inout ok); }
+  if (refs/2)%2 == 1 { bottom = pdf_box_number(b,bottom,inout dir,inout ok); }
+  if (refs/4)%2 == 1 { right = pdf_box_number(b,right,inout dir,inout ok); }
+  if refs/8 == 1 { top = pdf_box_number(b,top,inout dir,inout ok); }
+  rect = if ok { pdf_rect(left,bottom,right,top) } else { pdf_rect(0,0,0,0) };
+  if ok { pdf_box_order(inout rect); }
+}
+
+// A form's own box, which the integer path clips to only from the origin.
+fn pdf_media_box(b: [u8], at: i64, inout node: PdfNode) -> i64 {
+  if node.width >= 0 { return -1; }
+  let mut rect: PdfCrop = pdf_no_crop();
+  let next: i64 = pdf_box(b,at,inout rect);
+  if next <= at || !pdf_usable(rect) || rect.left != 0 || rect.bottom != 0 { return -1; }
+  node.width = rect.right;
+  node.height = rect.top;
+  return next;
+}
+
+fn pdf_node_kind(b: [u8], at: i64, inout node: PdfNode) -> () {
+  let after: i64 = pdf_dict_name_end(b,at);
+  if pdf_dict_name(b,at,after,"Catalog") { node.kind = 0; }
+  else if pdf_dict_name(b,at,after,"Pages") { node.kind = 1; }
+  else if pdf_dict_name(b,at,after,"Page") { node.kind = 2; }
+  else if pdf_dict_name(b,at,after,"Font") { node.kind = 3; }
+  else if pdf_dict_name(b,at,after,"ExtGState") { node.kind = 4; }
+}
+
+fn pdf_node_subtype(b: [u8], at: i64, inout node: PdfNode) -> () {
+  let after: i64 = pdf_dict_name_end(b,at);
+  if pdf_dict_name(b,at,after,"Type1") || pdf_dict_name(b,at,after,"MMType1") { node.subtype = 1; }
+  else if pdf_dict_name(b,at,after,"Type0") { node.subtype = 2; }
+  else if pdf_dict_name(b,at,after,"CIDFontType0") || pdf_dict_name(b,at,after,"CIDFontType2") { node.subtype = 3; }
+  else if pdf_dict_name(b,at,after,"TrueType") { node.subtype = 4; }
+  else if pdf_dict_name(b,at,after,"Type3") { node.subtype = 5; }
+  else { node.subtype = if after > at { 6 } else { -1 }; }
+}
+
+// Fill in the names that are objects of their own.
+fn pdf_node_names(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> () ! alloc {
+  let keys: [i64; 3] = [node.kind_ref,node.subtype_ref,node.family_ref];
+  for i in 0..3 {
+    if keys[i] <= 0 { continue; }
+    let Some(name) = pdf_image_keyed(b,keys[i],inout dir) else { continue; };
+    let at: i64 = pdf_dict_skip(name,0);
+    if i == 0 { pdf_node_kind(name,at,inout node); }
+    else if i == 1 { pdf_node_subtype(name,at,inout node); }
+    else {
+      let _named: bool = pdf_base_font(name,at,pdf_dict_name_end(name,at),inout node);
+    }
+  }
+}
+
+// A font written in /DescendantFonts itself, the value or its first item.
+fn pdf_first_map(b: [u8], at: i64, inout node: PdfNode) -> () ! alloc {
+  if at < 0 || at >= len(b) { return; }
+  let first: i64 = if b[at] == 91 { pdf_dict_skip(b,at+1) } else { at };
+  if first < 0 || !pdf_xref_word(b,first,"<<") { return; }
+  let end: i64 = pdf_dict_container(b,first);
+  if end <= first || end > len(b) || end-first > PDF_ARRAY_MAX { return; }
+  node.faces = alloc(0,0);
+  arr_append(inout node.faces,b,first,end-first);
+}
+
+fn pdf_node_field(b: [u8], key: i64, count_only: bool, inout node: PdfNode) -> i64 ! alloc {
+  let end: i64 = pdf_dict_name_end(b,key);
+  let at: i64 = pdf_dict_skip(b,end);
+  // Not a name: pdf.js drops the stray token and reads on.
+  if end < 0 { return pdf_dict_stray(b,key); }
+  if at < end || at >= len(b) { return -1; }
+  if pdf_dict_word(b,at,"null") { return at+4; }
+  if pdf_dict_name(b,key,end,"Count") {
+    let n: PdfXrefNumber = pdf_dict_uint(b,at);
+    let after: i64 = pdf_dict_unknown(b,at,n);
+    if after == n.next { node.total = n.value; }
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value > 0 { node.total_ref = r.value; }
+    return after;
+  }
+  if count_only && !pdf_dict_name(b,key,end,"Type") && !pdf_dict_name(b,key,end,"Kids") {
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if pdf_dict_name(b,key,end,"CropBox") { return pdf_box(b,at,inout node.crop); }
+  if pdf_dict_name(b,key,end,"MediaBox") { return pdf_box(b,at,inout node.media); }
+  let contents: bool = pdf_dict_name(b,key,end,"Contents");
+  let children: bool = pdf_dict_name(b,key,end,"Kids");
+  if children || pdf_dict_name(b,key,end,"DescendantFonts") || (contents && b[at] == 91) {
+    node.relation = if children { 1 } else { if contents { 2 } else { 3 } };
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    node.content = r.value;
+    if r.value > 0 { return r.next; }
+    if node.relation == 3 { pdf_first_map(b,at,inout node); }
+    if b[at] == 91 { return pdf_kids(b,at,inout node.kids); }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if pdf_dict_name(b,key,end,"Resources") { return pdf_resources(b,at,inout node); }
+  if pdf_dict_name(b,key,end,"XObject") {
+    if len(node.objects) != 0 { node.objects = vec_new::<PdfBinding>(); }
+    return pdf_object_bindings(b,at,inout node.objects);
+  }
+  if pdf_dict_name(b,key,end,"Font") {
+    let blank: i64 = pdf_state_blank(b,at);
+    if blank > at { return blank; }
+    if pdf_xref_word(b,at,"<<") || pdf_reference(b,at).value > 0 {
+      if len(node.bindings) != 0 { node.bindings = vec_new::<PdfBinding>(); node.faces = alloc(0,0); }
+      return pdf_font_bindings(b,at,true,inout node.bindings,inout node.faces);
+    }
+    // The font and size of an ExtGState dictionary.
+    let state: PdfGState = pdf_state_font(b,at,0);
+    if state.font == -1 || len(node.states) != 0 { return pdf_state_end(b,at); }
+    node.states = vec_push::<PdfGState>(move node.states,move state);
+    return pdf_state_end(b,at);
+  }
+  if pdf_dict_name(b,key,end,"ExtGState") {
+    if len(node.states) != 0 { node.states = vec_new::<PdfGState>(); }
+    let next: i64 = pdf_state_bindings(b,at,inout node.states);
+    pdf_paint_keep(b,key,end,at,next,inout node.paints);
+    return next;
+  }
+  if pdf_dict_name(b,key,end,"ColorSpace") || pdf_dict_name(b,key,end,"Shading") || pdf_dict_name(b,key,end,"Pattern") {
+    let next: i64 = pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+    pdf_paint_keep(b,key,end,at,next,inout node.paints);
+    return next;
+  }
+  if pdf_dict_name(b,key,end,"Pages") || contents {
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    node.content = r.value;
+    node.relation = -1;
+    return if r.value > 0 { r.next } else { pdf_dict_unknown(b,at,pdf_dict_uint(b,at)) };
+  }
+  if pdf_dict_name(b,key,end,"ToUnicode") {
+    if b[at] == 47 {
+      let stop: i64 = pdf_dict_name_end(b,at);
+      node.unicode = pdf_unicode_name(b,at,stop);
+      return stop;
+    }
+    let refnum: PdfXrefNumber = pdf_reference(b,at);
+    node.unicode = refnum.value;
+    return if refnum.value > 0 { refnum.next } else { pdf_dict_unknown(b,at,pdf_dict_uint(b,at)) };
+  }
+  if pdf_dict_name(b,key,end,"FontDescriptor") {
+    // A repeated key replaces the earlier value, as in pdf.js.
+    node.descriptor = 0;
+    node.flags = 0;
+    node.missing = 0;
+    node.missing_fine = false;
+    node.embedded = false;
+    node.bbox_own = false;
+    if b[at] == 60 {
+      let next: i64 = pdf_descriptor(b,at,inout node);
+      if next > at { return next; }
+    } else {
+      let r: PdfXrefNumber = pdf_reference(b,at);
+      if r.value >= 65536 {
+        node.descriptor = r.value;
+        return r.next;
+      }
+    }
+    // Anything else pdf.js reads as no descriptor.
+    node.descriptor = -1;
+    if pdf_dict_word(b,at,"null") { return at+4; }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  // pdf.js reads /W only for a CID font and /Widths only for a simple one,
+  // so both are kept until pdf_resolve_metrics knows the font kind.
+  if pdf_dict_name(b,key,end,"Widths") {
+    if b[at] == 91 {
+      let read: i64 = pdf_widths(b,at,false,inout node.widths);
+      if read > at || stopped() { return read; }
+      node.widths = pdf_no_widths();
+      return pdf_dict_container(b,at);
+    }
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value < 65536 { return pdf_dict_unknown(b,at,pdf_dict_uint(b,at)); }
+    node.widths_ref = r.value;
+    return r.next;
+  }
+  if pdf_dict_name(b,key,end,"W") {
+    if b[at] == 91 {
+      let read: i64 = pdf_widths(b,at,true,inout node.cid_widths);
+      if read > at || stopped() { return read; }
+      node.cid_widths = pdf_no_widths();
+      return pdf_dict_container(b,at);
+    }
+    // Quartz writes a CID font's widths as a separate object.
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value < 65536 { return pdf_dict_unknown(b,at,pdf_dict_uint(b,at)); }
+    node.cid_ref = r.value;
+    return r.next;
+  }
+  if pdf_dict_name(b,key,end,"CIDSystemInfo") {
+    if b[at] == 60 {
+      let next: i64 = pdf_cid_system(b,at,inout node);
+      if next > at { return next; }
+      node.ordering = 5;
+    } else {
+      let r: PdfXrefNumber = pdf_reference(b,at);
+      if r.value >= 65536 {
+        node.ordering = r.value;
+        return r.next;
+      }
+    }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if pdf_dict_name(b,key,end,"CharProcs") {
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value > 0 && r.next > at {
+      node.procs_ref = r.value;
+      return r.next;
+    }
+    if pdf_xref_word(b,at,"<<") { return pdf_type3_procs(b,at,inout node.procs); }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if pdf_dict_name(b,key,end,"FontMatrix") || pdf_dict_name(b,key,end,"FontBBox") {
+    let matrix: bool = pdf_dict_name(b,key,end,"FontMatrix");
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value > 0 && r.next > at {
+      if matrix { node.matrix_ref = r.value; } else { node.bbox_ref = r.value; }
+      return r.next;
+    }
+    let mut six: PdfAffine = pdf_glyph_space();
+    if pdf_reals(b,at,!matrix,inout six) > at {
+      if matrix { node.matrix = move six; } else {
+        node.bbox = f64_abs(six.d-six.b);
+        node.bbox_wide = f64_abs(six.c-six.a);
+      }
+    }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if pdf_dict_name(b,key,end,"FirstChar") || pdf_dict_name(b,key,end,"DW") {
+    let n: PdfXrefNumber = pdf_dict_uint(b,at);
+    let r: PdfXrefNumber = pdf_reference(b,at);
+    if r.value >= 65536 {
+      // Read with the metrics.
+      if pdf_dict_name(b,key,end,"DW") { node.dw = r.value; node.dw_fine = false; }
+      else { node.first = r.value; }
+      return r.next;
+    }
+    if (n.value < 0 || n.value > 65535) && pdf_dict_name(b,key,end,"DW") {
+      // pdf.js rounds /DW up.
+      let real: PdfReal = pdf_real(b,at);
+      if real.next <= at || !pdf_dict_boundary(b,real.next) { return pdf_dict_unknown(b,at,n); }
+      node.dw_fine = true;
+      node.dw_real = f64_ceil(real.value);
+      node.dw = 0;
+      return real.next;
+    }
+    if n.value < 0 || n.value > 65535 { return pdf_dict_unknown(b,at,n); }
+    if pdf_dict_name(b,key,end,"DW") { node.dw = n.value; node.dw_fine = false; }
+    else { node.first = n.value; }
+    return pdf_dict_unknown(b,at,n);
+  }
+  let after: i64 = pdf_dict_name_end(b,at);
+  if pdf_dict_name(b,key,end,"Type") {
+    node.kind_ref = pdf_reference(b,at).value;
+    pdf_node_kind(b,at,inout node);
+  } else if pdf_dict_name(b,key,end,"Subtype") {
+    node.subtype_ref = pdf_reference(b,at).value;
+    pdf_node_subtype(b,at,inout node);
+  } else if pdf_dict_name(b,key,end,"BaseFont") {
+    node.family_ref = pdf_reference(b,at).value;
+    if after > at {
+      let named: bool = pdf_base_font(b,at,after,inout node);
+      if !named { return -1; }
+    }
+  } else if pdf_dict_name(b,key,end,"Encoding") {
+    let read: i64 = pdf_encoding(b,at,inout node);
+    if read > at || stopped() { return read; }
+    node.encoding = 0;
+    node.differences = alloc(2,0);
+  }
+  return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+}
+
+fn pdf_empty_node() -> PdfNode ! alloc {
+  let paints: [u8] = alloc(0,0);
+  let faces: [u8] = alloc(0,0);
+  let changes: [u8] = alloc(0,0);
+  return PdfNode {
+    kind: -1, kids: vec_new::<i64>(), relation: -1, content: -1, resources: -1,
+    bindings: vec_new::<PdfBinding>(), objects: vec_new::<PdfBinding>(), states: vec_new::<PdfGState>(), paints: move paints, faces: move faces, subtype: -1,
+    differences: alloc(0,0), family: 0, family_bare: 0, symbols: 0,
+    descriptor: -1, flags: 0, missing: 0, embedded: false, widths_cid: false,
+    encoding: -1, unicode: -1, first: -1, dw: -1, widths: pdf_no_widths(),
+    widths_ref: -1, ordering: 0, cid_widths: pdf_no_widths(), cid_ref: -1,
+    changes: move changes, base_ref: 0,
+    dw_fine: false, dw_real: 0.0, missing_fine: false, missing_real: 0.0,
+    matrix: pdf_glyph_space(), matrix_ref: 0, bbox: 0.0, bbox_ref: 0,
+    bbox_own: false, bbox_descriptor: 0.0, bbox_descriptor_ref: 0, number: 0.0,
+    bbox_wide: 0.0, bbox_descriptor_wide: 0.0, procs: vec_new::<i64>(), procs_ref: 0, char_box: false, late: false,
+    kind_ref: 0, subtype_ref: 0, family_ref: 0, total: -1, total_ref: 0,
+    width: -1, height: -1, media: pdf_no_crop(), crop: pdf_no_crop()
+  };
+}
+
+// shape: 0 dictionary node, 1 array of references, 2 ExtGState name map,
+// 3 Font name map, 4 the [font size] array of an ExtGState, 6 XObject name map.
+// In an ExtGState, read with shape 5, a dictionary for the /Font array is no
+// font and no size. The root of the page tree, shape 7, has no use for a
+// /Contents beside its /Kids. 0 for any other entry.
+fn pdf_state_map(b: [u8], key: i64, shape: i64, inout node: PdfNode) -> i64 ! alloc {
+  if shape != 5 && shape != 7 { return 0; }
+  let end: i64 = pdf_dict_name_end(b,key);
+  let at: i64 = pdf_dict_skip(b,end);
+  if shape == 7 {
+    if node.relation != 1 || !pdf_dict_name(b,key,end,"Contents") { return 0; }
+    return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  }
+  if end < 0 || at < end || at >= len(b) || !pdf_dict_name(b,key,end,"Font") || !pdf_xref_word(b,at,"<<") { return 0; }
+  if len(node.states) != 0 { return -1; }
+  node.states = vec_push::<PdfGState>(move node.states,pdf_state(0,0,-4,PDF_STATE_ODD));
+  return pdf_state_end(b,at);
+}
+
+fn pdf_node_body(b: [u8], at: i64, count_only: bool, shape: i64) -> Option<PdfNode> ! alloc {
+  if at < 0 || at > len(b)-2 { return None; }
+  let mut node: PdfNode = pdf_empty_node();
+  if (shape >= 2 && shape <= 4) || shape == 6 {
+    let mut close: i64 = -1;
+    if shape == 2 { close = pdf_state_bindings(b,at,inout node.states); }
+    else if shape == 3 { close = pdf_font_bindings(b,at,true,inout node.bindings,inout node.faces); }
+    else if shape == 6 { close = pdf_object_bindings(b,at,inout node.bindings); }
+    else {
+      close = pdf_state_end(b,at);
+      if pdf_state_blank(b,at) <= at {
+        let state: PdfGState = pdf_state_font(b,at,0);
+        if state.font == -1 || len(node.states) != 0 { return None; }
+        node.states = vec_push::<PdfGState>(move node.states,move state);
+      }
+    }
+    if close <= at { return None; }
+    return Some::<PdfNode>(move node);
+  }
+  if shape == 1 {
+    if pdf_kids(b,at,inout node.kids) <= at { return None; }
+    node.relation = 2;
+    if len(node.kids) == 0 { pdf_first_map(b,at,inout node); }
+    return Some::<PdfNode>(move node);
+  }
+  if !pdf_xref_word(b,at,"<<") { return None; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return None; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return None; }
+    if pdf_xref_word(b,key,">>") { return Some::<PdfNode>(move node); }
+    let mut next: i64 = pdf_state_map(b,key,shape,inout node);
+    if next == 0 { next = pdf_node_field(b,key,count_only,inout node); }
+    if next <= key || next > len(b) { return None; }
+    p = next;
+  }
+  return None;
+}
+
+
+// An object stream may leave blanks before a member.
+fn pdf_node_member(b: [u8], count_only: bool, shape: i64) -> Option<PdfNode> ! alloc {
+  return pdf_node_body(b,pdf_dict_skip(b,0),count_only,shape);
+}
+
+fn pdf_node(b: [u8], key: i64, inout dir: PdfDirectory) -> Option<PdfNode> ! alloc {
+  return pdf_read_node(b,key,false,0,inout dir);
+}
+
+fn pdf_read_node(b: [u8], key: i64, count_only: bool, shape: i64, inout dir: PdfDirectory) -> Option<PdfNode> ! alloc {
+  let Some(read) = pdf_node_object(b,key,count_only,shape,inout dir) else { return None; };
+  let mut node: PdfNode = move read;
+  pdf_node_names(b,inout node,inout dir);
+  return Some::<PdfNode>(move node);
+}
+
+fn pdf_node_object(b: [u8], key: i64, count_only: bool, shape: i64, inout dir: PdfDirectory) -> Option<PdfNode> ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return None; };
+  if row.slot == 0 {
+    let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+    let Some(header) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return None; };
+    if pdf_ref_number(header.id,header.generation) != key { return None; }
+    return pdf_node_body(b,pdf_dict_skip(b,header.next),count_only,shape);
+  }
+  let pos: i64 = pdf_cache_object(b,row.field,inout dir);
+  if pos < 0 || pos >= len(dir.objects) { return None; }
+  let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
+  let slot: i64 = i64(row.slot)-1;
+  if slot < 0 || slot >= len(obj.table.entries) { return None; }
+  let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
+  if r.id != row.id || r.begin < 0 || r.end <= r.begin { return None; }
+  if obj.base >= 0 {
+    if obj.base > len(b) || r.end > len(b)-obj.base { return None; }
+    return pdf_node_member(subview(b,obj.base+r.begin,obj.base+r.end),count_only,shape);
+  }
+  if r.end > len(obj.payload.bytes) { return None; }
+  return pdf_node_member(subview(obj.payload.bytes,r.begin,r.end),count_only,shape);
+}
+
+// A text stream with its referenced filters and parameters filled in.
+fn pdf_text_stream(b: [u8], field: i64, inout dir: PdfDirectory) -> Option<PdfDictionary> ! alloc {
+  let Some(found) = pdf_dictionary(b,field) else { return None; };
+  let mut d: PdfDictionary = move found;
+  pdf_stream_values(b,inout dir,inout d);
+  return Some::<PdfDictionary>(move d);
+}
+
+fn pdf_stream_values(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.filter_at >= 0 { pdf_image_filters(b,inout dir,inout d); }
+  if d.decode_parms >= 0 { pdf_image_bind_params(b,inout dir,inout d); }
+}
+
+// Page and form content. pdf.js shows what the finished blocks of a broken
+// Flate stream hold. In page content, tail, it also reads two zero bytes past
+// the end, which may finish the last block.
+fn pdf_text_content(b: [u8], d: PdfDictionary, data: [u8], cap: i64, tail: bool, inout spare: i64) -> Option<PdfInflated> ! alloc {
+  match pdf_stream_content(b,d,data,cap,inout spare) {
+    Some(value) => { return Some::<PdfInflated>(move value); }
+    None => {}
+  }
+  if (d.filter != 1 && d.chain != 3) || stopped() { return None; }
+  let parms: ref [u8] = if len(d.params) > 0 { d.params } else { b };
+  let own: i64 = pdf_chain_parms(parms,d.decode_parms,0);
+  if own >= 0 {
+    let Some(spec) = pdf_predictor(parms,own) else { return None; };
+    if spec.mode != 1 { return None; }
+  }
+  let mut end: i64 = 0;
+  if tail && len(data) < PDF_ARRAY_MAX-2 {
+    let mut longer: [u8] = alloc(0,0);
+    arr_append(inout longer,data,0,len(data));
+    arr_push(inout longer,0);
+    arr_push(inout longer,0);
+    let read: Option<PdfInflated> = pdf_flate_end(longer,cap,inout end);
+    if end < -1 { return None; }
+    return read;
+  }
+  let read: Option<PdfInflated> = pdf_flate_end(data,cap,inout end);
+  if end != -1 { return None; }
+  return read;
+}
+
+// Whether a stream that could not be read is damaged, not over a limit.
+fn pdf_damaged(d: PdfDictionary, data: [u8], cap: i64) -> bool ! alloc {
+  if stopped() || cap <= 0 { return false; }
+  // A raw DEFLATE length/distance pair can emit up to 258 bytes from two bits.
+  if len(data) <= cap/1032 { return true; }
+  if d.filter != 1 && d.chain != 3 { return false; }
+  let mut end: i64 = 0;
+  let read: Option<PdfInflated> = pdf_flate_end(data,cap,inout end);
+  return end == -1;
+}
+
+fn pdf_stream_content(b: [u8], d: PdfDictionary, data: [u8], cap: i64, inout spare: i64) -> Option<PdfInflated> ! alloc {
+  let parms: ref [u8] = if len(d.params) > 0 { d.params } else { b };
+  if d.chain > 0 { return pdf_chain(parms,d,data,cap,inout spare); }
+  return pdf_flate_predictor(parms,pdf_chain_parms(parms,d.decode_parms,0),data,cap);
+}
+
+// Text streams also accept the filter chains described by d.chain.
+fn pdf_text_size(b: [u8], dir: PdfDirectory, d: PdfDictionary) -> i64 {
+  if d.filter == 2 && d.chain > 0 { return pdf_encoded_size(b,dir,d); }
+  return pdf_resolved_size(b,dir,d);
+}
+
+fn pdf_text_lzw(b: [u8], at: i64, data: [u8], cap: i64) -> Option<PdfInflated> ! alloc {
+  let empty: [u8] = alloc(0,0);
+  let Some(spec) = pdf_predictor(b,at) else { return None; };
+  if spec.mode == 0 { return Some::<PdfInflated>(PdfInflated { bytes: move empty }); }
+  if spec.row < 1 || cap < 0 { return None; }
+  let max: i64 = if cap > PDF_ARRAY_MAX { PDF_ARRAY_MAX } else { cap };
+  if spec.row > max { return None; }
+  let limit: i64 = if spec.mode >= 10 { max+max/spec.row } else { max };
+  let Some(decoded) = pdf_lzw(data,limit,spec.early) else { return None; };
+  return pdf_unpredict(move decoded,spec,cap,false,empty,false);
+}
+
+// The nth DecodeParms value, -1 when that filter has none.
+fn pdf_chain_parms(b: [u8], at: i64, nth: i64) -> i64 {
+  if at < 0 || at >= len(b)-1 { return -1; }
+  if b[at] != 91 { return if nth == 0 && pdf_xref_word(b,at,"<<") { at } else { -1 }; }
+  let mut p: i64 = at+1;
+  for i in 0..9
+    invariant at < p && p <= len(b)
+  {
+    let value: i64 = pdf_dict_skip(b,p);
+    if value < p || value >= len(b)-1 || b[value] == 93 { return -1; }
+    if i == nth { return if pdf_xref_word(b,value,"<<") { value } else { -1 }; }
+    let end: i64 = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+    if end <= value || end > len(b) { return -1; }
+    p = end;
+  }
+  return -1;
+}
+
+// Every step but the last takes what it wrote from spare. The caller charges
+// the last one.
+fn pdf_chain(b: [u8], d: PdfDictionary, data: [u8], cap: i64, inout spare: i64) -> Option<PdfInflated> ! alloc {
+  if d.chain <= 0 { return None; }
+  let empty: [u8] = alloc(0,0);
+  let mut held: PdfInflated = PdfInflated { bytes: move empty };
+  let mut code: i64 = d.chain;
+  for i in 0..9
+  {
+    if code <= 0 { return Some::<PdfInflated>(move held); }
+    let step: i64 = code%8;
+    code = code/8;
+    let max: i64 = if code == 0 && cap < spare { cap } else if spare < PDF_CONTENT_MAX { spare } else { PDF_CONTENT_MAX };
+    if max < 0 { return None; }
+    let source: ref [u8] = if i == 0 { data } else { held.bytes };
+    if step == 3 {
+      let Some(value) = pdf_flate_predictor(b,pdf_chain_parms(b,d.decode_parms,i),source,max) else { return None; };
+      held = move value;
+    } else if step == 4 {
+      let Some(value) = pdf_text_lzw(b,pdf_chain_parms(b,d.decode_parms,i),source,max) else { return None; };
+      held = move value;
+    } else if step == 5 {
+      let Some(value) = pdf_run_length(source,max) else { return None; };
+      held = move value;
+    } else if step == 6 {
+      if len(source) > max { return None; }
+      if i == 0 {
+        let mut copy: [u8] = alloc(0,0);
+        arr_append(inout copy,source,0,len(source));
+        held = PdfInflated { bytes: move copy };
+      }
+    } else if step == 1 {
+      let Some(value) = pdf_ascii85(source,max) else { return None; };
+      held = move value;
+    } else {
+      let Some(value) = pdf_ascii_hex(source,max) else { return None; };
+      held = move value;
+    }
+    if code > 0 {
+      if len(held.bytes) > spare { return None; }
+      spare = spare-len(held.bytes);
+    }
+  }
+  return None;
+}
+
+// A final group of n characters holds n-1 bytes. Out-of-range characters keep
+// the low 32 bits, as in pdf.js.
+fn pdf_ascii85(data: [u8], cap: i64) -> Option<PdfInflated> ! alloc {
+  if cap < 0 { return None; }
+  let mut out: [u8] = alloc(0,0);
+  let mut group: i64 = 0;
+  let mut count: i64 = 0;
+  for i in 0..len(data)
+    invariant 0 <= count && count <= 4
+    invariant 0 <= group && group <= 1099511627776
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    let c: i64 = i64(data[i]);
+    if c == 32 || c == 9 || c == 10 || c == 13 { continue; }
+    if c == 126 { break; }
+    if len(out) > cap-4 { return None; }
+    if count == 0 && c == 122 {
+      for k in 0..4 { arr_push(inout out,0); }
+      continue;
+    }
+    group = (85*group+c+4294967263)%4294967296;
+    count = count+1;
+    if count == 5 {
+      pdf_word_bytes(group,4,inout out);
+      group = 0;
+      count = 0;
+    }
+  }
+  if count > 1 {
+    if len(out) > cap-4 { return None; }
+    for k in count..5
+      invariant 0 <= group && group <= 1099511627776
+    { group = (85*group+84)%4294967296; }
+    pdf_word_bytes(group,count-1,inout out);
+  }
+  return Some::<PdfInflated>(PdfInflated { bytes: move out });
+}
+
+fn pdf_word_bytes(v: i64, n: i64, inout out: [u8]) -> () ! alloc
+  requires 0 <= v && v <= 1099511627776
+{
+  if n > 0 { arr_push(inout out,(v/16777216)%256); }
+  if n > 1 { arr_push(inout out,(v/65536)%256); }
+  if n > 2 { arr_push(inout out,(v/256)%256); }
+  if n > 3 { arr_push(inout out,v%256); }
+}
+
+fn pdf_ascii_hex(data: [u8], cap: i64) -> Option<PdfInflated> ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut high: i64 = -1;
+  let mut closed: bool = false;
+  for i in 0..len(data)
+    invariant -1 <= high && high <= 15
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    let c: i64 = i64(data[i]);
+    if c == 62 { closed = true; break; }
+    let digit: i64 = if c >= 48 && c <= 57 { c-48 } else if c >= 65 && c <= 70 { c-55 } else if c >= 97 && c <= 102 { c-87 } else { -1 };
+    if digit < 0 { continue; }
+    if high < 0 { high = digit; continue; }
+    if len(out) >= cap { return None; }
+    arr_push(inout out,16*high+digit);
+    high = -1;
+  }
+  if high >= 0 && closed {
+    if len(out) >= cap { return None; }
+    arr_push(inout out,16*high);
+  }
+  return Some::<PdfInflated>(PdfInflated { bytes: move out });
+}
+
+// Empty streams consume no decoded bytes. Charge their input once and
+// preserve the separator on later references without decoding them again.
+fn pdf_remember_empty(key: i64, n: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if n < 0 || n > dir.remaining || len(dir.empty_contents) >= PDF_XREF_OBJECTS { return false; }
+  dir.remaining = dir.remaining-n;
+  return set_insert::<i64>(inout dir.empty_contents,key);
+}
+
+fn pdf_stream_dict(b: [u8], row: PdfXrefEntry, dir: PdfDirectory) -> Option<PdfDictionary> ! alloc {
+  if row.slot != 0 { return None; }
+  return pdf_dictionary_with_repair(b,row.field,dir.repaired_data,dir.repaired_length,false);
+}
+
+fn pdf_is_stream(b: [u8], row: PdfXrefEntry) -> bool {
+  if row.slot != 0 { return false; }
+  let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return true; };
+  let at: i64 = pdf_dict_skip(b,h.next);
+  if at < 0 || !pdf_xref_word(b,at,"<<") { return false; }
+  return pdf_dict_word(b,pdf_dict_skip(b,pdf_dict_container(b,at)),"stream");
+}
+
+// A Contents array shares one text state, including BT/ET across streams.
+// Single streams are parsed in place. For arrays, bound the combined bytes
+// before decoding each component and insert a token separator at the join.
+fn pdf_page_content(adobe: [u8], b: [u8], inout node: PdfNode, layout: PdfLayout, budget: i64,
+                    inout fonts: PdfFonts,
+                    inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+  let total: i64 = if node.content > 0 { 1 } else { len(node.kids) };
+  if total > PDF_XREF_OBJECTS { return None; }
+  let mut joined: [u8] = alloc(0,0);
+  for i in 0..total {
+    if i >= total { break; }
+    if stopped() || len(joined) > PDF_CONTENT_MAX { return None; }
+    let mut key: i64 = node.content;
+    if key <= 0 {
+      if i >= len(node.kids) { return None; }
+      key = vec_get::<i64>(node.kids,i);
+    }
+    if i != 0 {
+      if len(joined) >= PDF_CONTENT_MAX { return None; }
+      arr_push(inout joined,10);
+    }
+    if set_contains::<i64>(dir.empty_contents,key) { continue; }
+    // pdf.js passes over an absent object and one that is not a stream.
+    let Some(row) = pdf_lookup(b,dir,key) else { continue; };
+    let Some(found) = pdf_stream_dict(b,row,dir) else {
+      if pdf_is_stream(b,row) || stopped() { return None; }
+      continue;
+    };
+    let mut d: PdfDictionary = move found;
+    if pdf_ref_number(d.id,d.generation) != key { return None; }
+    pdf_stream_values(b,inout dir,inout d);
+    let n: i64 = pdf_text_size(b,dir,d);
+    let p: i64 = d.data;
+    if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return None; }
+    let data: ref [u8] = subview(b,p,p+n);
+    let room: i64 = PDF_CONTENT_MAX-len(joined);
+    let cap: i64 = if dir.remaining < room { dir.remaining } else { room };
+    // Recovery already checked this Flate stream and reserved its bytes.
+    if p == dir.repaired_data && !dir.repair_used {
+      dir.repair_used = true;
+      let bytes: [u8] = replace(inout dir.repaired_bytes,alloc(0,0));
+      if len(bytes) > room { return None; }
+      if len(bytes) == 0 {
+        if !pdf_remember_empty(key,n,inout dir) { return None; }
+        continue;
+      }
+      if total == 1 { return pdf_content(adobe,bytes,layout,budget,b,inout fonts,inout dir); }
+      arr_append(inout joined,bytes,0,len(bytes));
+    } else if d.filter == 0 {
+      if n > cap || n > dir.remaining || len(data) > PDF_CONTENT_MAX-len(joined) { return None; }
+      if n == 0 {
+        if !pdf_remember_empty(key,0,inout dir) { return None; }
+        continue;
+      }
+      dir.remaining = dir.remaining-n;
+      if total == 1 { return pdf_content(adobe,data,layout,budget,b,inout fonts,inout dir); }
+      arr_append(inout joined,data,0,len(data));
+    } else {
+      let mut spare: i64 = dir.remaining;
+      let Some(decoded) = pdf_text_content(b,d,data,cap,true,inout spare) else {
+        // pdf.js leaves out a broken stream, whether it is one of several or
+        // the only one.
+        if !pdf_damaged(d,data,cap) { return None; }
+        if !pdf_remember_empty(key,n,inout dir) { return None; }
+        continue;
+      };
+      dir.remaining = spare;
+      if len(decoded.bytes) > dir.remaining || len(decoded.bytes) > PDF_CONTENT_MAX-len(joined) { return None; }
+      if len(decoded.bytes) == 0 {
+        if !pdf_remember_empty(key,n,inout dir) { return None; }
+        continue;
+      }
+      dir.remaining = dir.remaining-len(decoded.bytes);
+      if total == 1 { return pdf_content(adobe,decoded.bytes,layout,budget,b,inout fonts,inout dir); }
+      arr_append(inout joined,decoded.bytes,0,len(decoded.bytes));
+    }
+  }
+  return pdf_content(adobe,joined,layout,budget,b,inout fonts,inout dir);
+}
+
+// A whole subtree inherits one numeric rectangle. Keep only its index
+// on the traversal stack, even when a Pages node has many children.
+struct PdfStep { key: i64, name: i64, media: i64, crop: i64 }
+
+fn pdf_top(stack: Vec<PdfStep>) -> PdfStep
+  requires len(stack) > 0
+{
+  let s: ref PdfStep = vec_get::<PdfStep>(stack,len(stack)-1);
+  return PdfStep { key: s.key, name: s.name, media: s.media, crop: s.crop };
+}
+
+pub struct PdfPages {
+  text_bytes: i64,
+  body: Body, count: i64, images: Vec<Count>,
+  order: Vec<i64>, texts: Vec<PdfText>, pictures: Vec<PdfDictionary>,
+  // The decrypted copy the picture offsets point into, empty for a plain file.
+  clear: [u8]
+}
+
+// Queue the children of a Pages node, the first one on top.
+fn pdf_tree_kids(b: [u8], s: PdfStep, name: i64, inout node: PdfNode, inout dir: PdfDirectory,
+                 inout stack: Vec<PdfStep>, inout crops: Vec<PdfCrop>) -> bool ! alloc {
+  if node.content > 0 {
+    let Some(list) = pdf_read_node(b,node.content,false,1,inout dir) else { return false; };
+    let mut wrapper: PdfNode = move list;
+    let children: Vec<i64> = replace(inout wrapper.kids,vec_new::<i64>());
+    node.kids = move children;
+  }
+  if len(node.kids) > PDF_XREF_OBJECTS-len(stack) || len(crops) >= PDF_XREF_OBJECTS-1 { return false; }
+  let mut media: i64 = s.media;
+  if node.media.present {
+    media = len(crops);
+    let rect: PdfCrop = replace(inout node.media,pdf_no_crop());
+    crops = vec_push::<PdfCrop>(move crops,move rect);
+  }
+  let mut inherited: i64 = s.crop;
+  if node.crop.present {
+    inherited = len(crops);
+    let rect: PdfCrop = replace(inout node.crop,pdf_no_crop());
+    crops = vec_push::<PdfCrop>(move crops,move rect);
+  }
+  for j in 0..len(node.kids) {
+    if (j%512 == 0 && stopped()) || len(stack) >= PDF_XREF_OBJECTS { return false; }
+    let key: i64 = vec_get::<i64>(node.kids,len(node.kids)-1-j);
+    stack = vec_push::<PdfStep>(move stack,PdfStep { key: key, name: name, media: media, crop: inherited });
+  }
+  return true;
+}
+
+// Inherit the boxes, clip the crop box and return the media box.
+fn pdf_page_boxes(s: PdfStep, crops: Vec<PdfCrop>, inout node: PdfNode) -> PdfCrop ! alloc {
+  if !node.media.present && s.media >= 0 && s.media < len(crops) {
+    node.media = pdf_crop_copy(vec_get::<PdfCrop>(crops,s.media));
+  }
+  if !node.crop.present && s.crop >= 0 && s.crop < len(crops) {
+    node.crop = pdf_crop_copy(vec_get::<PdfCrop>(crops,s.crop));
+  }
+  let whole: PdfCrop = pdf_effective_crop(pdf_no_crop(),node.media);
+  node.crop = pdf_effective_crop(node.crop,whole);
+  return whole;
+}
+
+// A Contents reference to anything but a stream may list several.
+fn pdf_page_list(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  if node.content <= 0 { return true; }
+  match pdf_lookup(b,dir,node.content) {
+    Some(entry) => {
+      if entry.slot == 0 {
+        let id: PdfXrefNumber = pdf_dict_uint(b,entry.field);
+        let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return false; };
+        let body: i64 = pdf_dict_skip(b,h.next);
+        if body < 0 || body >= len(b) { return false; }
+        if b[body] != 91 { return true; }
+      }
+    }
+    None => {}
+  }
+  match pdf_read_node(b,node.content,false,1,inout dir) {
+    Some(list) => {
+      let mut wrapper: PdfNode = move list;
+      let children: Vec<i64> = replace(inout wrapper.kids,vec_new::<i64>());
+      node.kids = move children;
+    }
+    // Neither an array nor a stream: the page is blank.
+    None => { if stopped() { return false; } }
+  }
+  node.content = -1;
+  node.relation = 2;
+  return true;
+}
+
+// Keep one copy per shared stream while OCR runs. Text-only documents
+// go straight to the chunker, without crossing the JS boundary per page.
+fn pdf_tree_waiting(count: i64, budget: i64, truncated: bool, text_bytes: i64, take order: Vec<i64>,
+                    take texts: Vec<PdfText>, take pictures: Vec<PdfDictionary>) -> Option<PdfPages> ! alloc {
+  let chunks: Vec<crate::chunker::Draft> = vec_new::<crate::chunker::Draft>();
+  let mut pending: Body = cap(move chunks,budget);
+  if truncated {
+    pending.dropped = true;
+    pending.first = usize(len(order));
+    pending.last = pending.first;
+  }
+  let plain: [u8] = alloc(0,0);
+  return Some::<PdfPages>(PdfPages {
+    text_bytes: text_bytes, body: move pending, count: count, images: vec_new::<Count>(),
+    order: move order, texts: move texts, pictures: move pictures, clear: move plain
+  });
+}
+
+fn pdf_tree_ready(count: i64, pages: i64, limit: i64, budget: i64, truncated: bool, order: Vec<i64>,
+                  texts: Vec<PdfText>, take images: Vec<Count>) -> Option<PdfPages> ! alloc
+  requires 2 <= limit && limit <= 10000000
+  requires len(order) <= PDF_XREF_OBJECTS
+{
+  let mut chunks: Vec<crate::chunker::Draft> = vec_new::<crate::chunker::Draft>();
+  for i in 0..len(order) {
+    let pos: i64 = vec_get::<i64>(order,i);
+    if stopped() || pos < 0 || pos >= len(texts) { return None; }
+    let text: ref PdfText = vec_get::<PdfText>(texts,pos);
+    let loc: crate::chunker::Loc = crate::chunker::Loc::Page(usize(i+1));
+    chunks = crate::chunker::extend(move chunks,text.text,limit,loc,None);
+  }
+  let mut body: Body = cap(move chunks,budget);
+  let wanted: i64 = if pages < count { pages } else { count };
+  if (truncated || wanted > len(order)) && wanted >= len(order) && wanted <= PDF_XREF_OBJECTS {
+    if !body.dropped {
+      if truncated { body.first = usize(len(order)); }
+      else { body.first = usize(len(order)+1); }
+    }
+    body.last = usize(wanted);
+    body.dropped = true;
+  }
+  let plain: [u8] = alloc(0,0);
+  return Some::<PdfPages>(PdfPages {
+    text_bytes: 0, body: move body, count: count, images: move images,
+    order: vec_new::<i64>(), texts: vec_new::<PdfText>(), pictures: vec_new::<PdfDictionary>(), clear: move plain
+  });
+}
+
+fn pdf_tree(adobe: [u8], b: [u8], root: i64, pages: i64, limit: i64, budget: i64, minimum: i64, inout dir: PdfDirectory) -> Option<PdfPages> ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  let Some(catalog) = pdf_node(b,root,inout dir) else { return None; };
+  if catalog.content <= 0 { return None; }
+  let mut stack: Vec<PdfStep> = vec_new::<PdfStep>();
+  let mut crops: Vec<PdfCrop> = vec_new::<PdfCrop>();
+  stack = vec_push::<PdfStep>(move stack,PdfStep { key: catalog.content, name: -1, media: -1, crop: -1 });
+  let mut visited: HashSet<i64> = set_new::<i64>();
+  let mut images: Vec<Count> = vec_new::<Count>();
+  let mut order: Vec<i64> = vec_new::<i64>();
+  let mut needs_ocr: bool = false;
+  let mut text_bytes: i64 = 0;
+  let mut texts: Vec<PdfText> = vec_new::<PdfText>();
+  let mut shared: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut left: i64 = budget;
+  let mut truncated: bool = false;
+  let mut count: i64 = 0;
+  // pdf.js reads as many pages as the first /Count says, whatever follows.
+  let mut total: i64 = -1;
+  let mut maps: Vec<PdfCMap> = vec_new::<PdfCMap>();
+  maps = vec_push::<PdfCMap>(move maps,pdf_cmap_empty());
+  let mut fonts: PdfFonts = PdfFonts {
+    maps: move maps, unicode: map_new::<i64,i64>(),
+    metrics: vec_new::<PdfMetrics>(), descendants: map_new::<i64,i64>(),
+    indices: map_new::<i64,i64>(), faces: vec_new::<PdfFont>(),
+    names: map_new::<i64,i64>(), bindings: map_new::<i64,i64>(),
+    resources: vec_new::<PdfResources>(), indirect: map_new::<i64,i64>(),
+    states: map_new::<i64,i64>(), styles: vec_new::<PdfGState>(), late: vec_new::<PdfLateFace>()
+  };
+  for i in 0..PDF_XREF_OBJECTS {
+    if total > 0 && count >= total { vec_truncate::<PdfStep>(inout stack,0); }
+    if len(stack) == 0 { break; }
+    if stopped() || len(visited) >= PDF_XREF_OBJECTS { return None; }
+    let s: PdfStep = pdf_top(stack);
+    let last: i64 = len(stack)-1;
+    vec_truncate::<PdfStep>(inout stack,last);
+    let fresh: bool = set_insert::<i64>(inout visited,s.key);
+    let count_only: bool = count >= pages || left <= 0;
+    let shape: i64 = if i == 0 { 7 } else { 0 };
+    let Some(raw) = pdf_read_node(b,s.key,count_only,shape,inout dir) else { return None; };
+    let mut node: PdfNode = move raw;
+    // Count every leaf, but never decode resources or streams beyond the
+    // requested prefix. Finish the crossing page for chunk-level truncation.
+    // A page may be listed twice, a branch that comes back is a loop.
+    // The root is a branch when it has /Kids, whatever it is called.
+    let leaf: bool = (i > 0 && node.kind == 2) || node.relation != 1;
+    if !fresh && !leaf { return None; }
+    if i == 0 && !leaf {
+      total = node.total;
+      if node.total_ref > 0 {
+        match pdf_image_keyed(b,node.total_ref,inout dir) {
+          Some(v) => {
+            let n: PdfXrefNumber = pdf_dict_uint(v,pdf_dict_skip(v,0));
+            if n.next > 0 { total = n.value; }
+          }
+          None => {}
+        }
+      }
+    }
+    if leaf && count_only {
+      if count >= PDF_XREF_OBJECTS { return None; }
+      count = count+1;
+      continue;
+    }
+    let mut name: i64 = s.name;
+    if leaf && name < 0 && node.resources < 0 { node.resources = 0; }
+    if node.resources >= 0 {
+      name = pdf_prepare_fonts(adobe,b,inout node,inout dir,inout fonts);
+      if name < 0 { return None; }
+    }
+    pdf_resolve_box(b,inout dir,inout node.media);
+    pdf_resolve_box(b,inout dir,inout node.crop);
+    if !leaf {
+      let grown: bool = pdf_tree_kids(b,s,name,inout node,inout dir,inout stack,inout crops);
+      if !grown { return None; }
+    } else {
+      if name < 0 || name >= len(fonts.resources) { return None; }
+      if count < 0 || count >= pages || count >= PDF_XREF_OBJECTS || left < 0 { return None; }
+      let whole: PdfCrop = pdf_page_boxes(s,crops,inout node);
+      let width: i64 = whole.right;
+      let height: i64 = whole.top;
+      // Resolve indirect arrays before choosing the cache key. Different
+      // one-element wrappers can all reference the same large stream.
+      let array_key: i64 = node.content;
+      let listed: bool = pdf_page_list(b,inout node,inout dir);
+      if !listed { return None; }
+      let mut content: i64 = if array_key > 0 { array_key } else { s.key };
+      if node.relation == 2 && len(node.kids) == 1 { content = vec_get::<i64>(node.kids,0); }
+      let mut pos: i64 = -1;
+      match map_get::<i64,i64>(shared,content) {
+        Some(prev) => {
+          if prev < 0 || prev >= len(texts) { return None; }
+          let cached: ref PdfText = vec_get::<PdfText>(texts,prev);
+          if cached.width == width && cached.height == height &&
+             cached.left == node.crop.left && cached.bottom == node.crop.bottom &&
+             cached.right == node.crop.right && cached.top == node.crop.top &&
+             pdf_same_resources(fonts,cached.name,name) { pos = prev; }
+        }
+        None => {}
+      }
+      if pos < 0 {
+        if len(texts) >= PDF_XREF_OBJECTS || len(shared) >= PDF_XREF_OBJECTS { return None; }
+        pos = len(texts);
+        let crop: PdfCrop = replace(inout node.crop,pdf_no_crop());
+        let layout: PdfLayout = PdfLayout { name: name, width: width, height: height, crop: move crop };
+        let Some(t) = pdf_page_content(adobe,b,inout node,layout,PDF_TEXT_WINDOW,inout fonts,inout dir) else { return None; };
+        // Count a shared stream toward external memory only when first stored.
+        if text_bytes > 9223372036854775807-len(t.text) { return None; }
+        text_bytes = text_bytes+len(t.text);
+        texts = vec_push::<PdfText>(move texts,move t);
+        shared = map_insert::<i64,i64>(move shared,content,pos);
+      }
+      if pos < 0 || pos >= len(texts) { return None; }
+      let text: ref PdfText = vec_get::<PdfText>(texts,pos);
+      if text.chars < 0 || text.chars > PDF_TEXT_WINDOW || len(order) >= PDF_XREF_OBJECTS { return None; }
+      truncated = text.truncated;
+      left = if truncated { 0 } else { left-text.chars };
+      count = count+1;
+      order = vec_push::<i64>(move order,pos);
+      if len(text.images) > 0 {
+        if len(images) >= PDF_XREF_OBJECTS { return None; }
+        if crate::pdf::scanned(text.text,minimum) { needs_ocr = true; }
+        images = vec_push::<Count>(move images,Count { page: count, count: len(text.images) });
+      }
+    }
+  }
+  if len(stack) != 0 || count == 0 || len(order) > PDF_XREF_OBJECTS || stopped() { return None; }
+  if needs_ocr {
+    let pictures: Vec<PdfDictionary> = replace(inout dir.pictures,vec_new::<PdfDictionary>());
+    return pdf_tree_waiting(count,budget,truncated,text_bytes,move order,move texts,move pictures);
+  }
+  return pdf_tree_ready(count,pages,limit,budget,truncated,order,texts,move images);
+}
+
+// Only classify inputs that cannot contain even one complete indirect
+// object. A damaged xref can be recoverable, so it is not an open error.
+pub fn pdf_failure(bytes: [u8]) -> i64 {
+  if len(bytes) == 0 { return 1; }
+  if len(bytes) > 1024 { return 0; }
+  for i in 0..len(bytes) {
+    if bytes[i] == 111 && pdf_xref_word(bytes,i,"obj") { return 0; }
+  }
+  return 2;
+}
+
+// As in pdf.js, offsets count from the header, which may come after other bytes.
+fn pdf_read_pages(adobe: [u8], bytes: [u8], limit: i64, budget: i64, pages: i64, minimum: i64, inout reason: i64) -> Option<PdfPages> ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  if len(bytes) > 104857600 || stopped() { return None; }
+  if pdf_xref_word(bytes,0,"%PDF-") { return pdf_read_header(adobe,bytes,limit,budget,pages,minimum,inout reason); }
+  for i in 1..1024 {
+    if i >= len(bytes) { return None; }
+    if bytes[i] == 37 && pdf_xref_word(bytes,i,"%PDF-") {
+      let mut rest: [u8] = alloc(0,0);
+      arr_append(inout rest,bytes,i,len(bytes)-i);
+      let Some(read) = pdf_read_header(adobe,rest,limit,budget,pages,minimum,inout reason) else { return None; };
+      let mut out: PdfPages = move read;
+      if len(out.pictures) > 0 && len(out.clear) == 0 { out.clear = move rest; }
+      return Some::<PdfPages>(move out);
+    }
+  }
+  return None;
+}
+
+fn pdf_read_header(adobe: [u8], bytes: [u8], limit: i64, budget: i64, pages: i64, minimum: i64, inout reason: i64) -> Option<PdfPages> ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  // Preserve the sequential reader for plain text documents in object order.
+  if pdf_xref_word(bytes,8,"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count ") {
+    match read_pdf(bytes,limit,budget,pages) {
+      Some(doc) => {
+        let mut old: Pdf = move doc;
+        let n: i64 = old.count;
+        let plain: [u8] = alloc(0,0);
+        return Some::<PdfPages>(PdfPages {
+          text_bytes: 0, body: move old.body, count: n, images: vec_new::<Count>(),
+          order: vec_new::<i64>(), texts: vec_new::<PdfText>(), pictures: vec_new::<PdfDictionary>(), clear: move plain
+        });
+      }
+      None => {}
+    }
+  }
+  let mut kind: i64 = 0;
+  match pdf_read_from(adobe,bytes,limit,budget,pages,minimum,false,inout kind) {
+    Some(read) => { return Some::<PdfPages>(move read); }
+    None => {}
+  }
+  if kind == 3 || stopped() {
+    reason = kind;
+    return None;
+  }
+  // As in pdf.js, a document that fails is read once more from the objects
+  // found in the file instead of its own tables.
+  let mut again: i64 = 0;
+  let read: Option<PdfPages> = pdf_read_from(adobe,bytes,limit,budget,pages,minimum,true,inout again);
+  reason = if again == 3 { 3 } else { kind };
+  return read;
+}
+
+fn pdf_read_from(adobe: [u8], bytes: [u8], limit: i64, budget: i64, pages: i64, minimum: i64, scan: bool, inout reason: i64) -> Option<PdfPages> ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  let empty_repair: [u8] = alloc(0,0);
+  let mut dir: PdfDirectory = PdfDirectory {
+    repaired_data: -1, repaired_length: -1, repaired_bytes: move empty_repair, repair_used: false,
+    root: -1, encryption: -1, file_id: -1, lookup: map_new::<i64,i64>(), entries: vec_new::<PdfXrefEntry>(),
+    empty_contents: set_new::<i64>(),
+    inflated: map_new::<i64,i64>(), objects: vec_new::<PdfObjectData>(),
+    pictures: vec_new::<PdfDictionary>(),
+    drawings: vec_new::<PdfDrawing>(), draw_index: map_new::<i64,i64>(), glyphs: vec_new::<PdfGlyphForm>(), glyph_index: map_new::<i64,i64>(), areas: 536870912, parms: map_new::<i64,i64>(), remaining: 314572800
+  };
+  if scan {
+    if !pdf_index_objects(bytes,inout dir) { return None; }
+  } else {
+    let mut repair: bool = true;
+    if !pdf_revisions(bytes,inout dir,inout repair) {
+      if !repair || stopped() { return None; }
+      let status: i64 = pdf_recover(bytes,inout dir);
+      if status != 1 {
+        if status == 2 { reason = 2; }
+        return None;
+      }
+    }
+  }
+  let root: i64 = dir.root;
+  let at: i64 = pdf_value_at(bytes,dir,dir.encryption);
+  // pdf.js encrypts nothing unless /Encrypt is a dictionary.
+  if at < 0 || at > len(bytes)-2 || !pdf_xref_word(bytes,at,"<<") {
+    return pdf_tree(adobe,bytes,root,pages,limit,budget,minimum,inout dir);
+  }
+  let mut clear: [u8] = alloc(0,0);
+  let opened: i64 = pdf_open(bytes,inout dir,inout clear);
+  if opened == 3 { reason = 3; }
+  if opened != 1 { return None; }
+  let Some(read) = pdf_tree(adobe,clear,root,pages,limit,budget,minimum,inout dir) else { return None; };
+  let mut out: PdfPages = move read;
+  // Painting needs the copy only while pictures wait for OCR.
+  if len(out.pictures) > 0 { out.clear = move clear; }
+  return Some::<PdfPages>(move out);
+}
+
+// Feed the same page planner that handles OCR results. Only decode its
+// selected pictures and release each page's pixels before the next request.
+pub struct PdfPaint { ocr: bool, images: Vec<PdfPixels>, failed: bool }
+
+// truncated: first page of the dropped text chunks once painting began, -1 before.
+pub struct PdfRenderer { job: PdfJob, cache: PdfJbCaches, truncated: i64 }
+
+// OCR results are accepted only while the planner waits for them.
+pub fn pdf_supply(inout renderer: PdfRenderer, results: Vec<String>, scores: Vec<f64>, failed: bool) -> bool ! alloc {
+  if renderer.job.phase != 2 { return false; }
+  let empty: String = string_new();
+  let sizes: Vec<f64> = vec_new::<f64>();
+  let rest: Vec<i64> = pdf_step(inout renderer.job,move empty,false,0,sizes,results,scores,failed);
+  return len(rest) == 0;
+}
+
+// OCR can move the first dropped chunk to an earlier page.
+pub fn pdf_finish(inout renderer: PdfRenderer, limit: i64, budget: i64) -> Body ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  let mut body: Body = read_pages(renderer.job.pages,limit,budget);
+  let page: i64 = renderer.truncated;
+  if page >= 0 && page <= len(renderer.job.pages) {
+    if !body.dropped { body.first = usize(page); }
+    body.last = usize(page);
+    body.dropped = true;
+  }
+  renderer.job.pages = vec_new::<Page>();
+  return move body;
+}
+
+// Kind 5 is an 8-bit gray PDF picture; kinds 1-3 are PNG-style rows.
+pub fn ocr_pixels(w: i64, h: i64, kind: i64, data: [u8], max_pixels: i64) -> Option<Pixels> ! alloc {
+  if kind == 5 { return pdf_gray(w,h,data,max_pixels); }
+  return pixels(w,h,kind,data,max_pixels);
+}
+
+pub fn pdf_paint(inout renderer: PdfRenderer, file: [u8], source: PdfPages) -> Option<PdfPaint> ! alloc {
+  let bytes: ref [u8] = if len(source.clear) > 0 { source.clear } else { file };
+  let n: i64 = len(renderer.job.pages);
+  if stopped() || renderer.job.phase != 0 || n >= len(source.order) { return None; }
+  let pos: i64 = vec_get::<i64>(source.order,n);
+  if pos < 0 || pos >= len(source.texts) { return None; }
+  let page: ref PdfText = vec_get::<PdfText>(source.texts,pos);
+  let body: String = string_push_str(string_new(),page.text);
+  let mut sizes: Vec<f64> = vec_new::<f64>();
+  let results: Vec<String> = vec_new::<String>();
+  let scores: Vec<f64> = vec_new::<f64>();
+  let first: Vec<i64> = pdf_step(inout renderer.job,move body,true,0,sizes,results,scores,false);
+  if renderer.job.phase != 1 || len(first) != 0 { return None; }
+  if renderer.job.scan && renderer.job.attempts < renderer.job.limit {
+    for i in 0..len(page.images) {
+      if i%512 == 0 && stopped() { return None; }
+      let index: i64 = vec_get::<i64>(page.images,i);
+      if index < 0 || index >= len(source.pictures) { return None; }
+      let d: ref PdfDictionary = vec_get::<PdfDictionary>(source.pictures,index);
+      if d.image_width <= 0 || d.image_height <= 0 ||
+         d.image_width > 104857600 || d.image_height > 104857600 || len(sizes) >= PDF_XREF_OBJECTS { return None; }
+      sizes = vec_push::<f64>(move sizes,f64(d.image_width*d.image_height));
+    }
+  }
+  let empty: String = string_new();
+  let pick: Vec<i64> = pdf_step(inout renderer.job,move empty,true,len(page.images),sizes,results,scores,false);
+  let mut remaining: i64 = 314572800;
+  let mut images: Vec<PdfPixels> = vec_new::<PdfPixels>();
+  let mut failed: bool = false;
+  for i in 0..len(pick)
+    invariant 0 <= remaining && remaining <= 314572800
+  {
+    let slot: i64 = vec_get::<i64>(pick,i);
+    if slot < 0 || slot >= len(page.images) || stopped() { return None; }
+    let index: i64 = vec_get::<i64>(page.images,slot);
+    if index < 0 || index >= len(source.pictures) { return None; }
+    let d: ref PdfDictionary = vec_get::<PdfDictionary>(source.pictures,index);
+    let mut later: i64 = 0;
+    for j in i+1..len(pick)
+      invariant 0 <= later && later <= 314572800
+    {
+      if j%512 == 0 && stopped() { return None; }
+      let next: i64 = vec_get::<i64>(pick,j);
+      if next < 0 || next >= len(page.images) { return None; }
+      let at: i64 = vec_get::<i64>(page.images,next);
+      if at < 0 || at >= len(source.pictures) { return None; }
+      let e: ref PdfDictionary = vec_get::<PdfDictionary>(source.pictures,at);
+      let kept: i64 = pdf_kept_bytes(e.image_width,e.image_height,e.colorspace == 1 && e.bits == 1);
+      if kept >= 0 && kept <= 314572800-later { later = later+kept; } else { later = 314572800; }
+    }
+    let Some(pixels) = pdf_pixels(inout renderer.cache,bytes,d,d.length,remaining,later) else {
+      if stopped() { return None; }
+      failed = true;
+      continue;
+    };
+    if len(pixels.bytes) > remaining || len(images) >= PDF_XREF_OBJECTS { return None; }
+    remaining = remaining-len(pixels.bytes);
+    images = vec_push::<PdfPixels>(move images,move pixels);
+  }
+  // Even if every decode failed, the planner still needs the page's OCR result.
+  if source.body.dropped && source.body.first <= 1099511627776 { renderer.truncated = i64(source.body.first); }
+  return Some::<PdfPaint>(PdfPaint { ocr: renderer.job.phase == 2, images: move images, failed: failed });
+}
+
+pub struct PdfRead { pages: Option<PdfPages>, kind: i64 }
+
+pub fn pdf_document(adobe: [u8], bytes: [u8], limit: i64, budget: i64, pages: i64, minimum: i64) -> PdfRead ! alloc
+  requires 2 <= limit && limit <= 10000000
+{
+  let mut reason: i64 = 0;
+  let Some(pdf) = pdf_read_pages(adobe,bytes,limit,budget,pages,minimum,inout reason) else {
+    if reason == 0 { reason = pdf_failure(bytes); }
+    return PdfRead { pages: None, kind: reason };
+  };
+  // Negative values indicate success variants, zero means unsupported and positive values are failure codes.
+  let kind: i64 = if len(pdf.order) > 0 { -2 } else { -1 };
+  return PdfRead { pages: Some::<PdfPages>(move pdf), kind: kind };
+}

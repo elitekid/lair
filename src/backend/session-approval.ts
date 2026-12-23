@@ -1,0 +1,19 @@
+// Central approval rules at request start. Reading only in-memory fields keeps checks cheap across the whole list.
+import type { Session } from '../shared/contracts';
+import type { ApprovalMode } from '../shared/core-types';
+
+/**
+ * Resolve approval mode in order, starting with settings assistant conversations (ask), then the user's conversation override (approvalOverride),
+ * app settings and finally full.
+ * An override covers the entire conversation, including automatic follow-ups.
+ * Ignore the legacy approval field stored on conversations.
+ */
+export function effectiveApproval(session: Pick<Session, 'settingsAssistant' | 'approvalOverride'>, settingApproval: ApprovalMode | undefined): ApprovalMode {
+  // The assistant always asks regardless of engine mode.
+  if (session.settingsAssistant) return 'ask';
+  return session.approvalOverride ?? settingApproval ?? 'full';
+}
+
+export function autoApproves(mode: ApprovalMode | undefined, consented: boolean): boolean {
+  return mode === 'full' || consented;
+}

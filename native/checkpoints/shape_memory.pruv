@@ -1,0 +1,280 @@
+// Shared memory for saved requests. Apply uniq and head only after validating candidates.
+fn sh_rules_memory(take rules: String) -> String ! alloc {
+  let mut s: String = move rules;
+  s = sn_add(move s,",'mItem':{'o':{'!id':['&','account',{'s':[1,'@mIdMax']}],'!rev':'@tPositive','!scope':'@mScopes'},'only':1}");
+  s = sn_add(move s,",'mBase':{'o':{'!state':'@mStates','~reused':'true','~reason':'@mReasons','~version':{'s':['@mVersionLength','@mVersionLength']},'~items':{'a':'@mItem','drop':1,'head':4000},'~chars':'count'},'only':1}");
+  s = sn_add(move s,",'mTurnMemory':['&',['|',{'o':{'?version':['|']}},{'o':{},'fn':'m-version'}],'@mBase']");
+  s = sn_add(move s,",'mExpiry':['&',{'o':{'!expiresAt':'str'}},'@mExpiryCheck']");
+  s = sn_add(move s,",'mCandidate':['&',{'o':{'!key':'@mKeys','!text':'str','!scope':'@mScopes','~projectId':['&','account',{'s':[1,'@mIdMax']}],'~sensitive':{'s':[1,80]},'~rule':'true','?expiresAt':'str'},'only':1},'@mTextCheck','@mExpiryCheck']");
+  s = sn_add(move s,",'mCandidates':{'a':'@mCandidate','drop':1,'uniq':'key','head':3,'filled':1}");
+  s = sn_add(move s,",'mFields':{'o':{'~memory':'@mTurnMemory','~memoryAuto':'true','~memoryCandidates':'@mCandidates'}}");
+  return move s;
+}
+
+// Read one JSON.stringify escape or one UTF-8 code point.
+fn m_next(b: [u8], i: i64) -> i64 requires 0 <= i && i < len(b) ensures i < result && result <= len(b) {
+  let mut w: i64 = 1;
+  if b[i] == 92 && i+1 < len(b) {
+    w = 2;
+    if b[i+1] == 117 { w = 6; }
+  } else if b[i] >= 240 { w = 4; }
+  else if b[i] >= 224 { w = 3; }
+  else if b[i] >= 192 { w = 2; }
+  if i+w > len(b) { return len(b); }
+  return i+w;
+}
+fn m_break(b: [u8]) -> bool {
+  if len(b) == 2 && b[0] == 92 { return b[1] == 110 || b[1] == 114; }
+  return len(b) == 3 && b[0] == 226 && b[1] == 128 && (b[2] == 168 || b[2] == 169);
+}
+fn m_control(b: [u8]) -> bool {
+  if len(b) == 1 { return b[0] == 127; }
+  if len(b) == 2 {
+    if b[0] == 194 { return b[1] <= 159; }
+    return b[0] == 92 && b[1] != 34 && b[1] != 92 && b[1] != 47;
+  }
+  return len(b) == 6 && b[0] == 92 && b[2] == 48 && b[3] == 48 && b[4] <= 49;
+}
+// Collapse whitespace around line breaks first. A control character can separate two whitespace runs.
+fn m_lines(b: [u8]) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut i: i64 = 0;
+  let mut start: i64 = 0;
+  let mut blank: i64 = 0;
+  let mut line: bool = false;
+  while i < len(b) invariant 0 <= start && start <= blank && blank <= i && i <= len(b) decreases len(b)-i {
+    let end: i64 = m_next(b,i);
+    let part: ref [u8] = subview(b,i,end);
+    let unit: ShText = sh_text(part,0);
+    if unit.blank {
+      if m_break(part) { line = true; }
+    } else {
+      if line {
+        let run: ref [u8] = subview(b,start,blank);
+        out = sn_add(sh_push(move out,run)," ");
+        start = i;
+        line = false;
+      }
+      blank = end;
+    }
+    i = end;
+  }
+  let rest: ref [u8] = subview(b,start,blank);
+  return sh_push(move out,rest);
+}
+fn m_clean(b: [u8]) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= start && start <= i && i <= len(b) decreases len(b)-i {
+    let end: i64 = m_next(b,i);
+    let part: ref [u8] = subview(b,i,end);
+    if m_control(part) {
+      let run: ref [u8] = subview(b,start,i);
+      out = sh_push(move out,run);
+      start = end;
+    }
+    i = end;
+  }
+  let rest: ref [u8] = subview(b,start,len(b));
+  return sh_push(move out,rest);
+}
+fn m_fits(b: [u8], limit: i64) -> bool {
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= count && count <= i && i <= len(b) decreases len(b)-i {
+    if count >= limit { return false; }
+    count = count+1;
+    i = m_next(b,i);
+  }
+  return count > 0;
+}
+fn m_text(ds: [u8], dt: [i64], d: i64, limit: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let v: i64 = sh_has(ds,dt,st,d,"text");
+  let raw: ref [u8] = sh_in(ds,dt,v);
+  let lines: str = string_into_str(m_lines(raw));
+  let clean: str = string_into_str(m_clean(str_bytes(lines)));
+  let bytes: ref [u8] = str_bytes(clean);
+  let text: ref [u8] = t_trim(bytes);
+  if !m_fits(text,limit) { return false; }
+  if !sh_eq(raw,text) {
+    let out: String = sh_push(string_from("\""),text);
+    sh_put(inout st,v,sn_add(move out,"\""));
+    sh_mark(inout st,d,2);
+  }
+  let rule: i64 = sh_has(ds,dt,st,d,"rule");
+  if rule >= 0 {
+    let scope: i64 = sh_has(ds,dt,st,d,"scope");
+    sh_put(inout st,scope,string_from("\"project\""));
+    if sh_has(ds,dt,st,d,"expiresAt") >= 0 { sh_mark(inout st,rule,1); }
+    sh_mark(inout st,d,2);
+  }
+  return true;
+}
+
+// After m-expiry- come two UTC year bounds and a table of local time intervals.
+// Each row contains start and end minutes (YYYYMMDDhhmm) and the offset in seconds plus 100000 (six digits).
+fn m_number(b: [u8], at: i64, width: i64) -> i64 {
+  if at < 0 || at >= len(b) || width < 1 || width > len(b)-at { return -1; }
+  let part: ref [u8] = subview(b,at,at+width);
+  let n: ShInt = sh_integer(part);
+  if !n.ok { return -1; }
+  return n.v;
+}
+fn m_local(table: [u8], minute: i64) -> i64 {
+  let mut i: i64 = 8;
+  while i <= len(table)-30 invariant 8 <= i decreases len(table)-i {
+    if minute < m_number(table,i,12) { return 86400; }
+    if minute < m_number(table,i+12,12) {
+      let zone: i64 = m_number(table,i+24,6);
+      if zone < 1 || zone > 199999 { return 86400; }
+      return zone-100000;
+    }
+    i = i+30;
+  }
+  return 86400;
+}
+fn m_days(y: i64, m: i64) -> i64 ensures 28 <= result && result <= 31 {
+  if m == 4 || m == 6 || m == 9 || m == 11 { return 30; }
+  if m != 2 { return 31; }
+  if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { return 29; }
+  return 28;
+}
+fn m_offset(b: [u8], p: i64) -> i64 {
+  if p < 0 || p >= len(b) { return 86400; }
+  if p == len(b)-1 && (b[p] == 90 || b[p] == 122) { return 0; }
+  if b[p] != 43 && b[p] != 45 { return 86400; }
+  if len(b)-p != 5 {
+    if len(b)-p != 6 || b[p+3] != 58 { return 86400; }
+  }
+  let h: i64 = sh_two(b,p+1);
+  let m: i64 = sh_two(b,len(b)-2);
+  if h < 0 || h > 23 || m < 0 || m > 59 { return 86400; }
+  let seconds: i64 = 3600*h+60*m;
+  if b[p] == 45 { return 0-seconds; }
+  return seconds;
+}
+// The output is about 30 bytes. The limit check establishes the bound for verification.
+fn m_int(take out: String, v: i64) -> String ! alloc {
+  if len(out)+20 > 549755813888 { return move out; }
+  return string_push_int(move out,v);
+}
+fn m_pad(take out: String, v: i64) -> String ! alloc {
+  if v < 10 { return m_int(sn_add(move out,"0"),v); }
+  return m_int(move out,v);
+}
+// Converting to UTC crosses at most one day boundary.
+fn m_iso(table: [u8], year: i64, month: i64, day: i64, seconds: i64, ms: i64) -> String ! alloc {
+  if year < 100 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return string_new(); }
+  if seconds <= -86400 || seconds >= 172800 { return string_new(); }
+  let mut y: i64 = year;
+  let mut m: i64 = month;
+  let mut d: i64 = day;
+  let mut sec: i64 = seconds;
+  if sec < 0 {
+    sec = sec+86400;
+    d = d-1;
+    if d == 0 {
+      m = m-1;
+      if m == 0 { y = y-1; m = 12; }
+      d = m_days(y,m);
+    }
+  } else if sec >= 86400 {
+    sec = sec-86400;
+    d = d+1;
+    if d > m_days(y,m) {
+      d = 1;
+      m = m+1;
+      if m == 13 { y = y+1; m = 1; }
+    }
+  }
+  if y < m_number(table,0,4) || y > m_number(table,4,4) { return string_new(); }
+  let mut out: String = m_int(string_from("\""),y);
+  out = m_pad(sn_add(move out,"-"),m);
+  out = m_pad(sn_add(move out,"-"),d);
+  out = m_pad(sn_add(move out,"T"),sec/3600);
+  out = m_pad(sn_add(move out,":"),sec/60%60);
+  out = m_pad(sn_add(move out,":"),sec%60);
+  out = m_int(sn_add(move out,"."),ms/100);
+  return sn_add(m_pad(move out,ms%100),"Z\"");
+}
+fn m_millis(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) || !sh_digit(b[at]) { return -1; }
+  let mut ms: i64 = (b[at]-48)*100;
+  if at+1 < len(b) && sh_digit(b[at+1]) { ms = ms+(b[at+1]-48)*10; }
+  if at+2 < len(b) && sh_digit(b[at+2]) { ms = ms+b[at+2]-48; }
+  return ms;
+}
+fn m_parse(table: [u8], b: [u8]) -> String ! alloc {
+  let n: i64 = len(b);
+  if n < 10 || b[4] != 45 || b[7] != 45 { return string_new(); }
+  let year: i64 = m_number(b,0,4);
+  let month: i64 = sh_two(b,5);
+  let day: i64 = sh_two(b,8);
+  if year < 100 || year > 9999 || month < 1 || month > 12 { return string_new(); }
+  if day < 1 || day > m_days(year,month) { return string_new(); }
+  let mut hour: i64 = 23;
+  let mut minute: i64 = 59;
+  if n != 10 {
+    if n < 16 || b[13] != 58 { return string_new(); }
+    if b[10] != 84 && b[10] != 32 && (n == 16 || b[10] != 116) { return string_new(); }
+    hour = sh_two(b,11);
+    minute = sh_two(b,14);
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 { return string_new(); }
+  }
+  let mut second: i64 = 0;
+  let mut ms: i64 = 0;
+  let mut p: i64 = 16;
+  if n > 16 && b[16] == 58 {
+    second = sh_two(b,17);
+    if second < 0 || second > 59 { return string_new(); }
+    p = 19;
+    if n > 19 && b[19] == 46 {
+      ms = m_millis(b,20);
+      if ms < 0 { return string_new(); }
+      p = 20;
+      while p < n invariant 20 <= p && n == len(b) decreases n-p {
+        if !sh_digit(b[p]) { break; }
+        p = p+1;
+      }
+    }
+  }
+  let mut zone: i64 = 0;
+  if n <= 16 {
+    // The table ends before 2488. Map later dates to the same day in 2088–2487 using the 400-year cycle (store-rules.ts expiryZoneTable).
+    let mut fold: i64 = year;
+    if fold >= 2488 { fold = 2088+(fold-2088)%400; }
+    let key: i64 = fold*100000000+month*1000000+day*10000+hour*100+minute;
+    zone = m_local(table,key);
+  } else { zone = m_offset(b,p); }
+  if zone <= -86400 || zone >= 86400 { return string_new(); }
+  return m_iso(table,year,month,day,hour*3600+minute*60+second-zone,ms);
+}
+fn sh_hook_memory(name: [u8], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_is(name,"m-version") {
+    let v: i64 = sh_has(ds,dt,st,d,"version");
+    let version: ref [u8] = sh_in(ds,dt,v);
+    if !sh_hex(version,len(version)) { t_drop(inout st,d,v); }
+    return true;
+  }
+  if len(name) > 7 {
+    let prefix: ref [u8] = subview(name,0,7);
+    if sh_is(prefix,"m-text-") {
+      let limit: i64 = m_number(name,7,len(name)-7);
+      return m_text(ds,dt,d,limit,inout st);
+    }
+  }
+  if len(name) < 17 { return false; }
+  let tag: ref [u8] = subview(name,0,9);
+  if !sh_is(tag,"m-expiry-") { return false; }
+  let v: i64 = sh_has(ds,dt,st,d,"expiresAt");
+  if v < 0 { return true; }
+  let table: ref [u8] = subview(name,9,len(name));
+  let raw: ref [u8] = sh_in(ds,dt,v);
+  let trimmed: ref [u8] = t_trim(raw);
+  let iso: String = m_parse(table,trimmed);
+  if len(iso) == 0 { return false; }
+  sh_put(inout st,v,move iso);
+  sh_mark(inout st,d,2);
+  return true;
+}

@@ -1,0 +1,727 @@
+// Check row shape and keys separately. SQLite decodes JSON escapes before comparing keys.
+fn sp_status(rows: Sl_Rows, inout out: Sw_Result) -> bool ! alloc {
+  if rows.code == 0 { return true; }
+  out.code = rows.code;
+  out.value = rows.value;
+  out.message = string_from(rows.message);
+  return false;
+}
+
+// Both translation arrays retained by the rules must match the source length. Drop only negative timestamps and preserve fractions.
+fn sp_source_fields(raw: str) -> String ! alloc {
+  if len(raw) > 33554432 { return string_new(); }
+  let ds: ref [u8] = str_bytes(raw);
+  match crate::parse::scan(ds,33554432,128) {
+    crate::parse::Checked::Rejected(position,reason) => { return string_new(); }
+    crate::parse::Checked::Tape(dt) => {
+      let marks: [i64] = alloc(len(dt)/6,0);
+      let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+      t_pairs(ds,dt,0,"missing","missingI18n",inout st);
+      t_pairs(ds,dt,0,"notes","notesI18n",inout st);
+      t_cost(ds,dt,0,"mtimeMs",inout st);
+      t_cost(ds,dt,0,"failedMtimeMs",inout st);
+      if sh_got(st,0) == 0 { return string_from(raw); }
+      return sh_emit(ds,dt,st,0,string_with_capacity(len(raw)),200);
+    }
+  }
+}
+
+fn sp_shape(inout book: RuleBook, kind: str, raw: str) -> String ! alloc {
+  let result_row: ShapeRule = rb_read(inout book,kind,raw);
+  if result_row.code != 0 && result_row.code != 1 { return string_new(); }
+  if string_eq(kind,"projectSource") {
+    if result_row.code == 1 { return sp_source_fields(result_row.text); }
+    return sp_source_fields(raw);
+  }
+  if result_row.code == 1 { return move result_row.text; }
+  return string_from(raw);
+}
+
+// The four columns hold source text, key match, folder id and manual folder name. Exclude automatic folder names from duplicate checks.
+fn sp_records(inout book: RuleBook, rows: Sl_Rows, kind: str, code: i64, inout out: Sw_Result) -> () ! alloc {
+  let ok: bool = sp_status(rows,inout out);
+  if !ok { return; }
+  let mut ids: HashSet<String> = set_new::<String>();
+  let mut names: HashSet<String> = set_new::<String>();
+  let mut duplicate: bool = false;
+  for i in 0..len(rows.cells) {
+    if i%4 != 0 || i+3 >= len(rows.cells) { continue; }
+    let flag: ref str = vec_get::<String>(rows.cells,i+1);
+    if string_eq(flag,"duplicate") { out.code = 42; return; }
+    let fixed: String = sp_shape(inout book,kind,vec_get::<String>(rows.cells,i));
+    if len(fixed) == 0 || !string_eq(flag,"ok") {
+      if code == 47 { continue; }
+      out.code = code;
+      return;
+    }
+    if code == 57 {
+      let id: String = text_lower(vec_get::<String>(rows.cells,i+2));
+      let name: String = text_lower(vec_get::<String>(rows.cells,i+3));
+      if len(ids) >= MAX_LEN || len(names) >= MAX_LEN { out.code = 2; out.value = 18; out.message = sq_error_text(18); return; }
+      let fresh: bool = set_insert::<String>(inout ids,move id);
+      if !fresh { duplicate = true; }
+      if len(name) > 0 {
+        let unique: bool = set_insert::<String>(inout names,move name);
+        if !unique { duplicate = true; }
+      }
+    }
+    if len(out.rows) >= MAX_LEN { out.code = 2; out.value = 18; out.message = sq_error_text(18); return; }
+    out.rows = vec_push::<String>(move out.rows,move fixed);
+  }
+  if duplicate { out.code = 41; }
+}
+
+fn sp_array(inout book: RuleBook, kind: str, raw: str) -> String ! alloc {
+  if len(raw) > 33554432 { return string_new(); }
+  let ds: ref [u8] = str_bytes(raw);
+  match crate::parse::scan(ds,33554432,128) {
+    crate::parse::Checked::Rejected(position,reason) => { return string_new(); }
+    crate::parse::Checked::Tape(dt) => {
+      if sh_f(dt,0,0) != 5 { return string_new(); }
+      let mut made: String = string_from("[");
+      let stop: i64 = sh_stop(dt,0);
+      let mut i: i64 = sh_first(dt,0);
+      while i < stop invariant 0 <= i && stop <= len(dt)/6 decreases stop-i {
+        let item: ref [u8] = sh_raw(ds,dt,i);
+        let Some(value) = str_from_utf8_view(item) else { return string_new(); };
+        let fixed: String = sp_shape(inout book,kind,value);
+        if len(fixed) == 0 { return string_new(); }
+        if len(made) > 1 { made = sn_add(move made,","); }
+        made = sn_add(move made,fixed);
+        i = sh_next(dt,i);
+      }
+      return sn_add(move made,"]");
+    }
+  }
+}
+
+// Regular saves take [key, source] pairs, data takes [project, key, source, limit], and migration takes a path map followed by a project and two lists.
+fn sp_key(db: SqConn, raw: str, key: str, field: str, inout out: Sw_Result) -> bool ! fs, alloc {
+  let sql: str = if string_eq(field,"sourceRoot") { "SELECT CASE WHEN ?1->>'sourceRoot' IS ?2 THEN 'ok' ELSE '' END" }
+    else if string_eq(field,"projectId") { "SELECT CASE WHEN ?1->>'projectId' IS ?2 THEN 'ok' ELSE '' END" } else { "SELECT CASE WHEN ?1->>'id' IS ?2 THEN 'ok' ELSE '' END" };
+  let rows: Sl_Rows = sl_read(db,sql,1,2,raw,key,-1,0);
+  let ok: bool = sp_status(rows,inout out);
+  if !ok || len(rows.cells) == 0 { return false; }
+  return string_eq(vec_get::<String>(rows.cells,0),"ok");
+}
+
+fn sp_field(mode: i64, i: i64) -> i64 {
+  if mode == 61 {
+    if i == 2 { return 58; }
+    if i == 3 { return 57; }
+    if i == 4 { return 59; }
+    return 0;
+  }
+  if mode == 47 { return if i == 2 { 47 } else { 0 }; }
+  if i%2 == 0 { return 0; }
+  if i == 1 { return mode; }
+  if mode == 57 && i == 3 { return 58; }
+  return 59;
+}
+
+fn sp_kind(code: i64) -> str {
+  if code == 57 { return "folder"; }
+  if code == 58 { return "project"; }
+  if code == 59 { return "worktree"; }
+  if code == 60 { return "worktreeSettings"; }
+  return "projectSource";
+}
+
+fn sp_prepare(db: SqConn, inout book: RuleBook, args: Vec<String>, mode: i64, inout out: Sw_Result) -> Vec<String> ! fs, alloc {
+  let mut made: Vec<String> = vec_new::<String>();
+  for i in 0..len(args) {
+    let code: i64 = sp_field(mode,i);
+    let raw: ref str = vec_get::<String>(args,i);
+    let mut value: String = string_new();
+    let kind: str = sp_kind(code);
+    if code == 0 || (mode == 57 && i == 3 && len(raw) == 0) { value = string_from(raw); }
+    else if mode == 61 && (i == 3 || i == 4) {
+      value = sp_array(inout book,kind,raw);
+      if len(value) == 0 { out.code = code; break; }
+    } else {
+      value = sp_shape(inout book,kind,raw);
+      if len(value) == 0 || i < 1 { out.code = code; break; }
+      let field: str = if code == 60 { "sourceRoot" } else { "id" };
+      let same: bool = sp_key(db,value,vec_get::<String>(args,i-1),field,inout out);
+      if out.code != 0 { break; }
+      if !same { out.code = if mode == 61 { 61 } else { code }; break; }
+      if code == 47 {
+        let owner: bool = sp_key(db,value,vec_get::<String>(args,0),"projectId",inout out);
+        if out.code != 0 { break; }
+        if !owner { out.code = 47; break; }
+      }
+    }
+    if len(made) >= MAX_LEN { out.code = 2; out.value = 18; out.message = sq_error_text(18); break; }
+    made = vec_push::<String>(move made,move value);
+  }
+  return move made;
+}
+
+// Each entry point defines its SQL and transaction boundaries. Queries in sw_run return JSON and a status code.
+
+pub fn sp_read_folders(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let records: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN record->>'id' IS id THEN 'ok' ELSE '' END,id,CASE WHEN json_type(record,'$.auto')='true' THEN '' ELSE coalesce(record->>'name','') END FROM session_folders ORDER BY rowid",4,0,"","",-1,0);
+  sp_records(inout s.book,records,"folder",57,inout out);
+  return move out;
+}
+
+pub fn sp_read_projects(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let records: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN max(dup) OVER ()=1 THEN 'duplicate' WHEN record->>'id' IS id THEN 'ok' ELSE '' END,'', '' FROM (SELECT rowid n,id,record,count(*) OVER (PARTITION BY record->>'path')>1 dup FROM projects) ORDER BY n",4,0,"","",-1,0);
+  sp_records(inout s.book,records,"project",58,inout out);
+  return move out;
+}
+
+pub fn sp_save_folder(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,57,inout out);
+  if out.code != 0 { return move out; }
+  let mut err: i64 = sq_exec(db,"SAVEPOINT sw_save");
+  let started: bool = err == 0;
+  if started { err = sw_do_folder(db,args,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"RELEASE sw_save"); }
+  sw_end(db,err,started,1,inout out);
+  return move out;
+}
+
+pub fn sp_save_folder_with_project(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,57,inout out);
+  if out.code != 0 { return move out; }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started && len(args) >= 4 && !string_eq(vec_get::<String>(args,3),"") {
+    err = sw_do_project(db,args,2,inout out);
+    for i in 0..len(args) {
+      if err != 0 { break; }
+      if i >= 4 && i%2 == 0 { err = sw_do_worktree(db,args,i,inout out); }
+    }
+  }
+  if err == 0 { err = sw_do_folder(db,args,0,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_remove_folder(inout s: SessionDb, args: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) < 1 { out.code = 43; return move out; }
+  if !sw_identifier(vec_get::<String>(args,0),false) { out.code = 43; return move out; }
+  for i in 0..len(args) {
+    if i > 0 && !string_eq(vec_get::<String>(args,i),"undefined") { out.code = 43; return move out; }
+  }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,1,"DELETE FROM session_folders WHERE id=?",false,inout out);
+    if err == 0 && out.value != 1 { out.code = 44; }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_save_project(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,58,inout out);
+  if out.code != 0 { return move out; }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started {
+    err = sw_do_project(db,args,0,inout out);
+    for i in 0..len(args) {
+      if err != 0 { break; }
+      if i >= 2 && i%2 == 0 { err = sw_do_worktree(db,args,i,inout out); }
+    }
+  }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_remove_project(inout s: SessionDb, args: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) < 1 { out.code = 45; return move out; }
+  if !sw_identifier(vec_get::<String>(args,0),false) { out.code = 45; return move out; }
+  for i in 0..len(args) {
+    if i > 0 && !string_eq(vec_get::<String>(args,i),"undefined") { out.code = 45; return move out; }
+  }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  if err == 0 && out.code == 0 { err = sw_run(db,args,0,1,"DELETE FROM file_favorites WHERE scope='project' AND owner_id=?",false,inout out); }
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,1,"DELETE FROM projects WHERE id=?",false,inout out);
+    if err == 0 && out.value != 1 { out.code = 46; }
+  }
+  if err == 0 && out.code == 0 { err = sw_run(db,args,0,1,"DELETE FROM project_sources WHERE project_id=?",false,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_read_project_path(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_quote(record->>'path'),0 FROM projects WHERE id=? AND typeof(record->>'path')='text'",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_read_project_sources(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) == 0 {
+    let all_rows: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN record->>'id' IS id AND record->>'projectId' IS project_id THEN 'ok' ELSE '' END,'', '' FROM project_sources WHERE json_valid(record) ORDER BY rowid",4,0,"","",-1,0);
+    sp_records(inout s.book,all_rows,"projectSource",47,inout out);
+  } else {
+    let selected: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN record->>'id' IS id AND record->>'projectId' IS project_id THEN 'ok' ELSE '' END,'', '' FROM project_sources WHERE project_id=? AND json_valid(record) ORDER BY rowid",4,1,vec_get::<String>(args,0),"",-1,0);
+    sp_records(inout s.book,selected,"projectSource",47,inout out);
+  }
+  return move out;
+}
+
+pub fn sp_save_project_source(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,47,inout out);
+  if out.code != 0 { return move out; }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started {
+    err = sw_run(db,args,0,4,"SELECT NULL,CASE WHEN ?3='' THEN 47 WHEN NOT EXISTS(SELECT 1 FROM projects WHERE id=?1) THEN 48 WHEN ?4 NOT IN ('undefined','Infinity','NaN') AND NOT EXISTS(SELECT 1 FROM project_sources WHERE project_id=?1 AND id=?2) AND (SELECT count(*) FROM project_sources WHERE project_id=?1)>=CAST(?4 AS REAL) THEN 49 ELSE 0 END",true,inout out);
+    if err == 0 { out.code = out.decision; }
+  }
+  if err == 0 && out.code == 0 { err = sw_run(db,args,0,3,"INSERT INTO project_sources(project_id,id,record) VALUES(?,?,?) ON CONFLICT(project_id,id) DO UPDATE SET record=excluded.record",false,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_remove_project_source(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) != 2 { out.code = 50; return move out; }
+  if !sw_identifier(vec_get::<String>(args,0),false) || !sw_identifier(vec_get::<String>(args,1),false) { out.code = 50; return move out; }
+  let err: i64 = sw_run(db,args,0,2,"DELETE FROM project_sources WHERE project_id=? AND id=?",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_read_worktrees(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let records: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN record->>'id' IS id THEN 'ok' ELSE '' END,'', '' FROM worktrees",4,0,"","",-1,0);
+  sp_records(inout s.book,records,"worktree",59,inout out);
+  return move out;
+}
+
+pub fn sp_read_worktree_settings(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let records: Sl_Rows = sl_read(db,"SELECT record,CASE WHEN record->>'sourceRoot' IS source_root THEN 'ok' ELSE '' END,'', '' FROM worktree_settings",4,0,"","",-1,0);
+  sp_records(inout s.book,records,"worktreeSettings",60,inout out);
+  return move out;
+}
+
+pub fn sp_worktree_settings_keys(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(source_root),0 FROM worktree_settings",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_save_worktree_settings(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,60,inout out);
+  if out.code != 0 { return move out; }
+  let err: i64 = sw_run(db,args,0,2,"INSERT INTO worktree_settings(source_root,record) VALUES(?,?) ON CONFLICT(source_root) DO UPDATE SET record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_read_engine_models(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_array(key,json(record)),0 FROM engine_models WHERE json_valid(record)",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_save_engine_models(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"INSERT INTO engine_models(key,record) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_remove_engine_models(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"DELETE FROM engine_models WHERE key=?",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_delete_worktrees(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started { err = sw_run(db,args,0,1,"DELETE FROM worktrees WHERE id IN (SELECT value FROM json_each(?))",false,inout out); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_save_worktree(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,59,inout out);
+  if out.code != 0 { return move out; }
+  let err: i64 = sw_do_worktree(db,args,0,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_github_pr_row(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_object('record',record),0 FROM github_prs WHERE id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+fn sp_fold_pr(args: Vec<String>) -> Vec<String> ! alloc {
+  let mut folded: Vec<String> = vec_new::<String>();
+  for i in 0..len(args) {
+    if len(folded) >= MAX_LEN { break; }
+    let arg: ref str = vec_get::<String>(args,i);
+    if i < 2 { folded = vec_push::<String>(move folded,text_lower(arg)); }
+    else { folded = vec_push::<String>(move folded,string_from(arg)); }
+  }
+  return move folded;
+}
+
+pub fn sp_save_github_pr(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_fold_pr(input_rows);
+  let err: i64 = sw_run(db,args,0,5,"INSERT INTO github_prs(id,record) VALUES(?1||'/'||?2||'#'||?3,?4) ON CONFLICT(id) DO UPDATE SET record=(WITH old(doc) AS (SELECT CASE WHEN json_valid(github_prs.record) THEN CASE WHEN json_type(github_prs.record)='object' THEN github_prs.record END END), prior AS (SELECT j.key k,doc->j.fullkey v,j.id n FROM old,json_each(doc) j), incoming AS (SELECT key k,?4->fullkey v,id n FROM json_each(?4)), fields AS (SELECT p.k,coalesce(i.v,p.v) v,0 fresh,p.n FROM prior p LEFT JOIN incoming i ON i.k=p.k WHERE i.k IS NOT NULL OR p.k NOT IN (SELECT value FROM json_each(?5)) UNION ALL SELECT k,v,1,n FROM incoming WHERE k NOT IN (SELECT k FROM prior)) SELECT json_group_object(k,json(v) ORDER BY fresh,n) FROM fields)",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_save_github_pr_create(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"INSERT INTO github_pr_creates(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_read_github_pr_create(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM github_pr_creates WHERE id=? AND CASE WHEN json_valid(record) THEN json_type(record)='object' END",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+// SQLite lower handles only ASCII. Use text_lower for non-ASCII text or k/K because the Kelvin sign lowercases to k.
+fn sp_plain_ascii(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c == 0 || c > 127 || c == 75 || c == 107 { return false; }
+  }
+  return true;
+}
+
+fn sp_head_candidates(db: SqConn, args: Vec<String>, by_host: bool) -> Sl_Rows ! fs, alloc {
+  if len(args) < 3 { return sl_empty(st_failure(25)); }
+  if by_host {
+    return sl_read(db,"SELECT record,record->>'host',record->>'headRepo' FROM github_prs WHERE json_valid(record) AND lower(json_extract(record,'$.host'))=lower(?2) AND json_extract(record,'$.headBranch')=?1 AND json_type(record,'$.host')='text' AND json_type(record,'$.headRepo')='text' ORDER BY rowid",3,2,vec_get::<String>(args,2),vec_get::<String>(args,0),-1,0);
+  }
+  return sl_read(db,"SELECT record,record->>'host',record->>'headRepo' FROM github_prs WHERE json_valid(record) AND json_extract(record,'$.headBranch')=? AND json_type(record,'$.host')='text' AND json_type(record,'$.headRepo')='text' ORDER BY rowid",3,1,vec_get::<String>(args,2),"",-1,0);
+}
+
+pub fn sp_find_github_prs(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) < 3 { sw_end(db,25,false,0,inout out); return move out; }
+  let host_in: ref str = vec_get::<String>(args,0);
+  let repo_in: ref str = vec_get::<String>(args,1);
+  let plain_host: bool = sp_plain_ascii(host_in);
+  let plain_repo: bool = sp_plain_ascii(repo_in);
+  if plain_host && plain_repo {
+    let err: i64 = sw_run(db,args,0,3,"SELECT record,0 FROM github_prs WHERE json_valid(record) AND lower(json_extract(record,'$.host'))=lower(?1) AND lower(json_extract(record,'$.headRepo'))=lower(?2) AND json_extract(record,'$.headBranch')=?3 AND json_type(record,'$.host')='text' AND json_type(record,'$.headRepo')='text' ORDER BY rowid",true,inout out);
+    sw_end(db,err,false,0,inout out);
+    return move out;
+  }
+  // When Unicode comparison is needed, narrow the search by branch name before checking with text_lower.
+  let candidates: Sl_Rows = sp_head_candidates(db,args,plain_host);
+  let ok: bool = sp_status(candidates,inout out);
+  if !ok { return move out; }
+  let host: String = text_lower(vec_get::<String>(args,0));
+  let repo: String = text_lower(vec_get::<String>(args,1));
+  for i in 0..len(candidates.cells) {
+    if i%3 != 0 || i+2 >= len(candidates.cells) { continue; }
+    let h: String = text_lower(vec_get::<String>(candidates.cells,i+1));
+    let r: String = text_lower(vec_get::<String>(candidates.cells,i+2));
+    if !string_eq(h,host) || !string_eq(r,repo) { continue; }
+    if len(out.rows) >= MAX_LEN { sw_end(db,18,false,0,inout out); break; }
+    out.rows = vec_push::<String>(move out.rows,string_from(vec_get::<String>(candidates.cells,i)));
+  }
+  return move out;
+}
+
+pub fn sp_read_github_pr(inout s: SessionDb, input_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_fold_pr(input_rows);
+  let err: i64 = sw_run(db,args,0,3,"SELECT record,0 FROM github_prs WHERE id=?1||'/'||?2||'#'||?3 AND CASE WHEN json_valid(record) THEN json_type(record)='object' END",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_list_open_github_prs(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT record,0 FROM github_prs WHERE CASE WHEN json_valid(record) THEN json_extract(record,'$.state') END='OPEN'",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_find_github_prs_by_folder(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM github_prs WHERE json_valid(record) AND json_extract(record,'$.folder')=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_github_prs_for_views(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) == 1 && string_eq(vec_get::<String>(args,0),"[]") { return move out; }
+  let err: i64 = sw_run(db,args,0,1,"WITH matches AS (SELECT json_extract(record,'$.folder') folder,record,row_number() OVER () n FROM github_prs WHERE json_valid(record) AND json_extract(record,'$.folder') IN (SELECT value FROM json_each(?))), ranked AS (SELECT *,min(n) OVER (PARTITION BY folder) pos,row_number() OVER (PARTITION BY folder ORDER BY (record->>'state' IS 'OPEN') DESC,CAST(coalesce(record->>'updatedAt','') AS TEXT) DESC,n) rank FROM matches) SELECT json_array(folder,json(record)),0 FROM ranked WHERE rank=1 ORDER BY pos",true,inout out);
+  if err != 0 { return sw_empty(); }
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_insert_github_check_event(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"INSERT OR IGNORE INTO github_check_events(id,record) VALUES(?,?)",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_update_github_check_event(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"UPDATE github_check_events SET record=? WHERE id=?",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_list_github_check_events(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) < 2 { sw_end(db,25,false,0,inout out); return move out; }
+  if string_eq(vec_get::<String>(args,0),"prId") {
+    let err: i64 = sw_run(db,args,1,1,"SELECT json_array(json_object('id',id,'record',json(record))),0 FROM github_check_events WHERE json_extract(record,'$.prId')=?",true,inout out);
+    sw_end(db,err,false,0,inout out);
+    return move out;
+  }
+  let err: i64 = sw_run(db,args,0,0,"WITH failures AS (SELECT row_number() OVER () n,id,record,record->>'sessionId' sid FROM github_check_events WHERE json_extract(record,'$.seen')=0 AND json_extract(record,'$.outcome')='fail' AND json_type(record,'$.sessionId')='text') SELECT json_array(sid,json_group_array(json_object('id',id,'record',json(record)) ORDER BY n)),0 FROM failures GROUP BY sid",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_save_github_issue_link(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) > 0 && string_eq(vec_get::<String>(args,0),"1") { out.code = 51; return move out; }
+  let err: i64 = sw_run(db,args,0,3,"INSERT INTO github_issue_links(session_id,record) VALUES(?2,?3) ON CONFLICT(session_id) DO UPDATE SET record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_read_github_issue_link(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM github_issue_links WHERE session_id=? AND CASE WHEN json_valid(record) THEN json_type(record)='object' END",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+
+pub fn sp_favorite_find(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,3,"SELECT json_quote(id),0 FROM file_favorites WHERE scope=? AND owner_id=? AND path_key=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_count(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT CAST(count(*) AS TEXT),0 FROM file_favorites WHERE scope=? AND owner_id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_rows(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_object('id',id,'scope',scope,'owner_id',owner_id,'path',path,'path_key',path_key,'added_at',added_at,'seen_mtime',seen_mtime,'seen_at',seen_at,'has_text',seen_text IS NOT NULL),0 FROM file_favorites WHERE scope=? AND owner_id=? ORDER BY added_at,rowid",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_text(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_quote(seen_text),0 FROM file_favorites WHERE id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_insert(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"INSERT INTO file_favorites(id,scope,owner_id,path,path_key,added_at,seen_mtime,seen_at,seen_text) VALUES(json_extract(?1,'$.id'),json_extract(?1,'$.scope'),json_extract(?1,'$.owner_id'),json_extract(?1,'$.path'),json_extract(?1,'$.path_key'),json_extract(?1,'$.added_at'),json_extract(?1,'$.seen_mtime'),json_extract(?1,'$.seen_at'),json_extract(?1,'$.seen_text'))",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_remove(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,3,"DELETE FROM file_favorites WHERE scope=? AND owner_id=? AND path_key=?",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_seen(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,5,"UPDATE file_favorites SET seen_mtime=?3,seen_at=?4,seen_text=json_extract(?5,'$') WHERE id=?1 AND path_key=?2 AND (seen_mtime IS NOT CAST(?3 AS INTEGER) OR seen_text IS NOT json_extract(?5,'$'))",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_favorite_paths(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT DISTINCT json_quote(path),0 FROM file_favorites",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_rename_favorites(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,0,"CREATE TEMP TABLE sp_paths(old TEXT PRIMARY KEY,dest TEXT NOT NULL,normalized TEXT NOT NULL)",false,inout out);
+  }
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,1,"INSERT INTO sp_paths SELECT value->>0,value->>1,value->>2 FROM json_each(?1) WHERE value->>0<>value->>1",false,inout out);
+  }
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,0,"UPDATE OR IGNORE file_favorites SET path=dest,path_key=normalized FROM sp_paths WHERE path=old",false,inout out);
+  }
+  let moved: i64 = out.value;
+  if err == 0 && out.code == 0 {
+    err = sw_run(db,args,0,0,"DELETE FROM file_favorites WHERE path IN (SELECT old FROM sp_paths)",false,inout out);
+  }
+  let dropped: i64 = out.value;
+  if moved >= 0 && moved < MAX_LEN && dropped >= 0 && dropped < MAX_LEN { out.value = moved + dropped; }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"DROP TABLE sp_paths"); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+// Pass through prior errors or decisions at each path migration step. Keeping branches out of the entry point makes proof cost linear in the step count.
+fn sp_go(db: SqConn, args: Vec<String>, n: i64, sql: str, query: bool, err: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if err != 0 || out.code != 0 { return err; }
+  let e: i64 = sw_run(db,args,0,n,sql,query,inout out);
+  if e == 0 && query { out.code = out.decision; }
+  return e;
+}
+
+pub fn sp_relocate_project(inout s: SessionDb, input_rows: Vec<String>, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let args: Vec<String> = sp_prepare(db,inout s.book,input_rows,61,inout out);
+  if out.code != 0 { return move out; }
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  err = sp_go(db,args,0,"CREATE TEMP TABLE sp_paths(old TEXT PRIMARY KEY,dest TEXT NOT NULL,normalized TEXT NOT NULL)",false,err,inout out);
+  err = sp_go(db,args,1,"INSERT INTO sp_paths SELECT value->>0,value->>1,value->>2 FROM json_each(?1) WHERE value->>0<>value->>1",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE OR IGNORE file_favorites SET path=dest,path_key=normalized FROM sp_paths WHERE path=old",false,err,inout out);
+  err = sp_go(db,args,0,"DELETE FROM file_favorites WHERE path IN (SELECT old FROM sp_paths)",false,err,inout out);
+  err = sp_go(db,args,0,"SELECT 'null',52 FROM sp_paths WHERE old IN (SELECT source_root FROM worktree_settings) AND dest IN (SELECT source_root FROM worktree_settings) LIMIT 1",true,err,inout out);
+  err = sp_go(db,args,0,"SELECT 'null',53 FROM sp_paths WHERE old IN (SELECT key FROM checkpoints UNION SELECT repo FROM checkpoints) AND dest IN (SELECT key FROM checkpoints UNION SELECT repo FROM checkpoints) LIMIT 1",true,err,inout out);
+  err = sp_go(db,args,0,"SELECT 'null',53 FROM sp_paths WHERE old IN (SELECT key FROM checkpoint_gaps) AND dest IN (SELECT key FROM checkpoint_gaps) LIMIT 1",true,err,inout out);
+  err = sp_go(db,args,7,"SELECT json_quote(source_root),54 FROM worktree_settings JOIN sp_paths ON source_root=old WHERE CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END UNION ALL SELECT json_quote(seq),55 FROM checkpoints JOIN sp_paths ON key=old WHERE CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END UNION ALL SELECT 'null',56 FROM app_settings WHERE id=1 AND ?7<>'null' AND CASE WHEN json_valid(record) THEN json_type(record)<>'object' ELSE 1 END LIMIT 1",true,err,inout out);
+  err = sp_go(db,args,3,"INSERT INTO projects(id,record) VALUES(?2,?3) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
+  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
+  err = sp_go(db,args,4,"INSERT INTO session_folders(id,record) SELECT value->>'id',value FROM json_each(?4) WHERE true ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
+  err = sp_go(db,args,5,"INSERT INTO worktrees(id,record) SELECT value->>'id',value FROM json_each(?5) WHERE true ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE worktree_settings SET source_root=dest,record=json_set(record,'$.sourceRoot',dest) FROM sp_paths WHERE source_root=old",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE checkpoints SET repo=dest FROM sp_paths WHERE repo=old",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE checkpoints SET key=dest,record=json_set(record,'$.key',dest) FROM sp_paths WHERE key=old",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE checkpoint_gaps SET key=dest FROM sp_paths WHERE key=old",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE OR IGNORE browser_origins SET project_key=dest FROM sp_paths WHERE project_key=old",false,err,inout out);
+  err = sp_go(db,args,0,"DELETE FROM browser_origins WHERE project_key IN (SELECT old FROM sp_paths)",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE OR IGNORE browser_action_grants SET project_key=dest FROM sp_paths WHERE project_key=old",false,err,inout out);
+  err = sp_go(db,args,0,"DELETE FROM browser_action_grants WHERE project_key IN (SELECT old FROM sp_paths)",false,err,inout out);
+  err = sp_go(db,args,2,"UPDATE project_sources AS t SET record=json_set(t.record,'$.path',dest) FROM sp_paths WHERE json_valid(t.record) AND t.project_id=?2 AND t.record->>'mode'='reference' AND old=t.record->>'$.path'",false,err,inout out);
+  err = sp_go(db,args,6,"UPDATE turns AS t SET record=json_set(t.record,'$.checkpoint.key',dest) FROM sp_paths WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND old=t.record->>'$.checkpoint.key'",false,err,inout out);
+  err = sp_go(db,args,6,"UPDATE turns AS t SET record=json_set(t.record,'$.checkpoint.dir',dest) FROM sp_paths WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND old=t.record->>'$.checkpoint.dir'",false,err,inout out);
+  err = sp_go(db,args,6,"WITH RECURSIVE edits AS MATERIALIZED (SELECT t.rowid rid,'$.attachments['||j.key||'].path' field,dest,row_number() OVER (PARTITION BY t.rowid ORDER BY j.key) n FROM turns t,json_each(t.record,'$.attachments') j JOIN sp_paths ON old=j.value->>'$.path' WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy'), patched(rid,n,doc) AS (SELECT t.rowid,1,json_set(t.record,e.field,e.dest) FROM turns t JOIN edits e ON t.rowid=e.rid AND e.n=1 UNION ALL SELECT p.rid,e.n,json_set(p.doc,e.field,e.dest) FROM patched p JOIN edits e ON e.rid=p.rid AND e.n=p.n+1) UPDATE turns AS t SET record=p.doc FROM (SELECT rid,doc,max(n) FROM patched GROUP BY rid) p WHERE t.rowid=p.rid",false,err,inout out);
+  err = sp_go(db,args,6,"WITH RECURSIVE edits AS MATERIALIZED (SELECT t.rowid rid,'$.resultFiles['||j.key||'].path' field,dest,row_number() OVER (PARTITION BY t.rowid ORDER BY j.key) n FROM turns t,json_each(t.record,'$.resultFiles') j JOIN sp_paths ON old=j.value->>'$.path' WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND j.type='object'), patched(rid,n,doc) AS (SELECT t.rowid,1,json_set(t.record,e.field,e.dest) FROM turns t JOIN edits e ON t.rowid=e.rid AND e.n=1 UNION ALL SELECT p.rid,e.n,json_set(p.doc,e.field,e.dest) FROM patched p JOIN edits e ON e.rid=p.rid AND e.n=p.n+1) UPDATE turns AS t SET record=p.doc FROM (SELECT rid,doc,max(n) FROM patched GROUP BY rid) p WHERE t.rowid=p.rid",false,err,inout out);
+  err = sp_go(db,args,6,"WITH RECURSIVE edits AS MATERIALIZED (SELECT t.rowid rid,'$.restartAsk.documents['||j.key||'].path' field,dest,row_number() OVER (PARTITION BY t.rowid ORDER BY j.key) n FROM turns t,json_each(t.record,'$.restartAsk.documents') j JOIN sp_paths ON old=j.value->>'$.path' WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy'), patched(rid,n,doc) AS (SELECT t.rowid,1,json_set(t.record,e.field,e.dest) FROM turns t JOIN edits e ON t.rowid=e.rid AND e.n=1 UNION ALL SELECT p.rid,e.n,json_set(p.doc,e.field,e.dest) FROM patched p JOIN edits e ON e.rid=p.rid AND e.n=p.n+1) UPDATE turns AS t SET record=p.doc FROM (SELECT rid,doc,max(n) FROM patched GROUP BY rid) p WHERE t.rowid=p.rid",false,err,inout out);
+  err = sp_go(db,args,6,"UPDATE delegations AS t SET record=json_set(t.record,'$.write.root',dest) FROM sp_paths WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND old=t.record->>'$.write.root'",false,err,inout out);
+  err = sp_go(db,args,6,"WITH RECURSIVE edits AS MATERIALIZED (SELECT t.rowid rid,'$.write.attempts['||j.key||'].place.dir' field,dest,row_number() OVER (PARTITION BY t.rowid ORDER BY j.key) n FROM delegations t,json_each(t.record,'$.write.attempts') j JOIN sp_paths ON old=j.value->>'$.place.dir' WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND j.type='object'), patched(rid,n,doc) AS (SELECT t.rowid,1,json_set(t.record,e.field,e.dest) FROM delegations t JOIN edits e ON t.rowid=e.rid AND e.n=1 UNION ALL SELECT p.rid,e.n,json_set(p.doc,e.field,e.dest) FROM patched p JOIN edits e ON e.rid=p.rid AND e.n=p.n+1) UPDATE delegations AS t SET record=p.doc FROM (SELECT rid,doc,max(n) FROM patched GROUP BY rid) p WHERE t.rowid=p.rid",false,err,inout out);
+  err = sp_go(db,args,6,"WITH RECURSIVE edits AS MATERIALIZED (SELECT t.rowid rid,'$.restart.documents['||j.key||'].path' field,dest,row_number() OVER (PARTITION BY t.rowid ORDER BY j.key) n FROM session_compactions t,json_each(t.record,'$.restart.documents') j JOIN sp_paths ON old=j.value->>'$.path' WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?6)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy'), patched(rid,n,doc) AS (SELECT t.rowid,1,json_set(t.record,e.field,e.dest) FROM session_compactions t JOIN edits e ON t.rowid=e.rid AND e.n=1 UNION ALL SELECT p.rid,e.n,json_set(p.doc,e.field,e.dest) FROM patched p JOIN edits e ON e.rid=p.rid AND e.n=p.n+1) UPDATE session_compactions AS t SET record=p.doc FROM (SELECT rid,doc,max(n) FROM patched GROUP BY rid) p WHERE t.rowid=p.rid",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE schedules AS t SET record=json_set(t.record,'$.projectPath',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.projectPath'",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE checkpoints AS t SET record=json_set(t.record,'$.dir',dest) FROM sp_paths WHERE json_valid(t.record) AND t.key IN (SELECT dest FROM sp_paths) AND old=t.record->>'$.dir'",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE restore_ops AS t SET record=json_set(t.record,'$.key',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.key'",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE restore_ops AS t SET record=json_set(t.record,'$.dir',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.dir'",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE github_prs AS t SET record=json_set(t.record,'$.folder',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.folder'",false,err,inout out);
+  err = sp_go(db,args,0,"UPDATE github_pr_creates AS t SET record=json_set(t.record,'$.folder',dest) FROM sp_paths WHERE json_valid(t.record) AND old=t.record->>'$.folder'",false,err,inout out);
+  err = sp_go(db,args,7,"UPDATE app_settings SET record=CASE WHEN EXISTS(SELECT 1 FROM json_each(?7)) THEN json_set(record,'$.ruleTargets',json(?7)) ELSE json_remove(record,'$.ruleTargets') END WHERE id=1 AND ?7<>'null'",false,err,inout out);
+  if err == 0 && out.code == 0 { err = sq_exec(db,"DROP TABLE sp_paths"); }
+  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_relocation_paths(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_quote(path),0 FROM (SELECT path FROM file_favorites UNION SELECT source_root FROM worktree_settings UNION SELECT key FROM checkpoints UNION SELECT repo FROM checkpoints UNION SELECT key FROM checkpoint_gaps UNION SELECT project_key FROM browser_origins UNION SELECT project_key FROM browser_action_grants UNION SELECT t.record->>'$.path' FROM project_sources t WHERE json_valid(t.record) AND t.project_id=?1 AND t.record->>'mode'='reference' UNION SELECT t.record->>'$.checkpoint.key' FROM turns t WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) UNION SELECT t.record->>'$.checkpoint.dir' FROM turns t WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) UNION SELECT j.value->>'$.path' FROM turns t,json_each(t.record,'$.attachments') j WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy' UNION SELECT j.value->>'$.path' FROM turns t,json_each(t.record,'$.resultFiles') j WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) AND j.type='object' UNION SELECT j.value->>'$.path' FROM turns t,json_each(t.record,'$.restartAsk.documents') j WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy' UNION SELECT t.record->>'$.write.root' FROM delegations t WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) UNION SELECT j.value->>'$.place.dir' FROM delegations t,json_each(t.record,'$.write.attempts') j WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) AND j.type='object' UNION SELECT j.value->>'$.path' FROM session_compactions t,json_each(t.record,'$.restart.documents') j WHERE json_valid(t.record) AND t.session_id IN (SELECT value FROM json_each(?2)) AND j.type='object' AND j.value->>'mode' IS NOT 'copy' UNION SELECT t.record->>'$.projectPath' FROM schedules t WHERE json_valid(t.record) UNION SELECT t.record->>'$.dir' FROM checkpoints t WHERE json_valid(t.record) UNION SELECT t.record->>'$.key' FROM restore_ops t WHERE json_valid(t.record) UNION SELECT t.record->>'$.dir' FROM restore_ops t WHERE json_valid(t.record) UNION SELECT t.record->>'$.folder' FROM github_prs t WHERE json_valid(t.record) UNION SELECT t.record->>'$.folder' FROM github_pr_creates t WHERE json_valid(t.record)) WHERE typeof(path)='text'",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}

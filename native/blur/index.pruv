@@ -1,0 +1,136 @@
+// Round by a Q19 reciprocal. The odd span is at most 49, the true sum at most 12495.
+fn average(total: i64, k: i64) -> i64
+  requires 0 <= k && k <= 174763
+  ensures 0 <= result && result <= 255
+{
+  let scaled: u32 = u32(total & 16383) * u32(k) + 262144;
+  return i64((scaled >> 19) & 255);
+}
+
+fn edge(x: i64, n: i64) -> i64
+  requires 1 <= n
+  ensures 0 <= result && result < n
+{
+  if x < 0 { return 0; }
+  if x >= n { return n - 1; }
+  return x;
+}
+
+fn row(src: [u8], inout dst: [u8], base: i64, w: i64, r: i64, k: i64) -> ()
+  requires 1 <= w && w <= 1600 && 1 <= r && r <= 24
+  requires 0 <= base && base + 4*w <= len(src) && len(src) == len(dst)
+  requires 0 <= k && k <= 174763
+{
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  let mut c: i64 = 0;
+  let mut d: i64 = 0;
+  for i in 0..(2*r+1)
+    invariant 0 <= a && a <= i*255 && 0 <= b && b <= i*255
+    invariant 0 <= c && c <= i*255 && 0 <= d && d <= i*255
+  {
+    let p: i64 = base + 4*edge(i-r,w);
+    a = a + src[p];
+    b = b + src[p+1];
+    c = c + src[p+2];
+    d = d + src[p+3];
+  }
+  for x in 0..w
+    invariant -255*x <= a && a <= 12495 + 255*x && -255*x <= b && b <= 12495 + 255*x
+    invariant -255*x <= c && c <= 12495 + 255*x && -255*x <= d && d <= 12495 + 255*x
+  {
+    let p: i64 = base + 4*x;
+    dst[p] = average(a,k);
+    dst[p+1] = average(b,k);
+    dst[p+2] = average(c,k);
+    dst[p+3] = average(d,k);
+    let lo: i64 = base + 4*edge(x-r,w);
+    let hi: i64 = base + 4*edge(x+r+1,w);
+    a = a + src[hi] - src[lo];
+    b = b + src[hi+1] - src[lo+1];
+    c = c + src[hi+2] - src[lo+2];
+    d = d + src[hi+3] - src[lo+3];
+  }
+}
+
+fn pass(inout pixels: [u8], inout tmp: [u8], inout sums: [u16], w: i64, h: i64, r: i64) -> ()
+  requires 1 <= w && w <= 1600 && 1 <= h && h <= 1600 && 1 <= r && r <= 24
+  requires len(pixels) == w*4*h && len(tmp) == len(pixels) && len(sums) == w*4
+{
+  let stride: i64 = w*4;
+  let k: i64 = (524288+r)/(2*r+1);
+  for y in 0..h { row(pixels,inout tmp,y*stride,w,r,k); }
+  for j in 0..stride { sums[j] = 0; }
+  for i in 0..(2*r+1) {
+    let base: i64 = edge(i-r,h)*stride;
+    for j in 0..stride { sums[j] = (sums[j] + tmp[base+j]) & 65535; }
+  }
+  for y in 0..h {
+    let base: i64 = y*stride;
+    let lo: i64 = edge(y-r,h)*stride;
+    let hi: i64 = edge(y+r+1,h)*stride;
+    for j in 0..stride {
+      let v: i64 = sums[j];
+      pixels[base+j] = average(v,k);
+      sums[j] = (v + 65536 + tmp[hi+j] - tmp[lo+j]) & 65535;
+    }
+  }
+}
+
+fn transparent(pixels: [u8], count: i64) -> bool
+  requires 0 < count && count <= 2560000 && len(pixels) == count*4
+{
+  for i in 0..count {
+    if pixels[4*i+3] != 255 { return true; }
+  }
+  return false;
+}
+
+// Match Math.round for nonnegative channels, including the transparent-black case on undo.
+fn premultiply(inout pixels: [u8], count: i64, undo: bool) -> ()
+  requires 0 < count && count <= 2560000 && len(pixels) == count*4
+{
+  for i in 0..count {
+    let base: i64 = 4*i;
+    let alpha: i64 = pixels[base+3];
+    if alpha != 255 {
+      if alpha == 0 {
+        if undo {
+          pixels[base] = 0;
+          pixels[base+1] = 0;
+          pixels[base+2] = 0;
+        }
+      } else {
+        for j in 0..3 {
+          let c: i64 = pixels[base+j];
+          if undo {
+            let v: i64 = (c*255 + alpha/2)/alpha;
+            pixels[base+j] = edge(v,256);
+          } else {
+            pixels[base+j] = (c*alpha + 127)/255;
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn blur(inout pixels: [u8], w: i64, h: i64, sigma: i64, jpeg: bool) -> bool ! alloc
+  requires 1 <= w && w <= 1600 && 1 <= h && h <= 1600
+  requires 0 <= sigma && sigma <= 24 && len(pixels) == w*4*h
+  ensures len(pixels) == w*4*h
+{
+  let has_alpha: bool = !jpeg && transparent(pixels,w*h);
+  if sigma == 0 { return has_alpha; }
+  if has_alpha { premultiply(inout pixels,w*h,false); }
+  // For integer sigma, three boxes have radii sigma-1, sigma-1, sigma.
+  let mut tmp: [u8] = alloc(len(pixels),0);
+  let mut sums: [u16] = alloc(4*w,0);
+  if sigma > 1 {
+    pass(inout pixels,inout tmp,inout sums,w,h,sigma-1);
+    pass(inout pixels,inout tmp,inout sums,w,h,sigma-1);
+  }
+  pass(inout pixels,inout tmp,inout sums,w,h,sigma);
+  if has_alpha { premultiply(inout pixels,w*h,true); }
+  return has_alpha && transparent(pixels,w*h);
+}

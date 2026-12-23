@@ -1,0 +1,186 @@
+{
+  "steps": [
+    {
+      "step": "import-files-17",
+      "request": {
+        "kind": "import-files",
+        "count": 17
+      },
+      "response": {
+        "error": "첨부할 파일 선택을 확인해 줘. 한 요청에 16개까지 첨부할 수 있어.",
+        "code": null
+      }
+    },
+    {
+      "step": "import-files-16",
+      "request": {
+        "kind": "import-files",
+        "count": 16
+      },
+      "response": {
+        "ok": true,
+        "pending": 16
+      }
+    },
+    {
+      "step": "import-files-one-more",
+      "request": {
+        "kind": "import-files",
+        "count": 1
+      },
+      "response": {
+        "error": "한 요청에 16개까지 첨부할 수 있어.",
+        "code": null
+      }
+    },
+    {
+      "step": "import-text-one-more",
+      "request": {
+        "kind": "import-text",
+        "name": "more.txt"
+      },
+      "response": {
+        "error": "한 요청에 16개까지 첨부할 수 있어.",
+        "code": null
+      }
+    },
+    {
+      "step": "import-image-one-more",
+      "request": {
+        "kind": "import-image",
+        "name": "more.png",
+        "size": 70
+      },
+      "response": {
+        "error": "한 요청에 16개까지 첨부할 수 있어.",
+        "code": null
+      }
+    },
+    {
+      "step": "pending-after-rejects",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "pending": [
+          "f01.txt",
+          "f02.txt",
+          "f03.txt",
+          "f04.txt",
+          "f05.txt",
+          "f06.txt",
+          "f07.txt",
+          "f08.txt",
+          "f09.txt",
+          "f10.txt",
+          "f11.txt",
+          "f12.txt",
+          "f13.txt",
+          "f14.txt",
+          "f15.txt",
+          "f16.txt"
+        ]
+      }
+    },
+    {
+      "step": "attach-workspace-files-17",
+      "request": {
+        "kind": "attach-workspace-files",
+        "count": 17
+      },
+      "response": {
+        "error": "첨부할 작업 폴더 파일을 확인해 줘. 한 요청에 16개까지 첨부할 수 있어.",
+        "code": null
+      }
+    },
+    {
+      "step": "stored-ops41",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "sessionKept": true,
+        "delegationCount": 1,
+        "delegationKept": true,
+        "attemptCount": 1,
+        "attemptFiles": null,
+        "opCount": 40,
+        "opNumbers": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41
+        ]
+      }
+    },
+    {
+      "step": "stored-files3000",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-3>"
+      },
+      "response": {
+        "sessionKept": true,
+        "delegationCount": 1,
+        "delegationKept": true,
+        "attemptCount": 1,
+        "attemptFiles": 3000,
+        "opCount": null,
+        "opNumbers": null
+      }
+    },
+    {
+      "step": "stored-files3001",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-4>"
+      },
+      "response": {
+        "sessionKept": true,
+        "delegationCount": 1,
+        "delegationKept": true,
+        "attemptCount": 1,
+        "attemptFiles": null,
+        "opCount": null,
+        "opNumbers": null
+      }
+    }
+  ]
+}

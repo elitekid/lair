@@ -1,0 +1,179 @@
+/* Override hardcoded pixel radii in renderer CSS fragments with shape tokens.
+   Use matching selectors to unify inconsistent corners in line style without modifying the source fragments.
+   Load after fragments and before app.css so existing app.css and ui-style-*.css overrides of equal or greater specificity still win. */
+
+/* 01-base.css */
+.scroll-bottom-fab { border-radius: var(--ux-r-chip); }
+
+/* 02-fileview.css */
+.file-tab { border-radius: var(--ux-r-row); }
+.file-tab-btn { border-radius: var(--ux-r-row); }
+.file-preview-content pre { border-radius: var(--ux-r-control); }
+.file-code-content { border-radius: var(--ux-r-control); }
+.view-error-retry { border-radius: var(--ux-r-float); }
+.toast { border-radius: var(--ux-r-float); }
+
+/* 03-sidebar.css */
+.sidebar-header #sidebar-close,
+.sidebar-header .new-folder-btn { border-radius: var(--ux-r-row); }
+.sidebar-search input { border-radius: var(--ux-r-control); }
+.session-item { border-radius: var(--ux-r-float); }
+.session-item[data-session-id]:not(.session-active-card)::before { border-radius: var(--ux-r-chip); }
+.session-item-body { border-radius: var(--ux-r-control); }
+.session-pane-chip { border-radius: var(--ux-r-chip); }
+.session-active-badge { border-radius: var(--ux-r-control); }
+.session-active-badge::after { border-radius: min(calc(var(--ux-r-control) + 2px), calc(var(--ux-r-control) * 3)); }
+.pane-dock { border-radius: var(--ux-r-float); }
+.pane-dock-cell { border-radius: var(--ux-r-control); }
+.session-item-favorite,
+.session-item-rename,
+.session-item-delete { border-radius: var(--ux-r-row); }
+.folder-header,
+.folder-header-band { border-radius: var(--ux-r-control); }
+.folder-rename,
+.folder-delete { border-radius: var(--ux-r-row); }
+.folder-section.drop-target { border-radius: var(--ux-r-float); }
+.session-item-move { border-radius: var(--ux-r-row); }
+.session-item-more { border-radius: var(--ux-r-row); }
+.folder-picker-sheet { border-radius: var(--ux-r-modal) var(--ux-r-modal) 0 0; }
+.folder-picker-row { border-radius: var(--ux-r-float); }
+.folder-picker-new { border-radius: var(--ux-r-float); }
+@media (min-width: 640px) {
+  .folder-picker-sheet { border-radius: var(--ux-r-modal); }
+}
+
+/* 04-modals-palette.css */
+.rename-modal { border-radius: var(--ux-r-modal); }
+.rename-modal-input { border-radius: var(--ux-r-float); }
+.rename-modal-cancel,
+.rename-modal-save { border-radius: var(--ux-r-float); }
+.rename-modal-ai { border-radius: var(--ux-r-float); }
+.session-clear-modal { border-radius: var(--ux-r-modal); }
+.session-clear-seg { border-radius: var(--ux-r-float); }
+.session-clear-note { border-radius: var(--ux-r-float); }
+.session-history-hide-bar { border-radius: var(--ux-r-float); }
+
+/* 05-header.css */
+.shell-engine-badge { border-radius: var(--ux-r-chip); }
+.icon-btn { border-radius: var(--ux-r-float); }
+.new-chat-btn { border-radius: var(--ux-r-float); }
+.status { border-radius: var(--ux-r-chip); }
+
+/* 06-chat.css */
+.message.user .message-content { border-bottom-right-radius: var(--ux-r-row); }
+.tool-log-toggle { border-radius: var(--ux-r-control); }
+.tl-chip { border-radius: var(--ux-r-control); }
+.tool-item { border-radius: var(--ux-r-control); }
+.action-card { border-radius: var(--ux-r-control); }
+.action-card .ac-phase { border-radius: var(--ux-r-chip); }
+.tl-note { border-radius: var(--ux-r-control); }
+.message-attachment { border-radius: var(--ux-r-float); }
+.message-attachment img { border-radius: var(--ux-r-control); }
+.message-content pre { border-radius: var(--ux-r-float); }
+.message-content code { border-radius: var(--ux-r-row); }
+.message-recording { border-radius: var(--ux-r-float); }
+.code-block-wrapper { border-radius: var(--ux-r-float); }
+.file-preview-item { border-radius: var(--ux-r-control); }
+.file-preview-status { border-radius: var(--ux-r-row); }
+.held-queue-bar .held-queue-resume,
+.held-queue-bar .held-queue-clear { border-radius: var(--ux-r-control); }
+.message-queue .queue-item { border-radius: var(--ux-r-control); }
+.deleg-tray-engine { border-radius: var(--ux-r-chip); }
+.skill-row { border-radius: var(--ux-r-float); }
+.skill-cmd { border-radius: var(--ux-r-row); }
+.skill-need { border-radius: var(--ux-r-chip); }
+.composer-model-trigger { border-radius: var(--ux-r-float); }
+.composer-model-effort { border-radius: var(--ux-r-chip); }
+.skills-effort,
+.skills-model { border-radius: var(--ux-r-float); }
+.skills-transition-status { border-radius: var(--ux-r-control); }
+.skills-engine-tabs,
+.skills-account-tabs { border-radius: var(--ux-r-control); }
+.skills-engine-tab,
+.skills-account-tab { border-radius: var(--ux-r-row); }
+.skills-model-select { border-radius: var(--ux-r-control); }
+.skills-agent-mode { border-radius: var(--ux-r-float); }
+.skills-agent-mode .sam-badge { border-radius: var(--ux-r-chip); }
+.skills-delegation-select { border-radius: var(--ux-r-control); }
+.se-opt { border-radius: var(--ux-r-chip); }
+#send-btn, #stop-btn { border-radius: var(--ux-r-float); }
+.pane-engine-badge { border-radius: var(--ux-r-chip); }
+.pane-action-btn { border-radius: var(--ux-r-row); }
+.pane-grid.is-split .pane-host.pane-swap-source::before { border-radius: var(--ux-r-chip); }
+.pane-grid.is-split .pane-host.pane-swap-target::after { border-radius: var(--ui-pane-radius); }
+.pane-grid.is-split .pane-host.pane-swap-target::before { border-radius: var(--ux-r-control); }
+
+/* 07-globals.css */
+[data-theme="light"] .message-content code { border-radius: var(--ux-r-row); }
+
+/* 09-overlays.css */
+.inline-screenshot { border-radius: var(--ux-r-float); }
+.lightbox-close { border-radius: var(--ux-r-chip); }
+.lightbox-content video { border-radius: var(--ux-r-row); }
+.lightbox-download { border-radius: var(--ux-r-chip); }
+.lightbox-toolbar { border-radius: var(--ux-r-modal); }
+.lightbox-toolbar button { border-radius: var(--ux-r-float); }
+.remote-lang-btn { border-radius: var(--ux-r-row); }
+.remote-resolution-select { border-radius: var(--ux-r-control); }
+
+/* 10-welcome-usage.css */
+.quick-cmd { border-radius: var(--ux-r-float); }
+.welcome-card .wc-badge.busy { border-radius: var(--ux-r-chip); }
+
+/* 11-scheduler.css */
+.cron-new-btn { border-radius: var(--ux-r-float); }
+.cron-tz-label { border-radius: var(--ux-r-row); }
+.cron-band { border-radius: var(--ux-r-control); }
+.cron-tl-item { border-radius: var(--ux-r-control); }
+.cron-micro { border-radius: var(--ux-r-chip); }
+.cron-mgmt-row { border-radius: var(--ux-r-control); }
+.cron-more-btn { border-radius: var(--ux-r-row); }
+.cron-compose-input { border-radius: var(--ux-r-float); }
+.cron-example { border-radius: var(--ux-r-chip); }
+.cron-composer-hint kbd { border-radius: var(--ux-r-row); }
+.cron-preview { border-radius: var(--ux-r-modal); }
+.cron-preview-human { border-radius: var(--ux-r-row); }
+.cron-preview-human-edit { border-radius: var(--ux-r-control); }
+.cron-preview-human-cancel { border-radius: var(--ux-r-row); }
+.cron-preview-name,
+.cron-preview-prompt-edit { border-radius: var(--ux-r-control); }
+.cron-preview-session { border-radius: var(--ux-r-control); }
+.cron-preview-cron-toggle code { border-radius: var(--ux-r-row); }
+.cron-preview-cron-edit { border-radius: var(--ux-r-row); }
+.cron-preview-clear { border-radius: var(--ux-r-control); }
+.cron-preview-create { border-radius: var(--ux-r-control); }
+.cron-preview-create kbd { border-radius: var(--ux-r-row); }
+.cron-card { border-radius: var(--ux-r-float); }
+.cron-read-prompt { border-radius: var(--ux-r-float); }
+.cron-hist-band { border-radius: var(--ux-r-control); }
+.cron-xbtn { border-radius: var(--ux-r-control); }
+.cron-eform { border-radius: var(--ux-r-float); }
+.cron-edit-name,
+.cron-edit-prompt,
+.cron-edit-cron,
+.cron-edit-session { border-radius: var(--ux-r-control); }
+.cron-edit-cron-toggle code { border-radius: var(--ux-r-row); }
+.cron-edit-error { border-radius: var(--ux-r-row); }
+.cron-card-btn { border-radius: var(--ux-r-row); }
+.cron-card-toggle-slider { border-radius: var(--ux-r-pill); }
+
+/* 12-filelibrary.css */
+.fl-scope-trigger { border-radius: var(--ux-r-float); }
+.fl-scope-menu { border-radius: var(--ux-r-float); }
+.fl-scope-item { border-radius: var(--ux-r-control); }
+.fl-orphan-chip { border-radius: var(--ux-r-chip); }
+.fl-search { border-radius: var(--ux-r-control); }
+.fl-view-toggle, .fl-tabs, .fl-kinds { border-radius: var(--ux-r-control); }
+.fl-view-btn, .fl-tab, .fl-kind { border-radius: var(--ux-r-row); }
+.fl-clean-broken { border-radius: var(--ux-r-chip); }
+.fl-drive-upload { border-radius: var(--ux-r-control); }
+.fl-layout-toggle { border-radius: var(--ux-r-control); }
+.fl-layout-btn { border-radius: var(--ux-r-row); }
+.fl-card-v2 { border-radius: var(--ux-r-float); }
+.fl-card-actions button { border-radius: var(--ux-r-row); }
+.fl-row { border-radius: var(--ux-r-control); }
+.fl-row-icon { border-radius: var(--ux-r-control); }
+.fl-tag-ref { border-radius: var(--ux-r-row); }
+.fl-row-actions button { border-radius: var(--ux-r-row); }
+.fl-orphan-banner { border-radius: var(--ux-r-float); }
+.fl-orphan-actions button { border-radius: var(--ux-r-row); }

@@ -1,0 +1,370 @@
+/* Sidebar Footer */
+.sidebar-footer {
+  height: 32px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-primary);
+  display: flex;
+  align-items: center;
+}
+
+.sidebar-stats {
+  font-size: var(--sidebar-type-micro);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touch devices: make copy/delete buttons always visible */
+@media (hover: none) {
+  .copy-btn {
+    opacity: 1;
+  }
+
+  .session-item-actions {
+    opacity: 0.7;
+    gap: 6px; /* Increase the 2px gap to prevent accidental taps. */
+  }
+
+  /* On mobile, replace four visible session actions with More to save title space and reduce clutter.
+     Tapping it opens a sheet that clicks the hidden favorite, move, rename and delete buttons. */
+  .session-item-actions .session-item-favorite,
+  .session-item-actions .session-item-move,
+  .session-item-actions .session-item-rename,
+  .session-item-actions .session-item-delete {
+    display: none;
+  }
+  .session-item-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+  }
+
+  /* On touchscreens, always show actions and hide counts only on manual headers with actions.
+     Absolute positioning keeps alignment stable. Keep virtual and unfiled counts visible. */
+  .folder-actions {
+    opacity: 0.7;
+    pointer-events: auto;
+  }
+  .folder-header:has(.folder-actions) .folder-count {
+    display: none;
+  }
+  .folder-rename,
+  .folder-delete {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
+  }
+
+  /* Keep message actions subtly visible on touch devices without hover. */
+  .message-actions {
+    opacity: 0.65;
+  }
+}
+
+/* Mobile Responsive */
+@media (max-width: 640px) {
+  /* Temporary mobile fixes. Header and command palette changes
+     and shared panel rules will replace some of these overrides.
+     Search for “Temporary mobile fixes” when removing them. */
+
+  /* Use 16px text inputs to prevent iOS zoom on focus. Settings already does this. */
+  .sidebar-search input, .rename-modal-input, .modal-input, .cron-compose-input {
+    font-size: 16px;
+  }
+
+  /* Moving seven of nine right-side buttons into the ⌘K palette prevents clipping. Search, settings,
+     theme and new chat fit on one line at 390px without the temporary header wrapping rule. */
+  /* Removing the CLI tab also eliminated the need to hide .agent-selector on mobile. */
+
+  /* Show scheduler, Docs and file viewer buttons only in desktop headers. Use the
+     ⌘K palette on mobile to keep the header on one line without clipping at 390px. */
+  .header-opt {
+    display: none;
+  }
+
+  /* Shared panel rules now handle fullscreen scheduler and file panels at 768px and below. */
+  /* End of temporary mobile fixes */
+
+  #main {
+    max-width: 100%;
+  }
+
+  #header {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .header-left {
+    gap: 6px;
+  }
+
+  .header-left .icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .logo {
+    font-size: 1.1rem;
+  }
+
+  /* Compact header buttons */
+  .header-right {
+    gap: 4px;
+  }
+
+  .header-right .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .header-right .icon-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .new-chat-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 1rem;
+  }
+
+  .session-title {
+    max-width: 120px;
+    font-size: 0.75rem;
+  }
+
+  /* Chat */
+  .chat-container {
+    padding: 12px 8px;
+  }
+
+  .messages {
+    gap: 12px;
+  }
+
+  .message {
+    gap: 8px;
+  }
+
+  .message-content {
+    max-width: 88%;
+    padding: 8px 10px;
+    font-size: 0.86rem;
+  }
+
+  /* Code blocks: prevent horizontal overflow */
+  .message-content pre {
+    padding: 8px;
+    font-size: 0.78rem;
+    max-width: calc(100vw - 80px);
+  }
+
+  .message-content pre code {
+    font-size: 0.78rem;
+  }
+
+  .message-content code {
+    font-size: 0.78rem;
+  }
+
+  .message-content table {
+    font-size: 0.8rem;
+    display: block;
+    overflow-x: auto;
+  }
+
+  /* Input area */
+  #input-area {
+    border-top: 1px solid var(--border);
+    padding: 0;
+  }
+
+  .input-wrapper {
+    margin: 4px 8px 4px 8px;
+    padding: 6px 8px;
+    gap: 6px;
+    align-items: center;
+  }
+
+  #prompt-input {
+    font-size: 16px; /* Prevent iOS focus zoom triggered by text smaller than 16px. */
+  }
+
+  .input-wrapper .icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  #send-btn, #stop-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    touch-action: manipulation;
+  }
+
+  /* Welcome screen */
+  .welcome-screen {
+    padding: 24px 16px;
+    gap: 16px;
+  }
+
+  .welcome-logo {
+    font-size: 2.2rem;
+  }
+
+  .welcome-text {
+    font-size: 0.9rem;
+  }
+
+  .quick-commands {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .quick-cmd {
+    padding: 10px 14px;
+    font-size: 0.82rem;
+  }
+
+  /* Settings */
+  .settings-view {
+    padding: 12px;
+  }
+
+  .settings-tabs {
+    gap: 2px;
+    padding-bottom: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-tab {
+    padding: 6px 12px;
+    font-size: 0.78rem;
+  }
+
+  .settings-content {
+    max-width: 100%;
+  }
+
+  .settings-group {
+    padding: 12px;
+  }
+
+  .settings-input, .settings-textarea {
+    font-size: 16px; /* Prevent iOS zoom on focus */
+  }
+
+  /* Removed .convo-bar when session files moved to the library. */
+
+  /* Sidebar */
+  .sidebar {
+    width: 85vw;
+    max-width: 320px;
+  }
+  /* Hide the resize handle on full-width drawers as on right panels because resizing has no effect. */
+  .sidebar-resize-handle { display: none; }
+}
+
+/* Extra small screens (iPhone SE etc) */
+@media (max-width: 375px) {
+  .header-left .logo {
+    display: none;
+  }
+
+  .message-content {
+    max-width: 92%;
+  }
+
+  .message-content pre {
+    max-width: calc(100vw - 60px);
+  }
+}
+
+/* At 768px and below, show all right split panels as fullscreen overlays.
+   BasePanel adds .right-split-panel automatically for right-split mode,
+   covering the file viewer, library, Docs, notepad and scheduler.
+   Separate rules previously missed file and scheduler panels. Layer 65
+   sits above header and chat. Use 100dvh for the notch safe area and
+   hide touch resize handles. :not(.docs-fullscreen) raises specificity
+      to (0,2,0), beating (0,1,0) panel rules regardless of source order
+      while leaving dedicated fullscreen Docs at layer 70 untouched. */
+@media (max-width: 768px) {
+  .right-split-panel:not(.docs-fullscreen) {
+    position: fixed;
+    inset: 0;
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0;
+    z-index: 65;
+    border-left: none;
+    height: 100dvh;
+  }
+  .right-split-panel .resize-handle { display: none; }
+}
+
+/* Safe areas for notch devices */
+@supports (padding: env(safe-area-inset-bottom)) {
+  .input-wrapper {
+    margin-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+  /* Add bottom space to keep the last message clear of the input and home indicator. */
+  .messages {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+/* --- Voice input (mic button) --- */
+#mic-btn {
+  /* Prevent iOS from misreading touches as scroll or zoom gestures and firing pointercancel, which can leave recording stuck. */
+  touch-action: none;
+}
+#mic-btn.recording {
+  color: var(--danger);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.6); }
+  50%      { box-shadow: 0 0 0 6px rgba(255, 77, 79, 0); }
+}
+
+/* --- File path link inside assistant messages --- */
+.file-link {
+  color: var(--link, #4ea1ff);
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+.file-link:hover { text-decoration: underline; }
+
+/* Restore keyboard focus rings with :focus-visible without
+   affecting mouse clicks. The element and pseudo-class give
+   (0,1,1) specificity, matching existing focus rules that remove
+   outlines. Placing this rule last wins those ties. Individual
+   outline removals without replacements still need review. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: inherit;
+}
+
+/* Disable animations, transitions and smooth scrolling for users who prefer reduced motion (WCAG 2.3.3). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* End of global accessibility rules */

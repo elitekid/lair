@@ -1,0 +1,422 @@
+{
+  "boot": {
+    "view": {
+      "mode": "plan",
+      "turns": [
+        {
+          "id": "<id-1>",
+          "status": "completed",
+          "plan": {
+            "text": "계획 본문",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "status": "pending",
+            "source": "answer",
+            "createdAt": "<t>"
+          },
+          "planOf": null,
+          "reviseOf": null,
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "plan",
+            "modeLimits": "계획 모드: 파일을 고치지 않음"
+          }
+        },
+        {
+          "id": "<id-2>",
+          "status": "completed",
+          "plan": null,
+          "planOf": "<id-1>",
+          "reviseOf": null,
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "execute"
+          }
+        },
+        {
+          "id": "<id-3>",
+          "status": "completed",
+          "plan": null,
+          "planOf": null,
+          "reviseOf": "<id-1>",
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "plan"
+          }
+        }
+      ],
+      "queue": [
+        {
+          "id": "<id-4>",
+          "text": "계획 승인",
+          "createdAt": "<t>",
+          "state": "held",
+          "planOf": "<id-1>",
+          "heldReason": "앱을 다시 시작해 멈춰 뒀어.",
+          "heldReasonI18n": {
+            "key": "wireWork.held.appRestarted"
+          }
+        },
+        {
+          "id": "<id-5>",
+          "text": "계획 고치기",
+          "createdAt": "<t>",
+          "state": "held",
+          "heldReason": "옛 보류",
+          "reviseOf": "<id-1>"
+        },
+        {
+          "id": "<id-6>",
+          "text": "폴더 대기 계획",
+          "createdAt": "<t>",
+          "state": "held",
+          "planOf": "<id-1>",
+          "folderWait": true,
+          "heldReason": "앱을 다시 켜서 멈춰 뒀어. 이어서 실행해 줘.",
+          "heldReasonI18n": {
+            "key": "wireWork.held.appReopened"
+          }
+        }
+      ]
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-7>",
+          "record": {
+            "id": "<id-7>",
+            "projectPath": "<root>/old",
+            "projectId": "<id-8>",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 계획 대화",
+            "mode": "plan",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "queue": [
+              {
+                "id": "<id-4>",
+                "text": "계획 승인",
+                "createdAt": "<t>",
+                "state": "held",
+                "planOf": "<id-1>",
+                "heldReason": "앱을 다시 시작해 멈춰 뒀어.",
+                "heldReasonI18n": {
+                  "key": "wireWork.held.appRestarted"
+                }
+              },
+              {
+                "id": "<id-5>",
+                "text": "계획 고치기",
+                "createdAt": "<t>",
+                "state": "held",
+                "heldReason": "옛 보류",
+                "reviseOf": "<id-1>"
+              },
+              {
+                "id": "<id-6>",
+                "text": "폴더 대기 계획",
+                "createdAt": "<t>",
+                "state": "held",
+                "planOf": "<id-1>",
+                "folderWait": true,
+                "heldReason": "앱을 다시 켜서 멈춰 뒀어. 이어서 실행해 줘.",
+                "heldReasonI18n": {
+                  "key": "wireWork.held.appReopened"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-7>",
+          "position": 0,
+          "id": "<id-1>",
+          "record": {
+            "reply": "계획 본문",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-1>",
+            "prompt": "계획 세워 줘",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "plan",
+              "modeLimits": "계획 모드: 파일을 고치지 않음"
+            },
+            "plan": {
+              "text": "계획 본문",
+              "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "pending",
+              "source": "answer",
+              "createdAt": "<t>"
+            }
+          }
+        },
+        {
+          "session_id": "<id-7>",
+          "position": 1,
+          "id": "<id-2>",
+          "record": {
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-2>",
+            "prompt": "계획대로 해 줘",
+            "planOf": "<id-1>",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "execute"
+            }
+          }
+        },
+        {
+          "session_id": "<id-7>",
+          "position": 2,
+          "id": "<id-3>",
+          "record": {
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-3>",
+            "prompt": "계획 고쳐 줘",
+            "reviseOf": "<id-1>",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "plan"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "reopened": {
+    "view": {
+      "mode": "plan",
+      "turns": [
+        {
+          "id": "<id-1>",
+          "status": "completed",
+          "plan": {
+            "text": "계획 본문",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "status": "pending",
+            "source": "answer",
+            "createdAt": "<t>"
+          },
+          "planOf": null,
+          "reviseOf": null,
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "plan",
+            "modeLimits": "계획 모드: 파일을 고치지 않음"
+          }
+        },
+        {
+          "id": "<id-2>",
+          "status": "completed",
+          "plan": null,
+          "planOf": "<id-1>",
+          "reviseOf": null,
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "execute"
+          }
+        },
+        {
+          "id": "<id-3>",
+          "status": "completed",
+          "plan": null,
+          "planOf": null,
+          "reviseOf": "<id-1>",
+          "execution": {
+            "engine": "codex",
+            "model": "char-model",
+            "mode": "plan"
+          }
+        }
+      ],
+      "queue": [
+        {
+          "id": "<id-4>",
+          "text": "계획 승인",
+          "createdAt": "<t>",
+          "state": "held",
+          "planOf": "<id-1>",
+          "heldReason": "앱을 다시 시작해 멈춰 뒀어.",
+          "heldReasonI18n": {
+            "key": "wireWork.held.appRestarted"
+          }
+        },
+        {
+          "id": "<id-5>",
+          "text": "계획 고치기",
+          "createdAt": "<t>",
+          "state": "held",
+          "heldReason": "옛 보류",
+          "reviseOf": "<id-1>"
+        },
+        {
+          "id": "<id-6>",
+          "text": "폴더 대기 계획",
+          "createdAt": "<t>",
+          "state": "held",
+          "planOf": "<id-1>",
+          "folderWait": true,
+          "heldReason": "앱을 다시 켜서 멈춰 뒀어. 이어서 실행해 줘.",
+          "heldReasonI18n": {
+            "key": "wireWork.held.appReopened"
+          }
+        }
+      ]
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-7>",
+          "record": {
+            "id": "<id-7>",
+            "projectPath": "<root>/old",
+            "projectId": "<id-8>",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 계획 대화",
+            "mode": "plan",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "queue": [
+              {
+                "id": "<id-4>",
+                "text": "계획 승인",
+                "createdAt": "<t>",
+                "state": "held",
+                "planOf": "<id-1>",
+                "heldReason": "앱을 다시 시작해 멈춰 뒀어.",
+                "heldReasonI18n": {
+                  "key": "wireWork.held.appRestarted"
+                }
+              },
+              {
+                "id": "<id-5>",
+                "text": "계획 고치기",
+                "createdAt": "<t>",
+                "state": "held",
+                "heldReason": "옛 보류",
+                "reviseOf": "<id-1>"
+              },
+              {
+                "id": "<id-6>",
+                "text": "폴더 대기 계획",
+                "createdAt": "<t>",
+                "state": "held",
+                "planOf": "<id-1>",
+                "folderWait": true,
+                "heldReason": "앱을 다시 켜서 멈춰 뒀어. 이어서 실행해 줘.",
+                "heldReasonI18n": {
+                  "key": "wireWork.held.appReopened"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-7>",
+          "position": 0,
+          "id": "<id-1>",
+          "record": {
+            "reply": "계획 본문",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-1>",
+            "prompt": "계획 세워 줘",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "plan",
+              "modeLimits": "계획 모드: 파일을 고치지 않음"
+            },
+            "plan": {
+              "text": "계획 본문",
+              "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "pending",
+              "source": "answer",
+              "createdAt": "<t>"
+            }
+          }
+        },
+        {
+          "session_id": "<id-7>",
+          "position": 1,
+          "id": "<id-2>",
+          "record": {
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-2>",
+            "prompt": "계획대로 해 줘",
+            "planOf": "<id-1>",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "execute"
+            }
+          }
+        },
+        {
+          "session_id": "<id-7>",
+          "position": 2,
+          "id": "<id-3>",
+          "record": {
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "id": "<id-3>",
+            "prompt": "계획 고쳐 줘",
+            "reviseOf": "<id-1>",
+            "execution": {
+              "engine": "codex",
+              "model": "char-model",
+              "mode": "plan"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

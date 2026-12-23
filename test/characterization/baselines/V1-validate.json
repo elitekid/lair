@@ -1,0 +1,546 @@
+{
+  "steps": [
+    {
+      "step": "request-null",
+      "request": null,
+      "response": {
+        "error": "잘못된 요청이야.",
+        "i18n": {
+          "key": "wireWork.request.invalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "kind-missing",
+      "request": {},
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "kind-number",
+      "request": {
+        "kind": 5
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "kind-unknown",
+      "request": {
+        "kind": "no-such-kind"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "snapshot-bad-session-id",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "not-a-uuid"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "snapshot-turn-limit-zero",
+      "request": {
+        "kind": "snapshot",
+        "turnLimit": 0
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "snapshot-turn-limit-fraction",
+      "request": {
+        "kind": "snapshot",
+        "turnLimit": 1.5
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-plan-two-ids",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>",
+        "opId": "<id-3>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-plan-no-id",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-plan-bad-session-id",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "abc",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-plan-bad-turn-id",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "abc"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-chat-folder-projects-extra-field",
+      "request": {
+        "kind": "list-chat-folder-projects",
+        "extra": 1
+      },
+      "response": {
+        "value": {
+          "candidates": []
+        }
+      }
+    },
+    {
+      "step": "inspect-imported-folders-extra-field",
+      "request": {
+        "kind": "inspect-imported-folders",
+        "extra": 1
+      },
+      "response": {
+        "value": {
+          "folders": []
+        }
+      }
+    },
+    {
+      "step": "rename-session-empty-title",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-1>",
+        "title": "   "
+      },
+      "response": {
+        "error": "대화 이름은 앞뒤 공백을 제외한 1~80자로 입력해 줘. 줄바꿈이나 제어 문자는 사용할 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.sessionTitle"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-session-control-char",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-1>",
+        "title": "줄\n바꿈"
+      },
+      "response": {
+        "error": "대화 이름은 앞뒤 공백을 제외한 1~80자로 입력해 줘. 줄바꿈이나 제어 문자는 사용할 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.sessionTitle"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-session-81-chars",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-1>",
+        "title": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "대화 이름은 앞뒤 공백을 제외한 1~80자로 입력해 줘. 줄바꿈이나 제어 문자는 사용할 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.sessionTitle"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "stop-bad-session-id",
+      "request": {
+        "kind": "stop",
+        "sessionId": "abc"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-pinned-not-boolean",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-1>",
+        "pinned": "yes"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "folder-status-relative-path",
+      "request": {
+        "kind": "folder-status",
+        "path": "relative/path"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "snapshot-turn-limit-one",
+      "request": {
+        "kind": "snapshot",
+        "turnLimit": 1
+      },
+      "response": {
+        "value": {
+          "<큰 값 요약>": [
+            "about",
+            "answerLanguage",
+            "appActionsEnabled",
+            "appInstructions",
+            "approvalConsented",
+            "attention",
+            "autoCompact",
+            "autoCompactTokens",
+            "budgetUnit",
+            "changeEpoch",
+            "changeSeq",
+            "claudeUserMcp",
+            "delegation",
+            "draft",
+            "engine",
+            "engineEnabled",
+            "engineUpdates",
+            "engines",
+            "firstRun",
+            "folderRoot",
+            "folderStatus",
+            "folders",
+            "localProviders",
+            "mcp",
+            "newChatDefault",
+            "notifications",
+            "outputFolderOff",
+            "projectFilters",
+            "projectGroups",
+            "projects",
+            "recovery",
+            "releaseNotes",
+            "rulesStamp",
+            "scheduleZone",
+            "schedules",
+            "session",
+            "sessionLockReason",
+            "sessionRelocatable",
+            "sessions",
+            "sessionsComplete",
+            "steerable",
+            "storage",
+            "subSessionRunning",
+            "tags",
+            "viewOptions",
+            "workspace",
+            "worktrees"
+          ]
+        }
+      }
+    },
+    {
+      "step": "snapshot-turn-limit-one-vs-fraction",
+      "request": {
+        "kind": "snapshot",
+        "turnLimit": 1
+      },
+      "response": {
+        "value": {
+          "<큰 값 요약>": [
+            "about",
+            "answerLanguage",
+            "appActionsEnabled",
+            "appInstructions",
+            "approvalConsented",
+            "attention",
+            "autoCompact",
+            "autoCompactTokens",
+            "budgetUnit",
+            "changeEpoch",
+            "changeSeq",
+            "claudeUserMcp",
+            "delegation",
+            "draft",
+            "engine",
+            "engineEnabled",
+            "engineUpdates",
+            "engines",
+            "firstRun",
+            "folderRoot",
+            "folderStatus",
+            "folders",
+            "localProviders",
+            "mcp",
+            "newChatDefault",
+            "notifications",
+            "outputFolderOff",
+            "projectFilters",
+            "projectGroups",
+            "projects",
+            "recovery",
+            "releaseNotes",
+            "rulesStamp",
+            "scheduleZone",
+            "schedules",
+            "session",
+            "sessionLockReason",
+            "sessionRelocatable",
+            "sessions",
+            "sessionsComplete",
+            "steerable",
+            "storage",
+            "subSessionRunning",
+            "tags",
+            "viewOptions",
+            "workspace",
+            "worktrees"
+          ]
+        }
+      }
+    },
+    {
+      "step": "restore-plan-turn-id-only",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "ok": false,
+          "reason": "대화를 찾지 못했어.",
+          "reasonI18n": {
+            "key": "wireWork.restore.sessionMissing"
+          },
+          "sessionId": "<id-1>",
+          "kind": "rewind",
+          "turnId": "<id-2>",
+          "title": "",
+          "hash": "",
+          "items": [],
+          "otherSessions": []
+        }
+      }
+    },
+    {
+      "step": "restore-plan-op-id-only",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "opId": "<id-3>"
+      },
+      "response": {
+        "value": {
+          "ok": false,
+          "reason": "대화를 찾지 못했어.",
+          "reasonI18n": {
+            "key": "wireWork.restore.sessionMissing"
+          },
+          "sessionId": "<id-1>",
+          "kind": "undo",
+          "opId": "<id-3>",
+          "title": "",
+          "hash": "",
+          "items": [],
+          "otherSessions": []
+        }
+      }
+    },
+    {
+      "step": "rename-session-80-chars",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-1>",
+        "title": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-session-1-char",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-1>",
+        "title": "가"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-pinned-true",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-1>",
+        "pinned": true
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "stop-valid-uuid",
+      "request": {
+        "kind": "stop",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "<큰 값 요약>": [
+            "about",
+            "answerLanguage",
+            "appActionsEnabled",
+            "appInstructions",
+            "approvalConsented",
+            "attention",
+            "autoCompact",
+            "autoCompactTokens",
+            "budgetUnit",
+            "claudeUserMcp",
+            "delegation",
+            "draft",
+            "engine",
+            "engineEnabled",
+            "engineUpdates",
+            "engines",
+            "firstRun",
+            "folderRoot",
+            "folderStatus",
+            "folders",
+            "localProviders",
+            "mcp",
+            "newChatDefault",
+            "notifications",
+            "outputFolderOff",
+            "projectFilters",
+            "projectGroups",
+            "projects",
+            "recovery",
+            "releaseNotes",
+            "rulesStamp",
+            "scheduleZone",
+            "schedules",
+            "session",
+            "sessionLockReason",
+            "sessionRelocatable",
+            "sessions",
+            "steerable",
+            "storage",
+            "subSessionRunning",
+            "tags",
+            "viewOptions",
+            "workspace",
+            "worktrees"
+          ]
+        }
+      }
+    },
+    {
+      "step": "folder-status-absolute-path",
+      "request": {
+        "kind": "folder-status",
+        "path": "<dir>"
+      },
+      "response": {
+        "value": null
+      }
+    }
+  ]
+}

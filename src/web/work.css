@@ -1,0 +1,98 @@
+/* Full-screen web workspace over the registration page. */
+body.lair-web-work-active { margin: 0; overflow: hidden; }
+body.lair-web-work-active .web-shell { display: none; }
+#lair-work-mount { position: fixed; inset: 0; z-index: 10; }
+/* Mobile 100vh assumes a hidden address bar and can push the input offscreen when it appears. Follow the visible height of the fixed inset-0 mount. */
+#lair-work-mount #app { height: 100%; }
+/* start-board.css removes the first-run menu button. Reserve its space here to align the logo with registration and boot. Hidden visibility blocks clicks and Tab focus. */
+body.is-start-board #lair-work-mount #sidebar-toggle { display: flex; visibility: hidden; }
+.lair-web-logout { font-size: 12px; padding: 6px 10px; margin-right: 8px; white-space: nowrap; width: auto; flex: 0 0 auto; writing-mode: horizontal-tb; }
+/* Raise specificity and match line height to prevent text overflow when the narrow .header-right .icon-btn rule sets 30px at specificity 0,2,0. */
+#lair-work-mount .header-right .lair-web-logout { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: max-content; height: 36px; padding: 0 10px; flex: 0 0 auto; }
+/* Keep desktop header icon sizes at every viewport width, overriding the narrow 17px rule. */
+/* In app.css, #header #palette-btn has two IDs and overrides the fixed width and 16px size for flexible search. The Git badge's has-sync rule also overrides width. */
+#lair-work-mount .header-right .icon-btn:not(.lair-web-logout) { width: 28px; height: 28px; }
+#lair-work-mount .header-right .icon-btn:not(.lair-web-logout) svg { width: 16px; height: 16px; }
+#lair-work-mount .header-right .new-chat-btn { width: 28px; height: 28px; font-size: 18px; }
+html.lair-web-view-only #send-btn { display: none; }
+html.lair-web-offline #connection-banner,
+html.lair-web-offline .lair-web-offline-banner { display: block; }
+.lair-web-offline-banner {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 9999;
+  background: #5a1e1e; color: #fff; text-align: center; padding: 6px 12px; font-size: 13px;
+  display: none;
+}
+/* Match Lair list density for saved requests with small radii, subtle hover and no left stripe. Stack nested spans as blocks. */
+.lair-web-prepared-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
+.lair-web-prepared-row {
+  display: block; box-sizing: border-box; width: 100%; min-width: 0; text-align: left; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text-primary);
+  font: inherit; cursor: pointer; transition: background 0.15s;
+}
+.lair-web-prepared-row:hover { background: var(--bg-hover); }
+.lair-web-prepared-row:focus-visible { outline: 2px solid var(--ux-focus-ring); outline-offset: -2px; }
+.lair-web-prepared-row:focus:not(:focus-visible) { outline: none; }
+/* Match the light theme's [data-theme="light"] :is(button…):focus-visible specificity (0,3,0) to preserve the inset ring (-2px offset). */
+[data-theme="light"] .lair-web-prepared-row:focus-visible { outline: 2px solid var(--ux-focus-ring); outline-offset: -2px; }
+.lair-web-prepared-row > span { display: block; min-width: 0; }
+.lair-web-prepared-row > .lair-web-prepared-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.lair-web-prepared-session { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.lair-web-prepared-time { flex: none; font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+.lair-web-prepared-row > .lair-web-prepared-state {
+  display: inline-block; margin-top: 4px; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.5;
+  color: var(--text-secondary); background: var(--bg-hover);
+}
+.lair-web-prepared-waiting > .lair-web-prepared-state { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.lair-web-prepared-unclear > .lair-web-prepared-state { color: color-mix(in srgb, var(--warn) 65%, var(--text-secondary)); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.lair-web-prepared-row > .lair-web-prepared-text {
+  margin-top: 4px; font-size: 13px; line-height: 1.45; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.lair-web-prepared-hint { margin-top: 4px; font-size: 11px; line-height: 1.4; color: var(--text-tertiary); white-space: normal; overflow-wrap: anywhere; }
+/* Reuse the desktop guest window's lair-remote-window rules for showing and shrinking the remote bar while keeping the logo visible. */
+html.lair-web-remote-bar .header-left { flex: 0 1 auto; min-width: 0; }
+html.lair-web-remote-bar .header-left > :not(.lair-remote-bar) { flex: none; }
+html.lair-web-remote-bar .lair-remote-bar { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+/* Shrink the connection pill and truncate only its text. Preserve the right controls, host screen icon, menu and logo. */
+html.lair-web-remote-bar .lair-remote-pill:not(.lair-remote-screen-btn) { min-width: 0; overflow: hidden; }
+html.lair-web-remote-bar .lair-remote-pill:not(.lair-remote-screen-btn) > .lair-remote-pill-host { text-overflow: ellipsis; }
+/* Compact header up to 960px. At 400px and 360px, logout and request review blocked clicks on the remote screen button.
+   Use 8px side padding, 28px controls (16px icons) including New conversation and 4px gaps. Keep the remote group fixed and show only a status dot in the 24px connection button, retaining details on click and text in title and aria-label.
+   Show only the review count with a warning border. Keep the full accessible name and title.
+   Remote controls overlapped review at 760px in English and at 720, 680 and 540px in both languages. The right group measured 599px in English and 550px in Korean, plus about 147px fixed on the left, requiring compact controls below 800px.
+   Scope the dot rule to the remote bar pill so the browser activity summary sharing its class keeps its size.
+   With the summary, the right group measured 724px in English and 665px in Korean. English overlapped below about 907px, hence the 960px breakpoint. */
+@media (max-width: 960px) {
+  #lair-work-mount #header { padding-left: 8px; padding-right: 8px; }
+  #lair-work-mount .header-right { gap: 4px; }
+  #lair-work-mount .header-right .icon-btn:not(.lair-web-logout) { width: 28px; height: 28px; }
+  #lair-work-mount .header-right .icon-btn:not(.lair-web-logout) svg { width: 16px; height: 16px; }
+  #lair-work-mount .header-right .new-chat-btn { width: 28px; height: 28px; margin-left: 0; }
+  #lair-work-mount .header-right .lair-web-logout { height: 28px; padding: 0 6px; margin-right: 0; }
+  #lair-work-mount .header-right #lair-web-prepared-open { min-width: 28px; padding: 0 6px; font-size: 0; color: var(--warn); border: 1px solid var(--warn); border-radius: 4px; }
+  #lair-work-mount .header-right #lair-web-prepared-open::after { content: attr(data-count); font-size: 12px; font-weight: 600; }
+  html.lair-web-remote-bar #lair-work-mount .header-left { gap: 4px; }
+  html.lair-web-remote-bar #lair-work-mount .lair-remote-bar { flex: none; gap: 4px; }
+  html.lair-web-remote-bar #lair-work-mount .lair-remote-bar > * { margin: 0; }
+  html.lair-web-remote-bar #lair-work-mount .lair-remote-bar .lair-remote-pill:not(.lair-remote-screen-btn) { box-sizing: border-box; width: 24px; height: 24px; padding: 0; justify-content: center; }
+  html.lair-web-remote-bar #lair-work-mount .lair-remote-bar .lair-remote-pill:not(.lair-remote-screen-btn) > span { display: none; }
+  html.lair-web-remote-bar #lair-work-mount .lair-remote-bar .lair-remote-pill:not(.lair-remote-screen-btn)::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  /* At 390px and 360px, extra header controls overlapped the menu, logo and remote group. The pill covered review and the screen button covered logout.
+     Limit the right group to remaining space and scroll horizontally on overflow. Otherwise a leading spacer's auto margin keeps it right-aligned.
+     The first button (review) hides at zero and cannot carry that margin. */
+  #lair-work-mount .header-left { flex: none; }
+  /* Fade the left edge so clipped button labels do not look like stray text. Without overflow the fade covers only empty space.
+     Reserve 4px inside the clipping box for focus rings extending 2–4px. Offset the margin equally to preserve button positions and header height. */
+  #lair-work-mount .header-right { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 4px; margin: -4px -4px -4px 0; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 16px); mask-image: linear-gradient(to right, transparent, #000 16px); }
+  #lair-work-mount .header-right::-webkit-scrollbar { display: none; }
+  #lair-work-mount .header-right > * { flex: none; }
+  #lair-work-mount .header-right::before { content: ""; flex: none; margin-left: auto; }
+}
+/* At 390px the right icons alone filled the header and pushed logout out of view. Move it to the sidebar footer on phones.
+   Keep header logout on the first-run board because the sidebar is inaccessible there. */
+#lair-web-logout-side { display: none; }
+@media (max-width: 600px) {
+  body:not(.is-start-board) #lair-work-mount .header-right #lair-web-logout { display: none; }
+  #lair-work-mount #lair-web-logout-side { display: block; flex: none; margin: 8px; font-size: 13px; }
+}

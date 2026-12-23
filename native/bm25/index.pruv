@@ -1,0 +1,296 @@
+// Standalone callers have no cancellation signal. As a documents submodule,
+// crate::stopped resolves to the enclosing reader's shared atomic signal.
+fn stopped() -> bool { return false; }
+
+enum Term { One(doc: u32, freq: u32), Many(pairs: Vec<u32>) }
+struct Numeric { key: i64, id: i64 }
+struct Index { full: bool, ids: HashMap<Box<str>, i64, Fx>, terms: Vec<Term> }
+
+fn record(inout idx: Index, doc: u32, token: str) -> () ! alloc {
+  match map_get::<Box<str>, i64, Fx>(idx.ids, token) {
+    Some(id) => {
+      match vec_at_mut::<Term>(inout idx.terms, id) {
+        Some(slot) => {
+          match slot {
+            Term::One(first, freq) => {
+              if first == doc {
+                if freq < 4294967295 { *slot = Term::One(first, freq + 1); } else { idx.full = true; }
+              } else {
+                let mut v: Vec<u32> = vec_with_capacity::<u32>(4);
+                v = vec_push::<u32>(move v, first);
+                v = vec_push::<u32>(move v, freq);
+                v = vec_push::<u32>(move v, doc);
+                v = vec_push::<u32>(move v, 1);
+                *slot = Term::Many(move v);
+              }
+            }
+            Term::Many(pairs) => {
+              let n: i64 = len(pairs);
+              if n < 2 { idx.full = true; return; }
+              if vec_get::<u32>(pairs, n - 2) == doc {
+                let freq: u32 = vec_get::<u32>(pairs, n - 1);
+                if freq < 4294967295 { pairs[n - 1] = freq + 1; } else { idx.full = true; }
+              } else {
+                if n > 1099511627774 { idx.full = true; return; }
+                pairs = vec_push::<u32>(move pairs, doc);
+                pairs = vec_push::<u32>(move pairs, 1);
+              }
+            }
+          }
+        }
+        None => {}
+      }
+    }
+    None => {
+      let pos: i64 = len(idx.terms);
+      if pos >= 1099511627776 || len(idx.ids) >= 1099511627776 { idx.full = true; return; }
+      idx.ids = map_insert::<Box<str>, i64, Fx>(move idx.ids, string_into_boxed_str(string_from(token)), pos);
+      idx.terms = vec_push::<Term>(move idx.terms, Term::One(doc, 1));
+    }
+  }
+}
+
+fn array_index(s: str) -> i64 ! alloc
+  ensures -1 <= result && result < 4294967295
+{
+  if len(s) == 0 || len(s) > 10 { return -1; }
+  if s[0] < 48 || s[0] > 57 || (len(s) > 1 && s[0] == 48) { return -1; }
+  if let Some(n) = str_parse_i64(s) {
+    if n >= 0 && n < 4294967295 { return n; }
+  }
+  return -1;
+}
+
+fn kind(c: char) -> i64
+  ensures 0 <= result && result <= 2
+{
+  let cp: i64 = i64(c);
+  if cp < 128 {
+    if (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) { return 1; }
+    return 0;
+  }
+  if cp >= 44032 && cp <= 55203 { return 2; }
+  if !c.is_letter() && !c.is_numeric() { return 0; }
+  if c.is_hangul() || c.is_han() || c.is_hiragana() || c.is_katakana() { return 2; }
+  return 1;
+}
+
+fn run(inout idx: Index, doc: u32, s: str, group: i64, count: i64) -> i64 ! alloc
+  requires 0 <= count && count <= 1099511627776
+  requires group == 0 || count > 0
+  ensures 0 <= result && result <= count
+{
+  if group == 0 { return 0; }
+  if group == 1 || count <= 2 {
+    record(inout idx, doc, s);
+    return 1;
+  }
+  let mut n: i64 = count - 1;
+  if count <= 8 {
+    record(inout idx, doc, s);
+    n = count;
+  }
+  let mut prev: i64 = 0;
+  let mut last: i64 = 0;
+  for (i, c) in s.char_indices()
+    invariant 0 <= prev && prev <= last && last <= index(c)
+    invariant is_char_boundary(s, prev) && is_char_boundary(s, last)
+  {
+    if last > 0 { record(inout idx, doc, subview(s, prev, i)); }
+    prev = last;
+    last = i;
+  }
+  record(inout idx, doc, subview(s, prev, len(s)));
+  return n;
+}
+
+fn document(inout idx: Index, doc: u32, text: str) -> i64 ! alloc
+  ensures 0 <= result && result <= 1099511627776
+{
+  let lower: String = text.to_lowercase();
+  let s: str = string_into_str(move lower);
+  let mut group: i64 = 0;
+  let mut start: i64 = 0;
+  let mut count: i64 = 0;
+  let mut n: i64 = 0;
+  for (i, c) in s.char_indices()
+    invariant 0 <= start && start <= index(c) && is_char_boundary(s, start)
+    invariant 0 <= n && 0 <= count && n + count <= index(c)
+    invariant group == 0 || count > 0
+  {
+    let next: i64 = kind(c);
+    if next != group {
+      n = n + run(inout idx, doc, subview(s, start, i), group, count);
+      start = i;
+      count = 0;
+      group = next;
+    }
+    count = count + 1;
+  }
+  return n + run(inout idx, doc, subview(s, start, len(s)), group, count);
+}
+
+fn numeric_key(x: Numeric) -> i64 ensures result == x.key { return x.key; }
+
+fn write_term(inout out: String, name: str, key: i64, t: Term, comma: bool) -> bool ! alloc {
+  if len(out) + len(name) > 1099511627676 { return false; }
+  if comma { out = string_push_str(move out, ","); }
+  out = string_push_str(move out, "\"");
+  if key >= 0 { out = string_push_int(move out, key); } else { out = string_push_str(move out, name); }
+  out = string_push_str(move out, "\":[");
+  match t {
+    Term::One(d, f) => {
+      out = string_push_int(move out, i64(d));
+      out = string_push_str(move out, ",");
+      out = string_push_int(move out, i64(f));
+    }
+    Term::Many(pairs) => {
+      for j in 0..len(pairs) {
+        if len(out) > 1099511627676 { return false; }
+        if j > 0 { out = string_push_str(move out, ","); }
+        out = string_push_int(move out, i64(vec_get::<u32>(pairs, j)));
+      }
+    }
+  }
+  if len(out) >= 1099511627776 { return false; }
+  out = string_push_str(move out, "]");
+  return true;
+}
+
+fn empty_bytes() -> [u8] ! alloc {
+  let empty: str = "";
+  return str_into_bytes(move empty);
+}
+
+pub fn build_bytes(texts: Vec<String>) -> [u8] ! alloc
+  requires len(texts) <= 1000000
+{
+  let mut idx: Index = Index { full: false, ids: map_new::<Box<str>, i64, Fx>(), terms: vec_new::<Term>() };
+  let mut lens: Vec<u32> = vec_with_capacity::<u32>(usize(len(texts)));
+  let mut total: i64 = 0;
+  for doc in 0..len(texts)
+    invariant len(lens) == doc && 0 <= total && total <= doc * 1099511627776
+  {
+    if doc%16==0 && crate::stopped() { return empty_bytes(); }
+    let n: i64 = document(inout idx, u32(doc), vec_get::<String>(texts, doc));
+    if n > 4294967295 { return empty_bytes(); }
+    lens = vec_push::<u32>(move lens, u32(n));
+    total = total + n;
+  }
+  if idx.full { return empty_bytes(); }
+  let mut names: Vec<Option<Box<str>>> = vec_with_capacity::<Option<Box<str>>>(usize(len(idx.terms)));
+  for i in 0..len(idx.terms) invariant len(names) == i {
+    if i%1024==0 && crate::stopped() { return empty_bytes(); }
+    names = vec_push::<Option<Box<str>>>(move names, None::<Box<str>>);
+  }
+  let mut numeric: Vec<Numeric> = vec_new::<Numeric>();
+  let mut capacity: i64 = 64 + 4 * len(texts);
+  for (name, id) in move idx.ids
+    invariant 0 <= capacity && capacity <= 1099511627776
+  {
+    if id%1024==0 && crate::stopped() { idx.full=true; }
+    if !idx.full && id >= 0 && id < len(idx.terms) && id < len(names) && len(numeric) < 1099511627776 {
+      let mut count: i64 = 2;
+      match vec_get::<Term>(idx.terms, id) {
+        Term::One(d, f) => {}
+        Term::Many(values) => { count = len(values); }
+      }
+      let add: i64 = len(name) + 5 + 4 * count;
+      if capacity + add <= 1099511627776 {
+        capacity = capacity + add;
+      } else { idx.full = true; }
+      let k: i64 = array_index(name);
+      if k >= 0 {
+        numeric = vec_push::<Numeric>(move numeric, Numeric { key: k, id: id });
+      } else {
+        replace(inout names[id], Some::<Box<str>>(move name));
+      }
+    } else { idx.full = true; }
+  }
+  if idx.full { return empty_bytes(); }
+  numeric.sort_unstable_by_key(numeric_key);
+  let mut out: String = string_with_capacity(capacity);
+  out = string_push_str(move out, "{\"v\":1,\"count\":");
+  out = string_push_int(move out, len(texts));
+  out = string_push_str(move out, ",\"avg\":");
+  if total <= len(texts) { out = string_push_str(move out, "1"); }
+  else { out = string_push_f64(move out, f64(total) / f64(len(texts))); }
+  out = string_push_str(move out, ",\"lens\":[");
+  for i in 0..len(lens) invariant len(out) <= 1024 + 24 * i {
+    if i > 0 { out = string_push_str(move out, ","); }
+    out = string_push_int(move out, i64(vec_get::<u32>(lens, i)));
+  }
+  out = string_push_str(move out, "],\"terms\":{");
+  let mut comma: bool = false;
+  for x in numeric {
+    if x.id%1024==0 && crate::stopped() { return empty_bytes(); }
+    if x.id < 0 || x.id >= len(idx.terms) { return empty_bytes(); }
+    if !write_term(inout out, "", x.key, vec_get::<Term>(idx.terms, x.id), comma) { return empty_bytes(); }
+    comma = true;
+  }
+  if len(names) != len(idx.terms) { return empty_bytes(); }
+  for j in 0..len(idx.terms) {
+    if j%1024==0 && crate::stopped() { return empty_bytes(); }
+    match vec_get::<Option<Box<str>>>(names, j) {
+      Some(word) => {
+        if !write_term(inout out, word, -1, vec_get::<Term>(idx.terms, j), comma) { return empty_bytes(); }
+        comma = true;
+      }
+      None => {}
+    }
+  }
+  if len(out) > 1099511627774 { return empty_bytes(); }
+  out = string_push_str(move out, "}}");
+  let bytes: str = string_into_str(move out);
+  return str_into_bytes(move bytes);
+}
+
+// Imported Markdown uses fixed BMP ranges and spaces for SQLite unicode61.
+fn cjk(n: i64) -> bool {
+  return match n {
+    4352..=4607 => true,
+    12352..=12543 => true,
+    12592..=12687 => true,
+    13312..=19903 => true,
+    19968..=40959 => true,
+    44032..=55215 => true,
+    63744..=64255 => true,
+    _ => false
+  };
+}
+
+pub fn archive(s: str) -> String ! alloc {
+  // NFC can expand the original 32 MiB input. Empty signals the TS fallback.
+  if len(s) > 33554432 { return string_new(); }
+  let mut out: String = string_with_capacity(usize(2 * len(s)));
+  let mut prev: i64 = 0;
+  let mut many: bool = false;
+  for (i, c) in s.char_indices()
+    invariant 0 <= prev && prev <= 1114111 && (prev < 55296 || prev > 57343)
+  {
+    if len(out) > 1099511627760 { return move out; }
+    if cjk(i64(c)) {
+      if prev == 0 { out = string_push_str(move out, " "); }
+      else {
+        out = string_push_char(move out, prev);
+        out = string_push_char(move out, c);
+        out = string_push_str(move out, " ");
+        many = true;
+      }
+      prev = i64(c);
+    } else {
+      if prev != 0 && !many {
+        out = string_push_char(move out, prev);
+        out = string_push_str(move out, " ");
+      }
+      prev = 0;
+      many = false;
+      out = string_push_char(move out, c);
+    }
+  }
+  if prev != 0 && !many && len(out) < 1099511627770 {
+    out = string_push_char(move out, prev);
+    out = string_push_str(move out, " ");
+  }
+  return move out;
+}

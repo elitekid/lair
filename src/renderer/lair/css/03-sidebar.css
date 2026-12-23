@@ -1,0 +1,1391 @@
+/* Sidebar */
+.sidebar,
+.folder-picker-overlay {
+  --sidebar-type-title: 13px;
+  --sidebar-type-supporting: 12px;
+  --sidebar-type-micro: 11px;
+  --sidebar-weight-regular: 400;
+  --sidebar-weight-strong: 600;
+}
+
+.sidebar {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: var(--sidebar-width);
+  height: 100%;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(0);
+  transition: transform 0.25s ease;
+}
+
+.sidebar.hidden {
+  transform: translateX(-100%);
+}
+
+/* Resize the session panel from its right edge, mirroring the right panel’s left handle. Show the bar
+   on hover. The 20px hit area extends 10px beyond the sidebar so it remains draggable over the overlay. */
+.sidebar-resize-handle {
+  position: absolute;
+  right: -10px;
+  top: 0;
+  width: 20px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 110;   /* Above the sidebar (100) so the protruding handle stays draggable over the overlay (99) */
+  background: transparent;
+  touch-action: none;   /* Prevent touch scrolling from interfering with pointer drags. */
+}
+.sidebar-resize-handle::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transform: translateX(-50%);
+  transition: background 0.15s, width 0.15s;
+}
+.sidebar-resize-handle:hover::before {
+  background: rgba(var(--accent-rgb), 0.55);
+  width: 4px;
+}
+.sidebar-resize-handle:active::before {
+  background: rgba(var(--accent-rgb), 0.85);
+  width: 4px;
+}
+
+.sidebar-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 99;
+  transition: opacity 0.25s ease;
+}
+
+.sidebar-overlay.hidden {
+  display: none;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-header h2 {
+  font-size: var(--sidebar-type-title);
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+}
+
+/* New folder and close controls at the right of the header share 28px targets, 14px icons and a 4px gap. */
+.sidebar-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-header #sidebar-close,
+.sidebar-header .new-folder-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 16px;
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  transition: background 0.15s, color 0.15s;
+}
+
+.sidebar-header #sidebar-close:hover,
+.sidebar-header .new-folder-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.sidebar-header #sidebar-close svg,
+.sidebar-header .new-folder-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-search {
+  padding: 8px 12px;
+}
+
+.sidebar-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  outline: none;
+}
+
+.sidebar-search input:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px rgba(var(--focus-rgb), 0.16);
+}
+
+.sidebar-search input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.search-highlight {
+  background: color-mix(in srgb, var(--warn) 30%, transparent);
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.sidebar-empty {
+  padding: 16px 8px;
+  color: var(--text-secondary);
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  text-align: center;
+}
+
+.session-list {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;                          /* Explicitly limit scrolling to the vertical axis to prevent implicit horizontal scrolling. */
+  scrollbar-gutter: stable;                    /* Reserve scrollbar space to prevent overlap and shifts with overlay and classic scrollbars. */
+  scrollbar-width: thin;                        /* Firefox */
+  scrollbar-color: var(--border) transparent;   /* Firefox */
+  padding: 8px 12px;
+}
+
+/* Two-line grid with a left engine rail, brand icon and status dot */
+.session-item {
+  --ec: var(--engine-unknown);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 48px;
+  height: auto;
+  box-sizing: border-box;
+  padding: 8px 8px 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s;
+  margin: 0;
+  background: transparent;
+}
+
+/* Opaque left engine rail with 9px vertical insets and a 999px radius */
+.session-item[data-session-id]:not(.session-active-card)::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--ec-rail, var(--ec));
+  opacity: 1; /* Match the active card’s left border saturation. At 0.55 opacity the rail looked gray. */
+  pointer-events: none;
+}
+
+.session-item[data-session-id]:not(.session-active-card) {
+  height: 48px;
+  min-height: 48px;
+}
+
+.session-item[data-session-id]:not(.session-active-card).is-single-line {
+  height: 40px;
+  min-height: 40px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.session-item:hover {
+  background: var(--bg-hover);
+}
+
+/* Open session uses only bg-hover. An inset bar would overlap the engine rail. */
+.session-item.active:not(.session-active-card) {
+  background: var(--bg-hover);
+}
+.session-item.active:not(.session-active-card):hover {
+  background: var(--bg-hover);
+}
+
+/* Busy rows use an engine tint and a brighter, glowing rail. */
+.session-item.busy:not(.session-active-card) {
+  background: color-mix(in srgb, var(--ec) 5%, transparent);
+}
+.session-item.busy:not(.session-active-card)::before {
+  opacity: 1;
+  animation: session-rail-glow 1.6s ease-in-out infinite;
+}
+/* Open styling takes precedence on active busy rows. Keep bg-hover and the rail glow. */
+.session-item.active.busy:not(.session-active-card) {
+  background: var(--bg-hover);
+}
+
+.session-item:focus-within:not(.active):not(.busy) {
+  background: var(--bg-tertiary);
+}
+
+.session-item-body {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 6px;
+  outline: none;
+}
+
+/* Two rows, with title and time above status and dot */
+.session-item-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  min-width: 0;
+  height: 16px;
+  padding-right: 0;
+}
+/* Keep the time and chips clear of the absolutely positioned 24px overflow button. */
+.session-item-row-primary {
+  padding-right: 26px;
+}
+
+.session-item.is-single-line .session-item-row-secondary {
+  display: none;
+}
+
+.session-item-r1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-item-brand {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  color: var(--ec);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.session-item-brand svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.session-item-title {
+  min-width: 0;
+  font-size: var(--sidebar-type-title);
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.008em;
+}
+
+/* Neutral 11px favorite star after the title. Never inherit the engine color. */
+.session-item-star {
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+  color: var(--text-tertiary) !important;
+  display: inline-flex;
+  align-items: center;
+}
+.session-item-star svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  color: var(--text-tertiary) !important;
+}
+
+.session-item-time-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: end;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+/* Multi-pane row and card chips for open and currently viewed sessions */
+.session-pane-chip {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  color: var(--accent-active);
+  background: color-mix(in srgb, var(--accent-active) 12%, transparent);
+  white-space: nowrap;
+}
+.session-pane-chip.on {
+  color: var(--text-on-accent);
+  background: var(--accent-active);
+}
+/* Light mode only. Increase open-label contrast and darken the viewing chip for at least 4.5:1 white text contrast. */
+[data-theme="light"] .session-pane-chip {
+  color: color-mix(in srgb, var(--accent-active) 55%, var(--text-primary));
+  background: color-mix(in srgb, var(--accent-active) 16%, transparent);
+}
+[data-theme="light"] .session-pane-chip.on {
+  color: var(--text-on-accent);
+  background: color-mix(in srgb, var(--accent-active) 80%, var(--media-bg));
+}
+
+/* Schedule clock badge to the left of the relative time */
+.session-item-sched {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10.5px;
+  font-weight: var(--sidebar-weight-strong);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.session-item-sched-icon,
+.session-item-sched svg {
+  width: 10.5px;
+  height: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.session-item-reltime {
+  display: block;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: var(--sidebar-type-micro);
+  font-weight: var(--sidebar-weight-regular);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.session-item-activity {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.session-item-activity.is-empty {
+  visibility: hidden;
+  pointer-events: none;
+}
+.session-item-activity .session-item-activity-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Busy label in the engine color at weight 600 */
+.session-item-activity.tone-busy {
+  color: var(--ec);
+  font-weight: var(--sidebar-weight-strong);
+}
+.session-item-activity.tone-busy .session-item-activity-text {
+  font-weight: var(--sidebar-weight-strong);
+}
+.session-item-activity.tone-queue,
+.session-item-activity.tone-search {
+  color: var(--text-secondary);
+}
+.session-item-activity .session-item-activity-held {
+  color: var(--warn);
+  font-weight: var(--sidebar-weight-regular);
+}
+
+/* 7px status dot */
+.session-item-sdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  justify-self: end;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+.session-item-sdot.sdot-live {
+  background: var(--ec);
+  animation: session-pulse-op 1.4s ease-in-out infinite;
+}
+.session-item-sdot.sdot-info,
+.session-item-sdot.sdot-working {
+  background: var(--info);
+}
+.session-item-sdot.sdot-success {
+  background: var(--success);
+}
+.session-item-sdot.sdot-danger {
+  background: var(--danger);
+}
+.session-item-sdot.sdot-warn {
+  background: transparent;
+  border: 1.5px solid var(--warn);
+}
+.session-item-sdot.sdot-review {
+  background: transparent;
+  border: 1.5px solid var(--kind-video);
+}
+
+/* Active card for work in progress */
+.session-active-ghead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--sidebar-type-micro);
+  font-weight: var(--sidebar-weight-strong);
+  color: var(--text-secondary);
+  padding: 6px 2px 8px;
+  user-select: none;
+}
+.session-active-ghead-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+  animation: session-pulse-op 1.6s ease-in-out infinite;
+}
+.session-active-ghead-label {
+  line-height: 1.2;
+}
+
+.folder-active-group > .work-tray-global {
+  margin-bottom: var(--space-2);
+  max-height: none;
+  box-shadow: none;
+}
+
+.session-item.session-active-card {
+  --ec: var(--engine-unknown);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  /* Keep the engine rail on active cards using the left border in place of the regular row’s ::before. */
+  border-left: 3px solid var(--ec-rail, var(--ec));
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  margin-bottom: 6px;
+  min-height: 0;
+  height: auto;
+  align-items: flex-start;
+}
+.session-item.session-active-card:hover {
+  background: var(--bg-hover);
+}
+.session-item.session-active-card.active {
+  background: var(--bg-hover);
+}
+.session-active-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  outline: none;
+}
+.session-active-badge {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ec) 12%, transparent);
+  display: grid;
+  place-items: center;
+  color: var(--ec);
+  position: relative;
+}
+.session-active-badge svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.session-active-badge-fallback {
+  width: 8px;
+  height: var(--space-2);
+  border-radius: 50%;
+  background: var(--ec);
+  opacity: 0.55;
+}
+.session-active-badge::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 9px;
+  border: 1.5px solid var(--ec);
+  animation: session-ring-pulse 1.8s ease-out infinite;
+  pointer-events: none;
+}
+.session-active-col {
+  min-width: 0;
+  flex: 1;
+}
+/* Active card title row flows from truncated title to star and chips. Reserve 26px for the overflow button. */
+.session-active-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-right: 26px;
+}
+.session-active-title-row .session-item-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.session-active-title-row .session-pane-chip {
+  flex: none;
+  position: static;
+  margin: 0;
+  pointer-events: none;
+}
+.session-active-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-active-st {
+  color: var(--ec);
+  font-weight: 600;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Schedule clock at the far right of the metadata row */
+.session-active-meta .session-item-sched {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+/* Grace period uses a neutral status line with no equalizer motion or pulse. */
+.session-active-st.session-active-st-grace {
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.session-active-card.work-grace {
+  --ec: var(--text-tertiary);
+}
+.session-active-card.work-grace .session-active-badge::after {
+  animation: none;
+  opacity: 0.35;
+  transform: none;
+}
+.session-active-meta .session-item-brand,
+.session-active-meta .session-item-brand svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: var(--ec);
+}
+/* Show +n beyond three distinct parallel delegation engines. Metadata inherits --ec from the first delegated engine. */
+.session-active-deleg-more {
+  color: var(--ec);
+  font-weight: 600;
+  font-size: 10px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+/* When both are shown, append a neutral delegation count after a middle dot. Keep the turn or session color for the equalizer and main status. */
+.session-active-turn-deleg {
+  color: var(--text-tertiary);
+  font-weight: 500;
+  flex-shrink: 0;
+  white-space: pre;
+}
+.session-active-tail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+  flex-shrink: 0;
+}
+.session-eq i {
+  display: block;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--ec);
+  transform-origin: bottom;
+  animation: session-eq-bar 0.9s ease-in-out infinite alternate;
+}
+.session-eq i:nth-child(1) { animation-delay: 0s; }
+.session-eq i:nth-child(2) { animation-delay: 0.15s; }
+.session-eq i:nth-child(3) { animation-delay: 0.3s; }
+/* Freeze the equalizer during the grace period at the reduced-motion height. */
+.session-eq.session-eq-paused i {
+  animation: none;
+  transform: scaleY(0.55);
+  background: var(--text-tertiary);
+  opacity: 0.55;
+}
+
+.folder-body-active {
+  padding-left: 0;
+}
+.folder-body-active > .session-item.session-active-card {
+  margin-left: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+@keyframes session-pulse-op {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes session-ring-pulse {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  100% { transform: scale(1.14); opacity: 0; }
+}
+@keyframes session-eq-bar {
+  0% { transform: scaleY(0.35); }
+  100% { transform: scaleY(1); }
+}
+@keyframes session-rail-glow {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ec) 40%, transparent); }
+  50% { box-shadow: 0 0 6px 1px color-mix(in srgb, var(--ec) 40%, transparent); }
+}
+
+/* Deep card pane dock just below search */
+/* Always size automatically with a 76px minimum to prevent squashing in four-column or deeply nested layouts. */
+.pane-dock {
+  flex-shrink: 0;
+  margin: 0 12px 8px;
+  padding: 4px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 76px;
+  height: auto;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+[data-theme="light"] .pane-dock {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.pane-dock-split {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.pane-dock-dir-h {
+  flex-direction: row;
+}
+.pane-dock-dir-v {
+  flex-direction: column;
+}
+.pane-dock-cell {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  --ec: var(--engine-unknown);
+}
+[data-theme="light"] .pane-dock-cell {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.pane-dock-cell:hover {
+  background: var(--bg-hover);
+}
+.pane-dock-cell.empty {
+  color: var(--text-tertiary);
+  --ec: var(--engine-unknown);
+}
+.pane-dock-cell .session-item-brand,
+.pane-dock-cell .session-item-brand svg,
+.pane-dock-cell > svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: var(--ec);
+}
+.pane-dock-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pane-dock-cell.focus {
+  border-color: var(--ec);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 0 6px color-mix(in srgb, var(--ec) 30%, transparent);
+}
+.pane-dock-cell.focus .pane-dock-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+[data-theme="light"] .pane-dock-cell.focus {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.08),
+    0 0 6px color-mix(in srgb, var(--ec) 30%, transparent);
+}
+.pane-dock-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 8px;
+  flex-shrink: 0;
+}
+.pane-dock-eq i {
+  display: block;
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--ec);
+  transform-origin: bottom;
+  animation: pane-dock-eq-bar 0.9s ease-in-out infinite alternate;
+}
+.pane-dock-eq i:nth-child(1) { animation-delay: 0s; }
+.pane-dock-eq i:nth-child(2) { animation-delay: 0.15s; }
+.pane-dock-eq i:nth-child(3) { animation-delay: 0.3s; }
+.pane-dock-clock {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  line-height: 1;
+  pointer-events: none;
+}
+.pane-dock-clock svg,
+.pane-dock-clock .ic-inline {
+  width: 9px;
+  height: 9px;
+  color: var(--text-tertiary);
+}
+@keyframes pane-dock-eq-bar {
+  0% { transform: scaleY(0.35); }
+  100% { transform: scaleY(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-item.busy:not(.session-active-card)::before,
+  .session-item-sdot.sdot-live,
+  .session-item-shadow-dot,
+  .session-active-ghead-dot,
+  .session-active-badge::after,
+  .session-eq i,
+  .pane-dock-eq i {
+    animation: none !important;
+  }
+  .session-item-shadow-dot {
+    opacity: 1;
+  }
+  .session-active-badge::after {
+    opacity: 0.45;
+    transform: none;
+  }
+  .session-eq i,
+  .session-eq.session-eq-paused i,
+  .pane-dock-eq i {
+    transform: scaleY(0.7);
+  }
+  .pane-dock-cell.focus {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  }
+  [data-theme="light"] .pane-dock-cell.focus {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+}
+
+.session-item-actions {
+  display: flex;
+  gap: 4px;
+  /* Keep visible at rest, aiming for at least 3:1 blended text-secondary contrast. Use full opacity on hover or focus. */
+  opacity: 0.78;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+  align-self: center;
+  margin-top: 0;
+}
+.session-item[data-session-id] > .session-item-actions {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  margin-top: 0;
+  align-self: center;
+  /* Center vertically across the full row with or without a marker. */
+}
+
+.session-item:hover .session-item-actions {
+  opacity: 1;
+}
+
+.session-item.active .session-item-actions {
+  opacity: 0.85;
+}
+
+.session-item:focus-within .session-item-actions {
+  opacity: 1;
+}
+
+.session-item-favorite,
+.session-item-rename,
+.session-item-delete {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 4px;
+  font-size: var(--sidebar-type-title);
+  color: var(--text-secondary);
+  border-radius: 4px;
+}
+
+.session-item-rename:hover {
+  color: var(--accent-active);
+  background: var(--bg-secondary);
+}
+
+.session-item-delete {
+  color: var(--danger);
+}
+
+.session-item-delete:hover {
+  background: var(--bg-secondary);
+}
+
+/* Hidden favorite button for sheet proxy clicks. Keep its color but hide it in the list. */
+.session-item-favorite {
+  opacity: 0.35;
+  transition: opacity 0.15s, color 0.15s, transform 0.1s;
+}
+.session-item:hover .session-item-favorite { opacity: 1; }
+.session-item-favorite:hover { color: var(--favorite); transform: scale(1.15); }
+.session-item.favorite .session-item-favorite {
+  color: var(--favorite);
+  opacity: 1;
+}
+
+/* card-status-dim softens lingering working states when idle on regular rows only, excluding active cards. */
+.session-item.card-status-dim:not(.session-active-card) {
+  opacity: 0.55;
+}
+
+/* Group header bands for favorites, manual folders and unfiled sessions */
+.folder-header,
+.folder-header-band {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  margin: 6px 0 0;
+  border-radius: 6px;
+  border-top: 0;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+  user-select: none;
+  cursor: pointer;
+  min-width: 0;
+}
+.session-list > .folder-section:first-child > .folder-header {
+  margin-top: 0;
+}
+.folder-header:hover {
+  background: var(--bg-hover);
+}
+
+/* Keep date labels tiny and unbanded. */
+.session-date-label {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  min-height: 26px;
+  max-height: 26px;
+  box-sizing: border-box;
+  padding: 4px 2px 0;
+  margin: 8px 0 0;
+  border-radius: 0;
+  border-top: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--sidebar-type-micro);
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+  user-select: none;
+  cursor: default;
+}
+.session-list > .session-date-label:first-child,
+.folder-body > .session-date-label:first-child {
+  margin-top: 0;
+}
+
+.folder-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.folder-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Neutral 12px header icon */
+.folder-name .folder-sec-icon,
+.folder-name > svg,
+.folder-name .ic-inline {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  vertical-align: -0.15em;
+}
+.folder-header .ic-gold {
+  color: var(--text-tertiary);
+}
+/* Rotate the chevron when collapsing or expanding. */
+.folder-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  text-align: center;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--text-tertiary);
+  transition: transform 0.15s ease, opacity 0.12s;
+  opacity: 0.7;
+}
+.folder-header:hover .folder-toggle {
+  opacity: 1;
+}
+.folder-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-weight: var(--sidebar-weight-regular);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  opacity: 1;
+  transition: opacity 0.15s;
+}
+/* On hover or focus, hide only the count in manual headers with actions. Preserve
+   its space and all badges. Virtual and unfiled headers keep their counts. */
+.folder-header:hover:has(.folder-actions) .folder-count,
+.folder-header:focus-within:has(.folder-actions) .folder-count {
+  opacity: 0;
+}
+/* Indent items slightly while keeping the group container flush. */
+.folder-body,
+.session-date-body {
+  padding-left: 0;
+}
+.folder-body > .session-item[data-session-id]:not(.session-active-card),
+.session-date-body > .session-item[data-session-id] {
+  margin-left: 0;
+  padding-left: 14px;
+  padding-right: 8px;
+}
+.folder-empty {
+  padding: 8px 12px;
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* Absolutely positioned folder actions cover the count on hover or focus without taking up layout width. */
+.folder-actions {
+  display: flex;
+  gap: 4px;
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+.folder-header:hover .folder-actions,
+.folder-header:focus-within .folder-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.folder-rename,
+.folder-delete {
+  border: none;
+  background: none;
+  cursor: pointer;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  font-size: var(--sidebar-type-supporting);
+  color: var(--text-secondary);
+  border-radius: 4px;
+}
+.folder-rename:hover {
+  color: var(--accent-active);
+  background: var(--bg-secondary);
+}
+.folder-delete {
+  color: var(--danger);
+}
+.folder-delete:hover {
+  background: var(--bg-secondary);
+}
+
+.folder-rename svg,
+.folder-delete svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Dragged session and destination folder */
+.session-item.dragging {
+  opacity: 0.5;
+}
+.folder-section.drop-target {
+  outline: 2px dashed var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: 8px;
+  background: rgba(var(--focus-rgb), 0.06);
+}
+
+/* Keep a running session’s original row to signal it also appears above. Avoid making it look disabled. */
+.session-item.session-item-shadow:not(.session-active-card) {
+  /* Match regular row height (40px for is-single-line) with only a faint highlight. */
+  background: rgba(var(--focus-rgb), 0.06);
+}
+.session-item.session-item-shadow:not(.session-active-card):hover {
+  background: rgba(var(--focus-rgb), 0.10);
+}
+/* Open sessions use the regular active background without the tint. */
+.session-item.session-item-shadow.active:not(.session-active-card) {
+  background: var(--bg-hover);
+}
+/* Use a focus-colored vertical bar in place of the engine rail on the duplicate row. */
+.session-item.session-item-shadow[data-session-id]:not(.session-active-card)::before {
+  background: var(--focus-ring);
+  opacity: 1;
+  width: 2px;
+}
+/* No overflow menu, so the first row needs no right padding. */
+.session-item.session-item-shadow .session-item-row-primary {
+  padding-right: 0;
+}
+/* Activity dot pulses gently unless reduced motion is enabled below. */
+.session-item-shadow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--focus-ring);
+  animation: session-pulse-op 1.4s ease-in-out infinite;
+}
+/* Far-right indicator that the session also appears above */
+.session-item-shadow-up {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--focus-ring);
+  line-height: 0;
+}
+.session-item-shadow-up svg,
+.session-item-shadow-up .ic-inline {
+  width: 12px;
+  height: 12px;
+  display: block;
+  color: inherit;
+}
+
+/* Move session button */
+.session-item-move {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 4px;
+  font-size: var(--sidebar-type-supporting);
+  color: var(--text-secondary);
+  border-radius: 4px;
+}
+.session-item-move:hover {
+  color: var(--accent-active);
+  background: var(--bg-secondary);
+}
+
+/* Hide More on desktop, where four hover buttons are available. Show it only on hoverless mobile devices in 15-responsive. */
+/* Use More as the single entry point for session actions on desktop and mobile. Keep individual buttons in the DOM for proxy clicks from the sheet. */
+.session-item-favorite,
+.session-item-move,
+.session-item-rename,
+.session-item-delete {
+  display: none;
+}
+.session-item-more {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 4px;
+  font-size: var(--sidebar-type-title);
+  line-height: 1;
+  color: var(--text-secondary);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.session-item-more svg {
+  width: 14px;
+  height: 14px;
+}
+.session-item-more:hover {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+}
+.session-item-more:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+}
+.folder-picker-row.danger {
+  color: var(--danger);
+}
+
+/* Folder picker slides up on mobile and centers on desktop. */
+.folder-picker-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 200;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.folder-picker-sheet {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 14px 14px 0 0;
+  padding: 16px;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.folder-picker-title {
+  font-size: var(--sidebar-type-title);
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+  padding-bottom: 4px;
+}
+.folder-picker-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.folder-picker-row {
+  text-align: left;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--sidebar-type-title);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.folder-picker-row:hover {
+  background: var(--bg-tertiary);
+}
+.folder-picker-row.current {
+  background: var(--bg-tertiary);
+  font-weight: var(--sidebar-weight-strong);
+}
+.folder-picker-row.current::after {
+  content: ' ✓';
+  color: var(--accent-active);
+}
+.folder-picker-new {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--sidebar-type-supporting);
+  font-weight: var(--sidebar-weight-regular);
+  line-height: 16px;
+  cursor: pointer;
+}
+.folder-picker-new:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+@media (min-width: 640px) {
+  .folder-picker-overlay { align-items: center; }
+  .folder-picker-sheet { border-radius: 14px; }
+}
+
+/* Hide the collapsed folder’s notification badge when expanded because the items show their own badges. */
+.folder-badge {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--sidebar-type-micro);
+  font-weight: var(--sidebar-weight-strong);
+  line-height: 16px;
+}
+.folder-badge-busy,
+.folder-badge-unread {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.folder-badge svg {
+  width: 14px;
+  height: 14px;
+}
+.folder-section:not(.collapsed) .folder-badge {
+  display: none;
+}
+.folder-badge-busy {
+  color: var(--info);
+}
+.folder-badge-unread {
+  color: var(--notify);
+}
+
+/* Fall back to solid chip, busy tint and dock slot colors without color-mix support so markers stay visible. */
+@supports not (background: color-mix(in srgb, red 50%, blue)) {
+  .session-pane-chip {
+    background: var(--bg-tertiary);
+    color: var(--accent-active);
+  }
+  .session-pane-chip.on {
+    background: var(--accent-active);
+    color: var(--text-on-accent);
+  }
+  [data-theme="light"] .session-pane-chip {
+    background: var(--bg-hover);
+    color: var(--accent-active);
+  }
+  [data-theme="light"] .session-pane-chip.on {
+    background: var(--accent-active);
+    color: var(--text-on-accent);
+  }
+  .session-item.busy:not(.session-active-card) {
+    background: var(--bg-hover);
+  }
+  .session-active-badge {
+    background: var(--bg-hover);
+  }
+  .pane-dock {
+    background: var(--bg-tertiary);
+  }
+  .search-highlight {
+    background: var(--bg-hover);
+  }
+}

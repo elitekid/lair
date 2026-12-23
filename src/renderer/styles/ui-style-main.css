@@ -1,0 +1,319 @@
+/* Keep only Main style values here. Apply token overrides to both html and body because web uses both.
+   Use unprefixed selectors such as [data-ui-style="main"][data-theme="light"].
+   The header, sidebar, workspace background and status bar form one shell. Only panes, composer cards and the right panel sit on it as paper.
+   Use 8px pane gaps and corners. Omit rules below the header and above the status bar and the orange tab at the top center of panes.
+   Reserve orange for --brand (send, active pane border, suggested arrow hover and response indicator). */
+
+/* ---------- Colors ---------- */
+[data-ui-style="main"][data-theme="light"] {
+  --ui-frame: #f2f2f0;
+  --ui-paper: #fdfdfc;
+  --ui-pop: #ffffff;
+  /* Derive fill and focus borders from text.primary and hover surfaces from --bg-hover (surface.hover). The default light text color #1d1d1b preserves unthemed values. */
+  --ui-fill: color-mix(in srgb, var(--text-primary) 6%, var(--ui-frame));
+  --ui-fill-hover: var(--bg-hover);
+  --ui-fill-paper: color-mix(in srgb, var(--text-primary) 4%, var(--ui-paper));
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 8%, var(--ui-paper));
+  /* Use --shadow-float-color (shadow.color) and adjust only alpha to the previous levels (5/35 and 10/35 of 0.35). shadow.strength is already applied. Never multiply it twice. */
+  --ui-lift: 0 calc(1px * var(--shadow-k-blur)) calc(2px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.1429)), 0 calc(6px * var(--shadow-k-blur)) calc(18px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.2857));
+  --ui-seg-shadow: 0 1px 2px rgb(from var(--shadow-float-color) r g b / calc(alpha * 0.2857));
+  --ui-footer-color: #6a6964;
+  --ui-focus-edge: color-mix(in srgb, var(--text-primary) 53%, var(--ui-paper));
+  --ui-term-bg: #1f1f1d;
+  --ui-term-fg: #e6e5e0;
+  --ui-term-scheme: dark;
+
+  /* Secondary text follows the design. Light secondary contrast on shell and paper exceeds 4.5:1 (4.65–6.1). Keep app tertiary #6a6964 because #75746f reaches only 4.18:1 on the shell. */
+  --text-secondary: #62615c;
+
+  --bg-canvas: var(--ui-frame);
+  --bg-shell: var(--ui-frame);
+  --bg-content: var(--ui-paper);
+  --bg-inset: var(--ui-paper);
+  --bg-secondary: var(--ui-paper);
+  --bg-sunken: var(--ui-fill-paper);
+  /* Since --ui-fill-hover references this value, avoid cycles by deriving default hover here from 9% text color. Inline surface.hover overrides also update --ui-fill-hover. */
+  --bg-hover: color-mix(in srgb, var(--text-primary) 9%, var(--ui-frame));
+  --user-bubble: color-mix(in srgb, #1d1d1b 6%, var(--ui-paper));
+  --shadow-md: var(--ui-lift);
+}
+[data-ui-style="main"][data-theme="dark"] {
+  --ui-frame: #0d1117;
+  --ui-paper: #161b22;
+  --ui-pop: #1f252d;
+  --ui-fill: color-mix(in srgb, var(--text-primary) 7%, var(--ui-frame));
+  --ui-fill-hover: var(--bg-hover); /* Default #21262d in 00-tokens.css differs by two steps from the previous #23272d. */
+  --ui-fill-paper: color-mix(in srgb, var(--text-primary) 5%, var(--ui-paper));
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 9%, var(--ui-paper));
+  --ui-lift: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 calc(8px * var(--shadow-k-blur)) calc(22px * var(--shadow-k-blur)) rgb(from var(--shadow-float-color) r g b / calc(alpha * 1.2857));
+  --ui-seg-shadow: 0 1px 2px rgb(from var(--shadow-float-color) r g b / calc(alpha * 1));
+  --ui-footer-color: #8b949e;
+  --ui-focus-edge: color-mix(in srgb, var(--text-primary) 37%, var(--ui-paper));
+  /* Use paper for the terminal against the nearly black dark shell to keep pane edges visible. */
+  --ui-term-bg: #161b22;
+  --ui-term-fg: #d6dde4;
+  --ui-term-scheme: dark;
+
+  /* Secondary text follows the design. Contrast on shell and paper reaches at least 4.5:1 (secondary 5.4–6.7, tertiary 4.5–5.6). */
+  --text-secondary: #929ba5;
+  --text-tertiary: #848d98;
+  --ui-line: color-mix(in srgb, #e6edf3 10%, var(--ui-paper));
+
+  --bg-canvas: var(--ui-frame);
+  --bg-shell: var(--ui-frame);
+  --bg-content: var(--ui-paper);
+  --bg-primary: var(--ui-paper);
+  --bg-secondary: var(--ui-paper);
+  /* Dark Main secondary surfaces (code blocks, panel header hover, notes, board tabs and approval cards) previously used fixed #1c2128. Mixing 3% text into paper matches that default. --bg-inset follows var(--bg-tertiary) in 00-tokens.css. */
+  --bg-tertiary: color-mix(in srgb, var(--text-primary) 3%, var(--ui-paper));
+  --bg-inset: var(--bg-tertiary);
+  --bg-sunken: var(--ui-fill-paper);
+  --user-bubble: color-mix(in srgb, #e6edf3 8%, var(--ui-paper));
+  --shadow-md: var(--ui-lift);
+}
+
+/* ---------- Dimensions and values ---------- */
+[data-ui-style="main"] {
+  --ui-gap: 8px;
+  --ui-pane-radius: var(--ux-r-float);
+  --ui-active-width: 1.5px;
+  --ui-active-color: color-mix(in srgb, var(--brand) 75%, transparent);
+  --ui-active-radius: var(--ux-r-float);
+  --ui-band-h: 56px;
+  --ui-band-border: 0px;
+  --ui-line: color-mix(in srgb, var(--text-primary) 9%, var(--ui-paper));
+  --ui-footer-line: color-mix(in srgb, var(--text-primary) 9%, var(--ui-frame));
+  --ui-hover-fill: var(--ui-fill-strong);
+  --header-height: 48px;
+  --second-row-height: 40px;
+  --ux-r-row: 4px;
+  --ux-r-control: 6px;
+  --ux-r-float: 8px;
+  --ux-r-modal: 12px;
+}
+
+/* ---------- Outer shell ---------- */
+html[data-ui-style="main"],
+[data-ui-style="main"] body,
+[data-ui-style="main"] #app,
+[data-ui-style="main"] #app #workspace,
+[data-ui-style="main"] #app #workspace #view-container { background: var(--ui-frame); }
+[data-ui-style="main"] #app #header { border-bottom: 0; background: var(--area-header-bg); }
+[data-ui-style="main"] #app .sidebar { border-right: 0; background: var(--area-sidebar-bg); }
+[data-ui-style="main"] #app .status-bar { border-top: 0; background: var(--area-status-bg); }
+[data-ui-style="main"] .sidebar-header { background: transparent; border-bottom: 0; }
+/* Use only a centered ::before line for sidebar, right panel and file panel ux-resize-handle grips to avoid doubling the right inset shadow. */
+[data-ui-style="main"] .ux-resize-handle:hover::before,
+[data-ui-style="main"] .ux-resize-handle:active::before { width: 2px; background: color-mix(in srgb, var(--brand) 50%, transparent); }
+[data-ui-style="main"] .ux-resize-handle:focus-visible::before { width: 2px; background: var(--ux-focus-ring); }
+
+/* Header buttons (#header .icon-btn and .new-chat-btn) measure 28×28 with 4px corners. New chat uses 18px text in the text color without a border.
+   More specific app.css rules override widths for the variable-width command search (#palette-btn) and Git buttons. */
+[data-ui-style="main"] #header .icon-btn:hover,
+[data-ui-style="main"] #header .icon-btn[aria-pressed="true"],
+[data-ui-style="main"] .sidebar-header .icon-btn:hover { background: var(--ui-fill); }
+[data-ui-style="main"] #header .icon-btn:not(.lair-web-logout),
+[data-ui-style="main"] #header .new-chat-btn { width: 28px; height: 28px; border-radius: 4px; }
+[data-ui-style="main"] #header .new-chat-btn { margin-left: 4px; border: 0; background: transparent; color: var(--text-primary); font-size: 18px; }
+[data-ui-style="main"] #header .icon-btn.active { background: var(--ui-fill); }
+[data-ui-style="main"] #header .new-chat-btn:hover,
+[data-ui-style="main"] #header .new-chat-btn:active { background: var(--ui-fill); }
+[data-ui-style="main"] #header .logo { font-size: 1.2rem; font-weight: 600; }
+
+/* Status bar (.status-bar) uses 28px height and tertiary text. First text starts at x=20 with 16px between cells including 8px inner padding. */
+[data-ui-style="main"] { --status-bar-height: 28px; }
+[data-ui-style="main"] #app .status-bar { padding: 0 8px 0 12px; color: var(--text-tertiary); }
+[data-ui-style="main"] #app .status-bar .status-left,
+[data-ui-style="main"] #app .status-bar .status-right { gap: 0; }
+[data-ui-style="main"] .status-cell:hover { background: var(--ui-fill); }
+[data-ui-style="main"] .status-meter { background: var(--ui-fill-hover); }
+
+/* ---------- Sidebar ---------- */
+/* Chats and Projects tabs (.scope-tabs) use text without a track, paper only for the selected tab and a subtle hover surface.
+   Change only sidebar tabs. Preserve other settings segments (.se-opt). */
+[data-ui-style="main"] #project-bar { padding: 2px 12px 8px; }
+/* Leave 8px between the visible set row and switch. Without sets retain 2px below the header. */
+[data-ui-style="main"] .sidebar-pane-sets:not(.hidden) + #project-bar { padding-top: 8px; }
+[data-ui-style="main"] #project-bar .sidebar-workspace-nav { gap: 2px; padding: 0; border-radius: 0; background: none; }
+[data-ui-style="main"] #project-bar .sidebar-workspace-nav > button.se-opt.sidebar-workspace-tab {
+  height: 30px; padding-block: 0; border: 0; border-radius: 4px; background: transparent; box-shadow: none;
+  color: var(--text-secondary); font-size: 12px; font-weight: 400;
+}
+[data-ui-style="main"] #project-bar .sidebar-workspace-nav > button.se-opt.sidebar-workspace-tab:hover:not(:disabled) { color: var(--text-primary); background: var(--ui-fill); border: 0; }
+[data-ui-style="main"] #project-bar .sidebar-workspace-nav > button.se-opt.sidebar-workspace-tab.active {
+  background: var(--ui-paper); color: var(--text-primary); font-weight: 600; box-shadow: none; border: 0;
+}
+/* Chat search uses a paper surface with one neutral border level and no blue focus ring, like the composer. */
+[data-ui-style="main"] .sidebar-search { padding: 0 12px 8px; }
+/* Chats pane map (.pane-dock-top) needs zero top spacing after the tab row's 8px and 8px below before unpadded search. More shares the subtle tab surface. */
+[data-ui-style="main"] .pane-dock.pane-dock-top { margin: 0 12px 8px; }
+/* Projects already has 12px horizontal padding on #project-bar. Use 8px above after tabs and zero below plus 8px bottom padding on #project-bar to match the Chats map. */
+[data-ui-style="main"] #project-bar > .pane-dock.pane-dock-top { margin: 8px 0 0; }
+/* Align the project header below chat search with the 12px sides of #project-bar. */
+[data-ui-style="main"] .sidebar-project-headbar { padding-left: 12px; padding-right: 12px; }
+[data-ui-style="main"] .folder-body-active .session-active-more:hover { background: var(--ui-fill); }
+[data-ui-style="main"] .sidebar-search input { padding: 0 10px; border: 0; border-radius: 4px; background: var(--ui-fill); font-size: 12px; }
+[data-ui-style="main"] .sidebar-search input:focus,
+[data-ui-style="main"] .sidebar-search input:focus-visible { outline: 0; box-shadow: inset 0 0 0 1px var(--ui-focus-edge); background: var(--ui-paper); }
+
+[data-ui-style="main"] .session-item { border-radius: 4px; }
+/* Chat rows (.session-item) use 34px height, 0 8px 0 24px padding and title weight 400 (600 selected). Two lines with activity require at least 36px to avoid overflow. */
+[data-ui-style="main"] .session-item[data-session-id]:not(.session-active-card),
+[data-ui-style="main"] .folder-body > .session-item[data-session-id]:not(.session-active-card),
+[data-ui-style="main"] .session-date-body > .session-item[data-session-id] {
+  height: 36px; min-height: 36px; padding: 2px 8px 2px 24px; gap: 8px; font-size: 13px;
+}
+[data-ui-style="main"] .session-item[data-session-id]:not(.session-active-card).is-single-line,
+[data-ui-style="main"] .folder-body > .session-item[data-session-id]:not(.session-active-card).is-single-line,
+[data-ui-style="main"] .session-date-body > .session-item[data-session-id].is-single-line { height: 34px; min-height: 34px; padding-top: 0; padding-bottom: 0; }
+[data-ui-style="main"] .session-item[data-session-id]:not(.active) .session-item-title { font-weight: 400; }
+[data-ui-style="main"] .session-item[data-session-id].active .session-item-title { font-weight: 600; }
+[data-ui-style="main"] .session-item:hover { background: var(--ui-fill); }
+[data-ui-style="main"] .session-item.active:not(.session-active-card),
+[data-ui-style="main"] .session-item.active:not(.session-active-card):hover,
+[data-ui-style="main"] .session-item.active.busy:not(.session-active-card) { background: var(--ui-paper); }
+[data-ui-style="main"] .session-item.session-active-card { border: 0; border-radius: 8px; background: var(--ui-paper); }
+[data-ui-style="main"] .folder-header { background: transparent; }
+[data-ui-style="main"] .folder-header:hover,
+[data-ui-style="main"] .project-item:hover,
+[data-ui-style="main"] .tree-row:hover { background: var(--ui-fill); }
+[data-ui-style="main"] .folder-section.drop-target { background: color-mix(in srgb, var(--brand) 10%, var(--ui-frame)); }
+
+/* Sidebar header, folder group and date (.sidebar-header, .folder-header and .date-label). */
+[data-ui-style="main"] .sidebar-header { height: 40px; margin-top: 0; padding: 0 10px 0 16px; flex-shrink: 0; }
+[data-ui-style="main"] .sidebar-header #sidebar-close svg,
+[data-ui-style="main"] .sidebar-header .new-folder-btn svg { width: 16px; height: 16px; }
+[data-ui-style="main"] .sidebar-header h2 { font-size: 0.8rem; }
+[data-ui-style="main"] .sidebar-header .icon-btn:hover,
+[data-ui-style="main"] #new-folder-btn:hover { background: var(--ui-fill); }
+[data-ui-style="main"] .folder-header { min-height: 30px; border-radius: 4px; font-size: 12px; color: var(--text-secondary); }
+[data-ui-style="main"] .session-date-label { box-sizing: border-box; display: flex; align-items: flex-end; height: 24px; min-height: 24px; padding: 0 0 4px 24px; font-size: 11px; }
+
+
+/* ---------- Workspace paper on shell ---------- */
+/* The 48px header and 28px status bar already provide vertical spacing. Add no vertical gaps on paper.
+   Double spacing would push header buttons visually up and status text down. Keep horizontal gaps only. */
+[data-ui-style="main"] #app #workspace #view-container { padding: 0 var(--ui-gap) 0 0; }
+[data-ui-style="main"] #app:not(.sidebar-docked) #workspace #view-container { padding-left: var(--ui-gap); }
+[data-ui-style="main"] .pane-host { border-radius: var(--ui-pane-radius); overflow: hidden; background: var(--area-chat-bg); }
+[data-ui-style="main"] .pane-host .chat-container { background: transparent; }
+[data-ui-style="main"] .pane-bar,
+[data-ui-style="main"] .pane-grid.is-split .pane-host.focused .pane-bar,
+[data-ui-style="main"] .pane-grid.is-solo .pane-host.focused .pane-bar { height: var(--second-row-height); padding: 0 8px 0 16px; border-bottom: 0; background: transparent; }
+[data-ui-style="main"] .pane-engine-badge { gap: 5px; padding: 0; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: normal; }
+[data-ui-style="main"] .pane-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+[data-ui-style="main"] .pane-action-btn { width: 28px; height: 28px; }
+[data-ui-style="main"] .pane-action-btn:hover:not(:disabled) { background: var(--ui-fill-paper); }
+
+/* Pane dividers occupy one gap with no visible line. Show a thin centered orange line on hover. */
+[data-ui-style="main"] .pane-divider[data-dir="h"] { width: var(--ui-gap); }
+[data-ui-style="main"] .pane-divider[data-dir="v"] { height: var(--ui-gap); }
+[data-ui-style="main"] .pane-divider[data-dir="h"] > .pane-divider-segment { width: var(--ui-gap); }
+[data-ui-style="main"] .pane-divider[data-dir="v"] > .pane-divider-segment { height: var(--ui-gap); }
+[data-ui-style="main"] .pane-divider-segment { background: transparent; }
+[data-ui-style="main"] .pane-divider[data-dir="h"] > .pane-divider-segment:hover {
+  background: linear-gradient(to right, transparent calc(50% - 1px), color-mix(in srgb, var(--brand) 60%, transparent) calc(50% - 1px), color-mix(in srgb, var(--brand) 60%, transparent) calc(50% + 1px), transparent calc(50% + 1px));
+}
+[data-ui-style="main"] .pane-divider[data-dir="h"] > .pane-divider-segment:focus-visible {
+  background: linear-gradient(to right, transparent calc(50% - 1px), var(--ux-focus-ring) calc(50% - 1px), var(--ux-focus-ring) calc(50% + 1px), transparent calc(50% + 1px));
+}
+[data-ui-style="main"] .pane-divider[data-dir="v"] > .pane-divider-segment:hover {
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), color-mix(in srgb, var(--brand) 60%, transparent) calc(50% - 1px), color-mix(in srgb, var(--brand) 60%, transparent) calc(50% + 1px), transparent calc(50% + 1px));
+}
+[data-ui-style="main"] .pane-divider[data-dir="v"] > .pane-divider-segment:focus-visible {
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--ux-focus-ring) calc(50% - 1px), var(--ux-focus-ring) calc(50% + 1px), transparent calc(50% + 1px));
+}
+[data-ui-style="main"] .pane-grid > .pane-host + .pane-host { border-left: 0; }
+
+/* ---------- Chat ---------- */
+[data-ui-style="main"] .message.user .message-content { border-radius: 8px; line-height: 1.7; }
+[data-ui-style="main"] .lair-delegation { border: 0; border-radius: 8px; background: var(--ui-fill-paper); }
+/* Failure, warning and interruption states override normal card styles. Only interruptions use dashed borders. */
+/* Reserve colored borders for the selected pane. Indicate card state with header icon and status text colors without a left stripe. */
+[data-ui-style="main"] .lair-delegation.is-interrupted { border: 1px dashed var(--border); }
+/* Reply code (.md code and .md pre) uses 4px inline and 8px block corners. Both have a subtle borderless surface over paper. Preserve text and syntax colors. */
+[data-ui-style="main"] .message-content :not(pre) > code { border: 0; border-radius: 4px; background: var(--ui-fill-paper); }
+[data-ui-style="main"] .message-content pre,
+[data-ui-style="main"] .code-block-wrapper { border: 0; border-radius: 8px; background: var(--ui-fill-paper); }
+[data-ui-style="main"] .message-content pre code { background: none; }
+
+/* ---------- Match terminal pane background and text to terminal colors. --ui-term-* reflects app colors when selected. ---------- */
+[data-ui-style="main"] .pane-host.is-terminal {
+  background: var(--terminal-bg, var(--ui-term-bg));
+  --text-primary: var(--terminal-fg, var(--ui-term-fg));
+  --text-secondary: color-mix(in srgb, var(--terminal-fg, var(--ui-term-fg)) 68%, var(--terminal-bg, var(--ui-term-bg)));
+  --text-tertiary: color-mix(in srgb, var(--terminal-fg, var(--ui-term-fg)) 55%, var(--terminal-bg, var(--ui-term-bg)));
+  --bg-hover: color-mix(in srgb, var(--terminal-fg, var(--ui-term-fg)) 12%, var(--terminal-bg, var(--ui-term-bg)));
+  --border: color-mix(in srgb, var(--terminal-fg, var(--ui-term-fg)) 16%, var(--terminal-bg, var(--ui-term-bg)));
+}
+[data-ui-style="main"] .terminal-body { background: var(--terminal-bg, var(--ui-term-bg)); }
+
+/* ---------- Composer fills the bottom strip with a paper card matching the pane. ---------- */
+[data-ui-style="main"] #app #workspace #input-area {
+  margin: var(--ui-gap) var(--ui-gap) 0 0; padding: 0; border: 0; border-radius: var(--ui-pane-radius); background: var(--area-input-bg);
+}
+/* Darken the neutral card border on mouse or keyboard text focus. An inset shadow preserves dimensions. Reserve orange for the active pane border. */
+[data-ui-style="main"] #app #workspace #input-area:has(#prompt-input:focus) { box-shadow: inset 0 0 0 1px var(--ui-focus-edge); }
+[data-ui-style="main"] #app:not(.sidebar-docked) #workspace #input-area { margin-left: var(--ui-gap); }
+[data-ui-style="main"] #app #workspace #input-area .file-preview { padding-top: 10px; }
+[data-ui-style="main"] #prompt-input { caret-color: var(--brand); }
+[data-ui-style="main"] #input-area .input-wrapper .icon-btn { width: 32px; height: 32px; border-radius: 8px; }
+[data-ui-style="main"] #input-area .input-wrapper .icon-btn:hover { background: var(--ui-fill-paper); }
+[data-ui-style="main"] #input-area .composer-model-trigger { height: 32px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+[data-ui-style="main"] #input-area .composer-model-trigger:hover,
+[data-ui-style="main"] #input-area .composer-model-trigger[aria-expanded="true"] { background: var(--ui-fill-paper); }
+[data-ui-style="main"][data-theme="dark"] #input-area .input-wrapper .icon-btn:hover,
+[data-ui-style="main"][data-theme="dark"] #input-area .composer-model-trigger:hover { background: var(--ui-fill-strong); }
+/* Send uses text.onAccent with defaults matching previous fixed dark #0d1117 and light #ffffff (00-tokens.css). Keep sizing only for Stop because it had no text color declaration. */
+[data-ui-style="main"] #send-btn { width: 34px; height: 32px; background: var(--brand); color: var(--text-on-accent); }
+[data-ui-style="main"] #stop-btn { width: 34px; height: 32px; }
+
+/* ---------- Model picker, menus, confirmations and palette surfaces, lines and corners only ---------- */
+[data-ui-style="main"] .skills-popover.lair-model-picker,
+[data-ui-style="main"] .lair-new-menu,
+[data-ui-style="main"] .modal,
+[data-ui-style="main"] .cmd-palette .cmd-box { border: 0; border-radius: var(--ux-r-float); background: var(--ui-pop); box-shadow: var(--ui-lift); }
+/* Pane set overview list (pane-sets-overview.ts) shares the model picker surface and shadow without a border. */
+[data-ui-style="main"] .pane-sets-pop { border: 0; border-radius: var(--ux-r-float); background: var(--ui-pop); box-shadow: var(--ui-lift); }
+/* Menu rows (.menu-item) and confirmation buttons use 4px corners. Menu text is 13px. */
+[data-ui-style="main"] .modal { border-radius: var(--ux-r-modal); }
+[data-ui-style="main"] .lair-new-menu-item { min-height: var(--ux-row-h); border-radius: var(--ux-r-row); font-size: var(--ux-fs-md); }
+[data-ui-style="main"] .modal .modal-buttons .btn { border-radius: var(--ux-r-control); }
+/* Attention rows (.att-item) use a subtle borderless surface over paper and 8px corners. Preserve state borders for approvals, questions and failures. */
+[data-ui-style="main"] .attention-row:not(.kind-approval):not(.kind-question):not(.kind-budget):not(.kind-browser-wait):not(.kind-held):not(.kind-failed):not(.kind-unknown):not(.kind-schedule):not(.kind-sync) { border: 0; }
+[data-ui-style="main"] .attention-row { border-radius: var(--ux-r-float); background: var(--ui-fill-paper); }
+
+/* Model picker engine tabs (.mp-seg) use an 8px group with a subtle surface over light paper or dark shell color. Tabs are 26px with 4px corners, 12px text and selected weight 600.
+   Keep the app width. The 300px width was only for the mockup layout. */
+[data-ui-style="main"] .lair-model-picker .skills-engine-tabs { gap: 2px; padding: 3px; border: 0; border-radius: var(--ux-r-float); background: var(--ui-fill-paper); }
+[data-ui-style="main"][data-theme="dark"] .lair-model-picker .skills-engine-tabs { background: var(--ui-frame); }
+[data-ui-style="main"] .lair-model-picker .skills-engine-tab { min-height: 26px; padding-block: 0; border-radius: var(--ux-r-row); font-size: var(--ux-fs-sm); font-weight: 400; }
+[data-ui-style="main"] .lair-model-picker .skills-engine-tab:hover { color: var(--text-primary); }
+[data-ui-style="main"] .lair-model-picker .skills-engine-tab.active { background: var(--ui-pop); color: var(--text-primary); font-weight: 600; box-shadow: var(--ui-seg-shadow); }
+[data-ui-style="main"][data-theme="dark"] .lair-model-picker .skills-engine-tab.active { background: var(--ui-fill-strong); }
+
+/* ---------- Right panel is a second sheet beside chat paper with matching vertical alignment and four corners. ---------- */
+[data-ui-style="main"] #app .right-split-panel {
+  height: auto; align-self: stretch; margin: 0 var(--ui-gap) 0 0;
+  border-left: 0; border-radius: var(--ui-pane-radius); background: var(--area-panel-bg); overflow: hidden;
+}
+[data-ui-style="main"] .right-split-panel .rsplit-header,
+[data-ui-style="main"] .file-panel-header,
+[data-ui-style="main"] .settings-panel-header { height: var(--second-row-height); border-bottom: 0; background: transparent; }
+
+/* Right panel tabs (.rp-tab) use 28px height, 4px corners and 12px text. Hovered and selected tabs use a subtle surface over paper. Selected weight is 600. */
+[data-ui-style="main"] .right-split-panel .file-tab { height: 28px; padding: 0 10px; font-size: var(--ux-fs-sm); }
+[data-ui-style="main"] .right-split-panel .file-tab:hover,
+[data-ui-style="main"] .right-split-panel .file-tab.active,
+[data-ui-style="main"] .right-split-panel .file-tab-btn:hover,
+[data-ui-style="main"] .right-split-panel .file-tab-btn.active { background: var(--ui-fill-paper); }
+[data-ui-style="main"] .right-split-panel .file-tab.active,
+[data-ui-style="main"] .right-split-panel .file-tab-btn.active { font-weight: 600; }
+
+/* ---------- Dragging preserves opacity at copy time and the outer dashed group outline. Change only colors to match Main surfaces. ---------- */
+[data-ui-style="main"] #session-list .session-item.drag-snapshot { background: var(--ui-pop); box-shadow: var(--ui-lift); }
+
+/* ---------- Full-screen layout at 768px or narrower. Right panel fills the screen without gaps or rounded outer corners. ---------- */
+@media (max-width: 768px) {
+  [data-ui-style="main"] #app .right-split-panel:not(.docs-fullscreen) { margin: 0; border-radius: 0; }
+}

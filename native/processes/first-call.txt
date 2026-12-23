@@ -1,0 +1,87 @@
+processes_pruv::generated::pruv_node::export_login_stop_plan_c_callback
+core::ptr::drop_glue::<alloc::vec::Vec<napi::bindgen_runtime::native_borrow::DeferredNativeBorrowScope>>
+napi::bindgen_runtime::native_borrow::NativeBorrowBarrier::new
+napi::bindgen_runtime::native_borrow::NativeBorrowScope::finish
+napi::bindgen_runtime::native_borrow::NativeBorrowScope::new_inner
+napi::bindgen_runtime::native_borrow::FinishedNativeBorrowScope::release
+napi::bindgen_runtime::native_borrow::defer_native_borrow_scope
+<napi::bindgen_runtime::native_borrow::NativeBorrowBarrier as core::ops::drop::Drop>::drop
+<napi::bindgen_runtime::native_borrow::FinishedNativeBorrowScope as core::ops::drop::Drop>::drop
+std::sys::thread_local::destructors::list::register
+alloc::raw_vec::RawVec<napi::bindgen_runtime::native_borrow::NativeBorrowRoot>::grow_one
+alloc::raw_vec::RawVec<napi::bindgen_runtime::native_borrow::NativeBorrowedValue>::grow_one
+alloc::raw_vec::RawVec<napi::bindgen_runtime::native_borrow::ScopeEntry>::grow_one
+alloc::raw_vec::RawVec<napi::bindgen_runtime::native_borrow::DeferredNativeBorrowScope>::grow_one
+alloc::raw_vec::RawVec<&str>::grow_one
+alloc::raw_vec::RawVec<napi::bindgen_runtime::module_register::DeferredDisposeItem>::grow_one
+alloc::raw_vec::RawVecInner::finish_grow
+alloc::ffi::c_str::CString::_from_vec_unchecked
+<&[u8] as <alloc::ffi::c_str::CString>::new::SpecNewImpl>::spec_new_impl
+core::str::converts::from_utf8
+std::sync::once::Once::call_once_force::<<std::sync::once_lock::OnceLock<core::option::Option<napi::async_work::settle_mode::host::HostLoop>>>::initialize<<std::sync::once_lock::OnceLock<core::option::Option<napi::async_work::settle_mode::host::HostLoop>>>::get_or_init<napi::async_work::settle_mode::host::host_loop::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
+std::sync::once::Once::call_once_force::<<std::sync::once_lock::OnceLock<bool>>::initialize<<std::sync::once_lock::OnceLock<bool>>::get_or_init<napi::async_work::settle_mode::host::node_host::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
+alloc::rc::Rc<core::cell::Cell<u8>>::drop_slow
+napi::async_work::promise::settle_mode_of
+napi::async_work::promise::create
+napi::async_work::promise::conclude
+napi::async_work::settle_mode::host::value_type
+napi::bindgen_runtime::js_values::string::create_js_string
+napi::bindgen_runtime::js_values::string::ascii_len
+<alloc::string::String as napi::bindgen_runtime::js_values::FromNapiValue>::from_napi_value
+<f64 as napi::bindgen_runtime::js_values::FromNapiValue>::from_napi_value
+<napi::bindgen_runtime::native_borrow::DeferredNativeBorrowScopeGuard as core::ops::drop::Drop>::drop
+_OUTLINED_FUNCTION_0
+napi::async_work::execute::<processes_pruv::run::pruv_node::OutputJob<processes_pruv::run::pruv_node::export_run_command::{closure#0}>>
+napi::async_work::complete::<processes_pruv::run::pruv_node::OutputJob<processes_pruv::run::pruv_node::export_run_command::{closure#0}>>
+core::ptr::drop_glue::<core::option::Option<alloc::collections::vec_deque::VecDeque<alloc::boxed::Box<dyn for<'a> core::ops::function::FnOnce<(&'a napi::env::Env,), Output = (bool, core::result::Result<(), napi::error::Error>)>>>>>
+core::ptr::drop_glue::<napi::async_work::AsyncWork<processes_pruv::run::pruv_node::OutputJob<processes_pruv::run::pruv_node::export_run_command::{closure#0}>>>
+core::ptr::drop_glue::<alloc::vec::Vec<alloc::boxed::Box<dyn core::ops::function::FnMut<(), Output = core::result::Result<(), core::io::error::Error>> + core::marker::Send + core::marker::Sync>>>
+core::ptr::drop_glue::<std::process::Command>
+core::ptr::drop_glue::<processes_pruv::run::pruv_impl::pruv_proc_output::Scope>
+processes_pruv::run::pruv_impl::pruv_proc_run::read_pipe::<processes_pruv::run::pruv_impl::pruv_proc_run<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::string::String>, processes_pruv::run::pruv_impl::pruv_m_f_1_7_capture::{closure#0}>>::{closure#1}>
+<core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::adapters::map::map_try_fold<usize, &str, (), core::ops::control_flow::ControlFlow<()>, <processes_pruv::run::pruv_impl::pruv_ArgStorage>::iter::{closure#0}, core::iter::traits::iterator::Iterator::any::check<&str, processes_pruv::run::pruv_impl::pruv_proc_command<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::string::String>, processes_pruv::run::pruv_impl::pruv_m_f_1_7_capture::{closure#0}>>::{closure#2}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+processes_pruv::run::pruv_node::submit_output::<core::option::Option<processes_pruv::run::pruv_node::PruvExternalString>, processes_pruv::run::pruv_node::export_run_command::{closure#0}>::{closure#0}
+processes_pruv::run::pruv_impl::pruv_proc_run::Stream::feed::{closure#0}::{closure#0}
+processes_pruv::run::pruv_impl::pruv_proc_run::Stream::feed::{closure#0}
+processes_pruv::run::pruv_impl::pruv_ArgStorage::iter::{closure#0}
+alloc::collections::btree::map::IntoIter<std::ffi::os_str::OsString, core::option::Option<std::ffi::os_str::OsString>>::dying_next
+processes_pruv::run::pruv_node::export_run_command
+processes_pruv::run::pruv_node::export_run_command_c_callback
+processes_pruv::run::pruv_node::advance
+<processes_pruv::run::pruv_node::Job<processes_pruv::run::pruv_node::export_run_command::{closure#0}> as napi::task::Task>::compute
+<core::option::Option<processes_pruv::run::pruv_node::PruvExternalString> as napi::bindgen_runtime::js_values::ToNapiValue>::to_napi_value
+<alloc::vec::Vec<alloc::string::String> as napi::bindgen_runtime::js_values::FromNapiValue>::from_napi_value
+<processes_pruv::run::pruv_node::export_run_command::QUEUE::{K#0}::{closure#0} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::RefCell<core::option::Option<alloc::collections::vec_deque::VecDeque<alloc::boxed::Box<dyn for<'a> core::ops::function::FnOnce<(&'a napi::env::Env,), Output = (bool, core::result::Result<(), napi::error::Error>)>>>>>>>,)>>::call_once
+core::ptr::drop_glue::<std::sync::poison::rwlock::RwLockReadGuard<()>>
+std::time::Instant::checked_duration_since
+std::sys::pal::unix::time::Timespec::sub_timespec
+std::sys::pal::unix::time::Timespec::now
+std::sys::process::unix::common::Command::spawn
+std::sys::pal::unix::sync::mutex::Mutex::init
+std::sys::process::unix::common::Stdio::to_child_stdio
+std::process::Child::kill
+std::process::Child::wait
+std::process::Child::try_wait
+std::sys::process::env::CommandEnv::set
+std::sys::process::unix::common::Command::arg
+std::sys::process::unix::common::Command::new
+std::process::Command::spawn
+alloc::collections::btree::map::BTreeMap<std::ffi::os_str::OsString, std::ffi::os_str::OsString>::insert
+alloc::collections::btree::map::BTreeMap<std::ffi::os_str::OsString, core::option::Option<std::ffi::os_str::OsString>>::insert
+alloc::collections::btree::map::IntoIter<std::ffi::os_str::OsString, std::ffi::os_str::OsString>::dying_next
+std::env::vars_os
+std::sys::env::unix::env_read_lock
+std::sys::pipe::unix::pipe
+<std::time::Instant as core::ops::arith::Add<core::time::Duration>>::add
+std::sync::once_lock::OnceLock<core::option::Option<napi::async_work::settle_mode::host::HostLoop>>::initialize::<<std::sync::once_lock::OnceLock<core::option::Option<napi::async_work::settle_mode::host::HostLoop>>>::get_or_init<napi::async_work::settle_mode::host::host_loop::{closure#0}>::{closure#0}, !>
+std::sync::once_lock::OnceLock<bool>::initialize::<<std::sync::once_lock::OnceLock<bool>>::get_or_init<napi::async_work::settle_mode::host::node_host::{closure#0}>::{closure#0}, !>
+napi::async_work::promise::decide_settle_mode
+std::sys::sync::once_box::OnceBox<std::sys::pal::unix::sync::mutex::Mutex>::initialize::<<std::sys::sync::mutex::pthread::Mutex>::get::{closure#0}>
+std::sys::thread_local::native::lazy::Storage<core::cell::RefCell<core::option::Option<alloc::collections::vec_deque::VecDeque<alloc::boxed::Box<dyn for<'a> core::ops::function::FnOnce<(&'a napi::env::Env,), Output = (bool, core::result::Result<(), napi::error::Error>)>>>>>, ()>::get_or_init_slow::<processes_pruv::run::pruv_node::export_run_command::QUEUE::__rust_std_internal_init_fn>
+std::sys::sync::once::queue::Once::call
+alloc::raw_vec::RawVec<addr2line::function::InlinedFunction<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::grow_one
+alloc::raw_vec::RawVec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>::grow_one
+alloc::raw_vec::RawVec<*const i8>::grow_one
+alloc::raw_vec::RawVec<&addr2line::function::InlinedFunction<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::grow_one
+alloc::raw_vec::RawVecInner<std::alloc::System>::finish_grow
+alloc::raw_vec::RawVecInner<std::alloc::System>::grow_amortized

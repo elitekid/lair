@@ -1,0 +1,515 @@
+// Backup, restore and archive. Close temporary connections within each call and retain only the installation lock in SessionDb.
+trusted rust fn sb_backup_file(src: str, dest: str, pages: i64) -> i64 ! fs ensures true = "::pruv_sqlite::backup_file";
+
+fn sb_close(take db: SqConn, take answer: StoreResult) -> StoreResult ! fs, alloc {
+  let closed: bool = sq_close(move db);
+  if !closed && answer.code == 0 { return st_failure(5); }
+  return move answer;
+}
+
+pub fn sb_install_lock(path: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else { return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none() }; };
+  let answer: StoreResult = st_apply(db,"PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE");
+  return SessionDb { db: Some::<SqConn>(move db), version: 0, opened: move answer, book: rb_empty(), kept: dk_none() };
+}
+
+fn sb_health_text(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut units: i64 = 0;
+  for i in 0..len(b) {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if units >= 300 || (units == 299 && b[i] >= 240) {
+      let part: ref [u8] = subview(b,0,i);
+      return lossy(part);
+    }
+    if units < 0 || units > 300 { break; }
+    units = units+1;
+    if b[i] >= 240 { units = units+1; }
+  }
+  return string_from(text);
+}
+
+pub fn sb_health(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_version_of(db);
+  if out.code != 0 { return move out; }
+  let checks: Sl_Rows = sl_read(db,"PRAGMA quick_check",1,0,"","",-1,0);
+  let mut msg: String = string_new();
+  if checks.code != 0 {
+    msg = sn_add(string_from("검사하지 못함("),checks.message);
+    msg = sn_addc(move msg,41);
+  } else {
+    for i in 0..len(checks.cells) {
+      if i > 0 { msg = sn_add(move msg,"; "); }
+      msg = sn_add(move msg,vec_get::<String>(checks.cells,i));
+    }
+  }
+  if len(msg) == 0 { msg = string_from("결과 없음"); }
+  out.message = sb_health_text(msg);
+  return move out;
+}
+
+pub fn sb_compact_needed(inout s: SessionDb, before: i64, threshold: i64) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let v: StoreResult = st_version_of(db);
+  if v.code != 0 { return move v; }
+  if v.value < threshold { return st_status(0,0); }
+  let done: StoreResult = st_scalar(db,"SELECT format FROM store_compaction WHERE id=1",true);
+  if done.code != 0 { return move done; }
+  if done.value >= threshold { return st_status(0,0); }
+  if before == 0 { return st_apply(db,"INSERT OR REPLACE INTO store_compaction(id,format) SELECT 1,user_version FROM pragma_user_version"); }
+  if before < 41 && before < v.value { return st_status(0,0); }
+  return st_status(0,1);
+}
+
+fn sb_candidate(db: SqConn) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_apply(db,"PRAGMA synchronous=FULL");
+  sn_step(db,inout out,"PRAGMA integrity_check","",0,1);
+  if out.code != 0 { return move out; }
+  if out.message != "ok" { out.code = 4; out.message = sn_add(string_from("candidate integrity_check="),out.message); return move out; }
+  sn_step(db,inout out,"SELECT CAST(page_size AS TEXT) FROM pragma_page_size","",0,1);
+  if out.code != 0 { return move out; }
+  if out.message != "65536" { out.code = 4; out.message = sn_add(string_from("candidate page_size="),out.message); return move out; }
+  return st_apply(db,"INSERT OR REPLACE INTO store_compaction(id,format) SELECT 1,user_version FROM pragma_user_version");
+}
+
+pub fn sb_compact(inout s: SessionDb, path: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_apply(db,"PRAGMA page_size=65536");
+  sn_step(db,inout out,"VACUUM INTO ?1",path,1,0);
+  if out.code != 0 { return move out; }
+  let Some(copy) = sq_create(path) else { return st_failure(14); };
+  let answer: StoreResult = sb_candidate(copy);
+  return sb_close(move copy,move answer);
+}
+
+fn sb_compare(db: SqConn) -> StoreResult ! fs, alloc {
+  let v: StoreResult = st_version_of(db);
+  if v.code != 0 { return move v; }
+  let c: StoreResult = st_scalar(db,"PRAGMA lair_backup_check.user_version",false);
+  if c.code != 0 { return move c; }
+  if c.value != v.value { return st_status(0,0); }
+  let names: Sl_Rows = sl_read(db,"SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' UNION SELECT name FROM lair_backup_check.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",1,0,"","",-1,0);
+  if names.code != 0 { return st_db_failure(db,names.value); }
+  for i in 0..len(names.cells) {
+    let mut out: StoreResult = st_status(0,0);
+    sn_step(db,inout out,"SELECT CASE WHEN (SELECT json_group_array(name ORDER BY cid) FROM pragma_table_info(?1,'main'))=(SELECT json_group_array(name ORDER BY cid) FROM pragma_table_info(?1,'lair_backup_check')) THEN printf('SELECT (SELECT count(*) FROM main.\"%w\")=(SELECT count(*) FROM lair_backup_check.\"%w\") AND NOT EXISTS(SELECT * FROM main.\"%w\" EXCEPT SELECT * FROM lair_backup_check.\"%w\")',?1,?1,?1,?1) ELSE 'SELECT 0' END",vec_get::<String>(names.cells,i),1,1);
+    if out.code != 0 { return move out; }
+    let same: StoreResult = st_scalar(db,out.message,false);
+    if same.code != 0 || same.value == 0 { return move same; }
+  }
+  return st_status(0,1);
+}
+
+pub fn sb_snapshot(inout s: SessionDb, src: str, dest: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sb_backup_file(src,dest,256);
+  if err != 0 { return st_failure(err); }
+  let mut attached: StoreResult = st_status(0,0);
+  sn_step(db,inout attached,"ATTACH DATABASE ?1 AS lair_backup_check",dest,1,0);
+  if attached.code != 0 { return move attached; }
+  let answer: StoreResult = sb_compare(db);
+  let ignored: i64 = sq_exec(db,"DETACH DATABASE lair_backup_check");
+  return move answer;
+}
+
+pub fn sb_backup_archive_async(src: str, dest: str) -> StoreResult ! fs, alloc {
+  let err: i64 = sb_backup_file(src,dest,256);
+  if err != 0 { return st_failure(err); }
+  return st_status(0,0);
+}
+
+fn sb_journal(path: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let out: StoreResult = st_apply(db,"PRAGMA journal_mode=DELETE");
+  return sb_close(move db,move out);
+}
+
+pub fn sb_check_archive_async(path: str, read_only: bool) -> StoreResult ! fs, alloc {
+  if !read_only {
+    let journal: StoreResult = sb_journal(path);
+    if journal.code != 0 { return move journal; }
+  }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = st_version_of(db);
+  sn_step(db,inout out,"PRAGMA quick_check","",0,1);
+  sn_step(db,inout out,"SELECT json_object('integrity',?2,'valid',json(iif(?2='ok','true','false')),'userVersion',user_version,'newer',json(iif(user_version>1,'true','false'))) FROM pragma_user_version","",2,1);
+  return sb_close(move db,move out);
+}
+
+fn sb_hex_digit(n: i64) -> i64 {
+  if n < 0 || n > 15 { return 48; }
+  if n < 10 { return 48+n; }
+  return 87+n;
+}
+
+fn sb_hex(take h: Sl_Sha) -> String ! alloc {
+  let digest: [u8] = sl_finish(move h);
+  let mut out: String = string_new();
+  for i in 0..32 {
+    out = sn_addc(move out,sb_hex_digit(digest[i]/16));
+    out = sn_addc(move out,sb_hex_digit(digest[i]%16));
+  }
+  return move out;
+}
+
+fn sb_feed(inout h: Sl_Sha, text: str) -> () {
+  let bytes: ref [u8] = str_bytes(text);
+  sl_update(inout h,bytes);
+}
+
+// Serialize each row with SQLite JSON and hash it immediately to avoid accumulating large bodies.
+fn sb_hash_rows(flag: Stop, db: SqConn, sql: str, schema: bool) -> StoreResult ! fs, alloc {
+  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut h: Sl_Sha = sl_begin();
+  let mut err: i64 = 0;
+  let mut count: i64 = 0;
+  if schema { sb_feed(inout h,"["); }
+  for i in 0..2147483647 {
+    if cancelled(flag) { err = 9; break; }
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(cell) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    if schema && i > 0 { sb_feed(inout h,","); }
+    sb_feed(inout h,cell);
+    if !schema { sb_feed(inout h,"\n"); }
+    sq_release(move row);
+    count = i+1;
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if schema { sb_feed(inout h,"]"); }
+  let hex: String = sb_hex(move h);
+  if err != 0 { return st_db_failure(db,err); }
+  return StoreResult { code: 0, value: count, message: move hex, missing: false };
+}
+
+fn sb_number(n: i64) -> String ! alloc {
+  if n <= 0 || n > 2147483647 { return string_from("0"); }
+  let mut out: String = string_new();
+  let mut divisor: i64 = 1000000000;
+  for i in 0..10 {
+    if divisor <= 0 { break; }
+    if n >= divisor { out = sn_addc(move out,48+(n/divisor)%10); }
+    divisor = divisor/10;
+  }
+  return move out;
+}
+
+fn sb_digest(flag: Stop, db: SqConn) -> StoreResult ! fs, alloc {
+  let schema: StoreResult = sb_hash_rows(flag,db,"SELECT json_object('type',type,'name',name,'sql',sql) FROM sqlite_master ORDER BY type,name,sql",true);
+  if schema.code != 0 { return move schema; }
+  let names: Sl_Rows = sl_read(db,"SELECT name,json_quote(name) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",2,0,"","",-1,0);
+  if names.code != 0 { return st_db_failure(db,names.value); }
+  let mut tables: String = string_from("{");
+  for i in 0..len(names.cells) {
+    if cancelled(flag) { return st_failure(9); }
+    if i%2 != 0 || i > MAX_LEN || i+1 >= len(names.cells) { continue; }
+    let mut sql: StoreResult = st_status(0,0);
+    sn_step(db,inout sql,"SELECT 'SELECT json_object('||group_concat(case when upper(type)='REAL' then printf('%Q,CASE WHEN \"%w\"=cast(\"%w\" as integer) THEN cast(\"%w\" as integer) ELSE \"%w\" END',name,name,name,name,name) else printf('%Q,\"%w\"',name,name) end,',' ORDER BY cid)||') FROM '||printf('\"%w\"',?1)||' ORDER BY '||coalesce(group_concat(printf('\"%w\"',name),',' ORDER BY pk) FILTER(WHERE pk>0),max(case when cid=0 then printf('\"%w\"',name) end)) FROM pragma_table_info(?1)",vec_get::<String>(names.cells,i),1,1);
+    if sql.code != 0 { return move sql; }
+    let hash: StoreResult = sb_hash_rows(flag,db,sql.message,false);
+    if hash.code != 0 { return move hash; }
+    if i > 0 { tables = sn_addc(move tables,44); }
+    tables = sn_add(move tables,vec_get::<String>(names.cells,i+1));
+    tables = sn_add(move tables,":{\"rows\":");
+    let n: String = sb_number(hash.value);
+    tables = sn_add(move tables,n);
+    tables = sn_add(move tables,",\"sha256\":\"");
+    tables = sn_add(move tables,hash.message);
+    tables = sn_add(move tables,"\"}");
+  }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = sn_addc(move tables,125);
+  sn_step(db,inout out,"SELECT json_object('userVersion',user_version,'schema',?1,'tables',json(?2)) FROM pragma_user_version",schema.message,2,1);
+  return move out;
+}
+
+fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_status(0,0);
+  if cancelled(flag) { return st_failure(9); }
+  sn_step(db,inout out,"WITH input(sid,ord,record) AS (SELECT id,0,record FROM sessions WHERE instr(record,'\"copy\"')>0), t AS (SELECT sid,ord,j.key k,j.value v FROM input,json_each(record,'$.turns') j), files AS (SELECT sid,ord,k,0 g,0 z,f.key n,f.value a FROM t,json_each(v,'$.attachments') f UNION ALL SELECT sid,ord,k,1,s.key,f.key,f.value FROM t,json_each(v,'$.steers') s,json_each(s.value,'$.attachments') f UNION ALL SELECT sid,ord,2147483647,2,0,f.key,f.value FROM input,json_each(record,'$.pendingAttachments') f UNION ALL SELECT sid,ord,2147483647,3,0,f.key,f.value FROM input,json_each(record,'$.excludedScenes') f) SELECT json_group_array(json_object('sessionId',sid,'id',cast(a->>'id' as text),'name',cast(a->>'name' as text),'size',cast(a->>'size' as integer),'sha256',cast(a->>'sha256' as text)) ORDER BY sid,ord,k,g,z,n) FROM files WHERE a->>'mode'='copy'","",0,1);
+  let sessions: String = string_from(out.message);
+  let split: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='turns'",false);
+  if split.code != 0 { return move split; }
+  if split.value > 0 {
+    if cancelled(flag) { return st_failure(9); }
+    sn_step(db,inout out,"WITH input(sid,ord,record) AS (SELECT session_id,position,record FROM turns WHERE instr(record,'\"copy\"')>0), t AS (SELECT sid,ord,j.key k,j.value v FROM input,json_each(json_array(json(record))) j), files AS (SELECT sid,ord,k,0 g,0 z,f.key n,f.value a FROM t,json_each(v,'$.attachments') f UNION ALL SELECT sid,ord,k,1,s.key,f.key,f.value FROM t,json_each(v,'$.steers') s,json_each(s.value,'$.attachments') f ) SELECT json_group_array(json_object('sessionId',sid,'id',cast(a->>'id' as text),'name',cast(a->>'name' as text),'size',cast(a->>'size' as integer),'sha256',cast(a->>'sha256' as text)) ORDER BY sid,ord,k,g,z,n) FROM files WHERE a->>'mode'='copy'","",0,1);
+    if cancelled(flag) { return st_failure(9); }
+    sn_step(db,inout out,"SELECT json_group_array(json(value)) FROM (SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))",sessions,2,1);
+  }
+  if cancelled(flag) { return st_failure(9); }
+  sn_step(db,inout out,"SELECT json_object('digest',json(?1),'copies',json(?2),'projectCopies',json('[]'))",digest,2,1);
+  let projects: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_sources'",false);
+  if projects.code != 0 { return move projects; }
+  if projects.value > 0 {
+    if cancelled(flag) { return st_failure(9); }
+    sn_step(db,inout out,"WITH RECURSIVE p(pid,id,r,name) AS (SELECT project_id,id,record,replace(record->>'path',char(92),'/') FROM project_sources WHERE record->>'mode'='copy' AND json_type(record,'$.path')='text' UNION ALL SELECT pid,id,r,substr(name,instr(name,'/')+1) FROM p WHERE instr(name,'/')>0) SELECT json_set(?2,'$.projectCopies',json_group_array(json_patch(json_object('projectId',pid,'id',id,'name',name),json_object('size',case when json_type(r,'$.size') in ('integer','real') then r->>'size' end,'sha256',case when json_type(r,'$.sourceVersion')='text' then r->>'sourceVersion' end)) ORDER BY pid,id)) FROM p WHERE instr(name,'/')=0","",2,1);
+  }
+  return move out;
+}
+
+fn sb_inspect(flag: Stop, db: SqConn, backup: bool, expected: str) -> StoreResult ! fs, alloc {
+  let mut check: StoreResult = st_status(0,0);
+  sn_step(db,inout check,"PRAGMA integrity_check","",0,1);
+  if check.code != 0 { return move check; }
+  if cancelled(flag) { return st_failure(9); }
+  let digest: StoreResult = sb_digest(flag,db);
+  if digest.code != 0 { return move digest; }
+  let mut out: StoreResult = st_status(0,0);
+  if backup { out = sb_copies(flag,db,digest.message); }
+  else {
+    out.message = string_from(digest.message);
+    sn_step(db,inout out,"SELECT json_object('digest',json(?2),'matches',json(iif(?1->>'userVersion'=?2->>'userVersion' AND (json_type(?1,'$.schema') IS NULL OR ?1->>'schema'=?2->>'schema') AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.tables') a FULL JOIN json_each(?2,'$.tables') b ON a.key=b.key WHERE a.key IS NULL OR b.key IS NULL OR a.value->>'rows' IS NOT b.value->>'rows' OR a.value->>'sha256' IS NOT b.value->>'sha256'),'true','false')))",expected,2,1);
+  }
+  sn_step(db,inout out,"SELECT json_set(?2,'$.integrity',?1,'$.valid',json(iif(?1='ok','true','false')))",check.message,2,1);
+  return move out;
+}
+
+pub fn sb_inspect_async(flag: Stop, path: str, backup: bool, expected: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  if backup {
+    let journal: StoreResult = sb_journal(path);
+    if journal.code != 0 { return move journal; }
+  }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let out: StoreResult = sb_inspect(flag,db,backup,expected);
+  return sb_close(move db,move out);
+}
+
+fn sb_archive(db: SqConn, writing: bool) -> StoreResult ! fs, alloc {
+  let setup: StoreResult = st_apply(db,"PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+  if setup.code != 0 { return move setup; }
+  let v: StoreResult = st_version_of(db);
+  if v.code != 0 { return move v; }
+  if v.value > 1 { return st_status(1,v.value); }
+  if !writing {
+    if v.value < 1 { return st_status(4,0); }
+    return st_apply(db,"SELECT 1 FROM sources LIMIT 1");
+  }
+  let wal: StoreResult = st_apply(db,"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
+  if wal.code != 0 || v.value != 0 { return move wal; }
+  let start: StoreResult = st_apply(db,"BEGIN IMMEDIATE");
+  if start.code != 0 { return move start; }
+  let mut out: StoreResult = st_version_of(db);
+  if out.code == 0 && out.value == 0 {
+    out = st_apply(db,"create table sources (\n  id text primary key, app text not null, file_name text not null, file_count integer not null default 1, file_size integer not null,\n  file_sha text, format_tag text not null, origin_json text not null, imported_at integer not null, ended_at integer,\n  state text not null check (state in ('importing','done')), counts_json text not null, error_code text\n);\ncreate table groups (\n  id integer primary key, app text not null, external_id text not null, name text, description text, instructions text,\n  unique (app, external_id)\n);\ncreate table conversations (\n  id integer primary key, group_id integer references groups(id) on delete set null, app text not null, external_id text not null,\n  title text not null, created_at integer, updated_at integer, model text, message_count integer not null, byte_size integer not null,\n  content_hash text not null, unique (app, external_id)\n);\ncreate index conversations_updated on conversations (updated_at desc, id desc);\ncreate table source_conversations (\n  source_id text not null references sources(id) on delete cascade,\n  conversation_id integer not null references conversations(id) on delete cascade,\n  change text not null check (change in ('added','updated','same')),\n  primary key (source_id, conversation_id)\n);\ncreate index source_conversations_conversation on source_conversations (conversation_id);\ncreate table messages (\n  id integer primary key, conversation_id integer not null references conversations(id) on delete cascade,\n  seq integer not null, role text not null, created_at integer, text text not null, meta_json text,\n  unique (conversation_id, seq)\n);\ncreate table files (\n  id integer primary key, conversation_id integer not null references conversations(id) on delete cascade,\n  message_seq integer, name text, mime text, size integer, sha text not null, stored integer not null default 0\n);\ncreate index files_sha on files (sha);\ncreate virtual table fts using fts5(text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');\nPRAGMA user_version=1");
+  }
+  if out.code == 0 && out.value > 1 { out.code = 1; }
+  return sn_finish(db,move out,true);
+}
+
+pub fn sb_archive_state(path: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let out: StoreResult = sb_archive(db,false);
+  return sb_close(move db,move out);
+}
+
+pub fn sb_sources(path: str, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,false);
+
+  sn_step(db,inout out,"WITH items AS (SELECT json_patch(json_object('id',s.id,'app',app,'fileName',file_name,'fileCount',file_count,'fileSize',file_size,'importedAt',imported_at,'state',state,'conversations',(select count(*) from source_conversations where source_id=s.id),'counts',json_object('added',case when json_valid(counts_json) then iif(json_type(counts_json,'$.added') in ('integer','real'),counts_json->>'added',0) else 0 end,'updated',case when json_valid(counts_json) then iif(json_type(counts_json,'$.updated') in ('integer','real'),counts_json->>'updated',0) else 0 end,'same',case when json_valid(counts_json) then iif(json_type(counts_json,'$.same') in ('integer','real'),counts_json->>'same',0) else 0 end,'older',case when json_valid(counts_json) then iif(json_type(counts_json,'$.older') in ('integer','real'),counts_json->>'older',0) else 0 end,'skipped',case when json_valid(counts_json) then iif(json_type(counts_json,'$.skipped') in ('integer','real'),counts_json->>'skipped',0) else 0 end,'unreadable',case when json_valid(counts_json) then iif(json_type(counts_json,'$.unreadable') in ('integer','real'),counts_json->>'unreadable',0) else 0 end,'replacedChars',case when json_valid(counts_json) then iif(json_type(counts_json,'$.replacedChars') in ('integer','real'),counts_json->>'replacedChars',0) else 0 end)),json_object('endedAt',ended_at,'errorCode',nullif(error_code,''))) AS item FROM sources s ORDER BY imported_at DESC,id DESC LIMIT ?1->>'limit' OFFSET ?1->>'offset'), p AS (SELECT (SELECT count(*) FROM sources s) total,?1->>'offset' off,json_group_array(json(item)) data,count(*) n FROM items) SELECT json_object('sources',json(data),'total',total,'offset',off,'nextOffset',off+n,'more',json(iif(off+n<total,'true','false'))) FROM p",args,1,1);
+
+  return sb_close(move db,move out);
+}
+
+pub fn sb_conversations(path: str, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,false);
+
+  sn_step(db,inout out,"WITH items AS (SELECT json_patch(json_object('id',c.id,'app',c.app,'title',c.title,'messageCount',c.message_count,'byteSize',c.byte_size),json_object('createdAt',c.created_at,'updatedAt',c.updated_at)) AS item FROM conversations c WHERE ?1->>'sourceId' IS NULL OR c.id IN (SELECT conversation_id FROM source_conversations WHERE source_id=?1->>'sourceId') ORDER BY c.updated_at DESC NULLS LAST,c.id DESC LIMIT ?1->>'limit' OFFSET ?1->>'offset'), p AS (SELECT (SELECT count(*) FROM conversations c WHERE ?1->>'sourceId' IS NULL OR c.id IN (SELECT conversation_id FROM source_conversations WHERE source_id=?1->>'sourceId')) total,?1->>'offset' off,json_group_array(json(item)) data,count(*) n FROM items) SELECT json_object('conversations',json(data),'total',total,'offset',off,'nextOffset',off+n,'more',json(iif(off+n<total,'true','false'))) FROM p",args,1,1);
+
+  return sb_close(move db,move out);
+}
+
+pub fn sb_origin(path: str, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,false);
+
+  sn_step(db,inout out,"SELECT coalesce((SELECT json_object('state',state,'origin',json((SELECT json_group_array(value) FROM json_each(case when json_valid(origin_json) then iif(json_type(origin_json)='array',origin_json,'[]') else '[]' end) WHERE type='text'))) FROM sources WHERE id=?1),'null')",args,1,1);
+
+  return sb_close(move db,move out);
+}
+
+// Check the end byte only for the truncated message. Prefer a newline and defer any split UTF-8 sequence to the next page.
+fn sb_cut(hex: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(hex);
+  if len(b) < 2 || len(b) > 524290 { return string_from("0"); }
+  let mut newline: i64 = 0;
+  let mut boundary: i64 = 0;
+  for i in 0..len(b) {
+    if i%2 != 0 || i >= len(b)-1 { continue; }
+    if i < len(b)-2 && b[i] == 48 && b[i+1] == 65 { newline = i/2+1; }
+    if b[i] < 56 || b[i] > 66 { boundary = i/2; }
+  }
+  if newline > 0 { return sb_number(newline); }
+  return sb_number(boundary);
+}
+
+pub fn sb_read(path: str, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,false);
+
+  if out.code == 0 { out = st_apply(db,"BEGIN"); }
+  sn_step(db,inout out,"WITH RECURSIVE page(seq,pos,remaining,n) AS ( SELECT seq,max(0,?1->>'from'),?1->>'budget',max(0,octet_length(text)-max(0,?1->>'from')) FROM messages WHERE conversation_id=?1->>'id' AND seq=(SELECT min(seq) FROM messages WHERE conversation_id=?1->>'id' AND seq>=?1->>'offset') UNION ALL SELECT m.seq,0,p.remaining-p.n,octet_length(m.text) FROM page p JOIN messages m ON m.conversation_id=?1->>'id' AND m.seq=(SELECT min(seq) FROM messages WHERE conversation_id=?1->>'id' AND seq>p.seq) WHERE p.remaining>0 AND p.n<=p.remaining ) SELECT hex(substr(cast(m.text as blob),p.pos+1,p.remaining+1)) FROM page p JOIN messages m ON m.conversation_id=?1->>'id' AND m.seq=p.seq WHERE p.n>p.remaining AND p.remaining>0",args,1,1);
+  if out.code == 0 { let cut: String = sb_cut(out.message); out.message = move cut; }
+  sn_step(db,inout out,"WITH RECURSIVE page(seq,pos,remaining,n) AS ( SELECT seq,max(0,?1->>'from'),?1->>'budget',max(0,octet_length(text)-max(0,?1->>'from')) FROM messages WHERE conversation_id=?1->>'id' AND seq=(SELECT min(seq) FROM messages WHERE conversation_id=?1->>'id' AND seq>=?1->>'offset') UNION ALL SELECT m.seq,0,p.remaining-p.n,octet_length(m.text) FROM page p JOIN messages m ON m.conversation_id=?1->>'id' AND m.seq=(SELECT min(seq) FROM messages WHERE conversation_id=?1->>'id' AND seq>p.seq) WHERE p.remaining>0 AND p.n<=p.remaining ), parts AS (SELECT *,iif(n>remaining,cast(?2 as integer),n) taken FROM page), last AS (SELECT * FROM parts ORDER BY seq DESC LIMIT 1), head AS (SELECT json_patch(json_patch(json_object('id',c.id,'app',c.app,'title',c.title,'messageCount',c.message_count,'byteSize',c.byte_size),json_object('createdAt',c.created_at,'updatedAt',c.updated_at)),json_object('externalId',c.external_id,'model',nullif(c.model,''),'sourceNames',(SELECT json_group_array(file_name) FROM (SELECT s.file_name FROM sources s JOIN source_conversations sc ON sc.source_id=s.id WHERE sc.conversation_id=c.id GROUP BY s.file_name ORDER BY max(s.imported_at) DESC)))) item FROM conversations c WHERE c.id=?1->>'id'), body AS (SELECT json_group_array(json_patch(json_object('seq',p.seq,'role',m.role,'text',coalesce(cast(substr(cast(m.text as blob),p.pos+1,p.taken) as text),''),'from',p.pos,'cut',json(iif(p.n>p.remaining,'true','false'))),json_object('createdAt',m.created_at)) ORDER BY p.seq) data FROM parts p JOIN messages m ON m.conversation_id=?1->>'id' AND m.seq=p.seq WHERE p.remaining>0 AND (p.taken>0 OR p.n=0)) SELECT json_patch(json_object('messages',json(data),'offset',?1->>'offset','nextOffset',coalesce(seq+(remaining>0 AND n<=remaining),?1->>'offset'),'nextFrom',case when seq is null then max(0,?1->>'from') when n>remaining then pos+taken else 0 end,'more',json(iif(remaining=0 OR n>remaining,'true','false'))),json_object('conversation',json((select item from head)))) FROM body LEFT JOIN last ON 1",args,2,1);
+  if sq_in_tx(db) { out = sn_finish(db,move out,true); }
+  return sb_close(move db,move out);
+}
+
+pub fn sb_start_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+  if out.code == 0 { out = st_apply(db,"BEGIN IMMEDIATE"); }
+  sn_step(db,inout out,"SELECT '',CASE WHEN ?1->>'resume' AND NOT EXISTS(SELECT 1 FROM sources WHERE id=?1->>'id' AND state='importing') THEN 1 ELSE 0 END",args,1,2);
+  sn_step(db,inout out,"UPDATE sources SET error_code=null WHERE ?1->>'resume' AND id=?1->>'id'",args,1,0);
+  sn_step(db,inout out,"INSERT INTO sources(id,app,file_name,file_count,file_size,file_sha,format_tag,origin_json,imported_at,state,counts_json) SELECT ?1->>'id','markdown',?1->>'name',json_array_length(?1,'$.paths'),?1->>'size',?1->>'sha','markdown',?1->'paths',?1->>'now','importing',?1->'counts' WHERE NOT (?1->>'resume')",args,1,0);
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  if sq_in_tx(db) { out = sn_finish(db,move out,true); }
+  return sb_close(move db,move out);
+}
+
+fn sb_put(db: SqConn, draft: str) -> StoreResult ! fs, alloc {
+  let parts: Sl_Rows = sl_read(db,"SELECT ?1->>'title','' UNION ALL SELECT value->>'role',value->>'text' FROM json_each(?1,'$.messages')",2,1,draft,"",-1,0);
+  if parts.code != 0 { return st_db_failure(db,parts.value); }
+  let mut h: Sl_Sha = sl_begin();
+  let zero: [u8] = alloc(1,0);
+  for i in 0..len(parts.cells) {
+    if i >= 2 { sl_update(inout h,zero); }
+    sb_feed(inout h,vec_get::<String>(parts.cells,i));
+  }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = sb_hex(move h);
+  sn_step(db,inout out,"SELECT json_object('hash',?2,'change',CASE WHEN id IS NULL THEN 'added' WHEN updated_at>?1->>'updatedAt' THEN 'older' WHEN updated_at<?1->>'updatedAt' OR content_hash<>?2 THEN 'updated' ELSE 'same' END,'id',id) FROM (SELECT 1) LEFT JOIN conversations ON app='markdown' AND external_id=?1->>'externalId'",draft,2,1);
+  sn_step(db,inout out,"SELECT ?2, CASE WHEN ?2->>'change'='older' THEN 1 WHEN ?2->>'change'='same' THEN 2 ELSE 0 END",draft,2,2);
+  if out.code == 5 && out.value == 1 { return st_status(0,1); }
+  if out.code == 5 && out.value == 2 {
+    out.code = 0;
+    out.value = 0;
+    sn_step(db,inout out,"INSERT OR IGNORE INTO source_conversations VALUES(?1->>'sourceId',?2->>'id','same')",draft,2,0);
+    return move out;
+  }
+  sn_step(db,inout out,"DELETE FROM fts WHERE rowid IN (SELECT id FROM messages WHERE conversation_id=?2->>'id')",draft,2,0);
+  sn_step(db,inout out,"DELETE FROM messages WHERE conversation_id=?2->>'id'",draft,2,0);
+  sn_step(db,inout out,"INSERT INTO conversations(app,external_id,title,created_at,updated_at,model,message_count,byte_size,content_hash) VALUES('markdown',?1->>'externalId',?1->>'title',?1->>'createdAt',?1->>'updatedAt',?1->>'model',json_array_length(?1,'$.messages'),(SELECT coalesce(sum(octet_length(value->>'text')),0) FROM json_each(?1,'$.messages')),?2->>'hash') ON CONFLICT(app,external_id) DO UPDATE SET title=excluded.title,created_at=excluded.created_at,updated_at=excluded.updated_at,model=excluded.model,message_count=excluded.message_count,byte_size=excluded.byte_size,content_hash=excluded.content_hash",draft,2,0);
+  sn_step(db,inout out,"SELECT json_set(?2,'$.id',id) FROM conversations WHERE app='markdown' AND external_id=?1->>'externalId'",draft,2,1);
+  sn_step(db,inout out,"INSERT INTO messages(conversation_id,seq,role,created_at,text,meta_json) SELECT ?2->>'id',value->>'seq',value->>'role',value->>'createdAt',value->>'text',value->'meta' FROM json_each(?1,'$.messages')",draft,2,0);
+  sn_step(db,inout out,"INSERT INTO fts(rowid,text) SELECT m.id,j.value->>'indexed' FROM json_each(?1,'$.messages') j JOIN messages m ON m.conversation_id=?2->>'id' AND m.seq=j.value->>'seq'",draft,2,0);
+  sn_step(db,inout out,"INSERT INTO source_conversations VALUES(?1->>'sourceId',?2->>'id',?2->>'change') ON CONFLICT(source_id,conversation_id) DO UPDATE SET change=excluded.change",draft,2,0);
+  return move out;
+}
+
+fn sb_batch(flag: Stop, db: SqConn, args: str) -> StoreResult ! fs, alloc {
+  let drafts: Sl_Rows = sl_read(db,"SELECT value FROM json_each(?1)",1,1,args,"",-1,0);
+  if drafts.code != 0 { return st_db_failure(db,drafts.value); }
+  let mut older: i64 = 0;
+  for i in 0..len(drafts.cells) {
+    if cancelled(flag) { return st_failure(9); }
+    let row: StoreResult = sb_put(db,vec_get::<String>(drafts.cells,i));
+    if row.code != 0 { return move row; }
+    if row.value == 1 && older >= 0 && older < 2147483647 { older = older+1; }
+  }
+  return st_status(0,older);
+}
+
+pub fn sb_import_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+  if out.code == 0 { out = st_apply(db,"BEGIN IMMEDIATE"); }
+  if out.code == 0 { out = sb_batch(flag,db,args); }
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  if sq_in_tx(db) { out = sn_finish(db,move out,true); }
+  return sb_close(move db,move out);
+}
+
+pub fn sb_finish_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+  if out.code == 0 { out = st_apply(db,"BEGIN IMMEDIATE"); }
+  sn_step(db,inout out,"SELECT json_set(?1->'counts','$.added',count(*) filter(where change='added'),'$.updated',count(*) filter(where change='updated'),'$.same',count(*) filter(where change='same')) FROM source_conversations WHERE source_id=?1->>'id'",args,1,1);
+  sn_step(db,inout out,"UPDATE sources SET state='done',ended_at=?1->>'now',counts_json=?2,error_code=null WHERE id=?1->>'id'",args,2,0);
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  if sq_in_tx(db) { out = sn_finish(db,move out,true); }
+  return sb_close(move db,move out);
+}
+
+pub fn sb_failed_async(path: str, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+
+  sn_step(db,inout out,"UPDATE sources SET error_code=?1->>'error' WHERE id=?1->>'id'",args,1,0);
+
+  return sb_close(move db,move out);
+}
+
+pub fn sb_delete_count_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+
+  sn_step(db,inout out,"SELECT cast(count(*) as text) FROM (SELECT sc.conversation_id FROM source_conversations sc WHERE sc.source_id=?1 AND NOT EXISTS(SELECT 1 FROM source_conversations o WHERE o.conversation_id=sc.conversation_id AND o.source_id<>?1))",args,1,1);
+
+  return sb_close(move db,move out);
+}
+
+pub fn sb_delete_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,true);
+  if out.code == 0 { out = st_apply(db,"BEGIN IMMEDIATE"); }
+  sn_step(db,inout out,"SELECT json_group_array(conversation_id) FROM (SELECT sc.conversation_id FROM source_conversations sc WHERE sc.source_id=?1 AND NOT EXISTS(SELECT 1 FROM source_conversations o WHERE o.conversation_id=sc.conversation_id AND o.source_id<>?1) LIMIT 200)",args,1,1);
+  sn_step(db,inout out,"DELETE FROM fts WHERE rowid IN (SELECT id FROM messages WHERE conversation_id IN (SELECT value FROM json_each(?2)))",args,2,0);
+  sn_step(db,inout out,"DELETE FROM conversations WHERE id IN (SELECT value FROM json_each(?2))",args,2,0);
+  sn_step(db,inout out,"DELETE FROM sources WHERE id=?1 AND json_array_length(?2)=0",args,2,0);
+  sn_step(db,inout out,"SELECT cast(json_array_length(?2) as text)",args,2,1);
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  if sq_in_tx(db) { out = sn_finish(db,move out,true); }
+  return sb_close(move db,move out);
+}
+
+pub fn sb_unused_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = sb_archive(db,false);
+
+  sn_step(db,inout out,"SELECT json_group_array(value) FROM json_each(?1) WHERE NOT EXISTS(SELECT 1 FROM files WHERE sha=value)",args,1,1);
+
+  return sb_close(move db,move out);
+}
+
+// Match the backup manifest to actual files by path. Project source revision and size are available only for previously read files.
+pub fn sb_verify_files_async(flag: Stop, args: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let Some(db) = sq_create(":memory:") else { return st_failure(14); };
+  let mut out: StoreResult = st_apply(db,"CREATE TEMP TABLE sb_files(path TEXT PRIMARY KEY,size INTEGER,sha TEXT) WITHOUT ROWID");
+  sn_step(db,inout out,"INSERT OR REPLACE INTO sb_files SELECT value->>'path',value->>'size',value->>'sha256' FROM json_each(?1,'$.files')",args,1,0);
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+  sn_step(db,inout out,"WITH refs(project,ord,path,size,sha) AS ( SELECT 0,key,'attachments/'||(value->>'sessionId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.copies') UNION ALL SELECT 1,key,'project-sources/'||(value->>'projectId')||'/'||(value->>'id')||'/'||(value->>'name'),value->>'size',value->>'sha256' FROM json_each(?1,'$.projectCopies')) SELECT json_object('missing',json_group_array(r.path ORDER BY ord) FILTER(WHERE project=0),'missingSources',json_group_array(r.path ORDER BY ord) FILTER(WHERE project=1),'ok',json(iif(count(*)=0 AND ?1->>'valid' AND ?1->>'matchesSource' AND ?1->>'archiveValid','true','false'))) FROM refs r LEFT JOIN sb_files f ON f.path=r.path WHERE f.path IS NULL OR ((project=0 OR r.size IS NOT NULL) AND r.size IS NOT f.size) OR ((project=0 OR r.sha IS NOT NULL) AND r.sha IS NOT f.sha)",args,1,1);
+  return sb_close(move db,move out);
+}
+
+pub fn sb_verified(integrity: str, matches: bool) -> bool ! fs {
+  return integrity == "ok" && matches;
+}
+
+pub fn sb_archive_newer(version: i64) -> bool ! fs {
+  return version > 1;
+}
+
+pub fn sb_upgrade_needed(version: i64, target: i64) -> bool ! fs {
+  return version > 0 && version < target;
+}
+
+pub fn sb_flush_due(count: i64, bytes: i64, elapsed: i64) -> bool ! fs {
+  return count >= 200 || bytes >= 8388608 || elapsed >= 1000;
+}
+
+pub fn sb_archive_space(free: i64, need: i64) -> bool ! fs {
+  if need < 0 || need > 4503599627370495 { return false; }
+  return free >= need*2+209715200;
+}

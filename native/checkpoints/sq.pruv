@@ -1,0 +1,24 @@
+pub trusted rust type SqConn = "::pruv_sqlite::Connection" drop ! fs;
+pub trusted rust type SqStmt = "::pruv_sqlite::Statement";
+pub trusted rust type SqRows = "::pruv_sqlite::Rows";
+pub trusted rust type SqRow = "::pruv_sqlite::Row";
+trusted rust fn sq_exec(db: SqConn, sql: str) -> i64 ! fs ensures true = "::pruv_sqlite::exec";
+trusted rust fn sq_prepare(db: SqConn, sql: str) -> Option<SqStmt> from(db) ! fs ensures true = "::pruv_sqlite::prepare_write";
+trusted rust fn sq_execute(inout q: SqStmt) -> i64 ! fs ensures true = "::pruv_sqlite::execute";
+trusted rust fn sq_bind_text(inout q: SqStmt, i: i64, v: str) -> bool ! fs ensures true = "::pruv_sqlite::bind_text";
+trusted rust fn sq_bind_text_bytes(inout q: SqStmt, i: i64, v: [u8]) -> bool ! fs ensures true = "::pruv_sqlite::bind_text_bytes";
+trusted rust fn sq_query(inout q: SqStmt) -> SqRows from(q) ! fs ensures true = "::pruv_sqlite::query";
+trusted rust fn sq_next(inout rows: SqRows, inout err: i64) -> Option<SqRow> from(rows) ! fs ensures true = "::pruv_sqlite::next";
+trusted rust fn sq_release(take row: SqRow) -> () ensures true = "::pruv_sqlite::release_row";
+trusted rust fn sq_int(row: SqRow, col: i64) -> Option<i64> ensures true = "::pruv_sqlite::integer";
+trusted rust fn sq_text(row: SqRow, col: i64) -> Option<ref str> from(row)
+  requires 0 <= col ensures true = "::pruv_sqlite::text";
+trusted rust fn sq_text_bytes(row: SqRow, col: i64) -> Option<ref [u8]> from(row)
+  requires 0 <= col ensures true = "::pruv_sqlite::text_bytes";
+trusted rust fn sq_finish(take rows: SqRows) -> () ! fs ensures true = "::pruv_sqlite::finish";
+trusted rust fn sq_finalize(take q: SqStmt) -> () ! fs ensures true = "::pruv_sqlite::finalize";
+trusted rust fn sq_close(take db: SqConn) -> bool ! fs ensures true = "::pruv_sqlite::close";
+trusted rust fn sq_create(path: str) -> Option<SqConn> ! fs ensures true = "::pruv_sqlite::open_create";
+trusted rust fn sq_read(path: str) -> Option<SqConn> ! fs ensures true = "::pruv_sqlite::open_read";
+trusted rust fn sq_error_text(code: i64) -> String ! alloc ensures true = "::pruv_sqlite::error_text";
+trusted rust fn sq_error_message(db: SqConn) -> String ! fs, alloc ensures true = "::pruv_sqlite::error_message";

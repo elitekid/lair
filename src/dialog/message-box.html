@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko" data-theme="dark" data-ui-style="main">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:">
+<title>Lair</title>
+<link rel="stylesheet" href="../renderer/styles.css">
+<style>
+  /* Reuse the app dialog styles in ../renderer/styles.css (.modal, .modal-title, .modal-body, .modal-buttons and .btn).
+     Keep only layout adjustments for this small window here. Do not duplicate colors or fonts. */
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--bg-primary); user-select: none; }
+  .modal { display: flex; flex-direction: column; width: 100%; max-width: none; max-height: 100vh; margin: 0; border-radius: 0; box-shadow: none; overflow: hidden; }
+  .modal-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; -webkit-app-region: drag; flex: none; }
+  .modal-head .brand { flex: none; width: 20px; height: 20px; }
+  .modal-head .brand .fg { fill: var(--text-primary); }
+  .modal-head .modal-title { margin-bottom: 0; overflow-wrap: anywhere; min-width: 0; }
+  .mark { display: inline-block; width: 1.05em; height: 1.05em; vertical-align: -0.16em; margin-right: 6px; }
+  .mark.warning { color: var(--warn); }
+  .mark.error { color: var(--danger); }
+  .modal-body { flex: 0 1 auto; min-height: 0; white-space: pre-wrap; user-select: text; }
+  .modal-buttons { flex: none; -webkit-app-region: no-drag; }
+  .btn { -webkit-app-region: no-drag; }
+</style>
+</head>
+<body>
+<div class="modal" id="modal" role="alertdialog" aria-modal="true" aria-labelledby="title" aria-describedby="detail">
+  <div class="modal-head">
+    <svg class="brand" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="6 7.5 28 28">
+      <!--lair:mark-->
+    </svg>
+    <div class="modal-title" id="title"></div>
+  </div>
+  <div class="modal-body" id="detail"><div id="detail-text"></div></div>
+  <div class="modal-buttons" id="buttons"></div>
+</div>
+<script src="message-box.js"></script>
+</body>
+</html>

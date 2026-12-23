@@ -1,0 +1,1420 @@
+trusted rust type Sl_Sha = "::pruv_crypto::Sha256";
+trusted rust fn sl_begin() -> Sl_Sha ensures true = "::pruv_crypto::sha256_begin";
+trusted rust fn sl_update(inout h: Sl_Sha, chunk: [u8]) -> () ensures true = "::pruv_crypto::sha256_update";
+trusted rust fn sl_finish(take h: Sl_Sha) -> [u8] ! alloc ensures len(result) == 32 = "::pruv_crypto::sha256_finish";
+
+fn sl_digit(x: i64) -> i64 ensures 43 <= result && result <= 122 {
+  if x < 0 || x >= 63 { return 47; }
+  if x < 26 { return 65+x; }
+  if x < 52 { return 71+x; }
+  if x < 62 { return x-4; }
+  return 43;
+}
+
+trusted rust fn sl_hash(b: [u8]) -> [u8] ! alloc ensures len(result) == 16 = "::pruv_crypto::print128";
+
+// Hash the original UTF-8 bytes, including JSON escapes. Only this function creates fingerprints and comparisons happen in memory,
+// so they need not match the TypeScript UTF-16 hash. Avoid rescanning bytes because startup calls this for every turn.
+// Change detection stays within the process. Use XXH3-128 (16 bytes) with a fresh secret per process.
+fn sl_print(text: str, preview: bool) -> String ! alloc {
+  return sl_print_bytes(str_bytes(text),preview);
+}
+
+fn sl_print_bytes(b: [u8], preview: bool) -> String ! alloc {
+  let d: [u8] = sl_hash(b);
+  let mut out: String = string_with_capacity(23);
+  if preview { out = string_push_char(move out,58); }
+  for k in 0..6 {
+    let a: i64 = d[k*3];
+    let v: i64 = if k < 5 { d[k*3+1] } else { 0 };
+    let z: i64 = if k < 5 { d[k*3+2] } else { 0 };
+    out = string_push_char(move out,sl_digit(a/4));
+    out = string_push_char(move out,sl_digit(a%4*16+v/16));
+    if k < 5 {
+      out = string_push_char(move out,sl_digit(v%16*4+z/64));
+      out = string_push_char(move out,sl_digit(z%64));
+    }
+  }
+  return move out;
+}
+
+// Send a fixed-width representation to avoid wrapping a large record in JSON again.
+pub struct Sl_Rows { code: i64, value: i64, message: String, cells: Vec<String> }
+
+fn sl_empty(take status: StoreResult) -> Sl_Rows ! alloc {
+  return Sl_Rows { code: status.code, value: status.value, message: string_from(status.message), cells: vec_new::<String>() };
+}
+
+// Codes 0 and 1 indicate original and corrected text respectively. Distinguish unreadable JSON from invalid structure.
+pub fn sl_read_record(inout s: SessionDb, kind: str, value: str) -> StoreResult ! alloc {
+  let mut record: ShapeRule = w_read_record(inout s.book,kind,value);
+  if record.code == 0 { return StoreResult { code: 0, value: 0, message: string_from(value), missing: false }; }
+  let text: String = move record.text;
+  record.text = string_new();
+  return StoreResult { code: record.code, value: 0, message: move text, missing: false };
+}
+
+fn sl_read(db: SqConn, sql: str, width: i64, argc: i64, a: str, b: str, fingerprint: i64, retained: i64) -> Sl_Rows ! fs, alloc
+  requires 1 <= width && width <= 5
+{
+  let mut unused: RuleBook = rb_empty();
+  return sl_query(inout unused,db,sql,width,argc,a,b,fingerprint,retained);
+}
+
+fn sl_query(inout book: RuleBook, db: SqConn, sql: str, width: i64, argc: i64, a: str, b: str, fingerprint: i64, retained: i64) -> Sl_Rows ! fs, alloc
+  requires 1 <= width && width <= 5
+{
+  let Some(q) = sq_prepare(db,sql) else { return sl_empty(st_db_failure(db,1)); };
+  if argc >= 1 { if !sq_bind_text(inout q,1,a) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); } }
+  if argc >= 2 { if !sq_bind_text(inout q,2,b) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); } }
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut rows: SqRows = sq_query(inout q);
+  let mut total: i64 = retained;
+  let mut err: i64 = 0;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    for col in 0..width {
+      let Some(cell) = sq_text(row,col) else { err = 20; break; };
+      if len(cells) >= 2147483644 { err = 18; break; }
+      if fingerprint == -3 && col == 1 {
+        let head: String = sp_shape(inout book,"tBootHead",cell);
+        if len(head) == 0 { err = -1; break; }
+        cells = vec_push::<String>(move cells,move head);
+      } else if fingerprint == -4 {
+        let body: String = sp_shape(inout book,"wDelegationText",cell);
+        if len(body) > 0 { cells = vec_push::<String>(move cells,move body); }
+      } else { cells = vec_push::<String>(move cells,string_from(cell)); }
+      if fingerprint == col {
+        cells = vec_push::<String>(move cells,sl_print(cell,false));
+      }
+    }
+    sq_release(move row);
+    if err != 0 { break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err == -1 { return sl_empty(st_status(61,0)); }
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  return Sl_Rows { code: 0, value: total, message: string_new(), cells: move cells };
+}
+
+// Include only ids in the header list. LIMIT/OFFSET in raw prevents SQLite from flattening this view
+// and computing the same long reply preview repeatedly. Collect pending entries separately.
+pub fn sl_heads(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT coalesce(id,'') FROM sessions ORDER BY rowid",1,0,"","",-1,0);
+}
+
+// Scan headers without pending messages or legacy engine ids once. Return an empty result on any mismatch to defer to the SQL below.
+fn sl_head_plain(book: RuleBook, db: SqConn, a: str) -> Sl_Rows ! fs, alloc {
+  let mut cells: Vec<String> = vec_new::<String>();
+  let Some(q) = sq_prepare(db,"SELECT record,EXISTS(SELECT 1 FROM delegations WHERE session_id=sessions.id),EXISTS(SELECT 1 FROM session_compactions WHERE session_id=sessions.id) FROM sessions WHERE id=?1") else { return sv_none(); };
+  if !sq_bind_text(inout q,1,a) { sq_finalize(move q); return sv_none(); }
+  let mut err: i64 = 0;
+  let mut rows: SqRows = sq_query(inout q);
+  for step in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(raw) = sq_text(row,0) else { sq_release(move row); break; };
+    let Some(d) = sq_int(row,1) else { sq_release(move row); break; };
+    let Some(c) = sq_int(row,2) else { sq_release(move row); break; };
+    cells = sl_head_cells(book,a,raw,d != 0,c != 0);
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+fn sl_head_cells(book: RuleBook, a: str, raw: str, delegated: bool, compacted: bool) -> Vec<String> ! alloc {
+  let mut cells: Vec<String> = vec_new::<String>();
+  if len(raw) > 33554432 { return move cells; }
+  let b: ref [u8] = str_bytes(raw);
+  match crate::parse::scan(b,33554432,128) {
+    crate::parse::Checked::Rejected(position,kind) => { return move cells; }
+    crate::parse::Checked::Tape(t) => {
+      if !sv_plain(t,0) { return move cells; }
+      let id: i64 = sv_find(b,t,0,str_bytes("id"));
+      if !sv_word(t,id) || !sh_is(sh_in(b,t,id),a) { return move cells; }
+      if sv_find(b,t,0,str_bytes("turns")) >= 0 || sv_find(b,t,0,str_bytes("delegations")) >= 0 || sv_find(b,t,0,str_bytes("compactions")) >= 0
+        || sv_find(b,t,0,str_bytes("queue")) >= 0 || sv_find(b,t,0,str_bytes("engineThreadId")) >= 0 { return move cells; }
+      let checked: ShapeRule = rb_tape(book,rb_rule(book,"tBootSolo"),b,t);
+      if checked.code >= 2 { return move cells; }
+      let mut head: String = sh_push(string_from("{\"id\":"),sh_raw(b,t,id));
+      head = sn_add(move head,if delegated { ",\"valid\":1,\"delegated\":1" } else { ",\"valid\":1,\"delegated\":0" });
+      head = sn_add(move head,if compacted { ",\"compacted\":1,\"review\":0,\"keys\":[]}" } else { ",\"compacted\":0,\"review\":0,\"keys\":[]}" });
+      let mut body: String = string_from("{\"head\":");
+      if checked.code == 1 { let fixed: ref str = checked.text; body = sn_add(move body,fixed); } else { body = sn_add(move body,raw); }
+      cells = vec_push::<String>(move cells,move head);
+      cells = vec_push::<String>(move cells,sn_add(move body,"}"));
+      return move cells;
+    }
+  }
+}
+
+pub fn sl_head(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let quick: Sl_Rows = sl_head_plain(s.book,db,a);
+  if len(quick.cells) == 2 { return move quick; }
+  return sl_query(inout s.book,db,"SELECT json_object('id',id,'valid',id IS NOT NULL AND id=record->>'id' AND json_type(record)='object' AND json_type(record,'$.turns') IS NULL AND json_type(record,'$.delegations') IS NULL AND json_type(record,'$.compactions') IS NULL,'delegated',EXISTS(SELECT 1 FROM delegations WHERE session_id=sessions.id),'compacted',EXISTS(SELECT 1 FROM session_compactions WHERE session_id=sessions.id),'review',json_type(record,'$.queue')='array' AND EXISTS(SELECT 1 FROM json_each(record,'$.queue') WHERE CASE WHEN type='object' THEN value->>'delivery' IS NOT NULL END) AND EXISTS(SELECT 1 FROM delegations WHERE session_id=sessions.id) AND NOT EXISTS(SELECT 1 FROM store_repairs WHERE name='boot_reviews_0400'),'keys',json((SELECT json_group_array(json((SELECT json_group_array(key) FROM json_each(q.value)))) FROM json_each(record,'$.queue') q WHERE q.type='object'))),json_object('head',json(record),'last',CASE WHEN json_type(record,'$.engineThreadId')='text' THEN (SELECT record->>'id' FROM turns WHERE session_id=sessions.id ORDER BY position DESC LIMIT 1) END) FROM sessions WHERE id=?1 OR (id IS NULL AND ?1='')",2,1,a,"",-3,0);
+}
+
+// Send startup fields as a byte buffer (data) and end offsets (ends). Each row has six numbers giving the end offsets of the request id,
+// body (corrected if needed), body fingerprint and candidate, then the turn index and flags (1 deferred reply, 2 deferred details, 4 active, 8 missing id). A value of 1 means all requests finished and startup recovery has nothing to do.
+// Read TEXT bytes directly and let parse_json validate UTF-8 in strings in one pass. Concatenate fields unchanged so the UI only slices and decodes UTF-8.
+pub struct Sl_Boot { code: i64, value: i64, message: String, data: [u8], ends: Vec<i64> }
+
+fn sl_boot_fail(take status: StoreResult) -> Sl_Boot ! alloc {
+  let none: [u8] = alloc(0,0);
+  return Sl_Boot { code: status.code, value: status.value, message: string_from(status.message), data: move none, ends: vec_new::<i64>() };
+}
+
+// Append bytes and double capacity as needed to amortize copying.
+fn sl_put(inout data: [u8], inout used: i64, b: [u8]) -> bool ! alloc
+  requires 0 <= used && used <= len(data)
+  ensures 0 <= used && used <= len(data)
+{
+  let n: i64 = len(b);
+  if n > 1073741824 || used > 1073741824 { return false; }
+  if used+n > len(data) {
+    let mut want: i64 = used+n;
+    if len(data) <= 1073741824 && 2*len(data) > want { want = 2*len(data); }
+    data = resize(data,want,0);
+  }
+  copy_range(inout data,used,b,0,n);
+  used = used+n;
+  return true;
+}
+
+// Finish one field and record its end offset.
+fn sl_end(inout ends: Vec<i64>, used: i64) -> bool ! alloc {
+  if len(ends) >= 2147483644 { return false; }
+  ends = vec_push::<i64>(move ends,used);
+  return true;
+}
+
+// Measure UTF-16 length in one pass without early returns.
+fn sl_units(b: [u8]) -> i64 ensures 0 <= result && result <= 2*len(b) {
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= 2*i { let c: i64 = b[i]; if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; } }
+  return n;
+}
+
+fn sl_calm(s: [u8], t: [i64]) -> bool {
+  if !sv_plain(t,0) { return false; }
+  return sv_state(s,t,0,"status","running","waiting-approval","stopping") == 0
+    && sv_any(s,t,sh_opt(s,t,0,"approvals"),"status","pending","pending","pending") == 0
+    && sv_any(s,t,sh_opt(s,t,0,"steers"),"status","sending","sending","sending") == 0;
+}
+
+// Apply rules in one pass over the body. If top-level evidence references earlier requests, check their ids on the same tape.
+// Set calm only when startup needs no action on this request. Clear it for active work, pending approval, instructions being sent or any uncertainty.
+fn sl_check(book: RuleBook, rturn: i64, raw: [u8], earlier: str, inout calm: bool) -> ShapeRule ! alloc {
+  if rturn < 0 || len(raw) > 33554432 { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
+  match crate::parse::parse_json(raw) {
+    crate::json::JsonParse::Failed(error) => { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if calm { calm = sl_calm(raw,doc.tape); }
+      if !rb_has_key(raw,doc.tape,"evidence") { return rb_tape(book,rturn,raw,doc.tape); }
+      return rb_tape_boot(book,rturn,raw,doc.tape,earlier);
+    }
+  }
+}
+
+// Use tape offsets alone to detect whitespace between tokens. App-generated JSON always omits it.
+fn sl_dense(raw: [u8], tape: [i64]) -> bool {
+  let n: i64 = len(tape)/6;
+  if n < 1 || sh_f(tape,0,1) != 0 || sh_f(tape,0,2) != len(raw) { return false; }
+  for t in 0..n invariant n == len(tape)/6 {
+    let a: i64 = sh_f(tape,t,1);
+    if a < 0 || a >= len(raw) { return false; }
+    if raw[a] == 123 || raw[a] == 91 {
+      let stop: i64 = sh_next(tape,t);
+      let mut want: i64 = a+1;
+      let mut j: i64 = t+1;
+      while j < stop invariant 0 <= j && stop <= len(tape)/6 decreases stop-j {
+        if sh_f(tape,j,1) != want { return false; }
+        let end: i64 = sh_f(tape,j,2);
+        if end < 0 || end > len(raw) { return false; }
+        want = end+1;
+        j = sh_next(tape,j);
+      }
+      if stop == t+1 { want = a+2; }
+      if sh_f(tape,t,2) != want { return false; }
+    }
+  }
+  return true;
+}
+
+// Scan a completed, unindexed turn once and store the body in short with only reply replaced by null.
+// Return 1 for a removed reply, 0 for a completed turn without a reply to remove, or -1 to defer active, malformed or spaced input to SQL.
+fn sl_defer(raw: [u8], inout short: [u8]) -> i64 ! alloc {
+  if len(raw) > 33554432 { return -1; }
+  match crate::parse::parse_json(raw) {
+    crate::json::JsonParse::Failed(error) => { return -1; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let state: i64 = sh_find(raw,doc.tape,str_bytes("status"));
+      if state < 0 { return -1; }
+      let status: ref [u8] = sh_raw(raw,doc.tape,state);
+      for i in 0..len(status) { if status[i] == 92 { return -1; } }
+      if sh_eq(status,str_bytes("\"running\"")) || sh_eq(status,str_bytes("\"waiting-approval\"")) || sh_eq(status,str_bytes("\"stopping\"")) { return -1; }
+      if !sh_eq(status,str_bytes("\"completed\"")) { return 0; }
+      let reply: i64 = sh_find(raw,doc.tape,str_bytes("reply"));
+      if reply < 0 { return 0; }
+      let from: i64 = sh_f(doc.tape,reply,1);
+      let to: i64 = sh_f(doc.tape,reply,2);
+      if from < 0 || to <= from || to > len(raw) { return -1; }
+      if raw[from] != 34 { return 0; }
+      if !sl_dense(raw,doc.tape) { return -1; }
+      let mut used: i64 = 0;
+      short = alloc(from+4+len(raw)-to,0);
+      if !sl_put(inout short,inout used,subview(raw,0,from)) { return -1; }
+      if !sl_put(inout short,inout used,str_bytes("null")) { return -1; }
+      if !sl_put(inout short,inout used,subview(raw,to,len(raw))) { return -1; }
+      return 1;
+    }
+  }
+}
+
+// Flag field 3 encodes preview (1), candidate equal to body (4), missing index (8) and UI flags (16 and above). Send "=" for an identical candidate
+// and send the original as a candidate only when rules changed the body. Retain at most 16777216 UTF-16 units across candidates.
+// The UI sums lengths of strings it already has. Estimate from bytes here and recount exactly (exact) only at the limit (64).
+fn sl_boot_rows(book: RuleBook, db: SqConn, sql: str, a: str, whole: str, retained: i64, exact: bool) -> Sl_Boot ! fs, alloc {
+  // Look up rule ids once for all rows.
+  let rturn: i64 = rb_rule(book,"tBootTurn");
+  let Some(q) = sq_prepare(db,sql) else { return sl_boot_fail(st_db_failure(db,1)); };
+  let mut bound: bool = sq_bind_text(inout q,1,a);
+  if bound { bound = sq_bind_text(inout q,2,whole); }
+  if !bound { sq_finalize(move q); return sl_boot_fail(st_db_failure(db,25)); }
+  let mut data: [u8] = alloc(0,0);
+  let mut used: i64 = 0;
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut rows: SqRows = sq_query(inout q);
+  let mut total: i64 = retained;
+  let mut earlier: String = string_new();
+  let mut changed: bool = false;
+  let mut calm: bool = true;
+  let mut err: i64 = 0;
+  for step in 0..2147483647 invariant 0 <= used && used <= len(data) {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(flag) = sq_int(row,3) else { sq_release(move row); err = 20; break; };
+    // Read short or infrequent headers and candidates as str to validate UTF-8. Read large bodies as bytes so parse_json validates them in one pass.
+    let Some(head) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    let Some(stored) = sq_text_bytes(row,1) else { sq_release(move row); err = 20; break; };
+    let Some(cand) = sq_text(row,2) else { sq_release(move row); err = 20; break; };
+    let candidate: ref [u8] = str_bytes(cand);
+    let mut ok: bool = false;
+    let Some(at) = sq_int(row,4) else { sq_release(move row); err = 20; break; };
+    let mut preview: bool = flag%2 == 1;
+    let mut same: bool = (flag/4)%2 == 1;
+    // For unindexed turns (8), SQL returns raw text without parsing JSON. Scan it once here to build the body without the reply.
+    let plain: bool = (flag/8)%2 == 1;
+    let mut marks: i64 = flag/16;
+    let mut short: [u8] = alloc(0,0);
+    if plain {
+      let kind: i64 = sl_defer(stored,inout short);
+      if kind < 0 { sq_release(move row); err = -2; break; }
+      marks = marks+2;
+      if kind == 1 { preview = true; same = true; marks = marks+1; }
+    }
+    ok = sl_put(inout data,inout used,str_bytes(head));
+    let body: ref [u8] = if plain && preview { subview(short,0,len(short)) } else { subview(stored,0,len(stored)) };
+    if ok { ok = sl_end(inout ends,used); }
+    let mut checked: ShapeRule = sl_check(book,rturn,body,earlier,inout calm);
+    if checked.code >= 2 { sq_release(move row); if plain { err = -2; } else { err = -1; } break; }
+    if len(earlier) > 0 { earlier = sn_add(move earlier,","); }
+    earlier = sn_add(move earlier,checked.note);
+    let mut original: bool = false;
+    if checked.code == 1 {
+      let fixed: ref str = checked.text;
+      let fb: ref [u8] = str_bytes(fixed);
+      if !sh_eq(body,fb) { changed = true; original = same; calm = false; }
+      if ok { ok = sl_put(inout data,inout used,fb); }
+    } else if ok { ok = sl_put(inout data,inout used,body); }
+    if ok { ok = sl_end(inout ends,used); }
+    let print: String = sl_print_bytes(body,preview);
+    let pv: ref str = print;
+    if ok { ok = sl_put(inout data,inout used,str_bytes(pv)); }
+    if ok { ok = sl_end(inout ends,used); }
+    if total < 16777216 {
+      if same {
+        let mut units: i64 = len(body);
+        if exact { units = sl_units(body); }
+        if total >= 0 && units >= 0 && units <= 2147483647 { total = total+units; }
+        if ok && original { ok = sl_put(inout data,inout used,body); }
+        else if ok { ok = sl_put(inout data,inout used,str_bytes("=")); }
+      } else {
+        let mut size: i64 = len(candidate);
+        if exact { size = sl_units(candidate); }
+        if total >= 0 && size >= 0 && size <= 2147483647 { total = total+size; }
+        if ok { ok = sl_put(inout data,inout used,candidate); }
+      }
+    }
+    if ok { ok = sl_end(inout ends,used); }
+    if ok { ok = sl_end(inout ends,at); }
+    if ok { ok = sl_end(inout ends,marks); }
+    sq_release(move row);
+    if !ok { err = 18; break; }
+    if !exact && total >= 16777216 && retained < 16777216 { err = -3; break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err == -1 { return sl_boot_fail(st_status(61,0)); }
+  if err == -2 { return sl_boot_fail(st_status(63,0)); }
+  if err == -3 { return sl_boot_fail(st_status(64,0)); }
+  if err != 0 { return sl_boot_fail(st_db_failure(db,err)); }
+  data = truncate(data,used);
+  let message: String = if changed { string_from("changed") } else { string_new() };
+  let quiet: i64 = if calm { 1 } else { 0 };
+  return Sl_Boot { code: 0, value: quiet, message: move message, data: move data, ends: move ends };
+}
+
+pub fn sl_startup(inout s: SessionDb, a: str, retained: i64) -> Sl_Boot ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_boot_fail(st_failure(21)); };
+  let sql: str = "WITH pending AS MATERIALIZED (SELECT session_id,position FROM turn_details WHERE session_id=?1 AND instr(record, '\"status\":\"pending\"') > 0), raw AS (SELECT t.position pos,coalesce(r.id,s.id,m.id) tid,r.id IS NULL preview,m.id IS NOT NULL hasm,d.id did,coalesce(r.record,s.record) body,d.record detail,CASE WHEN m.id IS NOT NULL THEN json_replace(m.record,'$.reply',null) ELSE '' END candidate,s.id IS NULL AND t.id IS NOT NULL AND p.position IS NULL AND t.position<>tail.position AND ?2='' plain FROM sessions h LEFT JOIN turns tail ON tail.session_id = h.id AND tail.position = ( SELECT max(position) FROM turns WHERE session_id = h.id ) LEFT JOIN turns t ON t.session_id = h.id LEFT JOIN turns_start s ON s.session_id = h.id AND s.position = t.position LEFT JOIN pending p ON p.session_id = h.id AND p.position = t.position LEFT JOIN turns m ON m.rowid = CASE WHEN s.id IS NULL AND NOT (t.id IS NOT NULL AND p.position IS NULL AND t.position<>tail.position AND ?2='') THEN t.rowid END AND json_extract(m.record, '$.status') = 'completed' AND json_type(m.record, '$.reply') = 'text' LEFT JOIN turns r ON r.rowid = CASE WHEN (s.id IS NULL AND m.id IS NULL) OR p.position IS NOT NULL THEN t.rowid WHEN t.position = tail.position AND coalesce(julianday(json_extract(h.record, '$.seenAt')), 0) < julianday(coalesce(json_extract(coalesce(s.record, m.record), '$.completedAt'), json_extract(coalesce(s.record, m.record), '$.createdAt'))) THEN t.rowid END LEFT JOIN turn_details d ON d.session_id = h.id AND d.position = CASE WHEN t.position = tail.position OR p.position IS NOT NULL THEN t.position WHEN r.id IS NOT NULL AND ?2<>'' AND json_extract(r.record, '$.status') IN ('running', 'waiting-approval', 'stopping') THEN t.position END WHERE h.id=?1 AND t.position IS NOT NULL ORDER BY t.position LIMIT -1 OFFSET 0), parts AS (SELECT *,coalesce(body,candidate) b,CASE WHEN tid=did AND NOT (preview AND detail='{}') THEN detail END d FROM raw) SELECT coalesce(tid,''),CASE WHEN d IS NULL THEN b ELSE CASE WHEN json_type(b)='object' AND json_type(d)='object' THEN json_set(json_remove(b,CASE WHEN json_type(d,'$.activity') IS NOT NULL THEN '$.activity' ELSE '$[0]' END, CASE WHEN json_type(d,'$.approvals') IS NOT NULL THEN '$.approvals' ELSE '$[0]' END, CASE WHEN json_type(d,'$.delivery.text') IS NOT NULL THEN '$.delivery.text' ELSE '$[0]' END), CASE WHEN json_type(d,'$.activity') IS NOT NULL THEN '$.activity' ELSE '$[0]' END,d->'activity', CASE WHEN json_type(d,'$.approvals') IS NOT NULL THEN '$.approvals' ELSE '$[0]' END,d->'approvals', CASE WHEN json_type(d,'$.delivery.text') IS NOT NULL AND json_type(b,'$.delivery')='object' THEN '$.delivery.text' ELSE '$[0]' END,d->'delivery'->'text') ELSE b END END,CASE WHEN body IS NULL AND d IS NULL AND hasm THEN '' ELSE candidate END,preview+4*(body IS NULL AND d IS NULL AND hasm)+8*plain+64*(tid IS NULL)*2+CASE WHEN plain THEN 0 ELSE 16*preview+32*(preview OR did IS NOT tid)+64*(CASE WHEN preview THEN 0 ELSE coalesce(b->>'status' IN ('running','waiting-approval','stopping'),0) END) END,pos FROM parts";
+  let mut whole: str = "";
+  let mut exact: bool = false;
+  for attempt in 0..2 {
+    let out: Sl_Boot = sl_boot_rows(s.book,db,sql,a,whole,retained,exact);
+    if out.code == 63 { whole = "1"; } else if out.code == 64 { exact = true; } else { return move out; }
+  }
+  return sl_boot_rows(s.book,db,sql,a,whole,retained,exact);
+}
+
+// Order and fingerprints refer to the original rows. Check the entire list once to select rows to keep and cleanup notifications.
+fn sl_group(inout book: RuleBook, rows: Sl_Rows, refs: str, review: bool) -> Sl_Rows ! alloc {
+  let work: bool = len(refs) > 0;
+  let mut input: String = string_new();
+  let mut kind: str = "compactionRows";
+  if work {
+    kind = "wBootList";
+    input = sn_add(string_from("{\"refs\":"),refs);
+    if review { input = sn_add(move input,",\"review\":\"yes\""); }
+    input = sn_add(move input,",\"rows\":");
+  }
+  input = sn_add(move input,"[");
+  let mut cells: Vec<String> = vec_new::<String>();
+  for i in 0..len(rows.cells) {
+    let cell: ref str = vec_get::<String>(rows.cells,i);
+    if i%4 == 1 {
+      if i > 1 { input = sn_add(move input,","); }
+      input = sn_add(move input,cell);
+    } else {
+      if len(cells) >= MAX_LEN-2 { return sl_empty(st_failure(18)); }
+      cells = vec_push::<String>(move cells,string_from(cell));
+    }
+  }
+  input = sn_add(move input,"]");
+  if work { input = sn_add(move input,"}"); }
+  let checked: ShapeRule = rb_read(inout book,kind,input);
+  if checked.code == 3 {
+    return Sl_Rows { code: 62, value: 0, message: move input, cells: vec_new::<String>() };
+  }
+  if work && checked.code == 2 { return sl_empty(st_status(61,0)); }
+  if checked.code == 1 { input = string_from(checked.text); }
+  if !work {
+    if checked.code == 2 { input = string_from("{}"); }
+    else { input = sn_add(sn_add(string_from("{\"compactions\":"),input),"}"); }
+  }
+  if len(cells) >= MAX_LEN { return sl_empty(st_failure(18)); }
+  return Sl_Rows { code: 0, value: 0, message: move input, cells: vec_push::<String>(move cells,string_from(checked.note)) };
+}
+
+pub fn sl_delegations(inout s: SessionDb, a: str, refs: str, review: bool) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let rows: Sl_Rows = sl_read(db,"SELECT id,record,CAST(max(-1,max(seq) OVER ()) AS TEXT) FROM delegations WHERE session_id=?1 ORDER BY seq",3,1,a,"",1,0);
+  if rows.code != 0 { return move rows; }
+  return sl_group(inout s.book,rows,refs,review);
+}
+
+pub fn sl_compactions(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let rows: Sl_Rows = sl_read(db,"SELECT id,record,CAST(max(-1,max(seq) OVER ()) AS TEXT) FROM session_compactions WHERE session_id=?1 ORDER BY seq,id",3,1,a,"",1,0);
+  if rows.code != 0 { return move rows; }
+  return sl_group(inout s.book,rows,"",false);
+}
+
+pub fn sl_replies(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CAST(position AS TEXT),id,record FROM turns WHERE session_id=?1 AND position BETWEEN json_extract(?2,'$[0]') AND json_extract(?2,'$[1]') ORDER BY position",3,2,a,b,-1,0);
+}
+
+pub fn sl_details(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CAST(t.position AS TEXT),t.id,t.record,d.record FROM turns t JOIN turn_details d ON d.session_id=t.session_id AND d.position=t.position AND d.id=t.id WHERE t.session_id=?1 AND t.position IN (SELECT value FROM json_each(?2))",4,2,a,b,-1,0);
+}
+
+pub fn sl_details_by_id(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CAST(t.position AS TEXT),t.id,t.record,d.record FROM turns t JOIN turn_details d ON d.session_id=t.session_id AND d.position=t.position AND d.id=t.id WHERE t.session_id=?1 AND t.id IN (SELECT value FROM json_each(?2))",4,2,a,b,-1,0);
+}
+
+pub fn sl_range(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CAST(t.position AS TEXT),t.id,t.record,d.record FROM turns t JOIN turn_details d ON d.session_id=t.session_id AND d.position=t.position AND d.id=t.id WHERE t.session_id=?1 AND t.position BETWEEN json_extract(?2,'$[0]') AND json_extract(?2,'$[1]') ORDER BY t.position",4,2,a,b,-1,0);
+}
+
+pub fn sl_delivery(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT CASE WHEN typeof(json_extract(b.record,'$.delivery.text'))='text' THEN json_extract(b.record,'$.delivery.text') ELSE '' END FROM json_each(?2) j LEFT JOIN turn_details b ON b.session_id=?1 AND b.position=coalesce((SELECT position FROM turn_details WHERE session_id=?1 AND position=j.value->>0 AND id=j.value->>1),(SELECT position FROM turn_details WHERE session_id=?1 AND id=j.value->>1 LIMIT 1)) ORDER BY j.key",1,2,a,b,-1,0);
+}
+
+pub fn sl_delegation_text(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_query(inout s.book,db,"WITH base AS (SELECT record b FROM delegation_texts WHERE session_id=?1 AND delegation_id=?2 AND CASE WHEN json_valid(record) THEN json_type(record)='object' END), attempts AS (SELECT key,json_set('{}',CASE WHEN CASE WHEN json_type(value,'$.reply')='text' THEN value->>'reply' END IS NOT NULL THEN '$.reply' ELSE '$[0]' END,CASE WHEN json_type(value,'$.reply')='text' THEN value->>'reply' END,CASE WHEN CASE WHEN json_type(value,'$.partialReply')='text' THEN value->>'partialReply' END IS NOT NULL THEN '$.partialReply' ELSE '$[0]' END,CASE WHEN json_type(value,'$.partialReply')='text' THEN value->>'partialReply' END) item FROM base,json_each(b,'$.attempts') WHERE json_type(b,'$.attempts')='object' AND type='object'), saved AS (SELECT json_group_object(key,json(item)) items FROM attempts WHERE item<>'{}') SELECT json_set(json_set('{}',CASE WHEN CASE WHEN json_type(b,'$.result')='text' THEN b->>'result' END IS NOT NULL THEN '$.result' ELSE '$[0]' END,CASE WHEN json_type(b,'$.result')='text' THEN b->>'result' END,CASE WHEN CASE WHEN json_type(b,'$.partialResult')='text' THEN b->>'partialResult' END IS NOT NULL THEN '$.partialResult' ELSE '$[0]' END,CASE WHEN json_type(b,'$.partialResult')='text' THEN b->>'partialResult' END),CASE WHEN json_type(b,'$.activity')='array' THEN '$.activity' ELSE '$[0]' END,b->'activity',CASE WHEN items<>'{}' THEN '$.attempts' ELSE '$[0]' END,json(items)) FROM base,saved",1,2,a,b,-4,0);
+}
+
+pub fn sl_delegation_task(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT task FROM delegation_tasks WHERE session_id=? AND delegation_id=? AND typeof(task)='text'",1,2,a,b,-1,0);
+}
+
+pub fn sl_delegation_tasks(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(delegation_id,task)) FROM delegation_tasks WHERE session_id=? AND typeof(task)='text'",1,1,a,"",-1,0);
+}
+
+pub fn sl_settled(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"WITH recent AS MATERIALIZED (SELECT session_id sid,id,b FROM (SELECT session_id,id,record b FROM delegations WHERE json_extract(record,'$.status') IN ('completed','failed') AND json_extract(record,'$.completedAt')>?1 ORDER BY json_extract(record,'$.completedAt') DESC LIMIT 500)), fields AS (SELECT row_number() OVER () AS ord,* FROM recent), valueset AS MATERIALIZED (SELECT sid,id,ord,b->>'status' state,substr(coalesce(nullif(CASE WHEN json_type(b,'$.description')='text' THEN b->>'description' END,''),nullif(CASE WHEN json_type(b,'$.task')='text' THEN b->>'task' END,''),''),1,200) t,substr(coalesce(nullif(CASE WHEN json_type(b,'$.result')='text' THEN b->>'result' END,''),nullif(CASE WHEN json_type(b,'$.partialResult')='text' THEN b->>'partialResult' END,''),nullif(CASE WHEN json_type(b,'$.error')='text' THEN b->>'error' END,''),''),1,2000) x,nullif(CASE WHEN json_type(b,'$.turnId')='text' THEN b->>'turnId' END,'') req,nullif(CASE WHEN json_type(b,'$.completedAt')='text' THEN b->>'completedAt' END,'') stamp FROM fields), clipped AS MATERIALIZED (SELECT *,(WITH RECURSIVE units(i,u) AS (VALUES(0,0) UNION ALL SELECT i+1,u+1+(unicode(substr(t,i+1,1))>65535) FROM units WHERE u<200 AND i<min(200,length(t)) AND substr(t,i+1,1)<>char(10)) SELECT substr(t,1,max(i)) FROM units WHERE u<=200) tcut,CASE WHEN length(x)<=1000 OR length(CAST(x AS BLOB))=length(x) THEN x ELSE (WITH RECURSIVE units(i,u) AS (VALUES(0,0) UNION ALL SELECT i+1,u+1+(unicode(substr(x,i+1,1))>65535) FROM units WHERE u<2000 AND i<length(x) ) SELECT substr(x,1,max(i)) FROM units WHERE u<=2000) END xcut FROM valueset) SELECT json_set(json_object('sessionId',sid,'delegationId',id,'state',state),CASE WHEN nullif(tcut,'') IS NOT NULL THEN '$.title' ELSE '$[0]' END,nullif(tcut,''),'$.excerpt',xcut,CASE WHEN req IS NOT NULL THEN '$.requestId' ELSE '$[0]' END,req,CASE WHEN stamp IS NOT NULL THEN '$.at' ELSE '$[0]' END,stamp) FROM clipped ORDER BY ord DESC",1,1,a,"",-1,0);
+}
+
+pub fn sl_delivery_texts(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(v->>'id',coalesce(v->>'text',CASE WHEN json_type(d.record,'$.delivery.text')='text' THEN d.record->>'$.delivery.text' END,''))) FROM (SELECT value v FROM json_each(?1) WHERE type='object' AND json_type(value,'$.delivery')='object' ORDER BY key) LEFT JOIN turn_details d ON d.session_id=v->>'$.mark.sessionId' AND d.position=coalesce((SELECT position FROM turn_details WHERE session_id=v->>'$.mark.sessionId' AND position=v->>'$.mark.position' AND id=v->>'$.mark.turnId'),(SELECT position FROM turn_details WHERE session_id=v->>'$.mark.sessionId' AND id=v->>'$.mark.turnId' LIMIT 1)) AND v->>'text' IS NULL",1,1,a,"",-1,0);
+}
+
+// ---- Fill a view range (sl_view_range) ----
+// Scan each source once with a tape and concatenate original slices directly to avoid parsing and rebuilding values with SQLite JSON functions.
+// For uncertain shapes such as escaped keys or ids or noninteger positions, return an empty result for individual processing with sl_fill.
+fn sv_none() -> Sl_Rows ! alloc { return Sl_Rows { code: 0, value: 0, message: string_new(), cells: vec_new::<String>() }; }
+
+// Return an empty tape on parse failure or input over 32 MB. All checks fail on an empty tape.
+fn sv_tape(text: str) -> [i64] ! alloc {
+  if len(text) > 33554432 { return alloc(0,0); }
+  match crate::parse::scan(str_bytes(text),33554432,128) {
+    crate::parse::Checked::Tape(t) => { return copy(t); }
+    crate::parse::Checked::Rejected(position,kind) => { return alloc(0,0); }
+  }
+}
+
+// Append [a,b) from s. Check character boundaries in O(1) without revalidating UTF-8 because tape boundaries always fall on ASCII delimiters.
+fn sv_put_at(take out: String, s: str, a: i64, b: i64) -> String ! alloc {
+  if a < 0 || b < a || b > len(s) || !is_char_boundary(s,a) || !is_char_boundary(s,b) { return move out; }
+  return sn_add(move out,subview(s,a,b));
+}
+// Append the source for tape field id, equivalent to sh_push(sh_raw(..)).
+fn sv_put(take out: String, s: str, t: [i64], id: i64) -> String ! alloc {
+  if id < 0 || id >= len(t)/6 { return move out; }
+  return sv_put_at(move out,s,t[6*id+1],t[6*id+2]);
+}
+
+// A string without backslashes allows direct comparison of raw values.
+fn sv_word(t: [i64], id: i64) -> bool { return sh_f(t,id,0) == 4 && sh_f(t,id,5) == 1; }
+
+// Object keys contain no backslashes, so a failed name lookup guarantees the field is absent.
+fn sv_plain(t: [i64], o: i64) -> bool {
+  if o < 0 || o >= len(t)/6 || t[6*o] != 6 { return false; }
+  let stop: i64 = sh_stop(t,o);
+  let mut j: i64 = o+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(t)/6 decreases stop-j {
+    if sh_f(t,j,5) != 1 { return false; }
+    j = sh_next(t,j+1);
+  }
+  return true;
+}
+
+// Look up a field only in an object.
+fn sv_member(s: [u8], t: [i64], o: i64, name: str) -> i64 ensures result == -1 || (0 <= result && result < len(t)/6) {
+  if sh_f(t,o,0) != 6 { return -1; }
+  return sh_opt(s,t,o,name);
+}
+
+// Look up a field by unquoted key bytes.
+fn sv_find(s: [u8], t: [i64], o: i64, key: [u8]) -> i64 ensures result == -1 || (0 <= result && result < len(t)/6) {
+  if o < 0 || o >= len(t)/6 || t[6*o] != 6 { return -1; }
+  let stop: i64 = sh_stop(t,o);
+  let mut j: i64 = o+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(t)/6 decreases stop-j {
+    if sh_eq(sh_in(s,t,j),key) { return j+1; }
+    j = sh_next(t,j+1);
+  }
+  return -1;
+}
+
+fn sv_skip(k: [u8], x: str, y: str, z: str) -> bool { return sh_is(k,x) || sh_is(k,y) || sh_is(k,z); }
+
+// Check that stored source b has the same keys in the same order as in-memory turn m, excluding x, y and z.
+fn sv_same_keys(bs: [u8], bt: [i64], bo: i64, ms: [u8], mt: [i64], mo: i64, x: str, y: str, z: str) -> bool {
+  if sh_f(bt,bo,0) != 6 || sh_f(mt,mo,0) != 6 { return false; }
+  let bstop: i64 = sh_stop(bt,bo);
+  let mstop: i64 = sh_stop(mt,mo);
+  let mut i: i64 = bo+1;
+  let mut j: i64 = mo+1;
+  while j < mstop-1 invariant 0 <= i && 0 <= j && bstop <= len(bt)/6 && mstop <= len(mt)/6 decreases mstop-j {
+    let k: ref [u8] = sh_in(ms,mt,j);
+    if !sv_skip(k,x,y,z) {
+      if i >= bstop-1 { return false; }
+      if !sh_eq(sh_in(bs,bt,i),k) { return false; }
+      i = sh_next(bt,i+1);
+    }
+    j = sh_next(mt,j+1);
+  }
+  return i >= bstop-1;
+}
+
+// For view ranges, body contains only these four fields of the in-memory turn. The keys list supplies the remaining names.
+// Treat any of the four missing from body as absent even if listed in keys, matching how JSON.stringify omits undefined.
+fn sv_small(k: [u8]) -> bool { return sh_is(k,"reply") || sh_is(k,"activity") || sh_is(k,"approvals") || sh_is(k,"delivery"); }
+fn sv_live(ms: [u8], mt: [i64], m: i64, k: [u8]) -> bool { return !sv_small(k) || sv_find(ms,mt,m,k) != -1; }
+
+// Check that keys is an array of strings without backslashes.
+fn sv_list_ok(t: [i64], kl: i64) -> bool {
+  if kl < 0 || kl >= len(t)/6 || t[6*kl] != 5 { return false; }
+  let stop: i64 = sh_stop(t,kl);
+  let mut j: i64 = kl+1;
+  while j < stop invariant 0 <= j && stop <= len(t)/6 decreases stop-j {
+    if !sv_word(t,j) { return false; }
+    j = sh_next(t,j);
+  }
+  return true;
+}
+
+// Check whether the in-memory turn has key k. When kl is -1, body contains the entire turn.
+fn sv_has(ms: [u8], mt: [i64], m: i64, kl: i64, k: [u8]) -> bool {
+  if kl == -1 || sv_small(k) { return sv_find(ms,mt,m,k) != -1; }
+  if kl < 0 || kl >= len(mt)/6 || mt[6*kl] != 5 { return false; }
+  let stop: i64 = sh_stop(mt,kl);
+  let mut j: i64 = kl+1;
+  while j < stop invariant 0 <= j && stop <= len(mt)/6 decreases stop-j {
+    if sh_eq(sh_in(ms,mt,j),k) { return true; }
+    j = sh_next(mt,j);
+  }
+  return false;
+}
+
+// Like sv_same_keys, reading in-memory turn keys from the keys list (kl).
+fn sv_same_list(bs: [u8], bt: [i64], bo: i64, ms: [u8], mt: [i64], m: i64, kl: i64, x: str, y: str, z: str) -> bool {
+  if sh_f(bt,bo,0) != 6 || sh_f(mt,kl,0) != 5 { return false; }
+  let bstop: i64 = sh_stop(bt,bo);
+  let mstop: i64 = sh_stop(mt,kl);
+  let mut i: i64 = bo+1;
+  let mut j: i64 = kl+1;
+  while j < mstop invariant 0 <= i && 0 <= j && bstop <= len(bt)/6 && mstop <= len(mt)/6 decreases mstop-j {
+    let k: ref [u8] = sh_in(ms,mt,j);
+    if !sv_skip(k,x,y,z) && sv_live(ms,mt,m,k) {
+      if i >= bstop-1 { return false; }
+      if !sh_eq(sh_in(bs,bt,i),k) { return false; }
+      i = sh_next(bt,i+1);
+    }
+    j = sh_next(mt,j);
+  }
+  return i >= bstop-1;
+}
+
+// Insert "text":value before the closing } of the original object.
+fn sv_with_text(take out: String, s: str, t: [i64], o: i64, vs: str, vt: [i64], v: i64) -> String ! alloc {
+  if o < 0 || o >= len(t)/6 { return move out; }
+  let a: i64 = t[6*o+1];
+  let b: i64 = t[6*o+2];
+  if a < 0 || b < a || b > len(s) || b-a < 2 { return move out; }
+  let mut x: String = sv_put_at(move out,s,a,b-1);
+  if sh_stop(t,o) > o+1 { x = sn_add(move x,","); }
+  x = sn_add(move x,"\"text\":");
+  x = sv_put(move x,vs,vt,v);
+  return sn_add(move x,"}");
+}
+
+// Append activity, approvals and delivery.text from details (d) to stored source (b). Apply the same row checks as the former sl_contiguous
+// and return an empty string on mismatch. el indexes the view turn entry ({id,keys,body,..}) in the marks tape.
+fn sv_join(b: str, d: str, ms: [u8], mt: [i64], el: i64) -> String ! alloc {
+  let bs: ref [u8] = str_bytes(b);
+  let ds: ref [u8] = str_bytes(d);
+  let bt: [i64] = sv_tape(b);
+  let dt: [i64] = sv_tape(d);
+  if sh_f(bt,0,0) != 6 || !sv_plain(dt,0) { return string_new(); }
+  let m: i64 = sv_member(ms,mt,el,"body");
+  let bid: i64 = sh_opt(bs,bt,0,"id");
+  let mid: i64 = sv_member(ms,mt,el,"id");
+  if !sv_word(bt,bid) || !sv_word(mt,mid) || !sh_eq(sh_raw(bs,bt,bid),sh_raw(ms,mt,mid)) { return string_new(); }
+  if !sv_same_list(bs,bt,0,ms,mt,m,sv_member(ms,mt,el,"keys"),"activity","approvals","deferredDetail") { return string_new(); }
+  if sh_opt(bs,bt,0,"activity") != -1 || sh_opt(bs,bt,0,"approvals") != -1 { return string_new(); }
+  let da: i64 = sh_opt(ds,dt,0,"activity");
+  let dp: i64 = sh_opt(ds,dt,0,"approvals");
+  if (da != -1 && sh_f(dt,da,0) != 5) || (dp != -1 && sh_f(dt,dp,0) != 5) { return string_new(); }
+  let bd: i64 = sh_opt(bs,bt,0,"delivery");
+  let dd: i64 = sh_opt(ds,dt,0,"delivery");
+  let mut text: i64 = -1;
+  if bd == -1 {
+    if dd != -1 { return string_new(); }
+  } else {
+    if !sv_plain(bt,bd) || sh_opt(bs,bt,bd,"text") != -1 { return string_new(); }
+    let md: i64 = sh_opt(ms,mt,m,"delivery");
+    if md == -1 {
+      if sh_stop(bt,bd) > bd+1 { return string_new(); }
+    } else if !sv_same_keys(bs,bt,bd,ms,mt,md,"text","text","text") { return string_new(); }
+    if dd != -1 {
+      if !sv_plain(dt,dd) { return string_new(); }
+      text = sh_opt(ds,dt,dd,"text");
+      if sh_f(dt,text,0) != 4 { return string_new(); }
+    }
+  }
+  let mut out: String = string_with_capacity(len(b));
+  out = sn_add(move out,"{");
+  let mut first: bool = true;
+  let stop: i64 = sh_stop(bt,0);
+  let mut j: i64 = 1;
+  while j < stop-1 invariant 0 <= j && stop <= len(bt)/6 decreases stop-j {
+    if !first { out = sn_add(move out,","); }
+    first = false;
+    out = sv_put(move out,b,bt,j);
+    out = sn_add(move out,":");
+    if j+1 == bd && text != -1 { out = sv_with_text(move out,b,bt,bd,d,dt,text); }
+    else { out = sv_put(move out,b,bt,j+1); }
+    j = sh_next(bt,j+1);
+  }
+  if da != -1 {
+    if !first { out = sn_add(move out,","); }
+    first = false;
+    out = sv_put(sn_add(move out,"\"activity\":"),d,dt,da);
+  }
+  if dp != -1 {
+    if !first { out = sn_add(move out,","); }
+    out = sv_put(sn_add(move out,"\"approvals\":"),d,dt,dp);
+  }
+  return sn_add(move out,"}");
+}
+
+// Field to take from raw details (f) in the merge. Use the in-memory turn value for -1.
+struct SvPick { reply: i64, activity: i64, approvals: i64, text: i64 }
+// Source of a merged value. w is 0 for absent, 1 for raw details (f) and 2 for the in-memory turn.
+struct SvSrc { w: i64, id: i64 }
+// For view ranges only, from is a JSON array of in-memory turn keys represented by 0 placeholders in the merge.
+struct SvMerged { text: String, chars: i64, from: String }
+
+// Integers that JSON.stringify preserves verbatim have no leading zeros, no negative zero and at most 15 digits.
+fn sv_num_ok(r: [u8]) -> bool {
+  if len(r) < 1 || len(r) > 15 { return false; }
+  let mut i: i64 = 0;
+  if r[0] == 45 {
+    if len(r) < 2 { return false; }
+    i = 1;
+  }
+  if r[i] == 48 && (i == 1 || len(r) != 1) { return false; }
+  for j in i..len(r) { if r[j] < 48 || r[j] > 57 { return false; } }
+  return true;
+}
+
+// Measure field id in UTF-16 units after a JSON.parse and JSON.stringify round trip. Return -1 unless the source already matches (no whitespace, escapes or complex numbers).
+fn sv_canon(s: [u8], t: [i64], id: i64) -> i64 {
+  if id < 0 || id >= len(t)/6 { return -1; }
+  let stop: i64 = sh_next(t,id);
+  let mut j: i64 = id;
+  while j < stop invariant 0 <= j && stop <= len(t)/6 decreases stop-j {
+    let k: i64 = t[6*j];
+    if (k == 4 || k == 7) && t[6*j+5] != 1 { return -1; }
+    if k == 3 && !sv_num_ok(sh_raw(s,t,j)) { return -1; }
+    j = j+1;
+  }
+  let r: ref [u8] = sh_raw(s,t,id);
+  let mut n: i64 = 0;
+  let mut inside: bool = false;
+  for i in 0..len(r) {
+    let c: i64 = r[i];
+    if n >= 16777216 { return -1; }
+    if c == 34 { inside = !inside; }
+    else if !inside && (c == 32 || c == 9 || c == 10 || c == 13) { return -1; }
+    if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; }
+  }
+  return n;
+}
+
+// Length of one UI cache value. Count reply as text (0 if absent or null) and other values as serialized array elements ("null" if absent or null).
+fn sv_side(f: [u8], ft: [i64], m: [u8], mt: [i64], at: SvSrc, reply: bool) -> i64 {
+  let mut kind: i64 = -1;
+  if at.w == 1 { kind = sh_f(ft,at.id,0); } else if at.w == 2 { kind = sh_f(mt,at.id,0); }
+  if at.w == 0 || kind == 0 {
+    if reply { return 0; }
+    return 4;
+  }
+  if reply {
+    if at.w == 1 && kind == 4 && sh_f(ft,at.id,5) == 1 { return u16_len(sh_in(f,ft,at.id)); }
+    if at.w == 2 && kind == 4 && sh_f(mt,at.id,5) == 1 { return u16_len(sh_in(m,mt,at.id)); }
+    return -1;
+  }
+  if at.w == 1 { return sv_canon(f,ft,at.id); }
+  return sv_canon(m,mt,at.id);
+}
+
+// Match the old slCache(reply, JSON.stringify([activity,approvals]), false, had, !!delivery). Return -1 when uncertain so the UI uses slCache.
+fn sv_chars(f: [u8], ft: [i64], m: [u8], mt: [i64], had: bool, reply: SvSrc, activity: SvSrc, approvals: SvSrc, delivery: SvSrc) -> i64 {
+  let mut dk: i64 = -1;
+  if delivery.w == 1 { dk = sh_f(ft,delivery.id,0); } else if delivery.w == 2 { dk = sh_f(mt,delivery.id,0); }
+  if delivery.w != 0 && dk != 6 { return -1; }
+  if had && delivery.w == 0 { return 0; }
+  let a: i64 = sv_side(f,ft,m,mt,reply,true);
+  let x: i64 = sv_side(f,ft,m,mt,activity,false);
+  let y: i64 = sv_side(f,ft,m,mt,approvals,false);
+  if a < 0 || x < 0 || y < 0 || x > 16777216 || y > 16777216 { return -1; }
+  let b: i64 = x+y+3;
+  if a > 8388608 || b > 8388608-a { return 0; }
+  return a+b;
+}
+
+// x already includes the key and ":".
+fn sv_value(take x: String, k: [u8], m: str, mt: [i64], mv: i64, f: str, ft: [i64], pick: SvPick) -> String ! alloc {
+  if pick.reply != -1 && sh_is(k,"reply") { return sv_put(move x,f,ft,pick.reply); }
+  if pick.activity != -1 && sh_is(k,"activity") { return sv_put(move x,f,ft,pick.activity); }
+  if pick.approvals != -1 && sh_is(k,"approvals") { return sv_put(move x,f,ft,pick.approvals); }
+  if pick.text != -1 && sh_is(k,"delivery") { return sv_with_text(move x,m,mt,mv,f,ft,pick.text); }
+  return sv_put(move x,m,mt,mv);
+}
+
+// Match the former uncached sl_merge_many. Remove deferredDetail from the in-memory turn and fill only deferred replies, missing activity and approvals,
+// and delivery.text from details. Preserve detail key order first, then append remaining keys in memory order.
+// If the stored row had delivery (had) but normalized details omit it, return an empty string in strict mode or remove delivery from the in-memory turn.
+// An empty string triggers fallback from range to individual processing or from individual processing to sl_merge_sql.
+fn sv_merge(f: str, marks: str, mt: [i64], el: i64, had: bool, strict: bool) -> String ! alloc {
+  let mut r: SvMerged = sv_merge_at(f,marks,mt,el,-1,had,strict);
+  let text: String = move r.text;
+  r.text = string_new();
+  return move text;
+}
+
+fn sv_none_merged() -> SvMerged ! alloc { return SvMerged { text: string_new(), chars: -1, from: string_new() }; }
+
+// Like sv_merge, also measure UI cache size (sv_chars). When kl differs from -1, body contains only four fields (sv_small)
+// and kl lists the in-memory turn keys. Write 0 for missing in-memory values and collect their keys in from for the UI to fill.
+fn sv_merge_at(f: str, marks: str, mt: [i64], el: i64, kl: i64, had: bool, strict: bool) -> SvMerged ! alloc {
+  let ft: [i64] = sv_tape(f);
+  return sv_merge_ft(f,ft,marks,mt,el,kl,had,strict);
+}
+
+// Reuse the tape (ft) that sv_merge_at used to validate f so the same text is scanned only once.
+fn sv_merge_ft(f: str, ft: [i64], marks: str, mt: [i64], el: i64, kl: i64, had: bool, strict: bool) -> SvMerged ! alloc {
+  let fb: ref [u8] = str_bytes(f);
+  let ms: ref [u8] = str_bytes(marks);
+  if !sv_plain(ft,0) { return sv_none_merged(); }
+  let m: i64 = sv_member(ms,mt,el,"body");
+  if sh_f(mt,m,0) != 6 { return sv_none_merged(); }
+  let lazy: bool = sh_f(mt,sv_member(ms,mt,el,"lazy"),0) == 2;
+  let fd: i64 = sh_opt(fb,ft,0,"delivery");
+  let drop: bool = had && fd == -1;
+  if drop && strict { return sv_none_merged(); }
+  if sh_f(ft,fd,0) == 6 && !sv_plain(ft,fd) { return sv_none_merged(); }
+  let fr: i64 = sh_opt(fb,ft,0,"reply");
+  let fa: i64 = sh_opt(fb,ft,0,"activity");
+  let fp: i64 = sh_opt(fb,ft,0,"approvals");
+  let md: i64 = sh_opt(ms,mt,m,"delivery");
+  let mut pick: SvPick = SvPick { reply: -1, activity: -1, approvals: -1, text: -1 };
+  if lazy && sh_f(ft,fr,0) == 4 { pick.reply = fr; }
+  if sh_opt(ms,mt,m,"activity") == -1 { pick.activity = fa; }
+  if sh_opt(ms,mt,m,"approvals") == -1 { pick.approvals = fp; }
+  if sh_f(mt,md,0) == 6 && sh_opt(ms,mt,md,"text") == -1 && sh_f(ft,fd,0) == 6 {
+    let x: i64 = sh_opt(fb,ft,fd,"text");
+    if sh_f(ft,x,0) == 4 { pick.text = x; }
+  }
+  let mut sr: SvSrc = SvSrc { w: 0, id: -1 };
+  let mut sa: SvSrc = SvSrc { w: 0, id: -1 };
+  let mut sp: SvSrc = SvSrc { w: 0, id: -1 };
+  let mut sd: SvSrc = SvSrc { w: 0, id: -1 };
+  let mut out: String = string_with_capacity(len(f));
+  out = sn_add(move out,"{");
+  let mut from: String = string_from("[");
+  let mut first: bool = true;
+  let fstop: i64 = sh_stop(ft,0);
+  let mut j: i64 = 1;
+  while j < fstop-1 invariant 0 <= j && fstop <= len(ft)/6 decreases fstop-j {
+    let k: ref [u8] = sh_in(fb,ft,j);
+    let mv: i64 = sv_find(ms,mt,m,k);
+    let taken: bool = (sh_is(k,"reply") && pick.reply != -1) || (sh_is(k,"activity") && pick.activity != -1) || (sh_is(k,"approvals") && pick.approvals != -1);
+    let held: bool = kl != -1 && mv == -1 && !sv_small(k) && sv_has(ms,mt,m,kl,k);
+    if ((mv != -1 || held) && !sh_is(k,"deferredDetail")) || taken {
+      if !first { out = sn_add(move out,","); }
+      first = false;
+      if held {
+        if len(from) > 1 { from = sn_add(move from,","); }
+        from = sv_put(move from,f,ft,j);
+        out = sn_add(sv_put(move out,f,ft,j),":0");
+      } else { out = sv_value(sn_add(sv_put(move out,f,ft,j),":"),k,marks,mt,mv,f,ft,pick); }
+      if sh_is(k,"reply") { if pick.reply != -1 { sr = SvSrc { w: 1, id: pick.reply }; } else { sr = SvSrc { w: 2, id: mv }; } }
+      if sh_is(k,"activity") { if pick.activity != -1 { sa = SvSrc { w: 1, id: pick.activity }; } else { sa = SvSrc { w: 2, id: mv }; } }
+      if sh_is(k,"approvals") { if pick.approvals != -1 { sp = SvSrc { w: 1, id: pick.approvals }; } else { sp = SvSrc { w: 2, id: mv }; } }
+      if sh_is(k,"delivery") { sd = SvSrc { w: 2, id: mv }; }
+    }
+    j = sh_next(ft,j+1);
+  }
+  if kl == -1 {
+    let mstop: i64 = sh_stop(mt,m);
+    let mut i: i64 = m+1;
+    while i < mstop-1 invariant 0 <= i && mstop <= len(mt)/6 decreases mstop-i {
+      let k: ref [u8] = sh_in(ms,mt,i);
+      if !sh_is(k,"deferredDetail") && !(drop && sh_is(k,"delivery")) && sv_find(fb,ft,0,k) == -1 {
+        if !first { out = sn_add(move out,","); }
+        first = false;
+        out = sv_value(sn_add(sv_put(move out,marks,mt,i),":"),k,marks,mt,i+1,f,ft,pick);
+        if sh_is(k,"reply") { sr = SvSrc { w: 2, id: i+1 }; }
+        if sh_is(k,"activity") { sa = SvSrc { w: 2, id: i+1 }; }
+        if sh_is(k,"approvals") { sp = SvSrc { w: 2, id: i+1 }; }
+        if sh_is(k,"delivery") { sd = SvSrc { w: 2, id: i+1 }; }
+      }
+      i = sh_next(mt,i+1);
+    }
+  } else {
+    if kl < 0 || kl >= len(mt)/6 || mt[6*kl] != 5 { return sv_none_merged(); }
+    let kstop: i64 = sh_stop(mt,kl);
+    let mut i: i64 = kl+1;
+    while i < kstop invariant 0 <= i && kstop <= len(mt)/6 decreases kstop-i {
+      let k: ref [u8] = sh_in(ms,mt,i);
+      if !sh_is(k,"deferredDetail") && !(drop && sh_is(k,"delivery")) && sv_find(fb,ft,0,k) == -1 && sv_live(ms,mt,m,k) {
+        if !first { out = sn_add(move out,","); }
+        first = false;
+        if sv_small(k) {
+          let mv: i64 = sv_find(ms,mt,m,k);
+          out = sv_value(sn_add(sv_put(move out,marks,mt,i),":"),k,marks,mt,mv,f,ft,pick);
+          if sh_is(k,"reply") { sr = SvSrc { w: 2, id: mv }; }
+          if sh_is(k,"activity") { sa = SvSrc { w: 2, id: mv }; }
+          if sh_is(k,"approvals") { sp = SvSrc { w: 2, id: mv }; }
+          if sh_is(k,"delivery") { sd = SvSrc { w: 2, id: mv }; }
+        } else {
+          if len(from) > 1 { from = sn_add(move from,","); }
+          from = sv_put(move from,marks,mt,i);
+          out = sn_add(sv_put(move out,marks,mt,i),":0");
+        }
+      }
+      i = sh_next(mt,i);
+    }
+  }
+  let chars: i64 = sv_chars(fb,ft,ms,mt,had,sr,sa,sp,sd);
+  return SvMerged { text: sn_add(move out,"}"), chars: chars, from: sn_add(move from,"]") };
+}
+
+struct SvRow { code: i64, text: String }
+
+// Check position, id and uniqueness across the range (column 4 equals span) before joining a row. Code 0 means joined, 1 mismatch and 2 read failure.
+fn sv_row(row: SqRow, pos: i64, at: i64, span: i64, ms: [u8], mt: [i64], el: i64) -> SvRow ! alloc {
+  let Some(distinct) = sq_int(row,4) else { return SvRow { code: 2, text: string_new() }; };
+  let Some(tid) = sq_text(row,1) else { return SvRow { code: 2, text: string_new() }; };
+  let Some(b) = sq_text(row,2) else { return SvRow { code: 2, text: string_new() }; };
+  let Some(d) = sq_text(row,3) else { return SvRow { code: 2, text: string_new() }; };
+  if pos != at || distinct != span { return SvRow { code: 1, text: string_new() }; }
+  if !sh_eq(str_bytes(tid),sh_in(ms,mt,sv_member(ms,mt,el,"id"))) { return SvRow { code: 1, text: string_new() }; }
+  let joined: String = sv_join(b,d,ms,mt,el);
+  if len(joined) == 0 { return SvRow { code: 1, text: string_new() }; }
+  return SvRow { code: 0, text: move joined };
+}
+
+// Fill a view range in one call combining the former sl_contiguous, detail validation and sl_merge_many.
+// Marker positions must increase strictly from the first marker. Skip intervening rows because cached turns can leave gaps.
+// a is [{id,mark,keys,body,lazy,had}]. keys preserves in-memory turn key order and body contains only reply, activity, approvals and delivery.
+// A deferred reply is null. b holds the first marker plus session.
+// Validate formats after all range checks pass so format error 61 still occurs only for matching ranges.
+// An empty result sends the UI to individual processing. Each turn returns three fields in order, beginning with merged turn JSON (0 for in-memory values),
+// followed by UI cache size (sv_chars, or -1 to use slCache) and a JSON array of placeholder keys.
+pub fn sl_view_range(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let ms: ref [u8] = str_bytes(a);
+  let fb: ref [u8] = str_bytes(b);
+  let mt: [i64] = sv_tape(a);
+  let ft: [i64] = sv_tape(b);
+  let sid: i64 = sv_member(fb,ft,0,"sessionId");
+  let fpos: i64 = sv_member(fb,ft,0,"position");
+  let fses: i64 = sv_member(fb,ft,0,"session");
+  if !sv_word(ft,sid) || sh_f(ft,fpos,0) != 3 { return sv_none(); }
+  let p: ShInt = sh_integer(sh_raw(fb,ft,fpos));
+  if !p.ok || p.v < 0 { return sv_none(); }
+  let sidraw: ref [u8] = sh_raw(fb,ft,sid);
+  if fses != -1 && sh_f(ft,fses,0) != 0 && !(sv_word(ft,fses) && sh_eq(sh_raw(fb,ft,fses),sidraw)) { return sv_none(); }
+  if sh_f(mt,0,0) != 5 { return sv_none(); }
+  // The range ends at the last marked turn.
+  let mut items: Vec<i64> = vec_new::<i64>();
+  let mut count: i64 = 0;
+  let astop: i64 = sh_stop(mt,0);
+  let mut e: i64 = 1;
+  while e < astop invariant 0 <= e && astop <= len(mt)/6 decreases astop-e {
+    if len(items) >= 2147483647 { return sv_none(); }
+    items = vec_push::<i64>(move items,e);
+    if sv_member(ms,mt,e,"mark") != -1 { count = len(items); }
+    e = sh_next(mt,e);
+  }
+  if count < 1 || count > 2147483647 || count > len(items) { return sv_none(); }
+  let mut want: Vec<i64> = vec_new::<i64>();
+  let mut last: i64 = p.v-1;
+  for i in 0..count {
+    if i >= len(items) { return sv_none(); }
+    let el: i64 = vec_get::<i64>(items,i);
+    let mk: i64 = sv_member(ms,mt,el,"mark");
+    let id: i64 = sv_member(ms,mt,el,"id");
+    if sh_f(mt,mk,0) != 6 || sh_f(mt,sv_member(ms,mt,el,"body"),0) != 6 || !sv_word(mt,id) || !sv_list_ok(mt,sv_member(ms,mt,el,"keys")) { return sv_none(); }
+    let msid: i64 = sh_opt(ms,mt,mk,"sessionId");
+    let mtid: i64 = sh_opt(ms,mt,mk,"turnId");
+    let mpos: i64 = sh_opt(ms,mt,mk,"position");
+    if !sv_word(mt,msid) || !sh_eq(sh_raw(ms,mt,msid),sidraw) { return sv_none(); }
+    if !sv_word(mt,mtid) || !sh_eq(sh_raw(ms,mt,mtid),sh_raw(ms,mt,id)) { return sv_none(); }
+    if sh_f(mt,mpos,0) != 3 { return sv_none(); }
+    let q: ShInt = sh_integer(sh_raw(ms,mt,mpos));
+    if !q.ok || q.v <= last || q.v > 2147483647 || (i == 0 && q.v != p.v) || len(want) >= 2147483647 { return sv_none(); }
+    last = q.v;
+    want = vec_push::<i64>(move want,q.v);
+  }
+  if last < p.v || last-p.v >= 2147483647 { return sv_none(); }
+  let span: i64 = last-p.v+1;
+  // CROSS JOIN forces turns before details. Column 4 counts distinct ids in the range using a subquery evaluated once.
+  let Some(q) = sq_prepare(db,"SELECT t.position,t.id,t.record,d.record,(SELECT count(DISTINCT id) FROM turns WHERE session_id=?1->>'sessionId' AND position BETWEEN ?1->>'position' AND (?1->>'position')+?2-1) FROM turns t CROSS JOIN turn_details d WHERE t.session_id=?1->>'sessionId' AND t.position BETWEEN ?1->>'position' AND (?1->>'position')+?2-1 AND d.session_id=t.session_id AND d.position=t.position AND d.id=t.id ORDER BY t.position") else { return sl_empty(st_db_failure(db,1)); };
+  if !sq_bind_text(inout q,1,b) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); }
+  if !sq_bind_int(inout q,2,span) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); }
+  let mut joined: Vec<String> = vec_new::<String>();
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut fits: bool = true;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let k: i64 = len(joined);
+    if k >= count || k >= len(items) || k >= len(want) { sq_release(move row); fits = false; break; }
+    let Some(pos) = sq_int(row,0) else { sq_release(move row); err = 20; break; };
+    let at: i64 = vec_get::<i64>(want,k);
+    if pos < at { sq_release(move row); continue; }
+    let mut one: SvRow = sv_row(row,pos,at,span,ms,mt,vec_get::<i64>(items,k));
+    sq_release(move row);
+    if one.code == 2 { err = 20; break; }
+    if one.code != 0 { fits = false; break; }
+    let text: String = move one.text;
+    one.text = string_new();
+    joined = vec_push::<String>(move joined,move text);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  if !fits || len(joined) != count { return sv_none(); }
+  let mut cells: Vec<String> = vec_new::<String>();
+  let rd: i64 = rb_rule(s.book,"tDetail");
+  for i in 0..len(joined) {
+    if i >= len(items) { return sv_none(); }
+    let jt: [i64] = sv_tape(vec_get::<String>(joined,i));
+    if rd < 0 || len(jt) < 6 { return sl_empty(st_status(61,0)); }
+    let mut checked: ShapeRule = rb_tape(s.book,rd,str_bytes(vec_get::<String>(joined,i)),jt);
+    if checked.code >= 2 { return sl_empty(st_status(61,0)); }
+    let el: i64 = vec_get::<i64>(items,i);
+    let had: bool = sh_f(mt,sv_member(ms,mt,el,"had"),0) == 2;
+    let kl: i64 = sv_member(ms,mt,el,"keys");
+    if kl == -1 { return sv_none(); }
+    let mut merged: SvMerged = sv_none_merged();
+    if checked.code == 1 {
+      let fixed: String = move checked.text;
+      checked.text = string_new();
+      merged = sv_merge_at(fixed,a,mt,el,kl,had,true);
+    } else { merged = sv_merge_ft(vec_get::<String>(joined,i),jt,a,mt,el,kl,had,true); }
+    if len(merged.text) == 0 || len(cells) >= 2147483645 { return sv_none(); }
+    let text: String = move merged.text;
+    merged.text = string_new();
+    let from: String = move merged.from;
+    merged.from = string_new();
+    cells = vec_push::<String>(move cells,move text);
+    cells = vec_push::<String>(move cells,string_push_int(string_new(),merged.chars));
+    cells = vec_push::<String>(move cells,move from);
+  }
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+// ---- Fill individual turns (sl_fill) ----
+// Use SQLite JSON merging only for uncertain shapes such as escaped keys. Input is [{turn,lazy,delivery,strict,cached,source}].
+// Setting array path $[0] on a JSON object leaves it unchanged. Use this to distinguish missing fields from null.
+// Keep updated and fkeys MATERIALIZED to run json_set and parse source keys once per row.
+fn sl_merge_sql(db: SqConn, body: [u8], lazy: bool, had: bool, source: str) -> String ! fs, alloc {
+  let mut input: String = sh_push(string_from("[{\"turn\":"),body);
+  if lazy { input = sn_add(move input,",\"lazy\":true"); } else { input = sn_add(move input,",\"lazy\":false"); }
+  if had { input = sn_add(move input,",\"delivery\":true"); } else { input = sn_add(move input,",\"delivery\":false"); }
+  input = sn_add(move input,",\"strict\":false,\"cached\":false,\"source\":");
+  input = sn_add(move input,source);
+  input = sn_add(move input,"}]");
+  let rows: Sl_Rows = sl_read(db,"WITH input AS MATERIALIZED (SELECT key idx,jsonb(value->'turn') m,value->>'lazy' lazy,value->>'delivery' had,value->>'strict' reject_missing,value->>'cached' cached,jsonb(value->'source') f FROM json_each(?1)), updated AS MATERIALIZED (SELECT idx,cached,f,reject_missing AND had AND json_type(f,'$.delivery') IS NULL rejected,json_set(json_remove(m,'$.deferredDetail',CASE WHEN had AND json_type(f,'$.delivery') IS NULL THEN '$.delivery' ELSE '$[0]' END), CASE WHEN lazy AND json_type(f,'$.reply')='text' THEN '$.reply' ELSE '$[0]' END,f->'reply', CASE WHEN json_type(m,'$.activity') IS NULL AND json_type(f,'$.activity') IS NOT NULL THEN '$.activity' ELSE '$[0]' END,f->'$.activity',CASE WHEN json_type(m,'$.approvals') IS NULL AND json_type(f,'$.approvals') IS NOT NULL THEN '$.approvals' ELSE '$[0]' END,f->'$.approvals',CASE WHEN json_type(m,'$.delivery.text') IS NULL AND json_type(f,'$.delivery.text') IS NOT NULL AND json_type(m,'$.delivery')='object' AND json_type(f,'$.delivery.text')='text' THEN '$.delivery.text' ELSE '$[0]' END,f->'$.delivery.text') v FROM input LIMIT -1), fkeys AS MATERIALIZED (SELECT idx fi,z.key fk,z.id fid FROM updated,json_each(updated.f) z) SELECT CASE WHEN rejected THEN '' ELSE (SELECT json_group_object(k,json(val)) FROM (SELECT a.key k,v->a.fullkey val FROM json_each(v) a LEFT JOIN fkeys ON fi=idx AND fk=a.key ORDER BY CASE WHEN cached THEN a.id ELSE coalesce(fid,2147483647) END,a.id)) END FROM updated ORDER BY idx",1,1,input,"",-1,0);
+  if rows.code != 0 || len(rows.cells) != 1 { return string_new(); }
+  return string_from(vec_get::<String>(rows.cells,0));
+}
+
+// Find and join the stored row for each marked turn, trying the marked position, the current position if moved, then a matching id.
+// Validate details and merge with the in-memory turn, combining the former sl_lookup, sl_read_record and sl_merge_many in one call.
+// a is [{mark,session,at}] and b is [{body,lazy}] in matching order. body is the in-memory turn with deferred replies set to null.
+// Each row returns [index in a, position for fingerprint update (-1 for none), merged result, fingerprint of joined record].
+// On validation failure, return only preceding rows with the error code in value (3 invalid JSON, 2 invalid shape) and offending source in message.
+fn sl_fill_rows(inout book: RuleBook, db: SqConn, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let ms: ref [u8] = str_bytes(b);
+  let mt: [i64] = sv_tape(b);
+  if sh_f(mt,0,0) != 5 { return sl_empty(st_status(61,0)); }
+  let mut items: Vec<i64> = vec_new::<i64>();
+  let astop: i64 = sh_stop(mt,0);
+  let mut e: i64 = 1;
+  while e < astop invariant 0 <= e && astop <= len(mt)/6 decreases astop-e {
+    if len(items) >= 2147483647 { return sl_empty(st_status(61,0)); }
+    items = vec_push::<i64>(move items,e);
+    e = sh_next(mt,e);
+  }
+  let Some(q) = sq_prepare(db,"WITH wanted AS (SELECT key idx,value->>'$.mark.sessionId' sid,value->>'$.mark.turnId' tid,value->>'$.mark.position' pos,CASE WHEN value->>'session'=value->>'$.mark.sessionId' THEN value->>'at' ELSE -1 END target FROM json_each(?1) WHERE json_type(value,'$.mark')='object'), parts AS (SELECT idx,target,t.position actual,t.record b,d.record d FROM wanted JOIN turns t ON t.session_id=sid AND t.position=coalesce( (SELECT x.position FROM turns x JOIN turn_details y USING(session_id,position,id) WHERE x.session_id=sid AND x.id=tid AND x.position=pos LIMIT 1),(SELECT x.position FROM turns x JOIN turn_details y USING(session_id,position,id) WHERE x.session_id=sid AND x.id=tid AND x.position=target LIMIT 1),(SELECT x.position FROM turns x JOIN turn_details y USING(session_id,position,id) WHERE x.session_id=sid AND x.id=tid LIMIT 1)) JOIN turn_details d ON d.session_id=t.session_id AND d.position=t.position AND d.id=t.id) SELECT idx,CASE WHEN target=actual THEN target ELSE -1 END,json_type(b,'$.delivery') IS NOT NULL,CASE WHEN json_type(b)='object' AND json_type(d)='object' THEN json_set(json_remove(b,CASE WHEN json_type(d,'$.activity') IS NOT NULL THEN '$.activity' ELSE '$[0]' END, CASE WHEN json_type(d,'$.approvals') IS NOT NULL THEN '$.approvals' ELSE '$[0]' END, CASE WHEN json_type(d,'$.delivery.text') IS NOT NULL THEN '$.delivery.text' ELSE '$[0]' END), CASE WHEN json_type(d,'$.activity') IS NOT NULL THEN '$.activity' ELSE '$[0]' END,d->'activity', CASE WHEN json_type(d,'$.approvals') IS NOT NULL THEN '$.approvals' ELSE '$[0]' END,d->'approvals', CASE WHEN json_type(d,'$.delivery.text') IS NOT NULL AND json_type(b,'$.delivery')='object' THEN '$.delivery.text' ELSE '$[0]' END,d->'delivery'->'text') ELSE b END FROM parts WHERE json_type(b)='object' ORDER BY idx") else { return sl_empty(st_db_failure(db,1)); };
+  if !sq_bind_text(inout q,1,a) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); }
+  let rd: i64 = rb_rule(book,"tDetail");
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut fail: i64 = 0;
+  let mut failed: String = string_new();
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(idx) = sq_int(row,0) else { sq_release(move row); err = 20; break; };
+    let Some(write) = sq_int(row,1) else { sq_release(move row); err = 20; break; };
+    let Some(had) = sq_int(row,2) else { sq_release(move row); err = 20; break; };
+    let Some(joined) = sq_text(row,3) else { sq_release(move row); err = 20; break; };
+    if idx < 0 || idx >= len(items) || len(cells) >= 2147483643 { sq_release(move row); err = 18; break; }
+    let el: i64 = vec_get::<i64>(items,idx);
+    let jt: [i64] = sv_tape(joined);
+    let mut checked: ShapeRule = ShapeRule { code: 3, text: string_new(), note: string_new() };
+    if rd >= 0 && len(jt) >= 6 { checked = rb_tape(book,rd,str_bytes(joined),jt); }
+    if checked.code >= 2 {
+      fail = 2;
+      if checked.code == 3 { fail = 3; }
+      failed = string_from(joined);
+      sq_release(move row);
+      break;
+    }
+    let mut merged: String = string_new();
+    if checked.code == 1 { merged = sv_merge(checked.text,b,mt,el,had == 1,false); }
+    else {
+      let mut got: SvMerged = sv_merge_ft(joined,jt,b,mt,el,-1,had == 1,false);
+      let text: String = move got.text;
+      got.text = string_new();
+      merged = move text;
+    }
+    if len(merged) == 0 {
+      let lazy: bool = sh_f(mt,sv_member(ms,mt,el,"lazy"),0) == 2;
+      let bat: i64 = sv_member(ms,mt,el,"body");
+      if checked.code == 1 { merged = sl_merge_sql(db,sh_raw(ms,mt,bat),lazy,had == 1,checked.text); } else { merged = sl_merge_sql(db,sh_raw(ms,mt,bat),lazy,had == 1,joined); }
+    }
+    if len(merged) == 0 { sq_release(move row); err = -1; break; }
+    cells = vec_push::<String>(move cells,string_push_int(string_new(),idx));
+    cells = vec_push::<String>(move cells,string_push_int(string_new(),write));
+    cells = vec_push::<String>(move cells,move merged);
+    cells = vec_push::<String>(move cells,sl_print(joined,false));
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err == -1 { return sl_empty(st_status(61,0)); }
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  return Sl_Rows { code: 0, value: fail, message: move failed, cells: move cells };
+}
+
+pub fn sl_fill(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_fill_rows(inout s.book,db,a,b);
+}
+
+pub fn sl_lazy(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"WITH window AS (SELECT ?2->>'last' last,?2->>'size' n,?2->>'position' pos), bounds AS (SELECT *,CASE WHEN pos=last THEN last ELSE pos/n*n END start FROM window) SELECT json_array(t.position,t.id,CASE WHEN json_type(t.record,'$.reply')='text' THEN t.record->>'reply' END) FROM bounds JOIN turns t ON t.session_id=?1 AND t.position BETWEEN start AND min(last,start+n-1) ORDER BY t.position",1,2,a,b,-1,0);
+}
+
+// Check whether field key of e matches a, b or c. Return 0 for no match (including missing or null), 1 for a match and 2 for escaped keys or nonstring values.
+fn sv_state(s: [u8], t: [i64], e: i64, key: str, a: str, b: str, c: str) -> i64 {
+  if !sv_plain(t,e) { return 2; }
+  let v: i64 = sh_opt(s,t,e,key);
+  if v == -1 || sh_f(t,v,0) == 0 { return 0; }
+  if !sv_word(t,v) { return 2; }
+  let w: ref [u8] = sh_in(s,t,v);
+  if sh_is(w,a) || sh_is(w,b) || sh_is(w,c) { return 1; }
+  return 0;
+}
+
+// Check whether any element of array field v matches sv_state. Return 0 for missing or null and 2 for a non-array.
+fn sv_any(s: [u8], t: [i64], v: i64, key: str, a: str, b: str, c: str) -> i64 {
+  if v < 0 || v >= len(t)/6 || sh_f(t,v,0) == 0 { return 0; }
+  if sh_f(t,v,0) != 5 { return 2; }
+  let stop: i64 = sh_stop(t,v);
+  let mut out: i64 = 0;
+  let mut e: i64 = v+1;
+  while e < stop invariant 0 <= e && stop <= len(t)/6 decreases stop-e {
+    let k: i64 = sv_state(s,t,e,key,a,b,c);
+    if k == 2 { return 2; }
+    if k == 1 { out = 1; }
+    e = sh_next(t,e);
+  }
+  return out;
+}
+
+// Check whether field key equals a for every element of array field v. Empty arrays pass and uncertain cases fail.
+fn sv_all(s: [u8], t: [i64], v: i64, key: str, a: str) -> bool {
+  if v < 0 || v >= len(t)/6 { return true; }
+  if sh_f(t,v,0) != 5 { return false; }
+  let stop: i64 = sh_stop(t,v);
+  let mut e: i64 = v+1;
+  while e < stop invariant 0 <= e && stop <= len(t)/6 decreases stop-e {
+    if sv_state(s,t,e,key,a,a,a) != 1 { return false; }
+    e = sh_next(t,e);
+  }
+  return true;
+}
+
+fn sv_one(take text: String) -> Sl_Rows ! alloc {
+  let mut cells: Vec<String> = vec_new::<String>();
+  cells = vec_push::<String>(move cells,move text);
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+// For sl_boot, check that turn ids are unique and each stored value, if present, matches its id. Return 1 for true, 0 for false and 2 if uncertain.
+// Compare raw id and stored strings directly when neither contains backslashes. Find duplicates in one pass with a hash table.
+fn sv_boot_ids(s: [u8], t: [i64], turns: i64) -> i64 ! alloc {
+  if sh_f(t,turns,0) != 5 { return 2; }
+  let stop: i64 = sh_stop(t,turns);
+  let p: i64 = 2*(stop-turns)+1;
+  if p < 1 { return 2; }
+  let mut table: [i64] = alloc(p,0);
+  let mut out: i64 = 1;
+  let mut e: i64 = turns+1;
+  while e < stop invariant 0 <= e && stop <= len(t)/6 && len(table) == p && p >= 1 decreases stop-e {
+    if !sv_plain(t,e) { return 2; }
+    let id: i64 = sh_opt(s,t,e,"id");
+    if !sv_word(t,id) { return 2; }
+    let key: ref [u8] = sh_in(s,t,id);
+    let st: i64 = sh_opt(s,t,e,"stored");
+    let sk: i64 = sh_f(t,st,0);
+    if sk == 4 {
+      if !sv_word(t,st) { return 2; }
+      if !sh_eq(sh_in(s,t,st),key) { out = 0; }
+    } else if sk > 0 { return 2; }
+    let mut slot: i64 = sh_hash(key,0) % p;
+    for step in 0..p invariant 0 <= slot && slot < p && len(table) == p {
+      let owner: i64 = table[slot];
+      if owner == 0 { table[slot] = id+1; break; }
+      if owner > 0 && sh_eq(sh_in(s,t,owner-1),key) { return 0; }
+      slot = slot+1;
+      if slot >= p { slot = 0; }
+    }
+    e = sh_next(t,e);
+  }
+  return out;
+}
+
+// Evaluate sl_boot on the tape with the same semantics as the original SQL.
+// ok requires an active turn, a pending request whose state differs from 'held' (including missing or null), or a compaction with status 'running'.
+// compare requires empty changes, ok, unique turn ids and matching stored values where present. missing requires a folder field and false exists.
+// Return an empty string to defer to SQL when truth conversion is uncertain, such as for values other than strings or booleans.
+fn sv_boot_judge(a: str) -> String ! alloc {
+  let s: ref [u8] = str_bytes(a);
+  let t: [i64] = sv_tape(a);
+  if !sv_plain(t,0) { return string_new(); }
+  let turns: i64 = sh_opt(s,t,0,"turns");
+  if sh_f(t,turns,0) != 5 { return string_new(); }
+  let mut ok: bool = false;
+  let stop: i64 = sh_stop(t,turns);
+  let mut e: i64 = turns+1;
+  while e < stop invariant 0 <= e && stop <= len(t)/6 decreases stop-e {
+    if !sv_plain(t,e) { return string_new(); }
+    // SQL produces 0 or 1 for active. Accept booleans too and leave other numbers and strings to SQL truth conversion.
+    let av: i64 = sh_opt(s,t,e,"active");
+    let k: i64 = sh_f(t,av,0);
+    if k == 2 { ok = true; } else if k == 3 {
+      let raw: ref [u8] = sh_raw(s,t,av);
+      if sh_is(raw,"1") { ok = true; } else if !sh_is(raw,"0") { return string_new(); }
+    } else if k > 3 { return string_new(); }
+    e = sh_next(t,e);
+  }
+  let q: i64 = sh_opt(s,t,0,"queue");
+  let qk: i64 = sh_f(t,q,0);
+  if qk == 5 {
+    let qstop: i64 = sh_stop(t,q);
+    let mut j: i64 = q+1;
+    while j < qstop invariant 0 <= j && qstop <= len(t)/6 decreases qstop-j {
+      let k: i64 = sv_state(s,t,j,"state","held","held","held");
+      if k == 2 { return string_new(); }
+      if k == 0 { ok = true; }
+      j = sh_next(t,j);
+    }
+  } else if qk > 0 { return string_new(); }
+  let c: i64 = sv_any(s,t,sh_opt(s,t,0,"compactions"),"status","running","running","running");
+  if c == 2 { return string_new(); }
+  if c == 1 { ok = true; }
+  let mut missing: i64 = 0;
+  if sh_opt(s,t,0,"folder") != -1 {
+    let x: i64 = sh_f(t,sh_opt(s,t,0,"exists"),0);
+    if x == 1 { missing = 1; } else if x != 2 { return string_new(); }
+  }
+  let mut compare: i64 = 0;
+  let ch: i64 = sh_opt(s,t,0,"changes");
+  if ok && sh_f(t,ch,0) == 4 && len(sh_in(s,t,ch)) == 0 {
+    compare = sv_boot_ids(s,t,turns);
+    if compare == 2 { return string_new(); }
+  }
+  let mut out: String = string_from("{\"compare\":");
+  out = string_push_int(move out,compare);
+  out = string_push_str(move out,",\"missing\":");
+  out = string_push_int(move out,missing);
+  return string_push_str(move out,"}");
+}
+
+// Fast path for sl_recover. Without active turns, pending approvals, outgoing instructions, pending requests or running compactions,
+// SQL always returns the same empty result with no reservations, holds or patches. Return an empty string to defer to SQL if uncertain.
+fn sv_idle_recover(a: str) -> String ! alloc {
+  let s: ref [u8] = str_bytes(a);
+  let t: [i64] = sv_tape(a);
+  if !sv_plain(t,0) { return string_new(); }
+  let turns: i64 = sh_opt(s,t,0,"turns");
+  if sh_f(t,turns,0) != 5 { return string_new(); }
+  let stop: i64 = sh_stop(t,turns);
+  let mut e: i64 = turns+1;
+  while e < stop invariant 0 <= e && stop <= len(t)/6 decreases stop-e {
+    if sv_state(s,t,e,"status","running","waiting-approval","stopping") != 0 { return string_new(); }
+    if sv_any(s,t,sh_opt(s,t,e,"approvals"),"status","pending","pending","pending") != 0 { return string_new(); }
+    if sv_any(s,t,sh_opt(s,t,e,"steers"),"status","sending","sending","sending") != 0 { return string_new(); }
+    e = sh_next(t,e);
+  }
+  if sv_any(s,t,sh_opt(s,t,0,"queue"),"state","waiting","pending","pending") != 0 { return string_new(); }
+  if sv_any(s,t,sh_opt(s,t,0,"compactions"),"status","running","running","running") != 0 { return string_new(); }
+  let r: i64 = sh_f(t,sh_opt(s,t,0,"repaired"),0);
+  if r == 2 { return string_from("{\"head\":{},\"save\":\"head\",\"id\":null,\"turns\":[],\"held\":[],\"queue\":[],\"compactions\":[]}"); }
+  if r <= 1 { return string_from("{\"head\":{},\"save\":\"none\",\"id\":null,\"turns\":[],\"held\":[],\"queue\":[],\"compactions\":[]}"); }
+  return string_new();
+}
+
+pub fn sl_boot(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let quick: String = sv_boot_judge(a);
+  if len(quick) > 0 { return sv_one(move quick); }
+  return sl_read(db,"WITH input AS (SELECT ?1 v), turns AS (SELECT value t FROM input,json_each(v,'$.turns')), candidate AS (SELECT EXISTS(SELECT 1 FROM turns WHERE t->>'active') OR EXISTS(SELECT 1 FROM input,json_each(v,'$.queue') WHERE value->>'state' IS NOT 'held') OR EXISTS(SELECT 1 FROM input,json_each(v,'$.compactions') WHERE value->>'status'='running') ok) SELECT json_object('compare',(v->>'changes')='' AND ok AND (SELECT count(*)=count(DISTINCT t->>'id') AND coalesce(min(t->>'id'=t->>'stored'),1) FROM turns),'missing',json_type(v,'$.folder') IS NOT NULL AND (v->>'exists')=0) FROM input,candidate",1,1,a,"",-1,0);
+}
+
+
+pub fn sl_outcome_files(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_array(value,substr(value,1,73) GLOB '????????-????-????-????-????????????-????????-????-????-????-????????????' AND length(replace(substr(value,1,73),'-',''))=64 AND substr(value,1,73) NOT GLOB '*[^a-fA-F0-9-]*') FROM json_each(?1) WHERE substr(value,-5)='.json' ORDER BY key",1,1,a,"",-1,0);
+}
+
+// Compare attachment order and nested fields. Each path, type and value combination must occur once on each side.
+pub fn sl_outcome(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"WITH fields AS (SELECT ?1->'turn' t,?1->>'threadId' thread,?1->'costTotalUsd' cost,?2 s), candidate AS (SELECT *, (SELECT key FROM json_each(s,'$.turns') WHERE value->>'id'=t->>'id' LIMIT 1) pos,coalesce(t->>'$.execution.engine',s->>'engine','codex')||coalesce(':'||nullif(t->>'$.execution.account.id',''),'') slot FROM fields), old AS (SELECT *,s->'turns'->pos->>'status' status,(SELECT value FROM json_each(s,'$.engineThreads') WHERE key=slot) binding FROM candidate), matched AS MATERIALIZED (SELECT *,s->'$.originals[0]' original,status IN ('running','waiting-approval','stopping','unknown') AND s->>'$.originals[0].attemptId' IS t->>'attemptId' ok FROM old), pairs AS (SELECT original v,original originalValue FROM matched WHERE ok UNION ALL SELECT t,original FROM matched WHERE ok), docs AS MATERIALIZED (SELECT json_array(json(coalesce(v->'attachments','[]')),json(CASE WHEN json_type(originalValue,'$.execution')='object' THEN coalesce(v->'execution','{}') ELSE '{}' END)) doc FROM pairs), result AS (SELECT *,CASE WHEN nullif(thread,'') IS NULL THEN NULL WHEN nullif(binding->>'threadId','') IS NULL OR (s->'turns'->'$[#-1]'->>'id'=t->>'id' AND binding->>'threadId'<>thread) THEN json_set(json_object('threadId',thread),CASE WHEN t->>'dispatch' IS NOT 'pending' THEN '$.lastTurnId' ELSE '$[0]' END,t->>'id',CASE WHEN cost IS NULL THEN '$[0]' ELSE '$.costTotalUsd' END,json(cost),CASE WHEN json_type(t,'$.execution.effort') IS NULL THEN '$[0]' ELSE '$.lastEffort' END,t->'$.execution.effort') WHEN binding->>'threadId'=thread THEN json_set(json_remove(binding,'$.costTotalUsd','$.usageTotal'),CASE WHEN cost IS NULL THEN '$[0]' ELSE '$.costTotalUsd' END,json(cost)) END updated FROM matched) SELECT json_object('invalid',s->>'name'<>(?1->>'sessionId')||'-'||(t->>'id')||'.json','mismatch',CASE WHEN ok THEN original->>'prompt' IS NOT t->>'prompt' OR original->>'createdAt' IS NOT t->>'createdAt' OR (nullif(original->>'engineTurnId','') IS NOT NULL AND original->>'engineTurnId' IS NOT t->>'engineTurnId') OR EXISTS(SELECT 1 FROM docs,json_tree(doc) GROUP BY fullkey,type,atom HAVING count(*)<>2) END,'apply',ok AND NOT(status='unknown' AND t->>'status'='unknown'),'position',pos,'head',json_set(CASE WHEN s->>'completed'>s->>'updated' THEN json_object('updatedAt',t->>'completedAt') ELSE json('{}') END,CASE WHEN updated IS NULL THEN '$[0]' ELSE '$.engineThreads' END,json_set(coalesce(s->'engineThreads','{}'),'$.'||slot,json(updated))),'save',CASE WHEN s->>'partial' THEN 'turn' ELSE 'all' END) FROM result",1,2,a,b,-1,0);
+}
+
+// Check bindings, response evidence, resume count and delivery slot only for the last request. Derive both reservation and turn patch from one reservation row.
+// Return only changed positions and new values. Separate running requests' replies from delivery ids absent from the pending list.
+// For repeated attempts to send the same result, hold only the first instruction. Base the save range on the number of changed requests.
+pub fn sl_recover(inout s: SessionDb, a: str, b: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let quick: String = sv_idle_recover(a);
+  if len(quick) > 0 { return sv_one(move quick); }
+  return sl_read(db,"WITH input AS (SELECT ?1 s,?2 stamp), turns AS MATERIALIZED (SELECT key i,value t,coalesce(value->>'status' IN ('running','waiting-approval','stopping'),0) active FROM input,json_each(s,'$.turns')),  tail AS MATERIALIZED (SELECT s->'tail' x,json_array_length(s,'$.turns')-1 pos,s->'engineThreads' bindings,(s->>'delayMs')/1000.0 delay,s->>'uuid' uuid,stamp FROM input WHERE s->>'resume' AND NOT(s->>'temporary') AND NOT(s->>'reserved')), candidate AS MATERIALIZED (SELECT *,x->>'engine' eng,x->>'model' model,x->>'account' acc,x->'chain' prev, (x->>'engine')||coalesce(':'||nullif(x->>'account',''),'') slot FROM tail JOIN turns ON i=pos WHERE t->>'status'='running' AND t->>'dispatch'='sent' AND x->>'engine' IS NOT NULL AND NOT(x->>'persistenceError') AND NOT(x->>'copied') AND NOT(x->>'imported')), eligible AS MATERIALIZED (SELECT *,coalesce(prev->>'deliverySlot',CASE WHEN x->>'delivery' THEN slot END) delivery, json_set(json_object('engine',eng,'model',model),CASE WHEN acc IS NULL THEN '$[0]' ELSE '$.account' END,acc) target FROM candidate WHERE coalesce(prev->>'resumes',0)<3 AND coalesce(nullif(prev->>'deliverySlot',''),slot)=slot AND EXISTS(SELECT 1 FROM json_each(bindings) WHERE key=slot AND nullif(value->>'threadId','') IS NOT NULL AND value->>'lastTurnId'=t->>'id') AND (x->>'engineTurnId' OR x->>'engineEndId' OR trim(x->>'reply',char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))<>'' OR EXISTS(SELECT 1 FROM json_each(x,'$.activity') WHERE value IN ('command','file-change','tool','web-search','image','agent')))), reservation AS MATERIALIZED (SELECT i,json_object('recovery',json_object('id',uuid,'turnId',t->>'id','kind','resume', 'dueAt',strftime('%Y-%m-%dT%H:%M:%fZ',stamp,'+'||delay||' seconds'),'at',stamp, 'next',json_set(json_object('kind','resume','origin',coalesce(prev->>'origin',t->>'id'),'resumes',coalesce(prev->>'resumes',0)+1, 'waits',coalesce(prev->>'waits',0),'hops',coalesce(prev->>'hops',0),'overload',coalesce(prev->>'overload',0), 'visited',json((SELECT json_group_array(value) FROM (SELECT value FROM json_each(json_insert(coalesce(prev->'visited','[]'),'$[#]',eng||'/'||model||'/'||coalesce(acc,''))) GROUP BY value ORDER BY min(key)))), 'accounts',json_insert(coalesce(prev->'accounts','{}'),'$.'||eng,acc),'from',json(target),'to',json(target)), CASE WHEN nullif(delivery,'') IS NULL THEN '$[0]' ELSE '$.deliverySlot' END,delivery))) head FROM eligible), changed AS (SELECT *,t->>'dispatch'='pending' unsent FROM turns WHERE active OR EXISTS(SELECT 1 FROM json_each(t,'$.approvals') WHERE value->>'status'='pending') OR EXISTS(SELECT 1 FROM json_each(t,'$.steers') WHERE value->>'status'='sending')), batch AS (SELECT i,a.key j,r.key k,r.value id,row_number() OVER (PARTITION BY r.value ORDER BY i,a.key,r.key) n FROM input,turns,json_each(t,'$.steers') a,json_each(a.value,'$.delivery') r WHERE active AND a.value->>'status' IS NOT 'delivered' AND EXISTS(SELECT 1 FROM json_each(s,'$.delegations') WHERE value->>'id'=r.value AND value->>'status' NOT IN ('running','interrupted') AND NOT coalesce(length(value->>'deliveredTurnId'),0)) AND NOT EXISTS(SELECT 1 FROM json_each(s,'$.queue') q,json_each(q.value,'$.delivery') x WHERE x.value=r.value)), held AS (SELECT json_group_array(id) ids FROM (SELECT * FROM batch WHERE n=1 ORDER BY i,j,k) GROUP BY i,j ORDER BY i,j), queue AS (SELECT key i,value q,value->>'state'='waiting' waiting FROM input,json_each(s,'$.queue') WHERE value->>'state' IN ('waiting','pending')), comp AS (SELECT key i,value c FROM input,json_each(s,'$.compactions') WHERE value->>'status'='running'), counts AS (SELECT (SELECT count(*) FROM changed) n,EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM comp) extra) SELECT json_object('head',json(coalesce((SELECT head FROM reservation),'{}')),'save',CASE WHEN n=0 AND NOT extra THEN CASE WHEN s->>'repaired' THEN 'head' ELSE 'none' END WHEN n>1 OR (s->>'partial')=0 THEN 'all' WHEN n=1 THEN 'turn' ELSE 'head' END,'id',(SELECT t->>'id' FROM changed LIMIT 1), 'turns',json((SELECT json_group_array(json_object('at',i,'approvals',json((SELECT json_group_array(json_array(key,json_object('status','expired','resolvedAt',stamp))) FROM json_each(t,'$.approvals') WHERE value->>'status'='pending')),'steers',json((SELECT json_group_array(json_array(key,json_object('status','unknown'))) FROM json_each(t,'$.steers') WHERE value->>'status'='sending')),'split',active,'patch',CASE WHEN active=0 THEN json('{}') ELSE json_set(CASE WHEN i IN (SELECT i FROM reservation) THEN json_object('status','failed','failure','retry-later','failureCause','backend-exit','progressI18n',json_object('key','wireWork.progress.interrupted'),'progress','중단됐습니다.','errorI18n',json_object('key','wireWork.exit.backend'),'error','실행부가 종료되어 요청이 중단됐습니다.') WHEN unsent THEN json_object('status','interrupted','interruption','app-exit','progress','보내지 못함','progressI18n',json_object('key','wireWork.progress.notSent'),'error','앱이 종료돼 이 요청을 엔진에 보내기 전에 멈췄어. 다시 보내도 같은 작업이 두 번 실행되지 않아.','errorI18n',json_object('key','wireWork.exit.notSent')) ELSE json_object('status','unknown','progress','이전 실행의 완료 여부를 확인할 수 없어.','progressI18n',json_object('key','wireWork.progress.unknownAfterExit'),'error','앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.','errorI18n',json_object('key','wireWork.exit.midRun')) END,'$.completedAt',coalesce(t->>'completedAt',stamp)) END)) FROM changed)), 'held',json((SELECT json_group_array(json_object('text','','createdAt',stamp,'state','held','heldReason','엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.','heldReasonI18n',json_object('key','wireWork.held.deliveryUnconfirmed'),'delivery',json(ids))) FROM held)), 'queue',json((SELECT json_group_array(json_array(i,json_set(json_remove(q,CASE WHEN waiting THEN '$.waitingFor' ELSE '$[0]' END),'$.state','held','$.heldReason',CASE WHEN waiting THEN '앱을 다시 켜서 멈춰 뒀어. 이어서 실행해 줘.' ELSE '앱을 다시 시작해 멈춰 뒀어.' END,'$.heldReasonI18n',CASE WHEN waiting THEN json_object('key','wireWork.held.appReopened') ELSE json_object('key','wireWork.held.appRestarted') END))) FROM queue)), 'compactions',json((SELECT json_group_array(json_array(i,json_object('status','unknown','completedAt',coalesce(c->>'completedAt',stamp)))) FROM comp))) FROM input,counts",1,2,a,b,-1,0);
+}
+
+pub fn sl_gap(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_scalar(db,"SELECT 1 FROM turns GROUP BY session_id HAVING min(position)<>0 OR max(position)<>count(*)-1 OR min(typeof(position)='integer')=0 LIMIT 1",true);
+}
+
+pub fn sl_reviewed(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_scalar(db,"SELECT 1 FROM store_repairs WHERE name='boot_reviews_0400'",true);
+}
+
+pub fn sl_version(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_scalar(db,"PRAGMA data_version",false);
+}
+
+// Keep the temporary table rollback journal in memory to avoid opening and deleting a temporary file per statement.
+pub fn sl_track(inout s: SessionDb, count: i64) -> StoreResult ! fs, alloc {
+  if count <= 0 { return st_status(0,0); }
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"PRAGMA temp.journal_mode=MEMORY; CREATE TEMP TABLE changed_turns (session_id TEXT, position INTEGER, PRIMARY KEY(session_id, position)) WITHOUT ROWID; CREATE TEMP TRIGGER changed_turn_update AFTER UPDATE ON main.turns BEGIN INSERT INTO changed_turns VALUES (OLD.session_id, OLD.position) ON CONFLICT DO NOTHING; INSERT INTO changed_turns VALUES (NEW.session_id, NEW.position) ON CONFLICT DO NOTHING; END; CREATE TEMP TRIGGER changed_turn_delete AFTER DELETE ON main.turns BEGIN INSERT INTO changed_turns VALUES (OLD.session_id, OLD.position) ON CONFLICT DO NOTHING; END; CREATE TEMP TRIGGER changed_turn_insert AFTER INSERT ON main.turns BEGIN INSERT INTO changed_turns VALUES (NEW.session_id, NEW.position) ON CONFLICT DO NOTHING; END;");
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,2000);
+}
+
+// Group startup reads in one transaction to avoid repeated locking and read all conversations from the same snapshot.
+pub fn sl_snapshot(inout s: SessionDb, on: bool) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut err: i64 = 0;
+  if on { err = sq_exec(db,"BEGIN"); } else { err = sq_exec(db,"COMMIT"); }
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,0);
+}
+
+pub fn sl_stop(inout s: SessionDb, tracking: bool) -> StoreResult ! fs, alloc {
+  if !tracking { return st_status(0,0); }
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db," DROP TRIGGER IF EXISTS temp.changed_turn_update; DROP TRIGGER IF EXISTS temp.changed_turn_delete; DROP TRIGGER IF EXISTS temp.changed_turn_insert; DROP TABLE IF EXISTS temp.changed_turns;");
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,0);
+}
+
+pub fn sl_review_complete(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"INSERT INTO store_repairs(name) VALUES ('boot_reviews_0400')");
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,0);
+}
+
+// Bind each row's conversation, position, request id and body directly to one prepared statement without reparsing the body.
+fn sl_insert(db: SqConn, cells: Vec<String>, version: i64) -> StoreResult ! fs, alloc {
+  let current: StoreResult = st_scalar(db,"PRAGMA data_version",false);
+  if current.code != 0 { return move current; }
+  if current.value != version { return st_status(0,0); }
+  let Some(q) = sq_prepare(db,"INSERT INTO turns_start SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM temp.changed_turns WHERE session_id=?1 AND position=?2)") else { return st_db_failure(db,1); };
+  let mut err: i64 = 0;
+  for i in 0..len(cells) {
+    let col: i64 = i%4+1;
+    if !sq_bind_text(inout q,col,vec_get::<String>(cells,i)) { err = 25; break; }
+    if col == 4 {
+      let n: i64 = sq_execute(inout q);
+      if n < 0 { err = if n < -2147483647 { 1 } else { -n }; break; }
+    }
+  }
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,1);
+}
+
+pub fn sl_flush(inout s: SessionDb, cells: Vec<String>, version: i64, remaining: i64) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let answer: StoreResult = sl_insert(db,cells,version);
+  if answer.code != 0 {
+    err = sq_exec(db,"ROLLBACK");
+    return move answer;
+  }
+  err = sq_exec(db,"COMMIT");
+  if err != 0 {
+    let failure: StoreResult = st_db_failure(db,err);
+    err = sq_exec(db,"ROLLBACK");
+    return move failure;
+  }
+  if answer.value != 0 && remaining > 0 { return st_status(0,100); }
+  return st_status(0,0);
+}
+
+pub fn sl_batch(inout s: SessionDb, start: i64, count: i64) -> i64 ! fs, alloc {
+  if start < 0 || start >= count { return count; }
+  if count-start <= 1024 { return count; }
+  return start+1024;
+}
+
+pub fn sl_cache(inout s: SessionDb, reply: str, details: str, deferred: bool, before: bool, after: bool) -> i64 ! fs, alloc {
+  if deferred || (before && !after) { return 0; }
+  let a: i64 = u16_len(str_bytes(reply));
+  let b: i64 = u16_len(str_bytes(details));
+  if a < 0 || a > 8388608 || b < 0 || b > 8388608-a { return 0; }
+  return a+b;
+}
+
+pub fn sl_evict(inout s: SessionDb, size: i64, chars: i64, panes: i64, window: i64) -> bool ! fs, alloc {
+  if panes < 0 || panes > 1000000 || window < 0 || window > 1000000 { return true; }
+  return chars > 8388608 || size > panes*window;
+}
+
+// Skip the deferred reply accessor if the marker from before the save remains.
+pub fn sl_filled_text(inout s: SessionDb, marked: bool, body: str) -> Sl_Rows ! fs, alloc {
+  if marked { return sl_empty(st_status(5,0)); }
+  let mut cells: Vec<String> = vec_new::<String>();
+  cells = vec_push::<String>(move cells,string_from(body));
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+pub fn sl_boot_reviews(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"WITH q AS MATERIALIZED (SELECT key pos,value e FROM json_each(?1,'$.queue')), links AS MATERIALIZED (SELECT pos,e,j.value id,count(*) OVER (PARTITION BY j.value) uses_count FROM q,json_each(e,'$.delivery') j), blocked AS (SELECT value id FROM json_each(?1,'$.children') UNION SELECT l.value FROM json_each(?1,'$.turns') t,json_each(t.value,'$.steers') st,json_each(st.value,'$.delivery') l WHERE t.value->>'status' IN ('running','waiting-approval','stopping') AND st.value->>'status'<>'delivered'), d AS MATERIALIZED (SELECT key idx,value v,value->>'id' id,value->'$.attempts[#-1]' last FROM json_each(?1,'$.delegations')), candidates AS MATERIALIZED (SELECT idx,count(*) n,max(a.value->>'index') attempt,max(a.value->>'place') placed FROM d,json_each(v,'$.writes') a WHERE a.value->>'status'='completed' AND NOT a.value->>'blocked' AND NOT a.value->>'reapFailed' AND NOT a.value->>'filesError' AND a.value->>'files'>0 GROUP BY idx), eligible AS (SELECT pos,idx,last->>'turnId' tid FROM links JOIN d USING(id) JOIN candidates USING(idx) WHERE uses_count=1 AND id NOT IN (SELECT id FROM blocked) AND (SELECT count(*)=count(DISTINCT id) FROM d) AND e->>'text'='' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value NOT IN ('id','text','createdAt','state','delivery','budget','heldReason','heldReasonI18n')) AND ((e->>'state'='pending' AND NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value IN ('heldReason','heldReasonI18n'))) OR (e->>'state'='held' AND e->>'reason' IN ('wireWork.held.engineNotReady','wireWork.held.appRestarted'))) AND (e->>'budget' IS NOT NULL OR NOT EXISTS(SELECT 1 FROM json_each(e,'$.keys') WHERE value='budget')) AND v->>'budget' IS e->>'budget' AND v->>'mode'='write' AND v->>'status'='completed' AND v->>'review'='main' AND NOT v->>'ops' AND NOT v->>'outcome' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value IN ('deliveredTurnId','deliveryCanceled','deliveryWait','correctedAt','correctionDeliveredTurnId','interruption','restartNotice','restartQueued','stopReason','unknownReason','unknownProcess')) AND json_array_length(v,'$.attempts')=v->>'originalCount' AND last->>'state'='accepted' AND length(last->>'turnId')=36 AND substr(last->>'turnId',9,1)='-' AND substr(last->>'turnId',14,1)='-' AND substr(last->>'turnId',19,1)='-' AND substr(last->>'turnId',24,1)='-' AND length(replace(last->>'turnId','-',''))=32 AND replace(last->>'turnId','-','') NOT GLOB '*[^a-fA-F0-9]*' AND last->>'at'<e->>'created' AND last->>'at'>=v->>'completed' AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.attempts') a WHERE a.value->>'state'='unknown' OR a.value->>'extra' IS NOT NULL OR a.value->>'at' IS NULL OR a.value->>'at'>last->>'at') AND placed AND NOT EXISTS(SELECT 1 FROM json_each(v,'$.writes') a WHERE a.value->>'status' IN ('running','preparing','interrupted') OR a.value->>'unknown') AND (NOT EXISTS(SELECT 1 FROM json_each(v,'$.keys') WHERE value='mainApply') OR (v->>'$.apply.by'='auto' AND v->>'$.apply.state'='conflict' AND n=1 AND attempt=v->>'$.apply.attempt' AND v->>'$.apply.at' BETWEEN v->>'completed' AND last->>'at'))), fixed AS MATERIALIZED (SELECT * FROM eligible WHERE pos IN (SELECT pos FROM eligible GROUP BY pos HAVING count(*)=(SELECT json_array_length(e,'$.delivery') FROM q WHERE q.pos=eligible.pos))) SELECT json_object('restore',json((SELECT json_group_array(json_array(idx,tid)) FROM fixed)),'keep',json((SELECT json_group_array(pos ORDER BY pos) FROM q WHERE pos NOT IN (SELECT pos FROM fixed))))",1,1,a,"",-1,0);
+}

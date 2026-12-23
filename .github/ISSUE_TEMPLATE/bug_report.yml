@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in Lair does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Feature ideas go to Discussions, security problems to the private report (see SECURITY.md).
+        Remove personal data (paths with your name, account names, tokens) before you paste logs or screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Lair version
+      description: Settings > About
+      placeholder: 0.44.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options: [macOS, Windows, Linux, Phone app, Web client]
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: AI engine and CLI version
+      placeholder: Claude Code 2.x, Codex 0.x, ...
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Diagnostics from Settings > About > Help > Report a problem, if available.

@@ -1,0 +1,3193 @@
+// Encoding numbers on PdfNode and PdfFont are -1 (omitted), 0 (Standard),
+// 1 (WinAnsi), 2 (Identity-H/V), 3 (unknown), 4 (MacRoman), 5 (MacExpert,
+// which the reader cannot decode). Before font
+// loading, a packed reference (>= 65536) can stand in for an encoding.
+fn pdf_encoding_name(b: [u8], at: i64, end: i64) -> i64 {
+  if pdf_dict_name(b,at,end,"StandardEncoding") { return 0; }
+  if pdf_dict_name(b,at,end,"WinAnsiEncoding") { return 1; }
+  if pdf_dict_name(b,at,end,"Identity-H") || pdf_dict_name(b,at,end,"Identity-V") { return 2; }
+  if pdf_dict_name(b,at,end,"MacRomanEncoding") { return 4; }
+  if pdf_dict_name(b,at,end,"MacExpertEncoding") { return 5; }
+  // ADOBE_NAMES
+  return 3;
+}
+
+// Adobe glyph names for a single Unicode scalar. A multi-scalar mapping
+// belongs in ToUnicode, never truncate it to the first four hex digits.
+fn pdf_glyph_unicode(name: [u8], start: i64) -> i64 {
+  if start < 0 || start > len(name) || len(name)-start < 4 || len(name)-start > 6 { return -1; }
+  let mut cp: i64 = 0;
+  for i in start..len(name)
+    invariant 0 <= cp && cp <= 1114111
+  {
+    let digit: i64 = pdf_dict_hex(name[i]);
+    if digit < 0 || digit > 15 || cp > 69631 { return -1; }
+    cp = cp*16+digit;
+  }
+  if cp < 32 || (cp >= 55296 && cp <= 57343) { return -1; }
+  return cp;
+}
+
+// The lookup compares whole names. Dispatch by length before comparing
+// the bytes so /Aacute, /A and /AE cannot shadow one another.
+fn pdf_named_glyph(name: [u8]) -> i64 {
+  if len(name) == 0 { return -1; }
+  let first: i64 = name[0];
+  if len(name) == 1 {
+    if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) { return first; }
+    return -1;
+  }
+  if len(name) == 7 && pdf_xref_word(name,0,"uni") { return pdf_glyph_unicode(name,3); }
+  if first == 117 && len(name) >= 5 && len(name) <= 7 {
+    let cp: i64 = pdf_glyph_unicode(name,1);
+    if cp >= 0 { return cp; }
+  }
+  if len(name) == 2 {
+    if pdf_xref_word(name,0,"AE") { return 198; }
+    if pdf_xref_word(name,0,"IJ") { return 306; }
+    if pdf_xref_word(name,0,"Mu") { return 924; }
+    if pdf_xref_word(name,0,"Nu") { return 925; }
+    if pdf_xref_word(name,0,"OE") { return 338; }
+    if pdf_xref_word(name,0,"Pi") { return 928; }
+    if pdf_xref_word(name,0,"Xi") { return 926; }
+    if pdf_xref_word(name,0,"ae") { return 230; }
+    if pdf_xref_word(name,0,"at") { return 64; }
+    if pdf_xref_word(name,0,"ff") { return 64256; }
+    if pdf_xref_word(name,0,"fi") { return 64257; }
+    if pdf_xref_word(name,0,"fl") { return 64258; }
+    if pdf_xref_word(name,0,"ij") { return 307; }
+    if pdf_xref_word(name,0,"mu") { return 181; }
+    if pdf_xref_word(name,0,"nu") { return 957; }
+    if pdf_xref_word(name,0,"oe") { return 339; }
+    if pdf_xref_word(name,0,"pi") { return 960; }
+    if pdf_xref_word(name,0,"xi") { return 958; }
+    return -1;
+  }
+  if len(name) == 3 {
+    if pdf_xref_word(name,0,"Chi") { return 935; }
+    if pdf_xref_word(name,0,"Eng") { return 330; }
+    if pdf_xref_word(name,0,"Eta") { return 919; }
+    if pdf_xref_word(name,0,"Eth") { return 208; }
+    if pdf_xref_word(name,0,"Phi") { return 934; }
+    if pdf_xref_word(name,0,"Psi") { return 936; }
+    if pdf_xref_word(name,0,"Rho") { return 929; }
+    if pdf_xref_word(name,0,"Tau") { return 932; }
+    if pdf_xref_word(name,0,"bar") { return 124; }
+    if pdf_xref_word(name,0,"chi") { return 967; }
+    if pdf_xref_word(name,0,"eng") { return 331; }
+    if pdf_xref_word(name,0,"eta") { return 951; }
+    if pdf_xref_word(name,0,"eth") { return 240; }
+    if pdf_xref_word(name,0,"ffi") { return 64259; }
+    if pdf_xref_word(name,0,"ffl") { return 64260; }
+    if pdf_xref_word(name,0,"one") { return 49; }
+    if pdf_xref_word(name,0,"phi") { return 966; }
+    if pdf_xref_word(name,0,"psi") { return 968; }
+    if pdf_xref_word(name,0,"rho") { return 961; }
+    if pdf_xref_word(name,0,"six") { return 54; }
+    if pdf_xref_word(name,0,"tau") { return 964; }
+    if pdf_xref_word(name,0,"two") { return 50; }
+    if pdf_xref_word(name,0,"yen") { return 165; }
+    return -1;
+  }
+  if len(name) == 4 {
+    if pdf_xref_word(name,0,"Beta") { return 914; }
+    if pdf_xref_word(name,0,"Euro") { return 8364; }
+    if pdf_xref_word(name,0,"Hbar") { return 294; }
+    if pdf_xref_word(name,0,"Iota") { return 921; }
+    if pdf_xref_word(name,0,"Ldot") { return 319; }
+    if pdf_xref_word(name,0,"Tbar") { return 358; }
+    if pdf_xref_word(name,0,"Zeta") { return 918; }
+    if pdf_xref_word(name,0,"beta") { return 946; }
+    if pdf_xref_word(name,0,"cent") { return 162; }
+    if pdf_xref_word(name,0,"euro") { return 8364; }
+    if pdf_xref_word(name,0,"five") { return 53; }
+    if pdf_xref_word(name,0,"four") { return 52; }
+    if pdf_xref_word(name,0,"hbar") { return 295; }
+    if pdf_xref_word(name,0,"iota") { return 953; }
+    if pdf_xref_word(name,0,"ldot") { return 320; }
+    if pdf_xref_word(name,0,"less") { return 60; }
+    if pdf_xref_word(name,0,"nine") { return 57; }
+    if pdf_xref_word(name,0,"plus") { return 43; }
+    if pdf_xref_word(name,0,"ring") { return 730; }
+    if pdf_xref_word(name,0,"tbar") { return 359; }
+    if pdf_xref_word(name,0,"zero") { return 48; }
+    if pdf_xref_word(name,0,"zeta") { return 950; }
+    return -1;
+  }
+  if len(name) == 5 {
+    if pdf_xref_word(name,0,"Alpha") { return 913; }
+    if pdf_xref_word(name,0,"Aring") { return 197; }
+    if pdf_xref_word(name,0,"Delta") { return 8710; }
+    if pdf_xref_word(name,0,"Gamma") { return 915; }
+    if pdf_xref_word(name,0,"Kappa") { return 922; }
+    if pdf_xref_word(name,0,"Omega") { return 8486; }
+    if pdf_xref_word(name,0,"Sigma") { return 931; }
+    if pdf_xref_word(name,0,"Theta") { return 920; }
+    if pdf_xref_word(name,0,"Thorn") { return 222; }
+    if pdf_xref_word(name,0,"Uring") { return 366; }
+    if pdf_xref_word(name,0,"acute") { return 180; }
+    if pdf_xref_word(name,0,"alpha") { return 945; }
+    if pdf_xref_word(name,0,"aring") { return 229; }
+    if pdf_xref_word(name,0,"breve") { return 728; }
+    if pdf_xref_word(name,0,"caron") { return 711; }
+    if pdf_xref_word(name,0,"colon") { return 58; }
+    if pdf_xref_word(name,0,"comma") { return 44; }
+    if pdf_xref_word(name,0,"delta") { return 948; }
+    if pdf_xref_word(name,0,"eight") { return 56; }
+    if pdf_xref_word(name,0,"equal") { return 61; }
+    if pdf_xref_word(name,0,"gamma") { return 947; }
+    if pdf_xref_word(name,0,"grave") { return 96; }
+    if pdf_xref_word(name,0,"kappa") { return 954; }
+    if pdf_xref_word(name,0,"longs") { return 383; }
+    if pdf_xref_word(name,0,"minus") { return 8722; }
+    if pdf_xref_word(name,0,"omega") { return 969; }
+    if pdf_xref_word(name,0,"seven") { return 55; }
+    if pdf_xref_word(name,0,"sigma") { return 963; }
+    if pdf_xref_word(name,0,"slash") { return 47; }
+    if pdf_xref_word(name,0,"space") { return 32; }
+    if pdf_xref_word(name,0,"theta") { return 952; }
+    if pdf_xref_word(name,0,"thorn") { return 254; }
+    if pdf_xref_word(name,0,"three") { return 51; }
+    if pdf_xref_word(name,0,"tilde") { return 732; }
+    if pdf_xref_word(name,0,"uring") { return 367; }
+    return -1;
+  }
+  if len(name) == 6 {
+    if pdf_xref_word(name,0,"Aacute") { return 193; }
+    if pdf_xref_word(name,0,"Abreve") { return 258; }
+    if pdf_xref_word(name,0,"Agrave") { return 192; }
+    if pdf_xref_word(name,0,"Atilde") { return 195; }
+    if pdf_xref_word(name,0,"Cacute") { return 262; }
+    if pdf_xref_word(name,0,"Ccaron") { return 268; }
+    if pdf_xref_word(name,0,"Dcaron") { return 270; }
+    if pdf_xref_word(name,0,"Dcroat") { return 272; }
+    if pdf_xref_word(name,0,"Eacute") { return 201; }
+    if pdf_xref_word(name,0,"Ebreve") { return 276; }
+    if pdf_xref_word(name,0,"Ecaron") { return 282; }
+    if pdf_xref_word(name,0,"Egrave") { return 200; }
+    if pdf_xref_word(name,0,"Gbreve") { return 286; }
+    if pdf_xref_word(name,0,"Iacute") { return 205; }
+    if pdf_xref_word(name,0,"Ibreve") { return 300; }
+    if pdf_xref_word(name,0,"Igrave") { return 204; }
+    if pdf_xref_word(name,0,"Itilde") { return 296; }
+    if pdf_xref_word(name,0,"Lacute") { return 313; }
+    if pdf_xref_word(name,0,"Lambda") { return 923; }
+    if pdf_xref_word(name,0,"Lcaron") { return 317; }
+    if pdf_xref_word(name,0,"Lslash") { return 321; }
+    if pdf_xref_word(name,0,"Nacute") { return 323; }
+    if pdf_xref_word(name,0,"Ncaron") { return 327; }
+    if pdf_xref_word(name,0,"Ntilde") { return 209; }
+    if pdf_xref_word(name,0,"Oacute") { return 211; }
+    if pdf_xref_word(name,0,"Obreve") { return 334; }
+    if pdf_xref_word(name,0,"Ograve") { return 210; }
+    if pdf_xref_word(name,0,"Oslash") { return 216; }
+    if pdf_xref_word(name,0,"Otilde") { return 213; }
+    if pdf_xref_word(name,0,"Racute") { return 340; }
+    if pdf_xref_word(name,0,"Rcaron") { return 344; }
+    if pdf_xref_word(name,0,"Sacute") { return 346; }
+    if pdf_xref_word(name,0,"Scaron") { return 352; }
+    if pdf_xref_word(name,0,"Tcaron") { return 356; }
+    if pdf_xref_word(name,0,"Uacute") { return 218; }
+    if pdf_xref_word(name,0,"Ubreve") { return 364; }
+    if pdf_xref_word(name,0,"Ugrave") { return 217; }
+    if pdf_xref_word(name,0,"Utilde") { return 360; }
+    if pdf_xref_word(name,0,"Yacute") { return 221; }
+    if pdf_xref_word(name,0,"Zacute") { return 377; }
+    if pdf_xref_word(name,0,"Zcaron") { return 381; }
+    if pdf_xref_word(name,0,"aacute") { return 225; }
+    if pdf_xref_word(name,0,"abreve") { return 259; }
+    if pdf_xref_word(name,0,"agrave") { return 224; }
+    if pdf_xref_word(name,0,"atilde") { return 227; }
+    if pdf_xref_word(name,0,"bullet") { return 8226; }
+    if pdf_xref_word(name,0,"cacute") { return 263; }
+    if pdf_xref_word(name,0,"ccaron") { return 269; }
+    if pdf_xref_word(name,0,"dagger") { return 8224; }
+    if pdf_xref_word(name,0,"dcaron") { return 271; }
+    if pdf_xref_word(name,0,"dcroat") { return 273; }
+    if pdf_xref_word(name,0,"degree") { return 176; }
+    if pdf_xref_word(name,0,"divide") { return 247; }
+    if pdf_xref_word(name,0,"dollar") { return 36; }
+    if pdf_xref_word(name,0,"eacute") { return 233; }
+    if pdf_xref_word(name,0,"ebreve") { return 277; }
+    if pdf_xref_word(name,0,"ecaron") { return 283; }
+    if pdf_xref_word(name,0,"egrave") { return 232; }
+    if pdf_xref_word(name,0,"emdash") { return 8212; }
+    if pdf_xref_word(name,0,"endash") { return 8211; }
+    if pdf_xref_word(name,0,"exclam") { return 33; }
+    if pdf_xref_word(name,0,"florin") { return 402; }
+    if pdf_xref_word(name,0,"gbreve") { return 287; }
+    if pdf_xref_word(name,0,"hyphen") { return 45; }
+    if pdf_xref_word(name,0,"iacute") { return 237; }
+    if pdf_xref_word(name,0,"ibreve") { return 301; }
+    if pdf_xref_word(name,0,"igrave") { return 236; }
+    if pdf_xref_word(name,0,"itilde") { return 297; }
+    if pdf_xref_word(name,0,"lacute") { return 314; }
+    if pdf_xref_word(name,0,"lambda") { return 955; }
+    if pdf_xref_word(name,0,"lcaron") { return 318; }
+    if pdf_xref_word(name,0,"lslash") { return 322; }
+    if pdf_xref_word(name,0,"macron") { return 175; }
+    if pdf_xref_word(name,0,"middot") { return 183; }
+    if pdf_xref_word(name,0,"nacute") { return 324; }
+    if pdf_xref_word(name,0,"ncaron") { return 328; }
+    if pdf_xref_word(name,0,"ntilde") { return 241; }
+    if pdf_xref_word(name,0,"oacute") { return 243; }
+    if pdf_xref_word(name,0,"obreve") { return 335; }
+    if pdf_xref_word(name,0,"ogonek") { return 731; }
+    if pdf_xref_word(name,0,"ograve") { return 242; }
+    if pdf_xref_word(name,0,"oslash") { return 248; }
+    if pdf_xref_word(name,0,"otilde") { return 245; }
+    if pdf_xref_word(name,0,"period") { return 46; }
+    if pdf_xref_word(name,0,"racute") { return 341; }
+    if pdf_xref_word(name,0,"rcaron") { return 345; }
+    if pdf_xref_word(name,0,"sacute") { return 347; }
+    if pdf_xref_word(name,0,"scaron") { return 353; }
+    if pdf_xref_word(name,0,"sigma1") { return 962; }
+    if pdf_xref_word(name,0,"tcaron") { return 357; }
+    if pdf_xref_word(name,0,"uacute") { return 250; }
+    if pdf_xref_word(name,0,"ubreve") { return 365; }
+    if pdf_xref_word(name,0,"ugrave") { return 249; }
+    if pdf_xref_word(name,0,"utilde") { return 361; }
+    if pdf_xref_word(name,0,"yacute") { return 253; }
+    if pdf_xref_word(name,0,"zacute") { return 378; }
+    if pdf_xref_word(name,0,"zcaron") { return 382; }
+    return -1;
+  }
+  if len(name) == 7 {
+    if pdf_xref_word(name,0,"Amacron") { return 256; }
+    if pdf_xref_word(name,0,"Aogonek") { return 260; }
+    if pdf_xref_word(name,0,"Emacron") { return 274; }
+    if pdf_xref_word(name,0,"Eogonek") { return 280; }
+    if pdf_xref_word(name,0,"Epsilon") { return 917; }
+    if pdf_xref_word(name,0,"Imacron") { return 298; }
+    if pdf_xref_word(name,0,"Iogonek") { return 302; }
+    if pdf_xref_word(name,0,"Omacron") { return 332; }
+    if pdf_xref_word(name,0,"Omicron") { return 927; }
+    if pdf_xref_word(name,0,"Umacron") { return 362; }
+    if pdf_xref_word(name,0,"Uogonek") { return 370; }
+    if pdf_xref_word(name,0,"Upsilon") { return 933; }
+    if pdf_xref_word(name,0,"amacron") { return 257; }
+    if pdf_xref_word(name,0,"aogonek") { return 261; }
+    if pdf_xref_word(name,0,"cedilla") { return 184; }
+    if pdf_xref_word(name,0,"emacron") { return 275; }
+    if pdf_xref_word(name,0,"eogonek") { return 281; }
+    if pdf_xref_word(name,0,"epsilon") { return 949; }
+    if pdf_xref_word(name,0,"greater") { return 62; }
+    if pdf_xref_word(name,0,"imacron") { return 299; }
+    if pdf_xref_word(name,0,"iogonek") { return 303; }
+    if pdf_xref_word(name,0,"mugreek") { return 956; }
+    if pdf_xref_word(name,0,"nbspace") { return 160; }
+    if pdf_xref_word(name,0,"omacron") { return 333; }
+    if pdf_xref_word(name,0,"omicron") { return 959; }
+    if pdf_xref_word(name,0,"onehalf") { return 189; }
+    if pdf_xref_word(name,0,"percent") { return 37; }
+    if pdf_xref_word(name,0,"product") { return 8719; }
+    if pdf_xref_word(name,0,"radical") { return 8730; }
+    if pdf_xref_word(name,0,"section") { return 167; }
+    if pdf_xref_word(name,0,"umacron") { return 363; }
+    if pdf_xref_word(name,0,"uogonek") { return 371; }
+    if pdf_xref_word(name,0,"upsilon") { return 965; }
+    return -1;
+  }
+  if len(name) == 8 {
+    if pdf_xref_word(name,0,"Ccedilla") { return 199; }
+    if pdf_xref_word(name,0,"Scedilla") { return 350; }
+    if pdf_xref_word(name,0,"asterisk") { return 42; }
+    if pdf_xref_word(name,0,"ccedilla") { return 231; }
+    if pdf_xref_word(name,0,"currency") { return 164; }
+    if pdf_xref_word(name,0,"dieresis") { return 168; }
+    if pdf_xref_word(name,0,"dotlessi") { return 305; }
+    if pdf_xref_word(name,0,"ellipsis") { return 8230; }
+    if pdf_xref_word(name,0,"fraction") { return 8260; }
+    if pdf_xref_word(name,0,"infinity") { return 8734; }
+    if pdf_xref_word(name,0,"integral") { return 8747; }
+    if pdf_xref_word(name,0,"multiply") { return 215; }
+    if pdf_xref_word(name,0,"notequal") { return 8800; }
+    if pdf_xref_word(name,0,"question") { return 63; }
+    if pdf_xref_word(name,0,"quotedbl") { return 34; }
+    if pdf_xref_word(name,0,"scedilla") { return 351; }
+    if pdf_xref_word(name,0,"sterling") { return 163; }
+    return -1;
+  }
+  if len(name) == 9 {
+    if pdf_xref_word(name,0,"Adieresis") { return 196; }
+    if pdf_xref_word(name,0,"Edieresis") { return 203; }
+    if pdf_xref_word(name,0,"Idieresis") { return 207; }
+    if pdf_xref_word(name,0,"Odieresis") { return 214; }
+    if pdf_xref_word(name,0,"Udieresis") { return 220; }
+    if pdf_xref_word(name,0,"Ydieresis") { return 376; }
+    if pdf_xref_word(name,0,"adieresis") { return 228; }
+    if pdf_xref_word(name,0,"ampersand") { return 38; }
+    if pdf_xref_word(name,0,"backslash") { return 92; }
+    if pdf_xref_word(name,0,"braceleft") { return 123; }
+    if pdf_xref_word(name,0,"brokenbar") { return 166; }
+    if pdf_xref_word(name,0,"copyright") { return 169; }
+    if pdf_xref_word(name,0,"daggerdbl") { return 8225; }
+    if pdf_xref_word(name,0,"dotaccent") { return 729; }
+    if pdf_xref_word(name,0,"edieresis") { return 235; }
+    if pdf_xref_word(name,0,"idieresis") { return 239; }
+    if pdf_xref_word(name,0,"lessequal") { return 8804; }
+    if pdf_xref_word(name,0,"odieresis") { return 246; }
+    if pdf_xref_word(name,0,"paragraph") { return 182; }
+    if pdf_xref_word(name,0,"parenleft") { return 40; }
+    if pdf_xref_word(name,0,"plusminus") { return 177; }
+    if pdf_xref_word(name,0,"quoteleft") { return 8216; }
+    if pdf_xref_word(name,0,"semicolon") { return 59; }
+    if pdf_xref_word(name,0,"sfthyphen") { return 173; }
+    if pdf_xref_word(name,0,"summation") { return 8721; }
+    if pdf_xref_word(name,0,"trademark") { return 8482; }
+    if pdf_xref_word(name,0,"udieresis") { return 252; }
+    if pdf_xref_word(name,0,"ydieresis") { return 255; }
+    return -1;
+  }
+  if len(name) == 10 {
+    if pdf_xref_word(name,0,"Cdotaccent") { return 266; }
+    if pdf_xref_word(name,0,"Deltagreek") { return 916; }
+    if pdf_xref_word(name,0,"Edotaccent") { return 278; }
+    if pdf_xref_word(name,0,"Gdotaccent") { return 288; }
+    if pdf_xref_word(name,0,"Idotaccent") { return 304; }
+    if pdf_xref_word(name,0,"Omegagreek") { return 937; }
+    if pdf_xref_word(name,0,"Zdotaccent") { return 379; }
+    if pdf_xref_word(name,0,"asciitilde") { return 126; }
+    if pdf_xref_word(name,0,"braceright") { return 125; }
+    if pdf_xref_word(name,0,"cdotaccent") { return 267; }
+    if pdf_xref_word(name,0,"circumflex") { return 710; }
+    if pdf_xref_word(name,0,"edotaccent") { return 279; }
+    if pdf_xref_word(name,0,"exclamdown") { return 161; }
+    if pdf_xref_word(name,0,"gdotaccent") { return 289; }
+    if pdf_xref_word(name,0,"germandbls") { return 223; }
+    if pdf_xref_word(name,0,"logicalnot") { return 172; }
+    if pdf_xref_word(name,0,"numbersign") { return 35; }
+    if pdf_xref_word(name,0,"onequarter") { return 188; }
+    if pdf_xref_word(name,0,"parenright") { return 41; }
+    if pdf_xref_word(name,0,"quoteright") { return 8217; }
+    if pdf_xref_word(name,0,"registered") { return 174; }
+    if pdf_xref_word(name,0,"softhyphen") { return 173; }
+    if pdf_xref_word(name,0,"underscore") { return 95; }
+    if pdf_xref_word(name,0,"zdotaccent") { return 380; }
+    return -1;
+  }
+  if len(name) == 11 {
+    if pdf_xref_word(name,0,"Acircumflex") { return 194; }
+    if pdf_xref_word(name,0,"Ccircumflex") { return 264; }
+    if pdf_xref_word(name,0,"Ecircumflex") { return 202; }
+    if pdf_xref_word(name,0,"Gcircumflex") { return 284; }
+    if pdf_xref_word(name,0,"Hcircumflex") { return 292; }
+    if pdf_xref_word(name,0,"Icircumflex") { return 206; }
+    if pdf_xref_word(name,0,"Jcircumflex") { return 308; }
+    if pdf_xref_word(name,0,"Ocircumflex") { return 212; }
+    if pdf_xref_word(name,0,"Scircumflex") { return 348; }
+    if pdf_xref_word(name,0,"Ucircumflex") { return 219; }
+    if pdf_xref_word(name,0,"Wcircumflex") { return 372; }
+    if pdf_xref_word(name,0,"Ycircumflex") { return 374; }
+    if pdf_xref_word(name,0,"acircumflex") { return 226; }
+    if pdf_xref_word(name,0,"approxequal") { return 8776; }
+    if pdf_xref_word(name,0,"asciicircum") { return 94; }
+    if pdf_xref_word(name,0,"bracketleft") { return 91; }
+    if pdf_xref_word(name,0,"ccircumflex") { return 265; }
+    if pdf_xref_word(name,0,"ecircumflex") { return 234; }
+    if pdf_xref_word(name,0,"gcircumflex") { return 285; }
+    if pdf_xref_word(name,0,"hcircumflex") { return 293; }
+    if pdf_xref_word(name,0,"icircumflex") { return 238; }
+    if pdf_xref_word(name,0,"jcircumflex") { return 309; }
+    if pdf_xref_word(name,0,"napostrophe") { return 329; }
+    if pdf_xref_word(name,0,"ocircumflex") { return 244; }
+    if pdf_xref_word(name,0,"onesuperior") { return 185; }
+    if pdf_xref_word(name,0,"ordfeminine") { return 170; }
+    if pdf_xref_word(name,0,"partialdiff") { return 8706; }
+    if pdf_xref_word(name,0,"perthousand") { return 8240; }
+    if pdf_xref_word(name,0,"quotesingle") { return 39; }
+    if pdf_xref_word(name,0,"scircumflex") { return 349; }
+    if pdf_xref_word(name,0,"twosuperior") { return 178; }
+    if pdf_xref_word(name,0,"ucircumflex") { return 251; }
+    if pdf_xref_word(name,0,"wcircumflex") { return 373; }
+    if pdf_xref_word(name,0,"ycircumflex") { return 375; }
+    return -1;
+  }
+  if len(name) == 12 {
+    if pdf_xref_word(name,0,"Gcommaaccent") { return 290; }
+    if pdf_xref_word(name,0,"Kcommaaccent") { return 310; }
+    if pdf_xref_word(name,0,"Lcommaaccent") { return 315; }
+    if pdf_xref_word(name,0,"Ncommaaccent") { return 325; }
+    if pdf_xref_word(name,0,"Rcommaaccent") { return 342; }
+    if pdf_xref_word(name,0,"Tcommaaccent") { return 354; }
+    if pdf_xref_word(name,0,"bracketright") { return 93; }
+    if pdf_xref_word(name,0,"gcommaaccent") { return 291; }
+    if pdf_xref_word(name,0,"greaterequal") { return 8805; }
+    if pdf_xref_word(name,0,"hungarumlaut") { return 733; }
+    if pdf_xref_word(name,0,"kcommaaccent") { return 311; }
+    if pdf_xref_word(name,0,"kgreenlandic") { return 312; }
+    if pdf_xref_word(name,0,"lcommaaccent") { return 316; }
+    if pdf_xref_word(name,0,"ncommaaccent") { return 326; }
+    if pdf_xref_word(name,0,"ordmasculine") { return 186; }
+    if pdf_xref_word(name,0,"questiondown") { return 191; }
+    if pdf_xref_word(name,0,"quotedblbase") { return 8222; }
+    if pdf_xref_word(name,0,"quotedblleft") { return 8220; }
+    if pdf_xref_word(name,0,"rcommaaccent") { return 343; }
+    if pdf_xref_word(name,0,"tcommaaccent") { return 355; }
+    return -1;
+  }
+  if len(name) == 13 {
+    if pdf_xref_word(name,0,"Ohungarumlaut") { return 336; }
+    if pdf_xref_word(name,0,"Uhungarumlaut") { return 368; }
+    if pdf_xref_word(name,0,"guillemotleft") { return 171; }
+    if pdf_xref_word(name,0,"guilsinglleft") { return 8249; }
+    if pdf_xref_word(name,0,"ohungarumlaut") { return 337; }
+    if pdf_xref_word(name,0,"quotedblright") { return 8221; }
+    if pdf_xref_word(name,0,"quotereversed") { return 8219; }
+    if pdf_xref_word(name,0,"threequarters") { return 190; }
+    if pdf_xref_word(name,0,"threesuperior") { return 179; }
+    if pdf_xref_word(name,0,"uhungarumlaut") { return 369; }
+    return -1;
+  }
+  if len(name) == 14 {
+    if pdf_xref_word(name,0,"guillemotright") { return 187; }
+    if pdf_xref_word(name,0,"guilsinglright") { return 8250; }
+    if pdf_xref_word(name,0,"periodcentered") { return 183; }
+    if pdf_xref_word(name,0,"quotesinglbase") { return 8218; }
+    return -1;
+  }
+  if len(name) == 16 {
+    if pdf_xref_word(name,0,"nonbreakingspace") { return 160; }
+    return -1;
+  }
+  return -1;
+}
+
+// /G41, /g0041 and /C65 name their code. The first /C or /c name that is not
+// decimal turns hex on for all of them. PDF_NUMBERED marks the result until
+// the base encoding is known.
+const PDF_NUMBERED: i64 = 2097152;
+
+fn pdf_numbered_glyph(name: [u8], inout hex: bool) -> i64 {
+  if len(name) < 3 || len(name) > 5 { return -1; }
+  let first: i64 = name[0];
+  let small: bool = first == 67 || first == 99;
+  if !(first == 71 && len(name) == 3) && !(first == 103 && len(name) == 5) && !(small && len(name) <= 4) { return -1; }
+  if small && !hex {
+    let mut digits: bool = true;
+    for i in 1..len(name) {
+      if name[i] < 48 || name[i] > 57 { digits = false; }
+    }
+    if !digits {
+      let d: i64 = pdf_dict_hex(name[1]);
+      if d < 0 || d > 15 { return -1; }
+      hex = true;
+    }
+  }
+  let base: i64 = if small && !hex { 10 } else { 16 };
+  let mut code: i64 = 0;
+  for i in 1..len(name)
+    invariant 0 <= code && code <= 1114111
+  {
+    // parseInt stops at the first byte that is no digit.
+    let d: i64 = pdf_dict_hex(name[i]);
+    if d < 0 || d >= base || code > 65535 { break; }
+    code = code*base+d;
+  }
+  if code <= 0 || (code >= 55296 && code <= 57343) { return -1; }
+  return PDF_NUMBERED+code;
+}
+
+// Decode escapes as the token is consumed. A suffix after the first dot
+// identifies a glyph variant. Reuse one buffer for the whole array.
+fn pdf_difference_name(b: [u8], at: i64, inout buf: [u8], inout hex: bool) -> PdfXrefNumber {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if at < 0 || at >= len(b) || b[at] != 47 { return bad; }
+  let mut p: i64 = at+1;
+  let mut n: i64 = 0;
+  let mut suffix: bool = false;
+  let mut long_name: bool = false;
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant at < p && p <= len(b)
+    invariant 0 <= n && n <= len(buf)
+    decreases len(b)-p
+  {
+    if p%4096 < 3 && stopped() { return bad; }
+    let mut c: i64 = b[p];
+    p = p+1;
+    if c == 35 {
+      if len(b)-p < 2 { return bad; }
+      let hi: i64 = pdf_dict_hex(b[p]);
+      let lo: i64 = pdf_dict_hex(b[p+1]);
+      if hi < 0 || hi > 15 || lo < 0 || lo > 15 { return bad; }
+      c = hi*16+lo;
+      p = p+2;
+    }
+    if c <= 0 || c > 255 { return bad; }
+    if c == 46 { suffix = true; }
+    if !suffix {
+      if n < len(buf) {
+        buf[n] = c;
+        n = n+1;
+      } else { long_name = true; }
+    }
+  }
+  if p == at+1 { return bad; }
+  let mut cp: i64 = if long_name { -1 } else { pdf_named_glyph(subview(buf,0,n)) };
+  if cp < 0 && !long_name && !suffix { cp = pdf_numbered_glyph(subview(buf,0,n),inout hex); }
+  return PdfXrefNumber { value: cp, next: p };
+}
+
+// Zero inherits the base glyph. -1 is an explicit, unrecognised glyph:
+// it cannot supply text, but a ToUnicode mapping may still supply it.
+fn pdf_differences(b: [u8], at: i64, inout changes: [i64]) -> i64 ! alloc {
+  let mut hex: bool = false;
+  let next: i64 = pdf_difference_list(b,at,inout hex,inout changes);
+  if !hex || next <= at { return next; }
+  return pdf_difference_list(b,at,inout hex,inout changes);
+}
+
+fn pdf_difference_list(b: [u8], at: i64, inout hex: bool, inout changes: [i64]) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 { return -1; }
+  let mut buf: [u8] = alloc(32,0);
+  let mut p: i64 = at+1;
+  let mut code: i64 = 0;
+  changes = alloc(256,0);
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant 0 <= code && code <= 256
+    invariant len(changes) == 256
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let pos: i64 = pdf_dict_skip(b,p);
+    if pos < p || pos >= len(b) { return -1; }
+    if b[pos] == 93 {
+      return pos+1;
+    }
+    if b[pos] == 47 {
+      let glyph: PdfXrefNumber = pdf_difference_name(b,pos,inout buf,inout hex);
+      if glyph.next <= pos || glyph.next > len(b) { return -1; }
+      if code < 256 {
+        changes[code] = glyph.value;
+        code = code+1;
+      }
+      p = glyph.next;
+    } else {
+      let n: PdfXrefNumber = pdf_dict_uint(b,pos);
+      if n.next <= pos || n.next > len(b) || n.value < 0 {
+        // A non-name, non-integer entry makes pdf.js reject this face. One
+        // slot more marks a reference, whose two numbers were just read.
+        changes = alloc(if pdf_dict_word(b,pos,"R") { 3 } else { 2 },0);
+        return pdf_dict_container(b,at);
+      }
+      code = if n.value > 255 { 256 } else { n.value };
+      p = n.next;
+    }
+  }
+  return -1;
+}
+
+// Keep an array with references in it until the objects can be read.
+fn pdf_changes_keep(b: [u8], at: i64, next: i64, inout node: PdfNode) -> () ! alloc {
+  if len(node.differences) != 3 || at < 0 || next <= at || next > len(b) { return; }
+  let mut bytes: [u8] = alloc(0,0);
+  arr_append(inout bytes,b,at,next-at);
+  node.changes = move bytes;
+}
+
+fn pdf_encoding_dict(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  let mut base: i64 = -1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") {
+      node.encoding = if base < 0 { 0 } else { base };
+      return key+2;
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let pos: i64 = pdf_dict_skip(b,end);
+    if end <= key || pos < end || pos >= len(b) { return -1; }
+    let mut next: i64 = -1;
+    if pdf_dict_name(b,key,end,"BaseEncoding") {
+      next = pdf_dict_name_end(b,pos);
+      base = pdf_encoding_name(b,pos,next);
+      node.base_ref = 0;
+      if next <= pos {
+        let r: PdfXrefNumber = pdf_reference(b,pos);
+        if r.value > 0 { node.base_ref = r.value; }
+        next = pdf_state_end(b,pos);
+      }
+    } else if pdf_dict_name(b,key,end,"Differences") {
+      if len(node.differences) != 0 { node.differences = alloc(0,0); }
+      if b[pos] == 91 {
+        next = pdf_differences(b,pos,inout node.differences);
+        pdf_changes_keep(b,pos,next,inout node);
+      } else {
+        let r: PdfXrefNumber = pdf_reference(b,pos);
+        if r.value <= 0 {
+          node.differences = alloc(2,0);
+          next = pdf_state_end(b,pos);
+        } else {
+          node.differences = alloc(1,r.value);
+          next = r.next;
+        }
+      }
+    } else {
+      next = pdf_dict_unknown(b,pos,pdf_dict_uint(b,pos));
+    }
+    if next <= pos || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+fn pdf_encoding(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at >= len(b) { return -1; }
+  if node.encoding >= 0 {
+    node.encoding = -1;
+    node.base_ref = 0;
+    node.differences = alloc(0,0);
+  }
+  if b[at] == 47 {
+    let end: i64 = pdf_dict_name_end(b,at);
+    node.encoding = pdf_encoding_name(b,at,end);
+    return end;
+  }
+  if pdf_xref_word(b,at,"<<") { return pdf_encoding_dict(b,at,inout node); }
+  let r: PdfXrefNumber = pdf_reference(b,at);
+  if r.value < 65536 { return pdf_state_end(b,at); }
+  node.encoding = r.value;
+  return r.next;
+}
+
+// Resolve only the two indirect values permitted here, without following
+// chains of references. Object stream entries are already delimited.
+// Many references may lead to one number, so its length is bounded.
+fn pdf_number_long(b: [u8], at: i64) -> bool {
+  if at < 0 || at > len(b)-4096 { return false; }
+  for i in 0..4096 {
+    if pdf_dict_boundary(b,at+i) { return false; }
+  }
+  return true;
+}
+
+// mode 0 is /Encoding, 1 /Differences, 2 /W, 3 /Widths, 4 /CIDSystemInfo
+// and 5 /FontDescriptor. 11 asks for a dictionary, 12 for a /ToUnicode name
+// 13 adds a number or a name to node.changes and 14 reads a /BaseEncoding.
+fn pdf_encoding_body(b: [u8], at: i64, plain: bool, mode: i64, inout node: PdfNode) -> bool ! alloc {
+  let pos: i64 = pdf_dict_skip(b,at);
+  if pos < 0 || pos >= len(b) { return false; }
+  let mut next: i64 = -1;
+  if mode == 11 { return pdf_xref_word(b,pos,"<<"); }
+  if mode == 12 {
+    if b[pos] == 47 { node.unicode = pdf_unicode_name(b,pos,pdf_dict_name_end(b,pos)); }
+    return true;
+  }
+  if mode == 14 {
+    if b[pos] == 47 { node.encoding = pdf_encoding_name(b,pos,pdf_dict_name_end(b,pos)); }
+    return true;
+  }
+  if mode == 13 {
+    let stop: i64 = if b[pos] == 47 { pdf_dict_name_end(b,pos) } else { pdf_dict_uint(b,pos).next };
+    if stop <= pos || stop > len(b) || len(node.changes) > PDF_ARRAY_MAX-(stop-pos) { return false; }
+    arr_append(inout node.changes,b,pos,stop-pos);
+    return true;
+  }
+  if mode == 1 {
+    next = pdf_differences(b,pos,inout node.differences);
+    pdf_changes_keep(b,pos,next,inout node);
+  } else if mode == 2 || mode == 3 {
+    if b[pos] != 91 { return true; }
+    next = pdf_widths(b,pos,mode == 2,inout node.widths);
+  } else if mode == 4 {
+    next = pdf_cid_system(b,pos,inout node);
+  } else if mode == 5 {
+    next = pdf_descriptor(b,pos,inout node);
+  } else if mode == 6 {
+    if pdf_number_long(b,pos) { return false; }
+    let n: PdfReal = pdf_real(b,pos);
+    node.number = n.value;
+    next = n.next;
+  } else if mode == 7 || mode == 8 || mode == 9 {
+    let mut six: PdfAffine = pdf_glyph_space();
+    next = pdf_reals(b,pos,mode != 7,inout six);
+    if next > pos {
+      if mode == 7 { node.matrix = move six; }
+      else if mode == 8 {
+        node.bbox = f64_abs(six.d-six.b);
+        node.bbox_wide = f64_abs(six.c-six.a);
+      } else {
+        node.bbox_descriptor = f64_abs(six.d-six.b);
+        node.bbox_descriptor_wide = f64_abs(six.c-six.a);
+      }
+    }
+  } else if mode == 10 {
+    next = pdf_type3_procs(b,pos,inout node.procs);
+  } else if b[pos] == 47 {
+    next = pdf_dict_name_end(b,pos);
+    node.encoding = pdf_encoding_name(b,pos,next);
+  } else if !pdf_xref_word(b,pos,"<<") {
+    node.encoding = -1;
+    return true;
+  } else {
+    next = pdf_encoding_dict(b,pos,inout node);
+  }
+  if next <= pos || next > len(b) { return false; }
+  let end: i64 = pdf_dict_skip(b,next);
+  if plain { return pdf_dict_word(b,end,"endobj"); }
+  return end == len(b);
+}
+
+fn pdf_encoding_object(b: [u8], key: i64, mode: i64, inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return false; };
+  if row.slot == 0 {
+    let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+    let Some(header) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return false; };
+    if pdf_ref_number(header.id,header.generation) != key { return false; }
+    return pdf_encoding_body(b,header.next,true,mode,inout node);
+  }
+  let pos: i64 = pdf_cache_object(b,row.field,inout dir);
+  if pos < 0 || pos >= len(dir.objects) { return false; }
+  let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
+  let slot: i64 = i64(row.slot)-1;
+  if slot < 0 || slot >= len(obj.table.entries) { return false; }
+  let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
+  if r.id != row.id || r.begin < 0 || r.end <= r.begin { return false; }
+  if obj.base >= 0 {
+    if obj.base > len(b) || r.end > len(b)-obj.base { return false; }
+    return pdf_encoding_body(subview(b,obj.base+r.begin,obj.base+r.end),0,false,mode,inout node);
+  }
+  if r.end > len(obj.payload.bytes) { return false; }
+  return pdf_encoding_body(subview(obj.payload.bytes,r.begin,r.end),0,false,mode,inout node);
+}
+
+// A /ToUnicode written as a name: -2 for an identity map, -1 for another
+// known one, -3 for a name pdf.js cannot load.
+fn pdf_unicode_name(b: [u8], at: i64, end: i64) -> i64 {
+  let id: i64 = pdf_encoding_name(b,at,end);
+  return if id == 2 { -2 } else if id >= 34 { -1 } else { -3 };
+}
+
+// Read a /Differences array again with each reference in it replaced by the
+// number or name it leads to.
+fn pdf_resolve_changes(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  let old: [u8] = replace(inout node.changes,alloc(0,0));
+  if len(old) < 1 { return false; }
+  arr_push(inout node.changes,91);
+  let mut p: i64 = 1;
+  while p < len(old)
+    invariant 1 <= p && p <= len(old)
+    decreases len(old)-p
+  {
+    if stopped() || len(node.changes) > PDF_ARRAY_MAX/2 { return false; }
+    let pos: i64 = pdf_dict_skip(old,p);
+    if pos < p || pos >= len(old) { return false; }
+    if old[pos] == 93 { break; }
+    let r: PdfXrefNumber = pdf_reference(old,pos);
+    let mut next: i64 = r.next;
+    if r.value > 0 {
+      let paid: bool = pdf_area_spend(64,inout dir);
+      if !paid { return false; }
+      let read: bool = pdf_encoding_object(b,r.value,13,inout node,inout dir);
+      if !read { return false; }
+    } else {
+      next = pdf_dict_unknown(old,pos,pdf_dict_uint(old,pos));
+      if next <= pos || next > len(old) || len(node.changes) > PDF_ARRAY_MAX-(next-pos) { return false; }
+      arr_append(inout node.changes,old,pos,next-pos);
+    }
+    if next <= p || next > len(old) || len(node.changes) >= PDF_ARRAY_MAX { return false; }
+    arr_push(inout node.changes,32);
+    p = next;
+  }
+  if len(node.changes) >= PDF_ARRAY_MAX { return false; }
+  arr_push(inout node.changes,93);
+  let whole: [u8] = replace(inout node.changes,alloc(0,0));
+  return pdf_differences(whole,0,inout node.differences) > 0;
+}
+
+fn pdf_resolve_encoding(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  let key: i64 = node.encoding;
+  if key >= 65536 {
+    if !pdf_present(b,dir,key) { node.encoding = -1; }
+    else if !pdf_encoding_object(b,key,0,inout node,inout dir) { return false; }
+  }
+  // One slot is a deferred /Differences reference, two an invalid entry. The resolved
+  // table is either empty or directly indexed by the 256 source bytes.
+  if len(node.differences) == 1 {
+    let ref_key: i64 = node.differences[0];
+    if !pdf_encoding_object(b,ref_key,1,inout node,inout dir) { return false; }
+  }
+  let based: i64 = node.base_ref;
+  if based > 0 {
+    let read: bool = pdf_encoding_object(b,based,14,inout node,inout dir);
+    if !read && stopped() { return false; }
+  }
+  if len(node.differences) == 0 { return true; }
+  if len(node.differences) == 3 {
+    if !pdf_resolve_changes(b,inout node,inout dir) { return false; }
+  }
+  if len(node.differences) != 256 { return false; }
+  // A numbered name for its own code reads as the named base encoding does.
+  let named: bool = node.encoding == 1 || node.encoding == 4 || node.encoding == 5;
+  let mut changes: [i64] = replace(inout node.differences,alloc(0,0));
+  if len(changes) != 256 { return false; }
+  for i in 0..256
+    invariant len(changes) == 256
+  {
+    let marked: i64 = changes[i];
+    if marked < PDF_NUMBERED { continue; }
+    let cp: i64 = marked-PDF_NUMBERED;
+    changes[i] = if named && cp == i && pdf_base_char(cp,node.encoding) > 0 { 0 } else { cp };
+  }
+  node.differences = move changes;
+  return true;
+}
+
+// Widths may be one indirect array. An unreadable collection only loses the
+// Adobe fallback, because ToUnicode or a named CMap still decodes the font.
+// An unreadable descriptor fails the font only where its values are needed.
+fn pdf_resolve_descriptor(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> () ! alloc {
+  let descriptor: i64 = node.descriptor;
+  if descriptor >= 65536 {
+    node.descriptor = 0;
+    if node.subtype == 1 || node.subtype == 4 || node.subtype == 5 || node.subtype == 6 {
+      // A reference pdf.js cannot fetch reads as null: no descriptor.
+      let read: bool = pdf_encoding_object(b,descriptor,5,inout node,inout dir);
+      if !read {
+        node.descriptor = -1;
+        node.flags = 0;
+        node.missing = 0;
+        node.missing_fine = false;
+        node.embedded = false;
+        node.bbox_own = false;
+      }
+    }
+  }
+}
+
+fn pdf_resolve_width_refs(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  // A referenced width that is not a number stays skipped.
+  let refs: Vec<PdfBinding> = replace(inout node.widths.refs,vec_new::<PdfBinding>());
+  if len(refs) == 0 { return true; }
+  let old: Vec<f64> = replace(inout node.widths.reals,vec_new::<f64>());
+  let mut fresh: Vec<f64> = vec_new::<f64>();
+  // Where the first width read through each reference stands in fresh.
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  // refs are in the order their places were added to reals.
+  let mut r: i64 = 0;
+  for i in 0..len(old)
+    invariant 0 <= r && r <= len(refs)
+  {
+    if len(fresh) >= PDF_XREF_OBJECTS || (i%512 == 0 && stopped()) { return false; }
+    let mut value: f64 = vec_get::<f64>(old,i);
+    if r < len(refs) && vec_get::<PdfBinding>(refs,r).name == i {
+      let key: i64 = vec_get::<PdfBinding>(refs,r).face;
+      match map_get::<i64,i64>(seen,key) {
+        Some(at) => {
+          if at >= 0 && at < len(fresh) { value = vec_get::<f64>(fresh,at); }
+        }
+        None => {
+          if stopped() || len(seen) >= PDF_XREF_OBJECTS { return false; }
+          let read: bool = pdf_encoding_object(b,key,6,inout node,inout dir);
+          if read { value = node.number; }
+          seen = map_insert::<i64,i64>(move seen,key,if read { i } else { -1 });
+        }
+      }
+      r = r+1;
+    }
+    fresh = vec_push::<f64>(move fresh,value);
+  }
+  node.widths.reals = move fresh;
+  return true;
+}
+
+fn pdf_glyph_unit(m: PdfAffine) -> bool {
+  return m.a == 0.001 && m.b == 0.0 && m.c == 0.0 && m.d == 0.001 && m.e == 0.0 && m.f == 0.0;
+}
+
+// The streams of a CharProcs dictionary.
+fn pdf_type3_procs(b: [u8], at: i64, inout procs: Vec<i64>) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") { return key+2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= key || value < end || value >= len(b) { return -1; }
+    let r: PdfXrefNumber = pdf_reference(b,value);
+    let mut next: i64 = r.next;
+    if r.value > 0 && next > value {
+      if len(procs) >= 65536 { return -1; }
+      procs = vec_push::<i64>(move procs,r.value);
+    } else {
+      next = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+    }
+    if next <= value || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+struct PdfGlyphBox { present: bool, left: f64, bottom: f64, right: f64, top: f64 }
+
+fn pdf_glyph_point(x: f64, y: f64, inout area: PdfGlyphBox) -> () {
+  if !area.present {
+    area = PdfGlyphBox { present: true, left: x, bottom: y, right: x, top: y };
+    return;
+  }
+  if x < area.left { area.left = x; }
+  if y < area.bottom { area.bottom = y; }
+  if x > area.right { area.right = x; }
+  if y > area.top { area.top = y; }
+}
+
+fn pdf_curve_at(a: f64, c: f64, d: f64, e: f64, t: f64) -> f64 {
+  let u: f64 = 1.0-t;
+  return u*(u*(u*a+3.0*t*c)+3.0*t*t*d)+t*t*t*e;
+}
+
+// The ends of a curve and the places where x or y turns.
+fn pdf_glyph_curve(x: f64, y: f64, v: PdfAffine, inout area: PdfGlyphBox) -> () {
+  pdf_glyph_point(x,y,inout area);
+  pdf_glyph_point(v.e,v.f,inout area);
+  for axis in 0..2 {
+    let p: f64 = if axis == 0 { x } else { y };
+    let q: f64 = if axis == 0 { v.a } else { v.b };
+    let r: f64 = if axis == 0 { v.c } else { v.d };
+    let s: f64 = if axis == 0 { v.e } else { v.f };
+    let a: f64 = 3.0*(3.0*(q-r)-p+s);
+    let c: f64 = 6.0*(p-2.0*q+r);
+    let d: f64 = 3.0*(q-p);
+    let mut one: f64 = -1.0;
+    let mut two: f64 = -1.0;
+    if f64_abs(a) < 0.000000000001 {
+      if f64_abs(c) >= 0.000000000001 { one = (0.0-d)/c; }
+    } else {
+      let delta: f64 = c*c-4.0*d*a;
+      if delta >= 0.0 {
+        let root: f64 = f64_sqrt(delta);
+        one = (root-c)/(2.0*a);
+        two = (0.0-c-root)/(2.0*a);
+      }
+    }
+    if one > 0.0 && one < 1.0 {
+      pdf_glyph_point(pdf_curve_at(x,v.a,v.c,v.e,one),pdf_curve_at(y,v.b,v.d,v.f,one),inout area);
+    }
+    if two > 0.0 && two < 1.0 {
+      pdf_glyph_point(pdf_curve_at(x,v.a,v.c,v.e,two),pdf_curve_at(y,v.b,v.d,v.f,two),inout area);
+    }
+  }
+}
+
+fn pdf_no_glyph_box() -> PdfGlyphBox {
+  return PdfGlyphBox { present: false, left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 };
+}
+
+// The points pdf.js gives an image mask of a glyph: 0 for none, 2 when it has
+// an outline whatever its data are and 1 when the data tell.
+fn pdf_mask_sure(w: i64, h: i64) -> i64 {
+  if w < 1 || h < 1 || w > 1000 || h > 1000 { return 0; }
+  return if (w == 1 && h == 1) || (w+1)*(h+1) > 1000 { 1 } else { 2 };
+}
+
+fn pdf_mask_dot(v: [u8], w: i64, x: i64, y: i64, inverse: bool) -> bool {
+  if w < 1 || w > 1000 || x < 0 || x >= w || y < 0 || y > 1000 { return false; }
+  let at: i64 = y*((w+7)/8)+x/8;
+  if at >= len(v) { return false; }
+  let mut bits: i64 = v[at];
+  for _i in 0..7-x%8 { bits = bits/2; }
+  return (bits%2 == 0) != inverse;
+}
+
+// The corners of the outline, up to 1001.
+fn pdf_mask_corners(v: [u8], w: i64, h: i64, inverse: bool) -> i64 {
+  if h < 1 { return 0; }
+  let mut n: i64 = 0;
+  for side in 0..2
+    invariant 0 <= n && n <= 1001
+  {
+    let y: i64 = if side == 0 { 0 } else { h-1 };
+    let mut was: bool = false;
+    for x in 0..w
+      invariant 0 <= n && n <= 1001
+    {
+      if n > 1000 { return n; }
+      let now: bool = pdf_mask_dot(v,w,x,y,inverse);
+      if now != was { n = n+1; }
+      was = now;
+    }
+    if was && n <= 1000 { n = n+1; }
+  }
+  for y in 1..h
+    invariant 0 <= n && n <= 1001
+  {
+    if y%64 == 0 && stopped() { return n; }
+    let mut cur: bool = pdf_mask_dot(v,w,0,y,inverse);
+    let mut prev: bool = pdf_mask_dot(v,w,0,y-1,inverse);
+    if cur != prev && n <= 1000 { n = n+1; }
+    for x in 1..w
+      invariant 0 <= n && n <= 1001
+    {
+      if n > 1000 { return n; }
+      let below: bool = pdf_mask_dot(v,w,x,y,inverse);
+      let above: bool = pdf_mask_dot(v,w,x,y-1,inverse);
+      // A point is where the four dots around it are not all alike and not
+      // two halves.
+      if !((cur == prev && below == above) || (cur == below && prev == above)) { n = n+1; }
+      cur = below;
+      prev = above;
+    }
+    if cur != prev && n <= 1000 { n = n+1; }
+  }
+  return n;
+}
+
+fn pdf_mask_inverse(v: [u8], at: i64) -> bool {
+  let start: i64 = pdf_dict_skip(v,at);
+  if start < 0 || start >= len(v) || v[start] != 91 { return false; }
+  let r: PdfReal = pdf_real(v,pdf_dict_skip(v,start+1));
+  return r.next > start && r.value > 0.0;
+}
+
+// Whether a mask of w by h has an outline in pdf.js. Data the reader cannot
+// decode are taken to have one.
+fn pdf_mask_box(b: [u8], d: PdfDictionary, inline: bool, w: i64, h: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if w < 1 || h < 1 || w > 1000 || h > 1000 { return false; }
+  let mut inverse: bool = false;
+  if len(d.decode_bytes) > 0 { inverse = pdf_mask_inverse(d.decode_bytes,0); }
+  else if d.decode >= 0 { inverse = pdf_mask_inverse(b,d.decode); }
+  let scan: bool = d.filter == 4 || d.filter == 5;
+  let n: i64 = if inline { d.length } else if scan { pdf_encoded_size(b,dir,d) } else { pdf_text_size(b,dir,d) };
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return true; }
+  let size: i64 = h*((w+7)/8);
+  let more: bool = pdf_area_spend(8*size+n,inout dir);
+  if !more { return true; }
+  let mut v: [u8] = alloc(0,0);
+  if scan {
+    let mut caches: PdfJbCaches = PdfJbCaches { first: pdf_jb_cache(), second: pdf_jb_cache(), recent: false };
+    let Some(found) = pdf_base_pixels(inout caches,b,d,n,16777216,true) else { return true; };
+    let mut pixels: PdfPixels = move found;
+    v = replace(inout pixels.bytes,alloc(0,0));
+  } else if d.filter == 0 {
+    arr_append(inout v,b,p,if n < size { n } else { size });
+  } else if d.filter == 1 || d.chain > 0 {
+    let cap: i64 = if dir.areas < 16777216 { dir.areas } else { 16777216 };
+    let mut spare: i64 = dir.areas;
+    let Some(decoded) = pdf_stream_content(b,d,subview(b,p,p+n),cap,inout spare) else {
+      dir.areas = if spare > cap && cap >= 0 { spare-cap } else { 0 };
+      return true;
+    };
+    dir.areas = spare;
+    let mut stream: PdfInflated = move decoded;
+    v = replace(inout stream.bytes,alloc(0,0));
+  } else {
+    return true;
+  }
+  if w == 1 && h == 1 { return inverse != (len(v) == 0 || v[0] >= 128); }
+  return pdf_mask_corners(v,w,h,inverse) <= 1000;
+}
+
+// Whether pdf.js takes the value at the given place as true.
+fn pdf_mask_word(v: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(v) || pdf_dict_word(v,at,"false") || pdf_dict_word(v,at,"null") { return false; }
+  let r: PdfReal = pdf_real(v,at);
+  if r.next > at { return r.value != 0.0; }
+  return (v[at] != 40 && (v[at] != 60 || pdf_xref_word(v,at,"<<"))) || !pdf_free_empty(v,at);
+}
+
+fn pdf_mask_on(b: [u8], at: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  if key.value <= 0 { return pdf_mask_word(b,at); }
+  let Some(v) = pdf_image_keyed(b,key.value,inout dir) else { return false; };
+  return pdf_mask_word(v,0);
+}
+
+// Ten digits, or 0 below it.
+fn pdf_inline_number(n: i64, inout out: [u8]) -> () ! alloc {
+  let mut place: i64 = 1000000000;
+  while place > 0
+    invariant 0 <= place && place <= 1000000000
+    decreases place
+  {
+    arr_push(inout out,48+(if n > 0 { n/place%10 } else { 0 }));
+    place = place/10;
+  }
+}
+
+// Copy one direct value of an inline image under the name an image object
+// has for it.
+fn pdf_inline_field(b: [u8], at: i64, name: str, inout out: [u8]) -> () ! alloc {
+  let next: i64 = pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+  if at < 0 || next <= at || next > len(b) { return; }
+  pdf_inline_put(name,inout out);
+  if len(out)+(next-at) > 1099511627776 { return; }
+  arr_append(inout out,b,at,next-at);
+  pdf_inline_put(" ",inout out);
+}
+
+// What stands for an inline image of a glyph before its EI: "[/. w h]" for a
+// mask with an outline, "[/. 0 0]" for an image without and "[/.]" for one
+// pdf.js does not draw.
+fn pdf_glyph_picture(b: [u8], d: PdfInline, inout dir: PdfDirectory, inout out: [u8]) -> () ! alloc {
+  let wide: PdfReal = pdf_real(b,pdf_inline_place(d,0));
+  let high: PdfReal = pdf_real(b,pdf_inline_place(d,2));
+  if wide.next < 0 || high.next < 0 || wide.value == 0.0 || high.value == 0.0 {
+    pdf_inline_put("[/.]",inout out);
+    return;
+  }
+  let w: i64 = pdf_dict_uint(b,pdf_inline_place(d,0)).value;
+  let h: i64 = pdf_dict_uint(b,pdf_inline_place(d,2)).value;
+  let sure: i64 = if pdf_mask_word(b,pdf_inline_place(d,4)) { pdf_mask_sure(w,h) } else { 0 };
+  let mut boxed: bool = sure > 0;
+  if sure == 1 && d.data >= 0 && d.data < d.stop && d.stop <= len(b) {
+    let more: bool = pdf_area_spend(256+d.stop-d.data,inout dir);
+    if more {
+      let mut text: [u8] = alloc(0,0);
+      pdf_inline_put("1 0 obj<</Type/XObject/Subtype/Image/BitsPerComponent 1/ColorSpace/DeviceGray/Width ",inout text);
+      pdf_inline_number(w,inout text);
+      pdf_inline_put("/Height ",inout text);
+      pdf_inline_number(h,inout text);
+      pdf_inline_field(b,pdf_inline_place(d,6),"/Decode ",inout text);
+      pdf_inline_field(b,pdf_inline_place(d,8),"/Filter ",inout text);
+      pdf_inline_field(b,pdf_inline_place(d,10),"/DecodeParms ",inout text);
+      pdf_inline_put("/Length ",inout text);
+      pdf_inline_number(d.stop-d.data-1,inout text);
+      pdf_inline_put(">>stream\n",inout text);
+      if len(text)+len(b) <= 1099511627776 { arr_append(inout text,b,d.data+1,d.stop-d.data-1); }
+      pdf_inline_put("\nendstream\nendobj ",inout text);
+      match pdf_dictionary(text,0) {
+        Some(image) => {
+          let found: bool = pdf_mask_box(text,image,true,w,h,inout dir);
+          boxed = found;
+        }
+        None => {}
+      }
+    }
+  }
+  pdf_inline_put("[/. ",inout out);
+  pdf_inline_number(if boxed { w } else { 0 },inout out);
+  pdf_inline_put(" ",inout out);
+  pdf_inline_number(if boxed { h } else { 0 },inout out);
+  pdf_inline_put("]",inout out);
+}
+
+// An image a glyph draws by name: -3 without an outline, or its size.
+fn pdf_type3_image(b: [u8], inout d: PdfDictionary, inout dir: PdfDirectory) -> i64 ! alloc {
+  let on: bool = pdf_mask_on(b,d.mask_at,inout dir);
+  if !on { return -3; }
+  pdf_image_values(b,inout dir,inout d);
+  d.bits = 1;
+  d.colorspace = 1;
+  let w: i64 = d.image_width;
+  let h: i64 = d.image_height;
+  let sure: i64 = pdf_mask_sure(w,h);
+  if sure == 0 || w < 0 || w > 1000 || h < 0 || h > 1000 { return -3; }
+  if sure == 1 {
+    let boxed: bool = pdf_mask_box(b,d,false,w,h,inout dir);
+    if !boxed { return -3; }
+  }
+  return 0-(1048576+w*1024+h);
+}
+
+fn pdf_type3_stencil(w: i64, h: i64, inout g: PdfGlyphRun) -> () {
+  if g.stage != 1 || w <= 0 || h <= 0 || w > 1000 || h > 1000 { return; }
+  pdf_glyph_point(0.0,0.0,inout g.area);
+  pdf_glyph_point(f64(w),f64(h),inout g.area);
+}
+
+// Keep the color spaces, shadings and graphics states of a resource map as
+// they are written.
+fn pdf_paint_keep(b: [u8], key: i64, end: i64, value: i64, next: i64, inout paints: [u8]) -> () ! alloc {
+  if key < 0 || end < key || value < 0 || next <= value || next > len(b) { return; }
+  let space: bool = pdf_dict_name(b,key,end,"ColorSpace");
+  let state: bool = pdf_dict_name(b,key,end,"ExtGState");
+  let tile: bool = pdf_dict_name(b,key,end,"Pattern");
+  if !space && !state && !tile && !pdf_dict_name(b,key,end,"Shading") { return; }
+  // States that are too long to keep count as sound.
+  if state && (next-value > 65536 || len(paints) > 65536) { return; }
+  if len(paints) == 0 { pdf_inline_put("<<",inout paints); }
+  if tile && (next-value > 65536 || len(paints) > 65536-(next-value)) {
+    // A string stands for patterns that are too long to keep.
+    if len(paints) <= 65536 { pdf_inline_put("/Pattern () ",inout paints); }
+    return;
+  }
+  if next-value > 65536 || len(paints) > 65536 {
+    // Too long to keep. A zero byte stands for what is not known.
+    paints = alloc(1,0);
+    return;
+  }
+  if len(paints) == 0 || paints[0] == 0 { return; }
+  pdf_inline_put(if space { "/ColorSpace " } else if state { "/ExtGState " } else if tile { "/Pattern " } else { "/Shading " },inout paints);
+  if len(paints)+(next-value) > 1099511627776 { return; }
+  arr_append(inout paints,b,value,next-value);
+  pdf_inline_put(" ",inout paints);
+}
+
+// Where the value of a name is in the dictionary v starts with, the last of
+// two equal names: by its packed name id, or by word when id is 0. -1 without
+// one and -2 where v is cut short.
+fn pdf_paint_entry(v: [u8], id: i64, word: str) -> i64 {
+  if len(v) == 0 { return -1; }
+  if len(v) < 2 || !pdf_xref_word(v,0,"<<") { return -2; }
+  let mut p: i64 = 2;
+  let mut found: i64 = -1;
+  while p < len(v)
+    invariant 2 <= p && p <= len(v)
+    decreases len(v)-p
+  {
+    if stopped() { return -2; }
+    let key: i64 = pdf_dict_skip(v,p);
+    if key < p { return -2; }
+    if key >= len(v) { break; }
+    if pdf_xref_word(v,key,">>") { return found; }
+    let end: i64 = pdf_dict_name_end(v,key);
+    let value: i64 = pdf_dict_skip(v,end);
+    if end <= key || value < end || value > len(v) { return -2; }
+    let next: i64 = if pdf_dict_word(v,value,"null") { value+4 } else { pdf_dict_unknown(v,value,pdf_dict_uint(v,value)) };
+    if next <= value || next > len(v) { return -2; }
+    if (id > 0 && pdf_font_name(v,key,end) == id) || (id == 0 && pdf_dict_name(v,key,end,word)) { found = value; }
+    p = next;
+  }
+  return if len(v) == 4096 { -2 } else { found };
+}
+
+// The nth value of the array v starts with, -1 and -2 as above.
+fn pdf_paint_item(v: [u8], n: i64) -> i64 ! alloc {
+  if len(v) == 0 || v[0] != 91 { return -1; }
+  let mut p: i64 = 1;
+  let mut i: i64 = 0;
+  while p < len(v)
+    invariant 1 <= p && p <= len(v) && 0 <= i && i <= p
+    decreases len(v)-p
+  {
+    if stopped() { return -2; }
+    let value: i64 = pdf_dict_skip(v,p);
+    if value < p || value >= len(v) { return -2; }
+    if v[value] == 93 { return -1; }
+    if i == n { return value; }
+    let number: PdfReal = pdf_real(v,value);
+    let whole: PdfXrefNumber = pdf_reference(v,value);
+    let mut next: i64 = if whole.value > 0 { whole.next } else { number.next };
+    if next <= value { next = if pdf_dict_word(v,value,"null") { value+4 } else { pdf_free_operand(v,value) }; }
+    if next <= value || next > len(v) { return -2; }
+    i = i+1;
+    p = next;
+  }
+  return -2;
+}
+
+// The value at a place of v with its reference followed: None for null or
+// nothing, and no bytes for one that is not known.
+fn pdf_paint_value(b: [u8], v: [u8], at: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  if at == -2 { return Some(move out); }
+  if at < 0 || at >= len(v) || pdf_dict_word(v,at,"null") { return None; }
+  let more: bool = pdf_area_spend(1024,inout dir);
+  if !more { return Some(move out); }
+  let key: PdfXrefNumber = pdf_reference(v,at);
+  if key.value > 0 {
+    let Some(held) = pdf_image_keyed(b,key.value,inout dir) else { return None; };
+    if pdf_dict_word(held,0,"null") { return None; }
+    return Some(move held);
+  }
+  let number: PdfReal = pdf_real(v,at);
+  let mut end: i64 = number.next;
+  if end <= at { end = if pdf_dict_word(v,at,"true") { at+4 } else if pdf_dict_word(v,at,"false") { at+5 } else { pdf_free_operand(v,at) }; }
+  if end <= at || end > len(v) { return Some(move out); }
+  let paid: bool = pdf_area_spend(end-at,inout dir);
+  if paid { arr_append(inout out,v,at,end-at); }
+  return Some(move out);
+}
+
+fn pdf_paint_get(b: [u8], v: [u8], word: str, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  return pdf_paint_value(b,v,pdf_paint_entry(v,0,word),inout dir);
+}
+
+// Whether the copy of an object is a stream.
+fn pdf_paint_stream(v: [u8]) -> bool ! alloc {
+  if !pdf_xref_word(v,0,"<<") { return false; }
+  let end: i64 = pdf_free_operand(v,0);
+  if end <= 0 { return len(v) == 4096; }
+  let word: i64 = pdf_dict_skip(v,end);
+  return (word >= 0 && pdf_xref_word(v,word,"stream")) || (len(v) == 4096 && word >= len(v)-6);
+}
+
+fn pdf_paint_array(b: [u8], v: [u8], word: str, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(list) = pdf_paint_get(b,v,word,inout dir) else { return false; };
+  return len(list) == 0 || list[0] == 91;
+}
+
+// Whether v starts with an array of n numbers.
+fn pdf_paint_numbers(b: [u8], v: [u8], n: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if len(v) == 0 { return true; }
+  if v[0] != 91 { return false; }
+  for i in 0..n {
+    let Some(item) = pdf_paint_value(b,v,pdf_paint_item(v,i),inout dir) else { return false; };
+    if len(item) > 0 && pdf_operand_shape(item,0) != 0 { return false; }
+  }
+  return pdf_paint_item(v,n) < 0;
+}
+
+// Whether a function of this kind has what pdf.js asks of it before it is used.
+fn pdf_function_known(b: [u8], f: [u8], code: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  let sampled: bool = code == 0 || code == 4;
+  if !sampled && code != 3 { return false; }
+  if sampled && !pdf_paint_stream(f) { return false; }
+  let domain: bool = pdf_paint_array(b,f,"Domain",inout dir);
+  if !domain { return false; }
+  if sampled {
+    let range: bool = pdf_paint_array(b,f,"Range",inout dir);
+    if !range { return false; }
+  }
+  if code == 0 {
+    let size: bool = pdf_paint_array(b,f,"Size",inout dir);
+    if !size { return false; }
+  }
+  return true;
+}
+
+// The functions of a stitching one, then those of the queue from p on.
+fn pdf_function_joined(list: [u8], end: i64, queue: [u8], p: i64) -> [u8] ! alloc {
+  let mut both: [u8] = alloc(0,0);
+  if end < 2 || end > len(list) { return move both; }
+  arr_append(inout both,list,1,end-2);
+  // The end of the first array, if any, is not before these.
+  arr_push(inout both,32);
+  arr_push(inout both,32);
+  if p < 0 || p > len(queue) || len(both)+len(queue) > 1099511627776 { return move both; }
+  arr_append(inout both,queue,p,len(queue)-p);
+  return move both;
+}
+
+// Whether pdf.js can build the function v holds, or with array the functions
+// of an array. Those still to look at wait in queue.
+fn pdf_function_sound(b: [u8], v: [u8], array: bool, inout dir: PdfDirectory) -> bool ! alloc {
+  let mut queue: [u8] = alloc(0,0);
+  if len(v) == 0 { return true; }
+  if v[0] == 91 {
+    if !array { return false; }
+    arr_append(inout queue,v,1,len(v)-1);
+  } else {
+    arr_append(inout queue,v,0,len(v));
+  }
+  let mut p: i64 = 0;
+  let mut first: bool = v[0] != 91;
+  for _step in 0..4096
+    invariant 0 <= p
+  {
+    let at: i64 = pdf_dict_skip(queue,p);
+    if at < p || at >= len(queue) { return true; }
+    if queue[at] == 93 || dir.areas <= 0 || stopped() { return true; }
+    let mut f: [u8] = alloc(0,0);
+    if first {
+      arr_append(inout f,v,0,len(v));
+      p = len(queue);
+    } else {
+      let key: PdfXrefNumber = pdf_reference(queue,at);
+      let next: i64 = if key.value > 0 { key.next } else { pdf_free_operand(queue,at) };
+      let Some(held) = pdf_paint_value(b,queue,at,inout dir) else { return false; };
+      f = move held;
+      // A number or a word is no function.
+      if next <= at { return len(f) == 0; }
+      p = next;
+    }
+    first = false;
+    if len(f) == 0 { continue; }
+    if !pdf_xref_word(f,0,"<<") { return false; }
+    let Some(kind) = pdf_paint_get(b,f,"FunctionType",inout dir) else { return false; };
+    if len(kind) == 0 { continue; }
+    let code: i64 = pdf_dict_uint(kind,0).value;
+    if code == 2 { continue; }
+    let known: bool = pdf_function_known(b,f,code,inout dir);
+    if !known { return false; }
+    if code == 3 {
+      let Some(ends) = pdf_paint_get(b,f,"Domain",inout dir) else { return false; };
+      if len(ends) > 0 && (pdf_paint_item(ends,1) == -1 || pdf_paint_item(ends,2) >= 0) { return false; }
+      let Some(list) = pdf_paint_get(b,f,"Functions",inout dir) else { return false; };
+      if len(list) == 0 { continue; }
+      if list[0] != 91 { return false; }
+      let end: i64 = pdf_free_operand(list,0);
+      if end <= 1 || end > len(list) || len(queue) > 262144 { continue; }
+      let both: [u8] = pdf_function_joined(list,end,queue,p);
+      queue = move both;
+      p = 0;
+    }
+  }
+  return true;
+}
+
+// A name pdf.js knows as a color space without looking it up.
+fn pdf_space_own(v: [u8], at: i64) -> bool {
+  let end: i64 = pdf_dict_name_end(v,at);
+  return pdf_dict_name(v,at,end,"G") || pdf_dict_name(v,at,end,"DeviceGray") || pdf_dict_name(v,at,end,"RGB") ||
+    pdf_dict_name(v,at,end,"DeviceRGB") || pdf_dict_name(v,at,end,"DeviceRGBA") || pdf_dict_name(v,at,end,"CMYK") ||
+    pdf_dict_name(v,at,end,"DeviceCMYK") || pdf_dict_name(v,at,end,"Pattern");
+}
+
+// Whether CalGray, CalRGB and Lab have a white point pdf.js takes.
+fn pdf_space_white(b: [u8], space: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(params) = pdf_paint_value(b,space,pdf_paint_item(space,1),inout dir) else { return false; };
+  if len(params) == 0 { return true; }
+  if !pdf_xref_word(params,0,"<<") { return false; }
+  let Some(point) = pdf_paint_get(b,params,"WhitePoint",inout dir) else { return false; };
+  if len(point) == 0 { return true; }
+  for i in 0..3 {
+    let Some(item) = pdf_paint_value(b,point,pdf_paint_item(point,i),inout dir) else {
+      if i == 1 { return false; }
+      continue;
+    };
+    if len(item) == 0 { continue; }
+    let value: f64 = pdf_operand_value(item,0);
+    if (i == 1 && (value != 1.0 || pdf_operand_shape(item,0) != 0)) || (i != 1 && value < 0.0) { return false; }
+  }
+  return true;
+}
+
+// Whether pdf.js reads a color space without an error. A space can stand on
+// another one, which start becomes in turn.
+fn pdf_space_sound(b: [u8], paints: [u8], start: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  let mut cur: [u8] = alloc(0,0);
+  arr_append(inout cur,start,0,len(start));
+  for _step in 0..16 {
+    if stopped() || dir.areas <= 0 || len(cur) == 0 { return true; }
+    if cur[0] == 47 {
+      if pdf_space_own(cur,0) { return true; }
+      let Some(map) = pdf_paint_get(b,paints,"ColorSpace",inout dir) else { return true; };
+      if len(map) == 0 || !pdf_xref_word(map,0,"<<") { return true; }
+      let id: i64 = pdf_font_name(cur,0,pdf_dict_name_end(cur,0));
+      if id <= 0 { return true; }
+      let Some(named) = pdf_paint_value(b,map,pdf_paint_entry(map,id,""),inout dir) else { return true; };
+      cur = move named;
+      continue;
+    }
+    if cur[0] != 91 { return true; }
+    let Some(kind) = pdf_paint_value(b,cur,pdf_paint_item(cur,0),inout dir) else { return false; };
+    if len(kind) == 0 || kind[0] != 47 { return true; }
+    let end: i64 = pdf_dict_name_end(kind,0);
+    if pdf_dict_name(kind,0,end,"CalGray") || pdf_dict_name(kind,0,end,"CalRGB") || pdf_dict_name(kind,0,end,"Lab") {
+      return pdf_space_white(b,cur,inout dir);
+    }
+    let mut base: i64 = 1;
+    if pdf_dict_name(kind,0,end,"ICCBased") {
+      let Some(profile) = pdf_paint_value(b,cur,pdf_paint_item(cur,1),inout dir) else { return false; };
+      return len(profile) == 0 || pdf_paint_stream(profile);
+    } else if pdf_dict_name(kind,0,end,"I") || pdf_dict_name(kind,0,end,"Indexed") {
+      let Some(lookup) = pdf_paint_value(b,cur,pdf_paint_item(cur,3),inout dir) else { return false; };
+      if len(lookup) > 0 && pdf_operand_shape(lookup,0) != 40 && !pdf_paint_stream(lookup) { return false; }
+    } else if pdf_dict_name(kind,0,end,"Separation") || pdf_dict_name(kind,0,end,"DeviceN") {
+      let Some(tint) = pdf_paint_value(b,cur,pdf_paint_item(cur,3),inout dir) else { return false; };
+      let sound: bool = pdf_function_sound(b,tint,false,inout dir);
+      if !sound { return false; }
+      base = 2;
+    } else if !pdf_dict_name(kind,0,end,"Pattern") {
+      return true;
+    }
+    let Some(under) = pdf_paint_value(b,cur,pdf_paint_item(cur,base),inout dir) else { return true; };
+    cur = move under;
+  }
+  return false;
+}
+
+// Whether a color space pdf.js reads is Pattern, whose colors are names.
+fn pdf_space_tiled(b: [u8], paints: [u8], start: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  let mut cur: [u8] = alloc(0,0);
+  arr_append(inout cur,start,0,len(start));
+  for _step in 0..16 {
+    if stopped() || dir.areas <= 0 || len(cur) == 0 { return false; }
+    if cur[0] == 91 {
+      let Some(kind) = pdf_paint_value(b,cur,pdf_paint_item(cur,0),inout dir) else { return false; };
+      return pdf_dict_name(kind,0,pdf_dict_name_end(kind,0),"Pattern");
+    }
+    if cur[0] != 47 { return false; }
+    let end: i64 = pdf_dict_name_end(cur,0);
+    if pdf_space_own(cur,0) { return pdf_dict_name(cur,0,end,"Pattern"); }
+    let id: i64 = pdf_font_name(cur,0,end);
+    if id <= 0 { return false; }
+    let Some(map) = pdf_paint_get(b,paints,"ColorSpace",inout dir) else { return false; };
+    let Some(named) = pdf_paint_value(b,map,pdf_paint_entry(map,id,""),inout dir) else { return false; };
+    cur = move named;
+  }
+  return false;
+}
+
+// The mesh data of a shading start with a flag pdf.js knows.
+fn pdf_mesh_sound(b: [u8], key: i64, bits: i64, most: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return true; };
+  if row.slot != 0 || bits < 1 || bits > 8 { return true; }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else { return true; };
+  let n: i64 = pdf_text_size(b,dir,d);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return true; }
+  let mut flag: i64 = -1;
+  if d.filter == 0 {
+    if n == 0 || p >= len(b) { return true; }
+    flag = b[p];
+  } else {
+    let cap: i64 = if dir.areas < 16777216 { dir.areas } else { 16777216 };
+    let mut spare: i64 = dir.areas;
+    let Some(decoded) = pdf_stream_content(b,d,subview(b,p,p+n),cap,inout spare) else {
+      dir.areas = if spare > cap && cap >= 0 { spare-cap } else { 0 };
+      return true;
+    };
+    dir.areas = spare;
+    if len(decoded.bytes) == 0 { return true; }
+    flag = decoded.bytes[0];
+  }
+  for _i in 0..8-bits { flag = flag/2; }
+  return flag <= most;
+}
+
+// Whether pdf.js draws the shading a name stands for.
+fn pdf_shade_sound(b: [u8], paints: [u8], name: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  let id: i64 = pdf_font_name(name,0,pdf_dict_name_end(name,0));
+  if id <= 0 { return false; }
+  let Some(map) = pdf_paint_get(b,paints,"Shading",inout dir) else { return false; };
+  if len(map) == 0 { return true; }
+  if !pdf_xref_word(map,0,"<<") { return false; }
+  let at: i64 = pdf_paint_entry(map,id,"");
+  let Some(v) = pdf_paint_value(b,map,at,inout dir) else { return false; };
+  return pdf_shade_known(b,paints,v,pdf_reference(map,if at >= 0 { at } else { 0 }).value,inout dir);
+}
+
+// The same for the copy v of a shading, which is object key.
+fn pdf_shade_known(b: [u8], paints: [u8], v: [u8], key: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  if len(v) == 0 { return true; }
+  if !pdf_xref_word(v,0,"<<") { return false; }
+  let Some(kind) = pdf_paint_get(b,v,"ShadingType",inout dir) else { return false; };
+  if len(kind) == 0 { return true; }
+  let code: i64 = pdf_dict_uint(kind,0).value;
+  if code < 1 || code > 7 || (code > 3 && !pdf_paint_stream(v)) { return false; }
+  if code == 2 || code == 3 {
+    let Some(coords) = pdf_paint_get(b,v,"Coords",inout dir) else { return false; };
+    let numbers: bool = pdf_paint_numbers(b,coords,if code == 2 { 4 } else { 6 },inout dir);
+    if !numbers { return false; }
+  }
+  let short: i64 = pdf_paint_entry(v,0,"CS");
+  let from: i64 = if short >= 0 && !pdf_dict_word(v,short,"null") { short } else { pdf_paint_entry(v,0,"ColorSpace") };
+  match pdf_paint_value(b,v,from,inout dir) {
+    Some(space) => {
+      let sound: bool = pdf_space_sound(b,paints,space,inout dir);
+      if !sound { return false; }
+    }
+    None => {}
+  }
+  match pdf_paint_get(b,v,"Function",inout dir) {
+    Some(f) => {
+      let sound: bool = pdf_function_sound(b,f,true,inout dir);
+      if !sound { return false; }
+    }
+    None => { if code < 4 { return false; } }
+  }
+  if code == 5 {
+    let Some(row) = pdf_paint_get(b,v,"VerticesPerRow",inout dir) else { return false; };
+    return len(row) == 0 || pdf_real(row,0).value >= 2.0;
+  }
+  if code < 4 { return true; }
+  let Some(flag) = pdf_paint_get(b,v,"BitsPerFlag",inout dir) else { return true; };
+  return pdf_mesh_sound(b,key,pdf_dict_uint(flag,0).value,if code == 4 { 2 } else { 3 },inout dir);
+}
+
+// Whether v has a number under word.
+fn pdf_paint_number(b: [u8], v: [u8], word: str, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(item) = pdf_paint_get(b,v,word,inout dir) else { return false; };
+  return len(item) == 0 || pdf_operand_shape(item,0) == 0;
+}
+
+// Whether pdf.js finds the pattern a name stands for and can use it: 0 for no,
+// 1 for yes, and 16 and the number of a tile whose drawing is still to be read.
+fn pdf_tile_sound(b: [u8], paints: [u8], name: [u8], inout dir: PdfDirectory) -> i64 ! alloc {
+  let id: i64 = pdf_font_name(name,0,pdf_dict_name_end(name,0));
+  if id <= 0 { return 0; }
+  let Some(map) = pdf_paint_get(b,paints,"Pattern",inout dir) else { return 0; };
+  if len(map) == 0 || map[0] == 40 { return 1; }
+  if !pdf_xref_word(map,0,"<<") { return 0; }
+  let place: i64 = pdf_paint_entry(map,id,"");
+  let Some(v) = pdf_paint_value(b,map,place,inout dir) else { return 0; };
+  if len(v) == 0 { return 1; }
+  if !pdf_xref_word(v,0,"<<") { return 0; }
+  let Some(kind) = pdf_paint_get(b,v,"PatternType",inout dir) else { return 0; };
+  if len(kind) == 0 { return 1; }
+  if pdf_operand_shape(kind,0) != 0 { return 0; }
+  let code: f64 = pdf_real(kind,0).value;
+  if code == 2.0 {
+    let at: i64 = pdf_paint_entry(v,0,"Shading");
+    let Some(shade) = pdf_paint_value(b,v,at,inout dir) else { return 0; };
+    let shaded: bool = pdf_shade_known(b,paints,shade,pdf_reference(v,if at >= 0 { at } else { 0 }).value,inout dir);
+    return if shaded { 1 } else { 0 };
+  }
+  if code != 1.0 || !pdf_paint_stream(v) { return 0; }
+  let Some(area) = pdf_paint_get(b,v,"BBox",inout dir) else { return 0; };
+  let sides: bool = pdf_paint_numbers(b,area,4,inout dir);
+  let wide: bool = pdf_paint_number(b,v,"XStep",inout dir);
+  let high: bool = pdf_paint_number(b,v,"YStep",inout dir);
+  let paint: bool = pdf_paint_number(b,v,"PaintType",inout dir);
+  let tiling: bool = pdf_paint_number(b,v,"TilingType",inout dir);
+  if !sides || !wide || !high || !paint || !tiling { return 0; }
+  let key: i64 = pdf_reference(map,if place >= 0 { place } else { 0 }).value;
+  return if key > 0 && key < 549755813888 { 16+key } else { 1 };
+}
+
+// Whether pdf.js reads the soft mask of the state with a name id. One without
+// a kind or a group to draw is an error.
+fn pdf_state_sound(b: [u8], paints: [u8], id: i64, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(map) = pdf_paint_get(b,paints,"ExtGState",inout dir) else { return true; };
+  if len(map) == 0 || id <= 0 { return true; }
+  let Some(state) = pdf_paint_value(b,map,pdf_paint_entry(map,id,""),inout dir) else { return true; };
+  if len(state) == 0 { return true; }
+  let Some(mask) = pdf_paint_get(b,state,"SMask",inout dir) else { return true; };
+  if !pdf_xref_word(mask,0,"<<") { return true; }
+  let Some(_kind) = pdf_paint_get(b,mask,"S",inout dir) else { return false; };
+  let Some(group) = pdf_paint_get(b,mask,"G",inout dir) else { return false; };
+  return len(group) == 0 || pdf_paint_stream(group);
+}
+
+// Whether every one of the operands is a number.
+fn pdf_operands_real(b: [u8], at: Vec<i64>) -> bool {
+  for i in 0..len(at) {
+    if pdf_operand_shape(b,vec_get::<i64>(at,i)) != 0 { return false; }
+  }
+  return true;
+}
+
+// Whether pdf.js passes over an operator before d0 or d1 as if it was not
+// there, so that the glyph can still have an area.
+fn pdf_type3_idle(b: [u8], op: i64, at: Vec<i64>) -> bool {
+  if op == 19792 || op == 17488 || op == 16984 || op == 17752 || op == 4541763 { return true; }
+  if op == 21315 || op == 29539 { return len(at) == 0 || !pdf_operands_real(b,at); }
+  if op == 103 || op == 71 || op == 107 || op == 75 || op == 29287 || op == 21063 || op == 119 { return !pdf_operands_real(b,at); }
+  if op == 100 {
+    return len(at) < 2 || pdf_operand_shape(b,vec_get::<i64>(at,0)) != 91 || pdf_operand_shape(b,vec_get::<i64>(at,1)) != 0;
+  }
+  let own: bool = op == 26483 || op == 17519 || op == 21606 || op == 21610 || op == 21578 || op == 39 || op == 34 ||
+    op == 7562094 || op == 5456718 || op == 29544 || op == 4342851;
+  if own { return false; }
+  for i in 0..len(at) {
+    if pdf_operand_shape(b,vec_get::<i64>(at,i)) == 1 { return true; }
+  }
+  return false;
+}
+
+// One glyph of a Type3 font whose own area has the given size. area is what
+// pdf.js adds to the area of the font: the d1 area when that size is 0 or ten
+// times smaller, and the painted paths of a d0 glyph when it is 0. Paths keep
+// the units of the stream they are in, no matrix is applied. stage is 0
+// before the first operator, 1 while paths count and 2 once area is settled.
+// state tells what is handed back: 0 the name of a Do, 1 that of a gs, and 2
+// a color space, 3 a shading, 4 a color space for strokes or 5 a pattern,
+// which value holds.
+// ink is what a color is in the space in use, for fills and 3 times that for
+// strokes: 0 before any space is set, 1 numbers and 2 the name of a pattern.
+// depth counts q, spots keeps the point of each one, and font is the depth of
+// the first Tf still in effect.
+struct PdfGlyphRun {
+  size: f64, stage: i64, area: PdfGlyphBox, x: f64, y: f64, drawn: bool, path: PdfGlyphBox,
+  depth: i64, spots: Vec<f64>, font: i64, spare: PdfOperands, next: i64, state: i64, value: [u8],
+  ink: i64
+}
+
+// A glyph or form stream being read. scope is the form whose objects name its
+// drawings, -1 for those of the font.
+struct PdfGlyphPart { key: i64, base: i64, length: i64, payload: PdfInflated, scope: i64 }
+
+// A form is read once however often glyphs draw it. index gives its place in
+// list, -1 for one that is an error in pdf.js, -3 for one without paths and
+// -1048576 and below for the size of an image mask.
+// own is set when it has resources of its own.
+struct PdfGlyphForm { own: bool, objects: Vec<PdfBinding>, paints: [u8], stream: PdfDictionary }
+// known keeps what the color spaces, and below 0 the patterns, that glyphs
+// name in the resources of scope come to. tiles has 1 for a tile read to its
+// end in a scope and 0 for one that is an error or still being read.
+struct PdfGlyphForms {
+  list: Vec<PdfGlyphForm>, index: HashMap<i64,i64>, known: HashMap<i64,i64>, scope: i64, tiles: HashMap<i64,i64>
+}
+
+// The state a stream goes back to after its Do, or after the tile of a color.
+struct PdfGlyphFrame {
+  tile: i64, stage: i64, resume: i64, x: f64, y: f64, drawn: bool, path: PdfGlyphBox, depth: i64, spots: i64, font: i64, ink: i64
+}
+
+// Hand the operand at last to pdf_type3_glyph, which has the resources.
+fn pdf_type3_hand(b: [u8], last: i64, p: i64, state: i64, inout g: PdfGlyphRun) -> i64 ! alloc {
+  let end: i64 = pdf_free_operand(b,last);
+  if last < 0 || end <= last || end > len(b) { return -1; }
+  // One too long to look at is taken as sound.
+  if end-last > 4096 { return 0; }
+  let mut value: [u8] = alloc(0,0);
+  arr_append(inout value,b,last,end-last);
+  g.value = move value;
+  g.next = p;
+  g.state = state;
+  return 1;
+}
+
+fn pdf_type3_inked(ink: i64, stroke: bool, tiled: bool) -> i64 {
+  let kind: i64 = if tiled { 2 } else { 1 };
+  let fill: i64 = ink%3;
+  let line: i64 = ink/3%3;
+  return if stroke { fill+3*kind } else { kind+3*line };
+}
+
+// Whether op sets a color, which takes all its operands to tell.
+fn pdf_type3_color(op: i64) -> bool {
+  return op == 7562094 || op == 5456718 || op == 103 || op == 71 || op == 29287 || op == 21063 || op == 107 || op == 75;
+}
+
+// One operator of a glyph: 0 goes on, a name is a form to draw or a state to
+// find, 1 a color space or shading to look at and -1 drops the glyph.
+fn pdf_type3_apply(b: [u8], op: i64, v: PdfAffine, last: i64, p: i64, inout g: PdfGlyphRun) -> i64 ! alloc {
+  let shape: i64 = pdf_operand_shape(b,last);
+  if op == 17737 {
+    // Only an inline image makes EI one that pdf.js can draw.
+    if last < 0 || last > len(b)-4 || !pdf_xref_word(b,last,"[/.") { return -1; }
+    if b[last+3] == 93 { return 0; }
+    if g.stage == 0 { return -1; }
+    let w: PdfXrefNumber = pdf_dict_uint(b,last+4);
+    pdf_type3_stencil(w.value,pdf_dict_uint(b,pdf_dict_skip(b,w.next)).value,inout g);
+    return 0;
+  }
+  if op == 25459 || op == 17235 {
+    let stroke: bool = op == 17235;
+    if (shape != 47 && shape != 91) || pdf_space_own(b,last) {
+      let tiled: bool = pdf_dict_name(b,last,pdf_dict_name_end(b,last),"Pattern");
+      g.ink = pdf_type3_inked(g.ink,stroke,tiled);
+      return 0;
+    }
+    return pdf_type3_hand(b,last,p,if stroke { 4 } else { 2 },inout g);
+  }
+  if op == 7562094 || op == 5456718 {
+    let kind: i64 = if op == 5456718 { g.ink/3%3 } else { g.ink%3 };
+    let count: i64 = len(g.spare.at);
+    if kind == 2 {
+      if count == 0 { return 0; }
+      let name: i64 = vec_get::<i64>(g.spare.at,count-1);
+      if g.stage == 0 || pdf_operand_shape(b,name) != 47 { return -1; }
+      return pdf_type3_hand(b,name,p,5,inout g);
+    }
+    if g.stage != 0 || (kind == 1 && !pdf_operands_real(b,g.spare.at)) { return 0; }
+    return -1;
+  }
+  if pdf_type3_color(op) && pdf_operands_real(b,g.spare.at) {
+    g.ink = pdf_type3_inked(g.ink,op == 71 || op == 21063 || op == 75,false);
+  }
+  if g.stage == 0 && !(op == 109 || op == 108 || op == 99 || op == 118 || op == 121 || op == 29285 || op == 104) {
+    if pdf_type3_idle(b,op,g.spare.at) { return 0; }
+    if op == 25649 {
+      let wide: f64 = f64_abs(v.e-v.c);
+      let high: f64 = f64_abs(v.f-v.d);
+      if !(wide > 0.0 && high > 0.0 && (g.size == 0.0 || f64_sqrt(wide*wide+high*high)/g.size >= 9.5)) { return -1; }
+      pdf_glyph_point(v.c,v.d,inout g.area);
+      pdf_glyph_point(v.e,v.f,inout g.area);
+      g.stage = 2;
+      return 0;
+    }
+    if op != 25648 || g.size != 0.0 { return -1; }
+    g.stage = 1;
+    return 0;
+  }
+  if op == 109 || op == 108 {
+    g.x = v.e;
+    g.y = v.f;
+    g.drawn = true;
+    pdf_glyph_point(v.e,v.f,inout g.path);
+  } else if op == 99 || op == 118 || op == 121 {
+    let x: f64 = g.x;
+    let y: f64 = g.y;
+    let curve: PdfAffine = if op == 99 { pdf_affine(v) }
+      else if op == 118 { PdfAffine { a: x, b: y, c: v.c, d: v.d, e: v.e, f: v.f } }
+      else { PdfAffine { a: v.c, b: v.d, c: v.e, d: v.f, e: v.e, f: v.f } };
+    g.drawn = true;
+    pdf_glyph_curve(x,y,curve,inout g.path);
+    g.x = v.e;
+    g.y = v.f;
+  } else if op == 29285 {
+    g.x = v.c;
+    g.y = v.d;
+    g.drawn = true;
+    pdf_glyph_point(v.c,v.d,inout g.path);
+    pdf_glyph_point(v.c+v.e,v.d+v.f,inout g.path);
+  } else if op == 104 {
+    g.drawn = true;
+  } else if op == 83 || op == 115 || op == 102 || op == 70 || op == 26154 || op == 66 || op == 16938 || op == 98 || op == 25130 || op == 110 {
+    if !g.drawn && op != 115 && op != 98 && op != 25130 {
+      // pdf.js stops adding paths at one with nothing in it.
+      g.stage = 2;
+    } else if g.stage == 1 && g.path.present {
+      pdf_glyph_point(g.path.left,g.path.bottom,inout g.area);
+      pdf_glyph_point(g.path.right,g.path.top,inout g.area);
+    }
+    g.drawn = false;
+    g.path = pdf_no_glyph_box();
+  } else if op == 113 {
+    if g.depth < 1048576 && len(g.spots) < 4194304 {
+      g.depth = g.depth+1;
+      let x: f64 = g.x;
+      let y: f64 = g.y;
+      let mut spots: Vec<f64> = replace(inout g.spots,vec_new::<f64>());
+      spots = vec_push::<f64>(move spots,x);
+      spots = vec_push::<f64>(move spots,y);
+      spots = vec_push::<f64>(move spots,f64(g.ink));
+      g.spots = move spots;
+    }
+  } else if op == 81 {
+    if g.depth > 0 {
+      g.depth = g.depth-1;
+      if g.font > g.depth { g.font = -1; }
+      let held: i64 = len(g.spots);
+      if held >= 3 {
+        g.x = vec_get::<f64>(g.spots,held-3);
+        g.y = vec_get::<f64>(g.spots,held-2);
+        let ink: f64 = vec_get::<f64>(g.spots,held-1);
+        g.ink = if ink >= 0.0 && ink <= 8.0 { i64(ink) } else { 0 };
+        vec_truncate::<f64>(inout g.spots,held-3);
+      }
+    }
+  } else if op == 21606 {
+    if g.font < 0 { g.font = g.depth; }
+  } else if op == 26483 {
+    let name: i64 = if last >= 0 && last < len(b) && b[last] == 47 { pdf_font_name(b,last,pdf_dict_name_end(b,last)) } else { -1 };
+    if name <= 0 { return -1; }
+    if g.font < 0 { g.font = g.depth; }
+    g.next = p;
+    g.state = 1;
+    return name;
+  } else if op == 29544 {
+    if shape != 47 { return -1; }
+    return pdf_type3_hand(b,last,p,3,inout g);
+  } else if op == 21610 || op == 21578 || op == 39 || op == 34 {
+    if g.font < 0 { return -1; }
+    // What pdf.js cannot go through, or an array where it wants a string.
+    if op == 21578 {
+      if shape == 0 || shape == 2 || shape == 3 || shape == 47 { return -1; }
+    } else if shape == 91 && last >= 0 && last < len(b) {
+      let first: i64 = pdf_dict_skip(b,last+1);
+      if first > last && first < len(b) && b[first] != 93 { return -1; }
+    }
+  } else if op == 17519 {
+    let name: i64 = if last >= 0 && last < len(b) && b[last] == 47 { pdf_font_name(b,last,pdf_dict_name_end(b,last)) } else { -1 };
+    if name <= 0 { return -1; }
+    g.next = p;
+    return name;
+  }
+  return 0;
+}
+
+// Read operators up to the end of the stream (0) or what pdf_type3_apply
+// hands back.
+// -1 leaves the glyph out, as after any error in pdf.js, and -2 is a stop.
+fn pdf_type3_ops(b: [u8], at: i64, inout g: PdfGlyphRun) -> i64 ! alloc {
+  if at < 0 || at > len(b) { return -1; }
+  let mut p: i64 = at;
+  let mut from: i64 = at;
+  let mut count: i64 = 0;
+  let mut n: i64 = 0;
+  let mut v: PdfAffine = pdf_glyph_space();
+  let mut last: i64 = -1;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= n && n <= 33 && 0 <= count && count <= 33 && 0 <= steps && steps <= p
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return 0; }
+    steps = steps+1;
+    if steps%256 == 0 && stopped() { return -2; }
+    let c: i64 = b[start];
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(b,start);
+      if r.next <= start || r.next > len(b) { return -1; }
+      p = r.next;
+      if count >= 33 || n >= 33 { return -1; }
+      v = PdfAffine { a: v.b, b: v.c, c: v.d, d: v.e, e: v.f, f: r.value };
+      count = count+1;
+      n = n+1;
+      last = start;
+      continue;
+    }
+    if c == 47 || c == 40 || c == 60 || c == 91 {
+      let next: i64 = pdf_free_operand(b,start);
+      // An array or dictionary without an end is an error too.
+      if c == 91 || pdf_xref_word(b,start,"<<") {
+        if next <= start || !pdf_free_sound(b,start,next) { return -1; }
+      }
+      if next <= start || next > len(b) { return 0; }
+      p = next;
+      if count >= 33 { return -1; }
+      count = count+1;
+      last = start;
+      continue;
+    }
+    p = start+1;
+    if c == 41 { return -1; }
+    if pdf_dict_boundary(b,start) { continue; }
+    let word: PdfXrefNumber = pdf_operator(b,start);
+    if word.next <= start || word.next > len(b) { return 0; }
+    p = word.next;
+    let op: i64 = word.value;
+    if op < 0 {
+      // pdf.js reads no command longer than 128 bytes.
+      if p-start > 128 { return -1; }
+      if !pdf_operand_flag(b,start,p) { continue; }
+      if count >= 33 { return -1; }
+      count = count+1;
+      last = start;
+      continue;
+    }
+    let fit: i64 = pdf_operands_fit(b,op,from,start,count,inout g.spare);
+    if fit < 0 { return -1; }
+    if fit == 1 || (fit == 0 && (n != count || g.stage == 0 || pdf_type3_color(op))) {
+      if fit == 0 { g.spare.at = pdf_operand_places(b,from,start); }
+      v = pdf_operand_values(b,op,g.spare.at);
+      last = pdf_operand_pick(g.spare.at,true);
+    }
+    from = p;
+    count = 0;
+    n = 0;
+    if fit == 2 { continue; }
+    let done: i64 = pdf_type3_apply(b,op,v,last,p,inout g);
+    if done != 0 { return done; }
+  }
+  return 0;
+}
+
+// Take n from what glyph areas may read or keep. False when that is all.
+fn pdf_area_spend(n: i64, inout dir: PdfDirectory) -> bool {
+  let left: i64 = dir.areas;
+  let more: bool = n >= 0 && left > n;
+  dir.areas = if more { left-n } else { 0 };
+  return more;
+}
+
+// Decode a glyph or form stream onto parts: 1 when it is there, 0 when it
+// cannot be read or is past what areas may read and -2 when stopped.
+fn pdf_type3_push(b: [u8], d: PdfDictionary, take part: PdfGlyphPart, inout parts: Vec<PdfGlyphPart>, inout dir: PdfDirectory) -> i64 ! alloc {
+  let n: i64 = pdf_text_size(b,dir,d);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p || len(parts) >= 1024 { return 0; }
+  let mut made: PdfGlyphPart = move part;
+  if d.filter == 0 {
+    made.base = p;
+    made.length = n;
+  } else {
+    let mut held: i64 = 0;
+    for i in 0..len(parts) {
+      let item: ref PdfGlyphPart = vec_get::<PdfGlyphPart>(parts,i);
+      if item.base < 0 && held < 134217728 { held = held+len(item.payload.bytes); }
+    }
+    if held >= 134217728 { return 0; }
+    // A stream that fails to decode is charged in full.
+    let cap: i64 = if dir.areas < 16777216 { dir.areas } else { 16777216 };
+    let mut spare: i64 = dir.areas;
+    let Some(decoded) = pdf_stream_content(b,d,subview(b,p,p+n),cap,inout spare) else {
+      dir.areas = if spare > cap && cap >= 0 { spare-cap } else { 0 };
+      return if stopped() { -2 } else { 0 };
+    };
+    dir.areas = spare;
+    made.length = len(decoded.bytes);
+    made.payload = move decoded;
+  }
+  if made.length < 0 || made.length > dir.areas || len(parts) >= 1024 { return 0; }
+  dir.areas = dir.areas-made.length;
+  let mut clean: Option<[u8]> = None;
+  if made.base < 0 { clean = pdf_inline_clean(made.payload.bytes,true,inout dir); }
+  else { clean = pdf_inline_clean(subview(b,p,p+n),true,inout dir); }
+  if stopped() { return -2; }
+  match clean {
+    Some(bytes) => {
+      made.base = -1;
+      made.length = len(bytes);
+      made.payload = PdfInflated { bytes: move bytes };
+    }
+    None => {}
+  }
+  if len(parts) >= 1024 { return 0; }
+  parts = vec_push::<PdfGlyphPart>(move parts,move made);
+  return 1;
+}
+
+fn pdf_type3_part(key: i64, scope: i64) -> PdfGlyphPart ! alloc {
+  let empty: [u8] = alloc(0,0);
+  return PdfGlyphPart {
+    key: key, base: -1, length: 0, payload: PdfInflated { bytes: move empty }, scope: scope
+  };
+}
+
+// The object a name stands for, 0 when there is none. The last of two equal
+// names counts.
+fn pdf_type3_named(list: Vec<PdfBinding>, name: i64) -> i64 {
+  let mut key: i64 = 0;
+  for i in 0..len(list) {
+    let item: ref PdfBinding = vec_get::<PdfBinding>(list,i);
+    if item.name == name { key = item.face; }
+  }
+  return key;
+}
+
+// The XObject and ExtGState names of a font or form with its own resources.
+fn pdf_type3_objects(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> Option<Vec<PdfBinding>> ! alloc {
+  let mut objects: Vec<PdfBinding> = replace(inout node.objects,vec_new::<PdfBinding>());
+  let mut states: Vec<PdfGState> = replace(inout node.states,vec_new::<PdfGState>());
+  if node.resources > 0 {
+    let Some(raw) = pdf_node(b,node.resources,inout dir) else { return None; };
+    let mut group: PdfNode = move raw;
+    objects = replace(inout group.objects,vec_new::<PdfBinding>());
+    states = replace(inout group.states,vec_new::<PdfGState>());
+    let paints: [u8] = replace(inout group.paints,alloc(0,0));
+    node.paints = move paints;
+  }
+  if !pdf_whole_objects(b,inout objects,inout dir) { return None; }
+  // A map that cannot be read has no states to find.
+  if pdf_whole_states(b,inout states,inout dir) { pdf_scope_states(b,states,inout objects,dir); }
+  return Some::<Vec<PdfBinding>>(move objects);
+}
+
+// Whether pdf.js goes on after an XObject the reader cannot use: only one
+// with no Subtype, or an unknown one, is an error there.
+fn pdf_type3_passed(b: [u8], at: i64) -> bool {
+  let id: PdfXrefNumber = pdf_dict_uint(b,at);
+  let Some(header) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return false; };
+  let begin: i64 = pdf_dict_skip(b,header.next);
+  if begin < 0 || begin > len(b)-2 || !pdf_xref_word(b,begin,"<<") { return false; }
+  let mut p: i64 = begin+2;
+  while p < len(b)
+    invariant begin < p && p <= len(b)
+    decreases len(b)-p
+  {
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key >= len(b) || b[key] != 47 || stopped() { return false; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    let value: i64 = pdf_dict_skip(b,end);
+    if value <= key || value >= len(b) { return false; }
+    if pdf_dict_name(b,key,end,"Subtype") {
+      let close: i64 = pdf_dict_name_end(b,value);
+      return pdf_dict_name(b,value,close,"PS") || pdf_dict_name(b,value,close,"Image") || pdf_dict_name(b,value,close,"Form");
+    }
+    let next: i64 = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+    if next <= value || next > len(b) { return false; }
+    p = next;
+  }
+  return false;
+}
+
+// Read the form key names: its place in forms, or the code index keeps.
+fn pdf_type3_learn(b: [u8], key: i64, inout forms: PdfGlyphForms, inout dir: PdfDirectory) -> i64 ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return -1; };
+  if row.slot != 0 { return -1; }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else { return if pdf_type3_passed(b,row.field) { -3 } else { -1 }; };
+  if d.kind != 4 || pdf_ref_number(d.id,d.generation) != key { return -1; }
+  if d.subtype == 1 {
+    let mut image: PdfDictionary = move d;
+    return pdf_type3_image(b,inout image,inout dir);
+  }
+  if d.subtype != 2 { return -1; }
+  let mut own: bool = false;
+  let mut paints: [u8] = alloc(0,0);
+  let mut named: Vec<PdfBinding> = vec_new::<PdfBinding>();
+  if d.resources >= 0 {
+    let mut node: PdfNode = pdf_empty_node();
+    if pdf_resources(b,d.resources,inout node) < 0 { return -1; }
+    match pdf_type3_objects(b,inout node,inout dir) {
+      Some(objects) => {
+        named = move objects;
+        paints = replace(inout node.paints,alloc(0,0));
+        own = true;
+      }
+      None => {}
+    }
+  }
+  // What a form keeps is charged: many may share one map of resources.
+  let begin: i64 = row.field;
+  let size: i64 = if d.data > begin && begin >= 0 { d.data-begin } else { 0 };
+  if len(named) > 262144 || size > 1073741824 || len(paints) > 1048576 { return -1; }
+  let more: bool = pdf_area_spend(256+32*len(named)+len(paints)+size,inout dir);
+  if !more { return -1; }
+  let at: i64 = len(forms.list);
+  if at >= PDF_XREF_OBJECTS { return -1; }
+  forms.list = vec_push::<PdfGlyphForm>(move forms.list,PdfGlyphForm { own: own, objects: move named, paints: move paints, stream: move d });
+  return at;
+}
+
+// Do inside a glyph: 1 for a form now on parts, 0 for a drawing without
+// paths, -1 for one pdf.js cannot use, -2 when stopped and the size of an
+// image mask as index keeps it.
+fn pdf_type3_form(b: [u8], key: i64, inout parts: Vec<PdfGlyphPart>, inout forms: PdfGlyphForms, inout dir: PdfDirectory) -> i64 ! alloc {
+  if key <= 0 || len(parts) == 0 { return -1; }
+  let scope: i64 = vec_get::<PdfGlyphPart>(parts,len(parts)-1).scope;
+  for i in 0..len(parts) {
+    if vec_get::<PdfGlyphPart>(parts,i).key == key { return -1; }
+  }
+  let mut at: i64 = -1;
+  match map_get::<i64,i64>(forms.index,key) {
+    Some(found) => { at = found; }
+    None => {
+      at = pdf_type3_learn(b,key,inout forms,inout dir);
+      if stopped() { return -2; }
+      if len(forms.index) >= PDF_XREF_OBJECTS { return -1; }
+      forms.index = map_insert::<i64,i64>(move forms.index,key,at);
+    }
+  }
+  if at == -3 { return 0; }
+  if at <= -1048576 { return at; }
+  if at < 0 || at >= len(forms.list) { return -1; }
+  let form: ref PdfGlyphForm = vec_get::<PdfGlyphForm>(forms.list,at);
+  let part: PdfGlyphPart = pdf_type3_part(key,if form.own { at } else { scope });
+  let made: i64 = pdf_type3_push(b,form.stream,move part,inout parts,inout dir);
+  return if made == 0 { -1 } else { made };
+}
+
+fn pdf_type3_read(b: [u8], parts: Vec<PdfGlyphPart>, at: i64, inout g: PdfGlyphRun) -> i64 ! alloc {
+  let top: i64 = len(parts)-1;
+  if top < 0 { return -1; }
+  let part: ref PdfGlyphPart = vec_get::<PdfGlyphPart>(parts,top);
+  if part.base < 0 { return pdf_type3_ops(part.payload.bytes,at,inout g); }
+  let base: i64 = part.base;
+  let n: i64 = part.length;
+  if base > len(b) || n < 0 || n > len(b)-base { return -1; }
+  return pdf_type3_ops(subview(b,base,base+n),at,inout g);
+}
+
+fn pdf_type3_scope(parts: Vec<PdfGlyphPart>, own: Vec<PdfBinding>, forms: PdfGlyphForms, name: i64, inout dir: PdfDirectory) -> i64 {
+  let top: i64 = len(parts)-1;
+  if top < 0 { return 0; }
+  let scope: i64 = vec_get::<PdfGlyphPart>(parts,top).scope;
+  let mut charge: i64 = 256+top;
+  let mut key: i64 = 0;
+  if scope < 0 {
+    charge = charge+len(own);
+    key = pdf_type3_named(own,name);
+  } else if scope < len(forms.list) {
+    let form: ref PdfGlyphForm = vec_get::<PdfGlyphForm>(forms.list,scope);
+    charge = charge+len(form.objects);
+    key = pdf_type3_named(form.objects,name);
+  }
+  let _more: bool = pdf_area_spend(charge,inout dir);
+  return key;
+}
+
+// Whether pdf.js reads what a glyph hands back, the gs with the name id or
+// value: 0 for no, 1 for yes, 2 for the color space Pattern and 16 and above
+// for a tile.
+fn pdf_type3_paint(b: [u8], paints: [u8], id: i64, value: [u8], state: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  if state == 5 { return pdf_tile_sound(b,paints,value,inout dir); }
+  let mut sound: bool = false;
+  if state == 1 { sound = pdf_state_sound(b,paints,id,inout dir); }
+  else if state == 3 { sound = pdf_shade_sound(b,paints,value,inout dir); }
+  else {
+    sound = pdf_space_sound(b,paints,value,inout dir);
+    if sound {
+      let tiled: bool = pdf_space_tiled(b,paints,value,inout dir);
+      if tiled { return 2; }
+    }
+  }
+  return if sound { 1 } else { 0 };
+}
+
+// The same with the resources in effect in the last of parts.
+fn pdf_type3_seen(b: [u8], parts: Vec<PdfGlyphPart>, own: [u8], inout forms: PdfGlyphForms, id: i64, value: [u8], state: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  let top: i64 = len(parts)-1;
+  let scope: i64 = if top < 0 { -1 } else { vec_get::<PdfGlyphPart>(parts,top).scope };
+  // A color space or pattern is looked up once however often it is set.
+  let name: i64 = if state == 1 || state == 3 { 0 } else { pdf_font_name(value,0,pdf_dict_name_end(value,0)) };
+  let place: i64 = if name <= 0 { 0 } else if state == 5 { 0-name } else { name };
+  if forms.scope != scope {
+    forms.known = map_new::<i64,i64>();
+    forms.scope = scope;
+  }
+  if place != 0 {
+    match map_get::<i64,i64>(forms.known,place) {
+      Some(found) => { return found; }
+      None => {}
+    }
+  }
+  let _more: bool = pdf_area_spend(256,inout dir);
+  let mut kind: i64 = 0;
+  if scope >= 0 && scope < len(forms.list) {
+    let form: ref PdfGlyphForm = vec_get::<PdfGlyphForm>(forms.list,scope);
+    kind = pdf_type3_paint(b,form.paints,id,value,state,inout dir);
+  } else {
+    kind = pdf_type3_paint(b,own,id,value,state,inout dir);
+  }
+  if place != 0 && dir.areas > 0 && len(forms.known) < 65536 {
+    forms.known = map_insert::<i64,i64>(move forms.known,place,kind);
+  }
+  return kind;
+}
+
+// What the paint, state or shading the glyph names comes to: 0 goes on, 3 too
+// with the color space Pattern, 1 ends the glyph as it is, 2 drops it unless
+// the work was stopped and 16 and above is a tile to read.
+fn pdf_type3_ask(b: [u8], parts: Vec<PdfGlyphPart>, own: Vec<PdfBinding>, paints: [u8], inout forms: PdfGlyphForms, code: i64, state: i64, value: [u8], inout dir: PdfDirectory) -> i64 ! alloc {
+  let name: i64 = if state == 1 { code } else { 0 };
+  if state == 1 {
+    if code < 0 { return 1; }
+    let target: i64 = pdf_type3_scope(parts,own,forms,0-code,inout dir);
+    if dir.areas <= 0 || target <= 0 { return 1; }
+  }
+  let kind: i64 = pdf_type3_seen(b,parts,paints,inout forms,name,value,state,inout dir);
+  if kind == 0 || dir.areas <= 0 { return 2; }
+  return if kind >= 16 { kind } else if kind == 2 { 3 } else { 0 };
+}
+
+// Whether the resources at this place have an entry of that name.
+fn pdf_tile_names(b: [u8], at: i64, word: str, inout dir: PdfDirectory) -> bool ! alloc {
+  if at < 0 || at >= len(b) { return false; }
+  let key: i64 = pdf_reference(b,at).value;
+  if key <= 0 { return pdf_std_get(b,at,word,-1) >= 0; }
+  let Some(map) = pdf_image_keyed(b,key,inout dir) else { return false; };
+  return pdf_paint_entry(map,0,word) != -1;
+}
+
+// Add the drawings, or the states with their negative names, of from to out.
+fn pdf_tile_take(from: Vec<PdfBinding>, states: bool, inout out: Vec<PdfBinding>, inout dir: PdfDirectory) -> () ! alloc {
+  let more: bool = pdf_area_spend(len(from),inout dir);
+  if !more { return; }
+  for i in 0..len(from) {
+    let item: ref PdfBinding = vec_get::<PdfBinding>(from,i);
+    if len(out) >= 262144 { return; }
+    if (item.name < 0) == states { out = vec_push::<PdfBinding>(move out,PdfBinding { name: item.name, face: item.face }); }
+  }
+}
+
+// Start on what the tile key draws, as pdf.js does each time a color names it:
+// 1 when it is now on parts, 0 when it is sound and -1 for an error. A kind of
+// resource the tile does not have comes from around it.
+fn pdf_type3_tile(b: [u8], key: i64, place: i64, own: Vec<PdfBinding>, paints: [u8], scope: i64, inout parts: Vec<PdfGlyphPart>, inout forms: PdfGlyphForms, inout dir: PdfDirectory) -> i64 ! alloc {
+  for i in 0..len(parts) {
+    if vec_get::<PdfGlyphPart>(parts,i).key == key { return -1; }
+  }
+  match map_get::<i64,i64>(forms.tiles,place) {
+    Some(found) => { return if found == 1 { 0 } else { -1 }; }
+    None => {}
+  }
+  if len(forms.tiles) >= 1048576 || len(forms.list) >= PDF_XREF_OBJECTS { return 0; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return 0; };
+  if row.slot != 0 { return 0; }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else { return 0; };
+  let mut named: Vec<PdfBinding> = vec_new::<PdfBinding>();
+  let mut seen: [u8] = alloc(0,0);
+  let mut drawings: bool = false;
+  let mut states: bool = false;
+  if d.resources >= 0 {
+    let mut node: PdfNode = pdf_empty_node();
+    if pdf_resources(b,d.resources,inout node) < 0 { return 0; }
+    let Some(objects) = pdf_type3_objects(b,inout node,inout dir) else { return 0; };
+    named = move objects;
+    seen = replace(inout node.paints,alloc(0,0));
+    drawings = pdf_tile_names(b,d.resources,"XObject",inout dir);
+    states = pdf_tile_names(b,d.resources,"ExtGState",inout dir);
+  }
+  let mut full: [u8] = alloc(0,0);
+  if scope >= 0 && scope < len(forms.list) {
+    let form: ref PdfGlyphForm = vec_get::<PdfGlyphForm>(forms.list,scope);
+    if !drawings { pdf_tile_take(form.objects,false,inout named,inout dir); }
+    if !states { pdf_tile_take(form.objects,true,inout named,inout dir); }
+    if len(form.paints) <= 1048576 { arr_append(inout full,form.paints,0,len(form.paints)); }
+  } else {
+    if !drawings { pdf_tile_take(own,false,inout named,inout dir); }
+    if !states { pdf_tile_take(own,true,inout named,inout dir); }
+    if len(paints) <= 1048576 { arr_append(inout full,paints,0,len(paints)); }
+  }
+  // Of two equal names the last counts. A zero byte is what is not known.
+  if len(full) == 0 || (len(seen) > 0 && seen[0] == 0) { full = move seen; }
+  else if full[0] != 0 && len(seen) > 2 && len(seen) <= 1048576 { arr_append(inout full,seen,2,len(seen)-2); }
+  let begin: i64 = row.field;
+  let size: i64 = if d.data > begin && begin >= 0 { d.data-begin } else { 0 };
+  if len(full) > 1048576 || len(named) > 262144 || size > 1073741824 { return 0; }
+  let more: bool = pdf_area_spend(256+32*len(named)+len(full)+size,inout dir);
+  if !more { return 0; }
+  let part: PdfGlyphPart = pdf_type3_part(key,len(forms.list));
+  let made: i64 = pdf_type3_push(b,d,move part,inout parts,inout dir);
+  if len(forms.list) >= PDF_XREF_OBJECTS || len(forms.tiles) >= 1048576 { return -1; }
+  if made != 1 {
+    // One that cannot be read is taken as sound.
+    forms.tiles = map_insert::<i64,i64>(move forms.tiles,place,1);
+    return 0;
+  }
+  forms.list = vec_push::<PdfGlyphForm>(move forms.list,PdfGlyphForm { own: true, objects: move named, paints: move full, stream: move d });
+  forms.tiles = map_insert::<i64,i64>(move forms.tiles,place,0);
+  return 1;
+}
+
+// Back after the Do, with the path and state the form started from.
+fn pdf_type3_back(inout g: PdfGlyphRun, inout frames: Vec<PdfGlyphFrame>, inout spares: Vec<PdfOperands>, inout parts: Vec<PdfGlyphPart>, inout forms: PdfGlyphForms) -> i64 ! alloc {
+  let top: i64 = len(frames);
+  if top < 1 || len(spares) != top || len(parts) <= top { return -1; }
+  let back: PdfOperands = replace(inout spares[top-1],pdf_no_operands());
+  g.spare = move back;
+  vec_truncate::<PdfOperands>(inout spares,top-1);
+  let frame: ref PdfGlyphFrame = vec_get::<PdfGlyphFrame>(frames,top-1);
+  let resume: i64 = frame.resume;
+  // Nothing a tile draws counts.
+  if frame.tile >= 0 {
+    g.stage = frame.stage;
+    if len(forms.tiles) <= 1048576 { forms.tiles = map_insert::<i64,i64>(move forms.tiles,frame.tile,1); }
+  }
+  g.x = frame.x;
+  g.y = frame.y;
+  g.drawn = frame.drawn;
+  g.path = PdfGlyphBox { present: frame.path.present, left: frame.path.left, bottom: frame.path.bottom, right: frame.path.right, top: frame.path.top };
+  g.depth = frame.depth;
+  g.font = frame.font;
+  g.ink = frame.ink;
+  if frame.spots >= 0 { vec_truncate::<f64>(inout g.spots,frame.spots); }
+  vec_truncate::<PdfGlyphFrame>(inout frames,top-1);
+  vec_truncate::<PdfGlyphPart>(inout parts,top);
+  return resume;
+}
+
+// The area of one glyph with the forms it draws. False only when stopped.
+fn pdf_type3_glyph(b: [u8], key: i64, size: f64, own: Vec<PdfBinding>, paints: [u8], inout forms: PdfGlyphForms, inout area: PdfGlyphBox, inout dir: PdfDirectory) -> bool ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return true; };
+  if row.slot != 0 { return true; }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else { return true; };
+  if d.kind != 3 || pdf_ref_number(d.id,d.generation) != key { return true; }
+  let mut parts: Vec<PdfGlyphPart> = vec_new::<PdfGlyphPart>();
+  let first: i64 = pdf_type3_push(b,d,pdf_type3_part(key,-1),inout parts,inout dir);
+  if first != 1 { return first == 0; }
+  let nothing: [u8] = alloc(0,0);
+  let mut g: PdfGlyphRun = PdfGlyphRun {
+    size: size, stage: 0, area: pdf_no_glyph_box(), x: 0.0, y: 0.0, drawn: false, path: pdf_no_glyph_box(),
+    depth: 0, spots: vec_new::<f64>(), font: -1, spare: pdf_no_operands(), next: 0, state: 0, value: move nothing,
+    ink: 0
+  };
+  let mut p: i64 = 0;
+  let mut frames: Vec<PdfGlyphFrame> = vec_new::<PdfGlyphFrame>();
+  let mut spares: Vec<PdfOperands> = vec_new::<PdfOperands>();
+  for _step in 0..PDF_CONTENT_MAX {
+    let code: i64 = pdf_type3_read(b,parts,p,inout g);
+    if code < 0 { return code != -2; }
+    let top: i64 = len(parts)-1;
+    if top < 0 || len(frames) != top || len(spares) != top { return false; }
+    if code == 0 {
+      if top == 0 {
+        if g.area.present {
+          pdf_glyph_point(g.area.left,g.area.bottom,inout area);
+          pdf_glyph_point(g.area.right,g.area.top,inout area);
+        }
+        return true;
+      }
+      p = pdf_type3_back(inout g,inout frames,inout spares,inout parts,inout forms);
+      if p < 0 { return false; }
+      continue;
+    }
+    if stopped() { return false; }
+    p = g.next;
+    let state: i64 = g.state;
+    g.state = 0;
+    let mut tile: i64 = -1;
+    if state >= 2 || (state == 1 && g.stage != 0) {
+      let said: i64 = pdf_type3_ask(b,parts,own,paints,inout forms,code,state,g.value,inout dir);
+      if said == 2 { return !stopped(); }
+      if said == 1 { return true; }
+      if state == 2 || state == 4 { g.ink = pdf_type3_inked(g.ink,state == 4,said == 3); }
+      if said < 16 { continue; }
+      let scope: i64 = vec_get::<PdfGlyphPart>(parts,top).scope;
+      let named: i64 = said-16;
+      if scope < -1 || scope >= PDF_XREF_OBJECTS || named >= 549755813888 { continue; }
+      tile = (scope+1)*549755813888+named;
+      let made: i64 = pdf_type3_tile(b,named,tile,own,paints,scope,inout parts,inout forms,inout dir);
+      if made < 0 { return !stopped(); }
+      if made == 0 { continue; }
+    } else {
+      // The first operator is a drawing: pdf.js takes no area from the glyph.
+      if g.stage == 0 { return true; }
+      let target: i64 = pdf_type3_scope(parts,own,forms,code,inout dir);
+      if dir.areas <= 0 { return true; }
+      let made: i64 = pdf_type3_form(b,target,inout parts,inout forms,inout dir);
+      if made <= -1048576 {
+        let sized: i64 = -1048576-made;
+        pdf_type3_stencil(sized/1024,sized%1024,inout g);
+        continue;
+      }
+      if made < 0 { return made != -2; }
+      if made == 0 { continue; }
+    }
+    let frame: PdfGlyphFrame = PdfGlyphFrame {
+      tile: tile, stage: g.stage, resume: p, x: g.x, y: g.y, drawn: g.drawn, path: replace(inout g.path,pdf_no_glyph_box()),
+      depth: g.depth, spots: len(g.spots), font: g.font, ink: g.ink
+    };
+    let held: PdfOperands = replace(inout g.spare,pdf_no_operands());
+    spares = vec_push::<PdfOperands>(move spares,move held);
+    frames = vec_push::<PdfGlyphFrame>(move frames,move frame);
+    g.drawn = false;
+    g.depth = 0;
+    if g.font >= 0 { g.font = 0; }
+    if tile >= 0 {
+      g.stage = 2;
+      g.font = -1;
+      g.ink = 0;
+    }
+    p = 0;
+  }
+  return true;
+}
+
+fn pdf_type3_box(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  // The height is not used with the default matrix.
+  if pdf_glyph_unit(node.matrix) { return true; }
+  let list: i64 = node.procs_ref;
+  if list > 0 { let read: bool = pdf_encoding_object(b,list,10,inout node,inout dir); if !read && stopped() { return false; } }
+  // A font without resources draws with those of the page that first shows
+  // it, which pdf_type3_late has.
+  node.late = len(node.procs) > 0;
+  if !node.late || node.resources < 0 { return true; }
+  match pdf_type3_objects(b,inout node,inout dir) {
+    Some(named) => {
+      node.late = false;
+      let procs: Vec<i64> = replace(inout node.procs,vec_new::<i64>());
+      let paints: [u8] = replace(inout node.paints,alloc(0,0));
+      let Some(area) = pdf_type3_glyphs(b,named,paints,procs,pdf_type3_size(node),inout dir) else { return false; };
+      if area.present {
+        node.char_box = true;
+        node.bbox_own = false;
+        node.bbox = area.top-area.bottom;
+      }
+      return true;
+    }
+    None => {}
+  }
+  return !stopped();
+}
+
+fn pdf_type3_size(node: PdfNode) -> f64 {
+  let held: bool = node.descriptor >= 0 && node.bbox_own;
+  let wide: f64 = if held { node.bbox_descriptor_wide } else { node.bbox_wide };
+  let high: f64 = if held { node.bbox_descriptor } else { node.bbox };
+  return f64_sqrt(wide*wide+high*high);
+}
+
+// The area of all the glyphs, None when stopped.
+fn pdf_type3_glyphs(b: [u8], own: Vec<PdfBinding>, paints: [u8], procs: Vec<i64>, size: f64, inout dir: PdfDirectory) -> Option<PdfGlyphBox> ! alloc {
+  let list: Vec<PdfGlyphForm> = replace(inout dir.glyphs,vec_new::<PdfGlyphForm>());
+  let index: HashMap<i64,i64> = replace(inout dir.glyph_index,map_new::<i64,i64>());
+  let mut forms: PdfGlyphForms = PdfGlyphForms { list: move list, index: move index, known: map_new::<i64,i64>(), scope: -1, tiles: map_new::<i64,i64>() };
+  let mut area: PdfGlyphBox = pdf_no_glyph_box();
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut done: bool = true;
+  for i in 0..len(procs) {
+    let key: i64 = vec_get::<i64>(procs,i);
+    if map_contains::<i64,i64>(seen,key) { continue; }
+    if stopped() || len(seen) >= PDF_XREF_OBJECTS { done = false; break; }
+    let more: bool = pdf_area_spend(64,inout dir);
+    if !more { break; }
+    seen = map_insert::<i64,i64>(move seen,key,i);
+    if !pdf_type3_glyph(b,key,size,own,paints,inout forms,inout area,inout dir) { done = false; break; }
+  }
+  let read: Vec<PdfGlyphForm> = replace(inout forms.list,vec_new::<PdfGlyphForm>());
+  let places: HashMap<i64,i64> = replace(inout forms.index,map_new::<i64,i64>());
+  dir.glyphs = move read;
+  dir.glyph_index = move places;
+  if !done { return None; }
+  return Some(area);
+}
+
+// Take the glyph height of a late face with the names of group, the
+// resources in effect where it is first set.
+fn pdf_type3_late(b: [u8], group: i64, face: i64, inout fonts: PdfFonts, inout dir: PdfDirectory) -> bool ! alloc {
+  if group < 0 || group >= len(fonts.resources) || !pdf_face_late(fonts,face) || face < 0 || face >= len(fonts.faces) { return false; }
+  let at: i64 = vec_get::<PdfFont>(fonts.faces,face).metrics;
+  if at < 0 || at >= len(fonts.metrics) { return false; }
+  let place: i64 = vec_get::<PdfMetrics>(fonts.metrics,at).late;
+  if place < 0 || place >= len(fonts.late) { return false; }
+  // A face is measured once.
+  let held: PdfLateFace = replace(inout fonts.late[place],PdfLateFace { procs: vec_new::<i64>(), size: 0.0 });
+  let scope: ref PdfResources = vec_get::<PdfResources>(fonts.resources,group);
+  let Some(area) = pdf_type3_glyphs(b,scope.scope,scope.paints,held.procs,held.size,inout dir) else { return false; };
+  let mut m: PdfMetrics = replace(inout fonts.metrics[at],pdf_no_metrics());
+  m.late = -1;
+  if area.present {
+    m.char_box = true;
+    m.glyph_height = area.top-area.bottom;
+  }
+  let _spent: PdfMetrics = replace(inout fonts.metrics[at],move m);
+  return true;
+}
+
+fn pdf_resolve_type3(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  // An array pdf.js cannot fetch keeps the default.
+  let matrix: i64 = node.matrix_ref;
+  if matrix > 0 { let read: bool = pdf_encoding_object(b,matrix,7,inout node,inout dir); if !read && stopped() { return false; } }
+  let own: i64 = node.bbox_ref;
+  if own > 0 { let read: bool = pdf_encoding_object(b,own,8,inout node,inout dir); if !read && stopped() { return false; } }
+  let held: i64 = node.bbox_descriptor_ref;
+  if held > 0 { let read: bool = pdf_encoding_object(b,held,9,inout node,inout dir); if !read && stopped() { return false; } }
+  return pdf_type3_box(b,inout node,inout dir);
+}
+
+// A whole number a table can be placed by, or -1.
+fn pdf_small_int(x: f64) -> i64 {
+  if !(x >= 0.0 && x <= 65535.0) { return -1; }
+  let n: i64 = i64(x);
+  return if f64(n) == x { n } else { -1 };
+}
+
+fn pdf_resolve_metrics(b: [u8], inout node: PdfNode, inout dir: PdfDirectory) -> bool ! alloc {
+  // Only a CID font reads /W. A simple font uses /Widths or built-in metrics.
+  let cid: bool = node.subtype == 3;
+  if cid {
+    node.widths_cid = node.cid_ref >= 0 || len(node.cid_widths.table) > 0;
+    let cid_widths: PdfWidths = replace(inout node.cid_widths,pdf_no_widths());
+    node.widths = move cid_widths;
+    node.widths_ref = node.cid_ref;
+  } else {
+    node.widths_cid = false;
+  }
+  let widths: i64 = node.widths_ref;
+  if widths >= 65536 {
+    if len(node.widths.table) > 0 || !pdf_present(b,dir,widths) { node.widths_ref = -1; }
+    else {
+      let mode: i64 = if node.subtype == 3 { 2 } else { 3 };
+      let read: bool = pdf_encoding_object(b,widths,mode,inout node,inout dir);
+      if !read {
+        if stopped() { return false; }
+        node.widths = pdf_no_widths();
+      }
+    }
+  }
+  // Numbers kept as references.
+  let first: i64 = node.first;
+  if first >= 65536 {
+    let read: bool = pdf_encoding_object(b,first,6,inout node,inout dir);
+    node.first = if read { pdf_small_int(node.number) } else { -1 };
+  }
+  let dw: i64 = node.dw;
+  if dw >= 65536 {
+    let read: bool = pdf_encoding_object(b,dw,6,inout node,inout dir);
+    node.dw = if read { 0 } else { -1 };
+    node.dw_fine = read;
+    if read { node.dw_real = f64_ceil(node.number); }
+  }
+  pdf_resolve_descriptor(b,inout node,inout dir);
+  if !pdf_resolve_width_refs(b,inout node,inout dir) { return false; }
+  if node.subtype == 5 {
+    if !pdf_resolve_type3(b,inout node,inout dir) { return false; }
+  }
+  let info: i64 = node.ordering;
+  if info >= 65536 {
+    node.ordering = 0;
+    if !pdf_encoding_object(b,info,4,inout node,inout dir) { node.ordering = 5; }
+  }
+  return true;
+}
+
+fn pdf_cid_string(b: [u8], at: i64, end: i64, word: str) -> bool {
+  if at < 0 || end <= at || end > len(b) { return false; }
+  return end-at == len(word)+2 && b[at] == 40 && b[end-1] == 41 && pdf_xref_word(b,at+1,word);
+}
+
+fn pdf_cid_system(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  let mut adobe: bool = false;
+  let mut ordering: i64 = 5;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") {
+      node.ordering = if adobe { ordering } else { 5 };
+      return key+2;
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let pos: i64 = pdf_dict_skip(b,end);
+    if end <= key || pos < end || pos >= len(b) { return -1; }
+    let next: i64 = pdf_dict_unknown(b,pos,pdf_dict_uint(b,pos));
+    if next <= pos || next > len(b) { return -1; }
+    if pdf_dict_name(b,key,end,"Registry") {
+      adobe = pdf_cid_string(b,pos,next,"Adobe");
+    } else if pdf_dict_name(b,key,end,"Ordering") {
+      ordering = if pdf_cid_string(b,pos,next,"Japan1") { 1 }
+                 else if pdf_cid_string(b,pos,next,"GB1") { 2 }
+                 else if pdf_cid_string(b,pos,next,"CNS1") { 3 }
+                 else if pdf_cid_string(b,pos,next,"Korea1") { 4 }
+                 else { 5 };
+    }
+    p = next;
+  }
+  return -1;
+}
+
+// FontDescriptor values that choose a simple font's base encoding and the
+// width of codes outside /Widths. A /Flags that is not a plain integer
+// leaves -2, which keeps the earlier base.
+fn pdf_descriptor(b: [u8], at: i64, inout node: PdfNode) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  let mut flags: i64 = 0;
+  let mut missing: i64 = 0;
+  let mut missing_fine: bool = false;
+  let mut missing_real: f64 = 0.0;
+  let mut embedded: bool = false;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") {
+      node.flags = flags;
+      node.missing = missing;
+      node.missing_fine = missing_fine;
+      node.missing_real = missing_real;
+      node.embedded = embedded;
+      return key+2;
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let pos: i64 = pdf_dict_skip(b,end);
+    if end <= key || pos < end || pos >= len(b) { return -1; }
+    let n: PdfXrefNumber = pdf_dict_uint(b,pos);
+    // null is a value pdf.js reads as absent.
+    let absent: bool = pdf_dict_word(b,pos,"null");
+    let next: i64 = if absent { pos+4 } else { pdf_dict_unknown(b,pos,n) };
+    if next <= pos || next > len(b) { return -1; }
+    // A plain number, not the first half of a reference.
+    let plain: bool = n.value >= 0 && n.next > pos && pdf_dict_skip(b,n.next) == next;
+    if pdf_dict_name(b,key,end,"Flags") {
+      flags = if plain { n.value } else if absent { 0 } else { -2 };
+    } else if pdf_dict_name(b,key,end,"MissingWidth") {
+      missing = if plain && n.value <= 65535 { n.value } else { 0 };
+      missing_fine = false;
+      let real: PdfReal = pdf_real(b,pos);
+      if !(plain && n.value <= 65535) && real.next > pos && pdf_dict_skip(b,real.next) == pdf_dict_skip(b,next) {
+        missing_fine = true;
+        missing_real = real.value;
+      }
+    } else if pdf_dict_name(b,key,end,"FontBBox") {
+      node.bbox_own = true;
+      node.bbox_descriptor = 0.0;
+      node.bbox_descriptor_wide = 0.0;
+      node.bbox_descriptor_ref = 0;
+      let array: PdfXrefNumber = pdf_reference(b,pos);
+      let mut four: PdfAffine = pdf_glyph_space();
+      if array.value > 0 && array.next > pos { node.bbox_descriptor_ref = array.value; }
+      else if pdf_reals(b,pos,true,inout four) > pos {
+        node.bbox_descriptor = f64_abs(four.d-four.b);
+        node.bbox_descriptor_wide = f64_abs(four.c-four.a);
+      }
+    } else if pdf_dict_name(b,key,end,"FontFile") || pdf_dict_name(b,key,end,"FontFile2") ||
+              pdf_dict_name(b,key,end,"FontFile3") {
+      embedded = true;
+    }
+    p = next;
+  }
+  return -1;
+}
+
+// Whether name[from..to] is one of the '|'-separated entries in list.
+fn pdf_name_in(name: [u8], from: i64, to: i64, list: str) -> bool {
+  if from < 0 || to < from || to > len(name) { return false; }
+  let n: i64 = to-from;
+  let mut start: i64 = 1;
+  while start < len(list)
+    invariant 0 < start
+    decreases len(list)-start
+  {
+    let mut stop: i64 = start;
+    while stop < len(list) && list[stop] != 124
+      invariant start <= stop && stop <= len(list)
+      decreases len(list)-stop
+    {
+      stop = stop+1;
+    }
+    if stop-start == n {
+      let mut same: bool = true;
+      for i in 0..n {
+        if name[from+i] != list[start+i] { same = false; break; }
+      }
+      if same { return true; }
+    }
+    start = stop+1;
+  }
+  return false;
+}
+
+// Case-insensitive ASCII search of word in name[0..to].
+fn pdf_name_has(name: [u8], to: i64, word: str) -> bool {
+  if to < 0 || to > len(name) || len(word) == 0 || len(word) > to { return false; }
+  for p in 0..to-len(word)+1 {
+    let mut same: bool = true;
+    for i in 0..len(word) {
+      let mut c: i64 = name[p+i];
+      if c >= 65 && c <= 90 { c = c+32; }
+      if c != word[i] { same = false; break; }
+    }
+    if same { return true; }
+  }
+  return false;
+}
+
+// pdf.js treats a font as serif by the name before its first '-'.
+fn pdf_serif_name(name: [u8]) -> bool {
+  let mut stem: i64 = 0;
+  while stem < len(name) && name[stem] != 45
+    invariant 0 <= stem && stem <= len(name)
+    decreases len(name)-stem
+  {
+    stem = stem+1;
+  }
+  if pdf_name_has(name,stem,"serif") { return true; }
+  // Trinit\xe9 is a Latin-1 name, which a UTF-8 literal cannot spell.
+  if stem == 7 && name[6] == 233 && pdf_name_in(name,0,6,"|Trinit|") { return true; }
+  return pdf_name_in(name,0,stem,"|Adobe Jenson|Adobe Text|Albertus|Aldus|Alexandria|Algerian|American Typewriter|Antiqua|Apex|Arno|Aster|Aurora|Baskerville|Bell|Bembo|Bembo Schoolbook|Benguiat|Berkeley Old Style|Bernhard Modern|Berthold City|Bodoni|Bauer Bodoni|Book Antiqua|Bookman|Bordeaux Roman|Californian FB|Calisto|Calvert|Capitals|Cambria|Cartier|Caslon|Catull|Centaur|Century Old Style|Century Schoolbook|Chaparral|Charis SIL|Cheltenham|Cholla Slab|Clarendon|Clearface|Cochin|Colonna|Computer Modern|Concrete Roman|Constantia|Cooper Black|Corona|Ecotype|Egyptienne|Elephant|Excelsior|Fairfield|FF Scala|Folkard|Footlight|FreeSerif|Friz Quadrata|Garamond|Gentium|Georgia|Gloucester|Goudy Old Style|Goudy Schoolbook|Goudy Pro Font|Granjon|Guardian Egyptian|Heather|Hercules|High Tower Text|Hiroshige|Hoefler Text|Humana Serif|Imprint|Ionic No. 5|Janson|Joanna|Korinna|Lexicon|LiberationSerif|Liberation Serif|Linux Libertine|Literaturnaya|Lucida|Lucida Bright|Melior|Memphis|Miller|Minion|Modern|Mona Lisa|Mrs Eaves|MS Serif|Museo Slab|New York|Nimbus Roman|NPS Rawlinson Roadway|NuptialScript|Palatino|Perpetua|Plantin|Plantin Schoolbook|Playbill|Poor Richard|Rawlinson Roadway|Renault|Requiem|Rockwell|Roman|Rotis Serif|Sabon|Scala|Seagull|Sistina|Souvenir|STIX|Stone Informal|Stone Serif|Sylfaen|Times|Trajan|Trump Mediaeval|Utopia|Vale Type|Bitstream Vera|Vera Serif|Versailles|Wanted|Weiss|Wide Latin|Windsor|XITS|");
+}
+
+// Standard 14 metrics a name maps to: 1 Helvetica, 2 Courier, 3 Times-Roman,
+// 4 a standard face the reader has no table for. Any other name falls back
+// to Helvetica (5) or, for a serif name, Times-Roman (6).
+fn pdf_name_family(norm: [u8], serif: [u8]) -> i64 {
+  let n: i64 = len(norm);
+  if pdf_name_in(norm,0,n,"|Helvetica|Helvetica-Oblique|ArialNarrow|ArialNarrow-Italic|ArialBlack|ArialBlack-Italic|Arial-Black|Arial-Black-Italic|Arial|Arial-Italic|ArialMT|Arial-ItalicMT|Arial-ItalicMT-Italic|ArialUnicodeMS|ArialUnicodeMS-Italic|Helvetica-Italic|") { return 1; }
+  if pdf_name_in(norm,0,n,"|Courier|Courier-Bold|Courier-Oblique|Courier-BoldOblique|Courier-BoldItalic|Courier-Italic|CourierNew|CourierNew-Bold|CourierNew-BoldItalic|CourierNew-Italic|CourierNewPS-BoldItalicMT|CourierNewPS-BoldMT|CourierNewPS-ItalicMT|CourierNewPSMT|") { return 2; }
+  if pdf_name_in(norm,0,n,"|Times-Roman|TimesNewRoman|TimesNewRomanPS|TimesNewRomanPSMT|") { return 3; }
+  if pdf_name_in(norm,0,n,"|Symbol|Times-Bold|Helvetica-Bold|ZapfDingbats|Times-Italic|Times-BoldItalic|Helvetica-BoldOblique|ArialNarrow-Bold|ArialNarrow-BoldItalic|ArialBlack-Bold|ArialBlack-BoldItalic|Arial-Black-Bold|Arial-Black-BoldItalic|Arial-Bold|Arial-BoldItalic|Arial-BoldItalicMT|Arial-BoldMT|Arial-BoldItalicMT-BoldItalic|Arial-BoldMT-Bold|ArialUnicodeMS-Bold|ArialUnicodeMS-BoldItalic|Helvetica-BoldItalic|HelveticaLTStd-Bold|Symbol-Bold|Symbol-BoldItalic|Symbol-Italic|TimesNewRoman-Bold|TimesNewRoman-BoldItalic|TimesNewRoman-Italic|TimesNewRomanPS-Bold|TimesNewRomanPS-BoldItalic|TimesNewRomanPS-BoldItalicMT|TimesNewRomanPS-BoldMT|TimesNewRomanPS-Italic|TimesNewRomanPS-ItalicMT|TimesNewRomanPSMT-Bold|TimesNewRomanPSMT-BoldItalic|TimesNewRomanPSMT-Italic|") { return 4; }
+  return if pdf_serif_name(serif) { 6 } else { 5 };
+}
+
+// symbols bits for pdf_default_base: 1 and 2 an exact symbol font name as
+// written and normalized, 4 a normalized stem pdf.js flags Symbolic, 8, 16
+// and 32 /Symbol/, /Wingdings/ and /Dingbats/ in the written name, 64, 128
+// and 256 the same in the normalized name.
+fn pdf_name_symbols(name: [u8], n: i64) -> i64 {
+  if n < 0 || n > len(name) { return 0; }
+  let list: str = "|Dingbats|Symbol|ZapfDingbats|Wingdings|Wingdings-Bold|Wingdings-Regular|";
+  let mut stem: i64 = 0;
+  while stem < n && name[stem] != 45
+    invariant 0 <= stem && stem <= n
+    decreases n-stem
+  {
+    stem = stem+1;
+  }
+  let mut s: i64 = 0;
+  if pdf_name_in(name,0,n,list) { s = s | 1; }
+  if pdf_name_in(name,0,stem,list) { s = s | 4; }
+  if pdf_name_has(name,n,"symbol") { s = s | 8; }
+  if pdf_name_has(name,n,"wingdings") { s = s | 16; }
+  if pdf_name_has(name,n,"dingbats") { s = s | 32; }
+  return s;
+}
+
+// Read /BaseFont with #xx escapes decoded, as pdf.js names it, and keep only
+// what width and encoding fallbacks need.
+fn pdf_base_font(b: [u8], at: i64, end: i64, inout node: PdfNode) -> bool ! alloc {
+  if at < 0 || end <= at || end > len(b) || b[at] != 47 { return false; }
+  let mut raw: [u8] = alloc(end-at-1,0);
+  let mut norm: [u8] = alloc(end-at-1,0);
+  let mut n: i64 = 0;
+  let mut m: i64 = 0;
+  let mut p: i64 = at+1;
+  while p < end
+    invariant at < p && p <= end && 0 <= m && m <= n && n <= p-at-1 &&
+              len(raw) == end-at-1 && len(norm) == end-at-1
+    decreases end-p
+  {
+    let mut c: i64 = b[p];
+    p = p+1;
+    if c == 35 && end-p >= 2 {
+      let high: i64 = pdf_dict_hex(b[p]);
+      let low: i64 = pdf_dict_hex(b[p+1]);
+      if high >= 0 && low >= 0 { c = high*16+low; p = p+2; }
+    }
+    raw[n] = c;
+    n = n+1;
+    if c == 44 || c == 95 { c = 45; }
+    if !(c == 32 || (c >= 9 && c <= 13) || c == 160) {
+      norm[m] = c;
+      m = m+1;
+    }
+  }
+  node.family = pdf_name_family(subview(norm,0,m),subview(raw,0,n));
+  node.family_bare = pdf_name_family(subview(norm,0,m),subview(norm,0,m));
+  let a: i64 = pdf_name_symbols(raw,n);
+  let z: i64 = pdf_name_symbols(norm,m);
+  node.symbols = (a & 1) | ((z & 1)*2) | (z & 4) | (a & 56) | ((z & 56)*8);
+  // 512 and 1024: the name pdf.js maps to the Symbol or ZapfDingbats
+  // metrics (stdFontMap).
+  if pdf_name_in(norm,0,m,"|Symbol|Symbol-Bold|Symbol-BoldItalic|Symbol-Italic|") { node.symbols = node.symbols | 512; }
+  if pdf_name_in(norm,0,m,"|ZapfDingbats|") { node.symbols = node.symbols | 1024; }
+  return true;
+}
+
+// pdf.js hasEncoding: a base it keeps, or any /Differences entry. A
+// ToUnicode map then takes missing codes from the encoding, not the code.
+fn pdf_has_encoding(face: PdfNode) -> bool {
+  let bare: bool = face.descriptor < 0;
+  let embedded: bool = !bare && face.embedded;
+  let named: bool = if bare { (face.symbols & 2) != 0 } else { (face.symbols & 1) != 0 };
+  let e: i64 = face.encoding;
+  return ((e == 1 || e == 4 || e == 5) && (embedded || !named)) || pdf_differences_set(face.differences);
+}
+
+// Whether /Differences names any code, as pdf.js's array length tells.
+fn pdf_differences_set(d: [i64]) -> bool {
+  let mut i: i64 = 0;
+  while i < len(d)
+    invariant 0 <= i && i <= len(d)
+    decreases len(d)-i
+  {
+    if d[i] != 0 { return true; }
+    i = i+1;
+  }
+  return false;
+}
+
+// pdf.js keeps only MacRoman, MacExpert and WinAnsi as a base and otherwise
+// picks one from the descriptor flags and the font name. Returns the base
+// pdf_base_char decodes: 0 Standard, 1 WinAnsi, 4 MacRoman, 7 Symbol,
+// 8 ZapfDingbats, or -1 when the reader has none.
+fn pdf_default_base(face: PdfNode) -> i64 {
+  let e: i64 = face.encoding;
+  let bare: bool = face.descriptor < 0;
+  let embedded: bool = !bare && face.embedded;
+  // An embedded Type1 program carries its own encoding, which the reader
+  // does not parse, so an omitted one is Standard only for the three
+  // standard faces.
+  if face.subtype != 4 && embedded {
+    return if e == 0 || e == 1 || e == 4 { e }
+           else if e == -1 && face.family >= 1 && face.family <= 3 { 0 } else { -1 };
+  }
+  let named: bool = if bare { (face.symbols & 2) != 0 } else { (face.symbols & 1) != 0 };
+  let mut base: i64 = if e == 1 || e == 4 || e == 5 { e } else { -1 };
+  if base >= 0 && !embedded && named { base = -1; }
+  // MacExpert names small capitals the reader has no table for.
+  if base == 5 { return -1; }
+  if base >= 0 { return base; }
+  // Flags that are not a plain integer read as 0, as in pdf.js.
+  let flags: i64 = if bare { if (face.symbols & 4) != 0 { 4 } else { 32 } }
+                   else if face.flags < 0 { 0 } else { face.flags };
+  let nonsymbolic: bool = (flags & 32) != 0;
+  let symbolic: bool = (flags & 4) != 0 &&
+                       !(face.subtype == 4 && nonsymbolic && pdf_differences_set(face.differences));
+  let mut chosen: i64 = if face.subtype == 4 && !nonsymbolic { 1 } else { 0 };
+  if symbolic || named {
+    chosen = 4;
+    if !embedded {
+      let marks: i64 = if bare { face.symbols/64 } else { face.symbols/8 };
+      if (marks & 1) != 0 { chosen = 7; }
+      else if (marks & 4) != 0 { chosen = 8; }
+      else if (marks & 2) != 0 { chosen = 1; }
+    }
+  }
+  return chosen;
+}
+
+// PDF MacRomanEncoding, including /currency at DB and /space at CA.
+// Slots the PDF table leaves unnamed hold the Mac OS symbols, as in pdf.js.
+fn pdf_mac_roman(c: i64) -> i64 {
+  if c >= 32 && c <= 126 { return c; }
+  return match c {
+    128 => 196, 129 => 197, 130 => 199, 131 => 201, 132 => 209, 133 => 214, 134 => 220, 135 => 225,
+    136 => 224, 137 => 226, 138 => 228, 139 => 227, 140 => 229, 141 => 231, 142 => 233, 143 => 232,
+    144 => 234, 145 => 235, 146 => 237, 147 => 236, 148 => 238, 149 => 239, 150 => 241, 151 => 243,
+    152 => 242, 153 => 244, 154 => 246, 155 => 245, 156 => 250, 157 => 249, 158 => 251, 159 => 252,
+    160 => 8224, 161 => 176, 162 => 162, 163 => 163, 164 => 167, 165 => 8226, 166 => 182, 167 => 223,
+    168 => 174, 169 => 169, 170 => 8482, 171 => 180, 172 => 168, 173 => 8800, 174 => 198, 175 => 216,
+    176 => 8734, 177 => 177, 178 => 8804, 179 => 8805, 180 => 165, 181 => 181, 182 => 8706, 183 => 8721,
+    184 => 8719, 185 => 960, 186 => 8747, 187 => 170, 188 => 186, 189 => 937, 190 => 230, 191 => 248,
+    192 => 191, 193 => 161, 194 => 172, 195 => 8730, 196 => 402, 197 => 8776, 198 => 8710, 199 => 171,
+    200 => 187, 201 => 8230,
+    202 => 32, 203 => 192, 204 => 195, 205 => 213, 206 => 338, 207 => 339,
+    208 => 8211, 209 => 8212, 210 => 8220, 211 => 8221, 212 => 8216, 213 => 8217, 214 => 247, 215 => 9674,
+    216 => 255, 217 => 376, 218 => 8260, 219 => 164, 220 => 8249, 221 => 8250, 222 => 64257, 223 => 64258,
+    224 => 8225, 225 => 183, 226 => 8218, 227 => 8222, 228 => 8240, 229 => 194, 230 => 202, 231 => 193,
+    232 => 203, 233 => 200, 234 => 205, 235 => 206, 236 => 207, 237 => 204, 238 => 211, 239 => 212, 240 => 63743,
+    241 => 210, 242 => 218, 243 => 219, 244 => 217, 245 => 305, 246 => 710, 247 => 732,
+    248 => 175, 249 => 728, 250 => 729, 251 => 730, 252 => 184, 253 => 733, 254 => 731, 255 => 711,
+    _ => -1
+  };
+}
+
+// pdf.js SymbolSetEncoding, each glyph name read through the glyph list.
+fn pdf_symbol_set(c: i64) -> i64 {
+  return match c {
+    32 => 32, 33 => 33, 34 => 8704, 35 => 35, 36 => 8707, 37 => 37, 38 => 38, 39 => 8715,
+    40 => 40, 41 => 41, 42 => 8727, 43 => 43, 44 => 44, 45 => 8722, 46 => 46, 47 => 47,
+    48 => 48, 49 => 49, 50 => 50, 51 => 51, 52 => 52, 53 => 53, 54 => 54, 55 => 55,
+    56 => 56, 57 => 57, 58 => 58, 59 => 59, 60 => 60, 61 => 61, 62 => 62, 63 => 63,
+    64 => 8773, 65 => 913, 66 => 914, 67 => 935, 68 => 8710, 69 => 917, 70 => 934, 71 => 915,
+    72 => 919, 73 => 921, 74 => 977, 75 => 922, 76 => 923, 77 => 924, 78 => 925, 79 => 927,
+    80 => 928, 81 => 920, 82 => 929, 83 => 931, 84 => 932, 85 => 933, 86 => 962, 87 => 8486,
+    88 => 926, 89 => 936, 90 => 918, 91 => 91, 92 => 8756, 93 => 93, 94 => 8869, 95 => 95,
+    96 => 63717, 97 => 945, 98 => 946, 99 => 967, 100 => 948, 101 => 949, 102 => 966, 103 => 947,
+    104 => 951, 105 => 953, 106 => 981, 107 => 954, 108 => 955, 109 => 181, 110 => 957, 111 => 959,
+    112 => 960, 113 => 952, 114 => 961, 115 => 963, 116 => 964, 117 => 965, 118 => 982, 119 => 969,
+    120 => 958, 121 => 968, 122 => 950, 123 => 123, 124 => 124, 125 => 125, 126 => 8764, 160 => 8364,
+    161 => 978, 162 => 8242, 163 => 8804, 164 => 8260, 165 => 8734, 166 => 402, 167 => 9827, 168 => 9830,
+    169 => 9829, 170 => 9824, 171 => 8596, 172 => 8592, 173 => 8593, 174 => 8594, 175 => 8595, 176 => 176,
+    177 => 177, 178 => 8243, 179 => 8805, 180 => 215, 181 => 8733, 182 => 8706, 183 => 8226, 184 => 247,
+    185 => 8800, 186 => 8801, 187 => 8776, 188 => 8230, 189 => 63718, 190 => 63719, 191 => 8629, 192 => 8501,
+    193 => 8465, 194 => 8476, 195 => 8472, 196 => 8855, 197 => 8853, 198 => 8709, 199 => 8745, 200 => 8746,
+    201 => 8835, 202 => 8839, 203 => 8836, 204 => 8834, 205 => 8838, 206 => 8712, 207 => 8713, 208 => 8736,
+    209 => 8711, 210 => 63194, 211 => 63193, 212 => 63195, 213 => 8719, 214 => 8730, 215 => 8901, 216 => 172,
+    217 => 8743, 218 => 8744, 219 => 8660, 220 => 8656, 221 => 8657, 222 => 8658, 223 => 8659, 224 => 9674,
+    225 => 9001, 226 => 63720, 227 => 63721, 228 => 63722, 229 => 8721, 230 => 63723, 231 => 63724, 232 => 63725,
+    233 => 63726, 234 => 63727, 235 => 63728, 236 => 63729, 237 => 63730, 238 => 63731, 239 => 63732, 241 => 9002,
+    242 => 8747, 243 => 8992, 244 => 63733, 245 => 8993, 246 => 63734, 247 => 63735, 248 => 63736, 249 => 63737,
+    250 => 63738, 251 => 63739, 252 => 63740, 253 => 63741, 254 => 63742,
+    _ => -1
+  };
+}
+
+// Symbol advances in thousandths of an em, keyed by the glyph's Unicode value.
+fn pdf_symbol_width(c: i64) -> i64 {
+  return match c {
+    32 => 250, 33 => 333, 35 => 500, 37 => 833, 38 => 778, 40 => 333, 41 => 333, 43 => 549,
+    44 => 250, 46 => 250, 47 => 278, 48 => 500, 49 => 500, 50 => 500, 51 => 500, 52 => 500,
+    53 => 500, 54 => 500, 55 => 500, 56 => 500, 57 => 500, 58 => 278, 59 => 278, 60 => 549,
+    61 => 549, 62 => 549, 63 => 444, 91 => 333, 93 => 333, 95 => 500, 123 => 480, 124 => 200,
+    125 => 480, 172 => 713, 176 => 400, 177 => 549, 181 => 576, 215 => 549, 247 => 549, 402 => 500,
+    913 => 722, 914 => 667, 915 => 603, 917 => 611, 918 => 611, 919 => 722, 920 => 741, 921 => 333,
+    922 => 722, 923 => 686, 924 => 889, 925 => 722, 926 => 645, 927 => 722, 928 => 768, 929 => 556,
+    931 => 592, 932 => 611, 933 => 690, 934 => 763, 935 => 722, 936 => 795, 945 => 631, 946 => 549,
+    947 => 411, 948 => 494, 949 => 439, 950 => 494, 951 => 603, 952 => 521, 953 => 329, 954 => 549,
+    955 => 549, 957 => 521, 958 => 493, 959 => 549, 960 => 549, 961 => 549, 962 => 439, 963 => 603,
+    964 => 439, 965 => 576, 966 => 521, 967 => 549, 968 => 686, 969 => 686, 977 => 631, 978 => 620,
+    981 => 603, 982 => 713, 8226 => 460, 8230 => 1000, 8242 => 247, 8243 => 411, 8260 => 167, 8364 => 750,
+    8465 => 686, 8472 => 987, 8476 => 795, 8486 => 768, 8501 => 823, 8592 => 987, 8593 => 603, 8594 => 987,
+    8595 => 603, 8596 => 1042, 8629 => 658, 8656 => 987, 8657 => 603, 8658 => 987, 8659 => 603, 8660 => 1042,
+    8704 => 713, 8706 => 494, 8707 => 549, 8709 => 823, 8710 => 612, 8711 => 713, 8712 => 713, 8713 => 713,
+    8715 => 439, 8719 => 823, 8721 => 713, 8722 => 549, 8727 => 500, 8730 => 549, 8733 => 713, 8734 => 713,
+    8736 => 768, 8743 => 603, 8744 => 603, 8745 => 768, 8746 => 768, 8747 => 274, 8756 => 863, 8764 => 549,
+    8773 => 549, 8776 => 549, 8800 => 549, 8801 => 549, 8804 => 549, 8805 => 549, 8834 => 713, 8835 => 713,
+    8836 => 713, 8838 => 713, 8839 => 713, 8853 => 768, 8855 => 768, 8869 => 658, 8901 => 250, 8992 => 686,
+    8993 => 686, 9001 => 329, 9002 => 329, 9674 => 494, 9824 => 753, 9827 => 753, 9829 => 753, 9830 => 753,
+    63193 => 790, 63194 => 790, 63195 => 890, 63717 => 500, 63718 => 603, 63719 => 1000, 63720 => 790, 63721 => 790,
+    63722 => 786, 63723 => 384, 63724 => 384, 63725 => 384, 63726 => 384, 63727 => 384, 63728 => 384, 63729 => 494,
+    63730 => 494, 63731 => 494, 63732 => 494, 63733 => 686, 63734 => 384, 63735 => 384, 63736 => 384, 63737 => 384,
+    63738 => 384, 63739 => 384, 63740 => 494, 63741 => 494, 63742 => 494, 63743 => 790,
+    _ => -1
+  };
+}
+
+// ZapfDingbats advances by code in its own encoding; -1 marks an unassigned slot.
+fn pdf_zapf_width(c: i64) -> i64 {
+  return match c {
+    32 => 278, 33 => 974, 34 => 961, 35 => 974, 36 => 980, 37 => 719, 38 => 789, 39 => 790,
+    40 => 791, 41 => 690, 42 => 960, 43 => 939, 44 => 549, 45 => 855, 46 => 911, 47 => 933,
+    48 => 911, 49 => 945, 50 => 974, 51 => 755, 52 => 846, 53 => 762, 54 => 761, 55 => 571,
+    56 => 677, 57 => 763, 58 => 760, 59 => 759, 60 => 754, 61 => 494, 62 => 552, 63 => 537,
+    64 => 577, 65 => 692, 66 => 786, 67 => 788, 68 => 788, 69 => 790, 70 => 793, 71 => 794,
+    72 => 816, 73 => 823, 74 => 789, 75 => 841, 76 => 823, 77 => 833, 78 => 816, 79 => 831,
+    80 => 923, 81 => 744, 82 => 723, 83 => 749, 84 => 790, 85 => 792, 86 => 695, 87 => 776,
+    88 => 768, 89 => 792, 90 => 759, 91 => 707, 92 => 708, 93 => 682, 94 => 701, 95 => 826,
+    96 => 815, 97 => 789, 98 => 789, 99 => 707, 100 => 687, 101 => 696, 102 => 689, 103 => 786,
+    104 => 787, 105 => 713, 106 => 791, 107 => 785, 108 => 791, 109 => 873, 110 => 761, 111 => 762,
+    112 => 762, 113 => 759, 114 => 759, 115 => 892, 116 => 892, 117 => 788, 118 => 784, 119 => 438,
+    120 => 138, 121 => 277, 122 => 415, 123 => 392, 124 => 392, 125 => 668, 126 => 668, 128 => 390,
+    129 => 390, 130 => 317, 131 => 317, 132 => 276, 133 => 276, 134 => 509, 135 => 509, 136 => 410,
+    137 => 410, 138 => 234, 139 => 234, 140 => 334, 141 => 334, 161 => 732, 162 => 544, 163 => 544,
+    164 => 910, 165 => 667, 166 => 760, 167 => 760, 168 => 776, 169 => 595, 170 => 694, 171 => 626,
+    172 => 788, 173 => 788, 174 => 788, 175 => 788, 176 => 788, 177 => 788, 178 => 788, 179 => 788,
+    180 => 788, 181 => 788, 182 => 788, 183 => 788, 184 => 788, 185 => 788, 186 => 788, 187 => 788,
+    188 => 788, 189 => 788, 190 => 788, 191 => 788, 192 => 788, 193 => 788, 194 => 788, 195 => 788,
+    196 => 788, 197 => 788, 198 => 788, 199 => 788, 200 => 788, 201 => 788, 202 => 788, 203 => 788,
+    204 => 788, 205 => 788, 206 => 788, 207 => 788, 208 => 788, 209 => 788, 210 => 788, 211 => 788,
+    212 => 894, 213 => 838, 214 => 1016, 215 => 458, 216 => 748, 217 => 924, 218 => 748, 219 => 918,
+    220 => 927, 221 => 928, 222 => 928, 223 => 834, 224 => 873, 225 => 828, 226 => 924, 227 => 924,
+    228 => 917, 229 => 930, 230 => 931, 231 => 463, 232 => 883, 233 => 836, 234 => 836, 235 => 867,
+    236 => 867, 237 => 696, 238 => 696, 239 => 874, 241 => 874, 242 => 760, 243 => 946, 244 => 771,
+    245 => 865, 246 => 771, 247 => 888, 248 => 967, 249 => 888, 250 => 831, 251 => 873, 252 => 927,
+    253 => 970, 254 => 918,
+    _ => -1
+  };
+}
+
+fn pdf_base_char(c: i64, encoding: i64) -> i64 {
+  if encoding == 4 { return pdf_mac_roman(c); }
+  if encoding == 1 {
+    // PDF WinAnsi fills unused printing positions with /bullet.
+    if c == 127 || c == 129 || c == 141 || c == 143 || c == 144 || c == 157 { return 8226; }
+    if c == 160 { return 32; }
+    return pdf_txt_code(c,true);
+  }
+  if encoding == 0 { return pdf_txt_code(c,false); }
+  if encoding == 7 { return pdf_symbol_set(c); }
+  // ZapfDingbats glyph names are not in the glyph list, so pdf.js keeps the
+  // code itself. Codes without a glyph name have no text.
+  if encoding == 8 { return if pdf_zapf_width(c) < 0 { -1 } else { c }; }
+  return -1;
+}
+
+fn pdf_simple_char(c: i64, font: PdfFont) -> i64 {
+  if font.bytes != 1 || c < 0 || c > 255 { return -1; }
+  if c < len(font.differences) && font.differences[c] != 0 { return font.differences[c]; }
+  return pdf_base_char(c,font.base);
+}
+
+// Times-Roman advances in thousandths of an em, keyed by glyph.
+fn pdf_times_width(cp: i64) -> i64 {
+  if cp <= 126 {
+    return match cp {
+      32 => 250, 33 => 333, 34 => 408, 35..=36 => 500, 37 => 833,
+      38 => 778, 39 => 180, 40..=41 => 333, 42 => 500, 43 => 564,
+      44 => 250, 45 => 333, 46 => 250, 47 => 278, 48..=57 => 500,
+      58..=59 => 278, 60..=62 => 564, 63 => 444, 64 => 921,
+      65 => 722, 66..=67 => 667, 68 => 722, 69 => 611, 70 => 556,
+      71..=72 => 722, 73 => 333, 74 => 389, 75 => 722, 76 => 611,
+      77 => 889, 78..=79 => 722, 80 => 556, 81 => 722, 82 => 667,
+      83 => 556, 84 => 611, 85..=86 => 722, 87 => 944, 88..=89 => 722,
+      90 => 611, 91 => 333, 92 => 278, 93 => 333, 94 => 469,
+      95 => 500, 96 => 333, 97 => 444, 98 => 500, 99 => 444,
+      100 => 500, 101 => 444, 102 => 333, 103..=104 => 500,
+      105..=106 => 278, 107 => 500, 108 => 278, 109 => 778,
+      110..=113 => 500, 114 => 333, 115 => 389, 116 => 278,
+      117..=118 => 500, 119 => 722, 120..=121 => 500, 122 => 444,
+      123 => 480, 124 => 200, 125 => 480, 126 => 541, _ => -1
+    };
+  }
+  return match cp {
+    160 => 250, 161 => 333, 162..=165 => 500, 166 => 200, 167 => 500,
+    168 => 333, 169 => 760, 170 => 276, 171 => 500, 172 => 564,
+    173 => 333, 174 => 760, 175 => 333, 176 => 400, 177 => 564,
+    178..=179 => 300, 180 => 333, 181 => 500, 182 => 453, 183 => 250, 184 => 333,
+    185 => 300, 186 => 310, 187 => 500, 188..=190 => 750, 191 => 444,
+    192..=197 => 722, 198 => 889, 199 => 667, 200..=203 => 611,
+    204..=207 => 333, 208..=214 => 722, 215 => 564, 216..=221 => 722,
+    222 => 556, 223 => 500, 224..=229 => 444, 230 => 667, 231..=235 => 444,
+    236..=239 => 278, 240..=246 => 500, 247 => 564, 248..=255 => 500,
+    305 => 278, 321 => 611, 322 => 278, 338 => 889, 339 => 722,
+    352 => 556, 353 => 389, 376 => 722, 381 => 611, 382 => 444, 402 => 500,
+    710..=711 => 333, 728..=733 => 333, 8211 => 500, 8212 => 1000,
+    8216..=8218 => 333, 8220..=8222 => 444, 8224..=8225 => 500,
+    8226 => 350, 8230 => 1000, 8240 => 1000, 8249..=8250 => 333,
+    8260 => 167, 8364 => 500, 8482 => 980, 8722 => 564, 64257..=64258 => 556,
+    _ => -1
+  };
+}
+
+fn pdf_builtin_width(cp: i64, family: i64) -> i64 {
+  if family == 1 {
+    if cp == 8722 { return 584; }
+    return pdf_txt_width(cp);
+  }
+  if family == 3 { return pdf_times_width(cp); }
+  if family == 7 { return pdf_symbol_width(cp); }
+  return -1;
+}
+
+// ToUnicode controls extracted text only. Look up the encoded glyph's
+// advance first, then the base slot if the face has no such glyph.
+fn pdf_simple_width(c: i64, font: PdfFont) -> i64 {
+  if font.bytes != 1 || c < 0 || c > 255 { return -1; }
+  if font.family == 2 { return 600; }
+  // ZapfDingbats metrics are keyed by its own glyph names, which only its
+  // built-in encoding reaches.
+  if font.family == 8 {
+    let zapf: i64 = if font.base == 8 && (c >= len(font.differences) || font.differences[c] == 0) { pdf_zapf_width(c) } else { -1 };
+    return if zapf < 0 { 0 } else { zapf };
+  }
+  if font.family != 1 && font.family != 3 && font.family != 7 { return -1; }
+  if c < len(font.differences) && font.differences[c] != 0 {
+    let width: i64 = pdf_builtin_width(font.differences[c],font.family);
+    if width >= 0 { return width; }
+  } else if font.base == 8 {
+    // ZapfDingbats names are not in these fonts; only its space is.
+    return if c == 32 { pdf_builtin_width(32,font.family) } else { 0 };
+  }
+  // A ToUnicode entry may cover an unassigned slot. With no advance
+  // in either table, the proportional fonts default to zero.
+  let base: i64 = pdf_builtin_width(pdf_base_char(c,font.base),font.family);
+  return if base < 0 { 0 } else { base };
+}
+
+// Adobe CMap resources (LICENSE-adobe-cmaps). The directory holds a 32-byte
+// name followed by LE offsets to code spaces, sparse CID blocks and Unicode.
+// Each table starts with a u32 count. Identical blocks share storage.
+fn pdf_adobe_code(a: [u8], id: i64, code: i64, width: i64) -> bool {
+  if id < 34 || id > len(a)-12 { return false; }
+  let p: i64 = load_le(a,id,4);
+  if p < 0 || p > len(a)-4 { return false; }
+  let n: i64 = load_le(a,p,4);
+  if n < 1 || n > 1024 || 12*n > len(a)-p-4 { return false; }
+  for i in 0..n {
+    let at: i64 = p+4+12*i;
+    if load_le(a,at,4) == width && code >= load_le(a,at+4,4) && code <= load_le(a,at+8,4) { return true; }
+  }
+  return false;
+}
+
+fn pdf_adobe_cid(a: [u8], id: i64, code: i64) -> i64 {
+  if id < 34 || id > len(a)-12 || code < 0 || code > 4294967295 { return -1; }
+  let p: i64 = load_le(a,id+4,4);
+  if p < 0 || p > len(a)-4 { return -1; }
+  let n: i64 = load_le(a,p,4);
+  if n < 1 || n > 16777216 || 8*n > len(a)-p-4 { return -1; }
+  let mut lo: i64 = 0;
+  let mut hi: i64 = n;
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= n
+    decreases hi-lo
+  {
+    let mid: i64 = (lo+hi)/2;
+    let at: i64 = p+4+8*mid;
+    if at < 0 || at > len(a)-8 { return 0; }
+    let key: i64 = load_le(a,at,4);
+    if key == code/256 {
+      let block: i64 = load_le(a,at+4,4);
+      if block < 0 || block > len(a)-512 { return -1; }
+      return load_le(a,block+2*(code%256),2);
+    }
+    if key < code/256 { lo = mid+1; } else { hi = mid; }
+  }
+  return 0;
+}
+
+// A UCS-2 CMap shares its ordering's CID-to-Unicode table, so it stands in
+// for a collection font that has no ToUnicode.
+fn pdf_adobe_collection(a: [u8], ordering: i64) -> i64 {
+  if ordering == 1 { return pdf_adobe_find(a,"UniJIS-UCS2-H"); }
+  if ordering == 2 { return pdf_adobe_find(a,"UniGB-UCS2-H"); }
+  if ordering == 3 { return pdf_adobe_find(a,"UniCNS-UCS2-H"); }
+  if ordering == 4 { return pdf_adobe_find(a,"UniKS-UCS2-H"); }
+  return -1;
+}
+
+fn pdf_adobe_find(a: [u8], name: str) -> i64 {
+  if len(a) < 2 || len(name) == 0 || len(name) >= 32 { return -1; }
+  let count: i64 = load_le(a,0,2);
+  if count > (len(a)-2)/44 { return -1; }
+  for i in 0..count {
+    let pos: i64 = 2+44*i;
+    if pdf_xref_word(a,pos,name) && a[pos+len(name)] == 0 { return pos+32; }
+  }
+  return -1;
+}
+
+// Bit 31 marks an offset to a counted sequence of Unicode scalars.
+fn pdf_adobe_scalar(a: [u8], id: i64, cid: i64) -> i64 {
+  if id < 34 || id > len(a)-12 || cid < 0 || cid > 65535 { return -1; }
+  let p: i64 = load_le(a,id+8,4);
+  if p < 0 || p > len(a)-8-4*cid || cid >= load_le(a,p,4) { return -1; }
+  return load_le(a,p+4+4*cid,4);
+}

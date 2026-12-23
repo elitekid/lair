@@ -1,0 +1,793 @@
+// Modes are 1 preview, 2 apply and 3 find. Positions count UTF-16 units and text uses UTF-16LE.
+const TF_BUDGET: i64 = 1000000;
+pub struct TextFindAsk {
+  path: String, mode: i64, regex: bool, sensitive: bool, literal: String,
+  room: i64, output: i64, longest: i64, limit: i64, version: String, locale: String
+}
+// Codes are 1 read failure, 2 budget exhausted, 3 invalid expression, 4 canceled, 5 invalid input, 6 non-text,
+// 7 version changed, 8 too many matches, 9 output limit exceeded, 10 save limit exceeded.
+pub struct TextFindResult {
+  code: i64, error: i64, version: String, mixed: bool, too_long: bool, empty: i64, count: i64,
+  output: i64, bom: i64, data: [u16], values: Vec<f64>
+}
+fn tf_result() -> TextFindResult ! alloc {
+  let data: [u16] = alloc(0,0);
+  return TextFindResult { code: 0, error: 0, version: string_new(), mixed: false, too_long: false, empty: 0,
+    count: 0, output: 0, bom: 0, data: move data, values: vec_new::<f64>() };
+}
+fn tf_num(inout out: TextFindResult, n: i64) -> () ! alloc {
+  if len(out.values) < MAX_LEN { out.values = vec_push::<f64>(move out.values,f64(n)); }
+}
+fn tf_emit(inout dst: [u16], s: [u16], a: i64, b: i64) -> () ! alloc {
+  let lo: i64 = maximum(0,a);
+  let hi: i64 = minimum(b,len(s));
+  if lo < hi && hi-lo <= MAX_LEN-len(dst) { arr_append(inout dst,s,lo,hi-lo); }
+}
+fn tf_clamp(v: i64, hi: i64) -> i64 requires 0 <= hi ensures 0 <= result && result <= hi {
+  return maximum(0,minimum(v,hi));
+}
+
+struct TfDoc { units: [u16], ends: [i64], bytes: [i64], wide: bool }
+fn tf_doc() -> TfDoc ! alloc {
+  let units: [u16] = alloc(0,0);
+  return TfDoc { units: move units, ends: alloc(0,0), bytes: alloc(0,0), wide: false };
+}
+// Record line endings and source byte offsets during strict UTF-8 decoding. Write directly into preallocated storage.
+fn tf_decode(flag: Stop, b: [u8], walk: bool, lines: bool, inout doc: TfDoc, inout out: TextFindResult) -> i64 ! fs, alloc {
+  let mut i: i64 = 0;
+  if len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { i = 3; out.bom = 3; }
+  let mut lf: bool = false;
+  let mut pair: bool = false;
+  let mut wide: bool = false;
+  let mut units: [u16] = alloc(len(b),0);
+  let mut k: i64 = 0;
+  while i < len(b) invariant 0 <= k && k <= i && i <= len(b) && len(units) == len(b) decreases len(b)-i {
+    let c: i64 = b[i];
+    if c >= 14 && c < 128 {
+      units[k] = c;
+      k = k+1;
+      i = i+1;
+    } else if c == 13 || c == 10 {
+      if cancelled(flag) { return 4; }
+      let crlf: bool = c == 13 && i+1 < len(b) && b[i+1] == 10;
+      if lines && (walk || crlf || c == 10) {
+        arr_push(inout doc.ends,k);
+        if walk { arr_push(inout doc.bytes,i); }
+      }
+      if crlf { pair = true; units[k] = 13; k = k+1; i = i+1; }
+      else if c == 13 { out.mixed = true; }
+      else { lf = true; }
+      units[k] = b[i];
+      k = k+1;
+      i = i+1;
+    } else if c < 128 {
+      if c == 0 && i < 8000 { return 6; }
+      units[k] = c;
+      k = k+1;
+      i = i+1;
+    } else {
+      wide = true;
+      if c < 194 || c > 244 { return 6; }
+      let width: i64 = if c < 224 { 2 } else { if c < 240 { 3 } else { 4 } };
+      if width > len(b)-i { return 6; }
+      let d1: i64 = b[i+1];
+      if d1 < 128 || d1 >= 192 { return 6; }
+      let mut v: i64 = 0;
+      if width == 2 { v = (c-192)*64+d1-128; }
+      else {
+        let d2: i64 = b[i+2];
+        if d2 < 128 || d2 >= 192 { return 6; }
+        if width == 3 { v = ((c-224)*64+d1-128)*64+d2-128; }
+        else {
+          let d3: i64 = b[i+3];
+          if d3 < 128 || d3 >= 192 { return 6; }
+          v = (((c-240)*64+d1-128)*64+d2-128)*64+d3-128;
+        }
+      }
+      if (width == 3 && v < 2048) || (width == 4 && v < 65536) || (v >= 55296 && v <= 57343) || v > 1114111 { return 6; }
+      if v < 65536 { units[k] = v; k = k+1; }
+      else {
+        units[k] = 55296+(v-65536)/1024;
+        units[k+1] = 56320+(v-65536)%1024;
+        k = k+2;
+      }
+      i = i+width;
+    }
+  }
+  out.mixed = out.mixed || (lf && pair);
+  doc.wide = wide;
+  units = truncate(units,k);
+  doc.units = move units;
+  arr_push(inout doc.ends,k);
+  if walk { arr_push(inout doc.bytes,len(b)); }
+  return 0;
+}
+pub fn text_decode(flag: Stop, data: [u8]) -> TextFindResult ! fs, alloc {
+  let mut out: TextFindResult = tf_result();
+  let mut doc: TfDoc = tf_doc();
+  let code: i64 = tf_decode(flag,data,false,false,inout doc,inout out);
+  out.code = code;
+  if code == 0 { tf_emit(inout out.data,doc.units,0,len(doc.units)); }
+  return move out;
+}
+fn tf_flags(global: bool, sensitive: bool) -> [u16] ! alloc {
+  let mut flags: [u16] = alloc(0,0);
+  if global { arr_push(inout flags,103); }
+  if !sensitive { arr_push(inout flags,105); }
+  return move flags;
+}
+pub fn text_pattern(flag: Stop, query: [u16], global: bool, sensitive: bool) -> i64 ! fs, alloc {
+  if cancelled(flag) { return 4; }
+  let flags: [u16] = tf_flags(global,sensitive);
+  let blank: [u16] = alloc(0,0);
+  let rows: Vec<i64> = crate::regex::exec(query,flags,blank,0,TF_BUDGET);
+  if len(rows) == 0 { return 5; }
+  return vec_get::<i64>(rows,0);
+}
+trusted rust fn locale_lower(locale: str, text: str) -> String ! alloc ensures true = "::pruv_collate::locale_lower";
+// Turkish, Azerbaijani and Lithuanian have special lowercase rules for i. Use the backend default locale as TS toLocaleLowerCase did.
+fn tf_cased(locale: str) -> bool {
+  let b: ref [u8] = str_bytes(locale);
+  if len(b) < 2 || (len(b) > 2 && b[2] != 45 && b[2] != 95) { return false; }
+  // Intl returns tags with a lowercase language subtag.
+  let x: i64 = b[0];
+  let y: i64 = b[1];
+  return (x == 116 && y == 114) || (x == 97 && y == 122) || (x == 108 && y == 116);
+}
+fn tf_lower(locale: str, text: str) -> [u16] ! alloc {
+  let lower: String = if tf_cased(locale) { locale_lower(locale,text) } else { text.to_lowercase() };
+  let s: ref str = lower;
+  let mut units: [u16] = alloc(0,0);
+  arr_reserve(inout units,len(str_bytes(s)));
+  for u in s.encode_utf16() { arr_push(inout units,i64(u)); }
+  return move units;
+}
+// For tr, az and lt searches, lowercase the file once with default rules, then adjust only locale-sensitive lines (tf_case_line).
+// Lowercasing preserves \r and \n, and context rules (Final_Sigma, After_I, More_Above) never cross line breaks,
+// so this matches line-by-line conversion. Strict UTF-8 should always succeed. On failure return an empty value for per-line fallback.
+fn tf_whole(b: [u8], bom: i64) -> [u16] ! alloc {
+  let Some(text) = str_from_utf8_view(subview(b,tf_clamp(bom,len(b)),len(b))) else { return alloc(0,0); };
+  let lower: String = text.to_lowercase();
+  let s: ref str = lower;
+  let mut units: [u16] = alloc(0,0);
+  arr_reserve(inout units,len(str_bytes(s)));
+  for u in s.encode_utf16() { arr_push(inout units,i64(u)); }
+  return move units;
+}
+// Compare default and locale lowercase. Return 0 for identical, 1 for in-place tr/az I or İ fixes, 2 to lowercase the line again by locale.
+// Only İ changes length under default rules (i+U+0307). For tr/az the differences are İ→i and I→ı on lines without U+0307.
+// For lt only Ì, Í, Ĩ and I, J, Į immediately followed by a combining mark (U+0300 or higher) differ.
+fn tf_case_line(locale: str, line: [u16]) -> i64 {
+  let b: ref [u8] = str_bytes(locale);
+  let lt: bool = len(b) >= 2 && b[0] == 108;
+  let mut kind: i64 = 0;
+  for k in 0..len(line) {
+    let c: i64 = line[k];
+    if lt {
+      if c == 204 || c == 205 || c == 296 { return 2; }
+      if (c == 73 || c == 74 || c == 302) && k+1 < len(line) && line[k+1] >= 768 { return 2; }
+    } else {
+      if c == 775 { return 2; }
+      if c == 73 || c == 304 { kind = 1; }
+    }
+  }
+  return kind;
+}
+// When tf_case_line returns 1, adjust default lowercase [a,b) in place for tr/az and return the new end, or -1 on mismatch.
+fn tf_case_fix(line: [u16], inout low: [u16], a: i64, b: i64) -> i64 {
+  if a < 0 || b > len(low) || a > b { return -1; }
+  let mut r: i64 = a;
+  let mut w: i64 = a;
+  for k in 0..len(line) invariant a <= w && w <= r {
+    let c: i64 = line[k];
+    if r >= b || w >= len(low) || r >= len(low) { return -1; }
+    if c == 304 {
+      if r+1 >= b || low[r+1] != 775 { return -1; }
+      low[w] = 105;
+      r = r+2;
+    } else if c == 73 { low[w] = 305; r = r+1; }
+    else { let v: i64 = low[r]; low[w] = v; r = r+1; }
+    w = w+1;
+  }
+  return if r == b { w } else { -1 };
+}
+// For ASCII text, lowercase just the letters in one pass over the file.
+fn tf_fold(s: [u16]) -> [u16] ! alloc ensures len(result) == len(s) {
+  let mut low: [u16] = copy(s);
+  for i in 0..len(s) invariant len(low) == len(s) {
+    let c: i64 = low[i];
+    if c >= 65 && c <= 90 { low[i] = c+32; }
+  }
+  return move low;
+}
+fn tf_ascii(s: [u16]) -> bool {
+  for i in 0..len(s) { if s[i] >= 128 { return false; } }
+  return true;
+}
+// Only İ (U+0130) and the Kelvin sign (U+212A) become ASCII or change length when lowercased.
+// Without them, folding just ASCII letters preserves ASCII query positions. Final sigma affects only non-ASCII text.
+fn tf_special(s: [u16]) -> bool {
+  for i in 0..len(s) { if s[i] == 304 || s[i] == 8490 { return true; } }
+  return false;
+}
+// Regex metacharacters $ ( ) * + . ? [ \ ] ^ { | }
+fn tf_meta(c: i64) -> bool {
+  return c == 36 || c == 40 || c == 41 || c == 42 || c == 43 || c == 46 ||
+    c == 63 || c == 91 || c == 92 || c == 93 || c == 94 || c == 123 || c == 124 || c == 125;
+}
+// A regex without metacharacters matches a literal even in positions and group structure.
+fn tf_plain(s: [u16]) -> bool {
+  for i in 0..len(s) { if tf_meta(s[i]) { return false; } }
+  return true;
+}
+// Check for unpaired surrogates.
+fn tf_lone(s: [u16]) -> bool {
+  let mut i: i64 = 0;
+  while i < len(s) invariant 0 <= i && i <= len(s) decreases len(s)-i {
+    let c: i64 = s[i];
+    if c >= 56320 && c <= 57343 { return true; }
+    if c >= 55296 && c <= 56319 {
+      if i+1 >= len(s) || s[i+1] < 56320 || s[i+1] > 57343 { return true; }
+      i = i+1;
+    }
+    i = i+1;
+  }
+  return false;
+}
+// Lowercase queries containing unpaired surrogates as TS toLocaleLowerCase did. The input literal replaces those units with U+FFFD.
+// After lowercasing, restore unpaired units and original U+FFFDs in order. Lowercasing preserves the number of U+FFFDs.
+fn tf_lone_lower(q: TextFindAsk, query: [u16]) -> [u16] ! alloc {
+  let mut keep: [u16] = alloc(0,0);
+  let mut i: i64 = 0;
+  while i < len(query) invariant 0 <= i && i <= len(query) decreases len(query)-i {
+    let c: i64 = query[i];
+    if c >= 55296 && c <= 56319 && i+1 < len(query) && query[i+1] >= 56320 && query[i+1] <= 57343 { i = i+1; }
+    else if (c >= 55296 && c <= 57343) || c == 65533 { arr_push(inout keep,c); }
+    i = i+1;
+  }
+  let mut low: [u16] = tf_lower(q.locale,q.literal);
+  let n: i64 = len(low);
+  let mut k: i64 = 0;
+  for j in 0..n invariant len(low) == n && 0 <= k && k <= len(keep) {
+    if low[j] == 65533 && k < len(keep) {
+      let v: i64 = keep[k];
+      if v >= 0 && v <= 65535 { low[j] = v; }
+      k = k+1;
+    }
+  }
+  return move low;
+}
+fn tf_pattern(q: TextFindAsk, query: [u16]) -> [u16] ! alloc {
+  if q.mode == 3 && !q.regex && !q.sensitive {
+    if tf_lone(query) { return tf_lone_lower(q,query); }
+    return tf_lower(q.locale,q.literal);
+  }
+  let mut pat: [u16] = alloc(0,0);
+  for i in 0..len(query) {
+    let c: i64 = query[i];
+    if !q.regex && q.mode != 3 && tf_meta(c) { arr_push(inout pat,92); }
+    arr_push(inout pat,c);
+  }
+  return move pat;
+}
+fn tf_equal(s: [u16], at: i64, needle: [u16]) -> bool {
+  if at < 0 || len(needle) > len(s)-at { return false; }
+  for i in 0..len(needle) { if s[at+i] != needle[i] { return false; } }
+  return true;
+}
+// Keep search linear in line length even for literals with long repeated prefixes. Build the failure table once per file.
+fn tf_prefix(pat: [u16], literal: bool) -> [i64] ! alloc {
+  if !literal || len(pat) == 0 { return alloc(0,0); }
+  let mut table: [i64] = alloc(len(pat),0);
+  let mut k: i64 = 0;
+  for i in 1..len(pat) invariant 0 <= k && k < i && len(table) == len(pat) {
+    while k > 0 && pat[k] != pat[i] invariant 0 <= k && k < i && len(table) == len(pat) decreases k {
+      let t: i64 = table[k-1];
+      k = if t >= 0 && t < k { t } else { 0 };
+    }
+    if pat[k] == pat[i] { k = k+1; }
+    table[i] = k;
+  }
+  return move table;
+}
+fn tf_index(s: [u16], pat: [u16], table: [i64]) -> i64 ensures -1 <= result && result <= len(s) {
+  if len(pat) == 0 { return 0; }
+  if len(pat) > len(s) || len(table) != len(pat) { return -1; }
+  let first: i64 = pat[0];
+  let last: i64 = len(s)-len(pat);
+  let mut k: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(s) invariant 0 <= k && k < len(pat) && k <= i && i <= len(s) decreases len(s)-i {
+    // With no partial match, jump to the first character. Stop if too little text remains.
+    let at: i64 = i;
+    if k == 0 {
+      while i <= last && s[i] != first invariant at <= i && i <= len(s) decreases len(s)-i { i = i+1; }
+      if i > last { return -1; }
+    }
+    while k > 0 && pat[k] != s[i] invariant 0 <= k && k < len(pat) && k <= i && i < len(s) decreases k {
+      let t: i64 = table[k-1];
+      k = if t >= 0 && t < k { t } else { 0 };
+    }
+    if pat[k] == s[i] { k = k+1; }
+    if k == len(pat) { return i+1-k; }
+    i = i+1;
+  }
+  return -1;
+}
+// First match in the document starting at from, or -1. Skip unmatched lines without searching each individually.
+fn tf_seek(s: [u16], from: i64, needle: [u16], table: [i64]) -> i64 ensures -1 <= result && result <= len(s) {
+  if from < 0 || from > len(s) { return -1; }
+  let col: i64 = tf_index(subview(s,from,len(s)),needle,table);
+  if col < 0 { return -1; }
+  return minimum(from+col,len(s));
+}
+// Search literals directly. Return the match_all layout [0, 0, (1, a, b, 0)…] and stop after the requested number of matches (most).
+fn tf_literal(text: [u16], needle: [u16], table: [i64], most: i64) -> Vec<i64> ! alloc {
+  let mut rows: Vec<i64> = vec_push::<i64>(vec_push::<i64>(vec_new::<i64>(),0),0);
+  if len(needle) == 0 { return move rows; }
+  let mut at: i64 = 0;
+  let mut n: i64 = 0;
+  while at < len(text) && n < most && len(rows) < MAX_LEN-4 invariant 0 <= at && at <= len(text) decreases len(text)-at {
+    let col: i64 = tf_index(subview(text,at,len(text)),needle,table);
+    if col < 0 { break; }
+    let b: i64 = at+col+len(needle);
+    if b > len(text) { break; }
+    rows = vec_push::<i64>(move rows,1);
+    rows = vec_push::<i64>(move rows,at+col);
+    rows = vec_push::<i64>(move rows,b);
+    rows = vec_push::<i64>(move rows,0);
+    at = b;
+    n = n+1;
+  }
+  return move rows;
+}
+// Write line window [a, b) to values and its text to data if send is set. Return the window length.
+fn tf_clip(line: [u16], start: i64, end: i64, send: bool, inout out: TextFindResult) -> i64 ! alloc {
+  let s0: i64 = tf_clamp(start,len(line));
+  let e0: i64 = tf_clamp(end,len(line));
+  let mut a: i64 = 0;
+  if len(line) > 300 && e0 > 300 { a = maximum(0,minimum(s0-60,len(line)-300)); }
+  let mut b: i64 = minimum(a+300,len(line));
+  if a < b && line[a] >= 56320 && line[a] <= 57343 { a = a+1; }
+  if b > a && line[b-1] >= 55296 && line[b-1] <= 56319 { b = b-1; }
+  tf_num(inout out,a);
+  tf_num(inout out,b-a);
+  if send { tf_emit(inout out.data,line,a,b); }
+  return b-a;
+}
+fn tf_search(q: TextFindAsk, pat: [u16], table: [i64], flags: [u16], line: [u16], raw: [u8], low: [u16], start: i64, stop: i64, number: i64, inout out: TextFindResult) -> i64 ! alloc {
+  let had: i64 = out.count;
+  if had < 0 || had >= MAX_LEN { return 5; }
+  let mut col: i64 = -1;
+  if q.regex {
+    let rows: Vec<i64> = crate::regex::exec(pat,flags,line,0,TF_BUDGET);
+    if len(rows) == 0 { return 5; }
+    let code: i64 = vec_get::<i64>(rows,0);
+    if code == 1 { return 0; }
+    if code != 0 { return code; }
+    if len(rows) < 4 { return 5; }
+    col = vec_get::<i64>(rows,3);
+    if col < 0 || col > len(line) { return 5; }
+  } else if q.sensitive { col = tf_index(line,pat,table); }
+  else if start >= 0 && start <= stop && stop <= len(low) {
+    col = tf_index(subview(low,start,stop),pat,table);
+  } else {
+    let text: String = lossy(raw);
+    let view: ref str = text;
+    col = tf_index(tf_lower(q.locale,view),pat,table);
+  }
+  if col >= 0 {
+    tf_num(inout out,number);
+    tf_num(inout out,col+1);
+    let width: i64 = tf_clip(line,0,0,true,inout out);
+    out.count = had+1;
+  }
+  return 0;
+}
+
+// Read a regex result slot. Return -1 outside the array and clamp values to -1..MAX_LEN.
+fn tf_at(rows: [i64], i: i64) -> i64 ensures -1 <= result && result <= MAX_LEN {
+  if i < 0 || i >= len(rows) { return -1; }
+  let v: i64 = rows[i];
+  if v < -1 { return -1; }
+  if v > MAX_LEN { return MAX_LEN; }
+  return v;
+}
+// Skip one result [group count, (start, end, name length, name…) × group count].
+fn tf_next(rows: [i64], r: i64) -> i64 requires 0 <= r && r <= len(rows) ensures r < result && result <= len(rows)+1 {
+  if r == len(rows) { return r+1; }
+  let n: i64 = tf_at(rows,r);
+  let mut p: i64 = r+1;
+  for g in 0..n invariant r < p && p <= len(rows)+1 {
+    if p >= len(rows) { return len(rows)+1; }
+    let k: i64 = maximum(0,tf_at(rows,p+2));
+    p = minimum(p+3+k,len(rows)+1);
+  }
+  return p;
+}
+// -2 means no such named group, -1 means the group did not participate.
+fn tf_group(rows: [i64], r: i64, n: i64, name: [u16]) -> i64 ensures -2 <= result && result <= len(rows)+1 {
+  if r < 0 || r >= len(rows) { return -2; }
+  let count: i64 = tf_at(rows,r);
+  let mut p: i64 = r+1;
+  let mut absent: i64 = -2;
+  for g in 0..count invariant r < p && p <= len(rows)+1 && -2 <= absent && absent <= -1 {
+    if g == n { return p; }
+    if p >= len(rows) { return absent; }
+    let k: i64 = maximum(0,tf_at(rows,p+2));
+    if k > 0 {
+      absent = -1;
+      if n < 0 && k == len(name) && tf_at(rows,p) >= 0 {
+        let mut same: bool = true;
+        for j in 0..k { if tf_at(rows,p+3+j) != name[j] { same = false; break; } }
+        if same { return p; }
+      }
+    }
+    p = minimum(p+3+k,len(rows)+1);
+  }
+  return absent;
+}
+fn tf_copy(inout dst: [u16], s: [u16], a: i64, b: i64) -> () ! alloc {
+  if a >= 0 && b > a && b <= len(s) && len(dst) <= MAX_LEN-(b-a) { arr_append(inout dst,s,a,b-a); }
+}
+fn tf_expand(line: [u16], rows: [i64], r: i64, tpl: [u16], regex: bool, limit: i64) -> [u16] ! alloc {
+  let mut dst: [u16] = alloc(0,0);
+  if r < 0 || r >= len(rows) { return move dst; }
+  let count: i64 = tf_at(rows,r);
+  let mut i: i64 = 0;
+  let mut names: bool = true;
+  while i < len(tpl) && len(dst) <= limit invariant 0 <= i && i <= len(tpl) decreases len(tpl)-i {
+    let c: i64 = if regex && tpl[i] == 36 && i+1 < len(tpl) { tpl[i+1] } else { -1 };
+    let mut used: i64 = 2;
+    let mut a: i64 = 0;
+    let mut b: i64 = 0;
+    let mut group: i64 = -1;
+    if c == 36 { arr_push(inout dst,36); }
+    else if c == 38 { a = tf_at(rows,r+1); b = tf_at(rows,r+2); }
+    else if c == 96 { b = tf_at(rows,r+1); }
+    else if c == 39 { a = tf_at(rows,r+2); b = len(line); }
+    else if c >= 48 && c <= 57 {
+      let mut n: i64 = c-48;
+      if i+2 < len(tpl) && tpl[i+2] >= 48 && tpl[i+2] <= 57 {
+        let two: i64 = n*10+tpl[i+2]-48;
+        if two > 0 && two < count { n = two; used = 3; }
+      }
+      if n > 0 && n < count { group = tf_group(rows,r,n,tpl); }
+      else { used = 1; }
+    } else if c == 60 && names {
+      let mut j: i64 = i+2;
+      while j < len(tpl) && tpl[j] != 62 invariant i+2 <= j && j <= len(tpl) decreases len(tpl)-j { j = j+1; }
+      if j == len(tpl) { names = false; used = 1; }
+      else {
+        used = j+1-i;
+        group = tf_group(rows,r,-1,subview(tpl,i+2,j));
+        if group == -2 { tf_copy(inout dst,tpl,i,j+1); }
+      }
+    } else { used = 1; }
+    if used == 1 { arr_push(inout dst,tpl[i]); }
+    if group >= 0 { a = tf_at(rows,group); b = tf_at(rows,group+1); }
+    tf_copy(inout dst,line,a,b);
+    i = i+used;
+  }
+  return move dst;
+}
+
+fn tf_preview(q: TextFindAsk, line: [u16], number: i64, rows: [i64], tpl: [u16], inout out: TextFindResult) -> i64 ! alloc {
+  let room: i64 = tf_clamp(q.room,MAX_LEN);
+  let most: i64 = tf_clamp(q.output,MAX_LEN);
+  let mut count: i64 = out.count;
+  let mut empty: i64 = out.empty;
+  let mut output: i64 = out.output;
+  if len(rows) < 2 || count < 0 || count > room || empty < 0 || empty > MAX_LEN { return 5; }
+  if output < 0 || output > most { return 9; }
+  let mut r: i64 = 2;
+  let mut left: i64 = room-count+1;
+  let mut over: i64 = 0;
+  let mut sent: bool = false;
+  while r < len(rows) && left > 0
+    invariant 0 <= r && r <= len(rows)+1 && 0 <= left && left <= MAX_LEN+1
+    invariant 0 <= count && count <= room && 0 <= empty && empty <= MAX_LEN
+    invariant 0 <= output && output <= 2*MAX_LEN && (over != 0 || output <= most)
+    decreases len(rows)+1-r {
+    let a: i64 = tf_at(rows,r+1);
+    let b: i64 = tf_at(rows,r+2);
+    if a == b { if empty < MAX_LEN { empty = empty+1; } }
+    else {
+      left = left-1;
+      if over == 0 {
+        if count >= room { over = 8; }
+        else if b-a > q.longest { out.too_long = true; }
+        else {
+          let after: [u16] = tf_expand(line,rows,r,tpl,q.regex,most-output);
+          tf_num(inout out,number);
+          tf_num(inout out,a);
+          tf_num(inout out,b);
+          tf_num(inout out,len(after));
+          let width: i64 = tf_clip(line,a,b,false,inout out);
+          // Send the line once on its first match. TS slices it for match text and the line preview.
+          if sent { tf_num(inout out,0); }
+          else { tf_num(inout out,len(line)); tf_emit(inout out.data,line,0,len(line)); sent = true; }
+          tf_emit(inout out.data,after,0,len(after));
+          count = count+1;
+          // Count output by the text length TS will produce (match + replacement + line preview).
+          let grown: i64 = tf_clamp(tf_clamp(b-a,MAX_LEN)+tf_clamp(len(after),MAX_LEN)+tf_clamp(width,MAX_LEN),MAX_LEN-64);
+          output = output+grown+64;
+          if output > most { over = 9; }
+        }
+      }
+    }
+    r = tf_next(rows,r);
+  }
+  out.count = count;
+  out.empty = empty;
+  out.output = output;
+  return over;
+}
+
+struct TfPick { number: i64, a: i64, b: i64, pos: i64, size: i64, index: i64 }
+fn tf_order(x: TfPick, y: TfPick) -> i64 {
+  if x.number < y.number { return -1; }
+  if x.number > y.number { return 1; }
+  if x.a < y.a { return -1; }
+  if x.a > y.a { return 1; }
+  if x.index < y.index { return -1; }
+  if x.index > y.index { return 1; }
+  return 0;
+}
+// Receive selected positions without copying via Float64Array. Treat non-integers and out-of-range values as -1 (no match).
+fn tf_mark(marks: [f64], i: i64) -> i64 {
+  if i < 0 || i >= len(marks) { return -1; }
+  let v: f64 = marks[i];
+  if !(v >= -1.0 && v <= 1099511627776.0) { return -1; }
+  if f64(i64(v)) != v { return -1; }
+  return i64(v);
+}
+fn tf_picks(marks: [f64]) -> Vec<TfPick> ! alloc {
+  let mut picks: Vec<TfPick> = vec_new::<TfPick>();
+  let mut ordered: bool = true;
+  let total: i64 = len(marks)/5;
+  for i in 0..total invariant len(picks) == i {
+    let j: i64 = i*5;
+    if j+4 >= len(marks) { break; }
+    let x: TfPick = TfPick { number: tf_mark(marks,j), a: tf_mark(marks,j+1), b: tf_mark(marks,j+2), pos: tf_mark(marks,j+3), size: tf_mark(marks,j+4), index: i };
+    if i > 0 && tf_order(vec_get::<TfPick>(picks,i-1),x) > 0 { ordered = false; }
+    picks = vec_push::<TfPick>(move picks,move x);
+  }
+  if !ordered { vec_sort_unstable_by::<TfPick>(inout picks,tf_order); }
+  return move picks;
+}
+// For repeated selections at one position, pass the length of the following text that reverse-order overwriting will erase.
+fn tf_part(inout dst: [u16], s: [u16], a: i64, b: i64, inout skip: i64) -> () ! alloc {
+  let lo: i64 = tf_clamp(a,len(s));
+  let hi: i64 = maximum(lo,minimum(b,len(s)));
+  let have: i64 = tf_clamp(skip,MAX_LEN);
+  let omit: i64 = minimum(have,hi-lo);
+  skip = have-omit;
+  tf_emit(inout dst,s,lo+omit,hi);
+}
+fn tf_issue(inout issues: Vec<i64>, number: i64) -> () ! alloc {
+  if len(issues) < MAX_LEN { issues = vec_push::<i64>(move issues,number); }
+}
+fn tf_apply(q: TextFindAsk, line: [u16], rows: [i64], tpl: [u16], wanted: [u16],
+    picks: Vec<TfPick>, first: i64, last: i64, inout full: bool, inout issues: Vec<i64>, inout out: TextFindResult) -> i64 ! alloc {
+  if len(rows) < 2 || out.count < 0 || out.count > MAX_LEN { return 5; }
+  let mut r: i64 = 2;
+  let mut copied: i64 = 0;
+  let mut skip: i64 = 0;
+  let lo: i64 = maximum(0,first);
+  let hi: i64 = minimum(last,len(picks));
+  for i in lo..hi invariant 2 <= r && r <= len(rows)+1 && 0 <= copied && copied <= len(line) && 0 <= out.count && out.count <= MAX_LEN+i {
+    let x: TfPick = vec_get::<TfPick>(picks,i);
+    let fits: bool = x.a >= 0 && x.b >= x.a && x.b <= len(line) && x.size == x.b-x.a &&
+      x.pos >= 0 && x.pos <= len(wanted) && x.size <= len(wanted)-x.pos;
+    if fits {
+      while r < len(rows) && (tf_at(rows,r+1) < x.a || tf_at(rows,r+1) == tf_at(rows,r+2))
+        invariant 2 <= r && r <= len(rows)+1 decreases len(rows)+1-r {
+        r = tf_next(rows,r);
+      }
+    }
+    if !fits || r >= len(rows) || tf_at(rows,r+1) != x.a || tf_at(rows,r+2) != x.b ||
+        !tf_equal(line,x.a,subview(wanted,x.pos,x.pos+x.size)) {
+      tf_issue(inout issues,x.number);
+    } else if full {
+      // After exceeding the save limit, keep checking which remaining positions to skip as TS did. Stop generating text.
+      out.count = out.count+1;
+    } else {
+      let after: [u16] = tf_expand(line,rows,r,tpl,q.regex,q.limit);
+      if copied <= x.a {
+        tf_part(inout out.data,line,copied,x.a,inout skip);
+        tf_part(inout out.data,after,0,len(after),inout skip);
+      } else if len(after) > x.size {
+        tf_part(inout out.data,after,x.size,len(after),inout skip);
+      } else { skip = tf_clamp(skip,MAX_LEN)+x.size-len(after); }
+      copied = x.b;
+      out.count = out.count+1;
+      if len(out.data) > q.limit { full = true; }
+    }
+  }
+  if !full { tf_part(inout out.data,line,copied,len(line),inout skip); }
+  return 0;
+}
+
+// Assemble sorted selections, then return skipped lines in order of first appearance in the request.
+// For line numbers below 1 or non-integers, sort by value to reproduce the original TS grouping by Map key.
+struct TfOdd { v: f64, index: i64 }
+fn tf_odd_order(a: TfOdd, b: TfOdd) -> i64 {
+  let an: bool = f64_is_nan(a.v);
+  let bn: bool = f64_is_nan(b.v);
+  if an != bn { return if an { 1 } else { -1 }; }
+  if !an && a.v < b.v { return -1; }
+  if !an && a.v > b.v { return 1; }
+  return if a.index < b.index { -1 } else if a.index > b.index { 1 } else { 0 };
+}
+fn tf_odd_same(a: f64, b: f64) -> bool { return a == b || (f64_is_nan(a) && f64_is_nan(b)); }
+fn tf_issue_order(marks: [f64], lines: i64, issues: Vec<i64>, inout out: TextFindResult) -> () ! alloc {
+  if len(issues) == 0 { return; }
+  let mut counts: HashMap<i64,i64> = map_new::<i64,i64>();
+  for i in 0..len(issues) {
+    let number: i64 = vec_get::<i64>(issues,i);
+    if number < 1 { continue; }
+    let mut n: i64 = 1;
+    if let Some(old_count) = map_get::<i64,i64>(counts,number) { n = tf_clamp(old_count,MAX_LEN)+1; }
+    if len(counts) < MAX_LEN { counts = map_insert::<i64,i64>(move counts,number,n); }
+  }
+  let total: i64 = len(marks)/5;
+  // Skip all lines below 1. Store each group size at the first position with that value.
+  let mut odd: Vec<TfOdd> = vec_new::<TfOdd>();
+  for i in 0..total {
+    if 5*i >= len(marks) { break; }
+    if tf_mark(marks,5*i) < 1 && len(odd) < MAX_LEN { odd = vec_push::<TfOdd>(move odd,TfOdd { v: marks[5*i], index: i }); }
+  }
+  let mut runs: HashMap<i64,i64> = map_new::<i64,i64>();
+  if len(odd) > 0 {
+    vec_sort_unstable_by::<TfOdd>(inout odd,tf_odd_order);
+    let mut k: i64 = 0;
+    while k < len(odd) invariant 0 <= k decreases len(odd)-k {
+      let head: TfOdd = vec_get::<TfOdd>(odd,k);
+      let mut e: i64 = k+1;
+      while e < len(odd) && tf_odd_same(vec_get::<TfOdd>(odd,e).v,head.v) invariant k < e decreases len(odd)-e { e = e+1; }
+      if len(runs) < MAX_LEN { runs = map_insert::<i64,i64>(move runs,head.index,e-k); }
+      k = e;
+    }
+  }
+  for i in 0..total {
+    if 5*i >= len(marks) { break; }
+    let number: i64 = tf_mark(marks,5*i);
+    let mut n: i64 = 0;
+    if number < 1 {
+      if let Some(found) = map_get::<i64,i64>(runs,i) { n = found; }
+    } else if let Some(found) = map_get::<i64,i64>(counts,number) {
+      n = found;
+      if len(counts) < MAX_LEN { counts = map_insert::<i64,i64>(move counts,number,0); }
+    }
+    // As in TS, treat lines below 1 or absent from the file as missing and return the original line value.
+    let reason: i64 = if number < 1 || number > lines { 1 } else { 2 };
+    for j in 0..n {
+      if len(out.values) < MAX_LEN { out.values = vec_push::<f64>(move out.values,marks[5*i]); }
+      tf_num(inout out,reason);
+    }
+  }
+}
+
+fn tf_run(flag: Stop, q: TextFindAsk, b: [u8], query: [u16], tpl: [u16], wanted: [u16], marks: [f64], inout out: TextFindResult) -> i64 ! fs, alloc {
+  let walk: bool = q.mode == 3;
+  if !walk { out.version = w_sha(b); }
+  if q.mode == 2 && !string_eq(q.version,out.version) { return 7; }
+  let mut doc: TfDoc = tf_doc();
+  let code: i64 = tf_decode(flag,b,walk,true,inout doc,inout out);
+  if code != 0 || (q.mode == 2 && out.mixed) { return code; }
+  if q.mode == 2 && len(doc.units) < MAX_LEN/4 { arr_reserve(inout out.data,len(doc.units)+32); }
+  let flags: [u16] = tf_flags(!walk,q.sensitive);
+  let pat: [u16] = tf_pattern(q,query);
+  let table: [i64] = tf_prefix(pat,walk && !q.regex);
+  let picks: Vec<TfPick> = tf_picks(marks);
+  let mut issues: Vec<i64> = vec_new::<i64>();
+  let mut next: i64 = 0;
+  let mut start: i64 = 0;
+  let mut raw: i64 = tf_clamp(out.bom,len(b));
+  // For case-insensitive literals, make one copy folding just ASCII letters. Use it for ASCII lines in find and ASCII queries in preview and apply.
+  // This matches i without u, which compares uppercase forms and keeps non-ASCII characters outside ASCII.
+  // Preview and apply also use literal search for regexes without metacharacters. Keep regex rules for $ in replacements.
+  let text: bool = !q.regex || (!walk && tf_plain(query));
+  // Avoid the folded copy for tr, az and lt searches because ASCII I can lowercase to ı or change length (i̇).
+  let fold: bool = text && !q.sensitive && (if walk { !tf_cased(q.locale) } else { tf_ascii(query) });
+  let low: [u16] = if fold { tf_fold(doc.units) } else { alloc(0,0) };
+  let mut lowc: [u16] = if walk && text && !q.sensitive && !fold { tf_whole(b,out.bom) } else { alloc(0,0) };
+  let mut lstart: i64 = 0;
+  let lit: bool = !walk && text && len(query) > 0 && (q.sensitive || fold);
+  let needle: [u16] = if lit && !q.sensitive { tf_fold(query) } else { copy(query) };
+  let near: [i64] = tf_prefix(needle,lit);
+  let plain: bool = walk && fold && tf_ascii(pat) && !tf_special(doc.units);
+  // Next literal match position (-2 unknown, -1 no more matches). Build results only for the line containing that match.
+  let mut hit: i64 = -2;
+  // Track whether the applied text exceeds the save limit. Once exceeded, only check remaining positions for skips.
+  let mut full: bool = false;
+  for i in 0..len(doc.ends)
+    invariant 0 <= next && next <= len(picks) && 0 <= start && start <= len(doc.units) && 0 <= raw && raw <= len(b) && 0 <= lstart && lstart <= len(lowc) {
+    if cancelled(flag) { return 4; }
+    if i >= MAX_LEN { return 5; }
+    let end: i64 = doc.ends[i];
+    if end < start || end > len(doc.units) { return 5; }
+    let line: ref [u16] = subview(doc.units,start,end);
+    let sep: i64 = if end == len(doc.units) { 0 } else {
+      if doc.units[end] == 13 && end+1 < len(doc.units) && doc.units[end+1] == 10 { 2 } else { 1 }
+    };
+    if walk {
+      if out.count >= q.room { break; }
+      if i >= len(doc.bytes) { return 5; }
+      let stop: i64 = doc.bytes[i];
+      if stop < raw || stop > len(b) { return 5; }
+      let ascii: bool = fold && (plain || stop-raw == end-start);
+      let mut found: i64 = 0;
+      if ascii { found = tf_search(q,pat,table,flags,line,subview(b,raw,stop),low,start,end,i+1,inout out); }
+      else if len(lowc) > 0 {
+        let mut j: i64 = lstart;
+        while j < len(lowc) && lowc[j] != 10 && lowc[j] != 13 invariant lstart <= j && j <= len(lowc) decreases len(lowc)-j { j = j+1; }
+        let kind: i64 = tf_case_line(q.locale,line);
+        let mut e: i64 = -1;
+        if kind == 1 { e = tf_case_fix(line,inout lowc,lstart,j); }
+        else if kind == 0 { e = j; }
+        found = tf_search(q,pat,table,flags,line,subview(b,raw,stop),lowc,if e >= 0 { lstart } else { -1 },e,i+1,inout out);
+        lstart = minimum(if j+1 < len(lowc) && lowc[j] == 13 && lowc[j+1] == 10 { j+2 } else { j+1 },len(lowc));
+      } else { found = tf_search(q,pat,table,flags,line,subview(b,raw,stop),low,-1,-1,i+1,inout out); }
+      if found != 0 { return found; }
+      raw = minimum(stop+sep,len(b));
+    } else {
+      // Selections below line 1 cannot match. Sorting puts them first, so discard them on the first line.
+      while next < len(picks) && vec_get::<TfPick>(picks,next).number < i+1 invariant 0 <= next && next <= len(picks) decreases len(picks)-next {
+        tf_issue(inout issues,vec_get::<TfPick>(picks,next).number);
+        next = next+1;
+      }
+      let first: i64 = next;
+      while next < len(picks) && vec_get::<TfPick>(picks,next).number == i+1 invariant 0 <= next && next <= len(picks) decreases len(picks)-next {
+        next = next+1;
+      }
+      if lit && hit != -1 && hit < start {
+        hit = if q.sensitive { tf_seek(doc.units,start,needle,near) } else { tf_seek(low,start,needle,near) };
+      }
+      let busy: bool = !lit || (hit >= start && hit < end);
+      if (q.mode == 1 && busy) || first < next {
+        let mut rows: Vec<i64> = vec_new::<i64>();
+        if lit && !busy { rows = vec_push::<i64>(vec_push::<i64>(move rows,0),0); }
+        else if lit {
+          let most: i64 = if q.mode == 1 { tf_clamp(q.room,MAX_LEN)-tf_clamp(out.count,MAX_LEN)+1 } else { MAX_LEN };
+          if q.sensitive { rows = tf_literal(line,needle,near,most); }
+          else if end <= len(low) { rows = tf_literal(subview(low,start,end),needle,near,most); }
+          else { return 5; }
+        } else { rows = crate::regex::match_all(pat,flags,line,0,TF_BUDGET); }
+        if len(rows) == 0 { return 5; }
+        let status: i64 = vec_get::<i64>(rows,0);
+        if status != 0 { return status; }
+        let mut result_code: i64 = 0;
+        if q.mode == 1 { result_code = tf_preview(q,line,i+1,rows,tpl,inout out); }
+        else { result_code = tf_apply(q,line,rows,tpl,wanted,picks,first,next,inout full,inout issues,inout out); }
+        if result_code != 0 { return result_code; }
+      } else if q.mode == 2 && !full { tf_emit(inout out.data,line,0,len(line)); }
+      if q.mode == 2 && !full { tf_emit(inout out.data,doc.units,end,end+sep); }
+    }
+    start = end+sep;
+  }
+  for j in next..len(picks) { tf_issue(inout issues,vec_get::<TfPick>(picks,j).number); }
+  if q.mode == 2 { tf_issue_order(marks,len(doc.ends),issues,inout out); }
+  return if full { 10 } else { 0 };
+}
+pub fn text_find(flag: Stop, q: TextFindAsk, query: [u16], tpl: [u16], wanted: [u16], marks: [f64]) -> TextFindResult ! fs, alloc {
+  let mut out: TextFindResult = tf_result();
+  out.code = 1;
+  if cancelled(flag) { out.code = 4; return move out; }
+  let mut err: i64 = 0;
+  let Some(a) = lstat(q.path,inout err) else { out.error = fail_code(err); return move out; };
+  if a.kind != 1 || a.size < 0 || a.size > q.limit || a.size >= MAX_LEN { out.code = 7; return move out; }
+  let Some(opened) = open_read(q.path,inout err) else { out.error = fail_code(err); return move out; };
+  let mut f: ReadFile = move opened;
+  let Some(info) = stat(f,inout err) else { out.error = fail_code(err); return move out; };
+  if !w_same(a,info) { out.code = 7; return move out; }
+  // Read directly into uninitialized storage sized to the file. A short read indicates shrinkage and a version change (7).
+  let Some(b) = pread(inout f,0,a.size,inout err) else { out.error = fail_code(err); return move out; };
+  if len(b) != a.size { out.code = 7; return move out; }
+  let Some(now) = stat(f,inout err) else { out.error = fail_code(err); return move out; };
+  if !w_same(a,now) { out.code = 7; return move out; }
+  let code: i64 = tf_run(flag,q,b,query,tpl,wanted,marks,inout out);
+  out.code = code;
+  return move out;
+}

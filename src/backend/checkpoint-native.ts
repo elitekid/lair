@@ -1,0 +1,900 @@
+import { languageFromPreferred, type UiLanguage } from '../shared/i18n/core';
+import type { FileChangeSummary, ProjectReplaceTarget, ProjectReplacePreviewFile, ProjectSearchHit } from '../shared/contracts';
+import { join } from 'node:path';
+import { constants } from 'node:os';
+import { getSystemErrorMap, getSystemErrorName } from 'node:util';
+
+/** Return the abort reason as an error. Wrap non-Error reasons in AbortError so callers can distinguish timedOut. */
+export function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  return Object.assign(new Error(typeof reason === 'string' && reason ? reason : 'This operation was aborted'), { name: 'AbortError' });
+}
+
+interface Query {
+  repo: string;
+  op: 'readFile' | 'hasCommit' | 'readPathAcross' | 'listTree' | 'readBlobs' | 'writeBlobs' | 'fileStamps' | 'changes' | 'numstat' | 'numstatPairs';
+  ids: string;
+  path?: string;
+  /** Temporary paths for writeBlobs. Per-file values are 0 for success and 1 for failure. */
+  paths?: string[];
+  withSizes?: boolean;
+  sizes?: number[];
+  limit?: number;
+  /** Native readBlobs allocates this buffer size and returns only the populated prefix in out. */
+  capacity?: number;
+}
+
+// code values are 0 success, 1 format or I/O error, 2 file content error, 3 missing object, 4 abort, 5 kind mismatch and 6 output overflow.
+// changes stores ASCII status in kinds. numstat stores additions and deletions in values. Negative counts mean binary or unavailable.
+// kinds uses 1 regular, 2 executable and 3 link. Multi-record reads also use 0 overflow, 4 lost and 5 missing path.
+// readBlobs returns content in out (a zero-copy view of the first used bytes of the allocated buffer) instead of data.
+interface Reply {
+  code: number;
+  held: number;
+  used: number;
+  out: Buffer;
+  kinds: Buffer;
+  names: Buffer;
+  data: Buffer;
+  values: Float64Array;
+}
+
+/** Workspace scan request from workspace-scan.ts. Pass TypeScript limit constants unchanged. */
+export interface ScanAsk {
+  from: string;
+  rel: string;
+  depth: number;
+  /** When false, scan only the directory named by from, matching TypeScript behavior for roots beneath links. */
+  descend: boolean;
+  stats: boolean;
+  maxDepth: number;
+  maxEntries: number;
+  scanMs: number;
+  statMs: number;
+  batch: number;
+  skip: string[];
+}
+
+/** code is 0 on success, 4 on abort and 1 on format or limit errors. names holds NUL-terminated relative paths. With stats, values holds size and mtimeMs per file (-1 size for non-files). */
+export interface ScanReply {
+  code: number;
+  visited: number;
+  truncated: boolean;
+  late: boolean;
+  names: Buffer;
+  values: Float64Array;
+}
+
+/** Isolated copy scan request from scanFolder in isolated-copy.ts. A files or bytes value of -1 means unlimited. */
+export interface CopyAsk {
+  root: string;
+  files: number;
+  bytes: number;
+  visitLimit: number;
+  pathLimit: number;
+  maxFile: number;
+  skip: string[];
+}
+
+/**
+ * code is 0 on success, 1 on format or limit error and 2 on directory read failure (relative path in failed). over is 0 none, 1 visits, 2 files or 3 total size.
+ * names holds NUL-terminated slash-separated relative paths. values holds kind, size and mtimeMs per entry.
+ * Kinds are 0 included, 1 rule directory, 2 link, 3 oversized, 4 non-regular file, 5 long directory path and 6 long file path.
+ */
+export interface CopyScanReply {
+  code: number;
+  over: number;
+  files: number;
+  bytes: number;
+  excluded: number;
+  names: Buffer;
+  values: Float64Array;
+  failed: string;
+}
+
+interface Store { readonly checkpointStore: unique symbol }
+interface Stop { cancel(): void }
+
+interface PathAsk {
+  path: string;
+  below: string;
+  platform: number;
+  linksOnly: boolean;
+}
+
+interface OutputAsk {
+  platform: number;
+  off: boolean;
+  workspacePath: string;
+  engine: string;
+  folderEngines: Buffer;
+  temporary: boolean;
+  terminal: boolean;
+  settingsAssistant: boolean;
+  projectPath: string;
+  projectOrigin: string;
+  extraFolders: Buffer;
+  dataDirectory: string;
+  outputRoot: string;
+  hasOutputRoot: boolean;
+  outputParent: string;
+  chatParent: string;
+  legacyChatParent: string;
+  sessionId: string;
+  createdAt: string;
+  previous: string;
+  preview: boolean;
+  chatRootChecked: boolean;
+  chatRoot: boolean;
+}
+
+interface OutputReply {
+  code: number;
+  path: string;
+}
+
+/** Native state caching link status per path component for one batch. */
+export interface PathMemo { readonly __pathMemo: unique symbol }
+
+interface Native {
+  pathState(flag: Stop, ask: PathAsk): Promise<number>;
+  pathStateSync(ask: PathAsk): number;
+  PathMemo: abstract new () => PathMemo;
+  pathMemo(): PathMemo;
+  pathStateMemo(memo: PathMemo, ask: PathAsk): number;
+  /** --napi-owned-output returns codes as a Float64Array. */
+  pathStates(flag: Stop, ask: Omit<PathAsk, 'path'> & { paths: string[] }): Promise<{ codes: Float64Array }>;
+  /** libuv names from native/uv-errors.pruv. POSIX entries are empty because the host knows their names. */
+  osErrorName(windows: boolean, os: number, error: number): string;
+  prepareOutput(flag: Stop, ask: OutputAsk): Promise<OutputReply>;
+  CheckpointStore: abstract new () => Store;
+  PruvCancel: new () => Stop;
+  openStore(repo: string): Store;
+  read(state: Store, flag: Stop, query: Required<Omit<Query, 'repo' | 'capacity'>> & {
+    filtered: boolean; selected: boolean;
+  }, capacity: number): Promise<Reply>;
+  scanFiles(flag: Stop, ask: ScanAsk): Promise<ScanReply>;
+  scanCopy(flag: Stop, ask: CopyAsk): Promise<CopyScanReply>;
+  /** See the comment above turn_changes in native/checkpoints/index.pruv for the result text format. */
+  turnChanges(line: Uint8Array, thread: string, turn: string, patched: string): string;
+}
+
+// Remove borrowed state from the pool so concurrent calls on the same repository can proceed independently.
+const idle: { repo: string; state: Store; held: number }[] = [];
+let heldBytes = 0;
+
+function borrow(api: Native, repo: string): Store {
+  for (let i = idle.length - 1; i >= 0; i--) {
+    if (idle[i].repo !== repo) continue;
+    const [entry] = idle.splice(i, 1);
+    heldBytes -= entry.held;
+    return entry.state;
+  }
+  return api.openStore(repo);
+}
+
+function release(repo: string, state: Store, held: number): void {
+  idle.push({ repo, state, held });
+  heldBytes += held;
+  while (idle.length > 1 && (idle.length > 32 || heldBytes > 32 * 1024 * 1024)) {
+    heldBytes -= idle.shift()!.held;
+  }
+}
+
+let loaded: Native | undefined;
+/** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
+const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
+  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'moveTarget',
+  'openStore', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
+  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'rankPaths', 'read', 'relocatePaths',
+  'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
+  'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotValid', 'snapshotWrite', 'targetMedia',
+  'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
+
+/** store-native.ts shares this .node module to keep one SQLite instance. */
+export function checkpoints(): Native {
+  if (loaded) return loaded;
+  const file = join(__dirname, '../documents/native', `checkpoints-${process.platform}-${process.arch}.node`);
+  const api: Native = require(file);
+  const ctor = api.PruvCancel;
+  // The module also exports store_*.pruv functions. Validate required function names here without checking the total count.
+  if (EXPORTS.some(name => typeof (api as unknown as Record<string, unknown>)[name] !== 'function')
+    || typeof ctor.prototype.cancel !== 'function') {
+    throw new Error(`Invalid checkpoint module ${file}`);
+  }
+  return loaded = api;
+}
+
+export function fileKind(kind: number): 'file' | 'exec' | 'link' {
+  return kind === 3 ? 'link' : kind === 2 ? 'exec' : 'file';
+}
+
+export async function readCheckpoint(query: Query, signal?: AbortSignal, deadline?: number): Promise<Reply> {
+  if (signal?.aborted) throw abortError(signal);
+  const api = checkpoints();
+  const { repo, op, ids, path, paths, sizes, withSizes, limit, capacity } = query;
+  const end = deadline ?? Date.now() + 60_000;
+  const flag = new api.PruvCancel();
+  const cancel = () => flag.cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  // One timer covers the deadline including worker queue time.
+  const remaining = end - Date.now();
+  const timer = remaining > 0 && remaining <= 2_147_483_647 ? setTimeout(cancel, remaining) : undefined;
+  let result: Reply;
+  try {
+    if (remaining <= 0) flag.cancel();
+    const state = borrow(api, repo);
+    result = await api.read(state, flag, {
+      op, ids, path: path ?? '', filtered: path !== undefined,
+      paths: paths ?? [], selected: paths !== undefined, withSizes: withSizes ?? false,
+      sizes: sizes ?? [], limit: limit ?? -1,
+    }, capacity ?? 0);
+    release(repo, state, result.held);
+  } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+  if (signal?.aborted) throw abortError(signal);
+  return result;
+}
+
+interface Native {
+  directoryList(flag: Stop, ask: { path: string; locale: string; workspace: boolean; broad: boolean; limit: number; readMs: number; statMs: number; batch: number }): Promise<{
+    code: number; os: number; errorName: string; limited: number; dropped: number; names: Buffer; values: Float64Array;
+  }>;
+  rankPaths(paths: Uint8Array, scores: Uint8Array, limit: number, filterOnly: boolean, workspace: boolean, locale: string): Float64Array;
+  previewPaths(paths: Uint8Array, locale: string): Float64Array;
+}
+
+export const DIRECTORY_LIMIT = 2000;
+
+/** Name sort language follows runtime UI changes (ko or en). On servers and older desktops without a UI language, resolve locale using UI rules. */
+let sortLocale = sortLanguage(process.env.LAIR_NEXT_UI_LANGUAGE, process.env.LAIR_NEXT_LOCALE);
+function sortLanguage(language: unknown, locale: unknown): UiLanguage {
+  return language === 'ko' || language === 'en' ? language : languageFromPreferred(typeof locale === 'string' ? [locale] : []);
+}
+export function setSortLanguage(language: unknown, locale: unknown): void { sortLocale = sortLanguage(language, locale); }
+
+/** Callers set readMs per view to limit time spent reading names in broad directories. */
+export async function directoryNative(path: string, broad: boolean, readMs: number, stats?: { statMs: number; batch: number }) {
+  const api = checkpoints();
+  const result = await api.directoryList(new api.PruvCancel(), {
+    path, locale: sortLocale, broad, workspace: !!stats, limit: DIRECTORY_LIMIT, readMs, statMs: stats?.statMs ?? 0, batch: stats?.batch ?? 1,
+  });
+  if (result.code) throw writeIoError(result, broad ? 'opendir' : 'scandir', path);
+  const limited = result.limited === 1 ? 'entries' as const : result.limited === 2 ? 'time' as const : undefined;
+  const names = result.names.length ? result.names.toString('utf8').slice(0, -1).split('\0') : [];
+  return { names, values: result.values, dropped: result.dropped, limited };
+}
+
+// Reuse RANK_CHUNK slots (about 80 KB) for scores, lengths and caller IDs regardless of list size.
+// When full, retain candidates through the cutoff ties. Discarded items rank below at least limit candidates by score and length.
+// Subsequently skip items below the cutoff but retain ties.
+const RANK_CHUNK = 4096;
+let rankScores = new Float64Array(RANK_CHUNK * 2);
+let rankIds = new Uint32Array(RANK_CHUNK);
+let rankUsed = 0;
+let rankMatched = 0;
+let rankLimit = 0;
+let rankWorkspace = false;
+let cutScore = -Infinity;
+let cutLength = Infinity;
+
+/**
+ * Begin ranking via rank.pruv. Feed matches with rankAdd and get the top limit IDs with rankEnd by descending score, ascending length and path name.
+ * Call synchronously within one tick. In workspace mode break final ties by UTF-16 code unit.
+ */
+export function rankBegin(limit: number, workspace: boolean): void {
+  rankUsed = 0;
+  rankMatched = 0;
+  rankLimit = limit;
+  rankWorkspace = workspace;
+  cutScore = -Infinity;
+  cutLength = Infinity;
+}
+
+export function rankAdd(id: number, score: number, length: number): void {
+  rankMatched++;
+  if (score < cutScore || (score === cutScore && length > cutLength)) return;
+  if (rankUsed === rankIds.length) rankKeep();
+  rankScores[rankUsed * 2] = score;
+  rankScores[rankUsed * 2 + 1] = length;
+  rankIds[rankUsed++] = id;
+}
+
+// Retained IDs including cutoff ties stay in input order for forward compaction. The worst retained score and length set the new cutoff.
+// Double capacity if ties retain more than half the slots.
+function rankKeep(): void {
+  const keep = checkpoints().rankPaths(NO_PATHS, new Uint8Array(rankScores.buffer, 0, rankUsed * 16), rankLimit, true, rankWorkspace, sortLocale);
+  let score = Infinity;
+  let length = -Infinity;
+  for (let k = 0; k < keep.length; k++) {
+    const at = keep[k];
+    const s = rankScores[at * 2];
+    const l = rankScores[at * 2 + 1];
+    rankScores[k * 2] = s;
+    rankScores[k * 2 + 1] = l;
+    rankIds[k] = rankIds[at];
+    if (s < score || (s === score && l > length)) { score = s; length = l; }
+  }
+  rankUsed = keep.length;
+  if (rankUsed >= rankLimit) { cutScore = score; cutLength = length; }
+  if (rankUsed * 2 > rankIds.length) {
+    const scores = new Float64Array(rankScores.length * 2);
+    const ids = new Uint32Array(rankIds.length * 2);
+    scores.set(rankScores.subarray(0, rankUsed * 2));
+    ids.set(rankIds.subarray(0, rankUsed));
+    rankScores = scores;
+    rankIds = ids;
+  }
+}
+
+/** Return top rankAdd IDs and total matches submitted. Release extra capacity allocated for ties afterward. */
+export function rankEnd(path: (id: number) => string): { order: number[]; matched: number } {
+  const ids = rankIds;
+  const order = rankNative(rankScores, rankUsed, i => path(ids[i]), rankLimit, rankWorkspace).map(i => ids[i]);
+  if (rankIds.length > RANK_CHUNK) { rankScores = new Float64Array(RANK_CHUNK * 2); rankIds = new Uint32Array(RANK_CHUNK); }
+  return { order, matched: rankMatched };
+}
+
+// scores holds [score, length] per item. Use only the first count entries and omit paths outside the result.
+function rankNative(scores: Float64Array, count: number, path: (i: number) => string, limit: number, workspace: boolean): number[] {
+  if (!count) return [];
+  const api = checkpoints();
+  const packed = new Uint8Array(scores.buffer, 0, count * 16);
+  // Candidate IDs including cutoff ties remain in input order, allowing forward score compaction in the same buffer.
+  const selected = count > limit * 4 ? api.rankPaths(NO_PATHS, packed, limit, true, workspace, sortLocale) : undefined;
+  const n = selected?.length ?? count;
+  let order: Float64Array;
+  try {
+    let size = 0;
+    for (let i = 0; i < n; i++) {
+      const at = selected?.[i] ?? i;
+      size = bundlePath(size, path(at));
+      scores[i * 2] = scores[at * 2];
+      scores[i * 2 + 1] = scores[at * 2 + 1];
+    }
+    order = api.rankPaths(bundle.subarray(0, size), packed.subarray(0, n * 16), limit, false, workspace, sortLocale);
+  } finally { releaseBundle(); }
+  return Array.from(order, i => selected?.[i] ?? i);
+}
+
+// Write NUL-terminated UTF-8 paths directly into a module buffer to avoid string concatenation and copying per call.
+// Use the buffer within one tick only. Release buffers larger than BUNDLE_KEEP after the call.
+const BUNDLE_KEEP = 256 * 1024;
+const NO_PATHS = new Uint8Array(0);
+let bundle = Buffer.allocUnsafe(0);
+
+/** Write the path and NUL at the given offset and return the next offset. Each UTF-16 code unit needs at most three UTF-8 bytes. */
+function bundlePath(at: number, path: string): number {
+  const need = at + path.length * 3 + 1;
+  if (need > bundle.length) {
+    const grown = Buffer.allocUnsafe(Math.max(need, bundle.length * 2, 64 * 1024));
+    bundle.copy(grown, 0, 0, at);
+    bundle = grown;
+  }
+  at += bundle.write(path, at);
+  bundle[at] = 0;
+  return at + 1;
+}
+
+function releaseBundle(): void {
+  if (bundle.length > BUNDLE_KEEP) bundle = Buffer.allocUnsafe(0);
+}
+
+export function previewPathsNative(paths: string[]) {
+  const api = checkpoints();
+  if (!paths.length) return [];
+  let order: Float64Array;
+  try {
+    let size = 0;
+    for (const path of paths) size = bundlePath(size, path);
+    order = api.previewPaths(bundle.subarray(0, size), sortLocale);
+  } finally { releaseBundle(); }
+  if (order.length !== paths.length) throw new Error(`Name sort returned ${order.length} of ${paths.length}`);
+  const sorted = new Array<string>(order.length);
+  for (let i = 0; i < order.length; i++) sorted[i] = paths[order[i]];
+  return sorted;
+}
+
+/** Match the noncancelable TypeScript workspace scan with a flag that never aborts. Native code enforces the time limit. */
+export function scanNative(ask: ScanAsk): Promise<ScanReply> {
+  const api = checkpoints();
+  return api.scanFiles(new api.PruvCancel(), ask);
+}
+
+/** Keep isolated copy scans noncancelable like the earlier TypeScript implementation. */
+export function scanCopyNative(ask: CopyAsk): Promise<CopyScanReply> {
+  const api = checkpoints();
+  return api.scanCopy(new api.PruvCancel(), ask);
+}
+
+function platformCode(platform: NodeJS.Platform): number {
+  return platform === 'win32' ? 2 : platform === 'darwin' ? 1 : 0;
+}
+
+export function pathStateNative(path: string, below: string | undefined, linksOnly: boolean, platform = process.platform): Promise<number> {
+  const api = checkpoints();
+  return api.pathState(new api.PruvCancel(), { path, below: below ?? '', platform: platformCode(platform), linksOnly });
+}
+
+export function pathStateSyncNative(path: string, below: string | undefined, linksOnly: boolean): number {
+  return checkpoints().pathStateSync({ path, below: below ?? '', platform: platformCode(process.platform), linksOnly });
+}
+
+export function newPathMemo(): PathMemo {
+  return checkpoints().pathMemo();
+}
+
+/** Cached checks are synchronous because only one call can use the state at a time. */
+/** Check paths in one async call with per-call component caching and worker-thread disk reads. Return pathStateNative values in paths order. */
+export async function pathStatesNative(paths: string[], linksOnly: boolean): Promise<Float64Array> {
+  const api = checkpoints();
+  return (await api.pathStates(new api.PruvCancel(), { paths, below: '', platform: platformCode(process.platform), linksOnly })).codes;
+}
+
+/** Node error name for a Windows error number from this OS. */
+export function windowsErrorNameNative(os: number): string {
+  return checkpoints().osErrorName(true, os, 0);
+}
+
+export function pathStateMemoNative(memo: PathMemo, path: string, below: string | undefined, linksOnly: boolean, platform = process.platform): number {
+  return checkpoints().pathStateMemo(memo, { path, below: below ?? '', platform: platformCode(platform), linksOnly });
+}
+
+function nulList(items: readonly string[]): Buffer {
+  return Buffer.from(items.length ? items.join('\0') + '\0' : '');
+}
+
+export function prepareOutputNative(ask: Omit<OutputAsk, 'platform' | 'folderEngines' | 'extraFolders'> & {
+  folderEngines: readonly string[];
+  extraFolders: readonly string[];
+}): Promise<OutputReply> {
+  return Promise.resolve().then(() => {
+    const api = checkpoints();
+    return api.prepareOutput(new api.PruvCancel(), {
+      ...ask, platform: platformCode(process.platform),
+      folderEngines: nulList(ask.folderEngines), extraFolders: nulList(ask.extraFolders),
+    });
+  }).catch(() => ({ code: 2, path: '' }));
+}
+
+const CHANGE_KINDS: FileChangeSummary['kind'][] = ['modified', 'added', 'deleted', 'renamed'];
+const CHANGE_STATUS = ['ok', 'other', 'invalid'] as const;
+
+/** Pass the engine line's original UTF-8 bytes without decoding. See the description before turn_changes in index.pruv for the output format. */
+export function turnChangesNative(line: Uint8Array, threadId: string, turnId: string, patched: string[]) {
+  const out = checkpoints().turnChanges(line, threadId, turnId, patched.join('\0'));
+  const changes: FileChangeSummary[] = [];
+  let at = out.indexOf('\n') + 1;
+  if (!at) return { status: CHANGE_STATUS[Number(out)], changes, dropped: 0 };
+  const head = out.slice(0, at - 1).split(' ');
+  for (let i = 1; i < head.length; i += 4) {
+    const end = at + Number(head[i + 3]);
+    changes.push({ path: out.slice(at, end), kind: CHANGE_KINDS[Number(head[i])], added: Number(head[i + 1]), removed: Number(head[i + 2]) });
+    at = end;
+  }
+  return { status: CHANGE_STATUS[0], changes, dropped: Number(head[0]) };
+}
+
+interface ProjectAsk {
+  kind: 'create' | 'rename' | 'trash' | 'apply' | 'preview' | 'list-dir' | 'read-text' | 'write-text' | 'locate';
+  folder: string; path: string; to: string; dir: boolean; blocked: boolean; platform: number;
+}
+export interface ProjectReply {
+  status: string; rel: string; abs: string; parentReal: string;
+  dev: number; ino: number; until: number; os: number; errorName: string;
+  destination: string; to: string; direct: boolean; size: number;
+}
+interface Native {
+  projectExisting(flag: Stop | AbortSignal, ask: { folder: string; paths: string[]; platform: number }, signal?: AbortSignal): Promise<{ paths: string[] }>;
+  projectRequest(flag: Stop | AbortSignal, ask: ProjectAsk, signal?: AbortSignal): Promise<ProjectReply>;
+}
+
+export function projectExistingNative(folder: string, paths: string[]): Promise<{ paths: string[] }> {
+  const api = checkpoints();
+  return api.projectExisting(new api.PruvCancel(), { folder, paths, platform: platformCode(process.platform) });
+}
+
+export function projectRequestNative(ask: Omit<ProjectAsk, 'platform'>): Promise<ProjectReply> {
+  const api = checkpoints();
+  return api.projectRequest(new api.PruvCancel(), { ...ask, platform: platformCode(process.platform) });
+}
+
+interface IncludeAsk { source: string; dir: string; paths: string[]; sizes: number[]; platform: number }
+interface Native {
+  copyIncluded(flag: Stop | AbortSignal, ask: IncludeAsk, signal?: AbortSignal): Promise<{ copied: number; existing: number; skipped: number; cancelled: boolean }>;
+}
+
+export async function copyIncludedNative(source: string, dir: string, files: Array<{ path: string; size: number }>) {
+  const api = checkpoints();
+  const { copied, existing, skipped } = await api.copyIncluded(new api.PruvCancel(), {
+    source, dir, paths: files.map(item => item.path), sizes: files.map(item => item.size), platform: platformCode(process.platform),
+  });
+  return { copied, existing, skipped };
+}
+
+interface RuleOutput {
+  first: number; conflict: boolean;
+  code: number; actual: string; size: number; data: Buffer; version: string; next: number; more: boolean;
+  devHi: number; devLo: number; inoHi: number; inoLo: number; mode: number;
+  mt: number; mr: number; ct: number; cr: number;
+}
+
+interface CleanInput {
+  root: string; paths: string; included: Uint8Array; sizes: number[]; hashes: Buffer;
+  skip: readonly string[]; visitLimit: number; maxFile: number; samples: number;
+}
+interface RemoveCopyInput {
+  dir: string; expectedName: string; managedFolder: string; appRoot: string; managedDir?: string;
+}
+interface WriteInput {
+  root: string; path: string; cloneRoot?: string; guarded: boolean; backed: boolean;
+  from?: { kind: string; bytes: Buffer }; to?: { kind: string; bytes: Buffer }; fromSha?: string; fromKind?: string;
+}
+
+interface Native {
+  ruleContent(data: Buffer): { version: string; first: number };
+  ruleIo(flag: Stop, ask: { path: string; platform: number; action: number; offset: number; want: number; version: string }): Promise<RuleOutput>;
+  cleanPreview(flag: Stop, ask: CleanInput): Promise<{
+    code: number; changed: number; added: number; count: number; names: Buffer; kinds: Buffer; failed: string;
+  }>;
+  removeCopy(flag: Stop, ask: Required<RemoveCopyInput> & { recorded: boolean; platform: number }): Promise<number>;
+  snapshotValid(path: string): boolean;
+  snapshotWrite(flag: Stop, ask: ReturnType<typeof writeRequest>): Promise<{ code: number; detail: string }>;
+  snapshotCompare(flag: Stop, ask: ReturnType<typeof writeRequest>): Promise<{
+    code: number; kind: number; digest: string; data: Buffer; error: number;
+  }>;
+  snapshotBatch(state: Store, flag: Stop, ask: {
+    root: string; cloneRoot: string; mask: number; platform: number;
+    paths: string[]; kinds: string[]; ids: string[]; sizes: number[]; timed: boolean;
+  }): Promise<Omit<Reply, 'out'>>;
+}
+
+export function ruleContentNative(data: Buffer) { return checkpoints().ruleContent(data); }
+
+export async function ruleIoNative(path: string, action: 0 | 1 | 2 | 3 | 4, offset = 0, want = 0, version = '') {
+  const api = checkpoints();
+  const out = await api.ruleIo(new api.PruvCancel(), { path, action, offset, want, version, platform: platformCode(process.platform) });
+  return {
+    ...out,
+    initial: {
+      dev: BigInt(out.devHi) << 32n | BigInt(out.devLo), ino: BigInt(out.inoHi) << 32n | BigInt(out.inoLo),
+      size: BigInt(out.size), mode: BigInt(out.mode),
+      mtimeNs: BigInt(out.mt) * 1000000000n + BigInt(out.mr), ctimeNs: BigInt(out.ct) * 1000000000n + BigInt(out.cr),
+    },
+  };
+}
+
+export async function cleanPreviewNative(ask: Omit<CleanInput, 'paths' | 'included' | 'sizes' | 'hashes'>, entries: readonly {
+  path: string; include: boolean; size: number; sha256?: string;
+}[]) {
+  const api = checkpoints();
+  // Pack NUL-terminated paths and 32-byte hashes. Use 2 for unreadable hashes.
+  // Match the older TypeScript lowercase hex comparison by treating uppercase hashes as unreadable (changed).
+  const sizes: number[] = [], hashes = Buffer.alloc(entries.length * 32);
+  const included = new Uint8Array(entries.length);
+  let paths = '';
+  for (const [index, entry] of entries.entries()) {
+    paths += entry.path + '\0';
+    sizes.push(entry.size);
+    if (entry.include) included[index] = entry.sha256 && /^[0-9a-f]{64}$/.test(entry.sha256) && hashes.write(entry.sha256, index * 32, 'hex') === 32 ? 1 : 2;
+  }
+  const out = await api.cleanPreview(new api.PruvCancel(), { ...ask, paths, sizes, hashes, included });
+  return { ...out, names: out.names.toString('utf8').split('\0').slice(0, -1) };
+}
+
+export async function removeCopyNative(input: RemoveCopyInput) {
+  const api = checkpoints();
+  return api.removeCopy(new api.PruvCancel(), {
+    ...input, recorded: input.managedDir !== undefined, managedDir: input.managedDir ?? '', platform: platformCode(process.platform),
+  });
+}
+
+export function snapshotValidNative(path: string) {
+  return checkpoints().snapshotValid(path);
+}
+
+const emptySnapshotBytes = Buffer.alloc(0);
+
+function writeRequest(input: WriteInput, preview = false, mergeLimit = 0, preferSha = false) {
+  return {
+    preview, mergeLimit, preferSha,
+    root: input.root, path: input.path, mask: process.umask(), cloneRoot: input.cloneRoot ?? '', guarded: input.guarded,
+    fromKind: input.from?.kind ?? '', prior: input.from?.bytes ?? emptySnapshotBytes,
+    useSha: input.fromSha !== undefined, sha: input.fromSha ?? '', shaKind: input.fromKind ?? '',
+    toKind: input.to?.kind ?? '', data: input.to?.bytes ?? emptySnapshotBytes, backed: input.backed, platform: platformCode(process.platform),
+  };
+}
+
+export async function snapshotWriteNative(input: WriteInput) {
+  const api = checkpoints();
+  return api.snapshotWrite(new api.PruvCancel(), writeRequest(input));
+}
+
+export async function snapshotCompareNative(input: Omit<WriteInput, 'guarded' | 'backed'> & {
+  preview?: boolean; mergeLimit?: number; preferSha?: boolean;
+}) {
+  const api = checkpoints();
+  return api.snapshotCompare(new api.PruvCancel(), writeRequest({ ...input, guarded: true, backed: false },
+    input.preview, input.mergeLimit, input.preferSha));
+}
+
+export async function snapshotBatchNative(repo: string, root: string, entries: readonly {
+  path: string; kind: string; oid: string; size: number;
+}[], cloneRoot: string | undefined, timed: boolean, signal?: AbortSignal) {
+  const api = checkpoints();
+  const flag = new api.PruvCancel();
+  const cancel = () => flag.cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const state = borrow(api, repo);
+    const paths: string[] = [], kinds: string[] = [], ids: string[] = [], sizes: number[] = [];
+    for (const entry of entries) {
+      paths.push(entry.path);
+      kinds.push(entry.kind);
+      ids.push(entry.oid);
+      sizes.push(entry.size);
+    }
+    const result = await api.snapshotBatch(state, flag, {
+      root, timed, cloneRoot: cloneRoot ?? '', mask: process.umask(), platform: platformCode(process.platform),
+      paths, kinds, ids, sizes,
+    });
+    release(repo, state, result.held);
+    return { code: result.code, index: result.used, codes: result.values, clashes: result.names.toString('utf8').split('\0') };
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+const namedErrors: Record<number, string> = { 3: 'ENOENT', 4: 'ENOTDIR', 5: 'EACCES', 6: 'EPERM' };
+let errnoNames: Map<number, string> | undefined;
+let systemErrors: ReturnType<typeof getSystemErrorMap> | undefined;
+let errnoByName: Map<string, number> | undefined;
+
+/** Convert fail_code or a project OS error to a Node ErrnoException. */
+export function writeIoError(code: number | Pick<ProjectReply, 'os' | 'errorName'>, syscall: string, path: string, pathState = false): NodeJS.ErrnoException {
+  if (!errnoByName) {
+    systemErrors = getSystemErrorMap();
+    errnoByName = new Map();
+    for (const [errno, [name]] of systemErrors) if (!errnoByName.has(name)) errnoByName.set(name, errno);
+  }
+  let name: string | undefined;
+  let errno: number | undefined;
+  if (typeof code === 'number') {
+    name = namedErrors[code];
+    if (!name && code > 1000) {
+      if (process.platform === 'win32') name = windowsErrorNameNative(code - 1000);
+      else if (pathState) {
+        errnoNames ??= new Map(Object.entries(constants.errno).map(([key, value]) => [value, key]));
+        name = errnoNames.get(code - 1000);
+      } else name = getSystemErrorName(1000 - code);
+    }
+    if (!name && pathState) return new Error('ERR_PATH_STATE');
+    name ??= 'EIO';
+    errno = errnoByName.get(name);
+  } else {
+    errno = code.errorName ? errnoByName.get(code.errorName) : -code.os;
+    name = systemErrors?.get(errno ?? 0)?.[0] ?? code.errorName;
+  }
+  const description = systemErrors?.get(errno ?? 0)?.[1] ?? 'unknown error';
+  return Object.assign(new Error(`${name}: ${description}, ${syscall} '${path}'`), {
+    code: name, ...(pathState && errno === undefined ? {} : { errno }), path, syscall,
+  });
+}
+
+interface Native {
+  folderCheck(a: { root: string; canonical: string; path: string; linked: boolean; boundary: boolean; platform: number }): number;
+  attachmentLocation(root: string, path: string, platform: number): number;
+  piecePlan(a: { path: string; below: string; platform: number; absolute: boolean; at: number }): { valid: boolean; prefix: Buffer; ends: Float64Array };
+  scopeFlags(a: { oldRoot: string; newRoot: string; paths: string[]; kinds: Buffer; platform: number }): Buffer;
+}
+
+export function folderCheckNative(canonical: string, path: string, linked: boolean, root?: string) {
+  return checkpoints().folderCheck({ canonical, path, linked, root: root ?? '', boundary: root !== undefined, platform: platformCode(process.platform) });
+}
+
+export function attachmentLocationNative(root: string, path: string) {
+  return checkpoints().attachmentLocation(root, path, platformCode(process.platform));
+}
+
+export function piecePlanNative(path: string, below: string, platform: NodeJS.Platform, absolute = false, at = 0) {
+  const { valid, prefix, ends } = checkpoints().piecePlan({ path, below, platform: platformCode(platform), absolute, at });
+  return { valid, pieces: Array.from(ends, end => prefix.toString('utf8', 0, end)) };
+}
+
+export function scopeFlagsNative(oldRoot: string, newRoot: string, paths: string[], kinds: number[]) {
+  return checkpoints().scopeFlags({ oldRoot, newRoot, paths, kinds: Buffer.from(kinds), platform: platformCode(process.platform) });
+}
+
+interface TargetMedia { image: boolean; named: boolean; svg: boolean; bytes: boolean; requested: boolean; name: string; preview: boolean }
+interface Native {
+  targetRoute(flags: number, path: string, platform: number): number;
+  targetResultAbsolute(path: string, platform: number): boolean;
+  targetMedia(a: TargetMedia): { reject: boolean; byName: boolean; candidate: boolean; readBytes: boolean; explicit: boolean };
+  moveTarget(a: { real: string; given: string; original: string; canonical: string; others: string[]; platform: number }): number;
+}
+
+export function targetRouteNative(flags: number, path: string) {
+  const code = checkpoints().targetRoute(flags, path, platformCode(process.platform));
+  return { kind: code & 15, validId: !!(code & 16), missingTurn: !!(code & 32), denied: !!(code & 64), delegate: !!(code & 128), context: code >> 8 };
+}
+export const targetMediaNative = (a: TargetMedia) => checkpoints().targetMedia(a);
+export function targetResultAbsoluteNative(path: string): boolean {
+  return checkpoints().targetResultAbsolute(path, platformCode(process.platform));
+}
+export function moveTargetNative(real: string, given: string, original: string, canonical: string, others: string[]) {
+  return checkpoints().moveTarget({ real, given, original, canonical, others, platform: platformCode(process.platform) });
+}
+
+interface Native {
+  folderBatch(a: { roots: readonly string[]; paths: string[]; strict: boolean; platform: number }): Buffer;
+  distinctFolders(a: { paths: string[]; below: string; linksOnly: boolean; platform: number }): Buffer;
+  safeName(name: string): string;
+  savePathValid(path: string, normalized: string, joined: string, name: string, limit: number, platform: number): boolean;
+  imageLocation(root: string, path: string, platform: number): number;
+  replyBase(relative: string, platform: number): boolean;
+}
+export function folderBatchNative(roots: readonly string[], paths: string[], strict = false, platform = process.platform) {
+  return checkpoints().folderBatch({ roots, paths, strict, platform: platformCode(platform) });
+}
+export function distinctFoldersNative(paths: string[]) {
+  return checkpoints().distinctFolders({ paths, below: '', linksOnly: false, platform: platformCode(process.platform) });
+}
+export function safeNameNative(name: string) { return checkpoints().safeName(name); }
+
+export function savePathValidNative(path: string, normalized: string, joined: string, name: string, limit: number) {
+  return checkpoints().savePathValid(path, normalized, joined, name, limit, platformCode(process.platform));
+}
+export const imageLocationNative = (root: string, path: string) => checkpoints().imageLocation(root, path, platformCode(process.platform));
+export const replyBaseNative = (relative: string) => checkpoints().replyBase(relative, platformCode(process.platform));
+
+interface Native {
+  imageRemap(root: string, project: string, path: string, platform: number): boolean;
+  restoreLocation(root: string, path: string, backup: string, platform: number): boolean;
+  attachmentBase(workspace: boolean, neutral: boolean): number;
+  replySource(source: string, requested: string, platform: number): boolean;
+}
+export const imageRemapNative = (root: string, project: string, path: string) => checkpoints().imageRemap(root, project, path, platformCode(process.platform));
+export const restoreLocationNative = (root: string, path: string, backup: string, platform: NodeJS.Platform) => checkpoints().restoreLocation(root, path, backup, platformCode(platform));
+export const attachmentBaseNative = (workspace: boolean, neutral: boolean) => checkpoints().attachmentBase(workspace, neutral);
+export const replySourceNative = (source: string, requested: string) => checkpoints().replySource(source, requested, platformCode(process.platform));
+
+export interface PruvWatch {
+  readonly ready: Promise<void>;
+  close(): void;
+}
+
+type WatchOptions = {
+  recursive?: boolean;
+  countOnly?: boolean;
+  windowMs?: number;
+  /** Restart the window on every event. Notify once after windowMs of silence. */
+  trailing?: boolean;
+  maxNames?: number;
+  names?: string[];
+  ignoreSuffixes?: string[];
+  hide?: { components?: string[]; dot?: boolean };
+};
+type WatchBatch = { count: number; hidden: number; overflow: boolean; reason: string | null } & (
+  | { kind: 'names'; names: Buffer }
+  | { kind: 'changed' | 'rescan' | 'stopped'; names: null }
+);
+
+interface Native {
+  watchOpen(path: string, options: WatchOptions, onBatch: (this: PruvWatch, batch: WatchBatch) => void): PruvWatch;
+}
+
+export function watchOpen(...args: Parameters<Native['watchOpen']>): PruvWatch {
+  return checkpoints().watchOpen(...args);
+}
+
+interface Native {
+  relocatePaths(platform: number, from: string, to: string, paths: string[]): string[];
+}
+
+export const relocatePathsNative = (from: string, to: string, paths: string[]) => checkpoints().relocatePaths(platformCode(process.platform), from, to, paths);
+
+interface TextFindAsk {
+  mode: 1 | 2 | 3; path: string; regex: boolean; sensitive: boolean; literal: string;
+  room: number; output: number; longest: number; limit: number; version: string; locale: string;
+}
+interface TextFindResult {
+  code: number; error: number; version: string; mixed: boolean; tooLong: boolean; empty: number; count: number;
+  output: number; bom: number; data: Uint16Array; values: Float64Array;
+}
+interface Native {
+  textDecode(flag: Stop, data: Buffer): Promise<TextFindResult>;
+  textPattern(flag: Stop, query: Uint16Array, global: boolean, sensitive: boolean): Promise<number>;
+  textFind(flag: Stop, ask: TextFindAsk, query: Uint16Array, replacement: Uint16Array, wanted: Uint16Array, picks: Float64Array): Promise<TextFindResult>;
+}
+
+/** Pruv [u16] views Uint16Array without copying. The buffer pool's 8-byte alignment satisfies the 2-byte requirement. */
+function utf16(text: string) {
+  const bytes = Buffer.from(text, 'utf16le');
+  return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2);
+}
+
+/** View UTF-16 data returned by Pruv as bytes without copying. */
+function unitBytes(units: Uint16Array) {
+  return Buffer.from(units.buffer, units.byteOffset, units.byteLength);
+}
+
+export async function textDecodeNative(data: Buffer) {
+  const api = checkpoints();
+  const out = await api.textDecode(new api.PruvCancel(), data);
+  return out.code ? undefined : { text: unitBytes(out.data).toString('utf16le'), mixed: out.mixed };
+}
+
+export function textPatternNative(query: string, global: boolean, sensitive: boolean) {
+  const api = checkpoints();
+  return api.textPattern(new api.PruvCancel(), utf16(query), global, sensitive);
+}
+
+/** Match the backend locale previously used by toLocaleLowerCase() for search, including tr, az and lt rules for i. */
+const defaultLocale = new Intl.DateTimeFormat().resolvedOptions().locale;
+
+type FindOptions = Pick<TextFindAsk,'mode' | 'path' | 'regex' | 'sensitive' | 'limit'> &
+  Partial<Pick<TextFindAsk, 'room' | 'output' | 'longest'>>;
+
+/** At the optional deadline (Date.now milliseconds), cancel the Pruv loop to receive code 4. */
+export async function textFindNative(options: FindOptions, query: string, replacement = '', target?: ProjectReplaceTarget, deadline?: number) {
+  const api = checkpoints();
+  const flag = new api.PruvCancel();
+  const remaining = deadline === undefined ? undefined : deadline - Date.now();
+  if (remaining !== undefined && remaining <= 0) flag.cancel();
+  const timer = remaining !== undefined && remaining > 0 ? setTimeout(() => flag.cancel(), Math.min(remaining, 2_147_483_647)) : undefined;
+  try {
+    return await textFindRun(api, flag, options, query, replacement, target);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function textFindRun(api: Native, flag: Stop, options: FindOptions, query: string, replacement: string, target?: ProjectReplaceTarget) {
+  const chosen = target?.matches ?? [];
+  // Pass n tuples of [line, start, end, text offset, text length] in a Float64Array for zero-copy Pruv reads.
+  const picks = new Float64Array(chosen.length * 5), parts: string[] = [];
+  let offset = 0;
+  let at = 0;
+  for (const m of chosen) {
+    picks[at++] = m.line; picks[at++] = m.start; picks[at++] = m.end; picks[at++] = offset; picks[at++] = m.text.length;
+    parts.push(m.text);
+    offset += m.text.length;
+  }
+  const ask = { room: 0, output: 0, longest: 0, ...options, literal: options.mode === 3 && !options.regex && !options.sensitive ? query : '',
+    version: target?.version ?? '', locale: defaultLocale };
+  const { data: units, values, ...out } = await api.textFind(flag, ask, utf16(query), utf16(replacement), utf16(parts.join('')), picks);
+  // Decode text once and slice per row. Decoding a Buffer per row is slower than TypeScript for many matches.
+  const all = unitBytes(units).toString('utf16le');
+  const matches: ProjectReplacePreviewFile['matches'] = [];
+  const hits: Omit<ProjectSearchHit, 'path'>[] = [];
+  const skipped: { line: number; code: number }[] = [];
+  let pos = 0;
+  function readUnits(n: number) {
+    const start = pos;
+    pos += n;
+    return all.slice(start, pos);
+  }
+  if (options.mode === 1 && !out.code) {
+    // Only the first match per line carries its text (fresh = line length). Slice matches and preview windows from it.
+    let text = '';
+    for (let i = 0; i < values.length; i += 7) {
+      const [line, start, end, length, lineOffset, width, fresh] = values.subarray(i, i + 7);
+      if (fresh) text = readUnits(fresh);
+      matches.push({ line, start, end, text: text.slice(start, end), after: readUnits(length),
+        lineText: text.slice(lineOffset, lineOffset + width), ...(lineOffset ? { lineOffset } : {}) });
+    }
+  } else if (options.mode === 2) {
+    for (let i = 0; i < values.length; i += 2) skipped.push({ line: values[i], code: values[i + 1] });
+  } else if (options.mode === 3 && !out.code) {
+    for (let i = 0; i < values.length; i += 4) {
+      hits.push({ line: values[i], column: values[i + 1], text: readUnits(values[i + 3]) });
+    }
+  }
+  return { ...out, matches, hits, skipped, text: options.mode === 2 && !out.code ? all : '' };
+}

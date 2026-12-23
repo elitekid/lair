@@ -1,0 +1,274 @@
+{
+  "steps": [
+    {
+      "step": "board-create",
+      "request": {
+        "kind": "board-create",
+        "name": "첨부 보드"
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "name": "첨부 보드",
+          "position": 0,
+          "cardCount": 0,
+          "revision": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-add-image",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "boardId": "<id-1>",
+          "kind": "image",
+          "x": 16,
+          "y": 16,
+          "w": 1,
+          "h": 1,
+          "z": 1,
+          "text": "",
+          "version": 1,
+          "pxW": 1,
+          "pxH": 1,
+          "bytes": 70,
+          "hasThumb": false,
+          "source": "file",
+          "rev": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-add-text",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "글 카드",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "value": {
+          "id": "<id-3>",
+          "boardId": "<id-1>",
+          "kind": "text",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100,
+          "z": 2,
+          "text": "글 카드",
+          "version": 0,
+          "pxW": 0,
+          "pxH": 0,
+          "bytes": 0,
+          "hasThumb": false,
+          "source": "text",
+          "rev": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    }
+  ],
+  "attached": [
+    {
+      "step": "attach-image-text-missing",
+      "added": [
+        "<id-4>"
+      ],
+      "skipped": [
+        {
+          "cardId": "<id-5>",
+          "reason": "missing"
+        }
+      ],
+      "pending": [
+        {
+          "id": "<id-4>",
+          "name": "board-1.png",
+          "mode": "copy",
+          "size": 70
+        }
+      ]
+    },
+    {
+      "step": "attach-image-again",
+      "added": [
+        "<id-6>"
+      ],
+      "skipped": [],
+      "pending": [
+        {
+          "id": "<id-4>",
+          "name": "board-1.png",
+          "mode": "copy",
+          "size": 70
+        },
+        {
+          "id": "<id-6>",
+          "name": "board-2.png",
+          "mode": "copy",
+          "size": 70
+        }
+      ]
+    },
+    {
+      "step": "attach-text-only",
+      "added": [],
+      "skipped": [],
+      "pending": []
+    }
+  ],
+  "rows": {
+    "boards": [
+      {
+        "id": "<id-1>",
+        "name": "첨부 보드",
+        "position": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 3
+      }
+    ],
+    "board_cards": [
+      {
+        "id": "<id-2>",
+        "board_id": "<id-1>",
+        "kind": "image",
+        "x": 16,
+        "y": 16,
+        "w": 1,
+        "h": 1,
+        "z": 1,
+        "text": "",
+        "file": "<id-2>/1-original.png",
+        "px_w": 1,
+        "px_h": 1,
+        "source": "file",
+        "rev": 1,
+        "version": 1,
+        "bytes": 70,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": null,
+        "clip": null
+      },
+      {
+        "id": "<id-3>",
+        "board_id": "<id-1>",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "w": 100,
+        "h": 100,
+        "z": 2,
+        "text": "글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 1,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": null,
+        "clip": null
+      }
+    ]
+  }
+}

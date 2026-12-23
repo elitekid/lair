@@ -1,0 +1,499 @@
+/* Rename Modal */
+.rename-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+
+.rename-modal {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+  width: 480px;
+  max-width: 90vw;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+
+.rename-modal-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: var(--text-primary);
+}
+
+.rename-modal-input {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  outline: none;
+  box-sizing: border-box;
+}
+
+.rename-modal-input:focus {
+  border-color: var(--accent-active);
+}
+
+.rename-modal-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.rename-modal-cancel,
+.rename-modal-save {
+  padding: 6px 16px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  border: none;
+}
+
+.rename-modal-cancel {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.rename-modal-cancel:hover {
+  background: var(--border);
+}
+
+.rename-modal-save {
+  background: var(--accent-active);
+  color: var(--text-on-accent);
+}
+
+.rename-modal-save:hover {
+  opacity: 0.9;
+}
+
+/* Left-align the ghost button for AI title generation. Keep Cancel and Save on the right. */
+.rename-modal-ai {
+  margin-right: auto;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  border: 1px solid var(--accent-active);
+  background: transparent;
+  color: var(--accent-active);
+}
+
+.rename-modal-ai:hover:not(:disabled) {
+  background: var(--accent-active);
+  color: var(--text-on-accent);
+}
+
+.rename-modal-ai:disabled,
+.rename-modal-save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Clearing a session only hides messages on screen, so omit danger warnings.
+   Follow the rename-modal overlay pattern. The 2×2 preset grid borrows the
+   sidebar pane focus card’s appearance without sharing classes or DOM. */
+.session-clear-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+.session-clear-modal {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 24px;
+  width: min(480px, 92vw);
+  max-width: 90vw;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+  box-sizing: border-box;
+}
+.session-clear-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: var(--text-primary);
+}
+.session-clear-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 4rem;
+}
+.session-clear-lead {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+/* Keep the 2×2 grid even around 400px. Switch to one column only at very narrow widths. */
+.session-clear-seg-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  min-width: 0;
+}
+.session-clear-seg-cap {
+  /* Keep the legacy caption for compatibility. The card grid does not use it. */
+  display: none;
+}
+.session-clear-seg {
+  --sc-accent: var(--engine-codex, #10a37f);
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  /* Use only a minimum height so neither primary nor secondary text gets clipped. */
+  min-height: 0;
+  height: auto;
+  padding: 10px 12px;
+  margin: 0;
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  text-align: left;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  white-space: normal;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+[data-theme="light"] .session-clear-seg {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.session-clear-seg:hover:not(:disabled):not(.disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--sc-accent) 45%, var(--border));
+}
+.session-clear-seg:focus {
+  outline: none;
+}
+.session-clear-seg:focus-visible {
+  outline: 2px solid var(--sc-accent);
+  outline-offset: 2px;
+  border-color: var(--sc-accent);
+}
+.session-clear-seg.active {
+  color: var(--text-primary);
+  border-color: var(--sc-accent);
+  background: color-mix(in srgb, var(--sc-accent) 10%, var(--bg-secondary));
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 0 8px color-mix(in srgb, var(--sc-accent) 32%, transparent);
+}
+.session-clear-seg.active .session-clear-seg-main {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.session-clear-seg.active .session-clear-seg-icon {
+  color: var(--sc-accent);
+}
+[data-theme="light"] .session-clear-seg.active {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.08),
+    0 0 8px color-mix(in srgb, var(--sc-accent) 28%, transparent);
+}
+.session-clear-seg-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin-top: 1px;
+  color: var(--text-tertiary);
+}
+.session-clear-seg-icon svg,
+.session-clear-seg-ico {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.session-clear-seg-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.session-clear-seg-main {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+  /* Prioritize one line of key text including numbers, allowing truncation if needed. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-clear-seg-sub {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Treat any remaining legacy hint class as secondary text. */
+.session-clear-seg .session-clear-seg-hint {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  line-height: 1.35;
+}
+.session-clear-seg.disabled,
+.session-clear-seg:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  color: var(--text-tertiary);
+  box-shadow: none;
+}
+.session-clear-seg.disabled:hover,
+.session-clear-seg:disabled:hover {
+  background: var(--bg-secondary);
+  border-color: var(--border);
+  color: var(--text-tertiary);
+}
+.session-clear-empty {
+  grid-column: 1 / -1;
+  font-size: 0.85rem;
+  color: var(--text-tertiary);
+}
+.session-clear-summary {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+.session-clear-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.session-clear-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.session-clear-cancel,
+.session-clear-run {
+  padding: 6px 16px;
+  font-size: 0.85rem;
+}
+
+/* Pane-specific hidden message notice inside .chat-container above .messages */
+.session-history-hide-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin: 0 0 4px;
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+.session-history-hide-text strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.session-history-restore {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-clear-seg {
+    transition: none;
+  }
+}
+
+/* Fall back to one column only when the modal itself is about 280px wide or narrower. */
+@media (max-width: 340px) {
+  .session-clear-seg-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .session-clear-modal {
+    width: min(100%, 96vw);
+    padding: 18px 16px;
+  }
+  .session-clear-seg-row {
+    gap: 8px;
+  }
+  .session-clear-seg {
+    padding: 9px 10px;
+  }
+  .session-clear-seg-main {
+    font-size: 0.78rem;
+  }
+  .session-clear-seg-sub {
+    font-size: 0.65rem;
+  }
+}
+
+/* Shared .modal* styles for confirmDialog and similar dialogs.
+   Preserve .rename-modal* aliases and reuse .btn variants. */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+.modal {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+  width: 420px;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+.modal-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: var(--text-primary);
+}
+.modal-body {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  line-height: 1.5;
+  /* Wrap long notices such as profile deletion prompts and session summaries, scrolling vertically as needed. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+/* Give requireText fields the same tokens as .input-base. Otherwise the global reset removes browser
+   padding and clips text vertically, while the default width of about 20ch cuts off long names. */
+.modal-input {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-md);
+  font-family: inherit;
+  line-height: 1.4;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  outline: none;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.modal-input:focus {
+  border-color: var(--accent-active);
+}
+.modal-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.modal-buttons .btn { padding: 6px 16px; font-size: 0.85rem; } /* Supply padding here because the .btn base leaves it unset. */
+
+/* Command palette (⌘K) built on <dialog> */
+.cmd-palette {
+  border: none;
+  padding: 0;
+  background: transparent;
+  width: 560px;
+  max-width: 92vw;
+  margin: 10vh auto auto; /* Center horizontally near the top. */
+}
+.cmd-palette::backdrop { background: rgba(0,0,0,0.5); }
+.cmd-box {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0,0,0,0.35);
+  overflow: hidden;
+}
+.cmd-input {
+  width: 100%;
+  padding: 14px 18px;
+  font-size: 1rem;
+  font-family: inherit;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  outline: none;
+  box-sizing: border-box;
+}
+.cmd-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.cmd-group {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+  padding: 8px 12px 4px;
+}
+.cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.cmd-item.active { background: var(--bg-tertiary); }
+/* Match leading icons to the top bar buttons. Use fixed widths to align labels and accent active or hovered icons. */
+.cmd-ico { display: inline-flex; align-items: center; justify-content: center; width: 18px; flex: none; color: var(--text-secondary); }
+.cmd-ico svg { width: 16px; height: 16px; }
+.cmd-item.active .cmd-ico { color: var(--accent-active); }
+.cmd-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-check { margin-left: auto; display: inline-flex; align-items: center; color: var(--accent-active); }
+.cmd-check svg { width: 15px; height: 15px; }
+

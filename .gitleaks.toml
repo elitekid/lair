@@ -1,0 +1,17 @@
+# gitleaks settings for this repository. Default rules plus allowlists for values confirmed not to be secrets.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "i18n key names that look like tokens"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^src/backend/requests/history\.ts$''', '''^test/characterization/queue-drain\.test\.mjs$''']
+regexes = ['''(heldReason|detail)I18n\.key''']
+
+[[allowlists]]
+description = "fixed fake UUID used by a test"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^test/characterization/worktree-rewind-input\.test\.mjs$''']
+regexes = ['''STEP_TOKEN = 'abcdef01-2345-4789-8abc-def012345678''']

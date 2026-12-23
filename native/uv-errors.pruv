@@ -1,0 +1,63 @@
+// Shared libuv Windows error number to name table for assets and checkpoints. native/build.rs appends it to each module's input.
+// Node's error code for a failed file call. Without an OS number the failure
+// class decides. Windows numbers follow libuv's uv_translate_sys_error. A
+// POSIX errno is named by the host runtime, so it returns empty here.
+// The Windows table is libuv v1.x src/win/error.c in full.
+pub fn os_error_name(windows: bool, os: i64, error: i64) -> String ! alloc {
+  if os == 0 {
+    if error == 1 { return string_from("ENOENT"); }
+    if error == 3 { return string_from("ELOOP"); }
+    if error == 4 { return string_from("EEXIST"); }
+    return string_from("EIO");
+  }
+  if !windows { return string_new(); }
+  let name: str = windows_error_name(os);
+  return string_from(name);
+}
+
+fn windows_error_name(os: i64) -> str {
+  if os == 740 || os == 1920 || os == 10013 { return "EACCES"; }
+  if os == 1227 || os == 10048 { return "EADDRINUSE"; }
+  if os == 10049 { return "EADDRNOTAVAIL"; }
+  if os == 10047 { return "EAFNOSUPPORT"; }
+  if os == 232 || os == 10035 { return "EAGAIN"; }
+  if os == 10037 { return "EALREADY"; }
+  if os == 6 || os == 1004 { return "EBADF"; }
+  if os == 32 || os == 33 || os == 231 { return "EBUSY"; }
+  if os == 995 || os == 10004 { return "ECANCELED"; }
+  if os == 1113 { return "ECHARSET"; }
+  if os == 1236 || os == 10053 { return "ECONNABORTED"; }
+  if os == 1225 || os == 10061 { return "ECONNREFUSED"; }
+  if os == 64 || os == 10054 { return "ECONNRESET"; }
+  if os == 80 || os == 183 { return "EEXIST"; }
+  if os == 998 || os == 10014 { return "EFAULT"; }
+  if os == 1232 || os == 10065 { return "EHOSTUNREACH"; }
+  if os == 13 || os == 87 || os == 122 || os == 1464 || os == 10022 || os == 10046 { return "EINVAL"; }
+  if os == 23 || os == 31 || os == 110 || os == 156 || os == 205 || os == 1101 || os == 1102 || os == 1103 || os == 1104 || os == 1106 || os == 1111 || os == 1117 || os == 1129 || os == 1165 || os == 1166 || os == 1393 { return "EIO"; }
+  if os == 10056 { return "EISCONN"; }
+  if os == 1921 { return "ELOOP"; }
+  if os == 4 || os == 10024 { return "EMFILE"; }
+  if os == 10040 { return "EMSGSIZE"; }
+  if os == 111 || os == 206 { return "ENAMETOOLONG"; }
+  if os == 1231 || os == 10051 { return "ENETUNREACH"; }
+  if os == 10055 { return "ENOBUFS"; }
+  if os == 2 || os == 3 || os == 15 || os == 123 || os == 126 || os == 161 || os == 203 || os == 267 || os == 4392 || os == 11001 || os == 11004 { return "ENOENT"; }
+  if os == 8 || os == 14 { return "ENOMEM"; }
+  if os == 39 || os == 82 || os == 112 || os == 277 || os == 1100 { return "ENOSPC"; }
+  if os == 2250 || os == 10057 { return "ENOTCONN"; }
+  if os == 145 { return "ENOTEMPTY"; }
+  if os == 10038 { return "ENOTSOCK"; }
+  if os == 50 { return "ENOTSUP"; }
+  if os == 109 { return "EOF"; }
+  if os == 5 || os == 1314 { return "EPERM"; }
+  if os == 230 || os == 233 || os == 10058 { return "EPIPE"; }
+  if os == 10043 { return "EPROTONOSUPPORT"; }
+  if os == 19 { return "EROFS"; }
+  if os == 121 || os == 10060 { return "ETIMEDOUT"; }
+  if os == 17 { return "EXDEV"; }
+  if os == 1 { return "EISDIR"; }
+  if os == 208 { return "E2BIG"; }
+  if os == 10044 { return "ESOCKTNOSUPPORT"; }
+  if os == 193 { return "EFTYPE"; }
+  return "UNKNOWN";
+}

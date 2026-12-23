@@ -1,0 +1,1177 @@
+// A resource maps a font name to an indirect reference, then to an index
+// in the document's font table. The glyph maps never travel with a page.
+struct PdfBinding { name: i64, face: i64 }
+// family 7 and 8 are the Symbol and ZapfDingbats metrics. has_encoding is
+// pdf.js hasEncoding, missing_file a Type1 face pdf.js has no program for,
+// space_width its spaceWidth in thousandths of an em.
+struct PdfFont {
+  bytes: i64, encoding: i64, base: i64, family: i64, differences: [i64],
+  map_id: i64, metrics: i64, has_encoding: bool, missing_file: bool, space_width: i64,
+  space_real: f64
+}
+// collection is the Adobe table for a CID font without ToUnicode, else -1.
+// A fine face needs f64 advances: Type3, or a width that is not a small
+// nonnegative integer. When it is also indexed, widths holds positions in
+// reals. A NaN there is a width pdf.js skips. late is the place in the late
+// faces of a Type3 face whose glyph height is not known yet, else -1.
+struct PdfMetrics {
+  widths: [i64], default_width: i64, collection: i64, descendant_unicode: i64,
+  fine: bool, indexed: bool, reals: Vec<f64>, default_real: f64,
+  type3: bool, matrix: PdfAffine, glyph_height: f64, char_box: bool, late: i64
+}
+fn pdf_no_metrics() -> PdfMetrics ! alloc {
+  let table: [i64] = alloc(0,0);
+  return PdfMetrics {
+    widths: move table, default_width: 0, collection: -1, descendant_unicode: -1, fine: false, indexed: false, reals: vec_new::<f64>(),
+    default_real: 0.0, type3: false, matrix: pdf_glyph_space(), glyph_height: 0.0, char_box: false, late: -1
+  };
+}
+
+// refs are widths written as references: a position in reals and an object.
+struct PdfWidths { table: [i64], fine: bool, reals: Vec<f64>, refs: Vec<PdfBinding> }
+
+fn pdf_no_widths() -> PdfWidths ! alloc {
+  let table: [i64] = alloc(0,0);
+  return PdfWidths { table: move table, fine: false, reals: vec_new::<f64>(), refs: vec_new::<PdfBinding>() };
+}
+
+struct PdfAffine { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
+
+fn pdf_glyph_space() -> PdfAffine {
+  return PdfAffine { a: 0.001, b: 0.0, c: 0.0, d: 0.001, e: 0.0, f: 0.0 };
+}
+
+fn pdf_affine(m: PdfAffine) -> PdfAffine {
+  return PdfAffine { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f };
+}
+
+struct PdfReal { next: i64, value: f64 }
+
+// pdf.js Lexer.getNumber, with the same order of f64 steps.
+fn pdf_real(b: [u8], at: i64) -> PdfReal {
+  let bad: PdfReal = PdfReal { next: -1, value: 0.0 };
+  if at < 0 || at >= len(b) { return bad; }
+  let mut p: i64 = at;
+  let mut minus: bool = false;
+  if b[p] == 45 {
+    minus = true;
+    p = p+1;
+    if p < len(b) && b[p] == 45 { p = p+1; }
+  } else if b[p] == 43 {
+    p = p+1;
+  }
+  let mut fraction: bool = false;
+  if p < len(b) && b[p] == 46 {
+    fraction = true;
+    p = p+1;
+  }
+  if p >= len(b) || b[p] < 48 || b[p] > 57 {
+    // A lone sign or point before a separator reads as 0.
+    if p > at && (p >= len(b) || pdf_xref_space(b[p]) || b[p] == 40 || b[p] == 60) { return PdfReal { next: p, value: 0.0 }; }
+    return bad;
+  }
+  let mut value: f64 = 0.0;
+  let mut scale: f64 = 1.0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    let c: i64 = b[p];
+    if c >= 48 && c <= 57 {
+      if fraction { scale = scale*10.0; }
+      value = value*10.0+f64(c-48);
+    } else if c == 46 && !fraction {
+      fraction = true;
+    } else if c != 45 {
+      break;
+    }
+    p = p+1;
+  }
+  value = value/scale;
+  return PdfReal { next: p, value: if minus { 0.0-value } else { value } };
+}
+
+// Six numbers, or four for a rectangle (e and f then stay 0).
+fn pdf_reals(b: [u8], at: i64, four: bool, inout m: PdfAffine) -> i64 {
+  if at < 0 || at >= len(b) || b[at] != 91 { return -1; }
+  let x: PdfReal = pdf_real(b,pdf_dict_skip(b,at+1));
+  let y: PdfReal = pdf_real(b,pdf_dict_skip(b,x.next));
+  let z: PdfReal = pdf_real(b,pdf_dict_skip(b,y.next));
+  let w: PdfReal = pdf_real(b,pdf_dict_skip(b,z.next));
+  let mut end: i64 = w.next;
+  let mut e: f64 = 0.0;
+  let mut f: f64 = 0.0;
+  if !four {
+    let u: PdfReal = pdf_real(b,pdf_dict_skip(b,w.next));
+    let v: PdfReal = pdf_real(b,pdf_dict_skip(b,u.next));
+    e = u.value;
+    f = v.value;
+    end = v.next;
+  }
+  let close: i64 = pdf_dict_skip(b,end);
+  if close <= at || close >= len(b) || b[close] != 93 { return -1; }
+  m = PdfAffine { a: x.value, b: y.value, c: z.value, d: w.value, e: e, f: f };
+  return close+1;
+}
+// The glyph streams of a late face and the diagonal of its FontBBox.
+struct PdfLateFace { procs: Vec<i64>, size: f64 }
+
+// states holds the ids of the graphics states that select a font. scope and
+// paints are what the glyphs of its late faces can name.
+struct PdfResources { names: Vec<i64>, states: Vec<i64>, scope: Vec<PdfBinding>, paints: [u8] }
+struct PdfFonts {
+  maps: Vec<PdfCMap>, unicode: HashMap<i64,i64>,
+  metrics: Vec<PdfMetrics>, descendants: HashMap<i64,i64>,
+  indices: HashMap<i64,i64>, faces: Vec<PdfFont>,
+  names: HashMap<i64,i64>, bindings: HashMap<i64,i64>,
+  resources: Vec<PdfResources>, indirect: HashMap<i64,i64>,
+  states: HashMap<i64,i64>, styles: Vec<PdfGState>, late: Vec<PdfLateFace>
+}
+
+// Names of up to seven bytes pack exactly, below PDF_LONG_NAME. A nonzero
+// sentinel preserves leading bytes. Longer names hash into the range above.
+// No string allocation for the common Tf operand.
+const PDF_LONG_NAME: i64 = 144115188075855872;
+const PDF_NAME_PRIME: i64 = 34999999999999961;
+
+fn pdf_font_name(b: [u8], at: i64, end: i64) -> i64 {
+  if at < 0 || at >= len(b) || b[at] != 47 || end <= at+1 || end > len(b) { return -1; }
+  let mut name: i64 = 1;
+  let mut long: bool = false;
+  let mut hash: i64 = 0;
+  let mut raw: i64 = 0;
+  let mut p: i64 = at+1;
+  while p < end
+    invariant at < p && p <= end
+    invariant 0 < name && 0 <= hash && hash < PDF_NAME_PRIME && 0 <= raw && raw <= 2
+    decreases end-p
+  {
+    let mut c: i64 = b[p];
+    p = p+1;
+    if raw > 0 {
+      raw = raw-1;
+    } else if c == 35 {
+      let a: i64 = if p < end { pdf_dict_hex(b[p]) } else { -1 };
+      let z: i64 = if end-p >= 2 { pdf_dict_hex(b[p+1]) } else { -1 };
+      if a >= 0 && a <= 15 && z >= 0 && z <= 15 {
+        c = a*16+z;
+        p = p+2;
+      } else {
+        // Without two digits the bytes stand for themselves, as in pdf.js.
+        raw = if a >= 0 && a <= 15 { 2 } else { 1 };
+      }
+    }
+    if c < 0 || c > 255 { return -1; }
+    if long {
+      hash = (hash*257+c)%PDF_NAME_PRIME;
+    } else if name > 281474976710656*2 {
+      long = true;
+      hash = ((name%PDF_NAME_PRIME)*257+c)%PDF_NAME_PRIME;
+    } else {
+      name = name*256+c;
+    }
+  }
+  return if long { PDF_LONG_NAME+hash } else { name };
+}
+
+// A font written in place of a reference is kept in raw, and its face is the
+// negative of one past where it begins there.
+// Without keep it is passed over, as XObjects are only streams.
+fn pdf_font_bindings(b: [u8], at: i64, keep: bool, inout bindings: Vec<PdfBinding>, inout raw: [u8]) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || len(bindings) != 0 || len(raw) != 0 { return -1; }
+  if !pdf_xref_word(b,at,"<<") {
+    // The whole map by reference: one entry without a name.
+    let whole: PdfXrefNumber = pdf_reference(b,at);
+    if whole.value <= 0 || whole.next <= at { return pdf_state_end(b,at); }
+    bindings = vec_push::<PdfBinding>(move bindings,PdfBinding { name: 0, face: whole.value });
+    return whole.next;
+  }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if len(bindings)%256 == 0 && stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") { return key+2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    if len(bindings) >= 65536 { return -1; }
+    // The last of two equal names is the one kept.
+    let name: i64 = pdf_font_name(b,key,end);
+    let value: i64 = pdf_dict_skip(b,end);
+    let r: PdfXrefNumber = pdf_reference(b,value);
+    let mut face: i64 = r.value;
+    let mut next: i64 = r.next;
+    if keep && pdf_xref_word(b,value,"<<") {
+      face = -1-len(raw);
+      next = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+      if value <= key || next <= value || next > len(b) { return -1; }
+      if len(raw)+(next-value) > 1099511627776 { return -1; }
+      arr_append(inout raw,b,value,next-value);
+    } else if face <= 0 {
+      next = pdf_state_end(b,value);
+      if next <= value || next > len(b) { return -1; }
+      face = 0;
+    }
+    if next <= key || next > len(b) { return -1; }
+    if name > 0 { bindings = vec_push::<PdfBinding>(move bindings,PdfBinding { name: name, face: face }); }
+    p = next;
+  }
+  return -1;
+}
+
+// A graphics state may select a font and size with /Font. key is an
+// indirect state still to read, a negative one the whole ExtGState map by
+// reference, and 0 a state whose font, if any, is already known. font is -3
+// for a font written in place, which raw holds, and -4 for anything pdf.js
+// reads with its own Helvetica.
+struct PdfGState { name: i64, key: i64, font: i64, size: i64, raw: [u8] }
+// A size that is no number.
+const PDF_STATE_ODD: i64 = -4611686018427387904;
+
+fn pdf_state(name: i64, key: i64, font: i64, size: i64) -> PdfGState ! alloc {
+  let raw: [u8] = alloc(0,0);
+  return PdfGState { name: name, key: key, font: font, size: size, raw: move raw };
+}
+
+// The end of a /Font of a state that sets no font, as null, false and 0 do.
+fn pdf_state_blank(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  if pdf_dict_word(b,at,"null") { return at+4; }
+  if pdf_dict_word(b,at,"false") { return at+5; }
+  if pdf_xref_word(b,at,"()") { return at+2; }
+  if at < len(b) && b[at] == 60 {
+    // A string of no digits is empty.
+    let mut p: i64 = at+1;
+    while p < len(b) && b[p] != 60 && pdf_dict_hex(b[p]) < 0
+      invariant at < p && p <= len(b)
+      decreases len(b)-p
+    {
+      if b[p] == 62 { return p+1; }
+      p = p+1;
+    }
+    return -1;
+  }
+  let n: PdfReal = pdf_real(b,at);
+  return if n.next > at && n.value == 0.0 && pdf_reference(b,at).value <= 0 { n.next } else { -1 };
+}
+
+fn pdf_state_end(b: [u8], at: i64) -> i64 {
+  let blank: i64 = pdf_state_blank(b,at);
+  if blank > at { return blank; }
+  let n: PdfReal = pdf_real(b,at);
+  if n.next > at && pdf_reference(b,at).value <= 0 { return n.next; }
+  return pdf_dict_unknown(b,at,pdf_dict_uint(b,at));
+}
+
+fn pdf_state_font(b: [u8], at: i64, name: i64) -> PdfGState ! alloc {
+  let mut state: PdfGState = pdf_state(name,0,-1,0);
+  if at < 0 || at >= len(b) || pdf_state_end(b,at) <= at { return move state; }
+  let empty: i64 = if b[at] == 91 { pdf_dict_skip(b,at+1) } else { at };
+  if empty == at || (empty > at && empty < len(b) && b[empty] == 93) {
+    // No font and no size to take from it.
+    state.font = -4;
+    state.size = PDF_STATE_ODD;
+    return move state;
+  }
+  let first: i64 = pdf_dict_skip(b,at+1);
+  if first < 0 || first > len(b) { return move state; }
+  let face: PdfXrefNumber = pdf_reference(b,first);
+  let mut next: i64 = face.next;
+  if face.value > 0 {
+    state.font = face.value;
+  } else {
+    let number: PdfReal = pdf_real(b,first);
+    next = if number.next > first { number.next }
+           else if pdf_dict_word(b,first,"null") { first+4 }
+           else { pdf_dict_unknown(b,first,pdf_dict_uint(b,first)) };
+    if next <= first || next > len(b) { return move state; }
+    state.font = -4;
+    if pdf_xref_word(b,first,"<<") {
+      state.font = -3;
+      let mut raw: [u8] = alloc(0,0);
+      arr_append(inout raw,b,first,next-first);
+      state.raw = move raw;
+    }
+  }
+  let start: i64 = pdf_dict_skip(b,next);
+  let size: PdfXrefNumber = pdf_txt_number(b,start);
+  if size.next > start && pdf_reference(b,start).value <= 0 { state.size = size.value; return move state; }
+  if pdf_dict_word(b,start,"null") { state.size = 0; return move state; }
+  // JavaScript makes a number of the text of a string or an array.
+  let mut text: [u8] = alloc(0,0);
+  let found: bool = pdf_operand_text(b,start,inout text);
+  let value: f64 = if found { pdf_text_number(text,0) } else { 0.0/0.0 };
+  state.size = if value > -1000000000.0 && value < 1000000000.0 { i64(value*1000000.0) } else { PDF_STATE_ODD };
+  return move state;
+}
+
+// How pdf.js takes the "obj" of an object it looks up: -1 as written, 0 when
+// it gives up on the object, 1 when the word runs on into a number, which is
+// then the value.
+fn pdf_state_head(b: [u8], dir: PdfDirectory, key: i64) -> i64 {
+  let Some(row) = pdf_lookup(b,dir,key) else { return -1; };
+  if row.slot != 0 { return -1; }
+  let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let generation: PdfXrefNumber = pdf_dict_uint(b,pdf_dict_skip(b,id.next));
+  let word: i64 = pdf_dict_skip(b,generation.next);
+  if id.value <= 0 || generation.value < 0 || word < 0 || word > len(b)-4 || !pdf_xref_word(b,word,"obj") { return 0; }
+  if pdf_dict_boundary(b,word+3) { return -1; }
+  let mut p: i64 = word+3;
+  if b[p] == 43 || b[p] == 45 { p = p+1; }
+  while p < len(b)
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if b[p] < 48 || b[p] > 57 { return 0; }
+    if b[p] != 48 { return 1; }
+    p = p+1;
+  }
+  return 0;
+}
+
+fn pdf_state_raw(state: PdfGState) -> [u8] ! alloc {
+  let mut raw: [u8] = alloc(0,0);
+  if state.font == -3 { arr_append(inout raw,state.raw,0,len(state.raw)); }
+  return move raw;
+}
+
+fn pdf_state_bindings(b: [u8], at: i64, inout states: Vec<PdfGState>) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || len(states) != 0 { return -1; }
+  if pdf_dict_word(b,at,"null") { return at+4; }
+  if !pdf_xref_word(b,at,"<<") {
+    let whole: PdfXrefNumber = pdf_reference(b,at);
+    if whole.value <= 0 || whole.next <= at { return pdf_state_end(b,at); }
+    states = vec_push::<PdfGState>(move states,pdf_state(0,0-whole.value,0,0));
+    return whole.next;
+  }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") { return key+2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end < 0 {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= key || value < end || value > len(b)-2 { return -1; }
+    let name: i64 = pdf_font_name(b,key,end);
+    if len(states) >= 65536 { return -1; }
+    let mut next: i64 = -1;
+    if name <= 0 {
+      next = pdf_dict_unknown(b,value,pdf_dict_uint(b,value));
+    } else if pdf_xref_word(b,value,"<<") {
+      let mut state: PdfGState = pdf_state(name,0,0,0);
+      next = pdf_state_inline(b,value,inout state);
+      states = vec_push::<PdfGState>(move states,move state);
+    } else if pdf_dict_word(b,value,"null") {
+      next = value+4;
+    } else {
+      let r: PdfXrefNumber = pdf_reference(b,value);
+      if r.value <= 0 { next = pdf_state_end(b,value); }
+      else {
+        states = vec_push::<PdfGState>(move states,pdf_state(name,r.value,0,0));
+        next = r.next;
+      }
+    }
+    if next <= value || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+fn pdf_state_inline(b: [u8], at: i64, inout state: PdfGState) -> i64 ! alloc {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -1; }
+    if pdf_xref_word(b,key,">>") { return key+2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end <= key {
+      let stray: i64 = pdf_dict_stray(b,key);
+      if stray <= key || stray > len(b) { return -1; }
+      p = stray;
+      continue;
+    }
+    let value: i64 = pdf_dict_skip(b,end);
+    if value < end || value >= len(b) { return -1; }
+    if pdf_dict_name(b,key,end,"Font") && pdf_state_blank(b,value) <= value {
+      let array: PdfXrefNumber = pdf_reference(b,value);
+      if array.value > 0 && array.next > value {
+        // The [font size] array by reference, read with the fonts.
+        state = pdf_state(state.name,array.value,-2,0);
+        p = array.next;
+        if p > len(b) { return -1; }
+        continue;
+      }
+      state = pdf_state_font(b,value,state.name);
+      if state.font == -1 { state.font = 0; }
+    }
+    let next: i64 = pdf_state_end(b,value);
+    if next <= value || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// CID widths are either c [w ...] or lo hi w. Record only explicit entries.
+// A simple font's Widths uses sequential offsets from FirstChar instead.
+fn pdf_widths(b: [u8], at: i64, cid: bool, inout w: PdfWidths) -> i64 ! alloc {
+  if len(w.table) != 0 { w = pdf_no_widths(); }
+  let next: i64 = pdf_width_list(b,at,cid,inout w);
+  if next > at || stopped() { return next; }
+  // Not only small integers: read it again as f64 widths.
+  w = pdf_no_widths();
+  w.fine = true;
+  return pdf_width_list(b,at,cid,inout w);
+}
+
+// One width as the value the table stores, or -1.
+fn pdf_width_item(b: [u8], at: i64, inout w: PdfWidths) -> PdfXrefNumber ! alloc {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if !w.fine {
+    let n: PdfXrefNumber = pdf_dict_uint(b,at);
+    return if n.value > 65535 { bad } else { n };
+  }
+  let index: i64 = len(w.reals);
+  if at < 0 || at >= len(b) || index >= 1048576 { return bad; }
+  let refer: PdfXrefNumber = pdf_reference(b,at);
+  if refer.value > 0 && refer.next > at {
+    if len(w.refs) >= 65536 { return bad; }
+    w.refs = vec_push::<PdfBinding>(move w.refs,PdfBinding { name: index, face: refer.value });
+    w.reals = vec_push::<f64>(move w.reals,0.0/0.0);
+    return PdfXrefNumber { value: index, next: refer.next };
+  }
+  if pdf_dict_word(b,at,"null") {
+    w.reals = vec_push::<f64>(move w.reals,0.0/0.0);
+    return PdfXrefNumber { value: index, next: at+4 };
+  }
+  let n: PdfReal = pdf_real(b,at);
+  if n.next <= at || !pdf_dict_boundary(b,n.next) {
+    let next: i64 = pdf_state_end(b,at);
+    if next <= at { return bad; }
+    w.reals = vec_push::<f64>(move w.reals,0.0/0.0);
+    return PdfXrefNumber { value: index, next: next };
+  }
+  w.reals = vec_push::<f64>(move w.reals,n.value);
+  return PdfXrefNumber { value: index, next: n.next };
+}
+
+fn pdf_width_list(b: [u8], at: i64, cid: bool, inout w: PdfWidths) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 || len(w.table) != 0 { return -1; }
+  let mut p: i64 = at+1;
+  let mut list: bool = !cid;
+  let mut number: i64 = 0;
+  let mut left: i64 = 1048576;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant 0 <= number && number <= 65536
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let pos: i64 = pdf_dict_skip(b,p);
+    if pos < p || pos >= len(b) { return -1; }
+    if b[pos] == 93 {
+      if !cid || !list { return pos+1; }
+      list = false;
+      p = pos+1;
+      continue;
+    }
+    if list {
+      let one: PdfXrefNumber = pdf_width_item(b,pos,inout w);
+      if one.next <= pos || one.next > len(b) || one.value < 0 { return -1; }
+      if number > 65535 { return -1; }
+      if !pdf_glyph_set(inout w.table,number,one.value,true) { return -1; }
+      number = number+1;
+      p = one.next;
+    } else {
+      let n: PdfXrefNumber = pdf_dict_uint(b,pos);
+      if n.next <= pos || n.next > len(b) || n.value < 0 { return pdf_dict_container(b,at); }
+      if n.value > 65535 { return -1; }
+      let after: i64 = pdf_dict_skip(b,n.next);
+      if after <= pos || after >= len(b) { return -1; }
+      if b[after] == 91 {
+        list = true;
+        number = n.value;
+        p = after+1;
+      } else {
+        let last: PdfXrefNumber = pdf_dict_uint(b,after);
+        if last.value < 0 { return pdf_dict_container(b,at); }
+        if last.value > 65535 { return -1; }
+        let one: PdfXrefNumber = pdf_width_item(b,pdf_dict_skip(b,last.next),inout w);
+        if one.value < 0 || one.next <= after || one.next > len(b) { return -1; }
+        if last.value < n.value { p = one.next; continue; }
+        let span: i64 = last.value-n.value+1;
+        if span > left { return -1; }
+        left = left-span;
+        for j in 0..span {
+          let code: i64 = n.value+j;
+          if code%512 == 0 && stopped() { return -1; }
+          if !pdf_glyph_set(inout w.table,code,one.value,true) { return -1; }
+        }
+        p = one.next;
+      }
+    }
+  }
+  return -1;
+}
+
+fn pdf_unicode(b: [u8], key: i64, bytes: i64, inout dir: PdfDirectory) -> Option<PdfCMap> ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return Some::<PdfCMap>(pdf_cmap_empty()); };
+  if row.slot != 0 { return Some::<PdfCMap>(pdf_cmap_empty()); }
+  let Some(d) = pdf_text_stream(b,row.field,inout dir) else { return Some::<PdfCMap>(pdf_cmap_empty()); };
+  if d.kind != 3 || pdf_ref_number(d.id,d.generation) != key { return Some::<PdfCMap>(pdf_cmap_empty()); }
+  let n: i64 = pdf_text_size(b,dir,d);
+  let p: i64 = d.data;
+  if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return Some::<PdfCMap>(pdf_cmap_empty()); }
+  let data: ref [u8] = subview(b,p,p+n);
+  if d.filter == 0 {
+    if n > dir.remaining { return None; }
+    dir.remaining = dir.remaining-n;
+    return pdf_unicode_kept(data,bytes,inout dir);
+  }
+  let mut spare: i64 = dir.remaining;
+  let Some(decoded) = pdf_stream_content(b,d,data,dir.remaining,inout spare) else {
+    // A raw DEFLATE length/distance pair can emit up to 258 bytes
+    // from two bits. Do not silently accept a possible budget failure.
+    if stopped() || spare <= 0 || n > spare/1032 { return None; }
+    dir.remaining = spare;
+    return Some::<PdfCMap>(pdf_cmap_empty());
+  };
+  dir.remaining = spare;
+  if len(decoded.bytes) > dir.remaining { return None; }
+  dir.remaining = dir.remaining-len(decoded.bytes);
+  return pdf_unicode_kept(decoded.bytes,bytes,inout dir);
+}
+
+// Every map lives as long as the document. One that its ranges grow far past
+// its own source counts against the areas, and is empty when they are spent.
+fn pdf_unicode_kept(data: [u8], bytes: i64, inout dir: PdfDirectory) -> Option<PdfCMap> ! alloc {
+  let Some(map) = pdf_cmap(data,bytes) else { return None; };
+  let size: i64 = 8*len(map.index)+8*len(map.values)+8*len(map.wide)-128*len(data);
+  if size > 0 {
+    let kept: bool = pdf_area_spend(size,inout dir);
+    if !kept { return Some::<PdfCMap>(pdf_cmap_empty()); }
+  }
+  return Some::<PdfCMap>(move map);
+}
+
+// The first descendant of a reference to the array or to the font itself. One
+// written in the array goes to held.
+fn pdf_descendant(b: [u8], key: i64, inout held: [u8], inout dir: PdfDirectory) -> i64 ! alloc {
+  if key <= 0 { return 0; }
+  let Some(found) = pdf_read_node(b,key,false,1,inout dir) else { return key; };
+  let mut list: PdfNode = move found;
+  if len(list.faces) > 0 {
+    held = replace(inout list.faces,alloc(0,0));
+    return 0;
+  }
+  return if len(list.kids) > 0 { vec_get::<i64>(list.kids,0) } else { 0 };
+}
+
+fn pdf_metrics(adobe: [u8], b: [u8], key: i64, face: PdfNode, family: i64, inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  let mut default_width: i64 = -1;
+  let mut widths: [i64] = alloc(0,0);
+  let mut reals: Vec<f64> = vec_new::<f64>();
+  let mut fine: bool = face.subtype == 5;
+  let mut indexed: bool = false;
+  let mut default_real: f64 = 0.0;
+  let mut source: i64 = key;
+  let mut collection: i64 = -1;
+  let mut descendant_unicode: i64 = -1;
+  if face.subtype == 2 {
+    // pdf.js takes the first descendant. -2 denotes a font translation error.
+    if face.relation != 3 || (face.encoding < 34 && face.encoding != 2) { return -2; }
+    let mut held: [u8] = alloc(0,0);
+    source = 0;
+    if len(face.faces) > 0 { arr_append(inout held,face.faces,0,len(face.faces)); }
+    else if len(face.kids) > 0 { source = vec_get::<i64>(face.kids,0); }
+    else { source = pdf_descendant(b,face.content,inout held,inout dir); }
+    if source <= 0 && len(held) == 0 { return -2; }
+    match map_get::<i64,i64>(fonts.descendants,source) {
+      Some(pos) => { return pos; }
+      None => {}
+    }
+    let mut own: Option<PdfNode> = None;
+    if source > 0 { own = pdf_node(b,source,inout dir); }
+    else { own = pdf_node_member(held,false,0); }
+    let Some(read) = own else { return -2; };
+    let mut desc: PdfNode = move read;
+    pdf_node_names(b,inout desc,inout dir);
+    if desc.subtype < 0 { return -2; }
+    descendant_unicode = desc.unicode;
+    let mut metrics: PdfNode = move desc;
+    metrics.subtype = 3;
+    if !pdf_resolve_metrics(b,inout metrics,inout dir) { return -1; }
+    collection = pdf_adobe_collection(adobe,metrics.ordering);
+    default_width = if metrics.dw < 0 { 1000 } else { metrics.dw };
+    // pdf.js reads /W only for a CID font, never /Widths.
+    if metrics.widths_cid {
+      indexed = metrics.widths.fine;
+      widths = replace(inout metrics.widths.table,alloc(0,0));
+      reals = replace(inout metrics.widths.reals,vec_new::<f64>());
+    }
+    fine = indexed || metrics.dw_fine;
+    default_real = if metrics.dw_fine { metrics.dw_real } else { f64(default_width) };
+  } else {
+    if face.subtype != 1 && face.subtype != 4 && face.subtype != 5 && face.subtype != 6 { return -2; }
+    if face.family == 0 && face.descriptor < 0 && face.subtype != 5 { return -2; }
+    if len(face.widths.table) == 0 || face.widths_cid {
+      if face.subtype == 5 || family == 0 { default_width = 0; }
+    } else {
+      let first: i64 = if face.first < 0 { 0 } else { face.first };
+      if first > 65535 { return -1; }
+      // pdf.js takes MissingWidth from the descriptor; a bare standard
+      // font falls back to its own default, which only Courier sets.
+      default_width = if face.descriptor >= 0 { face.missing }
+                      else if face.family_bare == 2 { 600 } else { 0 };
+      default_real = f64(default_width);
+      if face.descriptor >= 0 && face.missing_fine {
+        fine = true;
+        default_real = face.missing_real;
+      }
+      if face.widths.fine {
+        fine = true;
+        indexed = true;
+        for i in 0..len(face.widths.reals) {
+          if len(reals) >= PDF_XREF_OBJECTS || (i%512 == 0 && stopped()) { return -1; }
+          reals = vec_push::<f64>(move reals,vec_get::<f64>(face.widths.reals,i));
+        }
+      }
+      for i in 0..256 {
+        let w: i64 = pdf_glyph_get(face.widths.table,i);
+        if w < 0 { break; }
+        if first+i > 255 { break; }
+        if !pdf_glyph_set(inout widths,first+i,w,false) { return -1; }
+      }
+    }
+  }
+  let glyph_height: f64 = if face.descriptor >= 0 && face.bbox_own { face.bbox_descriptor } else { face.bbox };
+  let pos: i64 = len(fonts.metrics);
+  if pos >= PDF_XREF_OBJECTS { return -1; }
+  if face.subtype == 2 && source > 0 {
+    if len(fonts.descendants) >= PDF_XREF_OBJECTS { return -1; }
+    fonts.descendants = map_insert::<i64,i64>(move fonts.descendants,source,pos);
+  }
+  let item: PdfMetrics = PdfMetrics { widths: move widths, default_width: default_width, collection: collection,
+                                       descendant_unicode: descendant_unicode,
+                                       fine: fine, indexed: indexed, reals: move reals, default_real: default_real,
+                                       type3: face.subtype == 5, matrix: pdf_affine(face.matrix), glyph_height: glyph_height, char_box: face.char_box,
+                                       late: if face.late { len(fonts.late) } else { -1 } };
+  fonts.metrics = vec_push::<PdfMetrics>(move fonts.metrics,move item);
+  return pos;
+}
+
+// ErrorFont.charsToGlyphs returns an empty list. A zero-width format
+// character is discarded before either text path advances or emits text.
+fn pdf_error_font(inout fonts: PdfFonts) -> Option<PdfFont> ! alloc {
+  let pos: i64 = len(fonts.metrics);
+  if stopped() || pos >= PDF_XREF_OBJECTS { return None; }
+  fonts.metrics = vec_push::<PdfMetrics>(move fonts.metrics,pdf_no_metrics());
+  return Some::<PdfFont>(PdfFont {
+    bytes: 1, encoding: 0, base: 0, family: 0, differences: alloc(256,173),
+    map_id: 0, metrics: pos, has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0
+  });
+}
+
+fn pdf_load_face(adobe: [u8], b: [u8], key: i64, take node: PdfNode, inout dir: PdfDirectory, inout fonts: PdfFonts) -> Option<PdfFont> ! alloc {
+  let mut face: PdfNode = move node;
+  if face.subtype < 0 { return pdf_error_font(inout fonts); }
+  // Any other name is a simple font of no known type.
+  if face.subtype == 3 { face.subtype = 6; }
+  if !pdf_resolve_encoding(b,inout face,inout dir) { return pdf_error_font(inout fonts); }
+  if !pdf_resolve_metrics(b,inout face,inout dir) { return None; }
+  // Many faces may keep the same glyphs.
+  if face.late {
+    let kept: i64 = if len(face.procs) > 1048576 { 1048576 } else { len(face.procs) };
+    let more: bool = pdf_area_spend(16*kept,inout dir);
+    face.late = more;
+  }
+  if face.subtype == 5 {
+    // pdf.js gives a Type3 font its own descriptor and never a standard face.
+    face.family = 0;
+    face.family_bare = 0;
+    face.symbols = 0;
+    face.embedded = false;
+  }
+  if face.subtype != 2 && (face.encoding == 2 || face.encoding == 3 || face.encoding >= 34) { face.encoding = -1; }
+  let bytes: i64 = if face.subtype == 2 { 2 } else { 1 };
+  let base: i64 = if face.subtype == 2 { -1 } else { pdf_default_base(face) };
+  // Built-in metrics: 1 Helvetica, 2 Courier, 3 Times. pdf.js measures an
+  // unknown face with Helvetica or Times by its serif name.
+  let named: i64 = if face.descriptor < 0 { face.family_bare } else { face.family };
+  let family: i64 = if (face.symbols & 512) != 0 { 7 } else if (face.symbols & 1024) != 0 { 8 }
+                    else { match named { 1 => 1, 4 => 1, 5 => 1, 2 => 2, 3 => 3, 6 => 3, _ => 0 } };
+  let metrics: i64 = pdf_metrics(adobe,b,key,face,family,inout dir,inout fonts);
+  if metrics == -2 { return pdf_error_font(inout fonts); }
+  if metrics < 0 || metrics >= len(fonts.metrics) || stopped() { return None; }
+  let mut index: i64 = 0;
+  let resolved: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,metrics);
+  let mut identity: bool = face.encoding == 2 && resolved.collection < 34;
+  if resolved.descendant_unicode < -1 || (resolved.descendant_unicode > 0 && pdf_present(b,dir,resolved.descendant_unicode)) {
+    face.unicode = resolved.descendant_unicode;
+  }
+  if face.unicode > 0 && pdf_present(b,dir,face.unicode) {
+    // A name held by an object of its own.
+    let holder: i64 = face.unicode;
+    let asked: bool = pdf_encoding_object(b,holder,12,inout face,inout dir);
+    if !asked && stopped() { return None; }
+  }
+  if face.unicode == -3 { return pdf_error_font(inout fonts); }
+  if face.unicode > 0 {
+    if face.unicode >= 549755813888 { return None; }
+    let source_width: i64 = if face.encoding >= 34 { 4 } else { bytes };
+    let id: i64 = 4*face.unicode+source_width;
+    match map_get::<i64,i64>(fonts.unicode,id) {
+      Some(found) => { index = found; }
+      None => {
+        if len(fonts.unicode) >= PDF_XREF_OBJECTS { return None; }
+        let Some(raw) = pdf_unicode(b,face.unicode,source_width,inout dir) else { return None; };
+        let mut mapping: PdfCMap = move raw;
+        if stopped() { return None; }
+        if len(mapping.values) > 0 {
+          // An unmapped composite code falls back to its own character as it
+          // is shown.
+          index = len(fonts.maps);
+          if index >= PDF_XREF_OBJECTS { return None; }
+          fonts.maps = vec_push::<PdfCMap>(move fonts.maps,move mapping);
+        }
+        fonts.unicode = map_insert::<i64,i64>(move fonts.unicode,id,index);
+      }
+    }
+  }
+  if face.unicode == -2 { identity = true; }
+  if identity && index == 0 {
+    match map_get::<i64,i64>(fonts.unicode,-1) {
+      Some(found) => { index = found; }
+      None => {}
+    }
+    if index == 0 {
+      index = len(fonts.maps);
+      if index >= PDF_XREF_OBJECTS || len(fonts.unicode) >= PDF_XREF_OBJECTS { return None; }
+      let mut map: PdfCMap = pdf_cmap_empty();
+      if !pdf_cmap_identity(inout map) { return None; }
+      fonts.maps = vec_push::<PdfCMap>(move fonts.maps,move map);
+      fonts.unicode = map_insert::<i64,i64>(move fonts.unicode,-1,index);
+    }
+  }
+  let has_encoding: bool = face.subtype != 2 && pdf_has_encoding(face);
+  let embedded: bool = face.descriptor >= 0 && face.embedded;
+  let missing_file: bool = face.subtype == 1 && !embedded && (face.family_bare < 1 || face.family_bare > 4);
+  let differences: [i64] = replace(inout face.differences,alloc(0,0));
+  let decode: i64 = if base < 0 && face.encoding == -1 { 0 } else { base };
+  let mut font: PdfFont = PdfFont {
+    bytes: bytes, encoding: face.encoding, base: decode, family: family,
+    differences: move differences, map_id: index, metrics: metrics,
+    has_encoding: has_encoding, missing_file: missing_file, space_width: 0, space_real: 0.0
+  };
+  if bytes == 1 && metrics < len(fonts.metrics) {
+    let m: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,metrics);
+    if m.fine { font.space_real = pdf_space_real(m); }
+    else { font.space_width = pdf_space_width(font,m); }
+  }
+  if face.late {
+    if len(fonts.late) >= PDF_XREF_OBJECTS { return None; }
+    let size: f64 = pdf_type3_size(face);
+    let procs: Vec<i64> = replace(inout face.procs,vec_new::<i64>());
+    fonts.late = vec_push::<PdfLateFace>(move fonts.late,PdfLateFace { procs: move procs, size: size });
+  }
+  return Some::<PdfFont>(move font);
+}
+
+// pdf.js spaceWidth for a simple font: the first nonzero advance of the
+// codes for space, one, i and I (minus has no single-byte code), else the
+// default width.
+fn pdf_space_width(font: PdfFont, m: PdfMetrics) -> i64 {
+  for k in 0..4 {
+    let c: i64 = match k { 0 => 32, 1 => 49, 2 => 105, _ => 73 };
+    let w: i64 = if m.default_width < 0 { pdf_simple_width(c,font) } else { pdf_glyph_get(m.widths,c) };
+    if w > 0 { return w; }
+  }
+  return if m.default_width < 0 { 0 } else { m.default_width };
+}
+
+// A code's f64 advance in a fine face.
+fn pdf_real_width(m: PdfMetrics, c: i64) -> f64 {
+  let w: i64 = pdf_glyph_get(m.widths,c);
+  if w < 0 { return m.default_real; }
+  if !m.indexed { return f64(w); }
+  if w >= len(m.reals) { return m.default_real; }
+  let v: f64 = vec_get::<f64>(m.reals,w);
+  return if f64_is_nan(v) { m.default_real } else { v };
+}
+
+fn pdf_space_real(m: PdfMetrics) -> f64 {
+  for k in 0..4 {
+    let c: i64 = match k { 0 => 32, 1 => 49, 2 => 105, _ => 73 };
+    let w: f64 = pdf_real_width(m,c);
+    if w != 0.0 { return w; }
+  }
+  return m.default_real;
+}
+
+// Intern a signed resource name once, then combine its number with the
+// resource group. Negative names address the separate XObject namespace.
+fn pdf_resource_add(inout fonts: PdfFonts, group: i64, name: i64, value: i64) -> i64 ! alloc {
+  if group < 0 || group >= PDF_XREF_OBJECTS || len(fonts.bindings) >= 1073741824 { return -1; }
+  let mut id: i64 = len(fonts.names);
+  if id >= 1073741824 { return -1; }
+  match map_get::<i64,i64>(fonts.names,name) {
+    Some(found) => { id = found; }
+    None => { fonts.names = map_insert::<i64,i64>(move fonts.names,name,id); }
+  }
+  if id < 0 || id >= 1073741824 { return -1; }
+  fonts.bindings = map_insert::<i64,i64>(move fonts.bindings,group*1073741824+id,value);
+  return id;
+}
+
+fn pdf_resource_get(fonts: PdfFonts, group: i64, name: i64) -> Option<i64> {
+  if group < 0 || group >= PDF_XREF_OBJECTS { return None; }
+  let Some(id) = map_get::<i64,i64>(fonts.names,name) else { return None; };
+  if id < 0 || id >= 1073741824 { return None; }
+  return map_get::<i64,i64>(fonts.bindings,group*1073741824+id);
+}
+
+// Compare the resolved bindings for a shared stream. The resource
+// dictionaries may be distinct objects and use different key orders.
+fn pdf_same_resources(fonts: PdfFonts, from: i64, to: i64) -> bool {
+  if from == to { return true; }
+  if from < 0 || to < 0 || from >= len(fonts.resources) || to >= len(fonts.resources) { return false; }
+  let left: ref PdfResources = vec_get::<PdfResources>(fonts.resources,from);
+  let right: ref PdfResources = vec_get::<PdfResources>(fonts.resources,to);
+  if len(left.names) != len(right.names) || from >= PDF_XREF_OBJECTS || to >= PDF_XREF_OBJECTS { return false; }
+  for i in 0..len(left.names) {
+    if i%512 == 0 && stopped() { return false; }
+    let id: i64 = vec_get::<i64>(left.names,i);
+    if id < 0 || id >= 1073741824 { return false; }
+    let Some(a) = map_get::<i64,i64>(fonts.bindings,from*1073741824+id) else { return false; };
+    let Some(z) = map_get::<i64,i64>(fonts.bindings,to*1073741824+id) else { return false; };
+    if a != z { return false; }
+  }
+  if len(left.states) != len(right.states) { return false; }
+  for i in 0..len(left.states) {
+    let id: i64 = vec_get::<i64>(left.states,i);
+    if id < 0 || id >= 1073741824 { return false; }
+    let Some(a) = map_get::<i64,i64>(fonts.states,from*1073741824+id) else { return false; };
+    let Some(z) = map_get::<i64,i64>(fonts.states,to*1073741824+id) else { return false; };
+    if a < 0 || a >= len(fonts.styles) || z < 0 || z >= len(fonts.styles) { return false; }
+    let one: ref PdfGState = vec_get::<PdfGState>(fonts.styles,a);
+    let two: ref PdfGState = vec_get::<PdfGState>(fonts.styles,z);
+    if one.font != two.font || one.size != two.size { return false; }
+  }
+  return true;
+}
+
+fn pdf_face_late(fonts: PdfFonts, face: i64) -> bool {
+  if face < 0 || face >= len(fonts.faces) { return false; }
+  let at: i64 = vec_get::<PdfFont>(fonts.faces,face).metrics;
+  return at >= 0 && at < len(fonts.metrics) && vec_get::<PdfMetrics>(fonts.metrics,at).late >= 0;
+}
+
+// Fonts are parsed once per referenced object, even for per-page resources.
+fn pdf_font_index(adobe: [u8], b: [u8], key: i64, inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  match map_get::<i64,i64>(fonts.indices,key) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  if key == 0 || !pdf_present(b,dir,key) { return pdf_fallback_font(adobe,b,inout dir,inout fonts); }
+  let Some(node) = pdf_node(b,key,inout dir) else {
+    // Not a dictionary.
+    if stopped() { return -1; }
+    return pdf_fallback_font(adobe,b,inout dir,inout fonts);
+  };
+  let Some(face) = pdf_load_face(adobe,b,key,move node,inout dir,inout fonts) else { return -1; };
+  if len(fonts.faces) >= PDF_XREF_OBJECTS || len(fonts.indices) >= PDF_XREF_OBJECTS { return -1; }
+  let index: i64 = len(fonts.faces);
+  fonts.faces = vec_push::<PdfFont>(move fonts.faces,move face);
+  fonts.indices = map_insert::<i64,i64>(move fonts.indices,key,index);
+  return index;
+}
+
+// A font written in place where a graphics state names it.
+fn pdf_font_raw(adobe: [u8], b: [u8], raw: [u8], inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  let paid: bool = pdf_area_spend(len(raw),inout dir);
+  if !paid { return -1; }
+  let Some(node) = pdf_node_body(raw,0,false,0) else {
+    if stopped() { return -1; }
+    return pdf_fallback_font(adobe,b,inout dir,inout fonts);
+  };
+  let Some(face) = pdf_load_face(adobe,b,-1,move node,inout dir,inout fonts) else { return -1; };
+  let index: i64 = len(fonts.faces);
+  if index >= PDF_XREF_OBJECTS { return -1; }
+  fonts.faces = vec_push::<PdfFont>(move fonts.faces,move face);
+  return index;
+}
+
+// The font of a map entry, by reference or held in place.
+fn pdf_font_bound(adobe: [u8], b: [u8], faces: [u8], face: i64, inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  if face >= 0 { return pdf_font_index(adobe,b,face,inout dir,inout fonts); }
+  if face < 0-len(faces) { return -1; }
+  let at: i64 = -1-face;
+  let end: i64 = pdf_dict_unknown(faces,at,pdf_dict_uint(faces,at));
+  if end <= at || end > len(faces) { return -1; }
+  return pdf_font_raw(adobe,b,subview(faces,at,end),inout dir,inout fonts);
+}
+
+// The Helvetica pdf.js reads with when a font name leads to no font, kept
+// under a key no object has.
+fn pdf_fallback_font(adobe: [u8], b: [u8], inout dir: PdfDirectory, inout fonts: PdfFonts) -> i64 ! alloc {
+  match map_get::<i64,i64>(fonts.indices,-1) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  let mut face: PdfNode = pdf_empty_node();
+  face.kind = 3;
+  face.subtype = 1;
+  face.encoding = 1;
+  face.family = 1;
+  face.family_bare = 1;
+  let metrics: i64 = pdf_metrics(adobe,b,-1,face,1,inout dir,inout fonts);
+  if metrics < 0 || metrics >= len(fonts.metrics) { return -1; }
+  let mut font: PdfFont = PdfFont {
+    bytes: 1, encoding: 1, base: 1, family: 1, differences: alloc(0,0), map_id: 0, metrics: metrics,
+    has_encoding: true, missing_file: false, space_width: 0, space_real: 0.0
+  };
+  font.space_width = pdf_space_width(font,vec_get::<PdfMetrics>(fonts.metrics,metrics));
+  if len(fonts.faces) >= PDF_XREF_OBJECTS || len(fonts.indices) >= PDF_XREF_OBJECTS { return -1; }
+  let index: i64 = len(fonts.faces);
+  fonts.faces = vec_push::<PdfFont>(move fonts.faces,move font);
+  fonts.indices = map_insert::<i64,i64>(move fonts.indices,-1,index);
+  return index;
+}
+
+// Record a state under its font name id, apart from the font of that name.
+fn pdf_state_add(inout fonts: PdfFonts, group: i64, name: i64, face: i64, size: i64) -> i64 ! alloc {
+  let slot: i64 = len(fonts.styles);
+  let mut id: i64 = len(fonts.names);
+  if group < 0 || group >= PDF_XREF_OBJECTS || slot >= 1073741824 || id >= 1073741824 || len(fonts.states) >= 1073741824 { return -1; }
+  match map_get::<i64,i64>(fonts.names,name) {
+    Some(found) => { id = found; }
+    None => { fonts.names = map_insert::<i64,i64>(move fonts.names,name,id); }
+  }
+  if id < 0 || id >= 1073741824 { return -1; }
+  fonts.styles = vec_push::<PdfGState>(move fonts.styles,pdf_state(name,0,face,size));
+  fonts.states = map_insert::<i64,i64>(move fonts.states,group*1073741824+id,slot);
+  return id;
+}
+
+fn pdf_state_get(fonts: PdfFonts, group: i64, name: i64) -> i64 {
+  if group < 0 || group >= PDF_XREF_OBJECTS || len(fonts.styles) == 0 { return -1; }
+  let Some(id) = map_get::<i64,i64>(fonts.names,name) else { return -1; };
+  if id < 0 || id >= 1073741824 { return -1; }
+  let Some(slot) = map_get::<i64,i64>(fonts.states,group*1073741824+id) else { return -1; };
+  return if slot >= 0 && slot < len(fonts.styles) { slot } else { -1 };
+}
+
+fn pdf_present(b: [u8], dir: PdfDirectory, key: i64) -> bool {
+  match pdf_lookup(b,dir,key) {
+    Some(row) => { return !row.free; }
+    None => { return false; }
+  }
+}
+
+// Replace a map given by reference with its entries. A reference to a
+// missing object reads as null: no entries.
+fn pdf_whole_bindings(b: [u8], shape: i64, inout list: Vec<PdfBinding>, inout raw: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  if len(list) != 1 || vec_get::<PdfBinding>(list,0).name != 0 { return true; }
+  let key: i64 = vec_get::<PdfBinding>(list,0).face;
+  list = vec_new::<PdfBinding>();
+  if !pdf_present(b,dir,key) { return true; }
+  let Some(map) = pdf_read_node(b,key,false,shape,inout dir) else { return !stopped(); };
+  let mut whole: PdfNode = move map;
+  list = replace(inout whole.bindings,vec_new::<PdfBinding>());
+  raw = replace(inout whole.faces,alloc(0,0));
+  if len(list) == 1 && vec_get::<PdfBinding>(list,0).name == 0 { list = vec_new::<PdfBinding>(); }
+  return true;
+}
+
+// The same for XObjects, which are only references.
+fn pdf_whole_objects(b: [u8], inout list: Vec<PdfBinding>, inout dir: PdfDirectory) -> bool ! alloc {
+  let mut raw: [u8] = alloc(0,0);
+  return pdf_whole_bindings(b,6,inout list,inout raw,inout dir);
+}
+
+// The same for a map of states.
+fn pdf_whole_states(b: [u8], inout states: Vec<PdfGState>, inout dir: PdfDirectory) -> bool ! alloc {
+  if len(states) != 1 || vec_get::<PdfGState>(states,0).key >= 0 { return true; }
+  let whole_key: i64 = vec_get::<PdfGState>(states,0).key;
+  states = vec_new::<PdfGState>();
+  if whole_key < 0-4611686018427387904 { return false; }
+  if !pdf_present(b,dir,0-whole_key) { return true; }
+  let Some(map) = pdf_read_node(b,0-whole_key,false,2,inout dir) else { return !stopped(); };
+  let mut whole: PdfNode = move map;
+  let list: Vec<PdfGState> = replace(inout whole.states,vec_new::<PdfGState>());
+  if len(list) != 0 && vec_get::<PdfGState>(list,0).key < 0 { return true; }
+  states = move list;
+  return true;
+}
+
+// Note the states a glyph can name with its drawings, under negative names.
+fn pdf_scope_states(b: [u8], states: Vec<PdfGState>, inout objects: Vec<PdfBinding>, dir: PdfDirectory) -> () ! alloc {
+  for i in 0..len(states) {
+    let state: ref PdfGState = vec_get::<PdfGState>(states,i);
+    if len(objects) >= 131072 { return; }
+    if state.name > 0 && (state.key == 0 || state.font == -2 || pdf_present(b,dir,state.key)) {
+      objects = vec_push::<PdfBinding>(move objects,PdfBinding { name: 0-state.name, face: 1 });
+    }
+  }
+}
+
+// Only the compact name-to-index bindings are inherited by descendants.
+fn pdf_prepare_fonts(adobe: [u8], b: [u8], inout node: PdfNode, inout dir: PdfDirectory,
+                     inout fonts: PdfFonts) -> i64 ! alloc {
+  let key: i64 = node.resources;
+  let mut pairs: Vec<PdfBinding> = replace(inout node.bindings,vec_new::<PdfBinding>());
+  let mut objects: Vec<PdfBinding> = replace(inout node.objects,vec_new::<PdfBinding>());
+  let mut states: Vec<PdfGState> = replace(inout node.states,vec_new::<PdfGState>());
+  let mut paints: [u8] = replace(inout node.paints,alloc(0,0));
+  let mut faces: [u8] = replace(inout node.faces,alloc(0,0));
+  if key > 0 {
+    match map_get::<i64,i64>(fonts.indirect,key) {
+      Some(found) => { return found; }
+      None => {}
+    }
+    let mut group: PdfNode = pdf_empty_node();
+    match pdf_node(b,key,inout dir) {
+      Some(raw) => { group = move raw; }
+      None => { if stopped() { return -1; } }
+    }
+    objects = replace(inout group.objects,vec_new::<PdfBinding>());
+    pairs = replace(inout group.bindings,vec_new::<PdfBinding>());
+    states = replace(inout group.states,vec_new::<PdfGState>());
+    paints = replace(inout group.paints,alloc(0,0));
+    faces = replace(inout group.faces,alloc(0,0));
+  }
+  if !pdf_whole_states(b,inout states,inout dir) { return -1; }
+  if !pdf_whole_bindings(b,3,inout pairs,inout faces,inout dir) { return -1; }
+  if !pdf_whole_objects(b,inout objects,inout dir) { return -1; }
+  let pos: i64 = len(fonts.resources);
+  let mut chosen: Vec<i64> = vec_new::<i64>();
+  let mut late: bool = false;
+  for i in 0..len(states) {
+    if i%512 == 0 && stopped() { return -1; }
+    let named: ref PdfGState = vec_get::<PdfGState>(states,i);
+    let k: i64 = named.key;
+    let name: i64 = named.name;
+    let mut from: i64 = named.font;
+    let mut size: i64 = named.size;
+    let mut raw: [u8] = pdf_state_raw(named);
+    if name <= 0 || k < 0 || (k == 0 && from == 0) { continue; }
+    if k > 0 {
+      if !pdf_present(b,dir,k) { continue; }
+      let mut array: i64 = 0;
+      if from == -2 {
+        array = k;
+      } else {
+        let Some(state) = pdf_read_node(b,k,false,5,inout dir) else {
+          if stopped() { return -1; }
+          continue;
+        };
+        if len(state.bindings) != 0 {
+          let whole: ref PdfBinding = vec_get::<PdfBinding>(state.bindings,0);
+          if whole.name != 0 { continue; }
+          array = whole.face;
+        } else {
+          if len(state.states) == 0 { continue; }
+          let held: ref PdfGState = vec_get::<PdfGState>(state.states,0);
+          if held.key != 0 || held.name != 0 { continue; }
+          from = held.font;
+          size = held.size;
+          raw = pdf_state_raw(held);
+        }
+      }
+      if array > 0 {
+        if !pdf_present(b,dir,array) { continue; }
+        let head: i64 = pdf_state_head(b,dir,array);
+        if head == 0 { continue; }
+        if head > 0 {
+          from = -4;
+          size = PDF_STATE_ODD;
+        } else {
+          let Some(chosen_font) = pdf_read_node(b,array,false,4,inout dir) else {
+            if stopped() { return -1; }
+            continue;
+          };
+          if len(chosen_font.states) == 0 { continue; }
+          let held: ref PdfGState = vec_get::<PdfGState>(chosen_font.states,0);
+          from = held.font;
+          size = held.size;
+          raw = pdf_state_raw(held);
+        }
+      }
+    }
+    if from == 0 { continue; }
+    if len(chosen) >= 65536 { return -1; }
+    let mut index: i64 = -1;
+    if from == -3 { index = pdf_font_raw(adobe,b,raw,inout dir,inout fonts); }
+    else if from < 0 || !pdf_present(b,dir,from) { index = pdf_fallback_font(adobe,b,inout dir,inout fonts); }
+    else { index = pdf_font_index(adobe,b,from,inout dir,inout fonts); }
+    if index < 0 { return -1; }
+    if pdf_face_late(fonts,index) { late = true; }
+    let id: i64 = pdf_state_add(inout fonts,pos,name,index,size);
+    if id < 0 { return -1; }
+    chosen = vec_push::<i64>(move chosen,id);
+  }
+  if len(pairs) > 65536 { return -1; }
+  let mut keys: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(pairs) {
+    if i%512 == 0 && stopped() { return -1; }
+    let binding: ref PdfBinding = vec_get::<PdfBinding>(pairs,i);
+    let k: i64 = binding.face;
+    let index: i64 = pdf_font_bound(adobe,b,faces,k,inout dir,inout fonts);
+    if index < 0 { return -1; }
+    if len(keys) >= 65536 || binding.name <= 0 { return -1; }
+    if pdf_face_late(fonts,index) { late = true; }
+    let id: i64 = pdf_resource_add(inout fonts,pos,binding.name,index);
+    if id < 0 { return -1; }
+    keys = vec_push::<i64>(move keys,id);
+  }
+  if pos >= PDF_XREF_OBJECTS { return -1; }
+  if key > 0 {
+    if len(fonts.indirect) >= PDF_XREF_OBJECTS { return -1; }
+    fonts.indirect = map_insert::<i64,i64>(move fonts.indirect,key,pos);
+  }
+  for i in 0..len(objects) {
+    if i%512 == 0 && stopped() { return -1; }
+    let draw: ref PdfBinding = vec_get::<PdfBinding>(objects,i);
+    if len(keys) >= 131072 || draw.name <= 0 { return -1; }
+    let slot: i64 = pdf_resource_add(inout fonts,pos,0-draw.name,draw.face);
+    if slot < 0 { return -1; }
+    keys = vec_push::<i64>(move keys,slot);
+  }
+  if len(fonts.resources) != pos || len(fonts.resources) >= PDF_XREF_OBJECTS { return -1; }
+  if late { pdf_scope_states(b,states,inout objects,dir); }
+  if late {
+    let kept: i64 = if len(objects) > 1048576 { 1048576 } else { len(objects) };
+    let raw: i64 = if len(paints) > 1048576 { 1048576 } else { len(paints) };
+    let more: bool = pdf_area_spend(32*kept+raw,inout dir);
+    late = more;
+  }
+  if !late {
+    objects = vec_new::<PdfBinding>();
+    arr_truncate(inout paints,0);
+  }
+  let bundle: PdfResources = PdfResources { names: move keys, states: move chosen, scope: move objects, paints: move paints };
+  fonts.resources = vec_push::<PdfResources>(move fonts.resources,move bundle);
+  return pos;
+}

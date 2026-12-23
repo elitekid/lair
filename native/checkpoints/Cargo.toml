@@ -1,0 +1,57 @@
+[package]
+name = "checkpoints_pruv"
+version = "0.1.0"
+edition = "2024"
+build = "../build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sha1 = "=0.10.6"
+sha2 = "=0.10.9"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast","hazmat"] }
+# Pruv bridge/crypto and bridge/fs are linked from PRUV_ROOT by the native build.
+# bridge/watch requires a separate crate named pruv_watch. native/build.mjs links native/checkpoints/pruv to PRUV_ROOT.
+pruv_watch = { path = "pruv/bridge/watch" }
+pruv_collate = { path = "pruv/bridge/collate" }
+pruv_regex = { path = "pruv/bridge/regex" }
+# The store (store_*.pruv) links bridge/sqlite as a crate of the same name. Only this backend module loads SQLite. native/build.mjs links native/checkpoints/pruv to PRUV_ROOT.
+pruv_sqlite = { path = "pruv/bridge/sqlite" }
+
+getrandom = "=0.4.4"
+miniz_oxide = "=0.9.1"
+tz-rs = "=0.7.3"
+tzdb = { version = "=0.7.3", default-features = false, features = ["local"] }
+unicode-normalization = "=0.1.25"
+# WHATWG URL parsing in bridge/text keeps webKey and webHost for web evidence consistent with JS new URL.
+url = "=2.5.9"
+# SIMD UTF-8 validation for the engineimport lexer (::pruv_str::utf8_error_at). build.rs enables the pruv_simdutf8 cfg.
+simdutf8 = "=0.1.5"
+# SIMD UTF-16 to UTF-8 conversion for N-API input strings in generated pruv_text code. build.rs enables the pruv_simdutf cfg.
+simdutf = "=0.7.0"
+# XXH3-128 turn fingerprints (::pruv_crypto::print128). build.rs enables the pruv_xxh3 cfg.
+xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
+zlib-rs = "=0.6.9"
+
+napi = { version = "=3.17.0", default-features = false, features = ["napi10"] }
+napi-derive = "=3.8.0"
+
+# RustCrypto 0.10 selects the ARMv8 SHA2 implementation only with asm.
+# Its feature probe retains the portable path on CPUs without SHA2.
+[target.'cfg(all(target_arch = "aarch64", not(windows)))'.dependencies]
+sha2 = { version = "=0.10.9", features = ["asm"] }
+sha1 = { version = "=0.10.6", features = ["asm"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "try_close"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

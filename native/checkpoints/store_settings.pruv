@@ -1,0 +1,856 @@
+// Keep concatenations within the verifier's length bound of less than 2^40. Notes, search and settings results stay below it.
+fn sg_add(take s: String, t: str) -> String ! alloc { if len(s) >= MAX_LEN-len(t) { return move s; } return string_push_str(move s,t); }
+fn sg_addc(take s: String, c: i64) -> String ! alloc { if len(s) >= MAX_LEN-4 || c < 0 || c > 1114111 || (c >= 55296 && c <= 57343) { return move s; } return string_push_char(move s,c); }
+
+
+// ?1 is the input JSON for this operation and ?2 is the previous read result in the same transaction.
+// Writes preserve the result. Queries return one JSON field and an optional application error code.
+fn sg_step(db: SqConn, inout out: StoreResult, sql: str, args: str, argc: i64, check_reason: bool, query: bool) -> () ! fs, alloc {
+  if out.code != 0 { return; }
+  let Some(q) = sq_prepare(db,sql) else { out.code = 2; out.value = 1; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(1); } return; };
+  let mut err: i64 = 0;
+  if argc >= 1 { if !sq_bind_text(inout q,1,args) { err = 25; } }
+  if argc >= 2 { if !sq_bind_text(inout q,2,out.message) { err = 25; } }
+  if err == 0 && !query {
+    let changed: i64 = sq_execute(inout q);
+    if changed < -2147483647 { err = 1; }
+    else if changed < 0 { err = -changed; }
+  }
+  if err == 0 && query {
+    let mut rows: SqRows = sq_query(inout q);
+    for once in 0..1 {
+      let Some(row) = sq_next(inout rows,inout err) else { break; };
+      if let Some(cell) = sq_text(row,0) { out.message = string_from(cell); }
+      else { out.message = string_from("null"); }
+      if check_reason { if let Some(reason) = sq_int(row,1) { if reason != 0 { out.code = 5; out.value = reason; } } }
+      sq_release(move row);
+    }
+    sq_finish(move rows);
+  }
+  sq_finalize(move q);
+  if err != 0 { out.code = 2; out.value = err; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(err); } }
+}
+
+fn sg_finish(db: SqConn, take out: StoreResult, immediate: bool) -> StoreResult ! fs, alloc {
+  let mut err: i64 = 0;
+  if out.code == 0 {
+    if immediate { err = sq_exec(db,"COMMIT"); }
+    else { err = sq_exec(db,"RELEASE sg_write"); }
+    if err == 0 { return move out; }
+  }
+  let failure: StoreResult = st_db_failure(db,err);
+  if immediate { let ignored: i64 = sq_exec(db,"ROLLBACK"); }
+  else { let ignored: i64 = sq_exec(db,"ROLLBACK TO sg_write; RELEASE sg_write"); }
+  if err != 0 { return move failure; }
+  return move out;
+}
+
+pub fn sg_reply_turns(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('turnId',turn_id,'count',count(*)) AS item FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') GROUP BY turn_id ORDER BY min(rowid))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_reply_items(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'sessionId',session_id,'turnId',turn_id,'scope',scope,'text',text,'engine',engine,'model',model,'createdAt',created_at),json_object('quote',quote)) AS item FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') ORDER BY CASE scope WHEN 'reply' THEN 0 ELSE 1 END,created_at DESC,rowid DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_reply_find(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_object('id',id,'sessionId',session_id,'turnId',turn_id,'scope',scope,'text',text,'engine',engine,'model',model,'createdAt',created_at),json_object('quote',quote)) FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope=json_extract(?1,'$.scope') AND target_hash=json_extract(?1,'$.targetHash') LIMIT 1",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_reply_save(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_quote(coalesce((SELECT id FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope=json_extract(?1,'$.scope') AND target_hash=json_extract(?1,'$.targetHash') LIMIT 1),json_extract(?1,'$.id'))),iif(EXISTS(SELECT 1 FROM sessions WHERE id=json_extract(?1,'$.sessionId')) OR EXISTS(SELECT 1 FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope=json_extract(?1,'$.scope') AND target_hash=json_extract(?1,'$.targetHash')),0,1)",args,1,true,true);
+  sg_step(db,inout out,"UPDATE reply_summaries SET quote=json_extract(?1,'$.quote'),text=json_extract(?1,'$.text'),engine=json_extract(?1,'$.engine'),model=json_extract(?1,'$.model'),created_at=json_extract(?1,'$.createdAt') WHERE id=json_extract(?2,'$') AND session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope=json_extract(?1,'$.scope') AND target_hash=json_extract(?1,'$.targetHash')",args,2,false,false);
+  sg_step(db,inout out,"INSERT INTO reply_summaries(id,session_id,turn_id,scope,target_hash,quote,text,engine,model,created_at) SELECT json_extract(?1,'$.id'),json_extract(?1,'$.sessionId'),json_extract(?1,'$.turnId'),json_extract(?1,'$.scope'),json_extract(?1,'$.targetHash'),json_extract(?1,'$.quote'),json_extract(?1,'$.text'),json_extract(?1,'$.engine'),json_extract(?1,'$.model'),json_extract(?1,'$.createdAt') WHERE changes()=0",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM reply_summaries WHERE json_extract(?1,'$.scope')='reply' AND session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope='reply' AND id<>json_extract(?2,'$')",args,2,false,false);
+  sg_step(db,inout out,"DELETE FROM reply_summaries WHERE json_extract(?1,'$.scope')<>'reply' AND id IN (SELECT id FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND scope='selection' ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET json_extract(?1,'$.limit'))",args,1,false,false);
+  sg_step(db,inout out,"SELECT coalesce((SELECT json_patch(json_object('id',id,'sessionId',session_id,'turnId',turn_id,'scope',scope,'text',text,'engine',engine,'model',model,'createdAt',created_at),json_object('quote',quote)) FROM reply_summaries WHERE id=json_extract(?2,'$')),json_set(json_extract(?1,'$.item'),'$.id',json_extract(?2,'$')))",args,2,false,true);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_reply_remove(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') AND turn_id=json_extract(?1,'$.turnId') AND id=json_extract(?1,'$.id')",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_reply_remove_session(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_reply_rows_of(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',id,'session_id',session_id,'turn_id',turn_id,'scope',scope,'target_hash',target_hash,'quote',quote,'text',text,'engine',engine,'model',model,'created_at',created_at) AS item FROM reply_summaries WHERE session_id=json_extract(?1,'$.sessionId') ORDER BY rowid)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_reply_restore_rows(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR IGNORE INTO reply_summaries(id,session_id,turn_id,scope,target_hash,quote,text,engine,model,created_at) SELECT value->>'id',value->>'session_id',value->>'turn_id',value->>'scope',value->>'target_hash',value->>'quote',value->>'text',value->>'engine',value->>'model',value->>'created_at' FROM json_each(json_extract(?1,'$.rows'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_reply_models(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_object(key,value) FROM json_each((SELECT CASE WHEN json_valid(record) THEN CASE WHEN json_type(record,'$.models')='object' THEN record->'models' END END FROM reply_summary_settings WHERE id=1)) WHERE type='text' AND value<>''",args,0,false,true);
+  return move out;
+}
+
+pub fn sg_reply_set_models(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO reply_summary_settings(id,record) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET record=excluded.record",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_insert_run(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO migrate_runs(id,kind,started_at,ended_at,state,folders) VALUES(json_extract(?1,'$.id'),json_extract(?1,'$.kind'),json_extract(?1,'$.startedAt'),NULL,'running',json_extract(?1,'$.folders'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_finish_run(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE migrate_runs SET state=json_extract(?1,'$.state'),ended_at=json_extract(?1,'$.endedAt') WHERE id=json_extract(?1,'$.id')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_insert_item(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO migrate_items(run_id,seq,kind,source_ref,state,detail_json) VALUES(json_extract(?1,'$.runId'),json_extract(?1,'$.seq'),json_extract(?1,'$.kind'),json_extract(?1,'$.sourceRef'),'planned',json_extract(?1,'$.detail'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_complete_item(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE migrate_items SET state='done',outcome=json_extract(?1,'$.outcome'),code=json_extract(?1,'$.code'),target_ref=coalesce(json_extract(?1,'$.targetRef'),target_ref),detail_json=coalesce(?1->'detail',detail_json),undo_json=coalesce(?1->'undo',undo_json) WHERE run_id=json_extract(?1,'$.runId') AND seq=json_extract(?1,'$.seq')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_read_run(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_object('id',id,'kind',kind,'startedAt',started_at,'state',state,'folders',folders,'counts',json_object('imported',imported,'already',already,'needsAction',needs_action,'failed',failed,'planned',planned,'undone',undone,'undoable',undoable)),json_object('endedAt',ended_at)) FROM (SELECT r.*,COALESCE(SUM(i.outcome='imported'),0) AS imported, COALESCE(SUM(i.outcome='already'),0) AS already, COALESCE(SUM(i.outcome='needs_action'),0) AS needs_action, COALESCE(SUM(i.outcome IN ('failed','skipped')),0) AS failed, COALESCE(SUM(i.state='planned'),0) AS planned, COALESCE(SUM(CASE WHEN json_valid(i.undo_json) THEN json_extract(i.undo_json,'$.undoneAt') IS NOT NULL ELSE 0 END),0) AS undone, COALESCE(SUM(CASE WHEN json_valid(i.undo_json) THEN (json_extract(i.undo_json,'$.created')=1 AND json_extract(i.undo_json,'$.undoneAt') IS NULL AND COALESCE(json_extract(i.undo_json,'$.skipped'),'')<>'gone') ELSE 0 END),0) AS undoable FROM (SELECT rowid rid,* FROM migrate_runs WHERE id=json_extract(?1,'$.id')) r LEFT JOIN migrate_items i ON i.run_id=r.id GROUP BY r.id)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_list_runs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'kind',kind,'startedAt',started_at,'state',state,'folders',folders,'counts',json_object('imported',imported,'already',already,'needsAction',needs_action,'failed',failed,'planned',planned,'undone',undone,'undoable',undoable)),json_object('endedAt',ended_at)) AS item FROM (SELECT r.*,COALESCE(SUM(i.outcome='imported'),0) AS imported, COALESCE(SUM(i.outcome='already'),0) AS already, COALESCE(SUM(i.outcome='needs_action'),0) AS needs_action, COALESCE(SUM(i.outcome IN ('failed','skipped')),0) AS failed, COALESCE(SUM(i.state='planned'),0) AS planned, COALESCE(SUM(CASE WHEN json_valid(i.undo_json) THEN json_extract(i.undo_json,'$.undoneAt') IS NOT NULL ELSE 0 END),0) AS undone, COALESCE(SUM(CASE WHEN json_valid(i.undo_json) THEN (json_extract(i.undo_json,'$.created')=1 AND json_extract(i.undo_json,'$.undoneAt') IS NULL AND COALESCE(json_extract(i.undo_json,'$.skipped'),'')<>'gone') ELSE 0 END),0) AS undoable FROM (SELECT rowid rid,* FROM migrate_runs ORDER BY started_at DESC,rowid DESC LIMIT json_extract(?1,'$.limit') OFFSET json_extract(?1,'$.offset')) r LEFT JOIN migrate_items i ON i.run_id=r.id GROUP BY r.id) ORDER BY started_at DESC,rid DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_read_items(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT CASE WHEN json_valid(undo_json) THEN json_set(json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)),'$.undo',json(undo_json)) ELSE json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)) END AS item FROM migrate_items WHERE run_id=json_extract(?1,'$.runId') ORDER BY seq LIMIT json_extract(?1,'$.limit') OFFSET json_extract(?1,'$.offset'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_planned_items(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT CASE WHEN json_valid(undo_json) THEN json_set(json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)),'$.undo',json(undo_json)) ELSE json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)) END AS item FROM migrate_items WHERE run_id=json_extract(?1,'$.runId') AND state='planned' ORDER BY seq)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_undo_items(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT CASE WHEN json_valid(undo_json) THEN json_set(json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)),'$.undo',json(undo_json)) ELSE json_patch(json_object('seq',seq,'kind',kind,'sourceRef',source_ref,'state',state,'detail',json(coalesce(CASE WHEN json_valid(detail_json) THEN CASE WHEN json_type(detail_json)='object' THEN detail_json END END,'{}'))),json_object('targetRef',target_ref,'outcome',outcome,'code',code)) END AS item FROM migrate_items WHERE run_id=json_extract(?1,'$.runId') AND undo_json IS NOT NULL ORDER BY seq)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_running_runs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT id item FROM migrate_runs WHERE state='running' ORDER BY started_at,rowid)",args,0,false,true);
+  return move out;
+}
+
+pub fn sg_set_item_undo(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE migrate_items SET undo_json=?1->'undo' WHERE run_id=json_extract(?1,'$.runId') AND seq=json_extract(?1,'$.seq')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_set_run_state(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE migrate_runs SET state=json_extract(?1,'$.state') WHERE id=json_extract(?1,'$.id')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_already_projects(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_quote(count(*)) FROM migrate_items WHERE run_id=json_extract(?1,'$.runId') AND kind='project' AND outcome='already'",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_read_memory_origins(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_array(target_ref,json_patch(json_object('at',started_at),json_object('tool',CASE WHEN json_type(src,'$.tool')='text' THEN nullif(src->>'tool','') END,'app',CASE WHEN json_type(src,'$.app')='text' THEN nullif(src->>'app','') END,'display',CASE WHEN json_type(src,'$.display')='text' THEN nullif(src->>'display','') END))) AS item FROM (SELECT target_ref,r.started_at,CASE WHEN json_valid(detail_json) THEN detail_json->'origin' END src FROM migrate_items i JOIN migrate_runs r ON r.id=i.run_id WHERE i.kind='memory' AND target_ref IN (SELECT value FROM json_each(json_extract(?1,'$.ids'))) AND CASE WHEN json_valid(undo_json) THEN undo_json->>'undoneAt' IS NULL ELSE 1 END ORDER BY r.started_at,i.seq))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_receive_note(inout s: SessionDb, args: str, overwrite: bool) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  if overwrite {
+    sg_step(db,inout out,"SELECT row_data,iif(row_data IS NULL,2,0) FROM (SELECT CASE json_extract(?1,'$.kind') WHEN 'note' THEN (SELECT json_object('id',id,'title',title,'body',body,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM notes WHERE id=json_extract(?1,'$.id')) WHEN 'board' THEN (SELECT json_object('id',id,'name',name,'position',position,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM boards WHERE id=json_extract(?1,'$.id')) WHEN 'card' THEN (SELECT json_object('id',id,'board_id',board_id,'kind',kind,'x',x,'y',y,'w',w,'h',h,'z',z,'text',text,'file',file,'px_w',px_w,'px_h',px_h,'source',source,'rev',rev,'version',version,'bytes',bytes,'has_thumb',has_thumb,'created_at',created_at,'updated_at',updated_at,'deleted_at',deleted_at,'clip',clip) FROM board_cards WHERE id=json_extract(?1,'$.id')) END row_data)",args,1,true,true);
+    sg_step(db,inout out,"INSERT INTO transfer_undo VALUES(json_extract(?1,'$.undoId'),json_extract(?1,'$.kind'),json_extract(?1,'$.id'),json_object('row',json(?2),'origin',json((SELECT json_object('local_kind',local_kind,'local_id',local_id,'source_computer',source_computer,'source_id',source_id,'source_updated_at',source_updated_at,'sent_at',sent_at,'received_at',received_at) FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')))),json_extract(?1,'$.now'))",args,2,false,false);
+  }
+  sg_step(db,inout out,"INSERT INTO notes(id,title,body,created_at,updated_at,revision) VALUES(json_extract(?1,'$.note.id'),json_extract(?1,'$.note.title'),json_extract(?1,'$.note.body'),json_extract(?1,'$.note.createdAt'),json_extract(?1,'$.note.updatedAt'),json_extract(?1,'$.note.revision')) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at=excluded.updated_at,revision=notes.revision+1",args,1,false,false);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins VALUES(json_extract(?1,'$.origin.local_kind'),json_extract(?1,'$.origin.local_id'),json_extract(?1,'$.origin.source_computer'),json_extract(?1,'$.origin.source_id'),json_extract(?1,'$.origin.source_updated_at'),json_extract(?1,'$.origin.sent_at'),json_extract(?1,'$.origin.received_at'))",args,1,false,false);
+  if out.code == 0 { out.message = string_from("null"); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_transfer_receive_board(inout s: SessionDb, args: str, overwrite: bool) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  if overwrite {
+    sg_step(db,inout out,"SELECT row_data,iif(row_data IS NULL,2,0) FROM (SELECT CASE json_extract(?1,'$.kind') WHEN 'note' THEN (SELECT json_object('id',id,'title',title,'body',body,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM notes WHERE id=json_extract(?1,'$.id')) WHEN 'board' THEN (SELECT json_object('id',id,'name',name,'position',position,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM boards WHERE id=json_extract(?1,'$.id')) WHEN 'card' THEN (SELECT json_object('id',id,'board_id',board_id,'kind',kind,'x',x,'y',y,'w',w,'h',h,'z',z,'text',text,'file',file,'px_w',px_w,'px_h',px_h,'source',source,'rev',rev,'version',version,'bytes',bytes,'has_thumb',has_thumb,'created_at',created_at,'updated_at',updated_at,'deleted_at',deleted_at,'clip',clip) FROM board_cards WHERE id=json_extract(?1,'$.id')) END row_data)",args,1,true,true);
+    sg_step(db,inout out,"INSERT INTO transfer_undo VALUES(json_extract(?1,'$.undoId'),json_extract(?1,'$.kind'),json_extract(?1,'$.id'),json_object('row',json(?2),'origin',json((SELECT json_object('local_kind',local_kind,'local_id',local_id,'source_computer',source_computer,'source_id',source_id,'source_updated_at',source_updated_at,'sent_at',sent_at,'received_at',received_at) FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')))),json_extract(?1,'$.now'))",args,2,false,false);
+    sg_step(db,inout out,"UPDATE boards SET name=json_extract(?1,'$.name'),updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id')",args,1,false,false);
+    sg_step(db,inout out,"SELECT 'null',iif(changes(),0,2)",args,0,true,true);
+  } else {
+    sg_step(db,inout out,"SELECT 'null',CASE WHEN count(*)>=json_extract(?1,'$.maxBoards') THEN 12 ELSE 0 END FROM boards",args,1,true,true);
+    sg_step(db,inout out,"INSERT INTO boards(id,name,position,created_at,updated_at,revision) SELECT json_extract(?1,'$.id'),json_extract(?1,'$.name'),coalesce(max(position),-1)+1,json_extract(?1,'$.now'),json_extract(?1,'$.now'),1 FROM boards",args,1,false,false);
+  }
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins VALUES(json_extract(?1,'$.origin.local_kind'),json_extract(?1,'$.origin.local_id'),json_extract(?1,'$.origin.source_computer'),json_extract(?1,'$.origin.source_id'),json_extract(?1,'$.origin.source_updated_at'),json_extract(?1,'$.origin.sent_at'),json_extract(?1,'$.origin.received_at'))",args,1,false,false);
+  if out.code == 0 { out.message = string_from("null"); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_transfer_receive_card(inout s: SessionDb, args: str, overwrite: bool) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  if overwrite {
+    sg_step(db,inout out,"UPDATE board_cards SET kind=json_extract(?1,'$.card.kind'),x=json_extract(?1,'$.card.x'),y=json_extract(?1,'$.card.y'),w=json_extract(?1,'$.card.w'),h=json_extract(?1,'$.card.h'),z=json_extract(?1,'$.card.z'),text=json_extract(?1,'$.card.text'),file=iif(json_extract(?1,'$.card.kind')='image',json_extract(?1,'$.card.id')||'/'||json_extract(?1,'$.card.version')||'-original.png',''),px_w=json_extract(?1,'$.card.pxW'),px_h=json_extract(?1,'$.card.pxH'),source=json_extract(?1,'$.card.source'),rev=rev+1,version=json_extract(?1,'$.card.version'),bytes=json_extract(?1,'$.card.bytes'),has_thumb=json_extract(?1,'$.card.hasThumb'),updated_at=json_extract(?1,'$.card.updatedAt'),clip=json_extract(?1,'$.card.clip') WHERE id=json_extract(?1,'$.card.id') AND board_id=json_extract(?1,'$.card.boardId') AND deleted_at IS NULL",args,1,false,false);
+    sg_step(db,inout out,"SELECT 'null',iif(changes(),0,2)",args,0,true,true);
+    sg_step(db,inout out,"UPDATE boards SET revision=revision+1,updated_at=json_extract(?1,'$.card.updatedAt') WHERE id=json_extract(?1,'$.card.boardId')",args,1,false,false);
+  } else {
+    sg_step(db,inout out,"SELECT 'null',iif(count(*)>=json_extract(?1,'$.maxCards') AND EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id')),12,0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL",args,1,true,true);
+    sg_step(db,inout out,"INSERT INTO board_cards(id,board_id,kind,x,y,w,h,z,text,file,px_w,px_h,source,rev,version,bytes,has_thumb,created_at,updated_at,clip) SELECT value->>'id',json_extract(?1,'$.id'),value->>'kind',value->>'x',value->>'y',value->>'w',value->>'h',(SELECT coalesce(max(z),0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL)+1,value->>'text',CASE WHEN value->>'kind'='image' THEN (value->>'id')||'/'||(value->>'version')||'-original.png' ELSE '' END,value->>'pxW',value->>'pxH',value->>'source',1,value->>'version',value->>'bytes',value->>'hasThumb',json_extract(?1,'$.now'),json_extract(?1,'$.now'),CASE WHEN value->>'kind'='video' THEN value->>'clip' END FROM json_each(json_array(json(json_extract(?1,'$.card')))) WHERE EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id'))",args,1,false,false);
+    sg_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id') AND changes()>0",args,1,false,false);
+    sg_step(db,inout out,"SELECT 'null',iif(changes(),0,2)",args,0,true,true);
+  }
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins VALUES(json_extract(?1,'$.origin.local_kind'),json_extract(?1,'$.origin.local_id'),json_extract(?1,'$.origin.source_computer'),json_extract(?1,'$.origin.source_id'),json_extract(?1,'$.origin.source_updated_at'),json_extract(?1,'$.origin.sent_at'),json_extract(?1,'$.origin.received_at'))",args,1,false,false);
+  if out.code == 0 { out.message = string_from("null"); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_transfer_receive_session(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins SELECT value->>'local_kind',value->>'local_id',value->>'source_computer',value->>'source_id',value->>'source_updated_at',value->>'sent_at',value->>'received_at' FROM json_each(?1,'$.origins')",args,1,false,false);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_undo SELECT ?1->>'undoId',value->>'kind',value->>'id',value->>'record',?1->>'now' FROM json_each(?1,'$.undo')",args,1,false,false);
+  if out.code == 0 { out.message = string_from("null"); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_transfer_origin(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('local_kind',local_kind,'local_id',local_id,'source_computer',source_computer,'source_id',source_id,'source_updated_at',source_updated_at,'sent_at',sent_at,'received_at',received_at) FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_put_origin(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins VALUES(json_extract(?1,'$.local_kind'),json_extract(?1,'$.local_id'),json_extract(?1,'$.source_computer'),json_extract(?1,'$.source_id'),json_extract(?1,'$.source_updated_at'),json_extract(?1,'$.sent_at'),json_extract(?1,'$.received_at'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_origins(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('local_kind',local_kind,'local_id',local_id,'source_computer',source_computer,'source_id',source_id,'source_updated_at',source_updated_at,'sent_at',sent_at,'received_at',received_at) AS item FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND source_computer=json_extract(?1,'$.computer') AND source_id=json_extract(?1,'$.sourceId') ORDER BY received_at DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_received_turns(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT substr(source_id,length(json_extract(?1,'$.sourceSessionId'))+2) item FROM transfer_origins WHERE source_computer=json_extract(?1,'$.computer') AND source_id>(json_extract(?1,'$.sourceSessionId')||'/') AND source_id<(json_extract(?1,'$.sourceSessionId')||'0') AND local_kind='turn' AND local_id>(json_extract(?1,'$.localSessionId')||'/') AND local_id<(json_extract(?1,'$.localSessionId')||'0'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_delete_session_origins(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM transfer_origins WHERE (local_kind='session' AND local_id=json_extract(?1,'$.localSessionId')) OR (local_kind='turn' AND local_id>(json_extract(?1,'$.localSessionId')||'/') AND local_id<(json_extract(?1,'$.localSessionId')||'0'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_delete_origin(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_put_undo(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_undo VALUES(json_extract(?1,'$.undoId'),json_extract(?1,'$.kind'),json_extract(?1,'$.id'),json_extract(?1,'$.record'),json_extract(?1,'$.now'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_backup(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT row_data,iif(row_data IS NULL,2,0) FROM (SELECT CASE json_extract(?1,'$.kind') WHEN 'note' THEN (SELECT json_object('id',id,'title',title,'body',body,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM notes WHERE id=json_extract(?1,'$.id')) WHEN 'board' THEN (SELECT json_object('id',id,'name',name,'position',position,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM boards WHERE id=json_extract(?1,'$.id')) WHEN 'card' THEN (SELECT json_object('id',id,'board_id',board_id,'kind',kind,'x',x,'y',y,'w',w,'h',h,'z',z,'text',text,'file',file,'px_w',px_w,'px_h',px_h,'source',source,'rev',rev,'version',version,'bytes',bytes,'has_thumb',has_thumb,'created_at',created_at,'updated_at',updated_at,'deleted_at',deleted_at,'clip',clip) FROM board_cards WHERE id=json_extract(?1,'$.id')) END row_data)",args,1,true,true);
+  sg_step(db,inout out,"INSERT INTO transfer_undo VALUES(json_extract(?1,'$.undoId'),json_extract(?1,'$.kind'),json_extract(?1,'$.id'),json_object('row',json(?2),'origin',json((SELECT json_object('local_kind',local_kind,'local_id',local_id,'source_computer',source_computer,'source_id',source_id,'source_updated_at',source_updated_at,'sent_at',sent_at,'received_at',received_at) FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')))),json_extract(?1,'$.now'))",args,2,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_transfer_undo_rows(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('undo_id',undo_id,'local_kind',local_kind,'local_id',local_id,'record',record,'created_at',created_at) AS item FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId') AND local_kind<>'file' ORDER BY rowid DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_backup_file(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO transfer_undo VALUES(json_extract(?1,'$.undoId'),'file',json_extract(?1,'$.index'),json_extract(?1,'$.record'),json_extract(?1,'$.now'))",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_undo_file_rows(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('local_id',local_id,'record',record) AS item FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId') AND local_kind='file' ORDER BY rowid DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_delete_file_undo(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId') AND local_kind='file' AND local_id=json_extract(?1,'$.index')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_expired_undo(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT DISTINCT undo_id item FROM transfer_undo WHERE created_at<json_extract(?1,'$.before'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_transfer_delete_undo(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_delete_undo_item(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId') AND local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_restore(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_extract(?1,'$.record'),iif(json_extract(?1,'$.kind') IN ('note','board','card'),0,3)",args,1,true,true);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO notes(id,title,body,created_at,updated_at,revision) SELECT ?2->>'$.row.id',?2->>'$.row.title',?2->>'$.row.body',?2->>'$.row.created_at',json_extract(?1,'$.now'),coalesce((SELECT revision FROM notes WHERE id=json_extract(?1,'$.id')),?2->>'$.row.revision')+1 WHERE json_extract(?1,'$.kind')='note'",args,2,false,false);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO boards(id,name,position,created_at,updated_at,revision) SELECT ?2->>'$.row.id',?2->>'$.row.name',?2->>'$.row.position',?2->>'$.row.created_at',json_extract(?1,'$.now'),coalesce((SELECT revision FROM boards WHERE id=json_extract(?1,'$.id')),?2->>'$.row.revision')+1 WHERE json_extract(?1,'$.kind')='board'",args,2,false,false);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO board_cards(id,board_id,kind,x,y,w,h,z,text,file,px_w,px_h,source,rev,version,bytes,has_thumb,created_at,updated_at,deleted_at,clip) SELECT ?2->>'$.row.id',?2->>'$.row.board_id',?2->>'$.row.kind',?2->>'$.row.x',?2->>'$.row.y',?2->>'$.row.w',?2->>'$.row.h',?2->>'$.row.z',?2->>'$.row.text',?2->>'$.row.file',?2->>'$.row.px_w',?2->>'$.row.px_h',?2->>'$.row.source',coalesce((SELECT rev FROM board_cards WHERE id=json_extract(?1,'$.id')),?2->>'$.row.rev')+1,?2->>'$.row.version',?2->>'$.row.bytes',?2->>'$.row.has_thumb',?2->>'$.row.created_at',json_extract(?1,'$.now'),?2->>'$.row.deleted_at',?2->>'$.row.clip' WHERE json_extract(?1,'$.kind')='card'",args,2,false,false);
+  sg_step(db,inout out,"DELETE FROM transfer_origins WHERE local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')",args,1,false,false);
+  sg_step(db,inout out,"INSERT OR REPLACE INTO transfer_origins SELECT ?2->>'$.origin.local_kind',?2->>'$.origin.local_id',?2->>'$.origin.source_computer',?2->>'$.origin.source_id',?2->>'$.origin.source_updated_at',?2->>'$.origin.sent_at',?2->>'$.origin.received_at' WHERE ?2->>'origin' IS NOT NULL",args,2,false,false);
+  sg_step(db,inout out,"UPDATE boards SET revision=revision+1,updated_at=json_extract(?1,'$.now') WHERE json_extract(?1,'$.kind')='card' AND id=?2->>'$.row.board_id'",args,2,false,false);
+  sg_step(db,inout out,"DELETE FROM transfer_undo WHERE undo_id=json_extract(?1,'$.undoId') AND local_kind=json_extract(?1,'$.kind') AND local_id=json_extract(?1,'$.id')",args,1,false,false);
+  sg_step(db,inout out,"SELECT 'null'",args,0,false,true);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_transfer_write_note(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO notes(id,title,body,created_at,updated_at,revision) VALUES(json_extract(?1,'$.id'),json_extract(?1,'$.title'),json_extract(?1,'$.body'),json_extract(?1,'$.createdAt'),json_extract(?1,'$.updatedAt'),json_extract(?1,'$.revision')) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at=excluded.updated_at,revision=notes.revision+1",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_transfer_replace_card(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE board_cards SET kind=json_extract(?1,'$.kind'),x=json_extract(?1,'$.x'),y=json_extract(?1,'$.y'),w=json_extract(?1,'$.w'),h=json_extract(?1,'$.h'),z=json_extract(?1,'$.z'),text=json_extract(?1,'$.text'),file=iif(json_extract(?1,'$.kind')='image',json_extract(?1,'$.id')||'/'||json_extract(?1,'$.version')||'-original.png',''),px_w=json_extract(?1,'$.pxW'),px_h=json_extract(?1,'$.pxH'),source=json_extract(?1,'$.source'),rev=rev+1,version=json_extract(?1,'$.version'),bytes=json_extract(?1,'$.bytes'),has_thumb=json_extract(?1,'$.hasThumb'),updated_at=json_extract(?1,'$.updatedAt'),clip=json_extract(?1,'$.clip') WHERE id=json_extract(?1,'$.id') AND board_id=json_extract(?1,'$.boardId') AND deleted_at IS NULL",args,1,false,false);
+  sg_step(db,inout out,"SELECT 'null',iif(changes(),0,2)",args,0,true,true);
+  sg_step(db,inout out,"UPDATE boards SET revision=revision+1,updated_at=json_extract(?1,'$.updatedAt') WHERE id=json_extract(?1,'$.boardId')",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+// Validate before starting the transaction. Return 0 for unchanged, 1 for corrected and 2 for invalid format.
+fn sg_shape(inout book: RuleBook, kind: str, raw: str, reason: i64) -> StoreResult ! alloc {
+  let result_row: ShapeRule = rb_read(inout book,kind,raw);
+  if result_row.code == 0 { return StoreResult { code: 0, value: 0, message: string_from(raw), missing: false }; }
+  if result_row.code == 1 { return StoreResult { code: 0, value: 0, message: move result_row.text, missing: false }; }
+  if result_row.code == 3 { return st_status(5,20); }
+  if reason == 19 { return st_status(5,sg_local_reason(book,kind,raw)); }
+  if reason == 0 { return StoreResult { code: 0, value: 0, message: string_from("null"), missing: true }; }
+  return st_status(5,reason);
+}
+
+// Look for a detailed cause only after provider validation fails. List length takes precedence over individual field errors.
+fn sg_local_reason(book: RuleBook, kind: str, raw: str) -> i64 ! alloc {
+  if len(raw) > 33554432 { return 20; }
+  let ds: ref [u8] = str_bytes(raw);
+  match crate::parse::scan(ds,33554432,128) {
+    crate::parse::Checked::Rejected(position,why) => { return 20; }
+    crate::parse::Checked::Tape(dt) => {
+      let mut a: i64 = 0;
+      if string_eq(kind,"sWrite") { a = sh_opt(ds,dt,0,"localProviders"); }
+      if sh_f(dt,a,0) != 5 { return 19; }
+      let stop: i64 = sh_stop(dt,a);
+      let mut j: i64 = sh_first(dt,a);
+      let mut n: i64 = 0;
+      while j < stop invariant 0 <= j && stop <= len(dt)/6 && 0 <= n && n <= j decreases stop-j {
+        n = n+1;
+        if n > 8 { return 21; }
+        j = sh_next(dt,j);
+      }
+      let mut ids: HashSet<String> = set_new::<String>();
+      j = sh_first(dt,a);
+      while j < stop invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+        let id: ref [u8] = ss_get(ds,dt,j,"id");
+        if sh_f(dt,j,0) != 6 || !sh_basic(2,ds,dt,sh_opt(ds,dt,j,"id")) || !ss_word(id,"-") { return 22; }
+        if len(ids) >= MAX_LEN { return 22; }
+        let fresh: bool = set_insert::<String>(inout ids,sh_string_of(id));
+        if !fresh { return 22; }
+        if !sh_basic(3,ds,dt,sh_opt(ds,dt,j,"enabled")) { return 23; }
+        let bt: ref str = book.text;
+        if !ss_list(str_bytes(bt),book.tape,"S_LOCAL_PROVIDER_KINDS",ss_get(ds,dt,j,"kind")) { return 23; }
+        let url: i64 = sh_opt(ds,dt,j,"baseUrl");
+        if !sh_basic(2,ds,dt,url) { return 24; }
+        let parts: String = text_url(string_into_str(sh_string_of(sh_in(ds,dt,url))));
+        if len(parts) == 0 { return 24; }
+        let marks: [i64] = alloc(0,0);
+        let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+        let ok: bool = ss_url(ds,dt,j,url,0,0,inout st);
+        if !ok { return 25; }
+        j = sh_next(dt,j);
+      }
+      return 20;
+    }
+  }
+}
+
+// Standalone calls initialize without store-specific rules or constants from other groups.
+pub fn sg_settings_book(values: str) -> RuleBook ! alloc {
+  let rules: String = ss_shared_rules(string_from("'sEmpty':{'o':{}}"));
+  return sh_open(rules,values);
+}
+
+// Request validation without a store connection and per-user OS settings use the same rules.
+pub fn sg_normalize(inout book: RuleBook, kind: str, raw: str) -> StoreResult ! alloc {
+  if string_eq(kind,"sPolicyRead") { return sg_shape(inout book,kind,raw,18); }
+  return sg_shape(inout book,kind,raw,0);
+}
+
+pub fn sg_read_kept(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json_object('sessionId',session_id,'kept',json(record))) FROM kept_files",args,0,false,true);
+  if out.code != 0 { return move out; }
+  let checked: StoreResult = sg_shape(inout s.book,"sKept",out.message,15);
+  if checked.code == 5 && checked.value == 15 {
+    let ids: StoreResult = sg_shape(inout s.book,"sKeptIds",out.message,13);
+    if ids.code != 0 { return move ids; }
+  }
+  return move checked;
+}
+
+pub fn sg_update_kept(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sChanges",args,15);
+  if checked.code != 0 {
+    let ids: StoreResult = sg_shape(inout s.book,"sChangeIds",args,14);
+    if ids.code != 0 { return move ids; }
+    return move checked;
+  }
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT 'null',iif(EXISTS(SELECT 1 FROM json_each(json_extract(?1,'$.changes')) WHERE value->>'sessionId' IN (SELECT value FROM json_each(json_extract(?1,'$.temporary')))),10,0)",checked.message,1,true,true);
+  let batch: Sl_Rows = sl_read(db,"SELECT value FROM json_each(?1,'$.changes')",1,1,checked.message,"",-1,0);
+  if batch.code != 0 { out = StoreResult { code: batch.code, value: batch.value, message: string_from(batch.message), missing: false }; }
+  for i in 0..len(batch.cells) {
+    if out.code != 0 { break; }
+    let part: String = string_from(vec_get::<String>(batch.cells,i));
+    sg_step(db,inout out,"UPDATE kept_files SET record=json_extract(?1,'$.kept') WHERE session_id=json_extract(?1,'$.sessionId') AND json_extract(?1,'$.kept') IS NOT NULL",part,1,false,false);
+    sg_step(db,inout out,"DELETE FROM kept_files WHERE session_id=json_extract(?1,'$.sessionId') AND json_extract(?1,'$.kept') IS NULL",part,1,false,false);
+  }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_read_browser_origins(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let found: Sl_Rows = sl_read(db,"SELECT origin,json_quote(origin) FROM browser_origins WHERE project_key=?1->>'projectKey' AND typeof(origin)='text' ORDER BY created_at",2,1,args,"",-1,0);
+  if found.code != 0 { return StoreResult { code: found.code, value: found.value, message: string_from(found.message), missing: false }; }
+  return sg_origins(found.cells,false);
+}
+
+pub fn sg_read_browser_action_grants(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let found: Sl_Rows = sl_read(db,"SELECT origin,json_object('origin',origin,'risk',risk) FROM browser_action_grants WHERE project_key=?1->>'projectKey' AND typeof(origin)='text' ORDER BY created_at",2,1,args,"",-1,0);
+  if found.code != 0 { return StoreResult { code: found.code, value: found.value, message: string_from(found.message), missing: false }; }
+  let out: StoreResult = sg_origins(found.cells,false);
+  if out.code != 0 { return move out; }
+  return sg_shape(inout s.book,"sGrants",out.message,20);
+}
+
+pub fn sg_add_browser_origin(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sOrigin",args,4);
+  if checked.code != 0 { return move checked; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR IGNORE INTO browser_origins(project_key,origin,created_at) VALUES(json_extract(?1,'$.projectKey'),json_extract(?1,'$.origin'),json_extract(?1,'$.now'))",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_add_browser_action_grant(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sOrigin",args,6);
+  if checked.code != 0 { return move checked; }
+  let risk: StoreResult = sg_shape(inout s.book,"sRisk",args,8);
+  if risk.code != 0 { return move risk; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR IGNORE INTO browser_action_grants(project_key,origin,risk,created_at) VALUES(json_extract(?1,'$.projectKey'),json_extract(?1,'$.origin'),json_extract(?1,'$.risk'),json_extract(?1,'$.now'))",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_remove_browser_origin(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sOrigin",args,5);
+  if checked.code != 0 { return move checked; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM browser_origins WHERE project_key=json_extract(?1,'$.projectKey') AND origin=json_extract(?1,'$.origin')",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_remove_browser_action_grant(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sOrigin",args,7);
+  if checked.code != 0 { return move checked; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM browser_action_grants WHERE project_key=json_extract(?1,'$.projectKey') AND origin=json_extract(?1,'$.origin') AND risk=json_extract(?1,'$.risk')",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_read_removed_imports(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let found: Sl_Rows = sl_read(db,"SELECT origin,json_quote(origin) FROM removed_imports",2,0,args,"",-1,0);
+  if found.code != 0 { return StoreResult { code: found.code, value: found.value, message: string_from(found.message), missing: false }; }
+  return sg_origins(found.cells,true);
+}
+
+pub fn sg_add_mcp_call(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  let fields: Sl_Rows = sl_read(db,"SELECT ?1->>'tool',coalesce(?1->>'message','')",2,1,args,"",-1,0);
+  if fields.code != 0 { out = StoreResult { code: fields.code, value: fields.value, message: string_from(fields.message), missing: false }; }
+  if len(fields.cells) == 2 {
+    let tool: String = sw_clip(vec_get::<String>(fields.cells,0),200,false);
+    out.message = sw_clip(vec_get::<String>(fields.cells,1),300,false);
+    sg_step(db,inout out,"SELECT json_object('tool',?1,'message',?2)",tool,2,false,true);
+  }
+  sg_step(db,inout out,"INSERT INTO mcp_calls(at,server_id,session_id,turn_id,tool,decision,result,ms,input_bytes,error_kind,message) SELECT coalesce(json_extract(?1,'$.at'),json_extract(?1,'$.now')),json_extract(?1,'$.serverId'),json_extract(?1,'$.sessionId'),json_extract(?1,'$.turnId'),?2->>'tool',json_extract(?1,'$.decision'),json_extract(?1,'$.result'),json_extract(?1,'$.ms'),json_extract(?1,'$.inputBytes'),json_extract(?1,'$.errorKind'),CASE WHEN json_extract(?1,'$.message') IS NOT NULL THEN ?2->>'message' END WHERE coalesce(json_extract(?1,'$.sessionId'),'') NOT IN (SELECT value FROM json_each(json_extract(?1,'$.temporary')))",args,2,false,false);
+  sg_step(db,inout out,"DELETE FROM mcp_calls WHERE server_id=json_extract(?1,'$.serverId') AND seq<=(SELECT seq FROM mcp_calls WHERE server_id=json_extract(?1,'$.serverId') ORDER BY seq DESC LIMIT 1 OFFSET 1000) AND changes()>0",args,1,false,false);
+  sg_step(db,inout out,"SELECT 'null'",args,0,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sg_mcp_calls(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('seq',seq,'at',at,'serverId',server_id,'tool',tool,'decision',decision,'result',result),json_object('sessionId',session_id,'turnId',turn_id,'ms',ms,'inputBytes',input_bytes,'errorKind',error_kind,'message',message)) AS item FROM mcp_calls WHERE server_id=json_extract(?1,'$.serverId') ORDER BY seq DESC LIMIT max(1,min(100,cast(json_extract(?1,'$.limit') AS INTEGER))))",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_mcp_call_exists(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT iif(EXISTS(SELECT 1 FROM mcp_calls WHERE server_id=json_extract(?1,'$.serverId')),'true','false')",args,1,false,true);
+  return move out;
+}
+
+pub fn sg_remove_mcp_calls(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM mcp_calls WHERE server_id=json_extract(?1,'$.serverId')",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_read_workspace(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT record FROM workspace_setting WHERE id=1",args,0,false,true);
+  if out.code != 0 || string_eq(out.message,"null") { return move out; }
+  return sg_shape(inout s.book,"sWorkspace",out.message,16);
+}
+
+pub fn sg_save_workspace(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let checked: StoreResult = sg_shape(inout s.book,"sWorkspace",args,16);
+  if checked.code != 0 { return move checked; }
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO workspace_setting(id,record) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET record=excluded.record",checked.message,1,false,false);
+  return move out;
+}
+
+pub fn sg_read_first_run(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT record FROM first_run WHERE id=1",args,0,false,true);
+  if out.code != 0 || string_eq(out.message,"null") { return move out; }
+  return sg_shape(inout s.book,"sFirstRun",out.message,17);
+}
+
+pub fn sg_save_first_run(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let checked: StoreResult = sg_shape(inout s.book,"sFirstWrite",args,17);
+  if checked.code != 0 { return move checked; }
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT 'null',iif(json_extract(?1,'$.value.firstRequest.sessionId') IN (SELECT value FROM json_each(json_extract(?1,'$.temporary'))),10,0)",checked.message,1,true,true);
+  sg_step(db,inout out,"INSERT INTO first_run(id,record) VALUES(1,json_extract(?1,'$.value')) ON CONFLICT(id) DO UPDATE SET record=excluded.record",checked.message,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_read_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT coalesce((SELECT CASE WHEN json_valid(record) THEN CASE WHEN json_type(record)='object' THEN record END END FROM app_settings WHERE id=1),'{}')",args,0,false,true);
+  if out.code != 0 { return move out; }
+  return sg_shape(inout s.book,"sAppSettings",out.message,20);
+}
+
+pub fn sg_save_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sWrite",args,19);
+  if checked.code != 0 { return move checked; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_write_record(db,inout out,checked.message);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_read_schedule_clock(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CASE WHEN json_valid(record) THEN json_quote(record->>'lastTickAt') END FROM schedule_clock WHERE id=1",args,0,false,true);
+  if out.code != 0 || string_eq(out.message,"null") { return move out; }
+  return sg_shape(inout s.book,"sClock",out.message,0);
+}
+
+pub fn sg_save_schedule_clock(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO schedule_clock(id,record) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET record=excluded.record",args,1,false,false);
+  return move out;
+}
+
+pub fn sg_write_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let checked: StoreResult = sg_shape(inout s.book,"sWrite",args,19);
+  if checked.code != 0 { return move checked; }
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_write_record(db,inout out,checked.message);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_save_local_providers(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let providers: StoreResult = sg_shape(inout s.book,"sLocalWrite",args,19);
+  if providers.code != 0 { return move providers; }
+  let current: StoreResult = sg_read_settings(inout s,"{}");
+  if current.code != 0 { return move current; }
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  let cm: ref str = current.message;
+  out.message = string_from(cm);
+  sg_step(db,inout out,"SELECT json_set(?2,'$.localProviders',json(?1))",providers.message,2,false,true);
+  if out.code == 0 {
+    let checked: StoreResult = sg_shape(inout s.book,"sWrite",out.message,19);
+    if checked.code != 0 { return sg_finish(db,move checked,false); }
+    sg_write_record(db,inout out,checked.message);
+  }
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_read_schedules(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('now',?1->>'now','rows',json_group_array(json_object('item',json(item)))) FROM (SELECT CASE WHEN json_valid(record) THEN CASE WHEN record->>'id'=id AND json_type(record,'$.name')='text' AND json_type(record,'$.prompt')='text' AND json_type(record,'$.repeat')='object' AND json_type(record,'$.runs')='array' THEN CASE WHEN coalesce(record->>'engineAny','') NOT IN ('',0) AND json_type(record,'$.account') IS NULL THEN json_set(record,'$.account','auto') ELSE record END ELSE json_object('invalid',id) END ELSE json_object('broken',id) END AS item FROM schedules)",args,1,false,true);
+  if out.code != 0 { return move out; }
+  return sg_shape(inout s.book,"sSchedules",out.message,20);
+}
+
+pub fn sg_save_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT 'null',iif(json_extract(?1,'$.id') GLOB '[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]',0,11)",args,1,true,true);
+  sg_step(db,inout out,"INSERT INTO schedules(id,record) VALUES(json_extract(?1,'$.id'),?1) ON CONFLICT(id) DO UPDATE SET record=excluded.record",args,1,false,false);
+  return sg_finish(db,move out,false);
+}
+
+pub fn sg_remove_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM schedules WHERE id=json_extract(?1,'$.id')",args,1,false,false);
+  return move out;
+}
+
+fn sg_write_record(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"WITH data(raw) AS (SELECT json_set(?1,'$.osNotifications',json(iif(json_type(?1,'$.osNotifications')='true','true','false')))), fields AS (SELECT key, CASE key WHEN 'accounts' THEN (SELECT json_group_array(json(CASE WHEN value->>'providerInvalid' THEN json_set(json_remove(value,'$.providerInvalid'),'$.provider',json_object('kind','invalid')) ELSE json_remove(value,'$.providerInvalid') END)) FROM json_each(raw,'$.accounts')) WHEN 'delegation' THEN CASE WHEN json_type(value,'$.policyRaw') IS NULL THEN json_remove(value,'$.policyState') ELSE json_set(json_remove(value,'$.policyInvalid','$.policyState','$.policyRaw'),'$.policy',value->'policyRaw') END ELSE raw->fullkey END AS field FROM data,json_each(raw) AS f WHERE CASE WHEN key IN ('localProviders','osNotifications','autoCompactTokens') THEN 1 WHEN key IN ('engineEnabled','engineLogins') THEN EXISTS(SELECT 1 FROM json_each(f.value)) WHEN key IN ('folderRootHistory','accounts','tags','projectGroups','projectFilters','mentionHidden','skillsOff','lairCustomSkills') THEN json_array_length(value)>0 WHEN key='mcpServers' THEN 1 WHEN key IN ('changeMarks','codexUserMcp','appActionsEnabled') THEN type='false' WHEN key IN ('outputFolderOff','claudeUserMcp','commonMemoryAutoSave') THEN type='true' WHEN key='mcpOAuthPort' THEN type='integer' AND value BETWEEN 1024 AND 65535 WHEN key='subSessionRunning' THEN 1 WHEN key='answerLanguage' THEN value NOT IN ('screen','') WHEN key='answerDetail' THEN value NOT IN ('simple','') WHEN key='emptyPaneOpen' THEN value NOT IN ('grow','') WHEN key IN ('quickSetup','engineAutoUpdate','newChat','scheduleDefault','approvalConsent','folderRoot','outputRoot','worktreeRoot','recovery','delegation','skillTranslations','requestBudget','releaseNotes','commonRules','ruleTargets') THEN type<>'null' AND value<>'' ELSE 0 END) INSERT INTO app_settings(id,record) SELECT 1,json_group_object(key,json(field)) FROM fields WHERE 1 ON CONFLICT(id) DO UPDATE SET record=excluded.record",args,1,false,false);
+}
+
+fn sg_origins(cells: Vec<String>, removed: bool) -> StoreResult ! alloc {
+  let mut items: String = string_from("[");
+  for i in 0..len(cells) {
+    if i%2 != 0 || i > MAX_LEN || i+1 >= len(cells) { continue; }
+    let cell: ref str = vec_get::<String>(cells,i);
+    let units: i64 = u16_len(str_bytes(cell));
+    if removed && (units == 0 || units > 200) { return st_status(5,9); }
+    if units > 300 { continue; }
+    if len(items) > 1 { items = sg_addc(move items,44); }
+    items = sg_add(move items,vec_get::<String>(cells,i+1));
+  }
+  return StoreResult { code: 0, value: 0, message: sg_addc(move items,93), missing: false };
+}

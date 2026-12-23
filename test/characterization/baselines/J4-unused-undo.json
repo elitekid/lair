@@ -1,0 +1,155 @@
+{
+  "steps": [
+    {
+      "step": "unused-in-use",
+      "request": {
+        "kind": "remove-unused-files",
+        "targets": [
+          {
+            "sessionId": "<id-1>",
+            "attachmentId": "<id-3>",
+            "name": "a.txt"
+          }
+        ]
+      },
+      "response": {
+        "value": {
+          "removed": 0,
+          "failed": [
+            {
+              "name": "a.txt",
+              "reason": "대화에서 쓰는 사본이라 지우지 않았습니다.",
+              "reasonI18n": {
+                "key": "wireWork.unused.inUse"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "unused-missing",
+      "request": {
+        "kind": "remove-unused-files",
+        "targets": [
+          {
+            "sessionId": "<id-7>",
+            "attachmentId": "<id-8>",
+            "name": "gone.txt"
+          }
+        ]
+      },
+      "response": {
+        "value": {
+          "removed": 0,
+          "failed": [
+            {
+              "name": "gone.txt",
+              "reason": "이미 없는 사본입니다.",
+              "reasonI18n": {
+                "key": "wireWork.unused.missing"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "unused-shapes",
+      "request": {
+        "kind": "remove-unused-files",
+        "targets": [
+          {
+            "sessionId": "<id-2>",
+            "attachmentId": "<id-4>",
+            "name": "b.txt"
+          },
+          {
+            "sessionId": "<id-2>",
+            "attachmentId": "<id-5>",
+            "name": "c.txt"
+          },
+          {
+            "sessionId": "<id-2>",
+            "attachmentId": "<id-6>",
+            "name": "d.txt"
+          }
+        ]
+      },
+      "response": {
+        "value": {
+          "removed": 2,
+          "failed": [
+            {
+              "name": "b.txt",
+              "reason": "사본 폴더에 다른 파일이 있어 지우지 않았습니다.",
+              "reasonI18n": {
+                "key": "wireWork.unused.extraFiles"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "undo-after-cleanup",
+      "request": {
+        "kind": "undo-delete-session",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "error": "이 대화의 첨부 사본을 이미 정리했습니다.",
+        "i18n": {
+          "key": "wireWork.undo.cleaned"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "undo-unknown-session",
+      "request": {
+        "kind": "undo-delete-session",
+        "sessionId": "<id-9>"
+      },
+      "response": {
+        "error": "되돌릴 수 있는 시간이 지났습니다.",
+        "i18n": {
+          "key": "wireWork.undo.expired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "undo-expired-other",
+      "request": {
+        "kind": "undo-delete-session",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "error": "되돌릴 수 있는 시간이 지났습니다.",
+        "i18n": {
+          "key": "wireWork.undo.expired"
+        },
+        "rejectedSend": false
+      }
+    }
+  ],
+  "disk": [
+    {
+      "step": "disk-b.txt",
+      "exists": true
+    },
+    {
+      "step": "disk-c.txt",
+      "exists": false
+    },
+    {
+      "step": "disk-d.txt",
+      "exists": false
+    },
+    {
+      "step": "disk-b-extra",
+      "exists": true
+    }
+  ]
+}

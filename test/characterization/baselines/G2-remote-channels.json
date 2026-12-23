@@ -1,0 +1,700 @@
+{
+  "table": [
+    {
+      "label": "pick:backup",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "backup:not-picked",
+      "ok": false,
+      "error": "백업을 만들 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.backupFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "backup:picked",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "backup-records",
+          "remote": false
+        }
+      ],
+      "integrity": "ok",
+      "matchesSource": true,
+      "valueKeys": [
+        "attachmentCopies",
+        "attachmentsMissing",
+        "bytes",
+        "drafts",
+        "excluded",
+        "excludedI18n",
+        "files",
+        "folders",
+        "integrity",
+        "matchesSource",
+        "ok",
+        "path",
+        "sessions"
+      ]
+    },
+    {
+      "label": "restore-inspect:not-picked",
+      "ok": false,
+      "error": "복원할 백업 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.restoreFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:restore-data-folder",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "restore-inspect:inside-data-folder",
+      "ok": false,
+      "error": "앱 데이터 폴더 안의 폴더로는 복원할 수 없어.",
+      "code": "rejected",
+      "i18n": {
+        "key": "wireRemote.refuse.restoreInsideData"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:restore-backup-folder",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "restore-inspect:backup-folder",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "snapshot",
+          "remote": false
+        }
+      ],
+      "currentSessions": 0,
+      "backupKeys": [
+        "bytes",
+        "createdAt",
+        "drafts",
+        "files",
+        "folders",
+        "hasArchive",
+        "manifestFiles",
+        "missingAttachments",
+        "path",
+        "schema",
+        "sessions",
+        "tables",
+        "userVersion"
+      ],
+      "valueKeys": [
+        "backup",
+        "currentSessions"
+      ]
+    },
+    {
+      "label": "import-inspect:not-picked",
+      "ok": false,
+      "error": "가져올 운영 Lair 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.importFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "import-run:not-confirmed",
+      "ok": false,
+      "error": "가져오기는 미리보기를 확인한 뒤 보내 줘.",
+      "code": "confirm-required",
+      "i18n": {
+        "key": "wireRemote.refuse.importConfirm"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "import-run:confirmed-not-picked",
+      "ok": false,
+      "error": "가져올 운영 Lair 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.importFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "pick:import-folder",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "import-inspect:uploads-not-picked",
+      "ok": false,
+      "error": "첨부 실물 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.attachmentFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "import-run:uploads-not-picked",
+      "ok": false,
+      "error": "첨부 실물 폴더를 연결한 컴퓨터 폴더 고르기로 골라 줘.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.attachmentFolderPick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "import-inspect:empty-folder",
+      "ok": false,
+      "error": "가져온 대화를 둘 작업 폴더를 먼저 정해 줘(첫 화면의 작업 폴더).",
+      "i18n": {
+        "key": "wireExtra.import.needWorkspace"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "inspect-lair-import",
+          "remote": false
+        }
+      ]
+    },
+    {
+      "label": "last-restore:no-file",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "last-restore:fresh",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": [],
+      "atSameAsWritten": true,
+      "value": {
+        "ok": true,
+        "message": "복원 시험",
+        "id": "시험-번호"
+      }
+    },
+    {
+      "label": "last-restore:two-days-old",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "last-restore:broken-json",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "last-restore:no-id",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": [],
+      "hasIdKey": false,
+      "valueKeys": [
+        "at",
+        "message",
+        "ok"
+      ]
+    },
+    {
+      "label": "restore-leftovers:list",
+      "ok": true,
+      "reachedBackend": false,
+      "backend": [],
+      "value": []
+    },
+    {
+      "label": "restore-leftovers:remove-missing",
+      "ok": false,
+      "error": "지울 옛 기록 폴더를 확인해 주세요.",
+      "i18n": {
+        "key": "wireRecords.leftover.pick"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "note-save",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "note-save",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:notes-changed",
+          "args": [
+            {
+              "kind": "saved",
+              "note": {
+                "id": "<id-1>",
+                "title": "내보낼 메모 제목",
+                "createdAt": "<t>",
+                "updatedAt": "<t>",
+                "revision": 1,
+                "size": 18
+              }
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "export-note",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "note-export-info",
+          "remote": true
+        },
+        {
+          "kind": "export-note",
+          "remote": true
+        }
+      ],
+      "name": "내보낼 메모 제목.md",
+      "size": 42,
+      "valueKeys": [
+        "downloadId",
+        "name",
+        "size"
+      ],
+      "fileExists": true,
+      "contentMatches": true
+    },
+    {
+      "label": "export-note:missing",
+      "ok": false,
+      "error": "내보낼 메모를 찾지 못했습니다.",
+      "i18n": {
+        "key": "wireWork.note.exportMissing"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "note-export-info",
+          "remote": true
+        }
+      ],
+      "foldersUnchanged": true
+    },
+    {
+      "label": "note-delete",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "note-delete",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:notes-changed",
+          "args": [
+            {
+              "kind": "deleted",
+              "id": "<id-1>"
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "export-session:missing",
+      "ok": false,
+      "error": "내보낼 대화를 찾지 못했습니다.",
+      "i18n": {
+        "key": "wireWork.export.sessionMissing"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "session-export-info",
+          "remote": true
+        }
+      ],
+      "foldersUnchanged": true
+    },
+    {
+      "label": "version-copy:empty-request",
+      "ok": false,
+      "error": "저장할 버전을 확인하지 못했어.",
+      "code": "invalid-args",
+      "i18n": {
+        "key": "wireRemote.refuse.versionUnknown"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "label": "version-copy:unknown-version",
+      "ok": false,
+      "error": "폴더를 확인할 수 없어. 먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘.",
+      "code": "no-workspace",
+      "i18n": {
+        "key": "wireRequests.service.folderCheckFailed",
+        "args": {
+          "reason": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인하세요.",
+          "reasonEn": "First choose and confirm the work folder for the app."
+        }
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "read-version-bytes",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "label": "board-create:main",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-create",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": null,
+              "revision": 0
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-create:other",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-create",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": null,
+              "revision": 0
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-rename",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-rename",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": null,
+              "revision": 0
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-add-text:first",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-add-text",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 0,
+              "cardIds": [
+                "<id-4>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-add-text:second",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-add-text",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 0,
+              "cardIds": [
+                "<id-5>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-save-text",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-save-text",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 0,
+              "cardIds": [
+                "<id-4>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-move",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-move",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 6,
+              "cardIds": [
+                "<id-5>",
+                "<id-4>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-delete-cards",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-delete-cards",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 7,
+              "cardIds": [
+                "<id-5>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-restore-cards",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-restore-cards",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 0,
+              "cardIds": [
+                "<id-5>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-duplicate",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-duplicate",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": null,
+              "revision": 0
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-transfer",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-transfer",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-3>",
+              "revision": 0,
+              "cardIds": [
+                "<id-4>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        },
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": "<id-6>",
+              "revision": 2,
+              "cardIds": [
+                "<id-4>"
+              ]
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    },
+    {
+      "label": "board-delete",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "board-delete",
+          "remote": true
+        }
+      ],
+      "events": [
+        {
+          "channel": "lair:boards-changed",
+          "args": [
+            {
+              "boardId": null,
+              "revision": 0
+            }
+          ],
+          "except": "<id-2>"
+        }
+      ]
+    }
+  ]
+}

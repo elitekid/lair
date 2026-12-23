@@ -1,0 +1,2150 @@
+{
+  "steps": [
+    {
+      "step": "boot-big",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-39>",
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "turnCount": 30,
+          "firstTurn": "<id-5>",
+          "lastTurn": "<id-34>",
+          "lastStatus": "unknown",
+          "lastReplyLength": 1330,
+          "lastResolved": false,
+          "seen": true
+        },
+        "olderTurns": {
+          "count": 4,
+          "files": false
+        },
+        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "summary": {
+          "title": "New chat",
+          "pinned": false,
+          "folderId": null,
+          "unread": null,
+          "status": "unknown",
+          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+        }
+      }
+    },
+    {
+      "step": "boot-small",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-40>",
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "turnCount": 3,
+          "firstTurn": "<id-35>",
+          "lastTurn": "<id-37>",
+          "lastStatus": "completed",
+          "lastReplyLength": 90,
+          "lastResolved": false,
+          "seen": true
+        },
+        "olderTurns": null,
+        "sessionLockReason": null,
+        "summary": {
+          "title": "New chat",
+          "pinned": false,
+          "folderId": null,
+          "unread": null,
+          "status": "completed",
+          "lockedReason": null
+        }
+      }
+    },
+    {
+      "step": "boot.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "boot.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "rename-big",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-39>",
+        "title": "이름 바꾼 큰 대화"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": null,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": false,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+          }
+        }
+      }
+    },
+    {
+      "step": "rename-big.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": null,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "rename-big.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "pin-big-on",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-39>",
+        "pinned": true
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+          }
+        }
+      }
+    },
+    {
+      "step": "pin-big-on.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "pin-big-on.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": null,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "pin-small-on",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-40>",
+        "pinned": true
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-40>",
+            "title": "New chat",
+            "customTitle": null,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 3,
+            "firstTurn": "<id-35>",
+            "lastTurn": "<id-37>",
+            "lastStatus": "completed",
+            "lastReplyLength": 90,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": null,
+          "sessionLockReason": null,
+          "summary": {
+            "title": "New chat",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "completed",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "pin-small-off",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-40>",
+        "pinned": false
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-40>",
+            "title": "New chat",
+            "customTitle": null,
+            "pinned": false,
+            "folderId": null,
+            "turnCount": 3,
+            "firstTurn": "<id-35>",
+            "lastTurn": "<id-37>",
+            "lastStatus": "completed",
+            "lastReplyLength": 90,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": null,
+          "sessionLockReason": null,
+          "summary": {
+            "title": "New chat",
+            "pinned": false,
+            "folderId": null,
+            "unread": null,
+            "status": "completed",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "pin-small.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "pin-small.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "move-big-to-folder",
+      "request": {
+        "kind": "move-session-folder",
+        "sessionId": "<id-39>",
+        "folderId": "<id-41>"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": "<id-41>",
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": "<id-41>",
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+          }
+        }
+      }
+    },
+    {
+      "step": "move-big-to-folder.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": "<id-41>",
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "move-big-to-folder.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "move-big-to-none",
+      "request": {
+        "kind": "move-session-folder",
+        "sessionId": "<id-39>",
+        "folderId": null
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+          }
+        }
+      }
+    },
+    {
+      "step": "move-big-to-none.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1654:unknown:same"
+        ]
+      }
+    },
+    {
+      "step": "move-big-to-none.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "rename-temporary",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-42>",
+        "title": "임시 대화 이름"
+      },
+      "response": {
+        "error": "임시 대화에서는 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.temporaryUnavailable"
+        }
+      }
+    },
+    {
+      "step": "pin-temporary",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-42>",
+        "pinned": true
+      },
+      "response": {
+        "error": "임시 대화에서는 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.temporaryUnavailable"
+        }
+      }
+    },
+    {
+      "step": "move-temporary-to-folder",
+      "request": {
+        "kind": "move-session-folder",
+        "sessionId": "<id-42>",
+        "folderId": "<id-41>"
+      },
+      "response": {
+        "error": "임시 대화에서는 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.temporaryUnavailable"
+        }
+      }
+    },
+    {
+      "step": "temporary.stored",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-42>"
+      },
+      "response": {
+        "sessions": 0,
+        "turns": 0
+      }
+    },
+    {
+      "step": "resolve-unknown-big",
+      "request": {
+        "kind": "resolve-unknown",
+        "sessionId": "<id-39>",
+        "turnId": "<id-34>"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": true,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": null,
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "resolve-unknown-big.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "resolve-unknown-big.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "resolve-unknown-big-again",
+      "request": {
+        "kind": "resolve-unknown",
+        "sessionId": "<id-39>",
+        "turnId": "<id-34>"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": true,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": null,
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "resolve-unknown-big-again.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "resolve-unknown-big-again.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "failure-armed.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "failure-armed.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-blocked",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-39>",
+        "title": "막힌 이름"
+      },
+      "response": {
+        "error": "i8 저장 막힘",
+        "code": "ERR_SQLITE_ERROR",
+        "i18n": null
+      }
+    },
+    {
+      "step": "snapshot-after-blocked",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "이름 바꾼 큰 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": true,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": null,
+          "summary": {
+            "title": "이름 바꾼 큰 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "rename-big-blocked.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-blocked.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-turns-blocked",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-39>",
+        "title": "요청 행이 막힌 이름"
+      },
+      "response": {
+        "error": "i8 요청 행 막힘",
+        "code": "ERR_SQLITE_ERROR",
+        "i18n": null
+      }
+    },
+    {
+      "step": "rename-big-turns-blocked.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "이름 바꾼 큰 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:419:completed:same:probe",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:700:completed:same:probe",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1580:completed:same:probe",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-turns-blocked.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-after-trigger",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-39>",
+        "title": "트리거를 지운 뒤 이름"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "트리거를 지운 뒤 이름",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-5>",
+            "lastTurn": "<id-34>",
+            "lastStatus": "unknown",
+            "lastReplyLength": 1330,
+            "lastResolved": true,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 4,
+            "files": false
+          },
+          "sessionLockReason": null,
+          "summary": {
+            "title": "트리거를 지운 뒤 이름",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "unknown",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "rename-big-after-trigger.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "rename-big-after-trigger.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "pin-small-after-trigger",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-40>",
+        "pinned": true
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-40>",
+            "title": "New chat",
+            "customTitle": null,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 3,
+            "firstTurn": "<id-35>",
+            "lastTurn": "<id-37>",
+            "lastStatus": "completed",
+            "lastReplyLength": 90,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": null,
+          "sessionLockReason": null,
+          "summary": {
+            "title": "New chat",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "completed",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "pin-small-after-trigger.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "pin-small-after-trigger.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "closed-1.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:487:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same",
+          "33:<id-34>:1701:unknown:same:resolved"
+        ]
+      }
+    },
+    {
+      "step": "closed-1.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:339:completed:same:probe",
+          "2:<id-37>:492:completed:same:steer=unknown"
+        ]
+      }
+    },
+    {
+      "step": "reopen-big",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-39>",
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "turnCount": 30,
+          "firstTurn": "<id-5>",
+          "lastTurn": "<id-34>",
+          "lastStatus": "unknown",
+          "lastReplyLength": 1330,
+          "lastResolved": true,
+          "seen": true
+        },
+        "olderTurns": {
+          "count": 4,
+          "files": false
+        },
+        "sessionLockReason": null,
+        "summary": {
+          "title": "트리거를 지운 뒤 이름",
+          "pinned": true,
+          "folderId": null,
+          "unread": null,
+          "status": "unknown",
+          "lockedReason": null
+        }
+      }
+    },
+    {
+      "step": "reopen-small",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-40>",
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "turnCount": 3,
+          "firstTurn": "<id-35>",
+          "lastTurn": "<id-37>",
+          "lastStatus": "completed",
+          "lastReplyLength": 90,
+          "lastResolved": false,
+          "seen": true
+        },
+        "olderTurns": null,
+        "sessionLockReason": null,
+        "summary": {
+          "title": "New chat",
+          "pinned": true,
+          "folderId": null,
+          "unread": null,
+          "status": "completed",
+          "lockedReason": null
+        }
+      }
+    },
+    {
+      "step": "edited.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:281:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1088:completed:same",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "edited.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:287:completed:same",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown",
+          "3:<id-38>:407:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "edited-big",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-39>",
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "turnCount": 30,
+          "firstTurn": "<id-4>",
+          "lastTurn": "<id-33>",
+          "lastStatus": "completed",
+          "lastReplyLength": 1290,
+          "lastResolved": false,
+          "seen": true
+        },
+        "olderTurns": {
+          "count": 3,
+          "files": false
+        },
+        "sessionLockReason": null,
+        "summary": {
+          "title": "트리거를 지운 뒤 이름",
+          "pinned": true,
+          "folderId": null,
+          "unread": null,
+          "status": "completed",
+          "lockedReason": null
+        }
+      }
+    },
+    {
+      "step": "edited-small",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "session": {
+          "id": "<id-40>",
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "turnCount": 4,
+          "firstTurn": "<id-35>",
+          "lastTurn": "<id-38>",
+          "lastStatus": "completed",
+          "lastReplyLength": 130,
+          "lastResolved": false,
+          "seen": true
+        },
+        "olderTurns": null,
+        "sessionLockReason": null,
+        "summary": {
+          "title": "New chat",
+          "pinned": true,
+          "folderId": null,
+          "unread": null,
+          "status": "completed",
+          "lockedReason": null
+        }
+      }
+    },
+    {
+      "step": "pin-big-off-after-edit",
+      "request": {
+        "kind": "set-session-pinned",
+        "sessionId": "<id-39>",
+        "pinned": false
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-39>",
+            "title": "트리거를 지운 뒤 이름",
+            "customTitle": true,
+            "pinned": false,
+            "folderId": null,
+            "turnCount": 30,
+            "firstTurn": "<id-4>",
+            "lastTurn": "<id-33>",
+            "lastStatus": "completed",
+            "lastReplyLength": 1290,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": {
+            "count": 3,
+            "files": false
+          },
+          "sessionLockReason": null,
+          "summary": {
+            "title": "트리거를 지운 뒤 이름",
+            "pinned": false,
+            "folderId": null,
+            "unread": null,
+            "status": "completed",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "pin-big-off-after-edit.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:281:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1100:completed:same:probe",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "pin-big-off-after-edit.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "New chat",
+          "customTitle": null,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:299:completed:same:probe",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown",
+          "3:<id-38>:407:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "rename-small-after-edit",
+      "request": {
+        "kind": "rename-session",
+        "sessionId": "<id-40>",
+        "title": "고친 뒤 작은 대화"
+      },
+      "response": {
+        "ok": true,
+        "view": {
+          "session": {
+            "id": "<id-40>",
+            "title": "고친 뒤 작은 대화",
+            "customTitle": true,
+            "pinned": true,
+            "folderId": null,
+            "turnCount": 4,
+            "firstTurn": "<id-35>",
+            "lastTurn": "<id-38>",
+            "lastStatus": "completed",
+            "lastReplyLength": 130,
+            "lastResolved": false,
+            "seen": true
+          },
+          "olderTurns": null,
+          "sessionLockReason": null,
+          "summary": {
+            "title": "고친 뒤 작은 대화",
+            "pinned": true,
+            "folderId": null,
+            "unread": null,
+            "status": "completed",
+            "lockedReason": null
+          }
+        }
+      }
+    },
+    {
+      "step": "rename-small-after-edit.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:281:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1100:completed:same:probe",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "rename-small-after-edit.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "고친 뒤 작은 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:299:completed:same:probe",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown",
+          "3:<id-38>:407:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "closed-2.stored-big",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-39>"
+      },
+      "response": {
+        "head": {
+          "title": "트리거를 지운 뒤 이름",
+          "customTitle": true,
+          "pinned": false,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-1>:287:completed:same",
+          "1:<id-2>:327:completed:same",
+          "2:<id-3>:367:completed:same",
+          "3:<id-4>:407:completed:same",
+          "4:<id-5>:447:completed:same",
+          "5:<id-6>:281:completed:same",
+          "6:<id-7>:527:completed:same",
+          "7:<id-8>:567:completed:same",
+          "8:<id-9>:607:completed:same",
+          "9:<id-10>:647:completed:same",
+          "10:<id-11>:688:completed:same",
+          "11:<id-12>:728:completed:same",
+          "12:<id-13>:768:completed:same",
+          "13:<id-14>:808:completed:same",
+          "14:<id-15>:848:completed:same",
+          "15:<id-16>:888:completed:same",
+          "16:<id-17>:928:completed:same",
+          "17:<id-18>:968:completed:same",
+          "18:<id-19>:1008:completed:same",
+          "19:<id-20>:1048:completed:same",
+          "20:<id-21>:1100:completed:same:probe",
+          "21:<id-22>:1128:completed:same",
+          "22:<id-23>:1168:completed:same",
+          "23:<id-24>:1208:completed:same",
+          "24:<id-25>:1248:completed:same",
+          "25:<id-26>:1288:completed:same",
+          "26:<id-27>:1328:completed:same",
+          "27:<id-28>:1368:completed:same",
+          "28:<id-29>:1408:completed:same",
+          "29:<id-30>:1448:completed:same",
+          "30:<id-31>:1488:completed:same",
+          "31:<id-32>:1528:completed:same",
+          "32:<id-33>:1568:completed:same"
+        ]
+      }
+    },
+    {
+      "step": "closed-2.stored-small",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-40>"
+      },
+      "response": {
+        "head": {
+          "title": "고친 뒤 작은 대화",
+          "customTitle": true,
+          "pinned": true,
+          "folderId": null,
+          "seen": true,
+          "hasTurnsKey": false
+        },
+        "turns": [
+          "0:<id-35>:299:completed:same:probe",
+          "1:<id-36>:327:completed:same",
+          "2:<id-37>:492:completed:same:steer=unknown",
+          "3:<id-38>:407:completed:same"
+        ]
+      }
+    }
+  ]
+}

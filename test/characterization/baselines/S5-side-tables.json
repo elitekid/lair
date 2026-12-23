@@ -1,0 +1,635 @@
+{
+  "steps": [
+    {
+      "request": {
+        "kind": "create-tag",
+        "name": "조사",
+        "color": "moss",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "tags": [
+          {
+            "id": "<id-2>",
+            "color": "moss",
+            "name": "조사"
+          }
+        ],
+        "tagId": "<id-2>",
+        "notifications": {
+          "os": true
+        },
+        "consent": false,
+        "defaults": {
+          "engine": "codex",
+          "model": "gpt-6-astra",
+          "models": {
+            "codex": "gpt-6-astra",
+            "claude": "default",
+            "agy": "default",
+            "grok": "default",
+            "opencode": "default",
+            "kiro": "default",
+            "qwen": "default",
+            "gemini": "gemini-2.5-flash",
+            "copilot": "default",
+            "cursor": "auto"
+          },
+          "saved": false,
+          "accounts": {},
+          "approval": "full"
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "pane-sets-save",
+        "upsert": [
+          {
+            "id": "set-1",
+            "name": "첫 배치",
+            "layout": {
+              "tree": {
+                "type": "leaf",
+                "paneId": "one"
+              },
+              "panes": {
+                "one": {
+                  "id": "one",
+                  "sessionId": "<id-1>"
+                }
+              },
+              "focusedPaneId": "one"
+            },
+            "manual": true
+          }
+        ]
+      },
+      "response": {
+        "sets": [
+          {
+            "id": "set-1",
+            "name": "첫 배치",
+            "layout": {
+              "tree": {
+                "type": "leaf",
+                "paneId": "one"
+              },
+              "panes": {
+                "one": {
+                  "id": "one",
+                  "sessionId": "<id-1>"
+                }
+              },
+              "focusedPaneId": "one"
+            },
+            "manual": true
+          }
+        ],
+        "revision": "<revision>",
+        "overflow": [],
+        "partial": false
+      }
+    },
+    {
+      "request": {
+        "kind": "reply-summary-settings-set",
+        "models": {
+          "codex": "char-model"
+        }
+      },
+      "response": {
+        "models": {
+          "codex": "char-model"
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "workspace"
+      },
+      "response": {
+        "tags": [
+          {
+            "id": "<id-2>",
+            "color": "moss",
+            "name": "조사"
+          }
+        ],
+        "tagId": "<id-2>",
+        "notifications": {
+          "os": true
+        },
+        "consent": false,
+        "defaults": {
+          "engine": "codex",
+          "model": "gpt-6-astra",
+          "models": {
+            "codex": "gpt-6-astra",
+            "claude": "default",
+            "agy": "default",
+            "grok": "default",
+            "opencode": "default",
+            "kiro": "default",
+            "qwen": "default",
+            "gemini": "gemini-2.5-flash",
+            "copilot": "default",
+            "cursor": "auto"
+          },
+          "saved": true,
+          "accounts": {},
+          "approval": "workspace"
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "set-session-approval",
+        "sessionId": "<id-1>",
+        "approval": "ask"
+      },
+      "response": {
+        "tags": [
+          {
+            "id": "<id-2>",
+            "color": "moss",
+            "name": "조사"
+          }
+        ],
+        "tagId": "<id-2>",
+        "approvalOverride": "ask",
+        "notifications": {
+          "os": true
+        },
+        "consent": false,
+        "defaults": {
+          "engine": "codex",
+          "model": "gpt-6-astra",
+          "models": {
+            "codex": "gpt-6-astra",
+            "claude": "default",
+            "agy": "default",
+            "grok": "default",
+            "opencode": "default",
+            "kiro": "default",
+            "qwen": "default",
+            "gemini": "gemini-2.5-flash",
+            "copilot": "default",
+            "cursor": "auto"
+          },
+          "saved": true,
+          "accounts": {},
+          "approval": "workspace"
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "set-notifications",
+        "os": false
+      },
+      "response": {
+        "tags": [
+          {
+            "id": "<id-2>",
+            "color": "moss",
+            "name": "조사"
+          }
+        ],
+        "tagId": "<id-2>",
+        "approvalOverride": "ask",
+        "notifications": {
+          "os": false
+        },
+        "consent": false,
+        "defaults": {
+          "engine": "codex",
+          "model": "gpt-6-astra",
+          "models": {
+            "codex": "gpt-6-astra",
+            "claude": "default",
+            "agy": "default",
+            "grok": "default",
+            "opencode": "default",
+            "kiro": "default",
+            "qwen": "default",
+            "gemini": "gemini-2.5-flash",
+            "copilot": "default",
+            "cursor": "auto"
+          },
+          "saved": true,
+          "accounts": {},
+          "approval": "workspace"
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "add",
+          "scope": "global",
+          "text": "짧은 문장으로 답해 줘"
+        }
+      },
+      "response": {
+        "ok": true,
+        "kind": "changed",
+        "memory": {
+          "id": "<id-3>",
+          "scope": "global",
+          "text": "짧은 문장으로 답해 줘",
+          "rev": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "how": "manual",
+          "expired": false
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "expire",
+          "id": "<id-3>",
+          "rev": 1
+        }
+      },
+      "response": {
+        "ok": true,
+        "kind": "changed",
+        "memory": {
+          "id": "<id-3>",
+          "scope": "global",
+          "text": "짧은 문장으로 답해 줘",
+          "rev": 2,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "how": "manual",
+          "expiresAt": "<t>",
+          "expired": true
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "schedule-save",
+        "requestId": "<id-4>",
+        "schedule": {
+          "name": "점검",
+          "prompt": "점검해 줘",
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "repeat": {
+            "kind": "once",
+            "at": "<t>"
+          }
+        }
+      },
+      "response": [
+        {
+          "name": "점검",
+          "prompt": "점검해 줘",
+          "repeat": {
+            "kind": "once",
+            "at": "<t>"
+          },
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "id": "<id-5>",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "runs": [],
+          "nextAt": "<t>",
+          "saveRequestId": "<id-4>",
+          "running": false
+        }
+      ]
+    },
+    {
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "같은 제목\n수신할 본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "id": "<id-6>",
+        "title": "같은 제목",
+        "body": "같은 제목\n수신할 본문",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "revision": 1,
+        "size": 12
+      }
+    },
+    {
+      "request": {
+        "kind": "note-save",
+        "id": "<id-6>",
+        "body": "같은 제목\n되살릴 본문",
+        "expectedRevision": 1
+      },
+      "response": {
+        "id": "<id-6>",
+        "title": "같은 제목",
+        "body": "같은 제목\n되살릴 본문",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "revision": 2,
+        "size": 12
+      }
+    },
+    {
+      "request": {
+        "kind": "transfer-inspect",
+        "packageId": "<id-7>"
+      },
+      "response": [
+        {
+          "key": "note:<id-6>",
+          "state": "same-name",
+          "choices": [
+            "copy",
+            "skip",
+            "overwrite"
+          ]
+        }
+      ]
+    },
+    {
+      "request": {
+        "kind": "transfer-apply",
+        "packageId": "<id-7>",
+        "confirmed": true,
+        "choices": [
+          {
+            "key": "note:<id-6>",
+            "choice": "overwrite"
+          }
+        ]
+      },
+      "response": {
+        "packageId": "<id-7>",
+        "changes": {
+          "notes": [
+            {
+              "id": "<id-6>",
+              "title": "같은 제목",
+              "createdAt": "<t>",
+              "updatedAt": "<t>",
+              "revision": 3,
+              "size": 12
+            }
+          ],
+          "boards": []
+        },
+        "counts": {
+          "create": 0,
+          "copy": 0,
+          "skip": 0,
+          "overwrite": 1,
+          "append": 0
+        },
+        "items": [
+          {
+            "key": "note:<id-6>",
+            "choice": "overwrite",
+            "localId": "<id-6>"
+          }
+        ],
+        "undoId": "<id-8>"
+      }
+    }
+  ],
+  "rows": {
+    "app_settings": [
+      {
+        "id": 1,
+        "record": {
+          "localProviders": null,
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
+          },
+          "osNotifications": false,
+          "newChat": {
+            "engine": "codex",
+            "models": {},
+            "approval": "workspace"
+          },
+          "folderRootHistory": [
+            "<root>/home/LairWork"
+          ],
+          "tags": [
+            {
+              "id": "<id-2>",
+              "color": "moss",
+              "name": "조사"
+            }
+          ],
+          "releaseNotes": {
+            "seen": ""
+          }
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "id": "<id-1>",
+        "record": {
+          "id": "<id-1>",
+          "title": "New chat",
+          "projectPath": "<root>/work/proj",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "seenAt": "<t>",
+          "instructionLanguage": "en",
+          "tagId": "<id-2>",
+          "approvalOverride": "ask"
+        }
+      }
+    ],
+    "pane_sets": [
+      {
+        "id": "set-1",
+        "position": 0,
+        "record": {
+          "id": "set-1",
+          "name": "첫 배치",
+          "layout": {
+            "tree": {
+              "type": "leaf",
+              "paneId": "one"
+            },
+            "panes": {
+              "one": {
+                "id": "one",
+                "sessionId": "<id-1>"
+              }
+            },
+            "focusedPaneId": "one"
+          },
+          "manual": true
+        },
+        "updated_at": "<t>"
+      }
+    ],
+    "reply_summary_settings": [
+      {
+        "id": 1,
+        "record": {
+          "models": {
+            "codex": "char-model"
+          }
+        }
+      }
+    ],
+    "reply_summaries": [
+      {
+        "id": "<id-9>",
+        "session_id": "<id-1>",
+        "turn_id": "<id-10>",
+        "scope": "reply",
+        "target_hash": "742d30ea0325134f73c700ebc38495d2b99780ba284437edfacf3cefe75aafd4",
+        "quote": null,
+        "text": "저장된 요약",
+        "engine": "codex",
+        "model": "char-model",
+        "created_at": "<t>"
+      }
+    ],
+    "common_memories": [
+      {
+        "seq": 1,
+        "id": "<id-3>",
+        "scope": "global",
+        "project_id": null,
+        "text": "짧은 문장으로 답해 줘",
+        "rev": 2,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "how": "manual",
+        "source_session_id": null,
+        "source_turn_id": null,
+        "session_id": null,
+        "expires_at": "<t>"
+      }
+    ],
+    "common_memory_log": [
+      {
+        "seq": 1,
+        "memory_id": "<id-3>",
+        "rev": 1,
+        "action": "add",
+        "how": "manual",
+        "scope": "global",
+        "project_id": null,
+        "text": "짧은 문장으로 답해 줘",
+        "source_session_id": null,
+        "source_turn_id": null,
+        "at": "<t>",
+        "session_id": null,
+        "expires_at": null
+      },
+      {
+        "seq": 2,
+        "memory_id": "<id-3>",
+        "rev": 2,
+        "action": "edit",
+        "how": "manual",
+        "scope": "global",
+        "project_id": null,
+        "text": "짧은 문장으로 답해 줘",
+        "source_session_id": null,
+        "source_turn_id": null,
+        "at": "<t>",
+        "session_id": null,
+        "expires_at": "<t>"
+      }
+    ],
+    "schedules": [
+      {
+        "id": "<id-5>",
+        "record": {
+          "name": "점검",
+          "prompt": "점검해 줘",
+          "repeat": {
+            "kind": "once",
+            "at": "<t>"
+          },
+          "engine": "codex",
+          "model": "gpt-char-model",
+          "projectPath": "<root>/work/proj",
+          "id": "<id-5>",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "runs": [],
+          "nextAt": "<t>",
+          "saveRequestId": "<id-4>"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "<id-11>",
+        "at": "<t>",
+        "actor": "{\"kind\":\"person\",\"via\":\"window\"}",
+        "action": "schedule-save",
+        "target": "<id-5>",
+        "detail": "{\"repeatKind\":\"once\",\"hasPrecheck\":false}",
+        "result": "done",
+        "effect_key": "[\"schedule-save\",\"<id-5>\",\"<id-4>\"]"
+      }
+    ],
+    "auto_runs": [],
+    "auto_gaps": [],
+    "notes": [
+      {
+        "id": "<id-6>",
+        "title": "같은 제목",
+        "body": "같은 제목\n수신할 본문",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 3
+      }
+    ],
+    "transfer_origins": [
+      {
+        "local_kind": "note",
+        "local_id": "<id-6>",
+        "source_computer": "<id-12>",
+        "source_id": "<id-6>",
+        "source_updated_at": "<t>",
+        "sent_at": "<t>",
+        "received_at": "<t>"
+      }
+    ],
+    "transfer_undo": [
+      {
+        "undo_id": "<id-8>",
+        "local_kind": "note",
+        "local_id": "<id-6>",
+        "record": {
+          "row": {
+            "id": "<id-6>",
+            "title": "같은 제목",
+            "body": "같은 제목\n되살릴 본문",
+            "created_at": "<t>",
+            "updated_at": "<t>",
+            "revision": 2
+          },
+          "origin": null
+        },
+        "created_at": "<t>"
+      }
+    ]
+  }
+}

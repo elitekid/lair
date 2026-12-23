@@ -1,0 +1,25 @@
+{
+  "looks": [
+    "lair",
+    "editor",
+    "card",
+    "minimal",
+    "wt",
+    "d2coding"
+  ],
+  "themes": [
+    "auto",
+    "app",
+    "vscode",
+    "tokyo",
+    "catppuccin",
+    "campbell",
+    "one",
+    "gruvbox",
+    "solarized",
+    "rosepine",
+    "dracula",
+    "nord",
+    "paper"
+  ]
+}

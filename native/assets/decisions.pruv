@@ -1,0 +1,1408 @@
+// Build-time tables for the renderer and desktop. Arguments run from the
+// most to the least significant bit. The host extracts facts before lookup,
+// then performs the indicated I/O or maps the result to a public error code.
+
+// logic/theme-values
+pub fn theme_import(taken: bool, numbered: bool) -> i64 {
+  if !taken { return 0; }
+  if numbered { return 1; }
+  return 2;
+}
+
+pub fn theme_channel(numeric: bool, low: bool, high: bool) -> i64 {
+  if numeric && !low && !high { return 1; }
+  return 0;
+}
+
+pub fn theme_list(empty: bool, large: bool) -> i64 {
+  if empty || large { return 0; }
+  return 1;
+}
+
+pub fn theme_name(empty: bool, large: bool, control: bool) -> i64 {
+  if empty || large || control { return 0; }
+  return 1;
+}
+
+pub fn theme_number(integer: bool, finite: bool, whole: bool, low: bool, high: bool) -> i64 {
+  if !finite || (integer && !whole) { return 0; }
+  if low || high { return 1; }
+  if integer { return 2; }
+  return 3;
+}
+
+pub fn theme_paint(parsed: bool, faint: bool) -> i64 {
+  if !parsed { return 0; }
+  if faint { return 1; }
+  return 2;
+}
+
+pub fn theme_font(local: bool, valid: bool, file: bool, found: bool) -> i64 {
+  if local { if valid { return 1; }
+  return 0; }
+  if !file { return 0; }
+  if !found { return 2; }
+  return 3;
+}
+
+// Source image, video, window opacity limit.
+pub fn theme_area(target: bool, window: bool) -> i64 {
+  if target { return 1; }
+  if window { return 6; }
+  return 0;
+}
+
+pub fn theme_position(many: bool, known: bool, vertical: bool, edge: bool) -> i64 {
+  if !many || !known { return 0; }
+  if vertical { return 1; }
+  if edge { return 2; }
+  return 3;
+}
+
+pub fn theme_identity(known: bool, expected: bool, same: bool, named: bool, revision: bool) -> i64 {
+  if !known || (expected && !same) || !named || !revision { return 0; }
+  return 1;
+}
+
+pub fn theme_font_info(key: bool, file: bool, notice: bool, family: bool, fields: bool) -> i64 {
+  if key && file && notice && family && fields { return 1; }
+  return 0;
+}
+
+pub fn theme_icons(file: bool, count: bool, sources: bool) -> i64 {
+  if file && count && sources { return 1; }
+  return 0;
+}
+
+pub fn theme_video_head(mp4: bool, webm: bool) -> i64 {
+  if mp4 { return 1; }
+  if webm { return 2; }
+  return 0;
+}
+
+pub fn theme_text(bounded: bool, px: bool, suffix: bool) -> i64 {
+  if !bounded { return 0; }
+  if px && suffix { return 2; }
+  return 1;
+}
+
+pub fn theme_rgb(comma: bool, slash: bool, extra: bool, three: bool, four: bool) -> i64 {
+  if extra { return 0; }
+  if comma { if slash { return 0; }
+  if four { return 2; } }
+  if !three { return 0; }
+  if slash { return 2; }
+  return 1;
+}
+
+pub fn theme_range(image: bool, video: bool, valid: bool) -> i64 {
+  if image && !video && valid { return 1; }
+  return 0;
+}
+
+pub fn theme_key(known: bool, common: bool, wanted: bool) -> i64 {
+  if !known || common != wanted { return 0; }
+  return 1;
+}
+
+// desktop/theme/package
+pub fn package_whole(parsed: bool, missing: bool) -> i64 {
+  if parsed && !missing { return 1; }
+  return 0;
+}
+
+pub fn package_integrity(size: bool, crc: bool, listed: bool, hash: bool) -> i64 {
+  if size && crc && (!listed || hash) { return 1; }
+  return 0;
+}
+
+pub fn package_orphan(staged: bool, busy: bool, fresh: bool) -> i64 {
+  if staged || busy { return 0; }
+  if fresh { return 1; }
+  return 2;
+}
+
+pub fn staged_asset(present_before: bool, equal: bool) -> i64 {
+  if !present_before { return 1; }
+  if equal { return 2; }
+  return 0;
+}
+
+pub fn package_background(named: bool, valid: bool, window: bool, video: bool) -> i64 {
+  if !named { return 1; }
+  if !valid { return 0; }
+  if window && video { return 3; }
+  return 2;
+}
+
+pub fn package_image(ok: bool, valid: bool, large: bool, first: bool) -> i64 {
+  if !ok || !valid || large { return 0; }
+  if first { return 1; }
+  return 2;
+}
+
+pub fn package_video(length: bool, decoder: bool, format: bool) -> i64 {
+  if !length || !decoder { return 0; }
+  if !format { return 1; }
+  return 2;
+}
+
+pub fn package_scene(found: bool, size: bool, hash: bool) -> i64 {
+  if !found { return 0; }
+  if size && hash { return 1; }
+  return 2;
+}
+
+pub fn package_font(seen: bool, excess: bool) -> i64 {
+  if seen { return 2; }
+  if excess { return 0; }
+  return 1;
+}
+
+pub fn package_icon(present: bool, large: bool) -> i64 {
+  if !present { return 0; }
+  if large { return 1; }
+  return 2;
+}
+
+pub fn package_commit(ok: bool, warned: bool, count: bool, same: bool) -> i64 {
+  if ok && !warned && count && same { return 1; }
+  return 0;
+}
+
+pub fn package_export(uncertain: bool, conflict: bool, changed: bool) -> i64 {
+  if uncertain { return 1; }
+  if conflict || changed { return 2; }
+  return 0;
+}
+
+pub fn package_inspect(pending: bool, stopped: bool) -> i64 {
+  if pending && !stopped { return 1; }
+  return 0;
+}
+
+pub fn package_notice(found: bool, matches: bool) -> i64 {
+  if !found { return 0; }
+  if !matches { return 1; }
+  return 2;
+}
+
+pub fn package_loss(wanted: bool, listed: bool) -> i64 {
+  if wanted && listed { return 0; }
+  return 1;
+}
+
+pub fn package_part(available: bool, valid: bool) -> i64 {
+  if !available { return 0; }
+  if !valid { return 1; }
+  return 2;
+}
+
+// desktop/theme/store
+pub fn store_supply(incoming: bool, linked: bool, missing: bool) -> i64 {
+  if !incoming && !linked { return 0; }
+  if missing { return 2; }
+  return 1;
+}
+
+pub fn store_reshape(video: bool, fit: bool, position: bool, blur: bool) -> i64 {
+  if !video { return 0; }
+  if fit { return 1; }
+  if position { return 2; }
+  if blur { return 3; }
+  return 0;
+}
+
+pub fn store_membership(given: bool, builtin: bool, member: bool) -> i64 {
+  if !given || builtin || member { return 1; }
+  return 0;
+}
+
+pub fn store_change(changed: bool, viewer: bool) -> i64 {
+  if changed && !viewer { return 1; }
+  return 0;
+}
+
+pub fn store_limit(fonts: bool, theme: bool, total: bool) -> i64 {
+  if fonts { return 1; }
+  if theme { return 2; }
+  if total { return 3; }
+  return 0;
+}
+
+// History write, previous revision deletion and garbage collection (bit flags).
+pub fn store_history(previous: bool, retained: bool, grew: bool, orphan: bool) -> i64 {
+  if grew || orphan { if !previous { return 4; }
+  if retained { return 5; }
+  return 6; }
+  if !previous { return 0; }
+  if retained { return 1; }
+  return 2;
+}
+
+pub fn store_owner(explicit: bool, known: bool, active: bool, create: bool, full: bool) -> i64 {
+  if explicit && !known { return 0; }
+  if active { return 1; }
+  if !create { return 2; }
+  if full { return 3; }
+  return 4;
+}
+
+pub fn store_name(full: bool, named: bool, taken: bool) -> i64 {
+  if full { return 1; }
+  if !named { return 2; }
+  if taken { return 3; }
+  return 0;
+}
+
+// Light, dark and shared maps (bit flags).
+pub fn store_scheme(common: bool, light: bool, dark: bool) -> i64 {
+  if common { return 4; }
+  if light { return 1; }
+  if dark { return 2; }
+  return 3;
+}
+
+pub fn store_font(user: bool, source: bool, notice: bool, large: bool) -> i64 {
+  if !user && (!source || !notice) { return 0; }
+  if large { return 1; }
+  return 2;
+}
+
+pub fn store_font_drop(positive: bool, smaller: bool) -> i64 {
+  if positive && !smaller { return 1; }
+  return 0;
+}
+
+pub fn store_background(remove: bool, existing: bool, image: bool, valid: bool) -> i64 {
+  if remove { if existing { return 1; }
+  return 0; }
+  if !valid { return 0; }
+  if image { return 2; }
+  if existing { return 3; }
+  return 0;
+}
+
+pub fn store_video(remove: bool, video: bool, opacity: bool, active: bool) -> i64 {
+  if remove { if video || opacity { return 0; } } else { if !video && !opacity { return 0; } }
+  if !video && !active { return 1; }
+  return 2;
+}
+
+pub fn store_icons(data: bool, remove: bool, valid: bool) -> i64 {
+  if data == remove || !valid { return 0; }
+  if remove { return 1; }
+  return 2;
+}
+
+pub fn store_scene(remove: bool, data: bool, present_before: bool, layer: bool, same: bool) -> i64 {
+  if remove { if !present_before || data { return 0; }
+  return 1; }
+  if data { return 2; }
+  if !present_before || !layer { return 0; }
+  if same { return 3; }
+  return 4;
+}
+
+pub fn store_switch(known: bool, view: bool) -> i64 {
+  if !known { return 0; }
+  if view { return 1; }
+  return 2;
+}
+
+pub fn store_undo(found: bool, valid: bool) -> i64 {
+  if !found { return 0; }
+  if !valid { return 1; }
+  return 2;
+}
+
+pub fn store_planned(license: bool, source: bool, notice: bool) -> i64 {
+  if license && source && notice { return 1; }
+  return 0;
+}
+
+pub fn store_notice(known: bool, equal: bool, user: bool, mismatch: bool) -> i64 {
+  if known { if equal { return 1; }
+  return 0; }
+  if user && mismatch { return 0; }
+  return 1;
+}
+
+pub fn store_copy(failed: bool, found: bool, optional: bool) -> i64 {
+  if failed { return 0; }
+  if found { return 2; }
+  if optional { return 1; }
+  return 0;
+}
+
+pub fn store_removed(applied: bool, only_missing: bool, empty: bool) -> i64 {
+  if !applied { if only_missing { return 0; }
+  return 1; }
+  if empty { return 2; }
+  return 3;
+}
+
+pub fn store_viewer(viewer: bool, empty: bool, known: bool) -> i64 {
+  if viewer && (empty || known) { return 1; }
+  return 0;
+}
+
+pub fn store_install(view: bool, deleting: bool, selected: bool) -> i64 {
+  if deleting { if selected { return 0; }
+  return 1; }
+  if view { return 1; }
+  return 2;
+}
+
+pub fn store_add(some: bool, rejected: bool, unknown: bool, merge: bool, named: bool) -> i64 {
+  if !some { if rejected && unknown { return 1; }
+  return 0; }
+  if merge || named { return 3; }
+  return 2;
+}
+
+pub fn store_movie(incoming: bool, current: bool, remove: bool, lower: bool) -> i64 {
+  if !current && !incoming { return 0; }
+  if remove { return 1; }
+  if !incoming { return 2; }
+  if lower { return 3; }
+  return 4;
+}
+
+pub fn store_reset(all: bool, keys: bool, changed: bool) -> i64 {
+  if !all && !keys { return 0; }
+  if !changed { return 1; }
+  if all { return 2; }
+  return 3;
+}
+
+pub fn store_request(shape: bool, large: bool, light: bool, dark: bool, both: bool) -> i64 {
+  if !shape || large { return 0; }
+  if light || dark || both { return 1; }
+  return 0;
+}
+
+// desktop/update/manager
+pub fn update_check(ready: bool, failed: bool) -> i64 {
+  if ready { return 0; }
+  if failed { return 2; }
+  return 1;
+}
+
+pub fn update_claim(held: bool, active: bool, gone: bool) -> i64 {
+  if held || (active && !gone) { return 1; }
+  return 0;
+}
+
+pub fn update_access(configured: bool, busy: bool, applying: bool, locking: bool, enabled: bool) -> i64 {
+  if configured && !busy && !applying && !locking && enabled { return 1; }
+  return 0;
+}
+
+pub fn update_start(packaged: bool, release: bool, feed: bool, key: bool) -> i64 {
+  if !packaged { return 1; }
+  if !release { return 2; }
+  if !feed { return 3; }
+  if !key { return 4; }
+  return 0;
+}
+
+pub fn update_apply(error: bool, mac: bool, disabled: bool, windows: bool, publisher: bool, linux: bool, link: bool) -> i64 {
+  if error { return 0; }
+  if mac { return 1; }
+  if disabled { return 0; }
+  if (windows && publisher) || (linux && !link) { return 1; }
+  return 0;
+}
+
+pub fn update_owner(dev: bool, updated: bool, unknown: bool, from_ok: bool, to_ok: bool) -> i64 {
+  if dev { return 1; }
+  if updated || unknown { if to_ok { return 1; }
+  return 0; }
+  if from_ok { return 1; }
+  return 0;
+}
+
+pub fn update_boot(swapped: bool, launched: bool, matches: bool, released: bool, same: bool) -> i64 {
+  if (swapped || launched) && matches && (!released || same) { return 1; }
+  return 0;
+}
+
+// Stop, proceed, defer manual or defer automatic.
+pub fn update_wait(stop: bool, locked: bool, own: bool, busy: bool, automatic: bool, enabled: bool) -> i64 {
+  if stop || (own && busy) { return 0; }
+  if locked || own { return 1; }
+  if !automatic { return 2; }
+  if enabled { return 3; }
+  return 0;
+}
+
+pub fn update_retry(manual: bool, automatic: bool, stopped: bool) -> i64 {
+  if stopped { return 0; }
+  if manual { return 1; }
+  if automatic { return 2; }
+  return 0;
+}
+
+pub fn update_pick(found: bool, ready: bool, same_build: bool, same_release: bool) -> i64 {
+  if !found { return 0; }
+  if !ready { return 1; }
+  if same_build && same_release { return 2; }
+  return 3;
+}
+
+pub fn update_receive(link: bool, platform: bool, mac: bool, signed: bool) -> i64 {
+  if link { return 1; }
+  if !platform { return 0; }
+  if mac && !signed { return 2; }
+  return 3;
+}
+
+// Error, available, follow a newer release or ready to install.
+pub fn update_next(failed: bool, stopped: bool, newer: bool, full: bool, link: bool) -> i64
+  ensures 0 <= result && result <= 3
+{
+  if failed { if stopped { return 1; }
+  return 0; }
+  if newer { if full || stopped { return 1; }
+  return 2; }
+  if link { return 1; }
+  return 3;
+}
+
+pub fn update_clean(active: bool, fresh: bool, previous: bool, sibling: bool, named: bool) -> i64 {
+  if !active && !fresh && !previous && sibling && named { return 1; }
+  return 0;
+}
+
+pub fn update_cancel(manual: bool, automatic: bool, running: bool, waiting: bool) -> i64 {
+  if manual || automatic { if running { return 5; }
+  if waiting { return 6; }
+  return 4; }
+  if running { return 1; }
+  if waiting { return 2; }
+  return 0;
+}
+
+pub fn update_lock(ready: bool, same: bool, busy: bool, blocked: bool) -> i64 {
+  if ready && same && !busy && !blocked { return 1; }
+  return 0;
+}
+
+pub fn update_link(deb: bool, blocked: bool, release: bool, build: bool) -> i64 {
+  if deb { return 1; }
+  if blocked && release && build { return 2; }
+  return 0;
+}
+
+pub fn update_startup(started: bool, ours: bool, updated: bool) -> i64 {
+  if !started { return 0; }
+  if !ours { return 1; }
+  if updated { return 2; }
+  return 0;
+}
+
+pub fn update_newer(picked: bool, higher: bool) -> i64 {
+  if picked && higher { return 1; }
+  return 0;
+}
+
+pub fn update_mark(named: bool, current: bool, helper: bool, fresh: bool) -> i64 {
+  if !named || current { return 0; }
+  if helper { return 1; }
+  if fresh { return 0; }
+  return 2;
+}
+
+pub fn update_observer(started: bool, prepared: bool, done: bool) -> i64 {
+  if started && !prepared && !done { return 1; }
+  return 0;
+}
+
+pub fn update_outcome(started: bool, locked: bool, error: bool, saved: bool) -> i64 {
+  if started { return 0; }
+  if locked { return 1; }
+  if error { return 2; }
+  if saved { return 3; }
+  return 4;
+}
+
+pub fn update_publisher(win: bool, disabled: bool, disposed: bool, scheduled: bool, loaded: bool, pending: bool) -> i64 {
+  if !win || disabled || disposed { return 0; }
+  if !scheduled { return 1; }
+  if loaded || pending { return 0; }
+  return 2;
+}
+
+pub fn update_restore(carry: bool, mismatch: bool) -> i64 {
+  if mismatch { return 2; }
+  if carry { return 1; }
+  return 0;
+}
+
+pub fn update_name(empty: bool, dot: bool, parent: bool, invalid: bool) -> i64 {
+  if empty || dot || parent || invalid { return 0; }
+  return 1;
+}
+
+pub fn update_selected(present: bool, release: bool, build: bool) -> i64 {
+  if present && release && build { return 1; }
+  return 0;
+}
+
+// logic/update-why
+pub fn why_step(known: bool, nested: bool, supplied: bool, room: bool) -> i64 {
+  if !known || nested != supplied { return 0; }
+  if !nested { return 1; }
+  if room { return 2; }
+  return 0;
+}
+
+pub fn why_arg(reason: bool, own: bool, string_value: bool) -> i64 {
+  if reason { return 1; }
+  if own && string_value { return 2; }
+  return 0;
+}
+
+// Bit 0 check, bit 1 download, bit 2 apply, bit 3 show progress,
+// bit 4 show release, bit 5 a pre-apply check invalidates the prepared job.
+pub fn update_phase(phase: str) -> i64 {
+  if string_eq(phase,"off") { return 0; }
+  if string_eq(phase,"idle") { return 1; }
+  if string_eq(phase,"checking") { return 17; }
+  if string_eq(phase,"available") { return 51; }
+  if string_eq(phase,"error") { return 19; }
+  if string_eq(phase,"ready") { return 21; }
+  if string_eq(phase,"downloading") || string_eq(phase,"verifying") { return 24; }
+  return 16;
+}
+
+pub fn why_depth() -> i64 {
+  return 3;
+}
+
+// Follow-ups, verified retention (ms), collision attempts, helper timeouts (s).
+pub fn update_limit(name: str) -> i64 {
+  if string_eq(name,"MAX_FOLLOW_UPS") { return 3; }
+  if string_eq(name,"VERIFIED_KEEP_MS") { return 86400000; }
+  if string_eq(name,"MAX_FILE_NAMES") { return 1000; }
+  if string_eq(name,"WAIT_EXIT") { return 120; }
+  if string_eq(name,"HEALTH_TIMEOUT") { return 600; }
+  if string_eq(name,"OBSERVE") { return 60; }
+  return 0;
+}
+
+// Detached helpers. A uniform half of an action table commits the result
+// without reading any further files, marks or process state.
+pub fn helper_limit(name: str) -> i64 {
+  if string_eq(name,"handover") { return 25; }
+  if string_eq(name,"managed") { return 200; }
+  if string_eq(name,"grace") { return 20; }
+  if string_eq(name,"failExit") { return 60; }
+  if string_eq(name,"rollback") { return 30; }
+  if string_eq(name,"reason") { return 300; }
+  if string_eq(name,"display") { return 200; }
+  if string_eq(name,"startTolerance") { return 2; }
+  if string_eq(name,"claim") { return 10; }
+  if string_eq(name,"move") { return 5; }
+  if string_eq(name,"claimTries") { return 3; }
+  if string_eq(name,"lockRounds") { return 2; }
+  if string_eq(name,"interval") { return 200; }
+  if string_eq(name,"write") { return 3; }
+  return 0;
+}
+
+pub fn helper_stage(name: str) -> i64 {
+  if string_eq(name,"healthy") { return 1; }
+  if string_eq(name,"held") { return 6; }
+  if string_eq(name,"failed") { return 10; }
+  if string_eq(name,"rolled-back") { return 18; }
+  if string_eq(name,"helper-started") { return 32; }
+  if string_eq(name,"swapped") { return 64; }
+  if string_eq(name,"launched") { return 128; }
+  return 0;
+}
+
+pub fn helper_handoff(managed: bool, adopted: bool) -> i64 {
+  if managed && !adopted { return 1; }
+  return 0;
+}
+
+pub fn helper_mismatch(specified: bool, matches: bool) -> i64 {
+  if specified && !matches { return 1; }
+  return 0;
+}
+
+pub fn helper_missing(job: bool, install: bool, staged: bool, previous: bool, failed: bool) -> i64 {
+  if !job || !install || !staged || !previous || !failed { return 1; }
+  return 0;
+}
+
+pub fn helper_claim(terminal: bool, recorded: bool) -> i64 {
+  if terminal && recorded { return 1; }
+  return 0;
+}
+
+pub fn helper_reopen(failed: bool, launched: bool) -> i64 {
+  if !failed && !launched { return 1; }
+  return 0;
+}
+
+pub fn helper_recover(previous: bool, moving: bool) -> i64 {
+  if previous && moving { return 1; }
+  return 0;
+}
+
+pub fn helper_resume(staged: bool, moving: bool, moved: bool, swapped: bool, launched: bool) -> i64 {
+  if !staged && (moving || moved || swapped || launched) { return 1; }
+  return 0;
+}
+
+pub fn helper_exchange(exchanging: bool, moving: bool, moved: bool, same: bool) -> i64 {
+  if exchanging && !moving && !moved && same { return 1; }
+  return 0;
+}
+
+pub fn helper_swapped(swapped: bool, launched: bool) -> i64 {
+  if !swapped && !launched { return 1; }
+  return 0;
+}
+
+pub fn helper_park(staged: bool, previous: bool) -> i64 {
+  if staged && !previous { return 1; }
+  return 0;
+}
+
+pub fn helper_stale(stale: bool, previous: bool) -> i64 {
+  if stale && !previous { return 1; }
+  return 0;
+}
+
+pub fn helper_previous(present: bool, failed: bool) -> i64 {
+  if present && !failed { return 1; }
+  return 0;
+}
+
+pub fn helper_back_exchange(exchanging: bool, restored: bool, same: bool) -> i64 {
+  if exchanging && !restored && same { return 1; }
+  return 0;
+}
+
+pub fn helper_back_swap(cleared: bool, restored: bool, installed: bool, previous: bool, failed: bool) -> i64 {
+  if !cleared && !restored && installed && previous && !failed { return 1; }
+  return 0;
+}
+
+pub fn helper_stranded(replaced: bool, restored: bool) -> i64 {
+  if replaced && !restored { return 1; }
+  return 0;
+}
+
+pub fn helper_put_back(installed: bool, failed: bool) -> i64 {
+  if !installed && failed { return 1; }
+  return 0;
+}
+
+pub fn helper_clear(cleared: bool, failed: bool, installed: bool) -> i64 {
+  if !cleared && !failed && installed { return 1; }
+  return 0;
+}
+
+pub fn helper_restore(restored: bool, installed: bool) -> i64 {
+  if !restored && !installed { return 1; }
+  return 0;
+}
+
+pub fn helper_saved(key: bool, saved: bool) -> i64 {
+  if !key || !saved { return 1; }
+  return 0;
+}
+
+pub fn helper_missing_data(key: bool, saved: bool, current: bool, kept: bool) -> i64 {
+  if key && saved && helper_copy(current, kept) == 1 { return 1; }
+  return 0;
+}
+
+pub fn helper_data_skip(key: bool, saved: bool, current: bool) -> i64 {
+  if !key || !saved || !current { return 1; }
+  return 0;
+}
+
+pub fn helper_newer(current: bool, saved: bool, higher: bool) -> i64 {
+  if current && saved && higher { return 1; }
+  return 0;
+}
+
+pub fn helper_carry(carry: bool, folder: bool, sandbox: bool) -> i64 {
+  if carry && folder && !sandbox { return 1; }
+  return 0;
+}
+
+pub fn helper_sandbox(old: bool, staged: bool) -> i64 {
+  if !old && staged { return 1; }
+  return 0;
+}
+
+pub fn helper_aside(returned: bool, staged: bool) -> i64 {
+  if returned && !staged { return 1; }
+  return 0;
+}
+
+pub fn helper_ready(healthy: bool, failed: bool) -> i64 {
+  if healthy || failed { return 1; }
+  return 0;
+}
+
+pub fn helper_retry_launch(watching: bool, launched: bool, healthy: bool, failed: bool) -> i64 {
+  if watching && !launched && !healthy && !failed { return 1; }
+  return 0;
+}
+
+pub fn helper_health(mark: bool, job: bool, build: bool, start: bool) -> i64 {
+  if !mark || !job || !build || !start { return 1; }
+  return 0;
+}
+
+pub fn helper_watch(failed: bool, healthy: bool, running: bool, seen: bool, expired: bool) -> i64 {
+  if failed { return 1; }
+  if healthy { return 2; }
+  if running { return 3; }
+  if seen { return 4; }
+  if expired { return 5; }
+  return 0;
+}
+
+pub fn helper_observe(failed: bool, alive: bool) -> i64 {
+  if failed { return 1; }
+  if !alive { return 2; }
+  return 0;
+}
+
+pub fn helper_timeout(healthy: bool, running: bool) -> i64 {
+  if healthy { return 0; }
+  if running { return 1; }
+  return 2;
+}
+
+pub fn helper_version(updated: bool, reverted: bool) -> i64 {
+  if updated || reverted { return 1; }
+  return 0;
+}
+
+pub fn helper_write_stage(job: bool, same: bool) -> i64 {
+  if !job || !same { return 1; }
+  return 0;
+}
+
+pub fn helper_cleanup(present: bool, owned: bool) -> i64 {
+  if present && owned { return 1; }
+  return 0;
+}
+
+pub fn helper_clean_zip(present: bool, file: bool) -> i64 {
+  if present && file { return 1; }
+  return 0;
+}
+
+pub fn helper_uninstall(blank: bool, own: bool, executable: bool, command: bool) -> i64 {
+  if blank || !own || !executable || !command { return 1; }
+  return 0;
+}
+
+pub fn helper_publisher(installed: bool, staged: bool) -> i64 {
+  if !installed || !staged { return 1; }
+  return 0;
+}
+
+pub fn helper_key(empty: bool, colon: bool, absolute: bool, control: bool, nonascii: bool) -> i64 {
+  if empty || colon || absolute || control || nonascii { return 1; }
+  return 0;
+}
+
+pub fn helper_part(empty: bool, dot: bool, parent: bool) -> i64 {
+  if empty || dot || parent { return 1; }
+  return 0;
+}
+
+pub fn helper_digest(bad: bool, text: bool, valid: bool) -> i64 {
+  if bad || !text || !valid { return 1; }
+  return 0;
+}
+
+pub fn helper_folder(present: bool, directory: bool, link: bool) -> i64 {
+  if !present || !directory || link { return 1; }
+  return 0;
+}
+
+pub fn helper_files(present: bool, populated: bool) -> i64 {
+  if !present || !populated { return 1; }
+  return 0;
+}
+
+pub fn helper_file_hash(present: bool, same: bool) -> i64 {
+  if !present || !same { return 1; }
+  return 0;
+}
+
+pub fn helper_bridge(installed: bool, host: bool) -> i64 {
+  if installed && !host { return 1; }
+  return 0;
+}
+
+pub fn helper_host(installed: bool, host: bool) -> i64 {
+  if installed && host { return 1; }
+  return 0;
+}
+
+pub fn helper_process(resolved: bool, installed: bool, previous: bool) -> i64 {
+  if resolved && (installed || previous) { return 1; }
+  return 0;
+}
+
+pub fn helper_owner(missing: bool, alive: bool) -> i64 {
+  if missing || !alive { return 1; }
+  return 0;
+}
+
+pub fn registration_exec(old: bool, replacement: bool, prefix: bool) -> i64 {
+  if old && replacement && prefix { return 1; }
+  return 0;
+}
+
+pub fn registration_boundary(empty: bool, space: bool) -> i64 {
+  if empty || space { return 1; }
+  return 0;
+}
+
+pub fn registration_auto(own: bool, desktop: bool) -> i64 {
+  if own && desktop { return 1; }
+  return 0;
+}
+
+pub fn registration_value(present: bool, matched: bool) -> i64 {
+  if present && matched { return 1; }
+  return 0;
+}
+
+pub fn registration_type(plain: bool, expanded: bool) -> i64 {
+  if !plain && !expanded { return 1; }
+  return 0;
+}
+
+pub fn registration_entry(key: bool, name: bool) -> i64 {
+  if key && name { return 1; }
+  return 0;
+}
+
+pub fn registration_own(own: bool, icon: bool) -> i64 {
+  if own && icon { return 1; }
+  return 0;
+}
+
+pub fn registration_icon(indexed: bool, old: bool) -> i64 {
+  if indexed && old { return 1; }
+  return 0;
+}
+
+pub fn registration_backup(present: bool, same: bool) -> i64 {
+  if present && same { return 1; }
+  return 0;
+}
+
+pub fn registration_start(same: bool, applied: bool) -> i64 {
+  if same { return 1; }
+  if applied { return 2; }
+  return 0;
+}
+
+pub fn registration_change(changed: bool, handler: bool) -> i64 {
+  if !changed { return 1; }
+  if handler { return 2; }
+  return 0;
+}
+
+pub fn registration_record(entry: bool, name: bool, file: bool) -> i64 {
+  if !entry || !name || !file { return 1; }
+  return 0;
+}
+
+pub fn helper_manifest(present: bool, same: bool) -> i64 {
+  if !present || !same { return 1; }
+  return 0;
+}
+
+pub fn helper_finish(updated: bool, reverted: bool, held: bool) -> i64 {
+  if updated { return 1; }
+  if reverted { return 2; }
+  if held { return 3; }
+  return 0;
+}
+
+pub fn helper_claim_invalid(numeric: bool, integer: bool, positive: bool, started: bool) -> i64 {
+  if !numeric || !integer || !positive || !started { return 1; }
+  return 0;
+}
+
+pub fn helper_claim_owner(gone: bool, known: bool, same: bool) -> i64 {
+  if gone { return 1; }
+  if !known { return 0; }
+  if same { return 2; }
+  return 1;
+}
+
+pub fn helper_move_stop(source: bool, destination: bool) -> i64 {
+  if !source || destination { return 1; }
+  return 0;
+}
+
+pub fn helper_wait_owner(before: bool, alive: bool) -> i64 {
+  if before && alive { return 1; }
+  return 0;
+}
+
+pub fn helper_wait_pid(alive: bool, before: bool) -> i64 {
+  if alive && before { return 1; }
+  return 0;
+}
+
+pub fn helper_proceed(returning: bool, exchanged: bool, installed: bool, moved: bool) -> i64 {
+  if returning { return 1; }
+  if exchanged { return 2; }
+  if !installed { return 3; }
+  if moved { return 4; }
+  return 0;
+}
+
+pub fn helper_staged(keep: bool, owned: bool) -> i64 {
+  if !keep && owned { return 1; }
+  return 0;
+}
+
+pub fn helper_park_exchanged(previous: bool, staged: bool, exchanged: bool) -> i64 {
+  if !previous && staged && exchanged { return 1; }
+  return 0;
+}
+
+pub fn helper_bridge_path(installed: bool, include_previous: bool, previous: bool, inside: bool) -> i64 {
+  if installed || (include_previous && previous && inside) { return 1; }
+  return 0;
+}
+
+pub fn helper_launcher(automatic: bool, target: bool) -> i64 {
+  if automatic && target { return 1; }
+  return 0;
+}
+
+pub fn registration_item(entry: bool, file: bool) -> i64 {
+  if !entry || !file { return 1; }
+  return 0;
+}
+
+pub fn helper_park_after(staged: bool, previous: bool, exchanged: bool) -> i64 {
+  return helper_park_exchanged(previous, staged, exchanged);
+}
+
+pub fn helper_sandbox_target(previous: bool, moved: bool) -> i64 {
+  if previous { return 1; }
+  if moved { return 2; }
+  return 0;
+}
+
+pub fn helper_copy(current: bool, kept: bool) -> i64 {
+  if current { return 0; }
+  if kept { return 1; }
+  return 2;
+}
+
+// Desktop entry escaping, reserved bytes and rejected Exec tokens.
+pub fn registration_char(c: i64) -> i64 {
+  if c == 34 || c == 36 || c == 96 || c == 92 { return 1; }
+  if c == 37 { return 2; }
+  if c == 10 { return 3; }
+  if c == 13 { return 4; }
+  if c == 9 { return 5; }
+  if c == 11 || c == 12 || c == 32 || c == 39 || c == 60 || c == 62 || c == 126 || c == 124 || c == 38 || c == 59 || c == 42 || c == 63 || c == 35 || c == 40 || c == 41 { return 6; }
+  return 0;
+}
+
+// First reference to each asset, in revision order.
+pub fn measure_paths(paths: [String], first: i64) -> Vec<i64> ! alloc {
+  let mut seen: HashSet<ref str> = set_new::<ref str>();
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(paths)
+    invariant len(seen) <= i
+    invariant len(out) <= i
+  {
+    let added: bool = set_insert::<ref str>(inout seen,paths[i]);
+    if added && i >= first { out = vec_push::<i64>(move out,i); }
+  }
+  return move out;
+}
+
+// Indices missing from the size memo.
+pub fn measure_missing(sizes: [f64]) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(sizes)
+    invariant len(out) <= i
+  {
+    if sizes[i] < 0.0 { out = vec_push::<i64>(move out,i); }
+  }
+  return move out;
+}
+
+pub struct UsageSum { fonts: f64, total: f64, retry: Vec<i64>, memo: Vec<i64> }
+
+// Negative sizes are transient failures. Preserve stat completion order for retries.
+pub fn usage_sum(paths: [String], sizes: [f64], reads: [i64], previous: f64, bytes: f64) -> UsageSum ! alloc {
+  let mut fonts: f64 = previous;
+  let mut total: f64 = bytes;
+  let mut retry: Vec<i64> = vec_new::<i64>();
+  let mut memo: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(sizes)
+    invariant len(retry) <= i
+    invariant len(memo) <= i
+  {
+    if sizes[i] >= 0.0 {
+      total = total+sizes[i];
+      if i < len(paths) && part_at(paths[i],0,"fonts/") && !decision_suffix(paths[i],".license.txt") {
+        fonts = fonts+sizes[i];
+      }
+    }
+    if i >= len(reads) { continue; }
+    let k: i64 = reads[i];
+    if k < 0 || k >= len(sizes) { continue; }
+    if sizes[k] < 0.0 { retry = vec_push::<i64>(move retry,k); }
+    else { memo = vec_push::<i64>(move memo,k); }
+  }
+  return UsageSum { fonts: fonts, total: total, retry: move retry, memo: move memo };
+}
+
+// 0 fits, 1 fonts, 2 theme, 3 entire store.
+pub fn usage_limit(fonts: f64, total: f64, others: f64, font_max: f64, theme_max: f64, all_max: f64) -> i64 {
+  return store_limit(fonts > font_max,total > theme_max,others+total > all_max);
+}
+
+pub struct UsagePlan { code: i64, keep: i64, total: f64, retry: Vec<i64>, confirm: bool }
+
+// 0 commit, 1..3 reject, 4 remeasure affected revisions then reconsider.
+pub fn usage_plan(fonts: [f64], sizes: [f64], documents: [f64], pending: [i64], extra: f64, others: f64,
+                  font_max: f64, theme_max: f64, all_max: f64, confirm: bool, initial: bool) -> UsagePlan ! alloc {
+  let mut total: f64 = 0.0;
+  let mut used: f64 = 0.0;
+  let mut keep: i64 = 0;
+  let mut retained: f64 = 0.0;
+  let mut solo: i64 = 0;
+  let mut retry: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(sizes)
+    invariant len(retry) <= i
+  {
+    if i >= len(fonts) || i >= len(documents) || i >= len(pending) { break; }
+    used = used+fonts[i];
+    total = total+(sizes[i]+documents[i]);
+    let code: i64 = usage_limit(used,total+extra,others,font_max,theme_max,all_max);
+    if i == 0 { solo = code; }
+    if code == 0 { keep = i; retained = total; }
+    if pending[i] != 0 && i < len(sizes)-1 {
+      retry = vec_push::<i64>(move retry,i);
+    }
+  }
+  if keep < len(sizes)-1 && len(retry) > 0 {
+    return UsagePlan { code: 4, keep: len(sizes)-2, total: total, retry: move retry, confirm: len(sizes) > 2 };
+  }
+  if keep == len(sizes)-1 && (confirm || (initial && len(documents) > 1)) {
+    let last: i64 = len(sizes)-1;
+    if len(retry) < len(sizes) && last >= 0 && last < len(pending) && pending[last] != 0 {
+      retry = vec_push::<i64>(move retry,last);
+    }
+    if !initial && len(retry) > 0 { return UsagePlan { code: 4, keep: keep, total: total, retry: move retry, confirm: false }; }
+  }
+
+  return UsagePlan { code: solo, keep: keep, total: retained, retry: move retry, confirm: false };
+}
+
+// 0 reject, 1 accept absent notices, 2 compare bytes.
+pub fn notice_compare(license: str, source: str, requested: str, origin: str, left: bool, right: bool) -> i64 {
+  if store_planned(string_eq(license,requested),string_eq(source,origin),left == right) == 0 { return 0; }
+  if left { return 2; }
+  return 1;
+}
+
+// Called only when both notices exist and metadata agrees.
+pub fn notice_bytes(left: [u8], right: [u8]) -> bool {
+  if len(left) != len(right) { return false; }
+  for i in 0..len(left) {
+    if left[i] != right[i] { return false; }
+  }
+  return true;
+}
+
+// 0 reject, 1 no notice, 2 read text, 3 read and check pinned digest.
+pub fn font_note(known: bool, user: bool, source: bool, valid: bool, pinned: bool, legacy: bool) -> i64 {
+  if !known || !valid || (!user && !source) { return 0; }
+  if pinned { return 3; }
+  if !user || legacy { return 2; }
+  return 1;
+}
+
+// Only pinned notices require a digest comparison.
+pub fn notice_valid(policy: i64, text: bool, hash: str, pin: str) -> bool {
+  return policy == 1 || (text && (policy == 2 || (policy == 3 && string_eq(hash,pin))));
+}
+
+pub struct DownloadStart { offset: f64, remove: bool, receive: bool, cached: bool }
+
+// IncomingMessage exposes HTTP header bytes as Latin-1.
+fn header_text(s: str) -> ref str from(s) {
+  let mut a: i64 = 0;
+  let mut b: i64 = len(s);
+  while a < b
+    invariant 0 <= a && a <= b && b <= len(s)
+    decreases b-a
+  {
+    if s[a] == 32 || (9 <= s[a] && s[a] <= 13) { a = a+1; }
+    else if b-a >= 2 && part_at(s,a," ") { a = a+2; }
+    else { break; }
+  }
+  while b > a
+    invariant 0 <= a && a <= b && b <= len(s)
+    decreases b-a
+  {
+    if s[b-1] == 32 || (9 <= s[b-1] && s[b-1] <= 13) { b = b-1; }
+    else if b-a >= 2 && part_at(s,b-2," ") { b = b-2; }
+    else { break; }
+  }
+  if !is_char_boundary(s,a) || !is_char_boundary(s,b) { return s; }
+  return subview(s,a,b);
+}
+
+pub struct DownloadRange { start: f64, total: f64 }
+
+pub fn download_range(header: str) -> DownloadRange ! alloc {
+  let s: ref str = header_text(header);
+  let bad: DownloadRange = DownloadRange { start: -1.0, total: -1.0 };
+  if len(s) < 11 || !part_at(s,0,"bytes ") { return move bad; }
+  let mut field: i64 = 0;
+  let mut digits: bool = false;
+  let mut start: f64 = 0.0;
+  let mut total: f64 = 0.0;
+  // Only start and total are compared with safe-integer transfer sizes.
+  for i in 6..len(s) {
+    let c: i64 = s[i];
+    if digit(c) {
+      digits = true;
+      if field == 0 { start = start*10.0+f64(c-48); }
+      if field == 2 { total = total*10.0+f64(c-48); }
+    } else {
+      if !digits { return move bad; }
+      if field == 0 && c == 45 { field = 1; }
+      else if field == 1 && c == 47 { field = 2; }
+      else { return move bad; }
+      digits = false;
+    }
+  }
+  if field != 2 || !digits { return move bad; }
+  return DownloadRange { start: start, total: total };
+}
+
+pub fn download_length(headers: [String], offset: f64, total: f64) -> bool ! alloc {
+  if len(headers) == 0 { return true; }
+  let s: ref str = header_text(headers[0]);
+  if len(s) == 0 { return offset == total; }
+  // Number(text) also accepts unsigned hexadecimal, binary and octal.
+  if len(s) > 2 && s[0] == 48 {
+    let prefix: i64 = s[1];
+    let mut base: i64 = 0;
+    if prefix == 120 || prefix == 88 { base = 16; }
+    if prefix == 98 || prefix == 66 { base = 2; }
+    if prefix == 111 || prefix == 79 { base = 8; }
+    if base != 0 {
+      let mut value: f64 = 0.0;
+      for i in 2..len(s) {
+        let c: i64 = s[i];
+        let mut d: i64 = 16;
+        if digit(c) { d = c-48; }
+        else if 65 <= c && c <= 70 { d = c-55; }
+        else if 97 <= c && c <= 102 { d = c-87; }
+        if d >= base { return true; }
+        value = value*f64(base)+f64(d);
+      }
+      return !f64_is_finite(value) || offset+value == total;
+    }
+  }
+  let Some(n) = str_parse_f64(s) else { return true; };
+  return !f64_is_finite(n) || offset+n == total;
+}
+
+pub fn download_received(received: f64, bytes: f64, total: f64) -> f64 {
+  let next: f64 = received+bytes;
+  return if next > total { -1.0 } else { next };
+}
+
+fn message_at(s: str, at: i64, word: str) -> bool {
+  if at < 0 || at > len(s)-len(word) { return false; }
+  for i in 0..len(word) {
+    let c: i64 = s[at+i];
+    if c != word[i] && !(65 <= c && c <= 90 && c+32 == word[i]) { return false; }
+  }
+  return true;
+}
+
+pub fn download_disconnected(message: str) -> bool {
+  for i in 0..len(message) {
+    if message_at(message,i,"terminated") || message_at(message,i,"fetch failed")
+        || message_at(message,i,"aborted") || message_at(message,i,"socket hang up")
+        || message_at(message,i,"econnreset") || message_at(message,i,"econnrefused")
+        || message_at(message,i,"etimedout") || message_at(message,i,"enotfound")
+        || message_at(message,i,"premature close") { return true; }
+  }
+  return false;
+}
+
+// The core transfer owns range validation and may reset position on restart.
+pub fn download_start(existing: f64, position: f64, target: f64) -> DownloadStart {
+  return DownloadStart { offset: position, remove: existing != position, receive: position < target, cached: position == target };
+}
+
+pub struct WriteQueue { append: bool, capacity: i64, batch: i64, delay: i64 }
+
+// Pause at capacity until drain. Zero batch disables corking.
+pub fn write_queue(platform: str, offset: f64) -> WriteQueue {
+  let append: bool = offset != 0.0;
+  if string_eq(platform,"darwin") { return WriteQueue { append: append, capacity: 2097152, batch: 1048576, delay: 1 }; }
+  let capacity: i64 = if string_eq(platform,"linux") { 1048576 } else { if append { 524288 } else { 262144 } };
+  return WriteQueue { append: append, capacity: capacity, batch: 0, delay: 0 };
+}
+
+// 0 mismatch, 1 carry, 2 cancelled, 3 installed read failed, 4 staged read failed.
+pub fn sandbox_result(cancel: bool, installed: bool, staged: bool, current: str, fresh: str) -> i64 {
+  if cancel { return 2; }
+  if !installed { return 3; }
+  if !staged { return 4; }
+  if string_eq(current,fresh) { return 1; }
+  return 0;
+}
+
+// 0 next candidate, 1 reuse existing file, 2 read digest.
+pub fn link_match(size: f64, target: f64, hashed: bool, digest: str, expected: str) -> i64 {
+  if size != target { return 0; }
+  if !hashed { return 2; }
+  if string_eq(digest,expected) { return 1; }
+  return 0;
+}
+
+// 0 propagate, 1 taken, 2 exclusive copy, 3 clean failed copy.
+pub fn link_conflict(code: str, copying: bool) -> i64 {
+  if string_eq(code,"EEXIST") { return 1; }
+  if copying { return 3; }
+  if string_eq(code,"EXDEV") || string_eq(code,"EPERM") || string_eq(code,"ENOTSUP") || string_eq(code,"ENOSYS") { return 2; }
+  return 0;
+}
+
+pub struct LinkCandidate { index: i64, suffix: String }
+
+// -1 exhausted, 0 original, positive index with its parenthesized suffix.
+pub fn link_candidate(previous: i64) -> LinkCandidate ! alloc {
+  if previous >= update_limit("MAX_FILE_NAMES")-1 { return LinkCandidate { index: -1, suffix: string_from("") }; }
+  if previous < 0 { return LinkCandidate { index: 0, suffix: string_from("") }; }
+  let mut suffix: String = string_from(" (");
+  suffix = string_push_int(move suffix,previous+1);
+  suffix = string_push_str(move suffix,")");
+  return LinkCandidate { index: previous+1, suffix: move suffix };
+}
+
+// Compound archive suffix occupies seven UTF-16 units.
+pub fn link_extension(name: str, width: i64) -> i64 {
+  if decision_suffix(name,".tar.gz") { return 7; }
+  return width;
+}
+
+// 0 continue, 1 disposed, 2 cancelled, 3 locked.
+pub fn link_lock(disposed: bool, cancelled_wait: bool, held: bool) -> i64 {
+  if disposed { return 1; }
+  if cancelled_wait { return 2; }
+  if !held { return 3; }
+  return 0;
+}
+
+// 0 error, 1 available, 2 follow, 3 ready, 4 cancel before accepting feed, +8 forget saved file.
+pub fn download_outcome(failed: bool, stopped: bool, newer: bool, count: i64, link: bool) -> i64 {
+  if link && stopped && !failed { return 4; }
+  let action: i64 = update_next(failed,stopped,newer,count >= update_limit("MAX_FOLLOW_UPS"),link);
+  if link && newer && !failed { return 8+action; }
+  return action;
+}
+
+// First matching CIM row, or -1 if our process has disappeared.
+pub fn win_index(pids: [i64], pid: i64) -> i64 {
+  for i in 0..len(pids) { if pids[i] == pid { return i; } }
+  return -1;
+}
+
+// Installation paths include their trailing separator.
+pub fn win_inside(path: str, prefix: str) -> bool {
+  return part_at(path,0,prefix);
+}
+
+// Signed one-based indices. Negative entries also require a command check if realpath fails.
+pub fn win_targets(flags: [i64], names: [String], paths: [i64], executable: str) -> Vec<i64> ! alloc {
+  let mut targets: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(flags)
+    invariant len(targets) <= i
+  {
+    if flags[i] == 0 || i >= len(names) || i >= len(paths) { continue; }
+    if flags[i] == 2 && string_eq(names[i],executable) {
+      targets = vec_push::<i64>(move targets,-1-i);
+    } else if paths[i] != 0 {
+      targets = vec_push::<i64>(move targets,i+1);
+    }
+  }
+  return move targets;
+}
+
+// 0 skip command, 1 installed, 2 unresolved same-name process.
+pub fn win_candidate(target: i64, resolved: bool, path: str, prefix: str) -> i64 {
+  if resolved {
+    if win_inside(path,prefix) { return 1; }
+  } else if target < 0 { return 2; }
+  return 0;
+}
+
+// The core parser has already validated quoting and isolated the first argument.
+pub fn bridge_script(script: str, expected: str) -> bool {
+  return len(script) > 0 && string_eq(script,expected);
+}
+
+fn decision_suffix(path: str, suffix: str) -> bool {
+  return part_at(path,len(path)-len(suffix),suffix);
+}
+
+fn path_identity(info: Info, ids: [i64], at: i64) -> bool {
+  return at >= 0 && at <= len(ids)-4 && info.dev_hi == ids[at] && info.dev_lo == ids[at+1]
+      && info.ino_hi == ids[at+2] && info.ino_lo == ids[at+3];
+}
+
+// 0 unchanged, 1 directory changed, 2 stat failed, 3 file changed (directory errors win).
+pub fn path_recheck(paths: [String], ids: [i64], split: i64, file: str, regular: bool) -> i64 ! fs {
+  let base: i64 = len(paths)*4;
+  let mut err: i64 = 0;
+  let mut changed: bool = false;
+  if len(file) != 0 {
+    if base+8 != len(ids) { return 2; }
+    let Some(current) = lstat(file,inout err) else { return 2; };
+    changed = !regular || current.kind != 1 || !path_identity(current,ids,base) || !path_identity(current,ids,base+4);
+  } else if base != len(ids) { return 2; }
+  if split < 0 || split > len(paths) { return 2; }
+  let mut common: bool = true;
+  for i in 0..len(paths) {
+    if i >= split && common {
+      let j: i64 = i-split;
+      common = j < split && string_eq(paths[j],paths[i]) && ids[4*j] == ids[4*i] && ids[4*j+1] == ids[4*i+1]
+        && ids[4*j+2] == ids[4*i+2] && ids[4*j+3] == ids[4*i+3];
+      if common { continue; }
+    }
+    let Some(info) = lstat(paths[i],inout err) else { return 2; };
+    if info.kind != 2 || !path_identity(info,ids,4*i) { return 1; }
+  }
+  if changed { return 3; }
+  return 0;
+}

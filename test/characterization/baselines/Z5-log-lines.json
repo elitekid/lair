@@ -1,0 +1,75 @@
+{
+  "steps": [
+    {
+      "step": "thumbnail-no-workspace",
+      "error": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘.",
+      "code": "no-workspace",
+      "ok": false
+    },
+    {
+      "step": "note-stale",
+      "error": "LAIR_NOTE_CONFLICT",
+      "code": null,
+      "ok": false
+    },
+    {
+      "step": "rename-missing",
+      "error": "대화를 찾을 수 없어.",
+      "code": null,
+      "ok": false
+    },
+    {
+      "step": "thumbnail-missing-file",
+      "error": "파일이 이동되었거나 없어졌습니다. 목록에서 빼거나 다시 선택하세요.",
+      "code": "file-missing",
+      "ok": false
+    },
+    {
+      "step": "retry-save-blocked",
+      "error": "저장을 아직 완료하지 못했어. database is locked",
+      "code": null,
+      "ok": false
+    },
+    {
+      "step": "retry-save-blocked-again",
+      "error": "저장을 아직 완료하지 못했어. database is locked",
+      "code": null,
+      "ok": false
+    },
+    {
+      "step": "storage-after-block",
+      "storage": {
+        "error": "database is locked",
+        "pendingResults": 0
+      }
+    },
+    {
+      "step": "retry-save-clear",
+      "error": null,
+      "code": null,
+      "ok": true
+    },
+    {
+      "step": "storage-after-clear",
+      "storage": {
+        "error": "",
+        "pendingResults": 0
+      }
+    }
+  ],
+  "appErrors": [
+    "- <time> · retry-save · 저장을 아직 완료하지 못했습니다. database is locked",
+    "- <time> · retry-save · 저장을 아직 완료하지 못했습니다. database is locked",
+    "- <time> · rename-session · 대화를 찾을 수 없습니다."
+  ],
+  "lines": [
+    "기록 저장 막힘 · database is locked",
+    "기록 저장 막힘 풀림",
+    "요청 거절 · note-save · LAIR_NOTE_CONFLICT",
+    "요청 거절 · thumbnail-source · file-missing",
+    "요청 거절 · thumbnail-source · no-workspace",
+    "요청 처리 오류 · rename-session · 대화를 찾을 수 없어.",
+    "요청 처리 오류 · retry-save · 저장을 아직 완료하지 못했어. database is locked",
+    "요청 처리 오류 · retry-save · 저장을 아직 완료하지 못했어. database is locked"
+  ]
+}

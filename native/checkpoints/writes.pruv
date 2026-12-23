@@ -1,0 +1,812 @@
+trusted rust type WDigest = "::pruv_crypto::crypto::Sha256";
+trusted rust fn w_begin() -> WDigest ensures true = "::pruv_crypto::crypto::sha256_begin";
+trusted rust fn w_update(inout h: WDigest, b: [u8]) -> () ensures true = "::pruv_crypto::crypto::sha256_update";
+trusted rust fn w_finish(take h: WDigest) -> [u8] ! alloc ensures len(result) == 32 = "::pruv_crypto::crypto::sha256_finish";
+trusted rust fn w_parent(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::filesystem::dirname";
+trusted rust fn w_absolute(win: bool, path: str) -> bool ensures true = "::pruv_fs::filesystem::is_absolute";
+trusted rust fn w_unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::unlink";
+trusted rust fn w_sync(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::sync_dir";
+trusted rust fn w_remove(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::remove_tree";
+
+fn w_sha(data: [u8]) -> String ! alloc {
+  let mut h: WDigest = w_begin();
+  w_update(inout h,data);
+  return w_hex(move h);
+}
+
+fn w_hex(take h: WDigest) -> String ! alloc {
+  let digest: [u8] = w_finish(move h);
+  let digits: ref [u8] = str_bytes("0123456789abcdef");
+  let mut hex: [u8] = alloc(64,0);
+  for i in 0..32 invariant len(hex) == 64 {
+    hex[2*i] = digits[digest[i]/16];
+    hex[2*i+1] = digits[digest[i]%16];
+  }
+  return lossy(hex);
+}
+
+fn w_same(a: Info, b: Info) -> bool {
+  return b.kind == 1 && a.dev_hi == b.dev_hi && a.dev_lo == b.dev_lo && a.ino_hi == b.ino_hi
+    && a.ino_lo == b.ino_lo && a.size == b.size && a.mtime_ns == b.mtime_ns && a.ctime_ns == b.ctime_ns;
+}
+
+// edit(0), view(1), chunk(2), remove(3), text only(4)
+pub struct RuleRequest { path: String, platform: i64, action: i64, offset: f64, want: f64, version: String }
+pub struct RuleResult {
+  first: i64, conflict: bool,
+  code: i64, actual: String, size: i64, data: [u8], version: String, next: i64, more: bool,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64, mode: i64, mt: i64, mr: i64, ct: i64, cr: i64
+}
+
+fn w_verify(path: str, platform: i64, a: Info, f: ReadFile) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = stat(f,inout err) else { return false; };
+  let Some(now) = lstat(path,inout err) else { return false; };
+  let mut links: HashMap<String,bool> = map_new::<String,bool>();
+  let state: i64 = check_path(path,"",platform,false,inout links);
+  return w_same(a,opened) && w_same(a,now) && state == 0;
+}
+
+fn w_cut(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  for i in 0..minimum(3,len(b)) {
+    let j: i64 = len(b)-1-i;
+    let c: i64 = b[j];
+    if c < 128 { break; }
+    if c >= 192 {
+      let width: i64 = if c >= 240 { 4 } else { if c >= 224 { 3 } else { 2 } };
+      if width > i+1 { return j; }
+      break;
+    }
+  }
+  return len(b);
+}
+
+fn w_bound(value: f64) -> i64 ensures 0 <= result && result <= 2097152 {
+  if !f64_is_finite(value) || value <= 0.0 { return 0; }
+  if value >= 2097152.0 { return 2097152; }
+  let n: i64 = i64(f64_floor(value));
+  if n < 0 || n > 2097152 { return 0; }
+  return n;
+}
+
+// Derive the revision from the entire source. Skip one leading BOM only in the body.
+fn w_text_start(b: [u8], continuation: bool) -> i64 ensures -1 <= result && result <= len(b) {
+  let n: i64 = len(b);
+  let mut first: i64 = 0;
+  if continuation {
+    for i in 0..minimum(3,n) invariant 0 <= first && first <= n {
+      if (b[i] & 192) != 128 { break; }
+      first = i+1;
+    }
+  } else if n >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { first = 3; }
+  let body: ref [u8] = subview(b,first,n);
+  if !utf8_valid(body) { return -1; }
+  return first;
+}
+
+pub struct RuleContent { version: String, first: i64 }
+pub fn rule_content(data: [u8]) -> RuleContent ! alloc {
+  return RuleContent { version: w_sha(data), first: w_text_start(data,false) };
+}
+
+fn w_rule_data(q: RuleRequest, path: str, inout out: RuleResult) -> i64 ! fs, alloc {
+  if !w_absolute(is_windows(),path) { return 10; }
+  let p: ref [u8] = str_bytes(path);
+  for i in 0..len(p) { if p[i] == 0 { return 10; } }
+  let mut err: i64 = 0;
+  let Some(a) = lstat(path,inout err) else { return fail_code(err); };
+  if a.kind == 3 { return 11; }
+  let mut links: HashMap<String,bool> = map_new::<String,bool>();
+  let state: i64 = check_path(path,"",q.platform,false,inout links);
+  if state == 1 { return 11; }
+  if state == 2 { return 12; }
+  if state != 0 { return state%PIECE; }
+  if a.kind == 2 { return 13; }
+  if a.kind != 1 { return 14; }
+  let Some(opened) = open_read(path,inout err) else { return fail_code(err); };
+  let mut f: ReadFile = move opened;
+  if !w_verify(path,q.platform,a,f) { return 15; }
+  let size: i64 = a.size;
+  if size < 0 || size > 9007199254740991 { return 16; }
+  out.size = size;
+  out.dev_hi = a.dev_hi; out.dev_lo = a.dev_lo; out.ino_hi = a.ino_hi; out.ino_lo = a.ino_lo;
+  out.mode = a.mode;
+  out.mt = a.mtime_ns/1000000000; out.mr = a.mtime_ns%1000000000;
+  out.ct = a.ctime_ns/1000000000; out.cr = a.ctime_ns%1000000000;
+  if size > 2097152 {
+    if !w_verify(path,q.platform,a,f) { return 15; }
+    return 17;
+  }
+  let start: i64 = if q.action == 2 { minimum(size,w_bound(q.offset)) } else { 0 };
+  let limit: i64 = w_bound(q.want);
+  let want: i64 = if q.action != 2 { size } else { if limit < 1 { 1 } else { limit } };
+  let n: i64 = minimum(size-start,want);
+  let mut b: [u8] = alloc(n,0);
+  let rc: i64 = read_exact(inout f,start,inout b,n);
+  if !w_verify(path,q.platform,a,f) { return 15; }
+  if rc != 0 { return if q.action == 2 { 15 } else { 18 }; }
+  if q.action != 2 && q.action != 4 { out.version = w_sha(b); }
+  if q.action == 3 && string_eq(out.version,q.version) {
+    if let Some(now) = lstat(path,inout err) {
+      if w_same(a,now) {
+        w_unlink(path,inout err);
+        if err != 0 {
+          let why: i64 = fail_code(err);
+          if why == 5 || why == 6 { return 19; }
+          return why;
+        }
+        if !is_windows() {
+          let parent: String = w_parent(false,path);
+          w_sync(parent,inout err);
+          if err != 0 { return fail_code(err); }
+        }
+        out.size = 0;
+        return 20;
+      }
+    }
+  }
+  let more: bool = start+n < size;
+  let end: i64 = if more { w_cut(b) } else { n };
+  let first: i64 = w_text_start(subview(b,0,end),start > 0);
+  out.first = first;
+  if q.action == 0 {
+    out.conflict = !string_eq(out.version,q.version);
+    out.data = move b;
+    return if first < 0 { 21 } else { 0 };
+  }
+  if first < 0 || (more && first == end) { return 21; }
+  let content: ref [u8] = subview(b,first,end);
+  out.next = start+end;
+  out.more = out.next < size;
+  if first == 0 && end == n { out.data = move b; }
+  else { out.data = copy(content); }
+  return 0;
+}
+
+pub fn rule_io(flag: Stop, q: RuleRequest) -> RuleResult ! fs, alloc {
+  let mut out: RuleResult = RuleResult { first: 0, conflict: false, code: 0, actual: string_new(), size: 0, data: no_bytes(), version: string_new(), next: 0, more: false,
+    dev_hi: 0, dev_lo: 0, ino_hi: 0, ino_lo: 0, mode: 0, mt: 0, mr: 0, ct: 0, cr: 0 };
+  let mut err: i64 = 0;
+  let mut path: String = string_from(q.path);
+  if q.action == 1 || q.action == 2 { path = realpath(q.path,inout err); }
+  if err != 0 {
+    let why: i64 = fail_code(err);
+    out.code = if why == 3 { 22 } else { why };
+    return move out;
+  }
+  let scope: CancelScope = enter_cancel(flag);
+  let code: i64 = w_rule_data(q,path,inout out);
+  leave_cancel(move scope);
+  out.code = code;
+  out.actual = move path;
+  return move out;
+}
+
+// paths contains NUL-terminated paths and hashes contains a 32-byte SHA-256 digest per entry.
+// included is 0 for excluded, 1 for included and 2 for included with an unreadable hash (always treated as changed).
+pub struct CleanRequest {
+  root: String, paths: String, included: [u8], sizes: Vec<i64>, hashes: [u8],
+  skip: Vec<String>, visit_limit: i64, max_file: i64, samples: i64
+}
+pub struct CleanResult { code: i64, added: i64, changed: i64, count: i64, names: [u8], kinds: [u8], failed: String }
+struct WDir { abs: String, rel: String, skipped: bool }
+
+fn w_clean_same(path: str, size: i64, hashes: [u8], at: i64) -> bool ! fs, alloc {
+  if size < 0 || size > MAX_LEN || at < 0 || at > len(hashes)-32 { return false; }
+  let mut err: i64 = 0;
+  let Some(file) = open_read(path,inout err) else { return false; };
+  let mut f: ReadFile = move file;
+  let Some(info) = stat(f,inout err) else { return false; };
+  if info.kind != 1 || info.size != size { return false; }
+  let mut data: [u8] = alloc(size,0);
+  if read_exact(inout f,0,inout data,size) != 0 { return false; }
+  let Some(now) = stat(f,inout err) else { return false; };
+  if !w_same(info,now) { return false; }
+  let mut h: WDigest = w_begin();
+  w_update(inout h,data);
+  let digest: [u8] = w_finish(move h);
+  for i in 0..32 {
+    if digest[i] != hashes[at+i] { return false; }
+  }
+  return true;
+}
+
+// Reference path k in the concatenated string without copying it.
+fn w_known_at(paths: str, ends: [i64], k: i64) -> ref str from(paths) {
+  if k < 0 || k >= len(ends) { return path_view(paths,0,0); }
+  if k == 0 { return path_view(paths,0,ends[0]); }
+  let before: i64 = ends[k-1];
+  if before < 0 || before >= len(paths) { return path_view(paths,0,0); }
+  return path_view(paths,before+1,ends[k]);
+}
+
+fn w_known_hash(key: str, mask: i64) -> i64 ! fs {
+  let b: ref [u8] = str_bytes(key);
+  return line_hash(b,0,len(b)) & mask;
+}
+
+// Each open-addressed slot holds a path index (-1 for empty). Later indices win for identical paths, matching a TS Map.
+fn w_known_slot(paths: str, ends: [i64], slots: [i64], key: str) -> i64 ! fs {
+  if len(slots) == 0 { return -1; }
+  let mask: i64 = len(slots)-1;
+  let mut at: i64 = w_known_hash(key,mask);
+  for t in 0..len(slots) {
+    if at < 0 || at >= len(slots) { return -1; }
+    let k: i64 = slots[at];
+    if k < 0 || string_eq(w_known_at(paths,ends,k),key) { return at; }
+    at = (at+1) & mask;
+  }
+  return -1;
+}
+
+// The code for a missing or nondirectory root is distinct from BAD (1), the limit (2), STOP and fail_code (3–7, 1000+).
+const CLEAN_GONE: i64 = 8;
+
+fn w_clean_walk(flag: Stop, q: CleanRequest, inout out: CleanResult) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(root) = lstat(q.root,inout err) else { return CLEAN_GONE; };
+  if root.kind != 2 { return CLEAN_GONE; }
+  if q.visit_limit < 0 || q.visit_limit > 1000000000 { return BAD; }
+  let n: i64 = len(q.included);
+  if n > MAX_LEN || len(q.sizes) != n || len(q.hashes) != 32*n { return BAD; }
+  let paths: ref str = q.paths;
+  let b: ref [u8] = str_bytes(paths);
+  if len(b) > MAX_LEN { return BAD; }
+  let mut ends: [i64] = alloc(0,0);
+  let mut p: i64 = 0;
+  while p < len(b) invariant 0 <= p && p <= len(b) && len(b) <= MAX_LEN && len(ends) <= p decreases len(b)-p {
+    let e: i64 = find_byte(b,0,p,len(b));
+    if e < p || e >= len(b) { return BAD; }
+    arr_push(inout ends,e);
+    p = e+1;
+  }
+  if len(ends) != n || 2*n > MAX_LEN { return BAD; }
+  let mut cap: i64 = 1;
+  for t in 0..42 {
+    if cap < 1 || cap >= 2*n || cap > MAX_LEN { break; }
+    cap = cap*2;
+  }
+  if cap < 1 || cap > MAX_LEN { return BAD; }
+  let mut slots: [i64] = alloc(cap,-1);
+  for i in 0..n {
+    if (i & 4095) == 0 && cancelled(flag) { return STOP; }
+    let at: i64 = w_known_slot(paths,ends,slots,w_known_at(paths,ends,i));
+    if at < 0 || at >= len(slots) { return BAD; }
+    slots[at] = i;
+  }
+  let mut stack: Vec<WDir> = vec_new::<WDir>();
+  stack = vec_push::<WDir>(move stack,WDir { abs: string_from(q.root), rel: string_new(), skipped: false });
+  for step in 0..q.visit_limit+2 {
+    let Some(dir) = vec_pop::<WDir>(inout stack) else { return 0; };
+    err = 0;
+    let mut list: Vec<DirItem> = readdir_cancel(dir.abs,flag,inout err);
+    if err != 0 { out.failed = string_from(dir.abs); return fail_code(err); }
+    vec_sort_unstable_by::<DirItem>(inout list,entry_u16_order);
+    for j in 0..len(list) {
+      if cancelled(flag) { return STOP; }
+      if out.count >= q.visit_limit { return 2; }
+      out.count = out.count+1;
+      let name: ref str = vec_get::<DirItem>(list,j).name;
+      let Some(abs) = child_path(dir.abs,is_windows(),name) else { return BAD; };
+      let Some(rel) = rel_path(dir.rel,false,name) else { return BAD; };
+      err = 0;
+      let Some(info) = lstat(abs,inout err) else { continue; };
+      let skip: bool = dir.skipped || skip_name(q.skip,name);
+      if info.kind == 2 {
+        if len(stack) >= MAX_LEN { return BAD; }
+        stack = vec_push::<WDir>(move stack,WDir { abs: move abs, rel: move rel, skipped: skip });
+        continue;
+      }
+      let mut kind: i64 = 0;
+      if info.kind == 1 {
+        kind = if skip { 1 } else { 2 };
+        let key: ref str = rel;
+        let at: i64 = w_known_slot(paths,ends,slots,key);
+        if at >= 0 && at < len(slots) && slots[at] >= 0 {
+          let k: i64 = slots[at];
+          if k >= n || k >= len(q.sizes) { return BAD; }
+          if q.included[k] != 0 {
+            if q.included[k] == 1 && info.size == vec_get::<i64>(q.sizes,k) && info.size <= q.max_file {
+              if w_clean_same(abs,info.size,q.hashes,32*k) { continue; }
+            }
+            kind = 3;
+          }
+        }
+      }
+      if out.changed >= MAX_LEN || out.added >= MAX_LEN { return BAD; }
+      if kind == 3 { out.changed = out.changed+1; } else { out.added = out.added+1; }
+      if len(out.kinds) < q.samples {
+        if len(out.kinds) >= MAX_LEN { return BAD; }
+        arr_push(inout out.kinds,kind);
+        let label: ref str = rel;
+        if !append(inout out.names,str_bytes(label),true) { return BAD; }
+      }
+    }
+  }
+  return BAD;
+}
+
+pub fn clean_preview(flag: Stop, q: CleanRequest) -> CleanResult ! fs, alloc {
+  let mut out: CleanResult = CleanResult { code: 0, added: 0, changed: 0, count: 0, names: no_bytes(), kinds: no_bytes(), failed: string_new() };
+  let scope: CancelScope = enter_cancel(flag);
+  let code: i64 = w_clean_walk(flag,q,inout out);
+  leave_cancel(move scope);
+  out.code = code;
+  if out.changed >= 0 && out.changed <= MAX_LEN && out.added >= 0 && out.added <= MAX_LEN {
+    out.count = out.changed+out.added;
+  }
+  return move out;
+}
+
+pub struct RemoveCopyRequest { dir: String, expected_name: String, managed_folder: String, app_root: String, managed_dir: String, recorded: bool, platform: i64 }
+
+pub fn remove_copy(flag: Stop, q: RemoveCopyRequest) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let win: bool = is_windows();
+  let Some(info) = lstat(q.dir,inout err) else {
+    let why: i64 = fail_code(err);
+    if why == 3 { return 1; }
+    return why;
+  };
+  if info.kind != 2 { return 10; }
+  let folder: String = w_parent(win,q.dir);
+  let mut managed: String = string_from(q.managed_dir);
+  if q.recorded {
+    let base: String = basename(win,managed);
+    if !string_eq(base,q.managed_folder) { return 11; }
+  } else {
+    let base: String = basename(win,folder);
+    if string_eq(base,q.managed_folder) {
+      managed = realpath(folder,inout err);
+    } else {
+      let app: String = realpath(q.app_root,inout err);
+      if err != 0 { return fail_code(err); }
+      managed = join(win,app,q.managed_folder);
+    }
+    if err != 0 { return fail_code(err); }
+  }
+  let real: String = realpath(q.dir,inout err);
+  if err != 0 { return fail_code(err); }
+  let parent: String = realpath(folder,inout err);
+  if err != 0 { return fail_code(err); }
+  let name: String = basename(win,q.dir);
+  let actual: String = w_parent(win,real);
+  if !string_eq(name,q.expected_name) || compare_paths(real,q.dir,q.platform) != 0
+    || compare_paths(parent,managed,q.platform) != 0 || compare_paths(actual,managed,q.platform) != 0 { return 12; }
+  if cancelled(flag) { return STOP; }
+  w_remove(q.dir,true,inout err);
+  if err != 0 { return fail_code(err); }
+  return 0;
+}
+
+trusted rust fn w_target(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::filesystem::readlink";
+trusted rust fn w_link(target: str, path: str, dir: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::symlink";
+trusted rust fn w_chmod(path: str, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::chmod";
+trusted rust fn w_clone(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::clone_file";
+trusted rust fn w_rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::rename_replace";
+trusted rust fn w_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::filesystem::temp_suffix";
+
+pub struct WriteRequest {
+  root: String, path: String, mask: i64, clone_root: String, guarded: bool,
+  from_kind: String, prior: [u8], use_sha: bool, sha: String, sha_kind: String,
+  to_kind: String, data: [u8], backed: bool, platform: i64, preview: bool, merge_limit: i64, prefer_sha: bool
+}
+pub struct WriteResult { code: i64, detail: String }
+
+// back controls backslash rejection. Batch writes reject them only on Windows as in the original TS, while delegation path checks (safeParts) reject them on every OS.
+fn w_valid(path: str, win: bool, back: bool) -> bool ! alloc {
+  if len(path) == 0 || too_long(path,4096) || w_absolute(win,path) { return false; }
+  let b: ref [u8] = str_bytes(path);
+  if len(b) >= MAX_LEN { return false; }
+  let mut at: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= at && at <= len(b)+1 {
+    if i < len(b) {
+      if b[i] == 0 || (back && b[i] == 92) { return false; }
+      if b[i] != 47 { continue; }
+    }
+    let part: ref str = path_view(path,at,i);
+    if len(part) == 0 || string_eq(part,".") || string_eq(part,"..") || string_eq(part.to_lowercase(),".git") { return false; }
+    at = i+1;
+  }
+  return true;
+}
+
+pub fn snapshot_valid(path: str) -> bool ! alloc {
+  return w_valid(path,is_windows(),true);
+}
+
+pub struct CompareResult { code: i64, kind: i64, digest: String, data: [u8], error: i64 }
+
+fn w_empty() -> CompareResult ! alloc {
+  return CompareResult { code: 31, kind: 0, digest: string_new(), data: no_bytes(), error: 0 };
+}
+
+// 30 same, 31 changed, 32 no before, 33 deleted, 34 unsafe
+fn w_absent(q: WriteRequest) -> i64 {
+  if len(q.to_kind) == 0 { return 30; }
+  if q.use_sha || len(q.from_kind) != 0 { return 31; }
+  return 0;
+}
+fn w_mode(kind: str, exec: bool) -> bool {
+  return (string_eq(kind,"file") || string_eq(kind,"exec")) && (is_windows() || exec == string_eq(kind,"exec"));
+}
+fn w_compare(q: WriteRequest, abs: str, inout out: CompareResult) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(abs,inout err) else {
+    let why: i64 = fail_code(err);
+    if why == 3 || why == 4 { return w_absent(q); }
+    out.error = why;
+    return 31;
+  };
+  if info.kind == 3 {
+    let target: String = w_target(abs,inout err);
+    out.kind = 3;
+    if err != 0 { out.error = fail_code(err); return 31; }
+    if q.preview {
+      let text: ref str = target;
+      out.digest = w_sha(str_bytes(text));
+    }
+    if string_eq(q.to_kind,"link") {
+      let wanted: String = lossy(q.data);
+      if string_eq(target,wanted) { return 30; }
+    }
+    if !q.use_sha && string_eq(q.from_kind,"link") {
+      let prior: String = lossy(q.prior);
+      if string_eq(target,prior) { return 0; }
+    }
+    return 31;
+  }
+  if info.kind != 1 { out.kind = if info.kind == 2 { 5 } else { 6 }; return 31; }
+  let exec: bool = !is_windows() && (info.mode & 73) != 0;
+  out.kind = if exec { 2 } else { 1 };
+  let mut to: bool = w_mode(q.to_kind,exec) && info.size == len(q.data);
+  let mut from_ok: bool = if q.use_sha { len(q.sha_kind) == 0 || w_mode(q.sha_kind,exec) }
+    else { w_mode(q.from_kind,exec) && info.size == len(q.prior) };
+  if !to && !from_ok && !q.preview && q.merge_limit == 0 { return 31; }
+  let Some(file) = open_read(abs,inout err) else { out.error = fail_code(err); return 31; };
+  let mut f: ReadFile = move file;
+  let size: i64 = info.size;
+  if size < 0 || size > MAX_LEN { out.error = BAD; return 31; }
+  if q.merge_limit > 0 {
+    if size > q.merge_limit { return 31; }
+    let mut data: [u8] = alloc(size,0);
+    if read_exact(inout f,0,inout data,size) != 0 { return 31; }
+    let Some(now) = lstat(abs,inout err) else { return 31; };
+    if !w_same(info,now) { return 31; }
+    out.data = move data;
+    return 0;
+  }
+  let mut hash: WDigest = w_begin();
+  let decision: i64 = w_chunks(q,inout f,size,inout to,inout from_ok,inout hash);
+  let hex: String = w_hex(move hash);
+  if decision != 0 { out.error = BAD; return 31; }
+  let Some(now) = lstat(abs,inout err) else { out.error = fail_code(err); return 31; };
+  if !w_same(info,now) { out.error = BAD; return 31; }
+  if q.preview || (q.use_sha && from_ok) {
+    out.digest = move hex;
+    if q.use_sha && !string_eq(out.digest,q.sha) { from_ok = false; }
+  }
+  if q.prefer_sha && from_ok && q.use_sha { return 0; }
+  if to { return 30; }
+  return if from_ok { 0 } else { 31 };
+}
+
+fn w_chunks(q: WriteRequest, inout f: ReadFile, size: i64, inout to: bool, inout from_ok: bool, inout hash: WDigest) -> i64 ! fs, alloc
+  requires 0 <= size && size <= MAX_LEN
+{
+  // Read each byte once. Even merge rollback uses a single buffer regardless of file size.
+  let mut buf: [u8] = alloc(minimum(size,262144),0);
+  let mut at: i64 = 0;
+  while at < size invariant 0 <= at && at <= size decreases size-at {
+    let n: i64 = minimum(262144,size-at);
+    if n > len(buf) { return 31; }
+    if read_exact(inout f,at,inout buf,n) != 0 { return 31; }
+    if to {
+      if at+n > len(q.data) || !eq_range(buf,0,q.data,at,n) { to = false; }
+    }
+    if q.preview || (from_ok && q.use_sha) {
+      let chunk: ref [u8] = subview(buf,0,n);
+      w_update(inout hash,chunk);
+    }
+    if from_ok && !q.use_sha {
+      if at+n > len(q.prior) || !eq_range(buf,0,q.prior,at,n) { from_ok = false; }
+    }
+    if !to && !from_ok && !q.preview { return 31; }
+    at = at+n;
+  }
+  return 0;
+}
+
+fn w_clone_ok(temp: str, data: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(file) = open_read(temp,inout err) else { return false; };
+  let mut f: ReadFile = move file;
+  let Some(info) = stat(f,inout err) else { return false; };
+  if info.kind != 1 || info.size != len(data) { return false; }
+  let mut buf: [u8] = alloc(minimum(262144,len(data)),0);
+  let mut at: i64 = 0;
+  while at < len(data) invariant 0 <= at && at <= len(data) decreases len(data)-at {
+    let n: i64 = minimum(262144,len(data)-at);
+    if read_exact(inout f,at,inout buf,n) != 0 { return false; }
+    if n > len(buf) || !eq_range(buf,0,data,at,n) { return false; }
+    at = at+n;
+  }
+  return true;
+}
+
+fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, inout created: bool) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  if string_eq(q.to_kind,"link") {
+    let target: String = lossy(data);
+    w_link(target,temp,false,inout err);
+    if err == 0 { created = true; return 0; }
+    let why: i64 = fail_code(err);
+    if is_windows() || why == 6 || (q.platform == 1 && why == 1078) || (q.platform != 1 && why == 1038) { return 37; }
+    return why;
+  }
+  let mut cloned: bool = false;
+  if len(q.clone_root) > 0 && !is_windows() && len(data) >= 1048576 {
+    let src: String = join(false,q.clone_root,q.path);
+    let actual: String = realpath(src,inout err);
+    if err == 0 && string_eq(actual,src) {
+      if let Some(info) = lstat(src,inout err) {
+        if info.kind == 1 && info.size == len(data) {
+          w_clone(src,temp,inout err);
+          if err == 0 { cloned = w_clone_ok(temp,data); created = cloned; }
+          if !cloned && err != 4 {
+            w_unlink(temp,inout err);
+            if err != 0 && err != 1 { return fail_code(err); }
+          }
+        }
+      }
+    }
+  }
+  if !cloned {
+    err = 0;
+    let Some(file) = create_new(temp,inout err) else { return fail_code(err); };
+    created = true;
+    let mut f: WriteFile = move file;
+    put(inout f,data,inout err);
+    let mut close_err: i64 = 0;
+    let why: i64 = if err == 0 { 0 } else { fail_code(err) };
+    close_write(move f,inout close_err);
+    if why != 0 { return why; }
+    if close_err != 0 { return fail_code(close_err); }
+  }
+  if !is_windows() {
+    w_chmod(temp,mode,inout err);
+    if err != 0 { return fail_code(err); }
+  }
+  return 0;
+}
+
+
+// If an entry in folder differs from name only in case, put its name in detail and return true.
+fn w_clash(flag: Stop, folder: str, name: str, inout detail: String) -> bool ! fs, alloc {
+  let lower: String = name.to_lowercase();
+  let mut err: i64 = 0;
+  let entries: Vec<DirItem> = readdir_cancel(folder,flag,inout err);
+  for j in 0..len(entries) {
+    let other: ref str = vec_get::<DirItem>(entries,j).name;
+    if !string_eq(other,name) && string_eq(other.to_lowercase(),lower) {
+      detail = string_from(other);
+      return true;
+    }
+  }
+  return false;
+}
+
+fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: HashSet<String>,
+    inout out: CompareResult, inout detail: String) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  if !inspect && (q.merge_limit != 0 || q.prefer_sha || q.preview) { return 31; }
+  let rel: ref str = q.path;
+  if !w_valid(rel,win,win) { return 34; }
+  let abs: String = join(win,q.root,rel);
+  let p: ref [u8] = str_bytes(rel);
+  let mut err: i64 = 0;
+  for i in 0..len(p) {
+    if p[i] != 47 { continue; }
+    let prefix: ref str = path_view(rel,0,i);
+    let parent: String = join(win,q.root,prefix);
+    err = 0;
+    if let Some(info) = lstat(parent,inout err) {
+      if info.kind != 2 { out.kind = 4; return if inspect || q.guarded { 31 } else { 35 }; }
+    } else {
+      if inspect || q.guarded {
+        let why: i64 = fail_code(err);
+        if why != 3 && why != 4 { out.error = why; return 31; }
+        let absent: i64 = w_absent(q);
+        if inspect || absent != 0 { return absent; }
+      }
+      err = 0;
+      mkdir_mode(parent,false,511,inout err);
+      if err != 0 { return fail_code(err); }
+    }
+  }
+  if inspect || q.guarded {
+    let decision: i64 = w_compare(q,abs,inout out);
+    if inspect || decision != 0 { return decision; }
+    if len(q.to_kind) == 0 {
+      if !q.backed { return 32; }
+      if cancelled(flag) { return STOP; }
+      w_unlink(abs,inout err);
+      if err != 0 { return fail_code(err); }
+      return 33;
+    }
+  }
+  let folder: String = w_parent(win,abs);
+  let name: String = basename(win,abs);
+  if win {
+    // Check folder names too (A/x and a/x). Cache checked folders in seen to avoid rereading them within the batch.
+    let mut from: i64 = 0;
+    for i in 0..len(p) invariant 0 <= from && from <= i {
+      if p[i] != 47 { continue; }
+      let prefix: ref str = path_view(rel,0,i);
+      if !set_contains::<String>(seen,prefix) {
+        let mut base: String = string_from(q.root);
+        if from > 0 { base = join(win,q.root,path_view(rel,0,from-1)); }
+        if w_clash(flag,base,path_view(rel,from,i),inout detail) { return 38; }
+        if len(seen) >= MAX_LEN { return BAD; }
+        let fresh: bool = set_insert::<String>(inout seen,string_from(prefix));
+      }
+      from = i+1;
+    }
+    if w_clash(flag,folder,name,inout detail) { return 38; }
+  }
+  err = 0;
+  let mut keep: i64 = 420;
+  if let Some(existing) = lstat(abs,inout err) {
+    if existing.kind == 2 { return 36; }
+    if existing.kind == 1 { keep = existing.mode & 438; }
+  }
+  if string_eq(q.to_kind,"exec") { keep = keep | 73; }
+  let mode: i64 = keep & (511-(q.mask & 511));
+  err = 0;
+  let suffix: String = w_suffix(inout err);
+  if err != 0 { return fail_code(err); }
+  if len(name) > MAX_LEN-64 || len(suffix) > 32 { return BAD; }
+  let mut tmp: String = string_from(".");
+  tmp = string_push_str(move tmp,name);
+  tmp = string_push_str(move tmp,".lair-restore-");
+  tmp = string_push_str(move tmp,suffix);
+  tmp = string_push_str(move tmp,".tmp");
+  let temp: String = join(win,folder,tmp);
+  let mut created: bool = false;
+  let mut code: i64 = w_stage(q,data,temp,mode,inout created);
+  if code == 0 {
+    if cancelled(flag) { code = STOP; }
+    else {
+      w_rename(temp,abs,inout err);
+      if err != 0 { code = fail_code(err); }
+    }
+  }
+  if code != 0 && created { w_unlink(temp,inout err); }
+  return code;
+}
+
+pub fn snapshot_write(flag: Stop, q: WriteRequest) -> WriteResult ! fs, alloc {
+  let mut detail: String = string_new();
+  let scope: CancelScope = enter_cancel(flag);
+  let mut out: CompareResult = w_empty();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let code: i64 = w_apply(flag,q,q.data,false,inout seen,inout out,inout detail);
+  leave_cancel(move scope);
+  return WriteResult { code: code, detail: move detail };
+}
+
+pub fn snapshot_compare(flag: Stop, q: WriteRequest) -> CompareResult ! fs, alloc {
+  let mut out: CompareResult = w_empty();
+  let mut detail: String = string_new();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let scope: CancelScope = enter_cancel(flag);
+  let code: i64 = w_apply(flag,q,q.data,true,inout seen,inout out,inout detail);
+  leave_cancel(move scope);
+  out.code = code;
+  return move out;
+}
+
+pub struct SnapshotBatch {
+  root: String, clone_root: String, mask: i64, platform: i64,
+  paths: Vec<String>, kinds: Vec<String>, ids: Vec<String>, sizes: Vec<i64>, timed: bool
+}
+
+// Read with the same limits as readBlobs. Replace individual files only after reading the entire batch.
+fn w_batch(inout state: CheckpointStore, flag: Stop, b: SnapshotBatch, inout out: Reply) -> i64 ! fs, alloc {
+  let count: i64 = len(b.paths);
+  if len(b.kinds) != count || len(b.sizes) != count || len(b.ids) != count { return BAD; }
+  let mut q: WriteRequest = WriteRequest {
+    root: string_from(b.root), path: string_new(), mask: b.mask, clone_root: string_from(b.clone_root),
+    guarded: false, from_kind: string_new(), prior: no_bytes(), use_sha: false, sha: string_new(),
+    sha_kind: string_new(), to_kind: string_new(), data: no_bytes(), backed: false, platform: b.platform,
+    preview: false, merge_limit: 0, prefer_sha: false
+  };
+  let mut folded: HashMap<String,i64> = map_new::<String,i64>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut start: i64 = 0;
+  let mut total: i64 = 0;
+  let mut body: [u8] = no_bytes();
+  for i in 0..count invariant 0 <= start && start <= i && 0 <= total && total <= LIMIT {
+    if cancelled(flag) { return STOP; }
+    let n: i64 = vec_get::<i64>(b.sizes,i);
+    if n < 0 || n > LIMIT { out.used = i; return 39; }
+    if i > start && (i-start >= 500 || total+n > 8388608) {
+      let rc: i64 = w_group(inout state,flag,b,start,i,total,inout body,inout q,inout folded,inout seen,inout out);
+      if rc != 0 { return rc; }
+      start = i;
+      total = 0;
+    }
+    if total+n > LIMIT { return BAD; }
+    total = total+n;
+  }
+  if start == count { return 0; }
+  return w_group(inout state,flag,b,start,count,total,inout body,inout q,inout folded,inout seen,inout out);
+}
+
+fn w_group(inout state: CheckpointStore, flag: Stop, b: SnapshotBatch, start: i64, end: i64,
+    total: i64, inout body: [u8], inout q: WriteRequest,
+    inout folded: HashMap<String,i64>, inout seen: HashSet<String>, inout out: Reply) -> i64 ! fs, alloc {
+  if start < 0 || start > end || end > len(b.paths) || end > len(b.kinds) || end > len(b.sizes)
+    || end > len(b.ids) || total < 0 || total > LIMIT { return BAD; }
+  let mut ids: String = string_new();
+  let mut sizes: Vec<i64> = vec_new::<i64>();
+  for i in start..end {
+    let id: ref str = vec_get::<String>(b.ids,i);
+    if len(id) != 40 || len(ids) > MAX_LEN-40 || len(sizes) >= MAX_LEN { return BAD; }
+    ids = string_push_str(move ids,id);
+    sizes = vec_push::<i64>(move sizes,vec_get::<i64>(b.sizes,i));
+  }
+  let query: Query = Query { op: string_from("readBlobs"), ids: move ids, path: string_new(),
+    filtered: false, paths: vec_new::<String>(), selected: false, with_sizes: false, sizes: move sizes, limit: -1 };
+  if len(body) < total { body = alloc(total,0); }
+  let begin: i64 = monotonic_ns();
+  let reply: Reply = read(inout state,flag,query,inout body);
+  if !b.timed && monotonic_ns()-begin > 60000000000 { return STOP; }
+  if reply.code != 0 { return reply.code; }
+  let mut at: i64 = 0;
+  for i in start..end invariant 0 <= at && at <= len(body) {
+    if cancelled(flag) { return STOP; }
+    let n: i64 = vec_get::<i64>(b.sizes,i);
+    if n < 0 || n > len(body)-at { return BAD; }
+    let data: ref [u8] = subview(body,at,at+n);
+    at = at+n;
+    q.path = string_from(vec_get::<String>(b.paths,i));
+    q.to_kind = string_from(vec_get::<String>(b.kinds,i));
+    let mut detail: String = string_new();
+    let mut code: i64 = 0;
+    if is_windows() {
+      let key: String = q.path.to_lowercase();
+      if let Some(first) = map_get::<String,i64>(folded,key) {
+        let index: i64 = first;
+        if index < 0 || index >= len(b.paths) { return BAD; }
+        let other: ref str = vec_get::<String>(b.paths,index);
+        if !string_eq(q.path,other) { detail = string_from(other); code = 38; }
+      }
+      if code == 0 {
+        if len(folded) >= MAX_LEN { return BAD; }
+        folded = map_insert::<String,i64>(move folded,move key,i);
+      }
+    }
+    if code == 0 {
+      let mut current: CompareResult = w_empty();
+      let scope: CancelScope = enter_cancel(flag);
+      code = w_apply(flag,q,data,false,inout seen,inout current,inout detail);
+      leave_cancel(move scope);
+      if cancelled(flag) { return STOP; }
+    }
+    if !value(inout out,code) { return BAD; }
+    if code == 38 {
+      let text: ref str = detail;
+      if !append(inout out.names,str_bytes(text),true) { return BAD; }
+    }
+  }
+  return 0;
+}
+
+pub fn snapshot_batch(inout state: CheckpointStore, flag: Stop, b: SnapshotBatch) -> Reply ! fs, alloc {
+  let mut out: Reply = columns(0,0);
+  let code: i64 = w_batch(inout state,flag,b,inout out);
+  out.code = code;
+  out.held = state.held;
+  return move out;
+}

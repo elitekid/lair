@@ -1,0 +1,613 @@
+// Recovery is only entered for a broken final locator. Walk from the header,
+// never resynchronizing at a keyword inside an object. An offset of -2 means
+// EOF inside an unfinished object, -1 means the syntax is ambiguous.
+struct PdfRecoveryFields {
+  size: i64, root: i64, length: i64, length_key: i64
+}
+
+// Keep EOF distinct from a malformed token when the cut is inside an
+// array (for example, halfway through a page's MediaBox).
+fn pdf_recover_value(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let mut depth: i64 = 0;
+  let mut p: i64 = at;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= depth && depth <= p-at
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start > len(b) { return -1; }
+    if start == len(b) { return -2; }
+    let mut next: i64 = -1;
+    if b[start] == 91 {
+      depth = depth+1;
+      next = start+1;
+    } else if b[start] == 93 {
+      if depth <= 0 { return -1; }
+      depth = depth-1;
+      next = start+1;
+    } else if depth > 0 && pdf_dict_word(b,start,"R") {
+      next = start+1;
+    } else if pdf_dict_word(b,start,"null") {
+      next = start+4;
+    } else {
+      let n: PdfXrefNumber = pdf_dict_uint(b,start);
+      if n.value >= 0 { next = n.next; }
+      else { next = pdf_dict_unknown(b,start,n); }
+    }
+    if next <= start || next > len(b) { return -1; }
+    if depth == 0 { return next; }
+    p = next;
+  }
+  return -2;
+}
+
+fn pdf_recover_fields(b: [u8], at: i64, trailer: bool, inout fields: PdfRecoveryFields) -> i64 {
+  if at < 0 || at > len(b)-2 || !pdf_xref_word(b,at,"<<") { return -1; }
+  let mut p: i64 = at+2;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b) { return -1; }
+    if key == len(b) { return -2; }
+    if key <= len(b)-2 && pdf_xref_word(b,key,">>") { return key+2; }
+    if key == len(b)-1 && b[key] == 62 { return -2; }
+    let end: i64 = pdf_dict_name_end(b,key);
+    if end <= key || end > len(b) { return -1; }
+    if pdf_dict_name(b,key,end,"Encrypt") || pdf_dict_name(b,key,end,"XRefStm") ||
+       (trailer && pdf_dict_name(b,key,end,"Prev")) { return -1; }
+    let value: i64 = pdf_dict_skip(b,end);
+    if value < end || value > len(b) { return -1; }
+    if value == len(b) { return -2; }
+    let size: bool = trailer && pdf_dict_name(b,key,end,"Size");
+    let root: bool = trailer && pdf_dict_name(b,key,end,"Root");
+    let length: bool = !trailer && pdf_dict_name(b,key,end,"Length");
+    let n: PdfXrefNumber = pdf_dict_uint(b,value);
+    let mut next: i64 = -1;
+    if n.value >= 0 {
+      let second: i64 = pdf_dict_skip(b,n.next);
+      if second <= value || second > len(b) { return -1; }
+      if second == len(b) { return -2; }
+      let mut reference: i64 = -1;
+      if b[second] == 47 || b[second] == 62 {
+        next = second;
+      } else {
+        let generation: PdfXrefNumber = pdf_dict_uint(b,second);
+        if generation.value < 0 || generation.value > 65535 { return -1; }
+        let suffix: i64 = pdf_dict_skip(b,generation.next);
+        if suffix == len(b) { return -2; }
+        if suffix <= second || suffix >= len(b) || !pdf_dict_word(b,suffix,"R") { return -1; }
+        reference = pdf_ref_number(n.value,generation.value);
+        if reference <= 0 { return -1; }
+        next = suffix+1;
+      }
+      if size {
+        if fields.size >= 0 || reference > 0 || n.value <= 0 || n.value > PDF_XREF_OBJECTS { return -1; }
+        fields.size = n.value;
+      } else if root {
+        if fields.root >= 0 || reference <= 0 { return -1; }
+        fields.root = reference;
+      } else if length {
+        if fields.length >= 0 || fields.length_key >= 0 { return -1; }
+        if reference > 0 { fields.length_key = reference; }
+        else { fields.length = n.value; }
+      }
+    } else if size || root || length { return -1; }
+    else if pdf_dict_name(b,key,end,"Type") {
+      next = pdf_dict_name_end(b,value);
+      if pdf_dict_name(b,value,next,"XRef") || pdf_dict_name(b,value,next,"ObjStm") { return -1; }
+    } else {
+      next = pdf_recover_value(b,value);
+      if next == -2 { return -2; }
+    }
+    if next <= value || next > len(b) { return -1; }
+    p = next;
+  }
+  return -2;
+}
+
+// A missing footer, a stale offset or a damaged %%EOF comment is harmless.
+// No other object, table, trailer or second locator may follow this trailer.
+fn pdf_recover_tail(b: [u8], at: i64) -> bool {
+  let marker: i64 = pdf_dict_skip(b,at);
+  if marker == len(b) { return true; }
+  if marker < 0 || marker >= len(b) { return false; }
+  let mut tail: i64 = marker;
+  if marker <= len(b)-9 && pdf_dict_word(b,marker,"startxref") {
+    let number: i64 = pdf_dict_skip(b,marker+9);
+    if number == len(b) { return true; }
+    if number < 0 || number >= len(b) { return false; }
+    let digits: i64 = if b[number] == 45 { number+1 } else { number };
+    let n: PdfXrefNumber = pdf_dict_uint(b,digits);
+    if n.value < 0 { return false; }
+    tail = pdf_dict_skip(b,n.next);
+    if tail == len(b) { return true; }
+  }
+  return tail >= 0 && tail <= len(b)-3 && pdf_dict_word(b,tail,"EOF") &&
+         pdf_dict_skip(b,tail+3) == len(b);
+}
+
+struct PdfRecoveryTable {
+  offset: i64, root: i64, size: i64,
+  repaired_data: i64, repaired_length: i64, repaired_bytes: [u8], remaining: i64,
+  rows: Vec<PdfXrefEntry>, locations: HashMap<i64,i64>
+}
+
+// A table used to resolve or repair a length remains provisional until
+// the forward walk lands at exactly this table and checks every row.
+fn pdf_recover_candidate(b: [u8], lower: i64) -> i64 {
+  if lower < 0 { return -1; }
+  let mut p: i64 = len(b);
+  while p > lower
+    invariant 0 <= p && p <= len(b)
+    decreases p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p-1;
+    if p > 0 && b[p] == 120 && pdf_xref_space(b[p-1]) && pdf_dict_word(b,p,"xref") { return p; }
+  }
+  return -1;
+}
+
+fn pdf_recover_table(b: [u8], at: i64, ahead: bool, inout table: PdfRecoveryTable) -> bool ! alloc {
+  let start: PdfXrefStart = PdfXrefStart { offset: at, marker: len(b) };
+  let Some(raw) = pdf_xref_section(b,start) else { return false; };
+  let mut section: PdfXref = move raw;
+  let mut d: PdfRecoveryFields = PdfRecoveryFields { size: -1, root: -1, length: -1, length_key: -1 };
+  let end: i64 = pdf_recover_fields(b,section.dictionary,true,inout d);
+  if end < 0 || d.size <= 0 || d.root <= 0 || !pdf_recover_tail(b,end) { return false; }
+  if ahead {
+    for i in 0..len(section.entries) {
+      if i%512 == 0 && stopped() { return false; }
+      let row: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(section.entries,i);
+      if row.free { continue; }
+      let key: i64 = pdf_ref_number(i64(row.id),i64(row.generation));
+      if key <= 0 || len(table.locations) >= PDF_XREF_OBJECTS { return false; }
+      table.locations = map_insert::<i64,i64>(move table.locations,key,row.field);
+    }
+  }
+  table.offset = at;
+  table.size = d.size;
+  table.root = d.root;
+  let rows: Vec<PdfXrefEntry> = replace(inout section.entries,vec_new::<PdfXrefEntry>());
+  table.rows = move rows;
+  return true;
+}
+
+fn pdf_recover_length(b: [u8], data: i64, key: i64, inout table: PdfRecoveryTable) -> i64 ! alloc {
+  if table.offset < 0 {
+    let at: i64 = pdf_recover_candidate(b,data);
+    if at <= data { return -1; }
+    if !pdf_recover_table(b,at,true,inout table) { return -1; }
+  }
+  if key <= 0 { return -1; }
+  // Negative keys cache lengths. Positive keys retain the exact header
+  // positions for verification against the final, corrected live rows.
+  match map_get::<i64,i64>(table.locations,0-key) {
+    Some(n) => { return n; }
+    None => {}
+  }
+  let Some(base) = map_get::<i64,i64>(table.locations,key) else { return -1; };
+  if base < 0 || base >= len(b) { return -1; }
+  // A reference may precede the damaged token while its target follows it.
+  let span: i64 = if table.repaired_data < 0 { 14 } else { 1 };
+  for shift in 0..span {
+    let pos: i64 = base+shift;
+    if pos <= 0 || pos >= len(b) || stopped() { return -1; }
+    if !pdf_xref_space(b[pos-1]) { continue; }
+    let id: PdfXrefNumber = pdf_dict_uint(b,pos);
+    let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { continue; };
+    if pdf_ref_number(h.id,h.generation) != key { continue; }
+    let n: PdfXrefNumber = pdf_dict_uint(b,pdf_dict_skip(b,h.next));
+    if n.value < 0 || n.value > len(b) || !pdf_dict_word(b,pdf_dict_skip(b,n.next),"endobj") { return -1; }
+    if len(table.locations) >= 2*PDF_XREF_OBJECTS { return -1; }
+    table.locations = map_insert::<i64,i64>(move table.locations,key,pos);
+    if len(table.locations) >= 2*PDF_XREF_OBJECTS { return -1; }
+    table.locations = map_insert::<i64,i64>(move table.locations,0-key,n.value);
+    return n.value;
+  }
+  return -1;
+}
+
+// One longer decimal token moves all later objects by the same amount.
+// Keep free-list links and the offset of the damaged object itself intact.
+fn pdf_recover_shift(at: i64, shift: i64, inout table: PdfRecoveryTable) -> bool ! alloc {
+  if shift == 0 { return true; }
+  if shift < 0 || shift > 13 || table.offset <= shift { return false; }
+  let limit: i64 = table.offset-shift;
+  let mut locations: HashMap<i64,i64> = replace(inout table.locations,map_new::<i64,i64>());
+  let mut rows: Vec<PdfXrefEntry> = vec_new::<PdfXrefEntry>();
+  for i in 0..len(table.rows) {
+    if i%512 == 0 && stopped() { return false; }
+    let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(table.rows,i);
+    let id: u32 = r.id;
+    let generation: u16 = r.generation;
+    let slot: u32 = r.slot;
+    let free: bool = r.free;
+    let mut field: i64 = r.field;
+    if !free && field > at {
+      if field >= limit { return false; }
+      field = field+shift;
+      let key: i64 = pdf_ref_number(i64(id),i64(generation));
+      if key <= 0 || len(locations) >= 2*PDF_XREF_OBJECTS { return false; }
+      if !map_contains::<i64,i64>(locations,0-key) {
+        locations = map_insert::<i64,i64>(move locations,key,field);
+      }
+    }
+    if len(rows) >= PDF_XREF_OBJECTS { return false; }
+    rows = vec_push::<PdfXrefEntry>(move rows,PdfXrefEntry {
+      field: field, id: id, slot: slot, generation: generation, free: free
+    });
+  }
+  table.rows = move rows;
+  table.locations = move locations;
+  return true;
+}
+
+// A checksum byte may itself be CR or LF. Only the end of the final
+// block can distinguish it from an optional EOL.
+fn pdf_recover_payload(b: [u8], header: i64, data: i64, stop: i64, inout table: PdfRecoveryTable) -> bool ! alloc {
+  if data < 0 || data >= len(b) || stop < data+8 || stop >= len(b) { return false; }
+  let cap: i64 = if table.remaining < PDF_CONTENT_MAX { table.remaining } else { PDF_CONTENT_MAX };
+  for k in 0..3 {
+    if stopped() { return false; }
+    let pos: i64 = stop-2+k;
+    if pos < data+8 || pos > stop { continue; }
+    if k == 0 && (b[pos] != 13 || b[pos+1] != 10) { continue; }
+    if k == 1 && !pdf_xref_eol(b[pos]) { continue; }
+    let n: i64 = pos-data;
+    let Some(d) = pdf_dictionary_with_repair(b,header,data,n,false) else { return false; };
+    if d.data != data || d.length != n { return false; }
+    let mut end: i64 = 0;
+    let read: Option<PdfInflated> = pdf_flate_end(subview(b,data,pos),cap,inout end);
+    let Some(decoded) = read else { continue; };
+    if end != n-4 { continue; }
+    if stopped() || len(decoded.bytes) > table.remaining { return false; }
+    table.remaining = table.remaining-len(decoded.bytes);
+    let mut payload: PdfInflated = move decoded;
+    let bytes: [u8] = replace(inout payload.bytes,alloc(0,0));
+    table.repaired_bytes = move bytes;
+    table.repaired_data = data;
+    table.repaired_length = n;
+    return true;
+  }
+  return false;
+}
+
+// Work backwards from the next live row (or the table itself), never
+// searching compressed bytes for a delimiter. The next header can only
+// move forward within the decimal token width accepted by pdf_xref_uint.
+fn pdf_recover_flate(b: [u8], header: i64, data: i64, inout table: PdfRecoveryTable) -> i64 ! alloc {
+  if table.repaired_data >= 0 || data < 0 || data >= len(b) || stopped() { return -1; }
+  if table.offset < 0 {
+    let at: i64 = pdf_recover_candidate(b,data);
+    if at <= data { return -1; }
+    if !pdf_recover_table(b,at,true,inout table) { return -1; }
+  }
+  let xref: i64 = table.offset;
+  if xref <= data || xref >= len(b) { return -1; }
+  let mut next: i64 = xref;
+  for i in 0..len(table.rows)
+    invariant 0 <= next && next <= xref
+  {
+    if i%512 == 0 && stopped() { return -1; }
+    let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(table.rows,i);
+    if !r.free && r.field > header && r.field >= 0 && r.field < next { next = r.field; }
+  }
+  for shift in 0..14 {
+    let start: i64 = next+shift;
+    if stopped() || start > xref || start <= data || start >= len(b) { return -1; }
+    if pdf_xref_space(b[start]) || !pdf_xref_space(b[start-1]) { continue; }
+    let last: i64 = pdf_xref_trim(subview(b,0,start));
+    if last < data+6 || last >= start || !pdf_xref_word(b,last-6,"endobj") { continue; }
+    let end: i64 = pdf_xref_trim(subview(b,0,last-6));
+    if end < data+17 || end >= last-6 || !pdf_xref_word(b,end-9,"endstream") { return -1; }
+    if !pdf_recover_payload(b,header,data,end-9,inout table) { return -1; }
+    if !pdf_recover_shift(header,shift,inout table) { return -1; }
+    return last-6;
+  }
+  return -1;
+}
+
+fn pdf_recover_object(b: [u8], header: i64, at: i64, inout table: PdfRecoveryTable) -> i64 ! alloc {
+  if at == len(b) { return -2; }
+  if at < 0 || at >= len(b) { return -1; }
+  let mut next: i64 = -1;
+  if pdf_xref_word(b,at,"<<") {
+    let mut d: PdfRecoveryFields = PdfRecoveryFields { size: -1, root: -1, length: -1, length_key: -1 };
+    let end: i64 = pdf_recover_fields(b,at,false,inout d);
+    if end < 0 { return end; }
+    next = pdf_dict_skip(b,end);
+    if pdf_dict_word(b,next,"stream") {
+      if next < end || next > len(b)-6 { return -1; }
+      let data: i64 = pdf_xref_line(b,next+6);
+      if data <= next || data > len(b) { return -1; }
+      let mut n: i64 = d.length;
+      if d.length_key > 0 { n = pdf_recover_length(b,data,d.length_key,inout table); }
+      if n < 0 { return -1; }
+      // A bad count alone never proves truncation. A single direct Flate
+      // length can be repaired independently of the declared byte count.
+      next = pdf_dict_after_stream(b,data,n);
+      if next < 0 && d.length_key < 0 {
+        next = pdf_recover_flate(b,header,data,inout table);
+      }
+    }
+  } else {
+    let end: i64 = pdf_recover_value(b,at);
+    if end < 0 { return end; }
+    next = pdf_dict_skip(b,end);
+  }
+  if next == len(b) { return -2; }
+  if next <= at || next > len(b)-6 || !pdf_dict_word(b,next,"endobj") { return -1; }
+  return next+6;
+}
+
+fn pdf_recover(b: [u8], inout dir: PdfDirectory) -> i64 ! alloc {
+  if stopped() || len(b) < 9 || !pdf_xref_word(b,0,"%PDF-") || b[6] != 46 ||
+     b[5] < 49 || b[5] > 50 || b[7] < 48 || b[7] > 57 { return 0; }
+  let mut p: i64 = pdf_xref_line(b,8);
+  if p < 0 || p >= len(b) { return 0; }
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  let empty_repair: [u8] = alloc(0,0);
+  let mut table: PdfRecoveryTable = PdfRecoveryTable {
+    offset: -1, root: -1, size: -1, repaired_data: -1, repaired_length: -1, repaired_bytes: move empty_repair, remaining: dir.remaining,
+    rows: vec_new::<PdfXrefEntry>(), locations: map_new::<i64,i64>()
+  };
+  while p < len(b)
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return 0; }
+    let at: i64 = pdf_dict_skip(b,p);
+    if at < p || at >= len(b) { return 0; }
+    if pdf_dict_word(b,at,"xref") {
+      if table.offset < 0 {
+        if !pdf_recover_table(b,at,false,inout table) { return 0; }
+      }
+      if at != table.offset || !map_contains::<i64,i64>(seen,table.root) { return 0; }
+      // The section reader keeps one row per number. Match every live row
+      // and every physical object, including generations, in either order.
+      let mut left: i64 = len(seen);
+      for i in 0..len(table.rows)
+        invariant 0 <= left && left <= len(seen)
+      {
+        if i%512 == 0 && stopped() { return 0; }
+        let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(table.rows,i);
+        if i64(r.id) >= table.size { return 0; }
+        if r.free { continue; }
+        let key: i64 = pdf_ref_number(i64(r.id),i64(r.generation));
+        let Some(pos) = map_get::<i64,i64>(seen,key) else { return 0; };
+        if left <= 0 || pos != r.field { return 0; }
+        if len(table.locations) != 0 {
+          let Some(actual) = map_get::<i64,i64>(table.locations,key) else { return 0; };
+          if actual != pos { return 0; }
+        }
+        left = left-1;
+      }
+      if left != 0 || stopped() { return 0; }
+      let rows: Vec<PdfXrefEntry> = replace(inout table.rows,vec_new::<PdfXrefEntry>());
+      if !pdf_bind(inout dir,move rows) { return 0; }
+      if stopped() { return 0; }
+      dir.root = table.root;
+      dir.repaired_data = table.repaired_data;
+      dir.repaired_length = table.repaired_length;
+      let bytes: [u8] = replace(inout table.repaired_bytes,alloc(0,0));
+      dir.repaired_bytes = move bytes;
+      dir.remaining = table.remaining;
+      return 1;
+    }
+    let id: PdfXrefNumber = pdf_dict_uint(b,at);
+    let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return 0; };
+    let key: i64 = pdf_ref_number(h.id,h.generation);
+    if key <= 0 || len(seen) >= PDF_XREF_OBJECTS || map_contains::<i64,i64>(seen,key) { return 0; }
+    let next: i64 = pdf_recover_object(b,at,pdf_dict_skip(b,h.next),inout table);
+    if next == -2 && table.offset < 0 && len(seen) > 0 && !stopped() { return 2; }
+    if next <= at || next > len(b) { return 0; }
+    seen = map_insert::<i64,i64>(move seen,key,at);
+    p = next;
+  }
+  return 0;
+}
+
+fn pdf_scan_letter(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  let c: i64 = b[at];
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122);
+}
+
+fn pdf_scan_word(b: [u8], at: i64, word: str) -> bool {
+  if at < 0 || at > len(b)-len(word) { return false; }
+  return pdf_xref_word(b,at,word) && !pdf_scan_letter(b,at-1) && !pdf_scan_letter(b,at+len(word));
+}
+
+fn pdf_scan_blank(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  let mut p: i64 = at;
+  while p < len(b) && pdf_xref_space(b[p])
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  { p = p+1; }
+  return p;
+}
+
+// The end of digits, blanks, digits, blanks and "obj", or -1.
+fn pdf_scan_header(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) || b[at] < 48 || b[at] > 57 { return -1; }
+  let id: PdfXrefNumber = pdf_xref_uint(b,at);
+  if id.next <= at { return -1; }
+  let second: i64 = pdf_scan_blank(b,id.next);
+  if second <= id.next { return -1; }
+  let generation: PdfXrefNumber = pdf_xref_uint(b,second);
+  if generation.next <= second { return -1; }
+  let word: i64 = pdf_scan_blank(b,generation.next);
+  if word <= generation.next || word > len(b)-3 || !pdf_scan_word(b,word,"obj") { return -1; }
+  return word+3;
+}
+
+// Where the next of these words begins, or the length: kind 0 endobj, xref or
+// an object header, 1 startxref or an object header, 2 trailer, 3 startxref.
+fn pdf_scan_next(b: [u8], from: i64, kind: i64) -> i64 {
+  if from < 0 || from > len(b) { return len(b); }
+  for i in from..len(b) {
+    if i%4096 == 0 && stopped() { return len(b); }
+    let c: i64 = b[i];
+    if kind == 2 {
+      if c == 116 && pdf_xref_word(b,i,"trailer") { return i; }
+    } else if kind == 3 {
+      if c == 115 && pdf_xref_word(b,i,"startxref") { return i; }
+    } else if c >= 48 && c <= 57 {
+      if !pdf_scan_letter(b,i-1) && pdf_scan_header(b,i) > i { return i; }
+    } else if kind == 0 {
+      if (c == 101 && pdf_scan_word(b,i,"endobj")) || (c == 120 && pdf_scan_word(b,i,"xref")) { return i; }
+    } else if c == 115 && pdf_scan_word(b,i,"startxref") { return i; }
+  }
+  return len(b);
+}
+
+// Whether an object holds a cross-reference stream, by its /XRef.
+fn pdf_scan_table(b: [u8], from: i64, to: i64) -> bool {
+  if from < 0 || to < 5 || to > len(b) || from > to-5 { return false; }
+  for i in from..to-4 {
+    if i%4096 == 0 && stopped() { return false; }
+    if b[i] == 47 && pdf_xref_word(b,i,"/XRef") { return i < len(b)-5 && b[i+5] < 64; }
+  }
+  return false;
+}
+
+// The objects, trailers and cross-reference streams of a file as pdf.js finds
+// them when its tables cannot be used: line by line, the last whole copy of an
+// object first. Leaves dir with its rows and its root.
+fn pdf_index_objects(b: [u8], inout dir: PdfDirectory) -> bool ! alloc {
+  // An object is its number, its generation and its place.
+  let mut found: [i64] = alloc(0,0);
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut trailers: Vec<i64> = vec_new::<i64>();
+  let mut tables: Vec<i64> = vec_new::<i64>();
+  let mut p: i64 = 0;
+  while p < len(b)
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() || len(found) >= 3*PDF_XREF_OBJECTS || len(seen) >= PDF_XREF_OBJECTS ||
+       len(trailers) >= PDF_XREF_OBJECTS || len(tables) >= PDF_XREF_OBJECTS { return false; }
+    let at: i64 = p;
+    let c: i64 = b[at];
+    if c == 9 || c == 10 || c == 13 || c == 32 { p = p+1; continue; }
+    let mut line: i64 = at;
+    while line < len(b) && b[line] != 10 && b[line] != 13 && (c == 37 || b[line] != 60)
+      invariant at <= line && line <= len(b)
+      decreases len(b)-line
+    {
+      if line%4096 == 0 && stopped() { return false; }
+      line = line+1;
+    }
+    let mut next: i64 = line+1;
+    if c == 120 && pdf_xref_word(b,at,"xref") && (line == at+4 || (line > at+4 && pdf_xref_space(b[at+4]))) {
+      let trailer: i64 = pdf_scan_next(b,at,2);
+      trailers = vec_push::<i64>(move trailers,trailer);
+      next = pdf_scan_next(b,trailer,3);
+    } else if c == 116 && pdf_xref_word(b,at,"trailer") && (line == at+7 || (line > at+7 && pdf_xref_space(b[at+7]))) {
+      trailers = vec_push::<i64>(move trailers,at);
+      next = pdf_scan_next(b,line,1);
+      if next >= 0 && next < len(b) && b[next] == 115 { next = next+10; }
+    } else if c >= 48 && c <= 57 && pdf_scan_header(b,at) > at && pdf_scan_header(b,at) <= line {
+      let id: i64 = pdf_xref_uint(b,at).value;
+      let generation: i64 = pdf_xref_uint(b,pdf_scan_blank(b,pdf_xref_uint(b,at).next)).value;
+      let stop: i64 = pdf_scan_next(b,line,0);
+      if id > 0 && id < PDF_XREF_OBJECTS && generation >= 0 && generation <= 65535 {
+        let mut old: i64 = -1;
+        match map_get::<i64,i64>(seen,id) {
+          Some(pos) => { old = pos; }
+          None => {}
+        }
+        if old < 0 {
+          seen = map_insert::<i64,i64>(move seen,id,len(found));
+          arr_push(inout found,id);
+          arr_push(inout found,generation);
+          arr_push(inout found,at);
+        } else if old < len(found)-2 && found[old+1] == generation {
+          // A copy the end of the file cuts short does not replace a whole one.
+          let value: i64 = pdf_dict_skip(b,pdf_scan_header(b,at));
+          let mut whole: bool = stop < len(b);
+          if !whole { whole = pdf_dict_unknown(b,value,pdf_dict_uint(b,value)) > value; }
+          if whole { found[old+2] = at; }
+        }
+      }
+      if stop >= at && pdf_scan_table(b,at,stop) { tables = vec_push::<i64>(move tables,at); }
+      next = if stop >= 0 && stop < len(b) && b[stop] == 101 { stop+7 } else { stop };
+    }
+    if next <= at { return false; }
+    p = if next > len(b) { len(b) } else { next };
+  }
+  let mut rows: Vec<PdfXrefEntry> = vec_new::<PdfXrefEntry>();
+  for i in 0..len(found)/3 {
+    if len(rows) >= PDF_XREF_OBJECTS { return false; }
+    let id: i64 = found[3*i];
+    let generation: i64 = found[3*i+1];
+    if id < 1 || id > PDF_XREF_OBJECTS || generation < 0 || generation > 65535 { continue; }
+    rows = vec_push::<PdfXrefEntry>(move rows,PdfXrefEntry {
+      field: found[3*i+2], id: u32(id), slot: 0, generation: u16(generation), free: false
+    });
+  }
+  if len(rows) == 0 { return false; }
+  if !pdf_bind(inout dir,move rows) { return false; }
+  let mut top: i64 = -1;
+  for i in 0..len(tables) {
+    if stopped() { return false; }
+    let at: i64 = vec_get::<i64>(tables,i);
+    let Some(d) = pdf_dictionary(b,at) else { continue; };
+    if d.kind != 1 { continue; }
+    let read: bool = pdf_stream_revision(b,d,inout dir);
+    if read && top < 0 { top = at; }
+  }
+  let mut secret: bool = false;
+  let mut chosen: i64 = -1;
+  // The first pass only looks for a trailer with /Encrypt.
+  for i in 0..2 {
+    let mut done: bool = false;
+    for j in 0..len(trailers) {
+      if stopped() { return false; }
+      if done { break; }
+      let at: i64 = vec_get::<i64>(trailers,j);
+      if at < 0 || at > len(b)-7 { continue; }
+      let start: i64 = pdf_dict_skip(b,at+7);
+      let Some(d) = pdf_dictionary_open(b,start) else { continue; };
+      if i == 0 {
+        if d.encryption >= 0 { secret = true; }
+        continue;
+      }
+      let Some(catalog) = pdf_node(b,pdf_ref_number(d.root,d.root_generation),inout dir) else { continue; };
+      if catalog.content <= 0 { continue; }
+      let Some(tree) = pdf_node(b,catalog.content,inout dir) else { continue; };
+      chosen = start;
+      done = (!secret || d.encryption >= 0) && d.file_id >= 0;
+    }
+  }
+  if chosen < 0 { chosen = top; }
+  if chosen < 0 && len(trailers) > 0 { return false; }
+  if chosen < 0 {
+    // Any object with a /Root serves as the trailer.
+    for i in 0..len(dir.entries) {
+      if stopped() { return false; }
+      let r: ref PdfXrefEntry = vec_get::<PdfXrefEntry>(dir.entries,i);
+      if r.free || r.slot != 0 { continue; }
+      let at: i64 = pdf_value_of(b,dir,pdf_ref_number(i64(r.id),i64(r.generation)));
+      let Some(d) = pdf_dictionary(b,at) else { continue; };
+      if d.root <= 0 { continue; }
+      chosen = at;
+      break;
+    }
+  }
+  let Some(trailer) = pdf_dictionary_open(b,chosen) else { return false; };
+  dir.root = pdf_ref_number(trailer.root,trailer.root_generation);
+  dir.encryption = trailer.encryption;
+  dir.file_id = trailer.file_id;
+  dir.inflated = map_new::<i64,i64>();
+  dir.objects = vec_new::<PdfObjectData>();
+  return dir.root > 0 && !stopped();
+}

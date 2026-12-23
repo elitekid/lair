@@ -1,0 +1,367 @@
+{
+  "steps": [
+    {
+      "step": "list",
+      "request": {
+        "kind": "skills-list"
+      },
+      "response": {
+        "value": {
+          "listId": "<id-1>",
+          "at": "<t>",
+          "cwd": "<dir>/skills-empty",
+          "account": "",
+          "engines": {
+            "claude": {
+              "ok": false,
+              "count": 0,
+              "message": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "messageI18n": {
+                "key": "wireEngine.locate.envUnusable"
+              }
+            },
+            "codex": {
+              "ok": false,
+              "count": 0,
+              "message": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "messageI18n": {
+                "key": "wireEngine.locate.envUnusable"
+              }
+            },
+            "grok": {
+              "ok": false,
+              "count": 0,
+              "message": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "messageI18n": {
+                "key": "wireEngine.locate.envUnusable"
+              }
+            }
+          },
+          "skills": []
+        }
+      }
+    },
+    {
+      "step": "plan-ko",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "<id-1>",
+        "language": "ko"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "missing": 0,
+          "chars": 0,
+          "pending": 0,
+          "blocked": "delegation-off"
+        }
+      }
+    },
+    {
+      "step": "plan-en",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "<id-1>",
+        "language": "en"
+      },
+      "response": {
+        "value": {
+          "language": "en",
+          "missing": 0,
+          "chars": 0,
+          "pending": 0,
+          "blocked": "delegation-off"
+        }
+      }
+    },
+    {
+      "step": "plan-missing-list",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "no-such-list",
+        "language": "ko"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "missing": 0,
+          "chars": 0,
+          "pending": 0,
+          "blocked": "delegation-off"
+        }
+      }
+    },
+    {
+      "step": "run-stop",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko",
+        "stop": true
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "stopped",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-missing-list",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "no-such-list",
+        "language": "ko"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "list-stale",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-nothing",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "nothing",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-nothing-en",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "en"
+      },
+      "response": {
+        "value": {
+          "language": "en",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "nothing",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-bad-target-engine",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko",
+        "target": {
+          "engine": "nope",
+          "model": "m"
+        }
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "nothing",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-long-fingerprint",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko",
+        "fingerprint": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "nothing",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "run-with-target",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko",
+        "target": {
+          "engine": "claude",
+          "model": "char-model"
+        },
+        "fingerprint": "claude|char-model||"
+      },
+      "response": {
+        "value": {
+          "language": "ko",
+          "requested": 0,
+          "added": 0,
+          "failed": 0,
+          "code": "nothing",
+          "usage": null
+        }
+      }
+    },
+    {
+      "step": "plan-bad-language",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "<id-1>",
+        "language": "fr"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "plan-no-language",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "plan-bad-list-id",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "bad id!",
+        "language": "ko"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "plan-list-id-65",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "language": "ko"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "plan-number-list-id",
+      "request": {
+        "kind": "skill-translate-plan",
+        "listId": 5,
+        "language": "ko"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "run-bad-language",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "fr"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "run-no-language",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "run-bad-list-id",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "",
+        "language": "ko"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "run-stop-not-boolean",
+      "request": {
+        "kind": "skill-translate-run",
+        "listId": "<id-1>",
+        "language": "ko",
+        "stop": "yes"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    }
+  ]
+}

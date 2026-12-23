@@ -1,0 +1,3355 @@
+{
+  "steps": [
+    {
+      "step": "pr-list-empty",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "list",
+          "projectId": "<id-1>"
+        }
+      },
+      "response": {
+        "value": {
+          "files": [
+            {
+              "name": "CLAUDE.md",
+              "engine": "claude",
+              "exists": false
+            },
+            {
+              "name": "AGENTS.md",
+              "engine": "codex",
+              "exists": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "pr-read-claude-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 0,
+            "text": "",
+            "version": "<empty-version>",
+            "editable": true,
+            "notice": "아직 없는 파일이야. 저장하면 새로 만들어.",
+            "noticeI18n": {
+              "key": "wireWork.rules.newFile"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-read-agents-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "AGENTS.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/work/proj/AGENTS.md",
+            "realPath": "<root>/work/proj/AGENTS.md",
+            "size": 0,
+            "text": "",
+            "version": "<empty-version>",
+            "editable": true,
+            "notice": "아직 없는 파일이야. 저장하면 새로 만들어.",
+            "noticeI18n": {
+              "key": "wireWork.rules.newFile"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-read-local-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.local.md"
+        }
+      },
+      "response": {
+        "error": "지시 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.projectFileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-read-nested-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": ".claude/CLAUDE.md"
+        }
+      },
+      "response": {
+        "error": "파일을 둘 폴더가 없어.",
+        "i18n": {
+          "key": "wireWork.rules.targetNoFolder"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-local-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.local.md",
+          "version": "<empty-version>",
+          "text": "로컬 규칙\n"
+        }
+      },
+      "response": {
+        "error": "지시 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.projectFileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-claude-create",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<empty-version>",
+          "text": "# 프로젝트 규칙\n처음 글\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "saved",
+            "view": {
+              "version": "<version-1>",
+              "path": "<root>/work/proj/CLAUDE.md",
+              "realPath": "<root>/work/proj/CLAUDE.md",
+              "size": 33,
+              "text": "# 프로젝트 규칙\n처음 글\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-proj-claude-created",
+      "disk": {
+        "exists": true,
+        "text": "# 프로젝트 규칙\n처음 글\n"
+      }
+    },
+    {
+      "step": "pr-read-claude",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 33,
+            "text": "# 프로젝트 규칙\n처음 글\n",
+            "version": "<version-1>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-write-claude-stale",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<empty-version>",
+          "text": "옛 판으로 고친 글\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "conflict",
+            "view": {
+              "version": "<version-1>",
+              "path": "<root>/work/proj/CLAUDE.md",
+              "realPath": "<root>/work/proj/CLAUDE.md",
+              "size": 33,
+              "text": "# 프로젝트 규칙\n처음 글\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-proj-claude-after-stale",
+      "disk": {
+        "exists": true,
+        "text": "# 프로젝트 규칙\n처음 글\n"
+      }
+    },
+    {
+      "step": "pr-write-claude-save",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<version-1>",
+          "text": "# 프로젝트 규칙\n고친 글\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "saved",
+            "view": {
+              "version": "<version-2>",
+              "path": "<root>/work/proj/CLAUDE.md",
+              "realPath": "<root>/work/proj/CLAUDE.md",
+              "size": 33,
+              "text": "# 프로젝트 규칙\n고친 글\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-proj-claude-saved",
+      "disk": {
+        "exists": true,
+        "text": "# 프로젝트 규칙\n고친 글\n"
+      }
+    },
+    {
+      "step": "pr-read-claude-after-save",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 33,
+            "text": "# 프로젝트 규칙\n고친 글\n",
+            "version": "<version-2>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-write-agents-create",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "AGENTS.md",
+          "version": "<empty-version>",
+          "text": "# 에이전트 규칙\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "saved",
+            "view": {
+              "version": "<version-3>",
+              "path": "<root>/work/proj/AGENTS.md",
+              "realPath": "<root>/work/proj/AGENTS.md",
+              "size": 22,
+              "text": "# 에이전트 규칙\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-read-agents",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "AGENTS.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/work/proj/AGENTS.md",
+            "realPath": "<root>/work/proj/AGENTS.md",
+            "size": 22,
+            "text": "# 에이전트 규칙\n",
+            "version": "<version-3>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-write-agents-override-stale",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "AGENTS.override.md",
+          "version": "<version-1>",
+          "text": "x\n"
+        }
+      },
+      "response": {
+        "error": "지시 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.projectFileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-agents-override-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "AGENTS.override.md",
+          "version": "<empty-version>",
+          "text": "x\n"
+        }
+      },
+      "response": {
+        "error": "지시 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.projectFileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-nested-no-folder",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": ".claude/CLAUDE.md",
+          "version": "<empty-version>",
+          "text": "x\n"
+        }
+      },
+      "response": {
+        "error": "파일을 둘 폴더가 없어.",
+        "i18n": {
+          "key": "wireWork.rules.targetNoFolder"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-list-after",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "list",
+          "projectId": "<id-1>"
+        }
+      },
+      "response": {
+        "value": {
+          "files": [
+            {
+              "name": "CLAUDE.md",
+              "engine": "claude",
+              "exists": true,
+              "size": 33
+            },
+            {
+              "name": "AGENTS.md",
+              "engine": "codex",
+              "exists": true,
+              "size": 22
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "pr-write-block-marker",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<version-2>",
+          "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "saved",
+            "view": {
+              "version": "<version-4>",
+              "path": "<root>/work/proj/CLAUDE.md",
+              "realPath": "<root>/work/proj/CLAUDE.md",
+              "size": 89,
+              "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "pr-bad-name",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "README.md"
+        }
+      },
+      "response": {
+        "error": "지시 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProjectName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-name-traversal",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>",
+          "name": "../CLAUDE.md"
+        }
+      },
+      "response": {
+        "error": "지시 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProjectName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-name-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-1>"
+        }
+      },
+      "response": {
+        "error": "지시 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProjectName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-bad-project-id",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "list",
+          "projectId": "not-a-uuid"
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-project-id-missing",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "list"
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-unknown-project",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "list",
+          "projectId": "<id-2>"
+        }
+      },
+      "response": {
+        "error": "프로젝트를 찾을 수 없어. 목록을 다시 열어 줘.",
+        "i18n": {
+          "key": "wireWork.rules.projectNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-unknown-project-read",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "read",
+          "projectId": "<id-2>",
+          "name": "CLAUDE.md"
+        }
+      },
+      "response": {
+        "error": "프로젝트를 찾을 수 없어. 목록을 다시 열어 줘.",
+        "i18n": {
+          "key": "wireWork.rules.projectNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-bad-kind",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "delete",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md"
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-bad-version",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "abc",
+          "text": "x"
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-text-not-string",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<version-2>",
+          "text": 1
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-write-too-long",
+      "request": {
+        "kind": "project-rules",
+        "action": {
+          "kind": "write",
+          "projectId": "<id-1>",
+          "name": "CLAUDE.md",
+          "version": "<version-2>",
+          "text": "<2097153 chars>"
+        }
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-action-not-object",
+      "request": {
+        "kind": "project-rules",
+        "action": "list"
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "pr-action-missing",
+      "request": {
+        "kind": "project-rules"
+      },
+      "response": {
+        "error": "프로젝트 지시 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqProject"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-read-initial",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-read-with-claude-dir",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-first",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "공통 규칙 하나\n둘째 줄",
+          "engines": [
+            "claude",
+            "codex"
+          ],
+          "expectedRevision": 193855718190736
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 하나\n둘째 줄",
+                  "engines": [
+                    "codex",
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 하나\n둘째 줄",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 93553137069690,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-same",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "공통 규칙 하나\n둘째 줄",
+          "engines": [
+            "claude",
+            "codex"
+          ],
+          "expectedRevision": 93553137069690
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 하나\n둘째 줄",
+                  "engines": [
+                    "codex",
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 하나\n둘째 줄",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 267001018504391,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-update",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "공통 규칙 둘",
+          "engines": [
+            "claude",
+            "codex"
+          ],
+          "expectedRevision": 267001018504391
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 둘",
+                  "engines": [
+                    "codex",
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 둘",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 92641058287644,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-read-update",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 둘",
+                  "engines": [
+                    "codex",
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 둘",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 92641058287644,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-blocks",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "blocks": [
+            {
+              "text": "첫 블록",
+              "engines": [
+                "claude"
+              ]
+            },
+            {
+              "title": "끈 블록",
+              "text": "둘째 블록",
+              "engines": [
+                "codex"
+              ],
+              "enabled": false
+            },
+            {
+              "text": "끈 claude 블록",
+              "engines": [
+                "claude"
+              ],
+              "enabled": false
+            }
+          ],
+          "expectedRevision": 92641058287644
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "첫 블록",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                },
+                {
+                  "title": "끈 블록",
+                  "text": "둘째 블록",
+                  "engines": [
+                    "codex"
+                  ],
+                  "enabled": false
+                },
+                {
+                  "text": "끈 claude 블록",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": false
+                }
+              ],
+              "text": "첫 블록",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 130633865632651,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-read-blocks",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "첫 블록",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                },
+                {
+                  "title": "끈 블록",
+                  "text": "둘째 블록",
+                  "engines": [
+                    "codex"
+                  ],
+                  "enabled": false
+                },
+                {
+                  "text": "끈 claude 블록",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": false
+                }
+              ],
+              "text": "첫 블록",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 130633865632651,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-text-over-blocks",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "첫 블록 고침",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 130633865632651
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "첫 블록 고침",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                },
+                {
+                  "title": "끈 블록",
+                  "text": "둘째 블록",
+                  "engines": [
+                    "codex"
+                  ],
+                  "enabled": false
+                },
+                {
+                  "text": "끈 claude 블록",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": false
+                }
+              ],
+              "text": "첫 블록 고침",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 205425186417688,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-blocks-empty",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "blocks": [],
+          "expectedRevision": 205425186417688
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 63381866276007,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-engines-off",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "대상 없는 글",
+          "engines": [],
+          "expectedRevision": 63381866276007
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "대상 없는 글",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "text": "대상 없는 글",
+              "engines": [],
+              "updatedAt": "<time>",
+              "revision": 220208614620354,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-claude-only",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "공통 규칙 마지막",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 220208614620354
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 188720907131147,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-read-final",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 188720907131147,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-too-long",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "<32769 chars>",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙은 32 KiB까지 적을 수 있습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommonSize"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-end-marker",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "앞\n<!-- lair:rules:end -->\n뒤",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙 글에는 구역 표식을 넣을 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommonMarker"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-start-marker",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "앞\n<!-- lair:rules:start v1 hash=000000000000 -->\n뒤",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙 글에는 구역 표식을 넣을 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommonMarker"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-unknown-engine",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": [
+            "nope"
+          ],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "적용할 엔진을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommonEngines"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-engines-not-array",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": "claude",
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "적용할 엔진을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommonEngines"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-text-not-string",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": 1,
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-bad-scope",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "project",
+          "text": "x",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 0
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-scope-missing",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "text": "x",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 0
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-blocks-and-text",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "blocks": [],
+          "text": "x",
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-resolve-removed",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "resolve",
+          "scope": "workspace",
+          "path": "<root>/work/CLAUDE.md",
+          "mode": "restore",
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-bad-kind",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "delete",
+          "scope": "workspace"
+        }
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-action-not-object",
+      "request": {
+        "kind": "common-rules",
+        "action": "read-all"
+      },
+      "response": {
+        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "i18n": {
+          "key": "wireWork.rules.reqCommon"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-save-limit-exact",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "<32768 chars>",
+          "engines": [],
+          "expectedRevision": 188720907131147
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "<32768 chars>",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "text": "<32768 chars>",
+              "engines": [],
+              "updatedAt": "<time>",
+              "revision": 22271863863075,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-save-back-to-last",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "공통 규칙 마지막",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 22271863863075
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-read",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-save-stale",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "옛 화면에서 고친 글",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 152401179263335
+        }
+      },
+      "response": {
+        "error": "그사이 workspace 공통 규칙이 바뀌었습니다. 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
+        "code": "rules-conflict",
+        "i18n": {
+          "key": "wireWork.rules.conflict",
+          "args": {
+            "scope": "workspace",
+            "revision": 152401179263336
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-blocks-stale",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "blocks": [],
+          "expectedRevision": 152401179263337
+        }
+      },
+      "response": {
+        "error": "그사이 workspace 공통 규칙이 바뀌었습니다. 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
+        "code": "rules-conflict",
+        "i18n": {
+          "key": "wireWork.rules.conflict",
+          "args": {
+            "scope": "workspace",
+            "revision": 152401179263336
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-read-after-conflict",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-save-missing",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": [
+            "claude"
+          ]
+        }
+      },
+      "response": {
+        "error": "expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.",
+        "code": "rules-revision-required",
+        "i18n": {
+          "key": "wireWork.rules.revisionRequired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-save-negative",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": -1
+        }
+      },
+      "response": {
+        "error": "expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.",
+        "code": "rules-revision-required",
+        "i18n": {
+          "key": "wireWork.rules.revisionRequired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-save-fraction",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 1.5
+        }
+      },
+      "response": {
+        "error": "expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.",
+        "code": "rules-revision-required",
+        "i18n": {
+          "key": "wireWork.rules.revisionRequired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-save-string",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "text": "x",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": "3"
+        }
+      },
+      "response": {
+        "error": "expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.",
+        "code": "rules-revision-required",
+        "i18n": {
+          "key": "wireWork.rules.revisionRequired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-blocks-missing",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "workspace",
+          "blocks": []
+        }
+      },
+      "response": {
+        "error": "expectedRevision 이 없어. common-rules.read 로 그 범위의 revision 을 읽고 expectedRevision 으로 보내.",
+        "code": "rules-revision-required",
+        "i18n": {
+          "key": "wireWork.rules.revisionRequired"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-user-read",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [],
+              "text": "",
+              "engines": [
+                "codex",
+                "claude"
+              ],
+              "revision": 193855718190736,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-user-save-other-window",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "user",
+          "text": "다른 화면이 고친 글",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 193855718190736
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [
+                {
+                  "text": "다른 화면이 고친 글",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "다른 화면이 고친 글",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 93553137069690,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-user-save-late",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "user",
+          "text": "사용자 범위 글",
+          "engines": [
+            "claude"
+          ],
+          "expectedRevision": 193855718190736
+        }
+      },
+      "response": {
+        "error": "그사이 user 공통 규칙이 바뀌었습니다. 지금 버전은 93553137069690입니다. 다시 읽은 뒤 저장하세요.",
+        "code": "rules-conflict",
+        "i18n": {
+          "key": "wireWork.rules.conflict",
+          "args": {
+            "scope": "user",
+            "revision": 93553137069690
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-rev-user-read-after",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [
+                {
+                  "text": "다른 화면이 고친 글",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "다른 화면이 고친 글",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 93553137069690,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "cr-rev-user-clean",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "save",
+          "scope": "user",
+          "text": "",
+          "engines": [],
+          "expectedRevision": 93553137069690
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [
+                {
+                  "text": "",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "text": "",
+              "engines": [],
+              "updatedAt": "<time>",
+              "revision": 267001018504391,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "rf-read-no-turn",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-no-session",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-2>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-bad-session-id",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "nope",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md"
+      },
+      "response": {
+        "error": "열 규칙 파일을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqRuleFile"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-relative-path",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "CLAUDE.md"
+      },
+      "response": {
+        "error": "열 규칙 파일을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqRuleFile"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-path-not-string",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": 7
+      },
+      "response": {
+        "error": "열 규칙 파일을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqRuleFile"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-no-turn",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "<empty-version>",
+        "text": "x"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-bad-version-no-turn",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "abc",
+        "text": "x"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-list-no-turn",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "error": "이 요청에 Claude가 알린 기억 폴더가 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.memoryNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-list-no-session",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-2>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "error": "이 요청에 Claude가 알린 기억 폴더가 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.memoryNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-list-bad-ids",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "nope",
+          "turnId": "nope"
+        }
+      },
+      "response": {
+        "error": "기억 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemory"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-read-bad-name",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.txt"
+        }
+      },
+      "response": {
+        "error": "기억 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-read-name-traversal",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "../note.md"
+        }
+      },
+      "response": {
+        "error": "기억 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-read-hidden-name",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": ".hidden.md"
+        }
+      },
+      "response": {
+        "error": "기억 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-write-bad-version",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "write",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "abc",
+          "text": "x"
+        }
+      },
+      "response": {
+        "error": "기억 파일의 버전을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryVersion"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-write-text-missing",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "write",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "<empty-version>"
+        }
+      },
+      "response": {
+        "error": "기억 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemory"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-bad-kind",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "delete",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md"
+        }
+      },
+      "response": {
+        "error": "기억 파일의 버전을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryVersion"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-action-not-object",
+      "request": {
+        "kind": "memory",
+        "action": "list"
+      },
+      "response": {
+        "error": "기억 요청을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemory"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-project",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/work/proj/CLAUDE.md",
+          "realPath": "<root>/work/proj/CLAUDE.md",
+          "size": 89,
+          "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n",
+          "version": "<version-4>",
+          "editable": true
+        }
+      }
+    },
+    {
+      "step": "rf-read-user",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/user-rules/CLAUDE.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/user-rules/CLAUDE.md",
+          "realPath": "<root>/user-rules/CLAUDE.md",
+          "size": 17,
+          "text": "사용자 규칙\n",
+          "version": "<version-5>",
+          "editable": false,
+          "lock": "다른 앱과 CLI도 같이 읽는 사용자 규칙이라 여기서는 읽기만 해.",
+          "lockI18n": {
+            "key": "wireWork.rules.lockUserRule"
+          }
+        }
+      }
+    },
+    {
+      "step": "rf-read-outside",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/elsewhere/CLAUDE.md"
+      },
+      "response": {
+        "value": {
+          "path": "<root>/elsewhere/CLAUDE.md",
+          "realPath": "<root>/elsewhere/CLAUDE.md",
+          "size": 25,
+          "text": "작업 폴더 밖 규칙\n",
+          "version": "<version-6>",
+          "editable": false,
+          "lock": "이 대화의 작업 폴더 밖 파일이라 읽기만 해.",
+          "lockI18n": {
+            "key": "wireWork.rules.lockOutsideWorkspace"
+          }
+        }
+      }
+    },
+    {
+      "step": "rf-read-missing-file",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/gone.md"
+      },
+      "response": {
+        "error": "규칙 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.fileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-unreported",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/unreported.md"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-other-turn",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-2>",
+        "path": "<root>/work/proj/CLAUDE.md"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-read-relative-path-2",
+      "request": {
+        "kind": "read-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "CLAUDE.md"
+      },
+      "response": {
+        "error": "열 규칙 파일을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqRuleFile"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-project-stale",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "<empty-version>",
+        "text": "옛 판으로 쓴 글\n"
+      },
+      "response": {
+        "value": {
+          "kind": "conflict",
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 89,
+            "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n",
+            "version": "<version-4>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-rf-project-after-stale",
+      "disk": {
+        "exists": true,
+        "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n"
+      }
+    },
+    {
+      "step": "rf-write-project-block",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "<version-4>",
+        "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n"
+      },
+      "response": {
+        "value": {
+          "kind": "saved",
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 89,
+            "text": "<!-- lair:rules:start v1 hash=000000000000 -->\n끼워 넣은 글\n<!-- lair:rules:end -->\n",
+            "version": "<version-4>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "rf-write-project-save",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "<version-4>",
+        "text": "# 프로젝트 규칙\n요청 기록으로 고친 글\n"
+      },
+      "response": {
+        "value": {
+          "kind": "saved",
+          "view": {
+            "path": "<root>/work/proj/CLAUDE.md",
+            "realPath": "<root>/work/proj/CLAUDE.md",
+            "size": 53,
+            "text": "# 프로젝트 규칙\n요청 기록으로 고친 글\n",
+            "version": "<version-7>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-rf-project-saved",
+      "disk": {
+        "exists": true,
+        "text": "# 프로젝트 규칙\n요청 기록으로 고친 글\n"
+      }
+    },
+    {
+      "step": "rf-write-user",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/user-rules/CLAUDE.md",
+        "version": "<version-5>",
+        "text": "바꾼 사용자 규칙\n"
+      },
+      "response": {
+        "error": "다른 앱과 CLI도 같이 읽는 사용자 규칙이라 여기서는 읽기만 해.",
+        "i18n": {
+          "key": "wireWork.rules.lockUserRule"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-outside",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/elsewhere/CLAUDE.md",
+        "version": "<version-6>",
+        "text": "바꾼 밖 규칙\n"
+      },
+      "response": {
+        "error": "이 대화의 작업 폴더 밖 파일이라 읽기만 해.",
+        "i18n": {
+          "key": "wireWork.rules.lockOutsideWorkspace"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-missing-file",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/gone.md",
+        "version": "<empty-version>",
+        "text": "x"
+      },
+      "response": {
+        "error": "규칙 파일이 옮겨졌거나 없어졌어.",
+        "i18n": {
+          "key": "wireWork.rules.fileMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-unreported",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/unreported.md",
+        "version": "<empty-version>",
+        "text": "x"
+      },
+      "response": {
+        "error": "이 요청에 엔진이 알린 규칙 파일이 아니야.",
+        "i18n": {
+          "key": "wireWork.rules.ruleFileNotReported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-bad-version",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "abc",
+        "text": "x"
+      },
+      "response": {
+        "error": "저장할 규칙 글을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.edit.invalidTextRule"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rf-write-text-not-string",
+      "request": {
+        "kind": "write-rule-file",
+        "sessionId": "<id-3>",
+        "turnId": "<id-4>",
+        "path": "<root>/work/proj/CLAUDE.md",
+        "version": "<version-4>",
+        "text": 1
+      },
+      "response": {
+        "error": "저장할 규칙 글을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.edit.invalidTextRule"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "disk-rf-user-unchanged",
+      "disk": {
+        "exists": true,
+        "text": "사용자 규칙\n"
+      }
+    },
+    {
+      "step": "disk-rf-outside-unchanged",
+      "disk": {
+        "exists": true,
+        "text": "작업 폴더 밖 규칙\n"
+      }
+    },
+    {
+      "step": "mem-list",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "value": {
+          "folder": {
+            "dir": "<root>/memory",
+            "exists": true,
+            "files": [
+              {
+                "name": "MEMORY.md",
+                "size": 93,
+                "modifiedAt": "<time>"
+              },
+              {
+                "name": "note.md",
+                "size": 60,
+                "modifiedAt": "<time>",
+                "type": "user",
+                "description": "노트 설명"
+              },
+              {
+                "name": "other.md",
+                "size": 21,
+                "modifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-read-note",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/memory/note.md",
+            "realPath": "<root>/memory/note.md",
+            "size": 60,
+            "text": "---\ntype: user\ndescription: 노트 설명\n---\n노트 본문\n",
+            "version": "<version-8>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-read-index",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "MEMORY.md"
+        }
+      },
+      "response": {
+        "value": {
+          "view": {
+            "path": "<root>/memory/MEMORY.md",
+            "realPath": "<root>/memory/MEMORY.md",
+            "size": 93,
+            "text": "# 기억 색인\n- [노트](note.md) — 노트 설명\n- [다른](other.md) — 다른 설명\n",
+            "version": "<version-9>",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-read-missing",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "nope.md"
+        }
+      },
+      "response": {
+        "error": "기억 파일을 찾지 못했어. 목록을 다시 열어 줘.",
+        "i18n": {
+          "key": "wireWork.rules.memoryFileNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-read-subfolder-name",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "read",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "sub"
+        }
+      },
+      "response": {
+        "error": "기억 파일 이름을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.reqMemoryName"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-write-stale",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "write",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "<empty-version>",
+          "text": "옛 판으로 쓴 기억\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "conflict",
+            "view": {
+              "version": "<version-8>",
+              "path": "<root>/memory/note.md",
+              "realPath": "<root>/memory/note.md",
+              "size": 60,
+              "text": "---\ntype: user\ndescription: 노트 설명\n---\n노트 본문\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-write-save",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "write",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "<version-8>",
+          "text": "---\ntype: user\ndescription: 고친 설명\n---\n고친 본문\n"
+        }
+      },
+      "response": {
+        "value": {
+          "save": {
+            "kind": "saved",
+            "view": {
+              "version": "<version-10>",
+              "path": "<root>/memory/note.md",
+              "realPath": "<root>/memory/note.md",
+              "size": 60,
+              "text": "---\ntype: user\ndescription: 고친 설명\n---\n고친 본문\n",
+              "editable": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-mem-note-saved",
+      "disk": {
+        "exists": true,
+        "text": "---\ntype: user\ndescription: 고친 설명\n---\n고친 본문\n"
+      }
+    },
+    {
+      "step": "mem-list-after-write",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "value": {
+          "folder": {
+            "dir": "<root>/memory",
+            "exists": true,
+            "files": [
+              {
+                "name": "MEMORY.md",
+                "size": 93,
+                "modifiedAt": "<time>"
+              },
+              {
+                "name": "note.md",
+                "size": 60,
+                "modifiedAt": "<time>",
+                "type": "user",
+                "description": "고친 설명"
+              },
+              {
+                "name": "other.md",
+                "size": 21,
+                "modifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-forget-index",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "forget",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "MEMORY.md",
+          "version": "<empty-version>"
+        }
+      },
+      "response": {
+        "error": "MEMORY.md는 잊을 수 없어.",
+        "i18n": {
+          "key": "wireWork.rules.memoryIndexKeep"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "mem-forget-other-stale",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "forget",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "other.md",
+          "version": "<empty-version>"
+        }
+      },
+      "response": {
+        "value": {
+          "conflict": {
+            "version": "<version-11>",
+            "path": "<root>/memory/other.md",
+            "realPath": "<root>/memory/other.md",
+            "size": 21,
+            "text": "다른 기억 본문\n",
+            "editable": true
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-mem-index-after-stale-forget",
+      "disk": {
+        "exists": true,
+        "text": "# 기억 색인\n- [노트](note.md) — 노트 설명\n- [다른](other.md) — 다른 설명\n"
+      }
+    },
+    {
+      "step": "mem-forget-note",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "forget",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "<version-10>"
+        }
+      },
+      "response": {
+        "value": {
+          "forgot": {
+            "name": "note.md",
+            "indexLines": 1
+          }
+        }
+      }
+    },
+    {
+      "step": "disk-mem-note-forgotten",
+      "disk": {
+        "exists": false,
+        "text": null
+      }
+    },
+    {
+      "step": "disk-mem-index-after-forget",
+      "disk": {
+        "exists": true,
+        "text": "# 기억 색인\n- [다른](other.md) — 다른 설명\n"
+      }
+    },
+    {
+      "step": "mem-list-after-forget",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "value": {
+          "folder": {
+            "dir": "<root>/memory",
+            "exists": true,
+            "files": [
+              {
+                "name": "MEMORY.md",
+                "size": 55,
+                "modifiedAt": "<time>"
+              },
+              {
+                "name": "other.md",
+                "size": 21,
+                "modifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-forget-again",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "forget",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>",
+          "name": "note.md",
+          "version": "<version-10>"
+        }
+      },
+      "response": {
+        "error": "기억 파일을 찾지 못했어. 목록을 다시 열어 줘.",
+        "i18n": {
+          "key": "wireWork.rules.memoryFileNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "cr-read-after-restart",
+      "request": {
+        "kind": "common-rules",
+        "action": {
+          "kind": "read"
+        }
+      },
+      "response": {
+        "value": {
+          "scopes": {
+            "user": {
+              "blocks": [
+                {
+                  "text": "",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "text": "",
+              "engines": [],
+              "updatedAt": "<time>",
+              "revision": 267001018504391,
+              "targets": []
+            },
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "text": "공통 규칙 마지막",
+              "engines": [
+                "claude"
+              ],
+              "updatedAt": "<time>",
+              "revision": 152401179263336,
+              "targets": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "mem-list-after-restart",
+      "request": {
+        "kind": "memory",
+        "action": {
+          "kind": "list",
+          "sessionId": "<id-3>",
+          "turnId": "<id-4>"
+        }
+      },
+      "response": {
+        "value": {
+          "folder": {
+            "dir": "<root>/memory",
+            "exists": true,
+            "files": [
+              {
+                "name": "MEMORY.md",
+                "size": 55,
+                "modifiedAt": "<time>"
+              },
+              {
+                "name": "other.md",
+                "size": 21,
+                "modifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "tables": {
+    "beforeRestart": {
+      "settings": [
+        {
+          "commonRules": {
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "updatedAt": "<time>",
+              "revision": 10
+            },
+            "user": {
+              "blocks": [
+                {
+                  "text": "",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "updatedAt": "<time>",
+              "revision": 2
+            }
+          },
+          "ruleTargets": null
+        }
+      ],
+      "turns": [
+        {
+          "position": 0,
+          "rules": {
+            "app": {
+              "version": "0123456789ab",
+              "chars": 10
+            },
+            "files": [
+              {
+                "path": "<root>/work/proj/CLAUDE.md",
+                "kind": "project"
+              },
+              {
+                "path": "<root>/user-rules/CLAUDE.md",
+                "kind": "user"
+              },
+              {
+                "path": "<root>/elsewhere/CLAUDE.md",
+                "kind": "project"
+              },
+              {
+                "path": "<root>/work/proj/gone.md",
+                "kind": "project"
+              }
+            ],
+            "memoryDir": "<root>/memory"
+          }
+        }
+      ]
+    },
+    "afterRestart": {
+      "settings": [
+        {
+          "commonRules": {
+            "workspace": {
+              "blocks": [
+                {
+                  "text": "공통 규칙 마지막",
+                  "engines": [
+                    "claude"
+                  ],
+                  "enabled": true
+                }
+              ],
+              "updatedAt": "<time>",
+              "revision": 10
+            },
+            "user": {
+              "blocks": [
+                {
+                  "text": "",
+                  "engines": [],
+                  "enabled": true
+                }
+              ],
+              "updatedAt": "<time>",
+              "revision": 2
+            }
+          },
+          "ruleTargets": null
+        }
+      ],
+      "turns": [
+        {
+          "position": 0,
+          "rules": {
+            "app": {
+              "version": "0123456789ab",
+              "chars": 10
+            },
+            "files": [
+              {
+                "path": "<root>/work/proj/CLAUDE.md",
+                "kind": "project"
+              },
+              {
+                "path": "<root>/user-rules/CLAUDE.md",
+                "kind": "user"
+              },
+              {
+                "path": "<root>/elsewhere/CLAUDE.md",
+                "kind": "project"
+              },
+              {
+                "path": "<root>/work/proj/gone.md",
+                "kind": "project"
+              }
+            ],
+            "memoryDir": "<root>/memory"
+          }
+        }
+      ]
+    }
+  }
+}

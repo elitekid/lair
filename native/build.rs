@@ -1,0 +1,439 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    napi_build::setup();
+    let module = env!("CARGO_PKG_NAME").strip_suffix("_pruv").unwrap();
+    // Among modules using the engineimport adapter, only checkpoints enables these cfgs below.
+    println!("cargo::rustc-check-cfg=cfg(pruv_simdutf8)");
+    println!("cargo::rustc-check-cfg=cfg(pruv_simdutf)");
+    println!("cargo::rustc-check-cfg=cfg(pruv_xxh3)");
+    if module != "bm25" {
+        generate(module);
+    }
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if os == "macos" {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/{module}.node");
+    }
+    if module == "processes" {
+        let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+        match (os.as_str(), arch.as_str()) {
+            ("macos", "aarch64") => order_processes(),
+            _ => {}
+        }
+    }
+    if module == "assets" && os == "windows" {
+        // Keep the link clock out of the native file fingerprint.
+        match env::var("CARGO_CFG_TARGET_ENV").unwrap().as_str() {
+            "msvc" => println!("cargo:rustc-cdylib-link-arg=/Brepro"),
+            "gnu" => println!("cargo:rustc-cdylib-link-arg=-Wl,--no-insert-timestamp"),
+            _ => {}
+        }
+    }
+}
+
+fn order_processes() {
+    println!("cargo:rerun-if-env-changed=PRUV_FIRST_LINK");
+    let Some(first) = env::var_os("PRUV_FIRST_LINK") else {
+        return;
+    };
+    let first = PathBuf::from(first);
+    assert!(first.is_absolute(), "PRUV_FIRST_LINK must be absolute");
+    let tool = PathBuf::from(env::var_os("PRUVC").unwrap()).with_file_name("pruv-order");
+    let order = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("first-call.order");
+    println!("cargo:rerun-if-changed={}", first.display());
+    println!("cargo:rerun-if-changed={}", tool.display());
+    println!("cargo:rerun-if-changed=first-call.txt");
+    let entries = PathBuf::from("first-call.txt");
+    // By default pruv-order arranges only the supplied Mach-O symbols.
+    let status = Command::new(tool)
+        .arg(first)
+        .arg(entries)
+        .arg("-o")
+        .arg(&order)
+        .status()
+        .expect("run pruv-order");
+    assert!(status.success(), "pruv-order: {status}");
+    let symbols = std::fs::read_to_string(&order).expect("read first-call.order");
+    if symbols.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    }) {
+        panic!("pruv-order matched no symbols in PRUV_FIRST_LINK");
+    }
+    println!(
+        "cargo:rustc-cdylib-link-arg=-Wl,-order_file,{}",
+        order.display()
+    );
+}
+
+// Read only integer products and arrays of string literals without executing TypeScript.
+fn rating_limits(output: &std::path::Path) {
+    let path = "../../src/logic/limit-now.ts";
+    println!("cargo:rerun-if-changed={path}");
+    let source = std::fs::read_to_string(path).unwrap();
+    let initializer = |prefix: &str| {
+        source
+            .split_once(prefix)
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .map(|(value, _)| value.trim())
+            .expect(prefix)
+    };
+    let stale = initializer("export const LIMIT_STALE_MS =")
+        .split('*')
+        .try_fold(1_u64, |value, factor| {
+            let n = factor.trim().replace('_', "").parse::<u64>().ok()?;
+            value.checked_mul(n)
+        })
+        .expect("LIMIT_STALE_MS");
+    let ids: Vec<_> = initializer("export const REQUEST_ONLY_WINDOW_IDS: readonly string[] =")
+        .strip_prefix('[')
+        .and_then(|list| list.strip_suffix(']'))
+        .expect("REQUEST_ONLY_WINDOW_IDS")
+        .trim()
+        .split_terminator(',')
+        .map(|item| {
+            let item = item.trim();
+            let quote = item.chars().next().expect("window id");
+            assert!(matches!(quote, '\'' | '"'));
+            let id = item[1..].strip_suffix(quote).expect("quoted window id");
+            assert!(!id.contains([quote, '\\', '\r', '\n']));
+            id
+        })
+        .collect();
+    std::fs::write(
+        output.with_file_name("rating_limits.rs"),
+        format!(
+            "const LIMIT_STALE_MS: f64 = {stale}.0;\n\
+             const REQUEST_ONLY_WINDOW_IDS: &[&str] = &{ids:?};\n"
+        ),
+    )
+    .unwrap();
+}
+
+// All pruvc calls share proof and module caches. Default to OUT_DIR when LAIR_PRUV_CACHE is unset.
+fn pruvc() -> Command {
+    let cache = env::var_os("LAIR_PRUV_CACHE").unwrap_or_else(|| env::var_os("OUT_DIR").unwrap());
+    let cache = PathBuf::from(cache);
+    let mut command = Command::new(env::var_os("PRUVC").unwrap());
+    command
+        .arg("--proof-cache")
+        .arg(cache.join("proofs"))
+        .arg("--module-cache")
+        .arg(cache.join("modules"));
+    command
+}
+
+fn json_manifest(out: &std::path::Path, engine: &std::path::Path, module: &str) -> PathBuf {
+    println!("cargo:rerun-if-changed={}", engine.join("lib").display());
+    // Mount the published JSON modules unchanged. The package loader
+    // resolves their sibling dependencies relative to each manifest.
+    let mut dependencies = Vec::new();
+    for name in ["json", "jstr", "lex", "parse", "access"] {
+        let target = out.join(name);
+        std::fs::create_dir_all(&target).unwrap();
+        for file in ["pruv.json".to_owned(), format!("{name}.pruv")] {
+            std::fs::copy(engine.join("lib").join(name).join(&file), target.join(file))
+                .unwrap();
+        }
+        dependencies.push(format!(r#""{name}":{{"path":"{name}","version":"0.1"}}"#));
+    }
+    let manifest = out.join("pruv.json");
+    std::fs::write(&manifest, format!(
+        r#"{{"name":"{module}","version":"0.1.0","root":"{module}.pruv","dependencies":{{{}}}}}"#,
+        dependencies.join(",")
+    )).unwrap();
+    manifest
+}
+
+fn generate(module: &str) {
+    if module != "ocr" {
+        println!("cargo:rerun-if-changed=index.pruv");
+    }
+    println!("cargo:rerun-if-env-changed=PRUVC");
+    let compiler = env::var("PRUVC").unwrap();
+    println!("cargo:rerun-if-changed={compiler}");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("generated.rs");
+    if module == "md_diff" {
+        let shared = "../../src/shared/ipc-channels.ts";
+        println!("cargo:rerun-if-changed={shared}");
+        let limit = std::fs::read_to_string(shared)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("export const MD_CODE_LINE_LIMIT = "))
+            .expect("MD_CODE_LINE_LIMIT")
+            .trim_end_matches(';')
+            .replace('_', "")
+            .parse::<usize>()
+            .unwrap();
+        let source = std::fs::read_to_string("index.pruv").unwrap();
+        let contract = format!("requires len(a)+len(b) <= {limit}");
+        for name in ["align", "changes", "word_changes"] {
+            let entry = source.split_once(&format!("pub fn {name}(")).unwrap().1;
+            assert!(
+                entry.lines().nth(1).unwrap().trim().split(" &&").next() == Some(contract.as_str()),
+                "Pruv {name} line limit must match MD_CODE_LINE_LIMIT"
+            );
+        }
+        let words = "../../src/renderer/md-changes/diff.ts";
+        println!("cargo:rerun-if-changed={words}");
+        let source = std::fs::read_to_string(words).unwrap();
+        let value = |prefix: &str| {
+            source
+                .lines()
+                .find_map(|s| s.strip_prefix(prefix))
+                .expect(prefix)
+                .trim_end_matches(';')
+                .replace('_', "")
+        };
+        let chars = value("export const MAX_WORD_CHARS = ")
+            .parse::<usize>()
+            .unwrap();
+        let ratio = value("export const MAX_WORD_RATIO = ")
+            .parse::<f64>()
+            .unwrap();
+        let single = value("export const SINGLE_UNIT_IDS = ")
+            .parse::<usize>()
+            .unwrap();
+        assert!(chars * 2 <= limit);
+        std::fs::write(
+            output.with_file_name("line_limit.rs"),
+            format!(
+                "const LINE_LIMIT: usize = {limit};
+                     const WORD_LIMIT: usize = {chars};
+                     const WORD_RATIO: f64 = {ratio:?};
+                     const SINGLE_UNIT_IDS: usize = {single};"
+            ),
+        )
+        .unwrap();
+    }
+    let emit = if matches!(
+        module,
+        "assets" | "blur" | "jpeg" | "md_diff" | "action_search"
+    ) {
+        "rs"
+    } else {
+        "napi"
+    };
+    let mut command = pruvc();
+    if module == "assets" {
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let engine = root.join("pkgs/engineimport");
+        let fs = root.join("bridge/fs/src/lib.rs");
+        let strings = engine.join("adapter/src/lib.rs");
+        let crypto = root.join("bridge/crypto/src/lib.rs");
+        for path in [&crypto, &engine.join("lib"), &engine.join("native/fs/src"), &strings, fs.parent().unwrap()] {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        let out = output.parent().unwrap();
+        // The manifest binds the parser polling hook to its file worker during parsing.
+        std::fs::write(out.join("bridges.rs"), format!(
+            "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n#[allow(dead_code)] #[path = {strings:?}] mod strings;\n#[path = {crypto:?}] mod crypto;"
+        )).unwrap();
+
+        let manifest = json_manifest(out, &engine, module);
+        // The verifier has only async file entries and a synchronous signature
+        // check. Let pruvc own their AbortSignal listeners and worker lifetimes.
+        let read = |name: &str| {
+            println!("cargo:rerun-if-changed={name}");
+            std::fs::read_to_string(name).unwrap()
+        };
+        let shared = read("shared.pruv");
+        let input = out.join("assets.pruv");
+        std::fs::write(&input, [
+            "mod json; mod jstr; mod lex; mod parse; mod access;\n", &shared, &read("../uv-errors.pruv"), &read("manifest.pruv"), &read("video.pruv"), &read("decisions.pruv")
+        ].join("\n")).unwrap();
+        let configure = |cmd: &mut Command| {
+            for (name, path) in [("pruv_crypto", &crypto), ("pruv_fs", &fs)] {
+                cmd.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+            }
+        };
+        let mut verifier = pruvc();
+        configure(&mut verifier);
+        let status = verifier.arg(input).arg("--manifest").arg(manifest)
+            .arg("--rust-extern").arg(format!("pruv_str={}", strings.display()))
+            .args(["--emit", "napi", "-o"]).arg(out.join("verifier.rs"))
+            .status().expect("run verifier pruvc");
+        assert!(status.success(), "verifier pruvc: {status}");
+
+        let core = out.join("core.pruv");
+        std::fs::write(&core, [shared, read("index.pruv"), read("theme.pruv"), read("update.pruv")].join("\n")).unwrap();
+        configure(&mut command);
+        command.arg(core);
+    } else if module == "ocr" {
+        // Export only OCR entry points from the Pruv documents package. Make other public functions private in this addon.
+        // The pruv_ocr path dependency (pruv/bridge/ocr) builds Tesseract and Leptonica statically via build.rs.
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let pkg = root.join("pkgs/documents");
+        println!("cargo:rerun-if-changed={}", pkg.display());
+        let source = output.with_file_name("documents");
+        std::fs::create_dir_all(&source).unwrap();
+        for entry in std::fs::read_dir(&pkg).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), source.join(entry.file_name())).unwrap();
+            }
+        }
+        let rootfile = source.join("root.pruv");
+        let text = std::fs::read_to_string(&rootfile).unwrap().replace("\r\n", "\n");
+        let kept = ["stopped(", "jpeg_orientation("];
+        let text: Vec<String> = text
+            .lines()
+            .map(|line| match line.strip_prefix("pub fn ") {
+                Some(rest) if !kept.iter().any(|name| rest.starts_with(name)) => format!("fn {rest}"),
+                _ => line.to_owned(),
+            })
+            .collect();
+        std::fs::write(&rootfile, text.join("\n") + "\n").unwrap();
+        for (name, path) in [
+            ("pruv_fs", root.join("bridge/fs")),
+            ("pruv_ocr", root.join("bridge/ocr")),
+            ("pruv_str", root.join("pkgs/engineimport/adapter")),
+        ] {
+            command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+        }
+        command.arg(rootfile).args(["--napi-state", "crate::ocr::OcrState"]);
+        for name in ["open", "status", "close", "image", "raw"] {
+            command.arg("--napi-entry").arg(format!("crate::ocr::ocr_{name}"));
+        }
+    } else if module == "checkpoints" {
+        // The engineimport adapter's utf8_error_at uses simdutf8 linked into this crate.
+        println!("cargo:rustc-cfg=pruv_simdutf8");
+        // Convert napi input strings with one UTF-16 copy and simdutf (generated pruv_text). Use XXH3-128 for turn fingerprints (pruv_crypto::print128).
+        println!("cargo:rustc-cfg=pruv_simdutf");
+        println!("cargo:rustc-cfg=pruv_xxh3");
+        // Load zlib, SHA-1 and file bridges for Git object reads as modules and re-export them at the crate root (extern crate self in lib.rs).
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let bridges = [
+            ("pruv_host", "host", root.join("bridge/host/src/lib.rs")),
+            (
+                "pruv_crypto",
+                "crypto",
+                root.join("bridge/crypto/src/lib.rs"),
+            ),
+            ("pruv_fs", "filesystem", root.join("bridge/fs/src/lib.rs")),
+            // Used by the engine JSON package's string parser (jstr).
+            ("pruv_str", "strings", root.join("pkgs/engineimport/adapter/src/lib.rs")),
+            // Lowercase and normalize names to NFC for comparison, matching JS toLowerCase and normalize.
+            ("pruv_text", "unicode", root.join("bridge/text/src/lib.rs")),
+        ];
+        let mut mods = String::new();
+        for (name, local, path) in &bridges {
+            println!(
+                "cargo:rerun-if-changed={}",
+                path.parent().unwrap().display()
+            );
+            mods.push_str(&format!(
+                "#[allow(dead_code, unused_imports)] #[path = {path:?}] mod {local};\n"
+            ));
+            command
+                .arg("--rust-extern")
+                .arg(format!("{name}={}", path.display()));
+        }
+        std::fs::write(output.parent().unwrap().join("bridges.rs"), mods).unwrap();
+        command.arg("--rust-extern").arg(format!("pruv_sqlite={}", root.join("bridge/sqlite/src/lib.rs").display()));
+        // Link directory watching via pruv_watch in Cargo.toml. Only this crate name enables watchOpen.
+        command.arg("--rust-extern").arg(format!("pruv_watch={}", root.join("bridge/watch/src/lib.rs").display()));
+        command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
+        command.arg("--rust-extern").arg(format!("pruv_regex={}", root.join("bridge/regex/src/lib.rs").display()));
+        for entry in std::fs::read_dir(".").unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".pruv") {
+                println!("cargo:rerun-if-changed={name}");
+            }
+        }
+        let out = output.parent().unwrap();
+        let manifest = json_manifest(out, &root.join("pkgs/engineimport"), module);
+        // Mount the Pruv JS regex driver (bench/l3/pkgs/regex with regress from bridge/regex) as the regex package.
+        let regex = root.join("bench/l3/pkgs/regex");
+        std::fs::create_dir_all(out.join("regex")).unwrap();
+        for file in ["pruv.json", "regex.pruv", "engine.pruv"] {
+            std::fs::copy(regex.join(file), out.join("regex").join(file)).unwrap();
+        }
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replacen(r#""dependencies":{"#, r#""dependencies":{"regex":{"path":"regex","version":"0.1"},"#, 1)).unwrap();
+        let input = out.join("checkpoints.pruv");
+        // Append the same libuv Windows error table file used by assets.
+        println!("cargo:rerun-if-changed=../uv-errors.pruv");
+        // Append the other *.pruv files to index.pruv in filename order.
+        println!("cargo:rerun-if-changed=.");
+        let mut parts: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
+        parts.sort();
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        sources.extend(parts.iter().map(|n| std::fs::read_to_string(n).unwrap()));
+        sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
+        std::fs::write(&input, sources.join("\n")).unwrap();
+        let status = command.arg(input).arg("--manifest").arg(manifest)
+            .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
+            // Emit synchronous path checks (paths.pruv) and relocation (relocate.pruv) for synchronous callers.
+            .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths"].iter().flat_map(|name| ["--napi-sync", name]))
+            // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
+            .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
+                .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))
+                .map(|l| l["pub fn ".len()..].split('(').next().unwrap().trim().to_string())
+                .filter(|name| !name.ends_with("_async")).collect::<Vec<_>>())
+                .flat_map(|name| ["--napi-sync".to_string(), name]))
+            .arg("-o")
+            .arg(&output)
+            .status()
+            .expect("run checkpoints pruvc");
+        assert!(status.success(), "checkpoints pruvc: {status}");
+        return;
+    } else {
+        command.arg("index.pruv");
+    }
+    command.args(["--emit", emit]);
+    if module == "processes" {
+        rating_limits(&output);
+        // File reads and time conversions in index.pruv call handwritten Rust in this crate (extern crate self in lib.rs).
+        println!("cargo:rerun-if-changed=src/resource_io.rs");
+        let lib = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src/lib.rs");
+        command.arg("--rust-extern").arg(format!("lair_processes={}", lib.display()));
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let fs = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/fs/src/lib.rs");
+        println!("cargo:rerun-if-changed={}", fs.parent().unwrap().display());
+        std::fs::write(
+            output.with_file_name("bridges.rs"),
+            format!("#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n"),
+        )
+        .unwrap();
+        command.arg("--rust-extern").arg(format!("pruv_fs={}", fs.display()));
+    }
+    let status = command
+        .arg("-o")
+        .arg(&output)
+        .status()
+        .expect("run pruvc");
+    assert!(status.success(), "pruvc: {status}");
+    if module == "processes" {
+        for (name, option) in [
+            ("tree", "--napi-owned-output"),
+            ("paths", "--napi-owned-output"),
+            // The compiler generates an async queue for proc functions.
+            ("run", "--napi-external-string"),
+        ] {
+            println!("cargo:rerun-if-changed={name}.pruv");
+            let status = pruvc()
+                .arg(format!("{name}.pruv"))
+                .args(["--emit", "napi", option, "-o"])
+                .arg(output.with_file_name(format!("{name}.rs")))
+                .status()
+                .unwrap_or_else(|err| panic!("run pruvc for {name}.pruv: {err}"));
+            assert!(status.success(), "pruvc {name}.pruv: {status}");
+        }
+
+        for name in ["os", "limits", "rating", "executable", "usage", "models"] {
+            println!("cargo:rerun-if-changed={name}.pruv");
+            let status = pruvc()
+                .arg(format!("{name}.pruv"))
+                .args(["--emit", "rs", "-o"])
+                .arg(output.with_file_name(format!("{name}.rs")))
+                .status()
+                .unwrap_or_else(|err| panic!("run pruvc for {name}.pruv: {err}"));
+            assert!(status.success(), "pruvc {name}.pruv: {status}");
+        }
+    }
+}

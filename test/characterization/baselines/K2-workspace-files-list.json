@@ -1,0 +1,461 @@
+{
+  "steps": [
+    {
+      "step": "recent-session",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/report-final.txt",
+              "relative": "report-final.txt",
+              "name": "report-final.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            },
+            {
+              "path": "<root>/work/notes.txt",
+              "relative": "notes.txt",
+              "name": "notes.txt",
+              "size": 7,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:06:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/main.js",
+              "relative": "src/app/main.js",
+              "name": "main.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:04:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/deep/advanced/topic.md",
+              "relative": "docs/guide/deep/advanced/topic.md",
+              "name": "topic.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:03:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/intro.md",
+              "relative": "docs/guide/intro.md",
+              "name": "intro.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:02:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "recent-project",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "projectPath": "<root>/work"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/report-final.txt",
+              "relative": "report-final.txt",
+              "name": "report-final.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            },
+            {
+              "path": "<root>/work/notes.txt",
+              "relative": "notes.txt",
+              "name": "notes.txt",
+              "size": 7,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:06:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/main.js",
+              "relative": "src/app/main.js",
+              "name": "main.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:04:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/deep/advanced/topic.md",
+              "relative": "docs/guide/deep/advanced/topic.md",
+              "name": "topic.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:03:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/intro.md",
+              "relative": "docs/guide/intro.md",
+              "name": "intro.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:02:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "query-one",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": "readme"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "query-two",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": "app util"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "query-none",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": "zzzmissing"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": []
+        }
+      }
+    },
+    {
+      "step": "recent-after-create",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/docs/new-file.md",
+              "relative": "docs/new-file.md",
+              "name": "new-file.md",
+              "size": 6,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:12:00.000Z"
+            },
+            {
+              "path": "<root>/work/report-final.txt",
+              "relative": "report-final.txt",
+              "name": "report-final.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            },
+            {
+              "path": "<root>/work/notes.txt",
+              "relative": "notes.txt",
+              "name": "notes.txt",
+              "size": 7,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:06:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/main.js",
+              "relative": "src/app/main.js",
+              "name": "main.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:04:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/deep/advanced/topic.md",
+              "relative": "docs/guide/deep/advanced/topic.md",
+              "name": "topic.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:03:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/intro.md",
+              "relative": "docs/guide/intro.md",
+              "name": "intro.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:02:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "recent-after-remove",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/docs/new-file.md",
+              "relative": "docs/new-file.md",
+              "name": "new-file.md",
+              "size": 6,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:12:00.000Z"
+            },
+            {
+              "path": "<root>/work/report-final.txt",
+              "relative": "report-final.txt",
+              "name": "report-final.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/main.js",
+              "relative": "src/app/main.js",
+              "name": "main.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:04:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/deep/advanced/topic.md",
+              "relative": "docs/guide/deep/advanced/topic.md",
+              "name": "topic.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:03:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/guide/intro.md",
+              "relative": "docs/guide/intro.md",
+              "name": "intro.md",
+              "size": 8,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:02:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "query-after-rename",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": "report"
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/report-v2.txt",
+              "relative": "report-v2.txt",
+              "name": "report-v2.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "recent-after-rmdir",
+      "request": {
+        "kind": "list-workspace-files",
+        "scope": {
+          "sessionId": "<id-1>"
+        },
+        "query": ""
+      },
+      "response": {
+        "value": {
+          "root": "<root>/work",
+          "truncated": false,
+          "items": [
+            {
+              "path": "<root>/work/docs/new-file.md",
+              "relative": "docs/new-file.md",
+              "name": "new-file.md",
+              "size": 6,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:12:00.000Z"
+            },
+            {
+              "path": "<root>/work/report-v2.txt",
+              "relative": "report-v2.txt",
+              "name": "report-v2.txt",
+              "size": 10,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:07:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/util/helpers.js",
+              "relative": "src/app/util/helpers.js",
+              "name": "helpers.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:05:00.000Z"
+            },
+            {
+              "path": "<root>/work/src/app/main.js",
+              "relative": "src/app/main.js",
+              "name": "main.js",
+              "size": 11,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:04:00.000Z"
+            },
+            {
+              "path": "<root>/work/docs/readme.md",
+              "relative": "docs/readme.md",
+              "name": "readme.md",
+              "size": 9,
+              "modifiedAt": "<t>",
+              "mtime": "2026-05-01T00:01:00.000Z"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+Lair - 스킬 설명 번역 목록(src/shared/skill-catalog.json) 고지
+
+이 목록은 아래 공식 출처의 스킬 설명 문장을 담고, 그 한국어 번역을 더한 것입니다.
+영어 문장은 원문 그대로입니다(설명 칸은 긴 경우 앞부분만 발췌합니다). 한국어 문장은 Lair 가 만든 번역이며, 원문을 고친 수정본(derivative work)입니다.
+원 저작자가 이 번역을 검수하거나 보증하지 않았습니다. 원 저작자의 이름과 상표를 보증의 뜻으로 쓰지 않습니다.
+
+라이선스 전문
+  Apache License, Version 2.0 전문은 같은 폴더의 LICENSE-Apache-2.0.txt 에 있습니다
+  (Claude 공식 플러그인 마켓 저장소의 LICENSE 파일을 그대로 복사한 것입니다).
+  http://www.apache.org/licenses/LICENSE-2.0
+
+출처별 저작권 표기
+1. Claude 공식 플러그인 마켓 - https://github.com/anthropics/claude-plugins-official
+   Copyright (c) 2026 Anthropic, PBC. Licensed under the Apache License, Version 2.0.
+   실은 범위: plugins/ 중 폴더 LICENSE 가 Apache-2.0 인 플러그인, external_plugins/ 중 discord, fakechat, imessage, telegram.
+   (Copyright 2026 Anthropic, PBC. Licensed under the Apache License, Version 2.0.)
+   제외: plugins/claude-security(제3자 배포 금지 라이선스), 나머지 external_plugins(LICENSE 없음 또는 저작자 불분명).
+2. Codex 기본 스킬 - https://github.com/openai/codex
+   각 스킬 폴더의 LICENSE.txt(Apache License, Version 2.0)에 따릅니다. 실은 범위: imagegen, openai-docs, skill-creator, skill-installer.
+   제외: review-agent(LICENSE 없음).
+   (스킬 폴더의 LICENSE.txt 원문은 각 스킬을 설치하면 해당 폴더에서 볼 수 있습니다.)
+
+실지 않은 출처
+  Antigravity 기본 스킬(약관상 복사·수정·배포 불가), Grok 기본 스킬(라이선스 불분명).
+
+수정 사항 고지(Apache License 4조 b)
+  이 목록의 한국어 문장은 원문을 번역한 것으로, 원문에서 바뀐 부분입니다. 영어 문장은 원문 그대로이되
+  description 항목은 600자를 넘으면 앞 600자만 실었고, 화면에 보이는 영어 문장(en)은 전체를 실었습니다. 원 소스의 저작권·라이선스·귀속 고지는 이 파일로 유지합니다.

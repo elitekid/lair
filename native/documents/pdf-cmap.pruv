@@ -1,0 +1,349 @@
+// Offsets point to [scalar count, scalar ...]. Later definitions replace
+// earlier ones, including individual codes inside a previous bfrange.
+const PDF_CMAP_VALUES: i64 = 1048576;
+struct PdfCMap { index: [i64], wide: [i64], values: Vec<i64> }
+
+fn pdf_cmap_empty() -> PdfCMap ! alloc {
+  return PdfCMap { index: alloc(0,0), wide: alloc(0,0), values: vec_new::<i64>() };
+}
+
+// Source strings are integer keys regardless of byte length and keep their low
+// 32 bits. Width 0 decodes a UTF-16BE destination into the shared scratch array
+// and returns the scalar count. As in pdf.js, anything but a hex digit is passed
+// over, an odd digit count ends in a zero, an odd byte count starts with a zero
+// byte and a surrogate always joins with the unit after it. The scratch array
+// grows with the destination, up to what one map may hold.
+fn pdf_cmap_hex(b: [u8], at: i64, width: i64, inout scalars: [i64]) -> PdfXrefNumber ! alloc {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if at < 0 || at >= len(b) || b[at] != 60 || width < 0 || width > 4 { return bad; }
+  let mut p: i64 = at+1;
+  let mut digits: i64 = 0;
+  let mut unit: i64 = 0;
+  while p < len(b) && b[p] != 62
+    invariant at < p && p <= len(b)
+    invariant 0 <= digits && digits <= p && 0 <= unit && unit <= 4294967295
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return bad; }
+    let d: i64 = pdf_dict_hex(b[p]);
+    p = p+1;
+    if d < 0 || d > 15 { continue; }
+    unit = (unit*16+d) & 4294967295;
+    digits = digits+1;
+  }
+  if p >= len(b) { return bad; }
+  let next: i64 = p+1;
+  if width > 0 {
+    if digits%2 != 0 { unit = (unit*16) & 4294967295; }
+    return PdfXrefNumber { value: unit, next: next };
+  }
+  let units: i64 = digits/4+1;
+  let wanted: i64 = if units > PDF_CMAP_VALUES { PDF_CMAP_VALUES } else { units };
+  if wanted > len(scalars) { scalars = alloc(wanted,0); }
+  let mut left: i64 = if (digits+1)/2%2 != 0 { 2 } else { 0 };
+  let mut n: i64 = 0;
+  let mut high: i64 = -1;
+  p = at+1;
+  unit = 0;
+  while p < next
+    invariant at < p && p <= next && next <= len(b)
+    invariant 0 <= n && n <= len(scalars)
+    invariant 0 <= left && left <= 3 && 0 <= unit && unit <= 65535
+    invariant -1 <= high && high <= 1023
+    decreases next-p
+  {
+    if p%4096 == 0 && stopped() { return bad; }
+    let last: bool = p == next-1;
+    let mut d: i64 = pdf_dict_hex(b[p]);
+    p = p+1;
+    if last {
+      if left == 0 { break; }
+      d = 0;
+    }
+    if d < 0 || d > 15 { continue; }
+    unit = (unit*16+d) & 65535;
+    left = left+1;
+    if left < 4 { continue; }
+    left = 0;
+    // A destination this long is past the limit of the map.
+    if n >= len(scalars) { break; }
+    if high >= 0 {
+      scalars[n] = 65536+high*1024+(unit & 1023);
+      n = n+1;
+      high = -1;
+    } else if (unit & 63488) == 55296 {
+      high = unit & 1023;
+    } else {
+      scalars[n] = unit;
+      n = n+1;
+    }
+    unit = 0;
+  }
+  if high >= 0 && n < len(scalars) {
+    scalars[n] = 65536+high*1024;
+    n = n+1;
+  }
+  return PdfXrefNumber { value: n, next: next };
+}
+
+// The last character of the destination counts up. Its low unit alone
+// changes when it stands for a surrogate pair.
+fn pdf_cmap_advance(inout scalars: [i64], count: i64) -> bool {
+  if count < 1 || count > len(scalars) { return false; }
+  let cp: i64 = scalars[count-1];
+  if cp < 0 || cp > 1114111 { return false; }
+  scalars[count-1] = if cp == 55295 { 65536 } else if cp >= 65536 && cp%1024 == 1023 { cp-1023 } else { cp+1 };
+  return true;
+}
+
+// At most two indexed reads per character. Allocate a 256-entry page
+// only for a high byte that occurs in the font. Zero means absent.
+fn pdf_glyph_get(table: [i64], code: i64) -> i64 {
+  if code < 0 || code >= 65536 || len(table) < 256 { return -1; }
+  let page: i64 = table[code/256];
+  if page < 256 || page > len(table)-256 { return -1; }
+  let slot: i64 = table[page+code%256];
+  if slot <= 0 { return -1; }
+  return slot-1;
+}
+
+fn pdf_glyph_set(inout table: [i64], code: i64, value: i64, overwrite: bool) -> bool ! alloc {
+  if code < 0 || code >= 65536 || value < 0 || value > 1048576 { return false; }
+  if len(table) == 0 { table = alloc(256,0); }
+  if len(table) < 256 { return false; }
+  let mut page: i64 = table[code/256];
+  if page == 0 {
+    page = len(table);
+    if page > 65536 { return false; }
+    table[code/256] = page;
+    for i in 0..256
+      invariant len(table) == page+i
+    { arr_push(inout table,0); }
+  }
+  if page < 256 || page > len(table)-256 { return false; }
+  let at: i64 = page+code%256;
+  if !overwrite && table[at] != 0 { return false; }
+  table[at] = value+1;
+  return true;
+}
+
+// Sparse radix pages are only needed by 3- and 4-byte ToUnicode codes. Each
+// step takes four bits, as such codes may lie far apart.
+fn pdf_wide_store(inout table: [i64], code: i64, pos: i64) -> bool ! alloc {
+  if code < 65536 || code > 4294967295 || pos < 0 || pos > 1048576 { return false; }
+  if len(table) == 0 { table = alloc(16,0); }
+  let mut page: i64 = 0;
+  for i in 0..7 {
+    if page < 0 || page > len(table)-16 { return false; }
+    let slot: i64 = page+((code >> (28-4*i)) & 15);
+    let mut child: i64 = table[slot];
+    if child == 0 {
+      child = len(table);
+      if child > 1048576 { return false; }
+      table[slot] = child;
+      for j in 0..16
+        invariant len(table) == child+j
+      { arr_push(inout table,0); }
+    }
+    page = child;
+  }
+  if page < 0 || page > len(table)-16 { return false; }
+  table[page+(code & 15)] = pos+1;
+  return true;
+}
+
+fn pdf_wide_get(table: [i64], code: i64) -> i64 {
+  let mut page: i64 = 0;
+  for i in 0..8 {
+    if page < 0 || page > len(table)-16 { return -1; }
+    page = table[page+((code >> (28-4*i)) & 15)];
+    if page <= 0 { return -1; }
+  }
+  if page <= 0 { return -1; }
+  return page-1;
+}
+
+fn pdf_cmap_store(code: i64, scalars: [i64], count: i64, inout out: PdfCMap) -> bool ! alloc {
+  if count < 1 || count > len(scalars) { return false; }
+  // Charge overwritten records too. A short sequence of overlapping ranges
+  // must not turn into unbounded storage even when the index stays small.
+  let pos: i64 = len(out.values);
+  if pos > PDF_CMAP_VALUES-count-1 { return false; }
+  if code > 65535 {
+    if !pdf_wide_store(inout out.wide,code,pos) { return false; }
+  } else if !pdf_glyph_set(inout out.index,code,pos,true) { return false; }
+  out.values = vec_push::<i64>(move out.values,count);
+  for i in 0..count
+    invariant len(out.values) <= PDF_CMAP_VALUES-count+i
+  {
+    out.values = vec_push::<i64>(move out.values,scalars[i]);
+  }
+  return true;
+}
+
+// Shared by all Identity fonts without a usable Unicode or Adobe map.
+fn pdf_cmap_identity(inout out: PdfCMap) -> bool ! alloc {
+  let mut scalar: [i64] = alloc(1,0);
+  for code in 0..65536
+    invariant len(scalar) == 1
+  {
+    if code%512 == 0 && stopped() { return false; }
+    if pdf_glyph_get(out.index,code) >= 0 { continue; }
+    scalar[0] = if code >= 55296 && code <= 57343 { 65533 } else { code };
+    if !pdf_cmap_store(code,scalar,1,inout out) { return false; }
+  }
+  return true;
+}
+
+fn pdf_cmap_run(b: [u8], at: i64, lo: i64, hi: i64, kind: i64,
+                inout scalars: [i64], inout out: PdfCMap) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || lo < 0 || hi < lo || hi > 4294967295 { return 0; }
+  let array: bool = kind == 3 && b[at] == 91;
+  let mut p: i64 = if array { at+1 } else { at };
+  let mut count: i64 = 0;
+  let mut number: i64 = -1;
+  if kind >= 4 || (kind == 3 && !array && b[at] != 60) {
+    let n: PdfXrefNumber = pdf_dict_uint(b,at);
+    if n.next <= at || n.next > len(b) || n.value < 0 || n.value > 1114111 { return 0; }
+    number = n.value;
+    p = n.next;
+  }
+  for code in lo..(hi+1)
+    invariant at <= p && p <= len(b)
+  {
+    if code%256 == 0 && stopped() { return -1; }
+    if number >= 0 {
+      if number > 1114111 || len(scalars) == 0 { return 0; }
+      let cp: i64 = number+(code-lo);
+      if cp > 1114111 { return 0; }
+      scalars[0] = if cp >= 55296 && cp <= 57343 { 65533 } else { cp };
+      count = 1;
+    } else if array || code == lo {
+      let start: i64 = if array { pdf_dict_skip(b,p) } else { p };
+      if start < p || start >= len(b) { return 0; }
+      if array && b[start] == 93 { return start+1; }
+      let dest: PdfXrefNumber = pdf_cmap_hex(b,start,0,inout scalars);
+      if dest.next <= start || dest.next > len(b) { return 0; }
+      p = dest.next;
+      count = dest.value;
+    } else if count != 0 {
+      if !pdf_cmap_advance(inout scalars,count) { return 0; }
+    }
+    if count == 0 { continue; }
+    if !pdf_cmap_store(code,scalars,count,inout out) { return -1; }
+  }
+  if !array { return p; }
+  let end: i64 = pdf_dict_skip(b,p);
+  if end < p || end >= len(b) || b[end] != 93 { return pdf_dict_container(b,at); }
+  return end+1;
+}
+
+// ToUnicode keys are integers, independent of the codespace used by
+// the font to split the text. pdf.js reads to the end operator, ignoring
+// the advertised row count. A malformed token ends only this block.
+fn pdf_cmap_block(b: [u8], at: i64, width: i64, kind: i64,
+                  inout left: i64, inout scalars: [i64], inout out: PdfCMap) -> i64 ! alloc {
+  if at < 0 || at > len(b) { return -1; }
+  let mut p: i64 = at;
+  let mut rows: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= rows && rows <= 65536
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) || b[start] != 60 { break; }
+    if rows >= 65536 { return -1; }
+    rows = rows+1;
+    let first: PdfXrefNumber = pdf_cmap_hex(b,start,width,inout scalars);
+    if first.next <= p || first.next > len(b) { break; }
+    let lo: i64 = first.value;
+    let mut hi: i64 = lo;
+    p = first.next;
+    if kind == 3 || kind == 5 {
+      let last: PdfXrefNumber = pdf_cmap_hex(b,pdf_dict_skip(b,p),width,inout scalars);
+      if last.next <= p || last.next > len(b) { break; }
+      hi = last.value;
+      p = last.next;
+    }
+    if lo < 0 || hi < lo || hi > 4294967295 { break; }
+    if left < hi-lo+1 { return -1; }
+    left = left-(hi-lo+1);
+    let next: i64 = pdf_cmap_run(b,pdf_dict_skip(b,p),lo,hi,kind,inout scalars,inout out);
+    if next < 0 { return -1; }
+    if next <= p || next > len(b) { break; }
+    p = next;
+  }
+  return p;
+}
+
+// Skip PostScript prologue and metadata as whole tokens. Names, strings,
+// dictionaries and arrays cannot introduce mapping operators.
+fn pdf_cmap_token(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: i64 = b[at];
+  if c == 47 { return pdf_dict_name_end(b,at); }
+  if c == 91 || pdf_xref_word(b,at,"<<") { return pdf_dict_container(b,at); }
+  if c == 40 || c == 60 { return pdf_dict_string(b,at); }
+  if c == 41 || c == 62 || c == 93 { return -1; }
+  if c == 123 || c == 125 { return at+1; }
+  let mut p: i64 = at+1;
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return p;
+}
+
+fn pdf_cmap(data: [u8], bytes: i64) -> Option<PdfCMap> ! alloc {
+  if (bytes != 1 && bytes != 2 && bytes != 4) || stopped() { return None; }
+  let mut out: PdfCMap = pdf_cmap_empty();
+  let mut scalars: [i64] = alloc(16,0);
+  let mut left: i64 = 4*65536;
+  let mut depth: i64 = 0;
+  let mut p: i64 = 0;
+  while p < len(data)
+    invariant 0 <= p && p <= len(data)
+    invariant 0 <= depth && depth <= p
+    decreases len(data)-p
+  {
+    if stopped() { return None; }
+    let at: i64 = pdf_dict_skip(data,p);
+    if at < p || at > len(data) { return None; }
+    if at == len(data) { break; }
+    let c: i64 = data[at];
+    let end: i64 = pdf_cmap_token(data,at);
+    if end <= at || end > len(data) {
+      if c == 40 || c == 60 || c == 91 { break; }
+      p = at+1;
+      continue;
+    }
+    p = end;
+    if c == 123 {
+      depth = depth+1;
+      continue;
+    }
+    if c == 125 {
+      if depth == 0 { continue; }
+      depth = depth-1;
+      continue;
+    }
+    if depth > 0 { continue; }
+    if pdf_dict_word(data,at,"endcmap") { break; }
+    let kind: i64 = if pdf_dict_word(data,at,"beginbfchar") { 2 }
+                    else if pdf_dict_word(data,at,"beginbfrange") { 3 }
+                    else if pdf_dict_word(data,at,"begincidchar") { 4 }
+                    else if pdf_dict_word(data,at,"begincidrange") { 5 } else { 0 };
+    if kind == 0 { continue; }
+    let next: i64 = pdf_cmap_block(data,end,bytes,kind,inout left,inout scalars,inout out);
+    // Past a limit the map keeps what it has.
+    if next < end || next > len(data) { break; }
+    p = next;
+  }
+  if stopped() { return None; }
+  return Some::<PdfCMap>(move out);
+}

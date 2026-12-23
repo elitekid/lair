@@ -1,0 +1,397 @@
+{
+  "v": 1,
+  "sources": [
+    {
+      "id": "agy-builtin",
+      "engine": "agy",
+      "label": "Antigravity 기본 스킬",
+      "url": "https://antigravity.google",
+      "version": "mtime:2026-10-05T03:56:39.137Z",
+      "fetchedAt": "2026-10-05",
+      "license": "",
+      "notice": "",
+      "excluded": [
+        {
+          "name": "*",
+          "reason": "Google 약관이 서비스·소프트웨어의 복사·수정·배포를 허용하지 않음(배포 금지)",
+          "count": 8
+        }
+      ]
+    },
+    {
+      "id": "claude-plugins-official",
+      "engine": "claude",
+      "label": "Claude 공식 플러그인 마켓",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "version": "mtime:2026-10-02T21:56:17.444Z",
+      "fetchedAt": "2026-10-05",
+      "license": "Apache-2.0",
+      "notice": "Copyright (c) 2026 Anthropic, PBC. Licensed under the Apache License, Version 2.0. 이 목록의 한국어·영어 번역과 요약은 Lair 가 만든 수정본이며 원 저작자가 보증하지 않습니다. 라이선스 전문은 licenses/LICENSE-Apache-2.0.txt, 고지는 licenses/skill-catalog-NOTICE.txt 에 있습니다.",
+      "excluded": [
+        {
+          "name": "plugins/claude-security",
+          "reason": "플러그인 LICENSE 가 제3자 배포와 Anthropic 제품 밖 사용을 금지함(배포 금지)"
+        }
+      ]
+    },
+    {
+      "id": "codex-system",
+      "engine": "codex",
+      "label": "Codex 기본 스킬",
+      "url": "https://github.com/openai/codex",
+      "version": "mtime:2026-09-30T15:08:23.056Z",
+      "fetchedAt": "2026-10-05",
+      "license": "Apache-2.0",
+      "notice": "Each skill folder carries its own Apache-2.0 LICENSE.txt (OpenAI). 이 목록의 한국어·영어 번역과 요약은 Lair 가 만든 수정본이며 원 저작자가 보증하지 않습니다. 라이선스 전문은 licenses/LICENSE-Apache-2.0.txt, 고지는 licenses/skill-catalog-NOTICE.txt 에 있습니다.",
+      "excluded": [
+        {
+          "name": "review-agent",
+          "reason": "LICENSE.txt 가 없어 라이선스 불분명(review-agent)"
+        }
+      ]
+    },
+    {
+      "id": "grok-bundled",
+      "engine": "grok",
+      "label": "Grok 기본 스킬",
+      "url": "https://x.ai",
+      "version": "mtime:2026-09-21T10:18:28.291Z",
+      "fetchedAt": "2026-10-05",
+      "license": "",
+      "notice": "",
+      "excluded": [
+        {
+          "name": "*",
+          "reason": "번들 스킬에 라이선스 파일이 없고 재배포 허용 조항을 확인하지 못함(불분명)",
+          "count": 22
+        }
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "engine": "claude",
+      "name": "claude-code-setup:claude-automation-recommender",
+      "source": "claude-plugins-official",
+      "descHash": "db90afcde3c999d6770d79032c8558d89b45cddd23275621967955d5b3982eb3",
+      "description": "Analyze a codebase and recommend Claude Code automations (hooks, subagents, skills, plugins, MCP servers). Use when user asks for automation recommendations, wants to optimize their Claude Code setup, mentions improving Claude Code workflows, asks how to first set up Claude Code for a project, or wants to know what Claude Code features they should use.",
+      "ko": "코드베이스를 분석해 Claude Code 자동화(hooks, subagents, skills, plugins, MCP servers)를 추천합니다. 사용자가 자동화 추천을 요청하거나, Claude Code 설정을 최적화하려 하거나, Claude Code 워크플로 개선을 언급하거나, 프로젝트에 Claude Code 를 처음 설정하는 방법을 묻거나, 어떤 Claude Code 기능을 써야 하는지 알고 싶어 할 때 씁니다.",
+      "en": "Analyze a codebase and recommend Claude Code automations (hooks, subagents, skills, plugins, MCP servers). Use when user asks for automation recommendations, wants to optimize their Claude Code setup, mentions improving Claude Code workflows, asks how to first set up Claude Code for a project, or wants to know what Claude Code features they should use."
+    },
+    {
+      "engine": "claude",
+      "name": "claude-md-management:claude-md-improver",
+      "source": "claude-plugins-official",
+      "descHash": "983b0daec178f0ee6150697eec3126dfcd762355dcb84e28228c9fd933f096d6",
+      "description": "Audit and improve CLAUDE.md files in repositories. Use when user asks to check, audit, update, improve, or fix CLAUDE.md files. Scans for all CLAUDE.md files, evaluates quality against templates, outputs quality report, then makes targeted updates. Also use when the user mentions \"CLAUDE.md maintenance\" or \"project memory optimization\".",
+      "ko": "저장소의 CLAUDE.md 파일을 점검하고 개선합니다. 사용자가 CLAUDE.md 파일을 확인·점검·갱신·개선·수정해 달라고 할 때 씁니다. 모든 CLAUDE.md 파일을 찾고, 템플릿에 비춰 품질을 평가하고, 품질 보고서를 내놓은 뒤, 필요한 부분만 골라 고칩니다. 사용자가 \"CLAUDE.md maintenance\" 나 \"project memory optimization\" 을 언급할 때도 씁니다.",
+      "en": "Audit and improve CLAUDE.md files in repositories. Use when user asks to check, audit, update, improve, or fix CLAUDE.md files. Scans for all CLAUDE.md files, evaluates quality against templates, outputs quality report, then makes targeted updates. Also use when the user mentions \"CLAUDE.md maintenance\" or \"project memory optimization\"."
+    },
+    {
+      "engine": "claude",
+      "name": "cwc-makers:cardputer-buddy",
+      "source": "claude-plugins-official",
+      "descHash": "af64565eb8962a8883777dc0ebe274afc1804d0e79f9065cb32e40a9d4db484d",
+      "description": "Iterate on the Cardputer-Adv MicroPython app bundle (Claude Buddy, Snake, Hello) after the device is already provisioned via m5-onboard. Use when the user wants to add a new app, push a single changed .py without re-flashing, watch device serial logs, or run a one-shot REPL command. Trigger on \"add an app\", \"push to the cardputer\", \"tail the device\", \"run on the device\", or follow-up work after /maker-setup.",
+      "ko": "M5-onboard 로 기기 준비를 마친 뒤, Cardputer-Adv MicroPython 앱 번들(Claude Buddy, Snake, Hello)을 반복해서 다듬습니다. 새 앱을 추가하거나, 다시 플래시하지 않고 바뀐 .py 파일 하나만 올리거나, 기기 시리얼 로그를 보거나, REPL 명령을 한 번 실행하려 할 때 씁니다. \"add an app\", \"push to the cardputer\", \"tail the device\", \"run on the device\" 라는 말이나 /maker-setup 이후의 후속 작업에서 발동합니다.",
+      "en": "Iterate on the Cardputer-Adv MicroPython app bundle (Claude Buddy, Snake, Hello) after the device is already provisioned via m5-onboard. Use when the user wants to add a new app, push a single changed .py without re-flashing, watch device serial logs, or run a one-shot REPL command. Trigger on \"add an app\", \"push to the cardputer\", \"tail the device\", \"run on the device\", or follow-up work after /maker-setup."
+    },
+    {
+      "engine": "claude",
+      "name": "cwc-makers:m5-onboard",
+      "source": "claude-plugins-official",
+      "descHash": "576e76c4cebdbd00cc0b136464a3ea293f576a846e14d219578c7fc5229b842e",
+      "description": "End-to-end onboarding for a freshly-plugged-in M5Stack ESP32 device (Cardputer, Cardputer-Adv, Core, CoreS3, Stick) — detect on USB, flash UIFlow 2.0 firmware, and install the Claude Buddy MicroPython app bundle. Use whenever the user plugs in or wants to flash/provision/reset an M5Stack or ESP32 board, or says \"m5-onboard go\".",
+      "ko": "방금 연결한 M5Stack ESP32 기기(Cardputer, Cardputer-Adv, Core, CoreS3, Stick)의 처음 설정을 처음부터 끝까지 진행합니다. USB 로 기기를 찾고, UIFlow 2.0 펌웨어를 플래시하고, Claude Buddy MicroPython 앱 번들을 설치합니다. 사용자가 M5Stack 이나 ESP32 보드를 연결했거나 플래시·준비·초기화하려 할 때, 또는 \"m5-onboard go\" 라고 말할 때마다 씁니다.",
+      "en": "End-to-end onboarding for a freshly-plugged-in M5Stack ESP32 device (Cardputer, Cardputer-Adv, Core, CoreS3, Stick) — detect on USB, flash UIFlow 2.0 firmware, and install the Claude Buddy MicroPython app bundle. Use whenever the user plugs in or wants to flash/provision/reset an M5Stack or ESP32 board, or says \"m5-onboard go\"."
+    },
+    {
+      "engine": "claude",
+      "name": "discord:access",
+      "source": "claude-plugins-official",
+      "descHash": "3058933a14689d99a0cb37ff22b48a317d92e8ddb4ee99aaf971703aac1a2ae8",
+      "description": "Manage Discord channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the Discord channel.",
+      "ko": "Discord 채널 접근을 관리합니다. 페어링 승인, 허용 목록 편집, DM/그룹 정책 설정을 합니다. 사용자가 페어링이나 누군가의 승인을 요청하거나, 누가 허용됐는지 확인하거나, Discord 채널의 정책을 바꾸려 할 때 씁니다.",
+      "en": "Manage Discord channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the Discord channel."
+    },
+    {
+      "engine": "claude",
+      "name": "discord:configure",
+      "source": "claude-plugins-official",
+      "descHash": "95f7af8161c0b3520c20282b32d975de36aa2ffe09bd104ecf30ed4bcdeabe99",
+      "description": "Set up the Discord channel — save the bot token and review access policy. Use when the user pastes a Discord bot token, asks to configure Discord, asks \"how do I set this up\" or \"who can reach me,\" or wants to check channel status.",
+      "ko": "Discord 채널을 설정합니다. 봇 토큰을 저장하고 접근 정책을 검토합니다. 사용자가 Discord 봇 토큰을 붙여 넣거나, Discord 설정을 요청하거나, \"how do I set this up\" 또는 \"who can reach me\" 를 묻거나, 채널 상태를 확인하려 할 때 씁니다.",
+      "en": "Set up the Discord channel — save the bot token and review access policy. Use when the user pastes a Discord bot token, asks to configure Discord, asks \"how do I set this up\" or \"who can reach me,\" or wants to check channel status."
+    },
+    {
+      "engine": "claude",
+      "name": "example-plugin:example-command",
+      "source": "claude-plugins-official",
+      "descHash": "78b91f41ab2367c4bdb9cac32dcb655ac7926756f697fc7b035dd770521e243a",
+      "description": "An example user-invoked skill that demonstrates frontmatter options and the skills/<name>/SKILL.md layout",
+      "ko": "frontmatter 옵션과 skills/<name>/SKILL.md 구조를 보여 주는, 사용자가 직접 호출하는 스킬 예시입니다.",
+      "en": "An example user-invoked skill that demonstrates frontmatter options and the skills/<name>/SKILL.md layout"
+    },
+    {
+      "engine": "claude",
+      "name": "example-plugin:example-skill",
+      "source": "claude-plugins-official",
+      "descHash": "029e06bcd6f0e67598c4640893e216f9964a862d3a0330cedd978bf43e9ce679",
+      "description": "This skill should be used when the user asks to \"demonstrate skills\", \"show skill format\", \"create a skill template\", or discusses skill development patterns. Provides a reference template for creating Claude Code plugin skills.",
+      "ko": "사용자가 \"demonstrate skills\", \"show skill format\", \"create a skill template\" 를 요청하거나 스킬 개발 패턴을 논의할 때 써야 하는 스킬입니다. Claude Code 플러그인 스킬을 만들 때 참고할 기준 템플릿을 제공합니다.",
+      "en": "This skill should be used when the user asks to \"demonstrate skills\", \"show skill format\", \"create a skill template\", or discusses skill development patterns. Provides a reference template for creating Claude Code plugin skills."
+    },
+    {
+      "engine": "claude",
+      "name": "frontend-design:frontend-design",
+      "source": "claude-plugins-official",
+      "descHash": "f6aca329665c9761de344b5e6dad22a0318b84a356c6f059d641dcb973bb62ec",
+      "description": "Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults.",
+      "ko": "새 UI 를 만들거나 기존 UI 를 새로 짤 때, 뚜렷하고 의도가 담긴 시각 디자인을 안내합니다. 미적 방향, 타이포그래피를 정하고, 틀에 박힌 기본값처럼 보이지 않는 선택을 하도록 돕습니다.",
+      "en": "Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults."
+    },
+    {
+      "engine": "claude",
+      "name": "hookify:writing-hookify-rules",
+      "source": "claude-plugins-official",
+      "descHash": "39e96d48cdefeb0b81b2e47c24f318faa1c23284c443a18bcac74de62f63301a",
+      "description": "This skill should be used when the user asks to \"create a hookify rule\", \"write a hook rule\", \"configure hookify\", \"add a hookify rule\", or needs guidance on hookify rule syntax and patterns.",
+      "ko": "사용자가 \"create a hookify rule\", \"write a hook rule\", \"configure hookify\", \"add a hookify rule\" 를 요청하거나 hookify 규칙의 문법과 패턴에 대한 안내가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user asks to \"create a hookify rule\", \"write a hook rule\", \"configure hookify\", \"add a hookify rule\", or needs guidance on hookify rule syntax and patterns."
+    },
+    {
+      "engine": "claude",
+      "name": "imessage:access",
+      "source": "claude-plugins-official",
+      "descHash": "89308c2bf4fedfc925f81ec663f0116de179e9cd2fe8f8578416de4fa085fac0",
+      "description": "Manage iMessage channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the iMessage channel.",
+      "ko": "iMessage 채널 접근을 관리합니다. 페어링 승인, 허용 목록 편집, DM/그룹 정책 설정을 합니다. 사용자가 페어링이나 누군가의 승인을 요청하거나, 누가 허용됐는지 확인하거나, iMessage 채널의 정책을 바꾸려 할 때 씁니다.",
+      "en": "Manage iMessage channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the iMessage channel."
+    },
+    {
+      "engine": "claude",
+      "name": "imessage:configure",
+      "source": "claude-plugins-official",
+      "descHash": "d8d15f2a4e1517f1769da46995c5e20cda908abbb31c73b8b2312df1e21932ae",
+      "description": "Check iMessage channel setup and review access policy. Use when the user asks to configure iMessage, asks \"how do I set this up\" or \"who can reach me,\" or wants to know why texts aren't reaching the assistant.",
+      "ko": "iMessage 채널 설정을 확인하고 접근 정책을 검토합니다. 사용자가 iMessage 설정을 요청하거나, \"how do I set this up\" 또는 \"who can reach me\" 를 묻거나, 문자가 어시스턴트에 도착하지 않는 이유를 알고 싶을 때 씁니다.",
+      "en": "Check iMessage channel setup and review access policy. Use when the user asks to configure iMessage, asks \"how do I set this up\" or \"who can reach me,\" or wants to know why texts aren't reaching the assistant."
+    },
+    {
+      "engine": "claude",
+      "name": "math-olympiad:math-olympiad",
+      "source": "claude-plugins-official",
+      "descHash": "0dd26e98cdb29ca0b7f37554a453583f28115c95e2a69c104d36b443432a6911",
+      "description": "Solve competition math problems (IMO, Putnam, USAMO, AIME) with adversarial verification that catches the errors self-verification misses. Activates when asked to 'solve this IMO problem', 'prove this olympiad inequality', 'verify this competition proof', 'find a counterexample', 'is this proof correct', or for any problem with 'IMO', 'Putnam', 'USAMO', 'olympiad', or 'competition math' in it. Uses pure reasoning (no tools) — then a fresh-context adversarial verifier attacks the proof using specific failure patterns, not generic 'check logic'. Outputs calibrated confidence — will say 'no confi",
+      "ko": "자기 검증이 놓치는 오류를 잡아내는 적대적 검증으로 경시대회 수학 문제(IMO, Putnam, USAMO, AIME)를 풉니다. 'solve this IMO problem', 'prove this olympiad inequality', 'verify this competition proof', 'find a counterexample', 'is this proof correct' 라고 요청하거나 'IMO', 'Putnam', 'USAMO', 'olympiad', 'competition math' 가 들어간 문제라면 언제든 발동합니다. 도구 없이 순수한 추론만 쓰고, 그다음 새 맥락의 적대적 검증자가 막연한 'check logic' 이 아니라 구체적인 실패 유형으로 증명을 공격합니다. 보정된 확신도를 내놓으며, 허세를 부리기보다 'no confident solution' 이라고 말합니다. LaTeX 를 쓸 수 있으면 검증이 통과한 뒤 깔끔한 PDF 를 만듭니다.",
+      "en": "Solve competition math problems (IMO, Putnam, USAMO, AIME) with adversarial verification that catches the errors self-verification misses. Activates when asked to 'solve this IMO problem', 'prove this olympiad inequality', 'verify this competition proof', 'find a counterexample', 'is this proof correct', or for any problem with 'IMO', 'Putnam', 'USAMO', 'olympiad', or 'competition math' in it. Uses pure reasoning (no tools) — then a fresh-context adversarial verifier attacks the proof using specific failure patterns, not generic 'check logic'. Outputs calibrated confidence — will say 'no confident solution' rather than bluff. If LaTeX is available, produces a clean PDF after verification passes."
+    },
+    {
+      "engine": "claude",
+      "name": "math-proof:siege",
+      "source": "claude-plugins-official",
+      "descHash": "2daa4da77a97842047d016ec1a154b277c5c3a55eda13e95b69342e93e5bac17",
+      "description": "Work on one hard mathematics problem in rounds: each round a judge writes a few self-contained questions, independent workers answer them, and the judge keeps a ledger of what is proved, refuted and open, until the judge concludes or the rounds run out, and then a proof.md says plainly what is and is not proved. A run takes hours and dozens of worker runs. Usage: /math-proof:siege [NAME=value settings] <the problem, stated in full, or the path of a file holding it>.",
+      "ko": "어려운 수학 문제 하나를 라운드로 나누어 풉니다. 매 라운드마다 심판이 독립적으로 풀 수 있는 질문 몇 개를 쓰고, 서로 독립인 작업자들이 답하며, 심판은 증명된 것·반박된 것·열린 것을 장부에 기록합니다. 심판이 결론을 내리거나 라운드가 다 끝날 때까지 이어지고, 그 뒤 proof.md 가 무엇을 증명했고 무엇을 증명하지 못했는지 분명히 밝힙니다. 한 번 실행에 몇 시간과 수십 번의 작업자 실행이 듭니다. 사용법: /math-proof:siege [NAME=value settings] <the problem, stated in full, or the path of a file holding it>.",
+      "en": "Work on one hard mathematics problem in rounds: each round a judge writes a few self-contained questions, independent workers answer them, and the judge keeps a ledger of what is proved, refuted and open, until the judge concludes or the rounds run out, and then a proof.md says plainly what is and is not proved. A run takes hours and dozens of worker runs. Usage: /math-proof:siege [NAME=value settings] <the problem, stated in full, or the path of a file holding it>."
+    },
+    {
+      "engine": "claude",
+      "name": "math-proof:solo",
+      "source": "claude-plugins-official",
+      "descHash": "d9f7d582b6beffbfe98ff6fcf627e0013c6c8db13b935d5a713069f89df146ef",
+      "description": "Work on one hard mathematics problem in this session yourself, with no sub-agents: reason in stages, record each settled step in a notes file so that nothing written is lost if a response is cut off, and end with a self-contained proof.md. Usage: /math-proof:solo <the problem, stated in full, or the path of a file holding it>.",
+      "ko": "어려운 수학 문제 하나를 하위 에이전트 없이 이 대화 안에서 직접 풉니다. 단계별로 추론하고, 확정한 단계를 노트 파일에 기록해 응답이 끊겨도 쓴 내용을 잃지 않게 하며, 마지막에 그것만으로 완결되는 proof.md 를 씁니다. 사용법: /math-proof:solo <the problem, stated in full, or the path of a file holding it>.",
+      "en": "Work on one hard mathematics problem in this session yourself, with no sub-agents: reason in stages, record each settled step in a notes file so that nothing written is lost if a response is cut off, and end with a self-contained proof.md. Usage: /math-proof:solo <the problem, stated in full, or the path of a file holding it>."
+    },
+    {
+      "engine": "claude",
+      "name": "mcp-server-dev:build-mcp-app",
+      "source": "claude-plugins-official",
+      "descHash": "5ee29aaa74992585ef8c10d056d34b7e45f64380d655694637c23ca2fdfa6ec4",
+      "description": "This skill should be used when the user wants to build an \"MCP app\", add \"interactive UI\" or \"widgets\" to an MCP server, \"render components in chat\", build \"MCP UI resources\", make a tool that shows a \"form\", \"picker\", \"dashboard\" or \"confirmation dialog\" inline in the conversation, or mentions \"apps SDK\" in the context of MCP. Use AFTER the build-mcp-server skill has settled the deployment model, or when the user already knows they want UI widgets.",
+      "ko": "사용자가 \"MCP app\" 을 만들거나, MCP 서버에 \"interactive UI\" 나 \"widgets\" 를 더하거나, \"render components in chat\" 을 하거나, \"MCP UI resources\" 를 만들거나, 대화 안에서 \"form\", \"picker\", \"dashboard\", \"confirmation dialog\" 를 바로 보여 주는 도구를 만들려 하거나, MCP 맥락에서 \"apps SDK\" 를 언급할 때 써야 하는 스킬입니다. build-mcp-server 스킬로 배포 모델을 정한 뒤에, 또는 사용자가 UI 위젯을 원한다고 이미 알고 있을 때 씁니다.",
+      "en": "This skill should be used when the user wants to build an \"MCP app\", add \"interactive UI\" or \"widgets\" to an MCP server, \"render components in chat\", build \"MCP UI resources\", make a tool that shows a \"form\", \"picker\", \"dashboard\" or \"confirmation dialog\" inline in the conversation, or mentions \"apps SDK\" in the context of MCP. Use AFTER the build-mcp-server skill has settled the deployment model, or when the user already knows they want UI widgets."
+    },
+    {
+      "engine": "claude",
+      "name": "mcp-server-dev:build-mcp-server",
+      "source": "claude-plugins-official",
+      "descHash": "a06d29f5b8b829e1b2cca1f130ee283fb19cbd60adbf13ad6a6285860b1c64f1",
+      "description": "This skill should be used when the user asks to \"build an MCP server\", \"create an MCP\", \"make an MCP integration\", \"wrap an API for Claude\", \"expose tools to Claude\", \"make an MCP app\", or discusses building something with the Model Context Protocol. It is the entry point for MCP server development — it interrogates the user about their use case, determines the right deployment model (remote HTTP, MCPB, local stdio), picks a tool-design pattern, and hands off to specialized skills.",
+      "ko": "사용자가 \"build an MCP server\", \"create an MCP\", \"make an MCP integration\", \"wrap an API for Claude\", \"expose tools to Claude\", \"make an MCP app\" 을 요청하거나 Model Context Protocol 로 무언가를 만드는 일을 논의할 때 써야 하는 스킬입니다. MCP 서버 개발의 진입점으로, 사용 사례를 사용자에게 캐묻고, 알맞은 배포 모델(remote HTTP, MCPB, local stdio)을 정하고, 도구 설계 패턴을 고른 뒤, 전문 스킬로 넘깁니다.",
+      "en": "This skill should be used when the user asks to \"build an MCP server\", \"create an MCP\", \"make an MCP integration\", \"wrap an API for Claude\", \"expose tools to Claude\", \"make an MCP app\", or discusses building something with the Model Context Protocol. It is the entry point for MCP server development — it interrogates the user about their use case, determines the right deployment model (remote HTTP, MCPB, local stdio), picks a tool-design pattern, and hands off to specialized skills."
+    },
+    {
+      "engine": "claude",
+      "name": "mcp-server-dev:build-mcpb",
+      "source": "claude-plugins-official",
+      "descHash": "14db684b1da678bfede6945f66df8222f82c3b32fd1d326cc84ac0f0238064b0",
+      "description": "This skill should be used when the user wants to \"package an MCP server\", \"bundle an MCP\", \"make an MCPB\", \"ship a local MCP server\", \"distribute a local MCP\", discusses \".mcpb files\", mentions bundling a Node or Python runtime with their MCP server, or needs an MCP server that interacts with the local filesystem, desktop apps, or OS and must be installable without the user having Node/Python set up.",
+      "ko": "사용자가 \"package an MCP server\", \"bundle an MCP\", \"make an MCPB\", \"ship a local MCP server\", \"distribute a local MCP\" 를 원하거나, \".mcpb files\" 를 논의하거나, MCP 서버에 Node 나 Python 런타임을 묶는 일을 언급하거나, 로컬 파일시스템·데스크톱 앱·OS 와 상호작용하면서 사용자가 Node/Python 을 따로 설치하지 않아도 설치되어야 하는 MCP 서버가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user wants to \"package an MCP server\", \"bundle an MCP\", \"make an MCPB\", \"ship a local MCP server\", \"distribute a local MCP\", discusses \".mcpb files\", mentions bundling a Node or Python runtime with their MCP server, or needs an MCP server that interacts with the local filesystem, desktop apps, or OS and must be installable without the user having Node/Python set up."
+    },
+    {
+      "engine": "claude",
+      "name": "playground:playground",
+      "source": "claude-plugins-official",
+      "descHash": "8c1535791d985781bc3368eeaad3552d70da040fb9c810df7c4ec0e54ed07627",
+      "description": "Creates interactive HTML playgrounds — self-contained single-file explorers that let users configure something visually through controls, see a live preview, and copy out a prompt. Use when the user asks to make a playground, explorer, or interactive tool for a topic.",
+      "ko": "사용자가 컨트롤로 무언가를 시각적으로 설정하고, 실시간 미리보기를 보고, 프롬프트를 복사해 갈 수 있는 단일 파일 탐색기인 대화형 HTML 플레이그라운드를 만듭니다. 사용자가 어떤 주제에 대한 playground, explorer, 대화형 도구를 만들어 달라고 할 때 씁니다.",
+      "en": "Creates interactive HTML playgrounds — self-contained single-file explorers that let users configure something visually through controls, see a live preview, and copy out a prompt. Use when the user asks to make a playground, explorer, or interactive tool for a topic."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:agent-development",
+      "source": "claude-plugins-official",
+      "descHash": "db8bdc97432b0d67c739ed0f4edc8b6c963d13c54870ac491cdf37ba6ba5a7b7",
+      "description": "This skill should be used when the user asks to \"create an agent\", \"add an agent\", \"write a subagent\", \"agent frontmatter\", \"when to use description\", \"agent examples\", \"agent tools\", \"agent colors\", \"autonomous agent\", or needs guidance on agent structure, system prompts, triggering conditions, or agent development best practices for Claude Code plugins.",
+      "ko": "사용자가 \"create an agent\", \"add an agent\", \"write a subagent\", \"agent frontmatter\", \"when to use description\", \"agent examples\", \"agent tools\", \"agent colors\", \"autonomous agent\" 를 요청하거나, Claude Code 플러그인의 에이전트 구조, 시스템 프롬프트, 발동 조건, 에이전트 개발 모범 사례에 대한 안내가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user asks to \"create an agent\", \"add an agent\", \"write a subagent\", \"agent frontmatter\", \"when to use description\", \"agent examples\", \"agent tools\", \"agent colors\", \"autonomous agent\", or needs guidance on agent structure, system prompts, triggering conditions, or agent development best practices for Claude Code plugins."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:command-development",
+      "source": "claude-plugins-official",
+      "descHash": "bc1ec98e519d7a99517401ec6f69a8c887a8e861eb3bf80ac8b2388eb62d47a8",
+      "description": "This skill should be used when the user asks to \"create a slash command\", \"add a command\", \"write a custom command\", \"define command arguments\", \"use command frontmatter\", \"organize commands\", \"create command with file references\", \"interactive command\", \"use AskUserQuestion in command\", or needs guidance on slash command structure, YAML frontmatter fields, dynamic arguments, bash execution in commands, user interaction patterns, or command development best practices for Claude Code.",
+      "ko": "사용자가 \"create a slash command\", \"add a command\", \"write a custom command\", \"define command arguments\", \"use command frontmatter\", \"organize commands\", \"create command with file references\", \"interactive command\", \"use AskUserQuestion in command\" 를 요청하거나, 슬래시 명령 구조, YAML frontmatter 필드, 동적 인자, 명령 안의 bash 실행, 사용자와의 상호작용 패턴, Claude Code 명령 개발 모범 사례에 대한 안내가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user asks to \"create a slash command\", \"add a command\", \"write a custom command\", \"define command arguments\", \"use command frontmatter\", \"organize commands\", \"create command with file references\", \"interactive command\", \"use AskUserQuestion in command\", or needs guidance on slash command structure, YAML frontmatter fields, dynamic arguments, bash execution in commands, user interaction patterns, or command development best practices for Claude Code."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:hook-development",
+      "source": "claude-plugins-official",
+      "descHash": "3267febd2cf87dc29a60cd338cc8ab662d28bc094515b27ac1a12322754ac887",
+      "description": "This skill should be used when the user asks to \"create a hook\", \"add a PreToolUse/PostToolUse/Stop hook\", \"validate tool use\", \"implement prompt-based hooks\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"set up event-driven automation\", \"block dangerous commands\", or mentions hook events (PreToolUse, PostToolUse, Stop, SubagentStop, SessionStart, SessionEnd, UserPromptSubmit, PreCompact, Notification). Provides comprehensive guidance for creating and implementing Claude Code plugin hooks with focus on advanced prompt-based hooks API.",
+      "ko": "사용자가 \"create a hook\", \"add a PreToolUse/PostToolUse/Stop hook\", \"validate tool use\", \"implement prompt-based hooks\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"set up event-driven automation\", \"block dangerous commands\" 를 요청하거나 hook 이벤트(PreToolUse, PostToolUse, Stop, SubagentStop, SessionStart, SessionEnd, UserPromptSubmit, PreCompact, Notification)를 언급할 때 써야 하는 스킬입니다. 고급 프롬프트 기반 hooks API 를 중심으로 Claude Code 플러그인 hooks 를 만들고 구현하는 포괄적인 안내를 제공합니다.",
+      "en": "This skill should be used when the user asks to \"create a hook\", \"add a PreToolUse/PostToolUse/Stop hook\", \"validate tool use\", \"implement prompt-based hooks\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"set up event-driven automation\", \"block dangerous commands\", or mentions hook events (PreToolUse, PostToolUse, Stop, SubagentStop, SessionStart, SessionEnd, UserPromptSubmit, PreCompact, Notification). Provides comprehensive guidance for creating and implementing Claude Code plugin hooks with focus on advanced prompt-based hooks API."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:mcp-integration",
+      "source": "claude-plugins-official",
+      "descHash": "8d843d912670f981dd9ff4a074c85706254a47428d85570bf4819795080d6382",
+      "description": "This skill should be used when the user asks to \"add MCP server\", \"integrate MCP\", \"configure MCP in plugin\", \"use .mcp.json\", \"set up Model Context Protocol\", \"connect external service\", mentions \"${CLAUDE_PLUGIN_ROOT} with MCP\", or discusses MCP server types (SSE, stdio, HTTP, WebSocket). Provides comprehensive guidance for integrating Model Context Protocol servers into Claude Code plugins for external tool and service integration.",
+      "ko": "사용자가 \"add MCP server\", \"integrate MCP\", \"configure MCP in plugin\", \"use .mcp.json\", \"set up Model Context Protocol\", \"connect external service\" 를 요청하거나, \"${CLAUDE_PLUGIN_ROOT} with MCP\" 를 언급하거나, MCP 서버 유형(SSE, stdio, HTTP, WebSocket)을 논의할 때 써야 하는 스킬입니다. 외부 도구와 서비스를 연동하기 위해 Model Context Protocol 서버를 Claude Code 플러그인에 통합하는 포괄적인 안내를 제공합니다.",
+      "en": "This skill should be used when the user asks to \"add MCP server\", \"integrate MCP\", \"configure MCP in plugin\", \"use .mcp.json\", \"set up Model Context Protocol\", \"connect external service\", mentions \"${CLAUDE_PLUGIN_ROOT} with MCP\", or discusses MCP server types (SSE, stdio, HTTP, WebSocket). Provides comprehensive guidance for integrating Model Context Protocol servers into Claude Code plugins for external tool and service integration."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:plugin-settings",
+      "source": "claude-plugins-official",
+      "descHash": "0f799a0fd90cb1d4fa9bc8b86cfc6f3561efc1c51f199ed3b9437e00475377af",
+      "description": "This skill should be used when the user asks about \"plugin settings\", \"store plugin configuration\", \"user-configurable plugin\", \".local.md files\", \"plugin state files\", \"read YAML frontmatter\", \"per-project plugin settings\", or wants to make plugin behavior configurable. Documents the .claude/plugin-name.local.md pattern for storing plugin-specific configuration with YAML frontmatter and markdown content.",
+      "ko": "사용자가 \"plugin settings\", \"store plugin configuration\", \"user-configurable plugin\", \".local.md files\", \"plugin state files\", \"read YAML frontmatter\", \"per-project plugin settings\" 에 대해 묻거나 플러그인 동작을 설정 가능하게 만들려 할 때 써야 하는 스킬입니다. 플러그인별 설정을 YAML frontmatter 와 markdown 내용으로 저장하는 .claude/plugin-name.local.md 패턴을 설명합니다.",
+      "en": "This skill should be used when the user asks about \"plugin settings\", \"store plugin configuration\", \"user-configurable plugin\", \".local.md files\", \"plugin state files\", \"read YAML frontmatter\", \"per-project plugin settings\", or wants to make plugin behavior configurable. Documents the .claude/plugin-name.local.md pattern for storing plugin-specific configuration with YAML frontmatter and markdown content."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:plugin-structure",
+      "source": "claude-plugins-official",
+      "descHash": "b4311a5ed6b2f566feb8f6b41d3267ccf8382185548567e1fed27aab30ccbdd2",
+      "description": "This skill should be used when the user asks to \"create a plugin\", \"scaffold a plugin\", \"understand plugin structure\", \"organize plugin components\", \"set up plugin.json\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"add commands/agents/skills/hooks\", \"configure auto-discovery\", or needs guidance on plugin directory layout, manifest configuration, component organization, file naming conventions, or Claude Code plugin architecture best practices.",
+      "ko": "사용자가 \"create a plugin\", \"scaffold a plugin\", \"understand plugin structure\", \"organize plugin components\", \"set up plugin.json\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"add commands/agents/skills/hooks\", \"configure auto-discovery\" 를 요청하거나, 플러그인 디렉터리 배치, 매니페스트 설정, 구성 요소 정리, 파일 이름 규칙, Claude Code 플러그인 아키텍처 모범 사례에 대한 안내가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user asks to \"create a plugin\", \"scaffold a plugin\", \"understand plugin structure\", \"organize plugin components\", \"set up plugin.json\", \"use ${CLAUDE_PLUGIN_ROOT}\", \"add commands/agents/skills/hooks\", \"configure auto-discovery\", or needs guidance on plugin directory layout, manifest configuration, component organization, file naming conventions, or Claude Code plugin architecture best practices."
+    },
+    {
+      "engine": "claude",
+      "name": "plugin-dev:skill-development",
+      "source": "claude-plugins-official",
+      "descHash": "f680065054e5e260e26756e5b31167c786a0ffeaa6ed0db8372e7a05a7b07050",
+      "description": "This skill should be used when the user wants to \"create a skill\", \"add a skill to plugin\", \"write a new skill\", \"improve skill description\", \"organize skill content\", or needs guidance on skill structure, progressive disclosure, or skill development best practices for Claude Code plugins.",
+      "ko": "사용자가 \"create a skill\", \"add a skill to plugin\", \"write a new skill\", \"improve skill description\", \"organize skill content\" 를 원하거나, 스킬 구조, progressive disclosure, Claude Code 플러그인용 스킬 개발 모범 사례에 대한 안내가 필요할 때 써야 하는 스킬입니다.",
+      "en": "This skill should be used when the user wants to \"create a skill\", \"add a skill to plugin\", \"write a new skill\", \"improve skill description\", \"organize skill content\", or needs guidance on skill structure, progressive disclosure, or skill development best practices for Claude Code plugins."
+    },
+    {
+      "engine": "claude",
+      "name": "project-artifact:project-artifact",
+      "source": "claude-plugins-official",
+      "descHash": "3a1d20585a157f3b0aa2589d14b8d0b68d97d0ed8dfa424b91bb0fbd11c2a722",
+      "description": "Generate and publish a project status artifact — an opinionated, tabbed status page for a project too big for one update (overview & success criteria, the workstream sequence, next steps, plus background, plan, risks & open questions, and decisions/FAQ when they earn a tab) — published with the built-in Artifact tool to a default-private claude.ai page the user can share with teammates. Use when a piece of work spans several workstreams and you want a shareable overview kept current. Each artifact is backed by a small per-project config in the plugin data dir, so refreshing it re-gathers live ",
+      "ko": "프로젝트 현황 아티팩트를 만들어 게시합니다. 한 번의 업데이트로는 다루기 어려운 큰 프로젝트를 위한, 의견이 담긴 탭형 현황 페이지입니다(개요와 성공 기준, 작업 흐름 순서, 다음 단계, 그리고 탭을 둘 만한 경우에는 배경, 계획, 위험과 열린 질문, 결정 사항/FAQ). 내장 Artifact 도구로 사용자가 팀원과 공유할 수 있는, 기본이 비공개인 claude.ai 페이지에 게시합니다. 한 작업이 여러 작업 흐름에 걸쳐 있고 공유할 수 있는 개요를 최신으로 유지하고 싶을 때 씁니다. 각 아티팩트는 플러그인 데이터 디렉터리에 둔 프로젝트별 작은 설정이 뒷받침하므로, 새로 고치면 최신 상태를 다시 모으고, 같은 URL 에 다시 배포하며, 달라진 부분만 알립니다. 작업 흐름이 PR 인 소프트웨어 프로젝트라면 swe.md(X.Y PR 번호 매기기 규칙, gh/git 으로 PR 상태 가져오기, PR별 상세 블록)도 읽습니다. 내장 Artifact 도구(claude.ai 로그인)가 필요합니다. 단일 PR 변경이나 공개 문서에는 쓰지 않습니다.",
+      "en": "Generate and publish a project status artifact — an opinionated, tabbed status page for a project too big for one update (overview & success criteria, the workstream sequence, next steps, plus background, plan, risks & open questions, and decisions/FAQ when they earn a tab) — published with the built-in Artifact tool to a default-private claude.ai page the user can share with teammates. Use when a piece of work spans several workstreams and you want a shareable overview kept current. Each artifact is backed by a small per-project config in the plugin data dir, so refreshing it re-gathers live state, redeploys the same URL, and reports only the delta. For software projects whose workstreams are PRs, also read swe.md (the X.Y PR-numbering convention; pulling PR state with gh/git; a per-PR detail block). Needs the built-in Artifact tool (claude.ai login). Not for single-PR changes or public docs."
+    },
+    {
+      "engine": "claude",
+      "name": "receipts:receipts",
+      "source": "claude-plugins-official",
+      "descHash": "a48283052de9dab99282343febc12b0b64817cbf6edfa6dfbafc3adb07b57477",
+      "description": "Generate a personal Claude Code usage & impact report (\"receipts\") from this machine's local session transcripts — for justifying Claude Code usage/spend to a manager, self-review, or \"what have I been using this for\" check-ins. Mines ~/.claude/projects locally (no extra API calls beyond one final write-up), cross-references local git history, and writes a markdown report plus a self-contained HTML receipt to your home directory. Use when the user asks for \"receipts\", an \"impact report\", \"usage report\", wants to \"show my Claude Code activity\", \"prove the value of Claude Code\", or runs `/receip",
+      "ko": "이 기기의 로컬 세션 기록으로 개인 Claude Code 사용·성과 보고서(\"receipts\")를 만듭니다. 관리자에게 Claude Code 사용과 비용을 설명하거나, 자기 점검을 하거나, \"what have I been using this for\" 식의 점검에 쓸 수 있습니다. ~/.claude/projects 를 로컬에서 훑고(마지막 정리 한 번 외에 추가 API 호출 없음), 로컬 git 기록과 대조해, markdown 보고서와 그것만으로 완결되는 HTML receipt 를 홈 디렉터리에 씁니다. 사용자가 \"receipts\", \"impact report\", \"usage report\" 를 요청하거나, \"show my Claude Code activity\", \"prove the value of Claude Code\" 를 원하거나, `/receipts` 를 실행할 때 씁니다.",
+      "en": "Generate a personal Claude Code usage & impact report (\"receipts\") from this machine's local session transcripts — for justifying Claude Code usage/spend to a manager, self-review, or \"what have I been using this for\" check-ins. Mines ~/.claude/projects locally (no extra API calls beyond one final write-up), cross-references local git history, and writes a markdown report plus a self-contained HTML receipt to your home directory. Use when the user asks for \"receipts\", an \"impact report\", \"usage report\", wants to \"show my Claude Code activity\", \"prove the value of Claude Code\", or runs `/receipts`."
+    },
+    {
+      "engine": "claude",
+      "name": "session-report:session-report",
+      "source": "claude-plugins-official",
+      "descHash": "956454d6b41e137a6fc88998ff289dcb32717438a6555d5fa64afce365aea21b",
+      "description": "Generate an explorable HTML report of Claude Code session usage (tokens, cache, subagents, skills, expensive prompts) from ~/.claude/projects transcripts.",
+      "ko": "~/.claude/projects 의 대화 기록에서 Claude Code 대화 사용량(토큰, 캐시, 하위 에이전트, 스킬, 비싼 프롬프트)을 보여 주는 탐색형 HTML 보고서를 만듭니다.",
+      "en": "Generate an explorable HTML report of Claude Code session usage (tokens, cache, subagents, skills, expensive prompts) from ~/.claude/projects transcripts."
+    },
+    {
+      "engine": "claude",
+      "name": "skill-creator:skill-creator",
+      "source": "claude-plugins-official",
+      "descHash": "dc3522ad3e3e46453a411f9d4f55faa15828e312933e722c1be9e8e3a7712cab",
+      "description": "Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy.",
+      "ko": "새 스킬을 만들고, 기존 스킬을 수정·개선하고, 스킬 성능을 측정합니다. 사용자가 처음부터 스킬을 만들거나, 기존 스킬을 편집·최적화하거나, 스킬을 시험하는 evals 를 실행하거나, 분산 분석으로 스킬 성능을 벤치마크하거나, 발동 정확도를 높이도록 스킬 설명을 최적화하려 할 때 씁니다.",
+      "en": "Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy."
+    },
+    {
+      "engine": "claude",
+      "name": "telegram:access",
+      "source": "claude-plugins-official",
+      "descHash": "8eaa875e0e2ce1c94f95c233c4b6b229487ce586c9bf57572fcd5c3cc0ca7d71",
+      "description": "Manage Telegram channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the Telegram channel.",
+      "ko": "Telegram 채널 접근을 관리합니다. 페어링 승인, 허용 목록 편집, DM/그룹 정책 설정을 합니다. 사용자가 페어링이나 누군가의 승인을 요청하거나, 누가 허용됐는지 확인하거나, Telegram 채널의 정책을 바꾸려 할 때 씁니다.",
+      "en": "Manage Telegram channel access — approve pairings, edit allowlists, set DM/group policy. Use when the user asks to pair, approve someone, check who's allowed, or change policy for the Telegram channel."
+    },
+    {
+      "engine": "claude",
+      "name": "telegram:configure",
+      "source": "claude-plugins-official",
+      "descHash": "06b782cd5662d3f74d75f52a3b82da8ca8efb46f1cb9a42271be76718684f722",
+      "description": "Set up the Telegram channel — save the bot token and review access policy. Use when the user pastes a Telegram bot token, asks to configure Telegram, asks \"how do I set this up\" or \"who can reach me,\" or wants to check channel status.",
+      "ko": "Telegram 채널을 설정합니다. 봇 토큰을 저장하고 접근 정책을 검토합니다. 사용자가 Telegram 봇 토큰을 붙여 넣거나, Telegram 설정을 요청하거나, \"how do I set this up\" 또는 \"who can reach me\" 를 묻거나, 채널 상태를 확인하려 할 때 씁니다.",
+      "en": "Set up the Telegram channel — save the bot token and review access policy. Use when the user pastes a Telegram bot token, asks to configure Telegram, asks \"how do I set this up\" or \"who can reach me,\" or wants to check channel status."
+    },
+    {
+      "engine": "codex",
+      "name": "imagegen",
+      "source": "codex-system",
+      "descHash": "f1c2ab6d5b6fd006084c5249589fcb53df92b417c701144808bca3139df97fb5",
+      "description": "Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas.",
+      "ko": "사진, 일러스트, 텍스처, 스프라이트, 목업, 투명 배경 누끼처럼 AI 가 만든 비트맵 이미지가 도움이 되는 작업에서 래스터 이미지를 생성하거나 편집합니다. Codex 가 완전히 새 이미지를 만들거나, 기존 이미지를 변환하거나, 참고 이미지로 시각적 변형을 만들어야 하고 결과물이 저장소 고유의 코드나 벡터가 아니라 비트맵 자산이어야 할 때 씁니다. 기존 SVG·벡터·코드 고유 자산을 편집하는 편이 나은 작업, 이미 자리 잡은 아이콘이나 로고 체계를 확장하는 작업, HTML/CSS/canvas 로 시각물을 직접 만드는 작업에는 쓰지 않습니다.",
+      "en": "Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas."
+    },
+    {
+      "engine": "codex",
+      "name": "openai-docs",
+      "source": "codex-system",
+      "descHash": "c8608fa64498f399e7a0c70a05bd19bae75a15619f974d0881e2ab5279cfc113",
+      "description": "Use for Codex models/pricing, scheduled tasks, skills, settings, setup, troubleshooting, customization, automations, and self-knowledge—including 'you,' 'your,' 'this app,' or 'this coding agent' when they refer to Codex—and for OpenAI APIs/products and ChatGPT Work. Also use for model choice/migration, prompting, SDKs, Responses, Realtime, agents, evals, and Chat/Work/Codex comparisons. Do not use for generic app/software tasks that merely mention Codex.",
+      "ko": "Codex 모델·가격, 예약 작업, 스킬, 설정, 준비, 문제 해결, 사용자 지정, 자동화, 자기 지식(\"you\", \"your\", \"this app\", \"this coding agent\" 가 Codex 를 가리킬 때 포함)에 쓰고, OpenAI API·제품과 ChatGPT Work 에도 씁니다. 모델 선택·이전, 프롬프팅, SDK, Responses, Realtime, agents, evals, Chat/Work/Codex 비교에도 씁니다. Codex 를 언급하기만 하는 일반 앱·소프트웨어 작업에는 쓰지 않습니다.",
+      "en": "Use for Codex models/pricing, scheduled tasks, skills, settings, setup, troubleshooting, customization, automations, and self-knowledge—including 'you,' 'your,' 'this app,' or 'this coding agent' when they refer to Codex—and for OpenAI APIs/products and ChatGPT Work. Also use for model choice/migration, prompting, SDKs, Responses, Realtime, agents, evals, and Chat/Work/Codex comparisons. Do not use for generic app/software tasks that merely mention Codex."
+    },
+    {
+      "engine": "codex",
+      "name": "skill-creator",
+      "source": "codex-system",
+      "descHash": "7d7e211eb5867130a0288b350817088089b658a0065d3e881773b5aed5f6b7e4",
+      "description": "Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources.",
+      "ko": "적절한 범위의 지침과 필요한 보조 자료를 갖춘 Codex 스킬을 만들거나 갱신합니다.",
+      "en": "Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources."
+    },
+    {
+      "engine": "codex",
+      "name": "skill-installer",
+      "source": "codex-system",
+      "descHash": "70e761fea891cb94790c9b666181774eef30268a7091b3eb4950b720cdaa169e",
+      "description": "Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill, or install a skill from another repo (including private repos).",
+      "ko": "엄선한 목록이나 GitHub 저장소 경로에서 Codex 스킬을 $CODEX_HOME/skills 에 설치합니다. 사용자가 설치할 수 있는 스킬 목록을 보거나, 엄선한 스킬을 설치하거나, 다른 저장소(비공개 저장소 포함)의 스킬을 설치해 달라고 할 때 씁니다.",
+      "en": "Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill, or install a skill from another repo (including private repos)."
+    }
+  ]
+}

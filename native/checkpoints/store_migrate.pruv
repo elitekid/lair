@@ -1,0 +1,167 @@
+// Run every step inside the st_upgrade_from transaction so temporary tables also roll back on failure.
+fn st_invalid(db: SqConn, sql: str, kind: i64) -> StoreResult ! fs, alloc {
+  let found: StoreResult = st_scalar(db,sql,true);
+  if found.code != 0 { return move found; }
+  if found.value != 0 { return st_status(4,kind); }
+  return st_status(0,0);
+}
+
+fn st_apply(db: SqConn, sql: str) -> StoreResult ! fs, alloc {
+  let err: i64 = sq_exec(db,sql);
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,0);
+}
+
+// Before version 9, restore the original JSON types of booleans and null lost in the SQL values from json_each.
+fn st_turns(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_invalid(db,"SELECT 1 FROM sessions WHERE CASE WHEN json_valid(record) THEN json_type(record,'$.turns') IS NOT 'array' ELSE 1 END LIMIT 1",1);
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_apply(db,"INSERT INTO turns(session_id,position,id,record)\nSELECT s.id,t.key,CASE WHEN t.type='object' THEN CASE WHEN json_type(t.value,'$.id')='text' THEN t.value->>'$.id' ELSE '' END ELSE '' END,\nCASE t.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN 'null' WHEN 'text' THEN json_quote(t.value) WHEN 'object' THEN t.value WHEN 'array' THEN t.value ELSE s.record->('$.turns['||t.key||']') END\nFROM sessions s,json_each(s.record,'$.turns') t");
+  if r1.code != 0 { return move r1; }
+  return st_apply(db,"UPDATE sessions SET record=json_remove(record,'$.turns')");
+}
+
+// Before version 15, prefer registered worktree links and break depth ties by original project order. Skip unselected rows.
+fn st_membership(db: SqConn, held: bool) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_invalid(db,"SELECT 1 FROM projects WHERE CASE WHEN json_valid(record) THEN json_type(record,'$.path') IS NOT 'text' ELSE 1 END LIMIT 1",2);
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_invalid(db,"SELECT 1 FROM worktrees WHERE CASE WHEN json_valid(record) THEN json_type(record) IS NOT 'object' ELSE 1 END LIMIT 1",3);
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_invalid(db,"SELECT 1 FROM sessions WHERE CASE WHEN json_valid(record) THEN json_type(record,'$.projectPath') IS NOT 'text' ELSE 1 END LIMIT 1",1);
+  if r2.code != 0 { return move r2; }
+  if !held { return st_status(0,0); }
+  let r3: StoreResult = if is_windows() { st_apply(db,"CREATE TEMP TABLE st_sep AS SELECT char(92) AS sep") } else { st_apply(db,"CREATE TEMP TABLE st_sep AS SELECT '/' AS sep") };
+  if r3.code != 0 { return move r3; }
+  let r4: StoreResult = st_apply(db,"WITH roots AS MATERIALIZED (\n SELECT s.id,CASE WHEN json_type(s.record,'$.worktreeId')='text' THEN CASE WHEN json_type(w.record,'$.sourceRoot')='text' THEN w.record->>'$.sourceRoot' END ELSE s.record->>'$.projectPath' END AS path,\n CASE WHEN json_type(w.record,'$.projectId')='text' THEN w.record->>'$.projectId' END AS linked\n FROM sessions s LEFT JOIN worktrees w ON json_type(s.record,'$.worktreeId')='text' AND w.id=s.record->>'$.worktreeId'),\npaths AS MATERIALIZED (SELECT rowid AS ord,id,record->>'$.path' AS path FROM projects),\nchosen AS MATERIALIZED (SELECT r.id,coalesce((SELECT id FROM projects WHERE id=r.linked),\n (SELECT p.id FROM paths p,st_sep WHERE r.path<>'' AND (r.path=p.path OR instr(r.path,p.path||CASE WHEN substr(p.path,-1)=sep THEN '' ELSE sep END)=1) ORDER BY length(p.path) DESC,p.ord LIMIT 1)) AS pid FROM roots r)\nUPDATE sessions SET record=json_set(record,'$.projectId',c.pid) FROM chosen c WHERE sessions.id=c.id AND c.pid IS NOT NULL");
+  if r4.code != 0 { return move r4; }
+  return st_apply(db,"DROP TABLE temp.st_sep");
+}
+
+// Abort on conflicting content for the same id in delegations. Use the first position for identical entries.
+fn st_delegations(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_apply(db,"CREATE TEMP TABLE st_items AS SELECT s.id AS sid,t.value->>'$.id' AS item,min(t.key) AS seq,min(t.value) AS body,max(t.value) AS last_body\nFROM sessions s,json_each(s.record,'$.delegations') t\nWHERE json_type(s.record,'$.delegations')='array' AND CASE WHEN t.type='object' THEN json_type(t.value,'$.id')='text' ELSE 0 END\nGROUP BY s.id,t.value->>'$.id'");
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_invalid(db,"SELECT 1 FROM st_items WHERE body<>last_body LIMIT 1",1);
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_apply(db,"INSERT INTO delegations(session_id,id,seq,record) SELECT sid,item,seq,body FROM st_items ORDER BY sid,seq; DROP TABLE temp.st_items");
+  if r2.code != 0 { return move r2; }
+  return st_apply(db,"UPDATE sessions SET record=json_remove(record,'$.delegations') WHERE json_type(record,'$.delegations') IS NOT NULL");
+}
+
+// Abort on conflicting content for the same id in compactions. Use the last position for identical entries.
+fn st_compactions(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_apply(db,"CREATE TEMP TABLE st_items AS SELECT s.id AS sid,t.value->>'$.id' AS item,max(t.key) AS seq,min(t.value) AS body,max(t.value) AS last_body\nFROM sessions s,json_each(s.record,'$.compactions') t\nWHERE json_type(s.record,'$.compactions')='array' AND CASE WHEN t.type='object' THEN json_type(t.value,'$.id')='text' ELSE 0 END\nGROUP BY s.id,t.value->>'$.id'");
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_invalid(db,"SELECT 1 FROM st_items WHERE body<>last_body LIMIT 1",1);
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_apply(db,"INSERT INTO session_compactions(session_id,id,seq,record) SELECT sid,item,seq,body FROM st_items ORDER BY sid,seq; DROP TABLE temp.st_items");
+  if r2.code != 0 { return move r2; }
+  return st_apply(db,"UPDATE sessions SET record=json_remove(record,'$.compactions') WHERE json_type(record,'$.compactions') IS NOT NULL");
+}
+
+// Before version 49, preserve field order and JSON nulls from the original SQL.
+fn st_turn_details(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_invalid(db,"SELECT 1 FROM turns WHERE NOT json_valid(record) LIMIT 1",1);
+  if r0.code != 0 { return move r0; }
+  let made: StoreResult = st_apply(db,"CREATE TABLE IF NOT EXISTS turn_details (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position));\n    CREATE INDEX IF NOT EXISTS turn_details_pending ON turn_details(session_id, position) WHERE instr(record, '\"status\":\"pending\"') > 0;");
+  if made.code != 0 { return move made; }
+  let any: StoreResult = st_scalar(db,"SELECT 1 FROM turns LIMIT 1",true);
+  if any.code != 0 || any.value == 0 { return move any; }
+  return st_apply(db,"INSERT INTO turn_details (session_id, position, id, record)\n      SELECT session_id, position, id, json('{' || coalesce(concat_ws(',',\n        CASE WHEN json_type(record, '$.activity') IS NOT NULL THEN '\"activity\":' || json(record -> '$.activity') END,\n        CASE WHEN json_type(record, '$.approvals') IS NOT NULL THEN '\"approvals\":' || json(record -> '$.approvals') END,\n        CASE WHEN json_type(record, '$.delivery') = 'object' AND json_type(record, '$.delivery.text') IS NOT NULL\n          THEN '\"delivery\":{\"text\":' || json(record -> '$.delivery.text') || '}' END), '') || '}')\n      FROM turns;\n    UPDATE turns SET record = json_remove(record, '$.activity', '$.approvals', '$.delivery.text');");
+}
+
+// Skip writes for projects without colors.
+fn st_drop_color(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_invalid(db,"SELECT 1 FROM projects WHERE NOT json_valid(record) LIMIT 1",2);
+  if r0.code != 0 { return move r0; }
+  return st_apply(db,"UPDATE projects SET record=json_remove(record,'$.color') WHERE json_type(record,'$.color') IS NOT NULL");
+}
+
+// Before version 50, fix the color order, apply JS trim and measure UTF-16 length. Generate one v4 UUID per color.
+fn st_tags(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_apply(db,"CREATE TEMP TABLE st_tags AS\nWITH RECURSIVE colors(n,color) AS (VALUES (1,'sand'),(2,'moss'),(3,'slate'),(4,'lavender'),(5,'rose'),(6,'teal'),(7,'stone')),\nsettings AS MATERIALIZED (SELECT record FROM app_settings WHERE id=1 AND CASE WHEN json_valid(record) THEN json_type(record)='object' ELSE 0 END),\nnames(n,color,name) AS (\n SELECT n,color,CASE WHEN json_type(record,'$.colorNames.'||color)='text' THEN trim(json_extract(record,'$.colorNames.'||color),char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) ELSE '' END FROM colors LEFT JOIN settings ON 1),\nunits(n,color,name,i,size) AS (\n SELECT n,color,name,1,0 FROM names UNION ALL\n SELECT n,color,name,i+1,size+1+(unicode(substr(name,i,1))>65535) FROM units WHERE i<=length(name) AND size<=24)\nSELECT n,color,CASE WHEN size BETWEEN 1 AND 24 THEN name END AS name,\nlower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random()&3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))) AS id\nFROM units WHERE (i>length(name) OR size>24) AND (size BETWEEN 1 AND 24 OR color IN (SELECT record->>'$.color' FROM sessions))");
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_apply(db,"WITH heads AS MATERIALIZED (SELECT s.id,json_remove(s.record,'$.color') AS body,t.id AS tag FROM sessions s LEFT JOIN st_tags t ON t.color=s.record->>'$.color' WHERE json_type(s.record,'$.color') IS NOT NULL)\nUPDATE sessions SET record=CASE WHEN h.tag IS NULL THEN h.body ELSE json_set(h.body,'$.tagId',h.tag) END FROM heads h WHERE sessions.id=h.id");
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_apply(db,"INSERT OR IGNORE INTO app_settings(id,record) SELECT 1,'{}' WHERE EXISTS(SELECT 1 FROM st_tags)");
+  if r2.code != 0 { return move r2; }
+  return st_apply(db,"UPDATE app_settings SET record=CASE WHEN EXISTS(SELECT 1 FROM st_tags) THEN json_set(json_remove(record,'$.colorNames'),'$.tags',json((SELECT json_group_array(json(CASE WHEN name IS NULL THEN json_object('id',id,'color',color) ELSE json_object('id',id,'color',color,'name',name) END) ORDER BY n) FROM st_tags))) ELSE json_remove(record,'$.colorNames') END\nWHERE id=1 AND CASE WHEN json_valid(record) THEN json_type(record)='object' AND (json_type(record,'$.colorNames') IS NOT NULL OR EXISTS(SELECT 1 FROM st_tags)) ELSE 0 END; DROP TABLE temp.st_tags");
+}
+
+// Change only boolean false. Preserve unreadable app settings.
+fn st_notifications(db: SqConn) -> StoreResult ! fs, alloc {
+  return st_apply(db,"UPDATE app_settings SET record=json_set(record,'$.osNotifications',json('true')) WHERE id=1 AND CASE WHEN json_valid(record) THEN json_type(record,'$.osNotifications')='false' ELSE 0 END");
+}
+
+// Before version 67, remove only blanket browser permissions and obsolete settings.
+fn st_approval(db: SqConn) -> StoreResult ! fs, alloc {
+  return st_apply(db,"DROP TABLE IF EXISTS browser_risk_modes; DELETE FROM browser_origins WHERE origin='*'; UPDATE app_settings SET record=json_remove(record,'$.toolAsk','$.autoRestart') WHERE id=1 AND CASE WHEN json_valid(record) THEN json_type(record)='object' ELSE 0 END");
+}
+
+// Before version 62, parse identical input once. Truncate fractions before rounding and verify local times by round-tripping through UTC.
+fn st_memory_expiry(db: SqConn) -> StoreResult ! fs, alloc {
+  let any: StoreResult = st_scalar(db,"SELECT EXISTS(SELECT 1 FROM common_memories WHERE expires_at IS NOT NULL) OR EXISTS(SELECT 1 FROM common_memory_log WHERE expires_at IS NOT NULL)",false);
+  if any.code != 0 || any.value == 0 { return move any; }
+  let r0: StoreResult = st_apply(db,"CREATE TEMP TABLE st_expiry(raw TEXT PRIMARY KEY, fixed TEXT) WITHOUT ROWID");
+  if r0.code != 0 { return move r0; }
+  // If UTC conversion overflows at the end of year 9999, try the previous day's offset and always check against the original time.
+  let r1: StoreResult = st_apply(db,"INSERT INTO st_expiry\nWITH input(raw) AS (SELECT expires_at FROM common_memories WHERE expires_at IS NOT NULL UNION SELECT expires_at FROM common_memory_log WHERE expires_at IS NOT NULL),\nclean AS (SELECT raw,trim(raw,char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) AS x FROM input WHERE raw NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),\nparts AS (SELECT raw,x,substr(x,1,10) AS day,CASE WHEN length(x)=10 THEN '23:59' ELSE substr(x,12,5) END AS hm,\n CASE WHEN x GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' OR x GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]' THEN 0\n WHEN upper(substr(x,-1))='Z' THEN 1 WHEN x GLOB '*[+-][0-9][0-9][0-9][0-9]' THEN 5 WHEN x GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN 6 END AS z FROM clean),\nsplit AS (SELECT *,substr(x,17,max(0,length(x)-16-z)) AS tail,\n CASE WHEN z>1 THEN (CASE substr(x,-z,1) WHEN '-' THEN 1 ELSE -1 END)*(60*cast(substr(x,1-z,2) AS INTEGER)+cast(substr(x,-2) AS INTEGER)) ELSE 0 END AS shift\n FROM parts WHERE (z=0 OR (x GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][Tt ][0-9][0-9]:[0-9][0-9]*' AND length(x)>=16+z))\n AND date(day,'+0 days')=day AND substr(hm,1,2)<'24' AND substr(hm,4,2)<'60'\n AND (z<=1 OR (substr(x,1-z,2)<'24' AND substr(x,-2)<'60'))),\ntimes AS (SELECT raw,z,shift,day||' '||hm||':'||CASE WHEN tail='' THEN '00.000' ELSE substr(tail,2,2)||'.'||substr(substr(tail,5)||'000',1,3) END AS stamp\n FROM split WHERE tail='' OR (substr(tail,2,2)<'60' AND (tail GLOB ':[0-9][0-9]' OR (tail GLOB ':[0-9][0-9].[0-9]*' AND substr(tail,5) NOT GLOB '*[^0-9]*')))),\nlocal_utc AS (SELECT *,CASE WHEN z=0 THEN coalesce(datetime(stamp,'utc'),datetime(stamp,'-1 day','utc','+1 day')) END AS utc_stamp FROM times),\nconverted AS (SELECT raw,CASE WHEN z=0 THEN CASE WHEN strftime('%Y-%m-%d %H:%M:%f',utc_stamp,'localtime')=stamp THEN strftime('%Y-%m-%dT%H:%M:%fZ',utc_stamp) END\n ELSE strftime('%Y-%m-%dT%H:%M:%fZ',stamp,shift||' minutes') END AS fixed FROM local_utc)\nSELECT raw,fixed FROM converted WHERE fixed>= '1000' AND fixed<>raw");
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_apply(db,"UPDATE common_memories SET expires_at=e.fixed FROM st_expiry e WHERE expires_at=e.raw");
+  if r2.code != 0 { return move r2; }
+  let r3: StoreResult = st_apply(db,"UPDATE common_memory_log SET expires_at=e.fixed FROM st_expiry e WHERE expires_at=e.raw");
+  if r3.code != 0 { return move r3; }
+  return st_apply(db,"DROP TABLE temp.st_expiry");
+}
+
+fn st_migrate(db: SqConn, version: i64) -> StoreResult ! fs, alloc {
+  // Skip conversation headers from format 50 onward. For older formats, detect invalid JSON before calling JSON1.
+  if version >= 15 && version < 50 {
+    let heads: StoreResult = st_invalid(db,"SELECT 1 FROM sessions WHERE NOT json_valid(record) LIMIT 1",1);
+    if heads.code != 0 { return move heads; }
+  }
+  // Skip the large migration statement when a new data folder has no conversations. Preparation alone takes over 10 ms.
+  let mut held: bool = false;
+  if version < 50 {
+    let any: StoreResult = st_scalar(db,"SELECT 1 FROM sessions LIMIT 1",true);
+    if any.code != 0 { return move any; }
+    held = any.value != 0;
+  }
+  if version < 9 && held {
+    let turns: StoreResult = st_turns(db);
+    if turns.code != 0 { return move turns; }
+  }
+  if version < 15 {
+    let membership: StoreResult = st_membership(db,held);
+    if membership.code != 0 { return move membership; }
+  }
+  if version < 40 && held {
+    let delegations: StoreResult = st_delegations(db);
+    if delegations.code != 0 { return move delegations; }
+  }
+  if version < 49 {
+    let turn_details: StoreResult = st_turn_details(db);
+    if turn_details.code != 0 { return move turn_details; }
+    let drop_color: StoreResult = st_drop_color(db);
+    if drop_color.code != 0 { return move drop_color; }
+  }
+  if version < 50 {
+    if held {
+      let compactions: StoreResult = st_compactions(db);
+      if compactions.code != 0 { return move compactions; }
+    }
+    let named: StoreResult = st_scalar(db,"SELECT EXISTS(SELECT 1 FROM app_settings WHERE id=1 AND CASE WHEN json_valid(record) THEN json_type(record,'$.colorNames') IS NOT NULL ELSE 0 END)",false);
+    if named.code != 0 { return move named; }
+    if held || named.value != 0 {
+      let tags: StoreResult = st_tags(db);
+      if tags.code != 0 { return move tags; }
+    }
+    let notifications: StoreResult = st_notifications(db);
+    if notifications.code != 0 { return move notifications; }
+  }
+  if version < 67 {
+    let approval: StoreResult = st_approval(db);
+    if approval.code != 0 { return move approval; }
+  }
+  return st_status(0,0);
+}

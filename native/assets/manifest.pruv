@@ -1,0 +1,636 @@
+// The file boundary supplies bytes and metadata only. The manifest and the
+// directory walk share one index, including Object.keys ordering on errors.
+trusted rust type ReadFile = "::std::fs::File";
+trusted rust struct Entry { name: String, kind: i64 } = "::pruv_fs::Entry";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
+trusted rust fn read_next(inout f: ReadFile, inout buf: [u8], inout err: i64) -> i64 ! fs
+  ensures 0 <= result && result <= len(buf) = "::pruv_fs::read_next";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+trusted rust fn readdir_cancel(path: str, r: Stop, inout err: i64) -> Vec<Entry> ! fs, alloc ensures true = "::pruv_fs::readdir_cancel" check_each;
+
+// error is the pruv_fs failure class and os the OS error number behind it (codes 11-14 only).
+pub struct Check { code: i64, name: String, digest: String, inventory: Vec<String>, error: i64, os: i64 }
+
+fn check_error(code: i64, name: str) -> Check ! alloc
+  ensures result.code == code && len(result.inventory) == 0
+{
+  return Check { code: code, name: string_from(name), digest: string_new(), inventory: vec_new::<String>(), error: 0, os: 0 };
+}
+
+// pruv_fs failure class for a call stopped by the cancel flag.
+const FS_CANCELLED: i64 = 5;
+
+// A cancelled call leaves no OS error of its own, so an older one must not show.
+fn os_error(err: i64) -> i64 ! fs {
+  if err == 0 || err == FS_CANCELLED { return 0; }
+  return last_os_error();
+}
+
+// Call right after the failing file call so the OS error number is still its own.
+fn check_failure(code: i64, name: str, err: i64) -> Check ! fs, alloc
+  ensures result.code == code && len(result.inventory) == 0
+{
+  let mut checked: Check = check_error(code,name);
+  checked.error = err;
+  checked.os = os_error(err);
+  return move checked;
+}
+
+const CHUNK: i64 = 262144;
+// One file read amortizes the syscall across several cancellable hash steps.
+const HASH_STEP: i64 = 16384;
+
+trusted rust type CancelScope = "::pruv_fs::CancelScope";
+trusted rust fn enter_cancel(r: Stop) -> CancelScope ! fs ensures true = "::pruv_fs::enter_cancel";
+trusted rust fn leave_cancel(take scope: CancelScope) -> () ! fs ensures true = "::pruv_fs::leave_cancel";
+
+fn update_hash(r: Stop, inout h: Sha, bytes: [u8]) -> bool ! fs {
+  let mut start: i64 = 0;
+  while start < len(bytes)
+    invariant 0 <= start && start <= len(bytes)
+    decreases len(bytes)-start
+  {
+    if cancelled(r) { return false; }
+    let stop: i64 = if len(bytes)-start > HASH_STEP { start+HASH_STEP } else { len(bytes) };
+    let part: ref [u8] = subview(bytes,start,stop);
+    sha256_update(inout h,part);
+    start = stop;
+  }
+  return true;
+}
+
+trusted rust fn sha256_finish_into(take h: Sha, inout out: [u8]) -> ()
+  requires len(out) >= 32
+  ensures true = "::pruv_crypto::sha256_finish_into";
+
+// Read until EOF even when a short read splits a block. The same scratch
+// allocation serves every member and holds the digest after the last read.
+fn hash_path(r: Stop, path: str, inout buf: [u8], inout err: i64) -> i64 ! fs {
+  if cancelled(r) || len(buf) < 32 { return 3; }
+  let Some(f) = open_read(path,inout err) else { return 1; };
+  let mut h: Sha = sha256_begin();
+  let mut at: i64 = 0;
+  let mut complete: bool = false;
+  while at < 9223372036854775807
+    invariant at >= 0 && len(buf) >= 32
+    decreases 9223372036854775807-at
+  {
+    if cancelled(r) { break; }
+    let n: i64 = read_next(inout f,inout buf,inout err);
+    if err != 0 || n > 9223372036854775807-at || cancelled(r) { break; }
+    if n == 0 { complete = true; break; }
+    let prefix: ref [u8] = subview(buf,0,n);
+    if !update_hash(r,inout h,prefix) { break; }
+    at = at+n;
+  }
+  close(move f);
+  sha256_finish_into(move h,inout buf);
+  return if complete { 0 } else { 2 };
+}
+
+pub struct FileDigest { code: i64, error: i64, os: i64, digest: String }
+
+pub fn digest_file(r: Stop, path: str, compact: bool) -> FileDigest ! fs, alloc {
+  // An already complete download has no streaming buffers to amortize this allocation.
+  let capacity: i64 = if compact { CHUNK / 4 } else { CHUNK };
+  let mut buf: [u8] = alloc(capacity,0);
+  let scope: CancelScope = enter_cancel(r);
+  let mut err: i64 = 0;
+  let code: i64 = hash_path(r,path,inout buf,inout err);
+  leave_cancel(move scope);
+  if cancelled(r) || err == FS_CANCELLED { return FileDigest { code: 3, error: err, os: 0, digest: string_new() }; }
+  if code != 0 || len(buf) < 32 { return FileDigest { code: code, error: err, os: os_error(err), digest: string_new() }; }
+  return FileDigest { code: 0, error: 0, os: 0, digest: hex_text(buf) };
+}
+
+fn read_record(r: Stop, path: str) -> Option<[u8]> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(f) = open_read(path,inout err) else { return None; };
+  let mut chunk: [u8] = alloc(CHUNK / 4,0);
+  let mut data: [u8] = alloc(0,0);
+  while len(data) <= crate::json::MAX_INPUT
+    invariant len(data) <= crate::json::MAX_INPUT
+    decreases crate::json::MAX_INPUT+1-len(data)
+  {
+    if cancelled(r) { break; }
+    let n: i64 = read_next(inout f,inout chunk,inout err);
+    if err != 0 || n > crate::json::MAX_INPUT-len(data) { break; }
+    if n == 0 { close(move f); return Some(move data); }
+    arr_append(inout data,chunk,0,n);
+  }
+  close(move f);
+  return None;
+}
+
+fn read_build(r: Stop, path: str) -> String ! fs, alloc {
+  let scope: CancelScope = enter_cancel(r);
+  let input: Option<[u8]> = read_record(r,path);
+  leave_cancel(move scope);
+  let Some(bytes) = move input else { return string_new(); };
+  return string_from_utf8_lossy(bytes);
+}
+
+pub fn build_check(r: Stop, path: str, wanted: str, expected: f64) -> i64 ! fs, alloc {
+  let text: str = string_into_str(read_build(r,path));
+  if cancelled(r) { return 4; }
+  let bytes: ref [u8] = str_bytes(text);
+  let scope: CancelScope = enter_cancel(r);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  leave_cancel(move scope);
+  if cancelled(r) { return 4; }
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return 3; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let id: i64 = crate::access::field(doc,0,"build");
+      let span: crate::access::Span = crate::access::raw_span(doc,id);
+      if crate::access::kind(doc,id) != 4 || span.status != 0 || span.end > crate::json::MAX_INPUT
+          || len(wanted) > crate::json::MAX_INPUT { return 1; }
+      // Compare UTF-16 units before unpaired escapes can become U+FFFD.
+      if !crate::jstr::text_equal(doc.source,span.start,span.end,wanted) { return 1; }
+      let num: crate::access::Number = crate::access::number(doc,crate::access::field(doc,0,"release"));
+      if num.status != 0 { return 2; }
+      let raw: ref [u8] = subview(doc.source,num.start,num.end);
+      if !utf8_valid(raw) { return 2; }
+      let digits: ref str = subview(doc.source,num.start,num.end);
+      let Some(value) = str_parse_f64(digits) else { return 2; };
+      return if value == expected { 0 } else { 2 };
+    }
+  }
+}
+
+// Read at most one extra byte to detect growth. Keep the first read itself
+// for a small manifest. Only larger or split inputs need an assembly buffer.
+fn read_manifest(r: Stop, path: str, inout h: Sha) -> Option<[u8]> ! fs, alloc
+  ensures is_some(result) ==> len(some_val(result)) <= crate::json::MAX_INPUT
+{
+  let mut err: i64 = 0;
+  let Some(f) = open_read(path,inout err) else { return None; };
+  if cancelled(r) { close(move f); return None; }
+  let Some(info) = stat(f,inout err) else { close(move f); return None; };
+  let n: i64 = info.size;
+  if info.kind != 1 || n < 0 || n > crate::json::MAX_INPUT || cancelled(r) { close(move f); return None; }
+  let capacity: i64 = if n <= CHUNK { n+1 } else { CHUNK };
+  let mut chunk: [u8] = alloc(capacity,0);
+  let mut data: [u8] = alloc(0,0);
+  while len(data) <= n
+    invariant len(data) <= n && n <= crate::json::MAX_INPUT && len(chunk) == capacity && capacity > 0
+    decreases n+1-len(data)
+  {
+    if cancelled(r) { close(move f); return None; }
+    let at: i64 = len(data);
+    let count: i64 = if n+1-at > capacity { capacity } else { n+1-at };
+    let got: i64 = pread_into(inout f,at,inout chunk,count,inout err);
+    if err != 0 || got > n-at { close(move f); return None; }
+    if got == 0 {
+      close(move f);
+      if at != n { return None; }
+      return Some(move data);
+    }
+    let bytes: ref [u8] = subview(chunk,0,got);
+    if !update_hash(r,inout h,bytes) { close(move f); return None; }
+    if at == 0 && got == n && count > n {
+      close(move f);
+      arr_truncate(inout chunk,n);
+      return Some(move chunk);
+    }
+    if at == 0 { arr_reserve(inout data,n); }
+    arr_append(inout data,chunk,0,got);
+  }
+  close(move f);
+  return None;
+}
+
+fn child_path(dir: str, name: str) -> String ! alloc {
+  if len(dir) == 0 { return string_from(name); }
+  if len(dir)+len(name) >= 1099511627776 { return string_new(); }
+  let mut path: String = string_with_capacity(len(dir)+1+len(name));
+  path = string_push_str(move path,dir);
+  path = string_push_str(move path,"/");
+  return string_push_str(move path,name);
+}
+
+// Canonical decimal array indices sort first. Stable sorting preserves the
+// first occurrence of each remaining key, even when its value is replaced.
+fn key_order(name: str) -> i64
+  ensures 0 <= result && result <= 4294967295
+{
+  if len(name) == 0 || len(name) > 10 || (len(name) > 1 && name[0] == 48) { return 4294967295; }
+  let mut value: i64 = 0;
+  for i in 0..len(name)
+    invariant 0 <= value && value < 4294967295
+  {
+    let digit: i64 = name[i];
+    if digit < 48 || digit > 57 { return 4294967295; }
+    value = 10*value+digit-48;
+    if value >= 4294967295 { return 4294967295; }
+  }
+  return value;
+}
+
+// Keep names together so aborting a large manifest releases one allocation.
+struct ManifestRow { start: i64, end: i64, value: i64, order: i64 }
+
+fn row_name(text: str, start: i64, end: i64) -> ref str from(text) {
+  if start < 0 || end < start || end > len(text)
+      || !is_char_boundary(text,start) || !is_char_boundary(text,end) { return subview(text,0,0); }
+  return subview(text,start,end);
+}
+
+// Only files with out-of-order numeric keys need sorting. Four stable
+// byte passes keep the object-key order and can stop between blocks.
+fn order_rows(r: Stop, rows: Vec<ManifestRow>, inout ids: [i64]) -> bool ! fs, alloc {
+  let mut scratch: [i64] = alloc(len(ids),0);
+  let mut scale: i64 = 1;
+  for pass in 0..4
+    invariant len(scratch) == len(ids)
+    invariant 0 < scale && scale <= 4294967296
+  {
+    let mut counts: [i64] = alloc(256,0);
+    for i in 0..len(ids)
+      invariant len(counts) == 256
+    {
+      if i % 256 == 0 && cancelled(r) { return false; }
+      let id: i64 = ids[i];
+      if id < 0 || id >= len(rows) { return false; }
+      let k: i64 = vec_get::<ManifestRow>(rows,id).order;
+      if k < 0 { return false; }
+      let bucket: i64 = (k/scale)%256;
+      if counts[bucket] < 0 || counts[bucket] >= len(ids) { return false; }
+      counts[bucket] = counts[bucket]+1;
+    }
+    let mut sum: i64 = 0;
+    for k in 0..256
+      invariant len(counts) == 256 && 0 <= sum && sum <= len(ids)
+    {
+      let n: i64 = counts[k];
+      if n < 0 || n > len(ids)-sum { return false; }
+      counts[k] = sum;
+      sum = sum+n;
+    }
+    for i in 0..len(ids)
+      invariant len(counts) == 256 && len(scratch) == len(ids)
+    {
+      if i % 256 == 0 && cancelled(r) { return false; }
+      let id: i64 = ids[i];
+      if id < 0 || id >= len(rows) { return false; }
+      let k: i64 = vec_get::<ManifestRow>(rows,id).order;
+      if k < 0 { return false; }
+      let bucket: i64 = (k/scale)%256;
+      let pos: i64 = counts[bucket];
+      if pos < 0 || pos >= len(ids) { return false; }
+      scratch[pos] = id;
+      counts[bucket] = pos+1;
+    }
+    swap(inout ids,inout scratch);
+    if scale <= 16777216 { scale = scale*256; }
+  }
+  return true;
+}
+
+fn record_text(doc: crate::json::JsonDocument, id: i64) -> String ! alloc
+  requires 0 <= id && id < len(doc.tape)/6
+{
+  let start: i64 = doc.tape[6*id+1];
+  let end: i64 = doc.tape[6*id+2];
+  let text: crate::jstr::Text = if doc.tape[6*id+5] == 1 {
+    crate::jstr::string_text_plain_owned(doc.source,start,end)
+  } else {
+    crate::jstr::string_text_scanned_owned(doc.source,start,end)
+  };
+  match text {
+    crate::jstr::Text::Decoded(v) => { return str_into_string(move v); }
+    crate::jstr::Text::InternalInvariant(e) => { return string_new(); }
+  }
+}
+
+fn manifest_name(s: str, win: bool) -> bool {
+  let mut a: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= a && a <= i
+  {
+    let c: i64 = s[i];
+    if c < 32 || c > 126 || c == 92 || (win && c == 58) { return false; }
+    if c == 47 {
+      if !path_part(s,a,i) { return false; }
+      a = i+1;
+    }
+  }
+  return path_part(s,a,len(s));
+}
+
+const MEMBER_CANCELLED: i64 = -1;
+
+fn check_member(r: Stop, root: str, name: str, expected: str, win: bool, inout buf: [u8], inout err: i64) -> i64 ! fs, alloc {
+  if win && !good_hash(expected) { return 1; }
+  let path: String = child_path(root,name);
+  let Some(info) = lstat(path,inout err) else {
+    if cancelled(r) { return MEMBER_CANCELLED; }
+    return 2;
+  };
+  if info.kind != 1 { return 3; }
+  let code: i64 = hash_path(r,path,inout buf,inout err);
+  if cancelled(r) { return MEMBER_CANCELLED; }
+  // Keep the failed member distinct from an unsupported directory walk.
+  if code == 1 { return 13; }
+  if code != 0 || len(buf) < 32 { return 11; }
+  if len(expected) != 64 { return 4; }
+  for i in 0..32 {
+    let b: i64 = buf[i];
+    if expected[2*i] != hex_digit(b/16) || expected[2*i+1] != hex_digit(b%16) { return 4; }
+  }
+  return 0;
+}
+
+fn check_record(r: Stop, doc: crate::json::JsonDocument, id: i64, root: str, name: str, win: bool, inout buf: [u8], inout err: i64) -> i64 ! fs, alloc
+  requires crate::json::doc_strings(doc)
+{
+  if id < 0 || id >= len(doc.tape)/6 || doc.tape[6*id] != 4 || !manifest_name(name,win) { return 1; }
+  match crate::access::plain_str(doc,id) {
+    Some(v) => { return check_member(r,root,name,v,win,inout buf,inout err); }
+    None => {
+      let expected: String = record_text(doc,id);
+      return check_member(r,root,name,expected,win,inout buf,inout err);
+    }
+  }
+}
+
+// Compare complete path components in Node's depth-first readdir order.
+// Only error candidates need comparing. No sorting for valid directories.
+fn earlier_path(a: str, b: str) -> bool {
+  for i in 0..len(a) {
+    if i >= len(b) { return false; }
+    if a[i] != b[i] {
+      if a[i] == 47 { return true; }
+      if b[i] == 47 { return false; }
+      return a[i] < b[i];
+    }
+  }
+  return len(a) < len(b);
+}
+
+// Directory APIs report invalid filename bytes as U+FFFD. Retry only
+// the directory walk when such a name needs an exact lstat.
+fn replacement_char(name: str) -> bool {
+  for k in 0..len(name) {
+    if name[k] == 239 && part_at(name,k,"�") { return true; }
+  }
+  return false;
+}
+
+fn inventory(r: Stop, root: str, extra: str, index: HashMap<ref str,i64>, exact: bool) -> Check ! fs, alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  dirs = vec_push::<String>(move dirs,string_new());
+  let mut at: i64 = 0;
+  let mut first: Check = check_error(0,"");
+  while at < len(dirs)
+    invariant 0 <= at && at <= len(dirs)
+    decreases 1099511627776-at
+  {
+    if cancelled(r) { return check_error(5,""); }
+    let dir: String = replace(inout dirs[at],string_new());
+    at = at+1;
+    if first.code == 0 || earlier_path(dir,first.name) {
+      let path: String = if len(dir) > 0 { child_path(root,dir) } else { string_from(root) };
+      let mut err: i64 = 0;
+      let entries: Vec<Entry> = readdir_cancel(path,r,inout err);
+      if err != 0 && exact { return check_failure(14,dir,err); }
+      if cancelled(r) || err != 0 { return check_error(5,""); }
+      for j in 0..len(entries)
+        invariant at <= len(dirs)
+      {
+        if cancelled(r) { return check_error(5,""); }
+        let entry: ref Entry = vec_get::<Entry>(entries,j);
+        if !exact && replacement_char(entry.name) { return check_error(5,""); }
+        let name: String = child_path(dir,entry.name);
+        if len(name) == 0 { return check_error(5,""); }
+        let mut kind: i64 = entry.kind;
+        if exact {
+          let full: String = child_path(root,name);
+          let Some(info) = lstat(full,inout err) else { return check_failure(12,name,err); };
+          kind = info.kind;
+        }
+        if kind == 2 {
+          if len(dirs) >= 1099511627776 { return check_error(5,""); }
+          dirs = vec_push::<String>(move dirs,move name);
+        } else if kind != 1 || (!string_eq(name,extra) && !map_contains::<ref str,i64>(index,name)) {
+          if first.code == 0 || earlier_path(name,first.name) {
+            if kind == 1 { first = check_error(6,name); }
+            else { first = check_error(9,name); }
+          }
+        }
+      }
+    }
+  }
+  return move first;
+}
+
+fn verify_table(r: Stop, doc: crate::json::JsonDocument, root: str, field: str, build: str, extra: str, walk: bool, resume: str) -> Option<Check> ! fs, alloc
+  requires crate::json::doc_members(doc) && crate::json::doc_strings(doc)
+{
+  let table: i64 = crate::access::field(doc,0,field);
+  let stop: i64 = crate::access::members_end(doc,table);
+  if stop < 0 || stop == table+1 { return Some(check_error(7,"")); }
+  let mut rows: Vec<ManifestRow> = vec_new::<ManifestRow>();
+  let mut text: String = string_new();
+  let mut j: i64 = table+1;
+  while j < stop
+    invariant 0 <= table && table < j && j <= stop && stop <= len(doc.tape)/6
+    invariant stop == doc.tape[6*table+3] && doc.tape[6*table] == 6
+    invariant crate::access::member_at(doc,table,j,stop)
+    invariant len(rows) <= j
+    decreases stop-j
+  {
+    if cancelled(r) { return None; }
+    let next: i64 = crate::access::member_next(doc,table,j,stop);
+    let start: i64 = len(text);
+    if doc.tape[6*j+5] == 1 {
+      let lo: i64 = doc.tape[6*j+1];
+      let hi: i64 = doc.tape[6*j+2];
+      if lo < 0 || hi > len(doc.source) || hi < 2 || lo > hi-2 { return None; }
+      let plain: ref str = subview(doc.source,lo+1,hi-1);
+      if len(plain)+len(text) > 1099511627776 { return None; }
+      text = string_push_str(move text,plain);
+    } else {
+      let decoded: String = record_text(doc,j);
+      if len(decoded)+len(text) > 1099511627776 { return None; }
+      text = string_push_str(move text,decoded);
+    }
+    if start > len(text) { return None; }
+    let order: i64 = key_order(row_name(text,start,len(text)));
+    rows = vec_push::<ManifestRow>(move rows,ManifestRow { start: start, end: len(text), value: j+1, order: order });
+    j = next;
+  }
+  return verify_rows(r,doc,root,build,extra,rows,text,walk,resume);
+}
+
+fn verify_rows(r: Stop, doc: crate::json::JsonDocument, root: str, build: str, extra: str,
+               rows: Vec<ManifestRow>, text: str, walk: bool, resume: str) -> Option<Check> ! fs, alloc
+  requires crate::json::doc_strings(doc)
+{
+  let mut index: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  let mut ids: [i64] = alloc(0,0);
+  let mut previous: i64 = 0;
+  let mut reorder: bool = false;
+  for i in 0..len(rows)
+    invariant len(index) <= i && len(ids) <= i
+  {
+    if cancelled(r) { return None; }
+    let row: ref ManifestRow = vec_get::<ManifestRow>(rows,i);
+    let name: ref str = row_name(text,row.start,row.end);
+    if !map_contains::<ref str,i64>(index,name) {
+      if row.order < previous { reorder = true; }
+      previous = row.order;
+      arr_push(inout ids,i);
+    }
+    index = map_insert::<ref str,i64>(move index,name,row.value);
+  }
+  if !map_contains::<ref str,i64>(index,build) { return Some(check_error(8,"")); }
+  if reorder {
+    let sorted: bool = order_rows(r,rows,inout ids);
+    if !sorted { return None; }
+  }
+  let mut skipping: bool = len(resume) != 0;
+  if skipping && !map_contains::<ref str,i64>(index,resume) { return Some(check_error(10,"")); }
+  // Bound the size of each file read.
+  let mut buf: [u8] = alloc(CHUNK / 4,0);
+  for i in 0..len(ids) {
+    if cancelled(r) || ids[i] < 0 || ids[i] >= len(rows) { return None; }
+    let row: ref ManifestRow = vec_get::<ManifestRow>(rows,ids[i]);
+    let name: ref str = row_name(text,row.start,row.end);
+    if skipping && !string_eq(name,resume) { continue; }
+    skipping = false;
+    let Some(id) = map_get::<ref str,i64>(index,name) else { return None; };
+    let mut err: i64 = 0;
+    let code: i64 = check_record(r,doc,id,root,name,len(extra) != 0,inout buf,inout err);
+    if code == MEMBER_CANCELLED || cancelled(r) { return None; }
+    if code == 11 || code == 13 { return Some(check_failure(code,name,err)); }
+    if code != 0 { return Some(check_error(code,name)); }
+  }
+  let mut checked: Check = if walk { inventory(r,root,extra,index,false) } else { check_error(5,"") };
+  if cancelled(r) { return None; }
+  if walk && checked.code == 5 { checked = inventory(r,root,extra,index,true); }
+  if !walk {
+    // Return the verified names without hashing any of the files again.
+    let mut names: Vec<String> = vec_new::<String>();
+    for i in 0..len(ids)
+      invariant len(names) <= i
+    {
+      if cancelled(r) || ids[i] < 0 || ids[i] >= len(rows) { return None; }
+      let row: ref ManifestRow = vec_get::<ManifestRow>(rows,ids[i]);
+      names = vec_push::<String>(move names,string_from(row_name(text,row.start,row.end)));
+    }
+    checked.inventory = move names;
+  }
+  return Some(move checked);
+}
+
+pub fn verify_files(r: Stop, root: str, path: str, field: str, build: str, extra: str) -> Option<Check> ! fs, alloc {
+  let first: Option<Check> = verify_scoped(r,root,path,field,build,extra,true,false,"","");
+  if cancelled(r) { return None; }
+  match first {
+    None => { return verify_scoped(r,root,path,field,build,extra,true,true,"",""); }
+    Some(checked) => {
+      if checked.code == 11 || checked.code == 13 {
+        return verify_scoped(r,root,path,field,build,extra,true,true,checked.name,checked.digest);
+      }
+      return Some(move checked);
+    }
+  }
+}
+
+pub fn verify_listed_files(r: Stop, root: str, path: str, field: str, build: str, extra: str) -> Option<Check> ! fs, alloc {
+  return verify_scoped(r,root,path,field,build,extra,false,false,"","");
+}
+
+fn verify_scoped(r: Stop, root: str, path: str, field: str, build: str, extra: str, walk: bool, retry: bool, resume: str, previous_digest: str) -> Option<Check> ! fs, alloc {
+  let scope: CancelScope = enter_cancel(r);
+  let checked: Option<Check> = verify_manifest(r,root,path,field,build,extra,walk,retry,resume,previous_digest);
+  leave_cancel(move scope);
+  return move checked;
+}
+
+fn verify_manifest(r: Stop, root: str, path: str, field: str, build: str, extra: str, walk: bool, retry: bool, resume: str, previous_digest: str) -> Option<Check> ! fs, alloc {
+  if cancelled(r) { return None; }
+  if retry {
+    let Some(data) = read_record(r,path) else { return None; };
+    let mut state: Sha = sha256_begin();
+    let complete: bool = update_hash(r,inout state,data);
+    let current: String = digest_hex(move state);
+    if !complete { return None; }
+    if len(resume) != 0 && !string_eq(previous_digest,current) { return Some(check_error(10,"")); }
+    let decoded: str = string_into_str(string_from_utf8_lossy(data));
+    return parse_manifest(r,str_bytes(decoded),root,field,build,extra,walk,resume,move current);
+  }
+  let mut h: Sha = sha256_begin();
+  let input: Option<[u8]> = read_manifest(r,path,inout h);
+  let digest: String = digest_hex(move h);
+  let Some(bytes) = move input else { return None; };
+  return parse_manifest(r,bytes,root,field,build,extra,walk,resume,move digest);
+}
+
+fn parse_manifest(r: Stop, bytes: [u8], root: str, field: str, build: str, extra: str, walk: bool,
+                  resume: str, take digest: String) -> Option<Check> ! fs, alloc {
+  if cancelled(r) { return None; }
+  let scope: CancelScope = enter_cancel(r);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(bytes);
+  leave_cancel(move scope);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => {
+      // Syntax errors are definitive. Retry invalid UTF-8 with replacement decoding.
+      if cancelled(r) { return None; }
+      if error.kind >= crate::json::err_unexpected_eof()
+          && error.kind <= crate::json::err_unterminated_string() {
+        return Some(check_error(10,""));
+      }
+      return None;
+    }
+    crate::json::JsonParse::Parsed(doc) => {
+      if cancelled(r) { return None; }
+      if crate::access::kind(doc,0) == crate::json::kind_null() { return None; }
+      let Some(result) = verify_table(r,doc,root,field,build,extra,walk,resume) else { return None; };
+      let mut checked: Check = move result;
+      if checked.code == 0 || checked.code == 5 || checked.code == 11 || checked.code == 13 { checked.digest = move digest; }
+      return Some(move checked);
+    }
+  }
+}
+
+trusted rust type Ed = "::pruv_crypto::Ed25519";
+trusted rust fn ed25519_begin(key: [u8], sig: [u8], inout err: i64) -> Option<Ed>
+  ensures true = "::pruv_crypto::ed25519_begin";
+trusted rust fn ed25519_update(inout v: Ed, chunk: [u8]) -> () ensures true = "::pruv_crypto::ed25519_update";
+trusted rust fn ed25519_finish(take v: Ed) -> bool ensures true = "::pruv_crypto::ed25519_finish";
+
+// The synchronous server already owns the payload. The async desktop entry
+// checks the caller's flag between borrowed slices of the same UTF-8 text.
+pub fn signed_by(key: [u8], bytes: [u8], sig: [u8]) -> bool {
+  let mut err: i64 = 0;
+  let Some(v) = ed25519_begin(key,sig,inout err) else { return false; };
+  ed25519_update(inout v,bytes);
+  return ed25519_finish(move v);
+}
+
+pub fn verify_signature(r: Stop, key: [u8], message: str, sig: [u8]) -> bool ! fs {
+  if cancelled(r) { return false; }
+  let mut err: i64 = 0;
+  let Some(v) = ed25519_begin(key,sig,inout err) else { return false; };
+  let bytes: ref [u8] = str_bytes(message);
+  let mut at: i64 = 0;
+  while at < len(bytes)
+    invariant 0 <= at && at <= len(bytes)
+    decreases len(bytes)-at
+  {
+    if cancelled(r) { break; }
+    let end: i64 = if len(bytes)-at > 16384 { at+16384 } else { len(bytes) };
+    let chunk: ref [u8] = subview(bytes,at,end);
+    ed25519_update(inout v,chunk);
+    at = end;
+  }
+  let valid: bool = ed25519_finish(move v);
+  return valid && !cancelled(r);
+}

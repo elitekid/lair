@@ -1,0 +1,1952 @@
+{
+  "legend": {
+    "projects": {
+      "alpha": "<id-1>",
+      "beta": "<id-2>",
+      "zebra": "<id-3>"
+    },
+    "sessions": {
+      "title": "<id-4>",
+      "prompt": "<id-5>",
+      "reply": "<id-6>",
+      "attach": "<id-7>",
+      "steer": "<id-8>",
+      "result": "<id-9>",
+      "delegation": "<id-10>",
+      "many": "<id-11>",
+      "nfc": "<id-12>",
+      "path": "<id-13>",
+      "all": "<id-14>",
+      "none": "<id-15>"
+    }
+  },
+  "steps": [
+    {
+      "step": "search-bad-number",
+      "request": {
+        "kind": "search-sessions",
+        "query": 7
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-bad-null",
+      "request": {
+        "kind": "search-sessions",
+        "query": null
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-bad-empty",
+      "request": {
+        "kind": "search-sessions",
+        "query": ""
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-bad-blank",
+      "request": {
+        "kind": "search-sessions",
+        "query": "   \t "
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-bad-201",
+      "request": {
+        "kind": "search-sessions",
+        "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-bad-missing",
+      "request": {
+        "kind": "search-sessions"
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-200-chars-ok",
+      "request": {
+        "kind": "search-sessions",
+        "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "value": {
+          "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "sessions": [],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-lowercase",
+      "request": {
+        "kind": "search-sessions",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-uppercase-padded",
+      "request": {
+        "kind": "search-sessions",
+        "query": "  ZEBRA-KEY  "
+      },
+      "response": {
+        "value": {
+          "query": "ZEBRA-KEY",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-title-only-part",
+      "request": {
+        "kind": "search-sessions",
+        "query": "제목 대화"
+      },
+      "response": {
+        "value": {
+          "query": "제목 대화",
+          "sessions": [
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-many-phrase",
+      "request": {
+        "kind": "search-sessions",
+        "query": "Zebra-Key 반복"
+      },
+      "response": {
+        "value": {
+          "query": "Zebra-Key 반복",
+          "sessions": [
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-nfd-query",
+      "request": {
+        "kind": "search-sessions",
+        "query": "가나다"
+      },
+      "response": {
+        "value": {
+          "query": "가나다",
+          "sessions": [
+            {
+              "sessionId": "<id-12>",
+              "title": "한글 조합 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-29>",
+                  "target": "<id-29>",
+                  "where": "attachment",
+                  "snippet": "가나다-첨부.txt",
+                  "at": "2026-05-09T00:20:00.000Z"
+                },
+                {
+                  "turnId": "<id-30>",
+                  "target": "<id-30>",
+                  "where": "prompt",
+                  "snippet": "한글 가나다 요청",
+                  "at": "2026-05-09T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-regex-chars-literal",
+      "request": {
+        "kind": "search-sessions",
+        "query": ".*"
+      },
+      "response": {
+        "value": {
+          "query": ".*",
+          "sessions": [],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-no-match",
+      "request": {
+        "kind": "search-sessions",
+        "query": "어디에도 없는 검색어 qqq"
+      },
+      "response": {
+        "value": {
+          "query": "어디에도 없는 검색어 qqq",
+          "sessions": [],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "remote-search-lowercase",
+      "request": {
+        "kind": "search-sessions",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "remote-search-nfd-query",
+      "request": {
+        "kind": "search-sessions",
+        "query": "가나다"
+      },
+      "response": {
+        "value": {
+          "query": "가나다",
+          "sessions": [
+            {
+              "sessionId": "<id-12>",
+              "title": "한글 조합 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-29>",
+                  "target": "<id-29>",
+                  "where": "attachment",
+                  "snippet": "가나다-첨부.txt",
+                  "at": "2026-05-09T00:20:00.000Z"
+                },
+                {
+                  "turnId": "<id-30>",
+                  "target": "<id-30>",
+                  "where": "prompt",
+                  "snippet": "한글 가나다 요청",
+                  "at": "2026-05-09T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "remote-search-bad-number",
+      "request": {
+        "kind": "search-sessions",
+        "query": 7
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-search-bad-201",
+      "request": {
+        "kind": "search-sessions",
+        "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-search-no-match",
+      "request": {
+        "kind": "search-sessions",
+        "query": "어디에도 없는 검색어 qqq"
+      },
+      "response": {
+        "value": {
+          "query": "어디에도 없는 검색어 qqq",
+          "sessions": [],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "find-many",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-11>",
+          "turnIds": [
+            "<id-32>",
+            "<id-33>",
+            "<id-20>",
+            "<id-19>",
+            "<id-18>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-all-fields",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-14>",
+        "query": "ZEBRA-KEY"
+      },
+      "response": {
+        "value": {
+          "query": "ZEBRA-KEY",
+          "sessionId": "<id-14>",
+          "turnIds": [
+            "<id-16>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-attachment",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-7>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-7>",
+          "turnIds": [
+            "<id-26>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-steer",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-8>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-8>",
+          "turnIds": [
+            "<id-24>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-result-file",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-9>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-9>",
+          "turnIds": [
+            "<id-23>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-delegation",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-10>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-10>",
+          "turnIds": [
+            "<id-21>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-nfd-query",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-12>",
+        "query": "가나다"
+      },
+      "response": {
+        "value": {
+          "query": "가나다",
+          "sessionId": "<id-12>",
+          "turnIds": [
+            "<id-30>",
+            "<id-29>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-title-not-searched",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-4>",
+        "query": "zebra-key 제목"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key 제목",
+          "sessionId": "<id-4>",
+          "turnIds": []
+        }
+      }
+    },
+    {
+      "step": "find-folder-not-searched",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-13>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-13>",
+          "turnIds": []
+        }
+      }
+    },
+    {
+      "step": "find-no-match",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "어디에도 없는 검색어 qqq"
+      },
+      "response": {
+        "value": {
+          "query": "어디에도 없는 검색어 qqq",
+          "sessionId": "<id-11>",
+          "turnIds": []
+        }
+      }
+    },
+    {
+      "step": "find-missing-session",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-31>",
+        "query": "Zebra-Key"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "find-session-id-number",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": 5,
+        "query": "Zebra-Key"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "find-bad-query-number",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": 7
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "find-bad-query-blank",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "  "
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "find-bad-query-201",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "error": "찾을 말을 200자 안으로 적어 줘.",
+        "i18n": {
+          "key": "wireRequests.search.queryLength"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "find-missing-session-bad-query",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-31>",
+        "query": 7
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-find-many",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-11>",
+          "turnIds": [
+            "<id-32>",
+            "<id-33>",
+            "<id-20>",
+            "<id-19>",
+            "<id-18>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "remote-find-missing-session",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-31>",
+        "query": "Zebra-Key"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-find-bad-query",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": 7
+      },
+      "response": {
+        "error": "찾을 말을 확인할 수 없어.",
+        "i18n": {
+          "key": "wireRequests.search.queryInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-with-temporary",
+      "request": {
+        "kind": "search-sessions",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "find-temporary-local",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-34>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-34>",
+          "turnIds": []
+        }
+      }
+    },
+    {
+      "step": "remote-find-temporary",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-34>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-search-with-temporary",
+      "request": {
+        "kind": "search-sessions",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-after-restart",
+      "request": {
+        "kind": "search-sessions",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessions": [
+            {
+              "sessionId": "<id-14>",
+              "title": "모든 칸 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 종합 요청",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "<id-16>",
+                  "where": "attachment",
+                  "snippet": "Zebra-Key-종합.txt",
+                  "at": "2026-05-11T00:00:00.000Z"
+                },
+                {
+                  "turnId": "<id-16>",
+                  "target": "steer:<id-17>",
+                  "where": "steer",
+                  "snippet": "Zebra-Key 종합 추가 지시",
+                  "at": "2026-05-11T00:00:00.000Z"
+                }
+              ],
+              "more": 3
+            },
+            {
+              "sessionId": "<id-13>",
+              "title": "작업 폴더만 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-11>",
+              "title": "여러 번 일치한 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-18>",
+                  "target": "<id-18>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 5번째 요청",
+                  "at": "2026-05-08T00:50:00.000Z"
+                },
+                {
+                  "turnId": "<id-19>",
+                  "target": "<id-19>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 4번째 요청",
+                  "at": "2026-05-08T00:40:00.000Z"
+                },
+                {
+                  "turnId": "<id-20>",
+                  "target": "<id-20>",
+                  "where": "prompt",
+                  "snippet": "Zebra-Key 반복 3번째 요청",
+                  "at": "2026-05-08T00:30:00.000Z"
+                }
+              ],
+              "more": 2
+            },
+            {
+              "sessionId": "<id-10>",
+              "title": "위임 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-21>",
+                  "target": "delegation:<id-22>",
+                  "where": "delegation",
+                  "snippet": "Zebra-Key 에 대해 조사해",
+                  "at": "2026-05-07T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-9>",
+              "title": "결과 파일 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-23>",
+                  "target": "<id-23>:reply",
+                  "where": "result",
+                  "snippet": "…report-output-Zebra-Key.md",
+                  "at": "2026-05-06T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-8>",
+              "title": "추가 지시 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-24>",
+                  "target": "steer:<id-25>",
+                  "where": "steer",
+                  "snippet": "추가로 Zebra-Key 도 확인해",
+                  "at": "2026-05-05T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-7>",
+              "title": "첨부 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-26>",
+                  "target": "<id-26>",
+                  "where": "attachment",
+                  "snippet": "zebra-key-노트.txt",
+                  "at": "2026-05-04T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-6>",
+              "title": "답 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-27>",
+                  "target": "<id-27>:reply",
+                  "where": "reply",
+                  "snippet": "답에 zebra-key 가 있어요.",
+                  "at": "2026-05-03T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-5>",
+              "title": "요청 일치 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-28>",
+                  "target": "<id-28>",
+                  "where": "prompt",
+                  "snippet": "이 요청에 ZEBRA-KEY 가 들어 있어요. 앞뒤에 다른 말이 붙어 조각이 잘리는지도 봐요.",
+                  "at": "2026-05-02T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            },
+            {
+              "sessionId": "<id-4>",
+              "title": "Zebra-Key 제목 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": true,
+              "hits": [],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "search-nfd-after-restart",
+      "request": {
+        "kind": "search-sessions",
+        "query": "가나다"
+      },
+      "response": {
+        "value": {
+          "query": "가나다",
+          "sessions": [
+            {
+              "sessionId": "<id-12>",
+              "title": "한글 조합 대화",
+              "engine": "codex",
+              "updatedAt": "<t>",
+              "titleMatch": false,
+              "hits": [
+                {
+                  "turnId": "<id-29>",
+                  "target": "<id-29>",
+                  "where": "attachment",
+                  "snippet": "가나다-첨부.txt",
+                  "at": "2026-05-09T00:20:00.000Z"
+                },
+                {
+                  "turnId": "<id-30>",
+                  "target": "<id-30>",
+                  "where": "prompt",
+                  "snippet": "한글 가나다 요청",
+                  "at": "2026-05-09T00:00:00.000Z"
+                }
+              ],
+              "more": 0
+            }
+          ],
+          "truncated": false,
+          "tookMs": "<number>"
+        }
+      }
+    },
+    {
+      "step": "find-many-after-restart",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-11>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "value": {
+          "query": "zebra-key",
+          "sessionId": "<id-11>",
+          "turnIds": [
+            "<id-32>",
+            "<id-33>",
+            "<id-20>",
+            "<id-19>",
+            "<id-18>"
+          ]
+        }
+      }
+    },
+    {
+      "step": "find-temporary-after-restart",
+      "request": {
+        "kind": "find-in-session",
+        "sessionId": "<id-34>",
+        "query": "zebra-key"
+      },
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.comments.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,641 @@
+{
+  "steps": [
+    {
+      "step": "boot-turns",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "summary": {
+          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.resultUnknown",
+            "args": null
+          }
+        },
+        "turns": [
+          {
+            "id": "<id-1>",
+            "status": "interrupted",
+            "progress": "보내지 못함",
+            "progressI18n": "wireWork.progress.notSent",
+            "error": "앱이 종료돼 이 요청을 엔진에 보내기 전에 멈췄어. 다시 보내도 같은 작업이 두 번 실행되지 않아.",
+            "errorI18n": "wireWork.exit.notSent",
+            "interruption": "app-exit",
+            "dispatch": "pending"
+          },
+          {
+            "id": "<id-2>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-3>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-4>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-5>",
+            "status": "completed",
+            "progress": "",
+            "progressI18n": null,
+            "error": null,
+            "errorI18n": null,
+            "interruption": null,
+            "dispatch": "sent"
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-delegations",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "settled": true,
+        "delegations": [
+          {
+            "id": "<id-6>",
+            "mode": "command",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": 0
+          },
+          {
+            "id": "<id-7>",
+            "mode": "command",
+            "status": "interrupted",
+            "interruption": "app-exit",
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-8>",
+            "mode": "command",
+            "status": "unknown",
+            "interruption": null,
+            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 종료 증거가 없습니다.",
+            "unknownReasonI18n": {
+              "key": "wireWork.unknown.fileMissingGone",
+              "args": null
+            },
+            "unknownProcess": "gone",
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-9>",
+            "mode": "research",
+            "status": "unknown",
+            "interruption": null,
+            "unknownReason": "앱이 꺼질 때 작업자가 끝났는지 확인하지 못했고, 프로세스를 확인할 수 없습니다.",
+            "unknownReasonI18n": {
+              "key": "wireWork.unknown.workerUnchecked",
+              "args": null
+            },
+            "unknownProcess": "unchecked",
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-10>",
+            "mode": "research",
+            "status": "interrupted",
+            "interruption": "app-exit",
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-11>",
+            "mode": "research",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": true,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-12>",
+            "mode": "research",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-13>",
+            "mode": "write",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": {
+              "state": "failed",
+              "by": "main",
+              "attempt": 1
+            },
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-14>",
+            "mode": "write",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": {
+              "state": "failed",
+              "by": "auto",
+              "attempt": 1
+            },
+            "result": null,
+            "exitCode": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-queue",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "queue": [
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "앱 종료로 중단된 위임이 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.exitDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-7>",
+              "<id-10>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "앱이 꺼진 사이 끝난 위임 결과를 복원해 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.restoredDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-6>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "결과 불명인 위임이 있어 멈춰 뒀어. 이어서 실행하면 메인이 알고, 위임 카드에서 다시 맡길 수 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.unknownDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-8>",
+              "<id-9>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.correctedDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-11>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. Codex 상태를 확인하고 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "Codex 상태를 확인하고 있습니다.",
+                "problemEn": "Checking the status of Codex."
+              }
+            },
+            "delivery": [
+              "<id-13>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. Codex 상태를 확인하고 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "Codex 상태를 확인하고 있습니다.",
+                "problemEn": "Checking the status of Codex."
+              }
+            },
+            "delivery": [
+              "<id-14>"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step": "stored-turns",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "turns": [
+          {
+            "id": "<id-1>",
+            "status": "interrupted",
+            "progress": "보내지 못함",
+            "progressI18n": "wireWork.progress.notSent",
+            "error": "앱이 종료돼 이 요청을 엔진에 보내기 전에 멈췄어. 다시 보내도 같은 작업이 두 번 실행되지 않아.",
+            "errorI18n": "wireWork.exit.notSent",
+            "interruption": "app-exit",
+            "dispatch": "pending"
+          },
+          {
+            "id": "<id-2>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-3>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-4>",
+            "status": "unknown",
+            "progress": "이전 실행의 완료 여부를 확인할 수 없어.",
+            "progressI18n": "wireWork.progress.unknownAfterExit",
+            "error": "앱이 실행 도중 종료됐어. 이 요청을 자동으로 다시 실행하지 않았어.",
+            "errorI18n": "wireWork.exit.midRun",
+            "interruption": null,
+            "dispatch": "sent"
+          },
+          {
+            "id": "<id-5>",
+            "status": "completed",
+            "progress": "",
+            "progressI18n": null,
+            "error": null,
+            "errorI18n": null,
+            "interruption": null,
+            "dispatch": "sent"
+          }
+        ]
+      }
+    },
+    {
+      "step": "stored-delegations",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "delegations": [
+          {
+            "id": "<id-6>",
+            "mode": "command",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": "끝",
+            "exitCode": 0
+          },
+          {
+            "id": "<id-7>",
+            "mode": "command",
+            "status": "interrupted",
+            "interruption": "app-exit",
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-8>",
+            "mode": "command",
+            "status": "unknown",
+            "interruption": null,
+            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 종료 증거가 없습니다.",
+            "unknownReasonI18n": {
+              "key": "wireWork.unknown.fileMissingGone",
+              "args": null
+            },
+            "unknownProcess": "gone",
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-9>",
+            "mode": "research",
+            "status": "unknown",
+            "interruption": null,
+            "unknownReason": "앱이 꺼질 때 작업자가 끝났는지 확인하지 못했고, 프로세스를 확인할 수 없습니다.",
+            "unknownReasonI18n": {
+              "key": "wireWork.unknown.workerUnchecked",
+              "args": null
+            },
+            "unknownProcess": "unchecked",
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-10>",
+            "mode": "research",
+            "status": "interrupted",
+            "interruption": "app-exit",
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": true,
+            "restartQueued": true,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": null,
+            "exitCode": null
+          },
+          {
+            "id": "<id-11>",
+            "mode": "research",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": true,
+            "mainApply": null,
+            "result": "정정 결과",
+            "exitCode": null
+          },
+          {
+            "id": "<id-12>",
+            "mode": "research",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": null,
+            "result": "거둘 결과",
+            "exitCode": null
+          },
+          {
+            "id": "<id-13>",
+            "mode": "write",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": {
+              "state": "failed",
+              "by": "main",
+              "attempt": 1
+            },
+            "result": "쓰기 위임 결과",
+            "exitCode": null
+          },
+          {
+            "id": "<id-14>",
+            "mode": "write",
+            "status": "completed",
+            "interruption": null,
+            "unknownReason": null,
+            "unknownReasonI18n": null,
+            "unknownProcess": null,
+            "restartNotice": null,
+            "restartQueued": null,
+            "hasCorrection": false,
+            "mainApply": {
+              "state": "failed",
+              "by": "auto",
+              "attempt": 1
+            },
+            "result": "쓰기 위임 결과",
+            "exitCode": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "stored-queue",
+      "request": {
+        "table": "sessions,turns",
+        "sessionId": "<id-18>"
+      },
+      "response": {
+        "queue": [
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "앱 종료로 중단된 위임이 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.exitDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-7>",
+              "<id-10>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "앱이 꺼진 사이 끝난 위임 결과를 복원해 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.restoredDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-6>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "결과 불명인 위임이 있어 멈춰 뒀어. 이어서 실행하면 메인이 알고, 위임 카드에서 다시 맡길 수 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.unknownDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-8>",
+              "<id-9>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.correctedDelegation",
+              "args": null
+            },
+            "delivery": [
+              "<id-11>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. Codex 상태를 확인하고 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "Codex 상태를 확인하고 있습니다.",
+                "problemEn": "Checking the status of Codex."
+              }
+            },
+            "delivery": [
+              "<id-13>"
+            ]
+          },
+          {
+            "text": "",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. Codex 상태를 확인하고 있어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "Codex 상태를 확인하고 있습니다.",
+                "problemEn": "Checking the status of Codex."
+              }
+            },
+            "delivery": [
+              "<id-14>"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

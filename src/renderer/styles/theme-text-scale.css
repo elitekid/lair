@@ -1,0 +1,16 @@
+/* Generated file, do not edit. Regenerate with node scripts/build.mjs (generator: scripts/theme-token-copies.mjs). */
+/* Screen-wide text factor (text.scale → --text-ui-k). Applied to the original text tokens (lair/css/00-tokens.css, styles/ui-style-common.css) only under html[data-theme-text].
+   Wins by selector specificity: html[data-theme-text] (0,1,1) overrides :root and [data-ui-style] (0,1,0) regardless of file order, and body definitions are overridden by html[data-theme-text] body (0,1,2). */
+html[data-theme-text] {
+  --text-xs: calc(0.7rem * var(--text-ui-k, 1));
+  --text-sm: calc(0.8rem * var(--text-ui-k, 1));
+  --text-base: calc(0.9rem * var(--text-ui-k, 1));
+  --text-md: calc(1rem * var(--text-ui-k, 1));
+  --text-lg: calc(1.15rem * var(--text-ui-k, 1));
+}
+html[data-theme-text], html[data-theme-text] body {
+  --ux-fs-xs: calc(11px * var(--text-ui-k, 1));
+  --ux-fs-sm: calc(12px * var(--text-ui-k, 1));
+  --ux-fs-md: calc(13px * var(--text-ui-k, 1));
+  --ux-fs-lg: calc(14px * var(--text-ui-k, 1));
+}

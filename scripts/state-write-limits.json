@@ -1,0 +1,15 @@
+{
+  "src/renderer/app.ts": 0,
+  "src/renderer/attention.ts": 0,
+  "src/renderer/board-panel.ts": 0,
+  "src/renderer/chat.ts": 0,
+  "src/renderer/composer.ts": 0,
+  "src/renderer/file-library.ts": 0,
+  "src/renderer/pane-drag.ts": 0,
+  "src/renderer/panels.ts": 0,
+  "src/renderer/panes.ts": 0,
+  "src/renderer/projects.ts": 0,
+  "src/renderer/sidebar.ts": 0,
+  "src/renderer/terminal-chat.ts": 0,
+  "src/renderer/work-materials.ts": 0
+}

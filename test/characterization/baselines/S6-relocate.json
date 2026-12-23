@@ -1,0 +1,675 @@
+{
+  "before": {
+    "view": {
+      "path": "<root>/work/proj",
+      "folders": [
+        {
+          "id": "<id-6>",
+          "name": "proj",
+          "path": "<root>/work/proj",
+          "auto": true,
+          "createdAt": "<t>"
+        },
+        {
+          "id": "<id-7>",
+          "name": "연결",
+          "path": "<root>/work/proj",
+          "createdAt": "<t>"
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "path": "<root>/work/proj",
+          "name": "proj"
+        }
+      ],
+      "favorites": {
+        "session": [
+          {
+            "id": "<id-5>",
+            "scope": "session",
+            "path": "<root>/work/proj/one.txt",
+            "name": "one.txt",
+            "folder": "<root>/work/proj",
+            "outsideProject": false,
+            "state": "ok",
+            "seenAt": "<t>",
+            "mtime": 1700000000000
+          }
+        ],
+        "project": {
+          "id": "<id-2>",
+          "name": "proj",
+          "items": [
+            {
+              "id": "<id-3>",
+              "scope": "project",
+              "path": "<root>/work/proj/one.txt",
+              "name": "one.txt",
+              "folder": "<root>/work/proj",
+              "outsideProject": false,
+              "state": "ok",
+              "seenAt": "<t>",
+              "mtime": 1700000000000
+            }
+          ]
+        }
+      }
+    },
+    "archives": [
+      true,
+      false
+    ],
+    "rows": {
+      "projects": [
+        {
+          "id": "<id-2>",
+          "record": {
+            "id": "<id-2>",
+            "name": "proj",
+            "path": "<root>/work/proj",
+            "defaultFolderId": "<id-6>",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "record": {
+            "id": "<id-1>",
+            "title": "New chat",
+            "projectPath": "<root>/work/proj",
+            "engine": "codex",
+            "model": "char-model",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "seenAt": "<t>",
+            "instructionLanguage": "en",
+            "projectId": "<id-2>",
+            "folderId": "<id-6>"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-8>",
+          "record": {
+            "id": "<id-8>",
+            "prompt": "파일 확인",
+            "status": "completed",
+            "reply": "확인",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "checkpoint": {
+              "key": "<root>/work/proj",
+              "dir": "<root>/work/proj",
+              "before": "<id-9>"
+            }
+          }
+        }
+      ],
+      "session_folders": [
+        {
+          "id": "<id-6>",
+          "record": {
+            "id": "<id-6>",
+            "name": "proj",
+            "path": "<root>/work/proj",
+            "auto": true,
+            "createdAt": "<t>"
+          }
+        },
+        {
+          "id": "<id-7>",
+          "record": {
+            "id": "<id-7>",
+            "name": "연결",
+            "path": "<root>/work/proj",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "worktrees": [
+        {
+          "id": "<id-10>",
+          "record": {
+            "id": "<id-10>",
+            "kind": "worktree",
+            "sourceRoot": "<root>/work/proj",
+            "projectId": "<id-2>",
+            "dir": "<root>/work/proj/removed",
+            "branch": "old",
+            "baseRef": "main",
+            "baseOid": "1111111111111111111111111111111111111111",
+            "stage": "removed",
+            "sessionIds": [],
+            "requestId": "<id-11>",
+            "createdAt": "<t>",
+            "lastUsedAt": "<t>"
+          }
+        }
+      ],
+      "file_favorites": [
+        {
+          "id": "<id-3>",
+          "scope": "project",
+          "owner_id": "<id-2>",
+          "path": "<root>/work/proj/one.txt",
+          "path_key": "<root>/work/proj/one.txt",
+          "added_at": "<t>",
+          "seen_mtime": 1700000000000,
+          "seen_at": "<t>",
+          "seen_text": "즐겨찾기"
+        },
+        {
+          "id": "<id-5>",
+          "scope": "session",
+          "owner_id": "<id-1>",
+          "path": "<root>/work/proj/one.txt",
+          "path_key": "<root>/work/proj/one.txt",
+          "added_at": "<t>",
+          "seen_mtime": 1700000000000,
+          "seen_at": "<t>",
+          "seen_text": "즐겨찾기"
+        }
+      ],
+      "checkpoints": [
+        {
+          "seq": 1,
+          "id": "<id-9>",
+          "key": "<root>/work/proj",
+          "repo": null,
+          "record": {
+            "key": "<root>/work/proj",
+            "dir": "<root>/work/proj",
+            "stage": "before",
+            "sessionId": "<id-1>",
+            "turnId": "<id-8>"
+          }
+        }
+      ],
+      "checkpoint_gaps": [
+        {
+          "key": "<root>/work/proj"
+        }
+      ],
+      "restore_ops": []
+    }
+  },
+  "failed": {
+    "plan": {
+      "kind": "relocate-plan",
+      "projectId": "<id-2>",
+      "from": "<root>/work/proj",
+      "to": "<root>/work/moved",
+      "oldExists": false,
+      "counts": {
+        "sessions": 1,
+        "sessionFolders": 2,
+        "worktrees": 1,
+        "schedules": 0,
+        "sources": 0,
+        "browserKeys": 0,
+        "checkpoints": 1,
+        "delegations": 0,
+        "githubPrs": 0,
+        "ruleTargets": 0,
+        "extraFolders": 0
+      },
+      "sessionIds": [
+        "<id-1>"
+      ],
+      "unmanagedWorktrees": [],
+      "unmanagedUnknown": [],
+      "blocks": []
+    },
+    "response": {
+      "error": "s6 blocked",
+      "rejectedSend": false
+    },
+    "state": {
+      "view": {
+        "path": "<root>/work/proj",
+        "folders": [
+          {
+            "id": "<id-6>",
+            "name": "proj",
+            "path": "<root>/work/proj",
+            "auto": true,
+            "createdAt": "<t>"
+          },
+          {
+            "id": "<id-7>",
+            "name": "연결",
+            "path": "<root>/work/proj",
+            "createdAt": "<t>"
+          }
+        ],
+        "projects": [
+          {
+            "id": "<id-2>",
+            "path": "<root>/work/proj",
+            "name": "proj"
+          }
+        ],
+        "favorites": {
+          "session": [
+            {
+              "id": "<id-5>",
+              "scope": "session",
+              "path": "<root>/work/proj/one.txt",
+              "name": "one.txt",
+              "folder": "<root>/work/proj",
+              "outsideProject": false,
+              "state": "missing",
+              "seenAt": "<t>"
+            }
+          ],
+          "project": {
+            "id": "<id-2>",
+            "name": "proj",
+            "items": [
+              {
+                "id": "<id-3>",
+                "scope": "project",
+                "path": "<root>/work/proj/one.txt",
+                "name": "one.txt",
+                "folder": "<root>/work/proj",
+                "outsideProject": false,
+                "state": "missing",
+                "seenAt": "<t>"
+              }
+            ]
+          }
+        }
+      },
+      "archives": [
+        true,
+        false
+      ],
+      "rows": {
+        "projects": [
+          {
+            "id": "<id-2>",
+            "record": {
+              "id": "<id-2>",
+              "name": "proj",
+              "path": "<root>/work/proj",
+              "defaultFolderId": "<id-6>",
+              "createdAt": "<t>"
+            }
+          }
+        ],
+        "sessions": [
+          {
+            "id": "<id-1>",
+            "record": {
+              "id": "<id-1>",
+              "title": "New chat",
+              "projectPath": "<root>/work/proj",
+              "engine": "codex",
+              "model": "char-model",
+              "createdAt": "<t>",
+              "updatedAt": "<t>",
+              "seenAt": "<t>",
+              "instructionLanguage": "en",
+              "projectId": "<id-2>",
+              "folderId": "<id-6>"
+            }
+          }
+        ],
+        "turns": [
+          {
+            "session_id": "<id-1>",
+            "position": 0,
+            "id": "<id-8>",
+            "record": {
+              "id": "<id-8>",
+              "prompt": "파일 확인",
+              "status": "completed",
+              "reply": "확인",
+              "progress": "",
+              "usage": null,
+              "createdAt": "<t>",
+              "completedAt": "<t>",
+              "attachments": [],
+              "checkpoint": {
+                "key": "<root>/work/proj",
+                "dir": "<root>/work/proj",
+                "before": "<id-9>"
+              }
+            }
+          }
+        ],
+        "session_folders": [
+          {
+            "id": "<id-6>",
+            "record": {
+              "id": "<id-6>",
+              "name": "proj",
+              "path": "<root>/work/proj",
+              "auto": true,
+              "createdAt": "<t>"
+            }
+          },
+          {
+            "id": "<id-7>",
+            "record": {
+              "id": "<id-7>",
+              "name": "연결",
+              "path": "<root>/work/proj",
+              "createdAt": "<t>"
+            }
+          }
+        ],
+        "worktrees": [
+          {
+            "id": "<id-10>",
+            "record": {
+              "id": "<id-10>",
+              "kind": "worktree",
+              "sourceRoot": "<root>/work/proj",
+              "projectId": "<id-2>",
+              "dir": "<root>/work/proj/removed",
+              "branch": "old",
+              "baseRef": "main",
+              "baseOid": "1111111111111111111111111111111111111111",
+              "stage": "removed",
+              "sessionIds": [],
+              "requestId": "<id-11>",
+              "createdAt": "<t>",
+              "lastUsedAt": "<t>"
+            }
+          }
+        ],
+        "file_favorites": [
+          {
+            "id": "<id-3>",
+            "scope": "project",
+            "owner_id": "<id-2>",
+            "path": "<root>/work/proj/one.txt",
+            "path_key": "<root>/work/proj/one.txt",
+            "added_at": "<t>",
+            "seen_mtime": 1700000000000,
+            "seen_at": "<t>",
+            "seen_text": "즐겨찾기"
+          },
+          {
+            "id": "<id-5>",
+            "scope": "session",
+            "owner_id": "<id-1>",
+            "path": "<root>/work/proj/one.txt",
+            "path_key": "<root>/work/proj/one.txt",
+            "added_at": "<t>",
+            "seen_mtime": 1700000000000,
+            "seen_at": "<t>",
+            "seen_text": "즐겨찾기"
+          }
+        ],
+        "checkpoints": [
+          {
+            "seq": 1,
+            "id": "<id-9>",
+            "key": "<root>/work/proj",
+            "repo": null,
+            "record": {
+              "key": "<root>/work/proj",
+              "dir": "<root>/work/proj",
+              "stage": "before",
+              "sessionId": "<id-1>",
+              "turnId": "<id-8>"
+            }
+          }
+        ],
+        "checkpoint_gaps": [
+          {
+            "key": "<root>/work/proj"
+          }
+        ],
+        "restore_ops": []
+      }
+    }
+  },
+  "retried": {
+    "plan": {
+      "kind": "relocate-plan",
+      "projectId": "<id-2>",
+      "from": "<root>/work/proj",
+      "to": "<root>/work/moved",
+      "oldExists": false,
+      "counts": {
+        "sessions": 1,
+        "sessionFolders": 2,
+        "worktrees": 1,
+        "schedules": 0,
+        "sources": 0,
+        "browserKeys": 0,
+        "checkpoints": 1,
+        "delegations": 0,
+        "githubPrs": 0,
+        "ruleTargets": 0,
+        "extraFolders": 0
+      },
+      "sessionIds": [
+        "<id-1>"
+      ],
+      "unmanagedWorktrees": [],
+      "unmanagedUnknown": [],
+      "blocks": []
+    },
+    "response": {
+      "ok": true
+    },
+    "state": {
+      "view": {
+        "path": "<root>/work/moved",
+        "folders": [
+          {
+            "id": "<id-6>",
+            "name": "proj",
+            "path": "<root>/work/moved",
+            "auto": true,
+            "createdAt": "<t>"
+          },
+          {
+            "id": "<id-7>",
+            "name": "연결",
+            "path": "<root>/work/moved",
+            "createdAt": "<t>"
+          }
+        ],
+        "projects": [
+          {
+            "id": "<id-2>",
+            "path": "<root>/work/moved",
+            "name": "moved"
+          }
+        ],
+        "favorites": {
+          "session": [
+            {
+              "id": "<id-5>",
+              "scope": "session",
+              "path": "<root>/work/moved/one.txt",
+              "name": "one.txt",
+              "folder": "<root>/work/moved",
+              "outsideProject": false,
+              "state": "ok",
+              "seenAt": "<t>",
+              "mtime": 1700000000000
+            }
+          ],
+          "project": {
+            "id": "<id-2>",
+            "name": "moved",
+            "items": [
+              {
+                "id": "<id-3>",
+                "scope": "project",
+                "path": "<root>/work/moved/one.txt",
+                "name": "one.txt",
+                "folder": "<root>/work/moved",
+                "outsideProject": false,
+                "state": "ok",
+                "seenAt": "<t>",
+                "mtime": 1700000000000
+              }
+            ]
+          }
+        }
+      },
+      "archives": [
+        false,
+        true
+      ],
+      "rows": {
+        "projects": [
+          {
+            "id": "<id-2>",
+            "record": {
+              "id": "<id-2>",
+              "name": "moved",
+              "path": "<root>/work/moved",
+              "defaultFolderId": "<id-6>",
+              "createdAt": "<t>"
+            }
+          }
+        ],
+        "sessions": [
+          {
+            "id": "<id-1>",
+            "record": {
+              "id": "<id-1>",
+              "title": "New chat",
+              "projectPath": "<root>/work/moved",
+              "engine": "codex",
+              "model": "char-model",
+              "createdAt": "<t>",
+              "updatedAt": "<t>",
+              "seenAt": "<t>",
+              "instructionLanguage": "en",
+              "projectId": "<id-2>",
+              "folderId": "<id-6>"
+            }
+          }
+        ],
+        "turns": [
+          {
+            "session_id": "<id-1>",
+            "position": 0,
+            "id": "<id-8>",
+            "record": {
+              "id": "<id-8>",
+              "prompt": "파일 확인",
+              "status": "completed",
+              "reply": "확인",
+              "progress": "",
+              "usage": null,
+              "createdAt": "<t>",
+              "completedAt": "<t>",
+              "attachments": [],
+              "checkpoint": {
+                "key": "<root>/work/moved",
+                "dir": "<root>/work/moved",
+                "before": "<id-9>"
+              }
+            }
+          }
+        ],
+        "session_folders": [
+          {
+            "id": "<id-6>",
+            "record": {
+              "id": "<id-6>",
+              "name": "proj",
+              "path": "<root>/work/moved",
+              "auto": true,
+              "createdAt": "<t>"
+            }
+          },
+          {
+            "id": "<id-7>",
+            "record": {
+              "id": "<id-7>",
+              "name": "연결",
+              "path": "<root>/work/moved",
+              "createdAt": "<t>"
+            }
+          }
+        ],
+        "worktrees": [
+          {
+            "id": "<id-10>",
+            "record": {
+              "id": "<id-10>",
+              "kind": "worktree",
+              "sourceRoot": "<root>/work/moved",
+              "projectId": "<id-2>",
+              "dir": "<root>/work/moved/removed",
+              "branch": "old",
+              "baseRef": "main",
+              "baseOid": "1111111111111111111111111111111111111111",
+              "stage": "removed",
+              "sessionIds": [],
+              "requestId": "<id-11>",
+              "createdAt": "<t>",
+              "lastUsedAt": "<t>"
+            }
+          }
+        ],
+        "file_favorites": [
+          {
+            "id": "<id-3>",
+            "scope": "project",
+            "owner_id": "<id-2>",
+            "path": "<root>/work/moved/one.txt",
+            "path_key": "<root>/work/moved/one.txt",
+            "added_at": "<t>",
+            "seen_mtime": 1700000000000,
+            "seen_at": "<t>",
+            "seen_text": "즐겨찾기"
+          },
+          {
+            "id": "<id-5>",
+            "scope": "session",
+            "owner_id": "<id-1>",
+            "path": "<root>/work/moved/one.txt",
+            "path_key": "<root>/work/moved/one.txt",
+            "added_at": "<t>",
+            "seen_mtime": 1700000000000,
+            "seen_at": "<t>",
+            "seen_text": "즐겨찾기"
+          }
+        ],
+        "checkpoints": [
+          {
+            "seq": 1,
+            "id": "<id-9>",
+            "key": "<root>/work/moved",
+            "repo": null,
+            "record": {
+              "key": "<root>/work/moved",
+              "dir": "<root>/work/moved",
+              "stage": "before",
+              "sessionId": "<id-1>",
+              "turnId": "<id-8>"
+            }
+          }
+        ],
+        "checkpoint_gaps": [
+          {
+            "key": "<root>/work/moved"
+          }
+        ],
+        "restore_ops": []
+      }
+    }
+  }
+}

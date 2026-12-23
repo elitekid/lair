@@ -1,0 +1,62 @@
+// Search kernel. Only the matched field contributes, even on repeated occurrences.
+fn segment(s: str, w: str) -> bool
+ requires len(s) <= 4096 && len(w) <= 1024
+{
+ let mut first: usize = 0;
+ for i in 0..len(s)
+  invariant first <= usize(i)
+ {
+  if s[i] == 45 || s[i] == 46 {
+   if usize(i) - first == usize(len(w)) && is_char_boundary(s, i64(first)) && is_char_boundary(s, i) {
+    if subview(s, first, usize(i)) == w { return true; }
+   }
+   first = usize(i) + 1;
+  }
+ }
+ if first <= usize(len(s)) && usize(len(s)) - first == usize(len(w)) && is_char_boundary(s, i64(first)) {
+  return subview(s, first, usize(len(s))) == w;
+ }
+ return false;
+}
+
+pub fn weigh(name: str, doc: str, keys: str, w: str) -> u32
+ requires len(name) <= 4096 && len(w) <= 1024
+ ensures result <= 8
+{
+ let mut score: u32 = 0;
+ if name.contains(w) {
+  if segment(name, w) { score = 5; } else { score = 3; }
+ }
+ if doc.contains(w) { score = score + 2; }
+ if keys.contains(w) { score = score + 1; }
+ return score;
+}
+
+pub fn score_term(whole: u32, parts: u32, hits: u32) -> u32
+ requires whole <= 8 && parts <= 1600 && hits <= 200
+ ensures result <= 2200
+{
+ if parts > whole { return parts + 3 * hits; }
+ if whole == 0 { return 0; }
+ return whole + 3;
+}
+pub fn emit_item(inout out: String, item: str, comma: bool) -> () ! alloc
+ requires len(out) <= 8192 && len(item) <= 8192
+{
+ if comma { out = string_push_str(move out, ","); }
+ out = string_push_str(move out, item);
+}
+pub fn finish(inout out: String, count: i64, next: i64, extras: str, total: i64) -> () ! alloc
+ requires len(out) <= 8192 && len(extras) <= 8192 && count >= 0 && next >= 0 && total >= 0
+{
+ out = string_push_str(move out, "],\"matched\":");
+ out = string_push_int(move out, count);
+ if next < count {
+  out = string_push_str(move out, ",\"truncated\":true,\"nextOffset\":");
+  out = string_push_int(move out, next);
+ }
+ out = string_push_str(move out, extras);
+ out = string_push_str(move out, ",\"total\":");
+ out = string_push_int(move out, total);
+ out = string_push_str(move out, "}");
+}

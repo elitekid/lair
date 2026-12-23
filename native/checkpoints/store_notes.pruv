@@ -1,0 +1,596 @@
+// Keep concatenations within the verifier's length bound of less than 2^40. Notes, search and settings results stay below it.
+fn sn_add(take s: String, t: str) -> String ! alloc { if len(s) >= MAX_LEN-len(t) { return move s; } return string_push_str(move s,t); }
+fn sn_addc(take s: String, c: i64) -> String ! alloc { if len(s) >= MAX_LEN-4 || c < 0 || c > 1114111 || (c >= 55296 && c <= 57343) { return move s; } return string_push_char(move s,c); }
+
+
+// JS string indices count UTF-16 units. Omit any supplementary character that straddles the boundary.
+fn sn_excerpt(body: str, at: i64, width: i64) -> String ! alloc {
+  let mut start: i64 = 0;
+  let mut stop: i64 = 120;
+  if at >= 0 && at <= MAX_LEN && width >= 0 && width <= MAX_LEN {
+    if at > 60 { start = at-60; }
+    stop = at+width+60;
+  }
+  let b: ref [u8] = str_bytes(body);
+  let mut units: i64 = 0;
+  let mut cp: i64 = 0;
+  let mut space: String = string_new();
+  let mut line: bool = false;
+  let mut out: String = string_new();
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 128 { cp = c; }
+    else if c >= 240 { cp = c%8; }
+    else if c >= 224 { cp = c%16; }
+    else if c >= 192 { cp = c%32; }
+    else {
+      if cp < 0 || cp > 17407 { break; }
+      cp = cp*64+c%64;
+    }
+    if i < len(b)-1 && b[i+1] >= 128 && b[i+1] < 192 { continue; }
+    if units < 0 || units > MAX_LEN || cp < 0 || cp > 1114111 { break; }
+    let prev: i64 = units;
+    units = units+1;
+    if cp >= 65536 { units = units+1; }
+    if units > stop { break; }
+    if prev < start { continue; }
+    if cp == 10 || cp == 13 { line = true; }
+    else if (cp >= 9 && cp <= 13) || cp == 32 || cp == 160 || cp == 5760 || (cp >= 8192 && cp <= 8202) || cp == 8232 || cp == 8233 || cp == 8239 || cp == 8287 || cp == 65279 {
+      if !line { space = sn_addc(move space,cp); }
+    } else {
+      if line { out = sn_addc(move out,32); }
+      else { out = sn_add(move out,space); }
+      space = string_new();
+      line = false;
+      if cp < 55296 || cp > 57343 { out = sn_addc(move out,cp); }
+    }
+  }
+  if line { return sn_addc(move out,32); }
+  return sn_add(move out,space);
+}
+
+// Trim JS whitespace from the UTF-8 source. For titles, stop at the first nonblank line.
+fn sn_trim(b: [u8], title: bool) -> ref [u8] from(b) ensures len(result) <= len(b) {
+  let mut lo: i64 = len(b);
+  let mut hi: i64 = 0;
+  let mut end: i64 = len(b);
+  for i in 0..len(b) invariant 0 <= lo && lo <= len(b) && 0 <= hi && hi <= len(b) && 0 <= end && end <= len(b) {
+    let c: i64 = b[i];
+    if c >= 128 && c < 192 { continue; }
+    if c == 10 && title && lo < len(b) { end = i; break; }
+    if c == 32 || (c >= 9 && c <= 13) || sh_wide_space(b,i) {
+      if lo < len(b) && hi == 0 { hi = i; }
+    } else {
+      if lo == len(b) { lo = i; }
+      hi = 0;
+    }
+  }
+  if hi > 0 { end = hi; }
+  if lo >= end { return subview(b,0,0); }
+  return subview(b,lo,end);
+}
+fn sn_cut_title(b: [u8]) -> String ! alloc {
+  let mut chars: i64 = 0;
+  for i in 0..len(b) invariant 0 <= chars && chars <= 40 {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if chars == 40 {
+      let prefix: ref [u8] = subview(b,0,i);
+      return sh_string_of(prefix);
+    }
+    chars = chars+1;
+  }
+  return sh_string_of(b);
+}
+fn sn_starts(b: [u8], i: i64, key: [u8]) -> bool {
+  if i < 0 || i >= len(b) || len(key) == 0 || len(key) > len(b)-i { return false; }
+  if b[i] != key[0] { return false; }
+  let part: ref [u8] = subview(b,i,i+len(key));
+  return sh_eq(part,key);
+}
+// Keep registered text and its JSON-escaped form out of the database.
+// Extend the right endpoint of overlapping or adjacent ranges in one pass.
+fn sn_redact(b: [u8], forms: Vec<String>) -> String ! alloc {
+  if len(forms) == 0 { return sh_string_of(b); }
+  let mut out: String = string_new();
+  let mut end: i64 = 0;
+  for i in 0..len(b) invariant 0 <= end && end <= len(b) {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    let mut right: i64 = i;
+    for k in 0..len(forms) invariant i <= right && right <= len(b) && 0 <= i && i < len(b) {
+      let form: ref str = vec_get::<String>(forms,k);
+      let key: ref [u8] = str_bytes(form);
+      if len(key) <= right-i || len(key) > len(b)-i { continue; }
+      if sn_starts(b,i,key) { right = i+len(key); }
+    }
+    if right <= i || right <= end { continue; }
+    if end == 0 || i > end {
+      if i > end {
+        let part: ref [u8] = subview(b,end,i);
+        out = sh_push(move out,part);
+      }
+      out = sn_add(move out,"<redacted>");
+    }
+    end = right;
+    if end == len(b) { break; }
+  }
+  let tail: ref [u8] = subview(b,end,len(b));
+  return sh_push(move out,tail);
+}
+fn sn_title_line(line: [u8], forms: Vec<String>) -> String ! alloc {
+  if len(forms) == 0 { return sn_cut_title(line); }
+  let clean: String = sn_redact(line,forms);
+  let cs: ref str = clean;
+  return sn_cut_title(str_bytes(cs));
+}
+pub fn sn_note_title(body: str, forms: Vec<String>) -> String ! alloc {
+  let line: ref [u8] = sn_trim(str_bytes(body),true);
+  return sn_title_line(line,forms);
+}
+pub fn sn_shown_note_title(stored: str, body: str, forms: Vec<String>) -> String ! alloc {
+  let line: ref [u8] = sn_trim(str_bytes(body),true);
+  let title: String = sn_title_line(line,forms);
+  let raw: String = sn_cut_title(line);
+  let ts: ref str = title;
+  let rs: ref str = raw;
+  if sh_eq(str_bytes(ts),str_bytes(rs)) { return string_from(stored); }
+  return move title;
+}
+// Count offsets in the folded string in UTF-16 units, like JS indexOf.
+fn sn_position(b: [u8], key: [u8]) -> i64 {
+  let mut units: i64 = 0;
+  for i in 0..len(b) invariant 0 <= units && units <= 2*i {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if sn_starts(b,i,key) { return units; }
+    if b[i] >= 240 { units = units+2; } else { units = units+1; }
+  }
+  return -1;
+}
+fn sn_find(body: str, needle: str) -> i64 ! alloc {
+  let folded: String = text_lower(body);
+  let fs: ref str = folded;
+  return sn_position(str_bytes(fs),str_bytes(needle));
+}
+fn sn_hit(db: SqConn, meta: str, stored: str, raw: str, needle: str, pos: i64, mask: bool, forms: Vec<String>) -> StoreResult ! fs, alloc {
+  let mut hit: StoreResult = st_status(0,0);
+  let width: i64 = u16_len(str_bytes(needle));
+  if mask && len(forms) > 0 {
+    let body: String = sn_redact(str_bytes(raw),forms);
+    let bs: ref str = body;
+    if !sh_eq(str_bytes(bs),str_bytes(raw)) {
+      hit.message = sn_shown_note_title(stored,raw,forms);
+      sn_step(db,inout hit,"SELECT json_set(?1,'$.title',?2)",meta,2,1);
+      if hit.code != 0 { return move hit; }
+      let shown: String = string_from(hit.message);
+      hit.message = sn_excerpt(body,sn_find(body,needle),width);
+      sn_step(db,inout hit,"SELECT json_set(?1,'$.snippet',?2)",shown,2,1);
+      return move hit;
+    }
+  }
+  hit.message = sn_excerpt(raw,pos,width);
+  sn_step(db,inout hit,"SELECT json_set(?1,'$.snippet',?2)",meta,2,1);
+  return move hit;
+}
+
+// ?1 is the input JSON for this operation and ?2 is the previous read result in the same transaction.
+// Writes preserve the result. Queries return one JSON field and an optional application error code.
+// With width 3, use the third field to measure the body's UTF-16 length. Conflict responses have the same shape.
+fn sn_step(db: SqConn, inout out: StoreResult, sql: str, args: str, argc: i64, width: i64) -> () ! fs, alloc {
+  if out.code != 0 { return; }
+  let Some(q) = sq_prepare(db,sql) else { out.code = 2; out.value = 1; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(1); } return; };
+  let mut units: i64 = -1;
+  let mut err: i64 = 0;
+  if argc >= 1 { if !sq_bind_text(inout q,1,args) { err = 25; } }
+  if argc >= 2 { if !sq_bind_text(inout q,2,out.message) { err = 25; } }
+  if err == 0 && width == 0 {
+    let changed: i64 = sq_execute(inout q);
+    if changed < -2147483647 { err = 1; }
+    else if changed < 0 { err = -changed; }
+  }
+  if err == 0 && width > 0 {
+    let mut rows: SqRows = sq_query(inout q);
+    for once in 0..1 {
+      let Some(row) = sq_next(inout rows,inout err) else { break; };
+      if let Some(cell) = sq_text(row,0) { out.message = string_from(cell); }
+      else { out.message = string_from("null"); }
+      if width == 3 { if let Some(body) = sq_text(row,2) { units = u16_len(str_bytes(body)); } }
+      if width >= 2 { if let Some(reason) = sq_int(row,1) { if reason != 0 { out.code = 5; out.value = reason; } } }
+      sq_release(move row);
+    }
+    sq_finish(move rows);
+  }
+  sq_finalize(move q);
+  if err != 0 { out.code = 2; out.value = err; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(err); } return; }
+  if units >= 0 && (out.code == 0 || out.value == 3) { sn_size(db,inout out,units); }
+}
+
+fn sn_finish(db: SqConn, take out: StoreResult, immediate: bool) -> StoreResult ! fs, alloc {
+  let mut err: i64 = 0;
+  if out.code == 0 {
+    if immediate { err = sq_exec(db,"COMMIT"); }
+    else { err = sq_exec(db,"RELEASE sn_write"); }
+    if err == 0 { return move out; }
+  }
+  let failure: StoreResult = st_db_failure(db,err);
+  if immediate { let ignored: i64 = sq_exec(db,"ROLLBACK"); }
+  else { let ignored: i64 = sq_exec(db,"ROLLBACK TO sn_write; RELEASE sn_write"); }
+  if err != 0 { return move failure; }
+  return move out;
+}
+
+pub fn sn_list_notes(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',id,'title',title,'createdAt',created_at,'updatedAt',updated_at,'revision',revision,'size',length(body)) AS item FROM notes ORDER BY updated_at DESC,id)",args,0,1);
+  return move out;
+}
+
+pub fn sn_read_note_row(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('id',id,'title',title,'body',body,'created_at',created_at,'updated_at',updated_at,'revision',revision) FROM notes WHERE id=json_extract(?1,'$.id')",args,1,1);
+  return move out;
+}
+
+pub fn sn_read_note(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('id',id,'title',title,'body',body,'createdAt',created_at,'updatedAt',updated_at,'revision',revision),0,body FROM notes WHERE id=json_extract(?1,'$.id')",args,1,3);
+  return move out;
+}
+
+pub fn sn_note_title_by_id(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_quote(title) FROM notes WHERE id=json_extract(?1,'$.id')",args,1,1);
+  return move out;
+}
+
+pub fn sn_save_note(inout s: SessionDb, args: str, max_chars: i64, forms: Vec<String>) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT ?1->>'body',CASE WHEN json_type(?1,'$.body') IS NOT 'text' THEN 8 WHEN json_type(?1,'$.expectedRevision') IS NOT 'integer' OR json_extract(?1,'$.expectedRevision') NOT BETWEEN 0 AND 9007199254740991 OR json_type(?1,'$.id') IS NOT 'text' OR json_extract(?1,'$.id')='' THEN 9 ELSE 0 END",args,1,2);
+  if out.code == 2 { return sn_finish(db,move out,true); }
+  let saved: ref str = out.message;
+  if u16_len(str_bytes(saved)) > max_chars { out.code = 5; out.value = 8; }
+  if out.code != 0 {
+    out.message = string_from("null");
+    return sn_finish(db,move out,true);
+  }
+  let title: String = sn_note_title(out.message,forms);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('id',id,'title',title,'body',body,'createdAt',created_at,'updatedAt',updated_at,'revision',revision),CASE WHEN json_extract(?1,'$.fresh') THEN CASE WHEN json_extract(?1,'$.expectedRevision')<>0 THEN 1 ELSE 0 END WHEN id IS NULL THEN 2 WHEN revision<>json_extract(?1,'$.expectedRevision') AND NOT (json_extract(?1,'$.expectedRevision')<9007199254740991 AND revision=json_extract(?1,'$.expectedRevision')+1 AND body=json_extract(?1,'$.body')) THEN 3 WHEN body<>json_extract(?1,'$.body') AND revision=9007199254740991 THEN 4 ELSE 0 END,body FROM (SELECT 1) LEFT JOIN notes ON id=json_extract(?1,'$.id')",args,1,3);
+  if out.code == 0 { out.message = move title; }
+  sn_step(db,inout out,"INSERT INTO notes(id,title,body,created_at,updated_at,revision) SELECT json_extract(?1,'$.id'),?2,json_extract(?1,'$.body'),json_extract(?1,'$.now'),json_extract(?1,'$.now'),1 WHERE json_extract(?1,'$.fresh')",args,2,0);
+  sn_step(db,inout out,"UPDATE notes SET title=?2,body=json_extract(?1,'$.body'),updated_at=max(updated_at,json_extract(?1,'$.now')),revision=revision+1 WHERE NOT json_extract(?1,'$.fresh') AND id=json_extract(?1,'$.id') AND body<>json_extract(?1,'$.body')",args,2,0);
+  sn_step(db,inout out,"SELECT json_object('id',id,'title',title,'body',body,'createdAt',created_at,'updatedAt',updated_at,'revision',revision),0,body FROM notes WHERE id=json_extract(?1,'$.id')",args,1,3);
+  return sn_finish(db,move out,true);
+}
+
+pub fn sn_delete_note(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"DELETE FROM notes WHERE id=json_extract(?1,'$.id')",args,1,0);
+  return move out;
+}
+
+pub fn sn_board_list(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at) AS item FROM boards b ORDER BY b.position,b.created_at,b.id)",args,0,1);
+  return move out;
+}
+
+pub fn sn_board_get(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at) FROM boards b WHERE b.id=json_extract(?1,'$.id')",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_names(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json_array(id,name)) FROM boards WHERE id IN (SELECT value FROM json_each(json_extract(?1,'$.ids')))",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_ids_of_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT DISTINCT board_id item FROM board_cards WHERE id IN (SELECT value FROM json_each(json_extract(?1,'$.ids'))))",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_read(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_set(json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at),'$.cards',json((SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')) AS item FROM board_cards c WHERE c.board_id=b.id AND c.deleted_at IS NULL ORDER BY c.z,c.created_at,c.id)))) FROM boards b WHERE b.id=json_extract(?1,'$.id')",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_page(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('board',json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at),'cards',json((SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',substr(c.text,1,json_extract(?1,'$.textChars')*2),'textComplete',json(iif(length(CAST(substr(c.text,1,json_extract(?1,'$.textChars')*2) AS BLOB))=length(CAST(c.text AS BLOB)),'true','false')),'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')) AS item FROM board_cards c WHERE c.board_id=b.id AND c.deleted_at IS NULL ORDER BY c.z,c.created_at,c.id LIMIT json_extract(?1,'$.limit') OFFSET json_extract(?1,'$.offset'))))) FROM boards b WHERE b.id=json_extract(?1,'$.id')",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_card_text(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('id',id,'kind',kind,'rev',rev,'updatedAt',updated_at,'text',text) FROM board_cards WHERE id=json_extract(?1,'$.cardId') AND board_id=json_extract(?1,'$.boardId') AND deleted_at IS NULL",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_create(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT 'null',CASE WHEN count(*)>=json_extract(?1,'$.maxBoards') THEN 5 ELSE 0 END FROM boards",args,1,2);
+  sn_step(db,inout out,"INSERT INTO boards(id,name,position,created_at,updated_at,revision) SELECT json_extract(?1,'$.id'),json_extract(?1,'$.name'),coalesce(max(position),-1)+1,json_extract(?1,'$.now'),json_extract(?1,'$.now'),1 FROM boards",args,1,0);
+  sn_step(db,inout out,"SELECT json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at) FROM boards b WHERE b.id=json_extract(?1,'$.id')",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_create_with_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT 'null',CASE WHEN count(*)>=json_extract(?1,'$.maxBoards') THEN 5 WHEN json_array_length(json_extract(?1,'$.cards'))>json_extract(?1,'$.maxCards') THEN 6 ELSE 0 END FROM boards",args,1,2);
+  sn_step(db,inout out,"INSERT INTO boards(id,name,position,created_at,updated_at,revision) SELECT json_extract(?1,'$.id'),json_extract(?1,'$.name'),coalesce(max(position),-1)+1,json_extract(?1,'$.now'),json_extract(?1,'$.now'),1 FROM boards",args,1,0);
+  sn_step(db,inout out,"INSERT INTO board_cards(id,board_id,kind,x,y,w,h,z,text,file,px_w,px_h,source,rev,version,bytes,has_thumb,created_at,updated_at,clip) SELECT value->>'id',json_extract(?1,'$.id'),value->>'kind',value->>'x',value->>'y',value->>'w',value->>'h',value->>'z',value->>'text',CASE WHEN value->>'kind'='image' THEN (value->>'id')||'/'||(value->>'version')||'-original.png' ELSE '' END,value->>'pxW',value->>'pxH',value->>'source',1,value->>'version',value->>'bytes',value->>'hasThumb',json_extract(?1,'$.now'),json_extract(?1,'$.now'),CASE WHEN value->>'kind'='video' THEN value->>'clip' END FROM json_each(json_extract(?1,'$.cards'))",args,1,0);
+  sn_step(db,inout out,"SELECT json_object('id',b.id,'name',b.name,'position',b.position,'cardCount',(SELECT count(*) FROM board_cards WHERE board_id=b.id AND deleted_at IS NULL),'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at) FROM boards b WHERE b.id=json_extract(?1,'$.id')",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_rename(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"UPDATE boards SET name=json_extract(?1,'$.name'),updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id')",args,1,0);
+  sn_step(db,inout out,"SELECT json_quote(revision) FROM boards WHERE id=json_extract(?1,'$.id')",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_delete(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"UPDATE board_cards SET deleted_at=json_extract(?1,'$.now') WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id'))",args,1,0);
+  sn_step(db,inout out,"DELETE FROM boards WHERE id=json_extract(?1,'$.id')",args,1,0);
+  sn_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_insert_card(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT 'null',iif(count(*)>=json_extract(?1,'$.maxCards') AND EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id')),6,0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL",args,1,2);
+  sn_step(db,inout out,"INSERT INTO board_cards(id,board_id,kind,x,y,w,h,z,text,file,px_w,px_h,source,rev,version,bytes,has_thumb,created_at,updated_at,clip) SELECT value->>'id',json_extract(?1,'$.id'),value->>'kind',value->>'x',value->>'y',value->>'w',value->>'h',(SELECT coalesce(max(z),0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL)+1,value->>'text',CASE WHEN value->>'kind'='image' THEN (value->>'id')||'/'||(value->>'version')||'-original.png' ELSE '' END,value->>'pxW',value->>'pxH',value->>'source',1,value->>'version',value->>'bytes',value->>'hasThumb',json_extract(?1,'$.now'),json_extract(?1,'$.now'),CASE WHEN value->>'kind'='video' THEN value->>'clip' END FROM json_each(json_array(json(json_extract(?1,'$.card')))) WHERE EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id'))",args,1,0);
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id') AND changes()>0",args,1,0);
+  sn_step(db,inout out,"SELECT json_object('card',json_set(json_extract(?1,'$.card'),'$.z',(SELECT coalesce(max(z),0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL),'$.rev',1,'$.createdAt',json_extract(?1,'$.now'),'$.updatedAt',json_extract(?1,'$.now')),'revision',revision) FROM boards WHERE id=json_extract(?1,'$.id')",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_move_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_object('revision',revision,'applied',json_array(),'conflicts',json_array()) FROM boards WHERE id=json_extract(?1,'$.id')",args,1,1);
+  let batch: Sl_Rows = sl_read(db,"SELECT json_set(value,'$.boardId',?1->>'id','$.now',?1->>'now') FROM json_each(?1,'$.placements') WHERE EXISTS(SELECT 1 FROM boards WHERE id=?1->>'id')",1,1,args,"",-1,0);
+  if batch.code != 0 { out = StoreResult { code: batch.code, value: batch.value, message: string_from(batch.message), missing: false }; }
+  for i in 0..len(batch.cells) {
+    if out.code != 0 { break; }
+    let part: String = string_from(vec_get::<String>(batch.cells,i));
+    sn_step(db,inout out,"SELECT CASE WHEN c.rev=json_extract(?1,'$.rev') THEN json_insert(?2,'$.applied[#]',json_object('id',c.id,'rev',c.rev+1)) ELSE json_insert(?2,'$.conflicts[#]',json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}'))) END FROM board_cards c WHERE c.id=json_extract(?1,'$.id') AND board_id=json_extract(?1,'$.boardId') AND deleted_at IS NULL",part,2,1);
+    sn_step(db,inout out,"UPDATE board_cards SET x=json_extract(?1,'$.x'),y=json_extract(?1,'$.y'),w=json_extract(?1,'$.w'),h=json_extract(?1,'$.h'),z=json_extract(?1,'$.z'),rev=rev+1,updated_at=json_extract(?1,'$.now') WHERE id=json_extract(?1,'$.id') AND board_id=json_extract(?1,'$.boardId') AND deleted_at IS NULL AND rev=json_extract(?1,'$.rev')",part,1,0);
+  }
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id') AND json_array_length(?2,'$.applied')>0",args,2,0);
+  sn_step(db,inout out,"SELECT json_set(?2,'$.revision',revision) FROM boards WHERE id=json_extract(?1,'$.id')",args,2,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_save_text(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT 'null',iif(kind='text',0,7) FROM board_cards WHERE id=json_extract(?1,'$.cardId') AND deleted_at IS NULL",args,1,2);
+  sn_step(db,inout out,"UPDATE board_cards SET text=json_extract(?1,'$.text'),rev=rev+1,updated_at=json_extract(?1,'$.now') WHERE id=json_extract(?1,'$.cardId') AND deleted_at IS NULL AND text<>json_extract(?1,'$.text') AND board_id IN (SELECT id FROM boards)",args,1,0);
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=(SELECT board_id FROM board_cards WHERE id=json_extract(?1,'$.cardId')) AND changes()>0",args,1,0);
+  sn_step(db,inout out,"SELECT json_object('card',json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')),'revision',b.revision,'changed',json(iif(changes(),'true','false'))) FROM board_cards c JOIN boards b ON b.id=c.board_id WHERE c.id=json_extract(?1,'$.cardId') AND deleted_at IS NULL",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_set_thumb(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"UPDATE board_cards SET has_thumb=1,updated_at=json_extract(?1,'$.now') WHERE id=json_extract(?1,'$.cardId') AND deleted_at IS NULL AND kind='image' AND version=json_extract(?1,'$.version') AND has_thumb<>1",args,1,0);
+  sn_step(db,inout out,"SELECT json_object('card',json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')),'changed',json(iif(changes(),'true','false'))) FROM board_cards c WHERE id=json_extract(?1,'$.cardId') AND deleted_at IS NULL",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_delete_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"UPDATE board_cards SET deleted_at=json_extract(?1,'$.now'),updated_at=json_extract(?1,'$.now') WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(json_extract(?1,'$.ids'))) AND EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id'))",args,1,0);
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id') AND changes()>0",args,1,0);
+  sn_step(db,inout out,"SELECT json_quote(revision) FROM boards WHERE id=json_extract(?1,'$.id')",args,1,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_restore_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev+1,'createdAt',c.created_at,'updatedAt',json_extract(?1,'$.now')),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')) AS item FROM json_each(json_extract(?1,'$.ids')) j JOIN board_cards c ON c.id=j.value WHERE c.board_id=json_extract(?1,'$.id') AND c.deleted_at>json_extract(?1,'$.since') AND EXISTS(SELECT 1 FROM boards WHERE id=json_extract(?1,'$.id')) ORDER BY j.key)",args,1,1);
+  sn_step(db,inout out,"SELECT ?2,iif((SELECT count(*) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL)+json_array_length(?2)>json_extract(?1,'$.maxCards'),6,0)",args,2,2);
+  sn_step(db,inout out,"UPDATE board_cards SET deleted_at=NULL,rev=rev+(SELECT count(*) FROM json_each(?2) WHERE value->>'id'=board_cards.id),updated_at=json_extract(?1,'$.now') WHERE id IN (SELECT value->>'id' FROM json_each(?2))",args,2,0);
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id=json_extract(?1,'$.id') AND changes()>0",args,1,0);
+  sn_step(db,inout out,"SELECT (SELECT json_object('cards',json(?2),'revision',revision) FROM boards WHERE id=json_extract(?1,'$.id'))",args,2,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_transfer_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT c.id item FROM json_each(json_extract(?1,'$.ids')) j JOIN board_cards c ON c.id=j.value WHERE c.board_id=json_extract(?1,'$.fromId') AND c.deleted_at IS NULL AND json_extract(?1,'$.fromId')<>json_extract(?1,'$.id') AND (SELECT count(*) FROM boards WHERE id IN (json_extract(?1,'$.id'),json_extract(?1,'$.fromId')))=2 ORDER BY c.z,j.key)",args,1,1);
+  sn_step(db,inout out,"SELECT ?2,iif((SELECT count(*) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL)+json_array_length(?2)>json_extract(?1,'$.maxCards'),6,0)",args,2,2);
+  sn_step(db,inout out,"WITH moved AS MATERIALIZED (SELECT value,max(key)+1+(SELECT coalesce(max(z),0) FROM board_cards WHERE board_id=json_extract(?1,'$.id') AND deleted_at IS NULL) next_z,count(*) n FROM json_each(?2) GROUP BY value) UPDATE board_cards SET board_id=json_extract(?1,'$.id'),z=next_z,rev=rev+n,updated_at=json_extract(?1,'$.now') FROM moved WHERE id=value",args,2,0);
+  sn_step(db,inout out,"UPDATE boards SET updated_at=json_extract(?1,'$.now'),revision=revision+1 WHERE id IN (json_extract(?1,'$.id'),json_extract(?1,'$.fromId')) AND changes()>0",args,1,0);
+  sn_step(db,inout out,"SELECT (SELECT json_object('revision',b.revision,'fromRevision',a.revision,'moved',json(?2)) FROM boards a,boards b WHERE a.id=json_extract(?1,'$.fromId') AND b.id=json_extract(?1,'$.id'))",args,2,1);
+  return sn_finish(db,move out,false);
+}
+
+pub fn sn_board_cards_by_ids(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',c.id,'boardId',c.board_id,'kind',c.kind,'x',c.x,'y',c.y,'w',c.w,'h',c.h,'z',c.z,'text',c.text,'version',c.version,'pxW',c.px_w,'pxH',c.px_h,'bytes',c.bytes,'hasThumb',json(iif(c.has_thumb=1,'true','false')),'source',c.source,'rev',c.rev,'createdAt',c.created_at,'updatedAt',c.updated_at),coalesce(CASE WHEN c.kind='video' AND json_valid(c.clip) THEN CASE WHEN c.clip->>'mime' IN ('video/webm','video/mp4') AND json_type(c.clip,'$.durationMs') IN ('integer','real') AND abs(c.clip->>'durationMs')<=1.7976931348623157e308 AND json_type(c.clip,'$.frames')='array' THEN json_object('clip',json_object('mime',c.clip->>'mime','durationMs',c.clip->>'durationMs','frames',(SELECT json_group_array(json(value)) FROM json_each(c.clip,'$.frames') WHERE CASE WHEN type='object' THEN json_type(value,'$.ms') IN ('integer','real') AND json_type(value,'$.score') IN ('integer','real') AND json_type(value,'$.bytes') IN ('integer','real') AND json_type(value,'$.kind')='text' END))) END END,'{}')) AS item FROM board_cards c WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(json_extract(?1,'$.ids'))))",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_due_cards(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(item) FROM (SELECT id item FROM board_cards WHERE deleted_at<=json_extract(?1,'$.before') ORDER BY deleted_at,id LIMIT 200)",args,1,1);
+  return move out;
+}
+
+pub fn sn_board_purge_card(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"DELETE FROM board_cards WHERE id=json_extract(?1,'$.id') AND deleted_at<=json_extract(?1,'$.before')",args,1,0);
+  return move out;
+}
+
+pub fn sn_board_earliest_deleted(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_quote(min(deleted_at)) FROM board_cards WHERE deleted_at IS NOT NULL",args,0,1);
+  return move out;
+}
+
+pub fn sn_search_notes(inout s: SessionDb, query: str, offset: i64, limit: i64, mask: bool, forms: Vec<String>) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let trimmed: ref [u8] = sn_trim(str_bytes(query),false);
+  let text: String = sh_string_of(trimmed);
+  let clipped: String = sw_clip(text,200,false);
+  let needle: String = text_lower(clipped);
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("[");
+  if limit == 0 || len(needle) == 0 { out.message = string_from("[]"); return move out; }
+  let Some(q) = sq_prepare(db,"SELECT title,body,json_object('id',id,'title',title,'updatedAt',updated_at) FROM notes ORDER BY updated_at DESC,id") else { return st_db_failure(db,1); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut skip: i64 = offset;
+  let mut left: i64 = limit;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(title) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    let Some(body) = sq_text(row,1) else { sq_release(move row); err = 20; break; };
+    let pos: i64 = sn_find(body,needle);
+    if pos < 0 && sn_find(title,needle) < 0 { sq_release(move row); continue; }
+    if skip > 0 { skip = skip-1; sq_release(move row); continue; }
+    let Some(meta) = sq_text(row,2) else { sq_release(move row); err = 20; break; };
+    let hit: StoreResult = sn_hit(db,meta,title,body,needle,pos,mask,forms);
+    sq_release(move row);
+    if hit.code != 0 { out = move hit; break; }
+    if len(out.message) > 1 { out.message = sn_addc(move out.message,44); }
+    out.message = sn_add(move out.message,hit.message);
+    if left > 0 { left = left-1; }
+    if left == 0 { break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  if out.code == 0 { out.message = sn_addc(move out.message,93); }
+  return move out;
+}
+
+pub fn sn_pane_rows(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',id,'position',position,'record',record) AS item FROM pane_sets ORDER BY position,rowid)",args,0,1);
+  return move out;
+}
+
+pub fn sn_pane_write(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sn_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sn_step(db,inout out,"DELETE FROM pane_sets WHERE id IN (SELECT value FROM json_each(json_extract(?1,'$.remove')))",args,1,0);
+  let batch: Sl_Rows = sl_read(db,"SELECT json_set(value,'$.now',?1->>'now') FROM json_each(?1,'$.put')",1,1,args,"",-1,0);
+  if batch.code != 0 { out = StoreResult { code: batch.code, value: batch.value, message: string_from(batch.message), missing: false }; }
+  for i in 0..len(batch.cells) {
+    if out.code != 0 { break; }
+    let part: String = string_from(vec_get::<String>(batch.cells,i));
+    sn_step(db,inout out,"INSERT INTO pane_sets(id,position,record,updated_at) SELECT json_extract(?1,'$.id'),json_extract(?1,'$.position'),json_extract(?1,'$.record'),json_extract(?1,'$.now') WHERE json_extract(?1,'$.record') IS NOT NULL ON CONFLICT(id) DO UPDATE SET position=excluded.position,record=excluded.record,updated_at=excluded.updated_at",part,1,0);
+    sn_step(db,inout out,"UPDATE pane_sets SET position=json_extract(?1,'$.position') WHERE id=json_extract(?1,'$.id') AND json_extract(?1,'$.record') IS NULL",part,1,0);
+  }
+  return sn_finish(db,move out,false);
+}
+
+fn sn_size(db: SqConn, inout out: StoreResult, units: i64) -> () ! fs, alloc {
+  let Some(q) = sq_prepare(db,"SELECT json_set(?1,'$.size',?2)") else { out.code = 2; out.value = 1; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(1); } return; };
+  let mut err: i64 = 0;
+  if !sq_bind_text(inout q,1,out.message) { err = 25; }
+  if !sq_bind_int(inout q,2,units) { err = 25; }
+  if err == 0 {
+    let mut rows: SqRows = sq_query(inout q);
+    for once in 0..1 {
+      let Some(row) = sq_next(inout rows,inout err) else { break; };
+      if let Some(cell) = sq_text(row,0) { out.message = string_from(cell); }
+      sq_release(move row);
+    }
+    sq_finish(move rows);
+  }
+  sq_finalize(move q);
+  if err != 0 { out.code = 2; out.value = err; out.message = sq_error_message(db); if out.message == "not an error" { out.message = sq_error_text(err); } }
+}

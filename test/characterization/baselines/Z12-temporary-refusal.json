@@ -1,0 +1,145 @@
+{
+  "steps": [
+    {
+      "step": "enable-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-grok-temporary",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-kiro-temporary",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-codex-temporary-terminal",
+      "response": {
+        "error": "임시 대화는 엔진 터미널 대화로 만들 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryTerminal"
+        }
+      }
+    },
+    {
+      "step": "create-screen-ko-codex-temporary",
+      "response": {
+        "ok": true,
+        "engine": "codex",
+        "temporary": true
+      }
+    },
+    {
+      "step": "switch-screen-ko-temporary-to-grok",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "switch-screen-ko-temporary-to-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-grok-temporary",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-kiro-temporary",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-codex-temporary-terminal",
+      "response": {
+        "error": "임시 대화는 엔진 터미널 대화로 만들 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryTerminal"
+        }
+      }
+    },
+    {
+      "step": "create-screen-en-codex-temporary",
+      "response": {
+        "ok": true,
+        "engine": "codex",
+        "temporary": true
+      }
+    },
+    {
+      "step": "switch-screen-en-temporary-to-grok",
+      "response": {
+        "error": "Grok은 대화를 늘 디스크에 저장하므로 임시 대화에서 쓸 수 없습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.temporaryGrok"
+        }
+      }
+    },
+    {
+      "step": "switch-screen-en-temporary-to-kiro",
+      "response": {
+        "error": "Kiro 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Kiro"
+          }
+        }
+      }
+    }
+  ]
+}

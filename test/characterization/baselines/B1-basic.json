@@ -1,0 +1,784 @@
+{
+  "steps": [
+    {
+      "step": "boards-list-empty",
+      "request": {
+        "kind": "boards-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "name": "보드 1",
+            "position": 0,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    },
+    {
+      "step": "board-create-named",
+      "request": {
+        "kind": "board-create",
+        "name": "첫 보드"
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "name": "첫 보드",
+          "position": 1,
+          "cardCount": 0,
+          "revision": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-create-default",
+      "request": {
+        "kind": "board-create"
+      },
+      "response": {
+        "value": {
+          "id": "<id-3>",
+          "name": "보드 3",
+          "position": 2,
+          "cardCount": 0,
+          "revision": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "boards-list-after-create",
+      "request": {
+        "kind": "boards-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "name": "보드 1",
+            "position": 0,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-2>",
+            "name": "첫 보드",
+            "position": 1,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-3>",
+            "name": "보드 3",
+            "position": 2,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    },
+    {
+      "step": "board-rename",
+      "request": {
+        "kind": "board-rename",
+        "boardId": "<id-2>",
+        "name": "이름 바꾼 보드"
+      },
+      "response": {}
+    },
+    {
+      "step": "board-add-text",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-2>",
+        "input": {
+          "text": "첫 글 카드",
+          "x": 10,
+          "y": 20,
+          "w": 200,
+          "h": 100
+        }
+      },
+      "response": {
+        "value": {
+          "id": "<id-4>",
+          "boardId": "<id-2>",
+          "kind": "text",
+          "x": 10,
+          "y": 20,
+          "w": 200,
+          "h": 100,
+          "z": 1,
+          "text": "첫 글 카드",
+          "version": 0,
+          "pxW": 0,
+          "pxH": 0,
+          "bytes": 0,
+          "hasThumb": false,
+          "source": "text",
+          "rev": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-add-text-2",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-2>",
+        "input": {
+          "text": "둘째 글 카드",
+          "x": 30,
+          "y": 40,
+          "w": 150,
+          "h": 80
+        }
+      },
+      "response": {
+        "value": {
+          "id": "<id-5>",
+          "boardId": "<id-2>",
+          "kind": "text",
+          "x": 30,
+          "y": 40,
+          "w": 150,
+          "h": 80,
+          "z": 2,
+          "text": "둘째 글 카드",
+          "version": 0,
+          "pxW": 0,
+          "pxH": 0,
+          "bytes": 0,
+          "hasThumb": false,
+          "source": "text",
+          "rev": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-read-after-add",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "name": "이름 바꾼 보드",
+          "position": 1,
+          "cardCount": 2,
+          "revision": 4,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "cards": [
+            {
+              "id": "<id-4>",
+              "boardId": "<id-2>",
+              "kind": "text",
+              "x": 10,
+              "y": 20,
+              "w": 200,
+              "h": 100,
+              "z": 1,
+              "text": "첫 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 1,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            },
+            {
+              "id": "<id-5>",
+              "boardId": "<id-2>",
+              "kind": "text",
+              "x": 30,
+              "y": 40,
+              "w": 150,
+              "h": 80,
+              "z": 2,
+              "text": "둘째 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 1,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "board-save-text",
+      "request": {
+        "kind": "board-save-text",
+        "cardId": "<id-4>",
+        "text": "고친 글 카드"
+      },
+      "response": {
+        "value": {
+          "id": "<id-4>",
+          "boardId": "<id-2>",
+          "kind": "text",
+          "x": 10,
+          "y": 20,
+          "w": 200,
+          "h": 100,
+          "z": 1,
+          "text": "고친 글 카드",
+          "version": 0,
+          "pxW": 0,
+          "pxH": 0,
+          "bytes": 0,
+          "hasThumb": false,
+          "source": "text",
+          "rev": 2,
+          "createdAt": "<t>",
+          "updatedAt": "<t>"
+        }
+      }
+    },
+    {
+      "step": "board-move",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-2>",
+        "cards": [
+          {
+            "id": "<id-5>",
+            "x": 300,
+            "y": 310,
+            "w": 160,
+            "h": 90,
+            "z": 5,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "value": {
+          "revision": 6,
+          "applied": [
+            {
+              "id": "<id-5>",
+              "rev": 2
+            }
+          ],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "step": "board-read-after-move",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "name": "이름 바꾼 보드",
+          "position": 1,
+          "cardCount": 2,
+          "revision": 6,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "cards": [
+            {
+              "id": "<id-4>",
+              "boardId": "<id-2>",
+              "kind": "text",
+              "x": 10,
+              "y": 20,
+              "w": 200,
+              "h": 100,
+              "z": 1,
+              "text": "고친 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 2,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            },
+            {
+              "id": "<id-5>",
+              "boardId": "<id-2>",
+              "kind": "text",
+              "x": 300,
+              "y": 310,
+              "w": 160,
+              "h": 90,
+              "z": 5,
+              "text": "둘째 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 2,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "board-delete-cards",
+      "request": {
+        "kind": "board-delete-cards",
+        "boardId": "<id-2>",
+        "cardIds": [
+          "<id-5>"
+        ]
+      },
+      "response": {
+        "value": {
+          "revision": 7
+        }
+      }
+    },
+    {
+      "step": "board-read-after-delete-cards",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "name": "이름 바꾼 보드",
+          "position": 1,
+          "cardCount": 1,
+          "revision": 7,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "cards": [
+            {
+              "id": "<id-4>",
+              "boardId": "<id-2>",
+              "kind": "text",
+              "x": 10,
+              "y": 20,
+              "w": 200,
+              "h": 100,
+              "z": 1,
+              "text": "고친 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 2,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "board-restore-cards",
+      "request": {
+        "kind": "board-restore-cards",
+        "boardId": "<id-2>",
+        "cardIds": [
+          "<id-5>"
+        ]
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-5>",
+            "boardId": "<id-2>",
+            "kind": "text",
+            "x": 300,
+            "y": 310,
+            "w": 160,
+            "h": 90,
+            "z": 5,
+            "text": "둘째 글 카드",
+            "version": 0,
+            "pxW": 0,
+            "pxH": 0,
+            "bytes": 0,
+            "hasThumb": false,
+            "source": "text",
+            "rev": 3,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    },
+    {
+      "step": "board-duplicate",
+      "request": {
+        "kind": "board-duplicate",
+        "boardId": "<id-2>"
+      },
+      "response": {}
+    },
+    {
+      "step": "boards-list-after-duplicate",
+      "request": {
+        "kind": "boards-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "name": "보드 1",
+            "position": 0,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-2>",
+            "name": "이름 바꾼 보드",
+            "position": 1,
+            "cardCount": 2,
+            "revision": 8,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-3>",
+            "name": "보드 3",
+            "position": 2,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-6>",
+            "name": "이름 바꾼 보드 복사본",
+            "position": 3,
+            "cardCount": 2,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    },
+    {
+      "step": "board-transfer",
+      "request": {
+        "kind": "board-transfer",
+        "fromBoardId": "<id-2>",
+        "toBoardId": "<id-3>",
+        "cardIds": [
+          "<id-4>"
+        ]
+      },
+      "response": {
+        "value": {
+          "revision": 2
+        }
+      }
+    },
+    {
+      "step": "board-read-transfer-target",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-3>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-3>",
+          "name": "보드 3",
+          "position": 2,
+          "cardCount": 1,
+          "revision": 2,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "cards": [
+            {
+              "id": "<id-4>",
+              "boardId": "<id-3>",
+              "kind": "text",
+              "x": 10,
+              "y": 20,
+              "w": 200,
+              "h": 100,
+              "z": 1,
+              "text": "고친 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 3,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "board-read-copy",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-6>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-6>",
+          "name": "이름 바꾼 보드 복사본",
+          "position": 3,
+          "cardCount": 2,
+          "revision": 1,
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "cards": [
+            {
+              "id": "<id-7>",
+              "boardId": "<id-6>",
+              "kind": "text",
+              "x": 10,
+              "y": 20,
+              "w": 200,
+              "h": 100,
+              "z": 1,
+              "text": "고친 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 1,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            },
+            {
+              "id": "<id-8>",
+              "boardId": "<id-6>",
+              "kind": "text",
+              "x": 300,
+              "y": 310,
+              "w": 160,
+              "h": 90,
+              "z": 5,
+              "text": "둘째 글 카드",
+              "version": 0,
+              "pxW": 0,
+              "pxH": 0,
+              "bytes": 0,
+              "hasThumb": false,
+              "source": "text",
+              "rev": 1,
+              "createdAt": "<t>",
+              "updatedAt": "<t>"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "board-delete-copy",
+      "request": {
+        "kind": "board-delete",
+        "boardId": "<id-6>"
+      },
+      "response": {
+        "value": null
+      }
+    },
+    {
+      "step": "boards-list-final",
+      "request": {
+        "kind": "boards-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "name": "보드 1",
+            "position": 0,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-2>",
+            "name": "이름 바꾼 보드",
+            "position": 1,
+            "cardCount": 1,
+            "revision": 9,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-3>",
+            "name": "보드 3",
+            "position": 2,
+            "cardCount": 1,
+            "revision": 2,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    }
+  ],
+  "rows": {
+    "boards": [
+      {
+        "id": "<id-1>",
+        "name": "보드 1",
+        "position": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      },
+      {
+        "id": "<id-2>",
+        "name": "이름 바꾼 보드",
+        "position": 1,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 9
+      },
+      {
+        "id": "<id-3>",
+        "name": "보드 3",
+        "position": 2,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 2
+      }
+    ],
+    "board_cards": [
+      {
+        "id": "<id-4>",
+        "board_id": "<id-3>",
+        "kind": "text",
+        "x": 10,
+        "y": 20,
+        "w": 200,
+        "h": 100,
+        "z": 1,
+        "text": "고친 글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 3,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": null,
+        "clip": null
+      },
+      {
+        "id": "<id-5>",
+        "board_id": "<id-2>",
+        "kind": "text",
+        "x": 300,
+        "y": 310,
+        "w": 160,
+        "h": 90,
+        "z": 5,
+        "text": "둘째 글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 3,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": null,
+        "clip": null
+      },
+      {
+        "id": "<id-7>",
+        "board_id": "<id-6>",
+        "kind": "text",
+        "x": 10,
+        "y": 20,
+        "w": 200,
+        "h": 100,
+        "z": 1,
+        "text": "고친 글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 1,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": "<t>",
+        "clip": null
+      },
+      {
+        "id": "<id-8>",
+        "board_id": "<id-6>",
+        "kind": "text",
+        "x": 300,
+        "y": 310,
+        "w": 160,
+        "h": 90,
+        "z": 5,
+        "text": "둘째 글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 1,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": "<t>",
+        "clip": null
+      }
+    ]
+  }
+}

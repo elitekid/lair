@@ -1,0 +1,748 @@
+// Rules and special handling for delegation and result records.
+fn sh_rules_work(take rules: String) -> String ! alloc {
+  let mut s: String = move rules;
+  s = sn_add(move s,",'wTargetBody':['&',{'m':'any','key':['engine','model','effort','speed','account']},{'o':{'?engine':'@wEngines','?model':'model','?effort':{'s':[1,24]},'?speed':{'s':[1,24]},'?account':'account'}}]");
+  s = sn_add(move s,",'wTargetInput':['&','@wTargetBody',['|',{'o':{'?effort':[],'?speed':[]}},{'o':{},'fn':'w-tokens'}]]");
+  s = sn_add(move s,",'wRequestedInput':['&',['|',{'o':{'!target':'@wTargetInput'}},{'o':{'!role':'@wRoles'}},{'o':{'!mode':['research','generate','write','check']}},{'o':{'!folder':{'s':[1,4096]}}},{'o':{'!timeoutMinutes':{'n':[1,120]}}}],{'o':{'~target':'@wTargetInput','~role':'@wRoles','~mode':['research','generate','write','check'],'~folder':{'s':[1,4096]},'~timeoutMinutes':{'n':[1,120]}},'only':1}]");
+  s = sn_add(move s,",'wRoot':{'by':'via','of':{'local':{'o':{'!via':'str','~scheduled':'true','~remoteRun':'true'},'only':1},'remote':{'o':{'!via':'str','!deviceId':{'s':[1,200]},'?deviceName':{'s':[0,200]},'~ai':{'o':{'~sessionId':{'s':[0,120]},'~sessionTitle':{'s':[0,'@wRemoteTitle']}},'only':1}},'only':1}}}");
+  s = sn_add(move s,",'wSent':{'by':'via','of':{'ai':{'o':{'!via':'str','!sessionId':'uuid','!turnId':'uuid','!chainId':'uuid','!chainCount':'count','!root':'@wRoot','?sessionTitle':{'s':[0,500]},'~senderApproval':['ask','workspace','full']},'only':1}},'else':'@wRoot'}");
+  s = sn_add(move s,",'wDirectRequest':{'o':{'!requestId':'uuid','!clientRequestId':'uuid','!task':{'s':[1,20000]},'!at':'ts','!approval':['ask','workspace','full'],'~target':'@wTargetInput','~role':'@wRoles','~mode':['research','generate','write','check'],'~continueOf':'text','~sentFrom':'@wSent'},'only':1}");
+  s = sn_add(move s,",'wStartChoice':{'o':{'!engine':'@wEngines','!reason':['limit','model-limit','no-model'],'?fromAccount':{'o':{'?id':'account','?name':'str'}},'?toAccount':{'o':{'?id':'account','?name':'str'}},'?toEngine':'@wEngines','?toModel':{'s':[0,200],'trim':1},'?scope':'str','?allBlocked':'true','?resetAt':'ts','?chatSwitched':'true'}}");
+  s = sn_add(move s,",'wTerminalBody':{'o':{'~cliSession':{'s':[1,200]},'~started':'bool','~state':['working','waiting','asking','ended'],'~stateAt':'ts','~doneAt':'ts','~launchedAt':'ts','~lastPrompt':{'s':[0,500]}}}");
+  s = sn_add(move s,",'wTerminal':['&','@wTerminalBody',{'o':{},'fn':'w-terminal'}]");
+  s = sn_add(move s,",'wPath':['&','abs',{'s':[0,4096]}]");
+  s = sn_add(move s,",'wUsage':['|','null',{'o':{'!inputTokens':'count','!outputTokens':'count','!cachedInputTokens':['|','null','count'],'~cacheWriteTokens':'count'}}]");
+  s = sn_add(move s,",'wAccount':{'o':{'!id':'account','!name':{'s':[0,200]}},'only':1}");
+  s = sn_add(move s,",'wModels':{'a':{'s':[1,200]},'drop':1,'filled':1,'head':8}");
+  s = sn_add(move s,",'wPrior':{'a':{'o':{'!engine':{'s':[1,40]},'!model':'model','~usage':'@wUsage','~costUsd':'finite','~engineModels':'@wModels','~account':'@wAccount'},'only':1,'fn':'w-cost'},'drop':1,'filled':1}");
+  s = sn_add(move s,",'wFailures':{'a':{'o':{'!tool':{'s':[0,200]},'!at':'ts','!stage':['app-check','prepare','execute','tool'],'!kind':{'s':[0,100]},'!message':{'s':[0,300]}},'only':1},'drop':1,'filled':1,'head':20}");
+  s = sn_add(move s,",'wChange':{'o':{'!path':{'s':[1,4096]},'?reason':{'s':[0,500]},'~reasonI18n':'wire','!kind':'@wChanges','?added':'count','?removed':'count','?binary':'true'},'need':{'reasonI18n':'reason'}}");
+  s = sn_add(move s,",'wAttemptBody':{'o':{'!id':'uuid','!index':{'n':[1,'@wAttempts']},'!engine':{'s':[1,40]},'!model':'model','!status':'@wAttemptStatus','!startedAt':'ts','~place':{'o':{'!kind':['worktree','copy'],'!dir':'@wPath'}},'~placeRemoved':{'o':{'!at':'ts','!reason':{'s':[0,100]}}},'~ignoredNew':{'a':{'s':[1,4096]},'min':1,'max':'@wIgnored'},'~startCheckpoint':'uuid','~afterCheckpoint':'uuid','~files':{'a':'@wChange','max':'@wFiles'},'?filesError':['|',{'s':[0],'clip':'@wFilesError','ell':1},'any'],'?blocked':['|',{'s':[0],'clip':'@wBlocked','ell':1},'any'],'~filesErrorI18n':'wire','~blockedI18n':'wire','~reply':{'s':[0,10000]},'~partialReply':{'s':[0,10000]},'~error':{'s':[0,4000]},'~toolFailures':'@wFailures','~usage':'@wUsage','~costUsd':'finite','~engineModels':'@wModels','~account':'@wAccount','~priorUsage':'@wPrior','~effort':{'s':[1,24]},'~speed':{'s':[1,24]},'~pid':{'n':[2]},'~pidStartedAt':{'n':[1]},'~resultUnknown':'true','~reapFailed':'true','~defaultAccount':'true','~completedAt':'ts'},'need':{'filesErrorI18n':'filesError','blockedI18n':'blocked'}}");
+  s = sn_add(move s,",'wAttempt':['&','@wAttemptBody',{'o':{},'fn':'w-attempt'}]");
+  s = sn_add(move s,",'wOpFile':['&',{'o':{'!path':{'s':[1,4096]},'?reason':{'s':[0,500]},'~reasonI18n':'wire','!action':['write','delete'],'!result':'@wResults','~merged':'true','~writtenSha':'hex64','~writtenKind':['file','exec']},'need':{'reasonI18n':'reason'}},{'by':'result','of':{'skipped':{'o':{'~skip':['same','conflict']}}},'else':{'o':{'-skip':'any'}}}]");
+  s = sn_add(move s,",'wApplyOp':['&',['|',{'o':{'!error':{'s':[1,4000]}}},{'o':{'-errorI18n':'any'}}],{'o':{'!id':'uuid','!kind':['apply','undo'],'!attemptId':'uuid','!stage':'@wStages','!startedAt':'ts','!files':{'a':'@wOpFile','max':'@wFiles'},'~skipConflicts':'true','~by':['main','user'],'~beforeCheckpoint':'uuid','~afterCheckpoint':'uuid','~undoOf':'uuid','~error':{'s':[0,4000]},'~errorI18n':'wire','~completedAt':'ts'}}]");
+  s = sn_add(move s,",'wWriteBody':{'o':{'!root':'@wPath','!git':'bool','!scopeRel':{'s':[0,4096]},'!startRel':{'s':[0,4096]},'!attemptsRequested':{'n':[1,'@wAttempts']},'!attempts':{'a':'@wCandidate','min':1,'max':'@wAttempts','uniq':'id'},'~undoExpiredAt':'ts','~baseCheckpoint':'uuid','?ops':{'a':'@wApplyOp'},'?outcome':{'by':'kind','of':{'applied':{'o':{'!attemptId':'uuid','!opId':'uuid','!at':'ts','~by':['main','user']}},'discarded':{'o':{'!at':'ts'}}}}}}");
+  s = sn_add(move s,",'wWrite':['&','@wWriteBody',{'o':{'?ops':{'a':'any','tail':'@wOps'}},'fn':'w-write'}]");
+  s = sn_add(move s,",'wCandidate':['|',['&',{'o':{'!files':{'a':'any','min':'@wFiles','max':'@wFiles'}}},'@wAttempt',{'o':{},'fn':'w-full'}],['&','@wAttempt',{'o':{},'fn':'w-restore'}]]");
+  s = sn_add(move s,",'wActivity':{'a':{'o':{'!id':{'s':[1,200]},'!kind':'@wKinds','!tool':{'s':[0,200]},'!state':'@wStates','!at':'ts','~target':{'s':[1],'clip':'@wTargetMax'},'~exitCode':'int','~outputTail':{'s':[1],'clip':'@wTailMax','end':1},'~outputTruncated':'true'},'only':1,'fn':'w-edge'},'drop':1,'filled':1,'head':'@wActivityMax'}");
+  s = sn_add(move s,",'wSummary':{'o':{'!total':{'n':[1]},'!read':'count','!search':'count','!list':'count','!command':'count','!web':'count','!edit':'count','!other':'count','!failed':'count','!unconfirmed':'count','~capped':'true'}}");
+  s = sn_add(move s,",'wDelivery':{'o':{'!attempts':{'a':{'o':{'!via':['steer','turn'],'!turnId':'str','!at':'str','!state':['accepted','refused','unknown'],'?extra':['correction','apply']}},'drop':1,'tail':20}},'only':1}");
+  s = sn_add(move s,",'wHandoffs':{'a':{'o':{'!from':{'s':[0,300]},'!to':{'s':[0,300]},'!reason':{'s':[0,500]},'~cause':['usage-limit','overloaded'],'~id':'uuid','~at':'ts'},'only':1},'drop':1,'filled':1}");
+  s = sn_add(move s,",'wMainApply':{'o':{'!attempt':{'n':[1,'@wAttempts']},'!at':'ts','!state':['scheduled','done','conflict','stale','failed','partial'],'?detail':{'s':[0,4000]},'-allowParent':'any','~conflicts':{'n':[1]}}}");
+  s = sn_add(move s,",'wBase':{'o':{'!id':'uuid','!turnId':'uuid','!directory':'@wPath','!task':{'s':[1,20000]},'!status':'@wStatus','!createdAt':'ts','!mode':['command','write','research','generate','check'],'~completedAt':'ts','~budgetId':'uuid','~result':{'s':[0,70000]},'~resultTruncated':'true','~error':{'s':[0,4000]},'~errorI18n':'wire','~partialResult':{'s':[1,20000]},'~activity':'@wActivity','~activitySummary':'@wSummary','~toolFailures':'@wFailures','~usage':'@wUsage','~engineModels':'@wModels','~costUsd':'finite','~deliveredTurnId':'uuid','~correctedAt':'ts','~correctionDeliveredTurnId':'uuid','-hasResult':'any','~archived':{'o':{'~at':'ts','~result':'true','~partialResult':'true','~activity':'true','~task':'true'},'only':1},'~leftover':{'s':[1,500]},'~origin':['tool','direct'],'~deadlineAt':'ts','~restartNotice':'true','~deliveryCanceled':'true','~interruption':['app-exit'],'~restartQueued':'true','~unknownReason':{'s':[0,1000]},'~unknownReasonI18n':'wire','~unknownProcess':['alive','gone','unchecked'],'~resultFileError':{'s':[0,1000]},'~attempt':{'n':[1,1000]},'~retryOf':'uuid','~stopReason':['user','timeout','delete','closing'],'~followupOf':'text','~followupCount':{'n':[1,'@wFollowup']},'~deliveryWait':'true','~delivery':'@wDelivery','-progress':'any'},'need':{'errorI18n':'error','unknownReasonI18n':'unknownReason'}}");
+  s = sn_add(move s,",'wCommand':{'o':{'?engine':[],'?model':[],'!command':{'s':[1,8000]},'!timeoutMinutes':{'n':[1,180]},'-role':'any','-policySource':'any','-effort':'any','-speed':'any','-fallback':'any','-fallbackI18n':'any','-startChoice':'any','-handoffs':'any','-direct':'any','-resolved':'any','-requested':'any','-priorUsage':'any','-worker':'any','-account':'any','-applyReview':'any','-mainApply':'any','~supervisor':{'o':{'!pid':'positive','~startedAt':{'s':[0,100]},'~supervisorPid':'positive'},'only':1},'~description':{'s':[0,200]},'~exitCode':['|','null','whole'],'~outputFile':'@wPath','~outputTruncated':'true','~outputFileError':{'s':[0,1000]},'~outputFileErrorI18n':'wire'},'need':{'outputFileErrorI18n':'outputFileError'}}");
+  s = sn_add(move s,",'wEngine':{'o':{'!engine':{'s':[1,40]},'!model':'model','~role':'@wRoles','~policySource':['app','global','project','session'],'~effort':{'s':[1,24]},'~speed':{'s':[1,24]},'~fallback':{'s':[0,2000]},'~fallbackI18n':'wire','~startChoice':'@wStartChoice','~handoffs':'@wHandoffs','~direct':'@wDirectRequest','~requested':'@wRequestedInput','~resolved':{'o':{'!by':['target','role','mode-role','auto','setting'],'~filled':{'a':{'s':[1,40]},'drop':1,'filled':1,'head':8}},'only':1},'~account':'@wAccount','-command':'any','-description':'any','-exitCode':'any','-outputFile':'any','-outputTruncated':'any','-outputFileError':'any','-outputFileErrorI18n':'any','-supervisor':'any'},'need':{'fallbackI18n':'fallback'}}");
+  s = sn_add(move s,",'wNonCommand':['&','@wEngine',{'by':'origin','of':{'direct':{'o':{'-requested':'any'}}},'else':'any'},{'by':'mode','of':{'write':{'o':{'!write':'@wWrite','~timeoutMinutes':{'n':[1,'@wWriteTimeout']},'~applyReview':['main','canceled'],'~mainApply':'@wMainApply','-priorUsage':'any','-worker':'any'}}},'else':{'o':{'-applyReview':'any','-mainApply':'any','~worker':{'o':{'!pid':'positive','~startedAt':{'s':[0,100]}},'only':1},'~priorUsage':'@wPrior','~timeoutMinutes':{'n':[1,'@wTimeout']},'-write':'any'}}}]");
+  s = sn_add(move s,",'wRow':['&','@wBase',{'by':'status','of':{'unknown':{'o':{'~unknownReleasedAt':'ts'}}},'else':{'o':{'-unknownReleasedAt':'any'}}},{'by':'mode','of':{'command':'@wCommand'},'else':'@wNonCommand'},{'o':{},'fn':'w-row'}]");
+  s = sn_add(move s,",'wBootList':['&','@wDelegations',{'o':{},'fn':'w-boot-list'}]");
+  s = sn_add(move s,",'wDelegations':{'o':{'!refs':'any','!rows':['|',{'a':'@wRow','drop':1},'any']},'fn':'w-list'}");
+  s = sn_add(move s,",'wMcp':{'o':{'!serverId':{'s':[1,200]},'!label':{'s':[1,200]},'!slug':{'s':[1,64]},'!tool':{'s':[1,300]},'!fingerprint':{'s':[1,64]},'!revision':'count','?title':{'s':[0,500]},'?input':{'s':[0,8192]},'?readOnly':'bool','?changed':'true','?remember':'true'}}");
+  s = sn_add(move s,",'wApp':{'o':{'!action':{'s':[1,200]},'!title':{'s':[1,500]},'?targets':{'a':{'s':[0,500]},'max':50},'?change':{'o':{'!from':{'s':[0,2000]},'!to':{'s':[0,2000]}}},'?undo':{'s':[0,1000]},'?irreversible':'bool','?external':'bool'}}");
+  s = sn_add(move s,",'wFill':{'o':{'!part':['login','code','profile'],'!kinds':{'a':'@wProfiles','max':'@wProfileCount'},'!count':{'n':[0,'@wFillFields']},'?section':'@wSections','?index':{'n':[1,'@wFillProfiles']}},'fn':'w-unique'}");
+  s = sn_add(move s,",'wBrowser':{'o':{'!risks':{'a':'@wRisks','min':1,'max':'@wRiskCount'},'!op':'@wBrowserOps','?fill':'@wFill','!origin':{'s':[0,300]},'!url':{'s':[0,4096]},'?target':{'o':{'!role':{'s':[0,200]},'!name':{'s':[0,500]}}},'?destination':{'s':[0,4096]},'?text':{'s':[0,500]},'?dialog':{'s':[0,1000]},'?image':{'o':{'!id':{'s':[0,200]},'!width':'finite','!height':'finite'}},'?rect':{'o':{'!x':'finite','!y':'finite','!width':'finite','!height':'finite'}},'?remember':'true','?files':{'a':{'o':{'!name':{'s':[0,200]},'!size':['|',[0],'positive']}},'max':5}}}");
+  s = sn_add(move s,",'wQuestions':{'a':{'o':{'!question':{'s':[0,2000],'trim':1},'!header':{'s':[0,60]},'!multiSelect':'bool','!options':{'a':{'o':{'!label':{'s':[0,200],'trim':1},'!description':{'s':[0,1000]}}},'min':2,'max':4}}},'min':1,'max':4,'uniq':'question'}");
+  s = sn_add(move s,",'wQuestion':{'o':{'!questions':'@wQuestions','?answers':{'m':{'s':[0,4000],'trim':1}}},'fn':'w-answers'}");
+  s = sn_add(move s,",'wField':['&',{'o':{'!name':{'s':[1,200]},'?label':{'s':[0,500]},'?description':['|',{'s':[0,'@wText']},'null','false',[0]],'?required':'any'}},{'by':'type','of':{'boolean':{'o':{'?default':'bool'}},'number':{'o':{'?minimum':'finite','?maximum':'finite','?default':'finite'}},'integer':{'o':{'?minimum':'whole','?maximum':'whole','?default':'whole'}},'select':{'o':{'!options':{'a':{'o':{'!value':{'s':[0,500]},'!label':{'s':[0,500]}}},'min':1,'max':'@wOptions','uniq':'value'},'?default':'str'}},'multiselect':{'o':{'!options':{'a':{'o':{'!value':{'s':[0,500]},'!label':{'s':[0,500]}}},'min':1,'max':'@wOptions','uniq':'value'},'?minItems':'count','?maxItems':'count','?default':{'a':'str'}}}},'else':{'o':{'?default':{'s':[0,'@wText']},'?format':['|',['email','date','date-time',''],'null','false',[0]],'?minLength':'count','?maxLength':'count'}}},{'o':{},'fn':'w-field'}]");
+  s = sn_add(move s,",'wElicitation':['&',{'o':{'!serverName':{'s':[1,200]},'!message':{'s':[0,'@wText']}}},{'by':'mode','of':{'form':{'o':{'!fields':{'a':'@wField','max':'@wFields'}}},'url':{'o':{'!url':{'s':[1,4096]},'!elicitationId':{'s':[0,500]}}},'unsupported':'any'}}]");
+  s = sn_add(move s,",'wElicitApproval':{'o':{'!elicitation':'@wElicitation','?action':['accept','decline','cancel'],'?content':'obj'},'fn':'w-content'}");
+  s = sn_add(move s,",'wApproval':['&',{'o':{'!id':'uuid','!attemptId':'uuid','?itemId':{'s':[0,200]},'!cwd':'abs','!status':['accepted','declined','expired'],'!createdAt':'ts','?resolvedAt':'ts','?command':'str','?reason':'str','?details':'str'}},{'by':'kind','of':{'command':'any','file-change':'any','browser-origin':{'o':{'!origin':{'s':[1,300]},'?url':{'s':[0,4096]},'?scope':'@wScopes'}},'browser-handoff':{'o':{'!tabId':{'s':[1,200]},'?url':{'s':[0,4096]}}},'browser-action':{'o':{'!tabId':{'s':[1,200]},'!browserAction':'@wBrowser','?scope':['once','project']}},'mcp-tool':{'o':{'!mcp':'@wMcp'}},'app-action':{'o':{'!appAction':'@wApp'}},'question':'@wQuestion','elicitation':'@wElicitApproval'}}]");
+  s = sn_add(move s,",'wSteer':['&',{'o':{'!id':'uuid','!text':{'s':[0,50000]},'!createdAt':'ts','!status':'@wSteerStatus'}},['|',{'o':{'?delivery':[],'?attachments':{'a':'@attachment','max':'@wAttachmentMax','uniq':'id','fold':1,'min':1}}},{'o':{'!delivery':{'a':'uuid','min':1,'max':1000},'!text':{'s':[0,0]},'?attachments':[]}}]]");
+  s = sn_add(move s,",'wExecution':{'o':{'!engine':'@wExecutionEngines','!model':'str','!projectPath':'abs','!approvalPolicy':['on-request'],'!sandbox':['read-only','none','workspace-write','full-access'],'?approval':['ask','workspace','full'],'?folders':{'a':['&','@path','nonul'],'max':'@wFolders'},'?effort':['|','null',{'s':[1,40]}]}}");
+  s = sn_add(move s,",'wCoordination':{'o':{'~dispatch':['pending','sent'],'~dispatchedAt':'ts','~interruption':['app-exit'],'~unknownResolvedAt':'ts'}}");
+  // Check the tResult costUsd alternatives first because sh_clear discards edits for the entire turn on failure.
+  s = sn_add(move s,",'wTurnPlain':'@wTurn'");
+  // A failed amount alternative in tResult also clears earlier edit markers on the same object.
+  // Separate result fields from the amount hook and apply them after activity to preserve prior request and memory edits.
+  s = sn_add(move s,",'wTurn':['&',{'o':{'!id':'uuid','?attemptId':'uuid','?engineTurnId':'uuid','!status':'@wTerminalStates','!prompt':'str','!reply':'str','!progress':'str','!createdAt':'ts','!completedAt':'ts','?error':'str','?attachments':'@wAttachments','?resultFiles':{'a':{'o':{'!path':'abs','!source':['changed','mentioned']}},'max':100},'?steers':'@wSteers','?merged':{'a':{'o':{'!id':'uuid','!text':{'s':[0,50000]},'!createdAt':'ts','?attachmentIds':{'a':'uuid','max':'@wAttachmentMax'}}},'min':2,'max':1000},'!usage':'@wUsage','?execution':'@wExecution','~generated':'@tGenerated','~asyncQuestions':'@tQuestions','~evidence':'@tEvidence','~chatRefs':'@tRefs'}},'@tAppFields','@mFields',{'o':{'~progressI18n':'wire','~errorI18n':'wire','?approvals':{'a':'@wApproval'},'~activity':'@tActivityRows','~activityDropped':'count'}},'@tResultFields',{'o':{},'fn':'w-cost'},{'o':{'~checkpoint':'@tCheckpoint','~browser':'@tBrowser','~copiedFrom':'@tCopied','~imported':'@tImported'}},'@wCoordination']");
+  s = sn_add(move s,",'wOutcome':{'o':{'!sessionId':'uuid','?threadId':['|','uuid','thread'],'!turn':'@wTurn','~costTotalUsd':'finite'},'need':{'costTotalUsd':'threadId'},'fn':'w-outcome'}");
+  s = sn_add(move s,",'wGithubPrId':{'o':{'!host':'str','!baseRepo':'str','!number':'num'},'fn':'w-pr'}");
+  s = sn_add(move s,",'wGithubPrCreateId':{'o':{'!host':'str','!baseRepo':'str','!headRepo':'str','!headBranch':'str'},'fn':'w-create'}");
+  s = sn_add(move s,",'wDelegationText':{'o':{'~activity':'@wActivity'}}");
+  s = sn_add(move s,",'wCheckpointWrite':{'o':{'!write':'@wWrite'}}");
+  s = sn_add(move s,",'wEngineTerminal':{'o':{'?terminal':['|','@wTerminal','any']},'fn':'w-engine-terminal'}");
+  s = sn_add(move s,",'wSteers':{'a':'@wSteer'}");
+  s = sn_add(move s,",'wAttachments':{'a':'@attachment','max':'@wAttachmentMax','uniq':'id','fold':1}");
+  return move s;
+}
+
+// In sh_mark, 1 deletes the entry and 2 rewrites it to reflect child changes.
+fn w_is(ds: [u8], dt: [i64], d: i64, key: str, value: str) -> bool {
+  let v: i64 = sh_opt(ds,dt,d,key);
+  return sh_f(dt,v,0) == 4 && sh_is(sh_in(ds,dt,v),value);
+}
+fn w_drop(ds: [u8], dt: [i64], d: i64, key: str, inout st: Shape) -> () ensures len(st.mark) == len(old(st.mark)) {
+  let v: i64 = sh_has(ds,dt,st,d,key);
+  if v >= 0 { sh_mark(inout st,v,1); sh_mark(inout st,d,2); }
+}
+fn w_token(b: [u8]) -> bool {
+  for i in 0..len(b) {
+    if b[i] >= 97 && b[i] <= 122 { continue; }
+    if !sh_digit(b[i]) && b[i] != 45 && b[i] != 95 { return false; }
+  }
+  return true;
+}
+fn w_tokens(ds: [u8], dt: [i64], d: i64, strict: bool, inout st: Shape) -> bool ensures len(st.mark) == len(old(st.mark)) {
+  let e: i64 = sh_has(ds,dt,st,d,"effort");
+  let v: i64 = sh_has(ds,dt,st,d,"speed");
+  if e >= 0 && !w_token(sh_in(ds,dt,e)) {
+    if strict { return false; }
+    w_drop(ds,dt,d,"effort",inout st);
+  }
+  if v >= 0 && !w_token(sh_in(ds,dt,v)) {
+    if strict { return false; }
+    w_drop(ds,dt,d,"speed",inout st);
+  }
+  return true;
+}
+fn w_cost(ds: [u8], dt: [i64], d: i64, key: str, inout st: Shape) -> () ensures len(st.mark) == len(old(st.mark)) {
+  let v: i64 = sh_has(ds,dt,st,d,key);
+  let b: ref [u8] = sh_raw(ds,dt,v);
+  if len(b) > 0 && b[0] == 45 { w_drop(ds,dt,d,key,inout st); }
+}
+// Default wireKo messages from src/shared/i18n/wire-work.ts.
+fn w_block(ds: [u8], dt: [i64], d: i64, reason: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if reason == 0 {
+    w_drop(ds,dt,d,"filesError",inout st);
+    w_drop(ds,dt,d,"filesErrorI18n",inout st);
+    sh_more(inout st,d,string_from("\"filesError\":\"파일 확인 실패 까닭을 읽지 못했습니다. 적용할 수 없습니다.\",\"filesErrorI18n\":{\"key\":\"wireWork.deleg.capture.filesErrorUnreadable\"}"));
+    return;
+  }
+  w_drop(ds,dt,d,"blocked",inout st);
+  w_drop(ds,dt,d,"blockedI18n",inout st);
+  if reason == 1 {
+    sh_more(inout st,d,string_from("\"blocked\":\"적용 막힘 까닭을 읽지 못했습니다. 적용할 수 없습니다.\",\"blockedI18n\":{\"key\":\"wireWork.deleg.capture.blockedUnreadable\"}"));
+  } else {
+    sh_more(inout st,d,string_from("\"blocked\":\"저장된 기록에서 막힘 까닭이 빠져 있어 적용할 수 없습니다. 확인하지 못한 경로나 작업 폴더 밖 변경이 있습니다.\",\"blockedI18n\":{\"key\":\"wireWork.deleg.capture.blockedRestored\"}"));
+  }
+}
+fn w_attempt(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let e: i64 = sh_opt(ds,dt,d,"filesError");
+  let b: i64 = sh_opt(ds,dt,d,"blocked");
+  if e >= 0 && !sh_basic(2,ds,dt,e) { w_block(ds,dt,d,0,inout st); }
+  if b >= 0 && !sh_basic(2,ds,dt,b) { w_block(ds,dt,d,1,inout st); }
+  if sh_opt(ds,dt,d,"pid") >= 0 && sh_has(ds,dt,st,d,"pid") < 0 { w_drop(ds,dt,d,"pidStartedAt",inout st); }
+  w_cost(ds,dt,d,"costUsd",inout st);
+  return w_tokens(ds,dt,d,false,inout st);
+}
+fn w_scope(b: [u8], scope: [u8]) -> bool {
+  if len(b) < len(scope) || sh_absolute(b) { return false; }
+  if len(scope) > 0 {
+    let prefix: ref [u8] = subview(b,0,len(scope));
+    if !sh_eq(prefix,scope) { return false; }
+    if len(b) > len(scope) && b[len(scope)] != 47 { return false; }
+  }
+  let mut start: i64 = 0;
+  for i in 0..len(b)+1 invariant 0 <= start && start <= i {
+    if i < len(b) {
+      if b[i] == 0 { return false; }
+      if b[i] == 92 {
+        if i+1 < len(b) && b[i+1] == 92 { return false; }
+        if i+6 <= len(b) {
+          let escape: ref [u8] = subview(b,i,i+6);
+          if sh_is(escape,"\\u0000") { return false; }
+        }
+      }
+      if b[i] != 47 { continue; }
+    }
+    if i <= start || i > len(b) { return false; }
+    let part: ref [u8] = subview(b,start,i);
+    if sh_is(part,".") || sh_is(part,"..") || sh_same(part,str_bytes(".git"),true) { return false; }
+    start = i+1;
+  }
+  return true;
+}
+fn w_restore(ds: [u8], dt: [i64], d: i64, full: bool, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let files: i64 = sh_has(ds,dt,st,d,"files");
+  if files < 0 || sh_opt(ds,dt,d,"blocked") >= 0 { return; }
+  if w_is(ds,dt,d,"status","preparing") || w_is(ds,dt,d,"status","running") { return; }
+  let parent: i64 = sh_f(dt,sh_f(dt,d,4),4);
+  let outcome: i64 = sh_opt(ds,dt,parent,"outcome");
+  if w_is(ds,dt,outcome,"kind","applied") && sh_eq(sh_raw(ds,dt,sh_opt(ds,dt,outcome,"attemptId")),sh_raw(ds,dt,sh_opt(ds,dt,d,"id"))) { return; }
+  if full { w_block(ds,dt,d,2,inout st); return; }
+  let scope: ref [u8] = sh_in(ds,dt,sh_opt(ds,dt,parent,"scopeRel"));
+  let end: i64 = sh_stop(dt,files);
+  let mut j: i64 = sh_first(dt,files);
+  while j < end invariant 0 <= j && end <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases end-j {
+    if w_is(ds,dt,j,"kind","unknown") || !w_scope(sh_in(ds,dt,sh_opt(ds,dt,j,"path")),scope) {
+      w_block(ds,dt,d,2,inout st);
+      return;
+    }
+    j = sh_next(dt,j);
+  }
+}
+fn w_lookup(ds: [u8], dt: [i64], d: i64, key: str, id: i64, st: Shape) -> bool {
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  if d < 0 || d >= len(dt)/6 { return false; }
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_got(st,j) != 1 && sh_eq(sh_raw(ds,dt,sh_opt(ds,dt,j,key)),sh_raw(ds,dt,id)) { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+
+// Count excess entries marked by tail. Prioritize apply and outcome references after the last completed undo.
+fn w_last_undo(ds: [u8], dt: [i64], d: i64, st: Shape, all: bool) -> i64 {
+  if d < 0 || d >= len(dt)/6 { return -1; }
+  let end: i64 = sh_stop(dt,d);
+  let mut last: i64 = -1;
+  let mut j: i64 = sh_first(dt,d);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if all || sh_got(st,j) != 1 {
+      if w_is(ds,dt,j,"kind","undo") && w_is(ds,dt,j,"stage","done") { last = j; }
+    }
+    j = sh_next(dt,j);
+  }
+  return last;
+}
+fn w_write(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ensures len(st.mark) == len(old(st.mark)) {
+  let ops: i64 = sh_has(ds,dt,st,d,"ops");
+  let attempts: i64 = sh_has(ds,dt,st,d,"attempts");
+  let outcome: i64 = sh_has(ds,dt,st,d,"outcome");
+  let op: i64 = sh_opt(ds,dt,outcome,"opId");
+  let last: i64 = w_last_undo(ds,dt,ops,st,true);
+  let end: i64 = sh_stop(dt,ops);
+  let mut j: i64 = sh_first(dt,ops);
+  let mut excess: i64 = 0;
+  while j < end invariant 0 <= j && end <= len(dt)/6 && 0 <= excess && excess <= j && len(st.mark) == len(old(st.mark)) decreases end-j {
+    if sh_got(st,j) == 1 {
+      excess = excess+1;
+      sh_mark(inout st,j,2);
+    }
+    j = sh_next(dt,j);
+  }
+  for pass in 0..2 invariant 0 <= excess && end <= len(dt)/6 && -1 <= ops && ops < len(dt)/6 && len(st.mark) == len(old(st.mark)) {
+    j = sh_first(dt,ops);
+    while j < end && excess > 0 invariant 0 <= j && end <= len(dt)/6 && 0 <= excess && len(st.mark) == len(old(st.mark)) decreases end-j {
+      let needed: bool = sh_eq(sh_raw(ds,dt,sh_opt(ds,dt,j,"id")),sh_raw(ds,dt,op)) || (j > last && w_is(ds,dt,j,"kind","apply"));
+      if sh_got(st,j) != 1 && (pass == 1 || !needed) {
+        sh_mark(inout st,j,1);
+        excess = excess-1;
+      }
+      j = sh_next(dt,j);
+    }
+  }
+  j = sh_first(dt,ops);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_got(st,j) != 1 && !w_lookup(ds,dt,attempts,"id",sh_opt(ds,dt,j,"attemptId"),st) { return false; }
+    j = sh_next(dt,j);
+  }
+  return !w_is(ds,dt,outcome,"kind","applied") || w_lookup(ds,dt,ops,"id",op,st);
+}
+
+fn w_row(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  w_cost(ds,dt,d,"costUsd",inout st);
+  let a: i64 = sh_has(ds,dt,st,d,"archived");
+  if a >= 0 && sh_has(ds,dt,st,a,"at") < 0 {
+    let stamp: String = sh_push(string_from("\"at\":"),sh_raw(ds,dt,sh_opt(ds,dt,d,"createdAt")));
+    sh_more(inout st,a,move stamp);
+    sh_mark(inout st,d,2);
+  }
+  return w_tokens(ds,dt,d,false,inout st);
+}
+fn w_written(ds: [u8], dt: [i64], d: i64) -> bool {
+  if d < 0 || d >= len(dt)/6 { return false; }
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if w_is(ds,dt,j,"result","written") || w_is(ds,dt,j,"result","deleted") { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+fn w_kept_write(ds: [u8], dt: [i64], d: i64, st: Shape) -> bool {
+  if sh_has(ds,dt,st,d,"outcome") < 0 { return true; }
+  if sh_has(ds,dt,st,d,"undoExpiredAt") < 0 {
+    let list: i64 = sh_has(ds,dt,st,d,"attempts");
+    let end: i64 = sh_stop(dt,list);
+    let mut j: i64 = sh_first(dt,list);
+    while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+      if sh_has(ds,dt,st,j,"place") >= 0 || sh_has(ds,dt,st,j,"startCheckpoint") >= 0 || sh_has(ds,dt,st,j,"afterCheckpoint") >= 0 { return true; }
+      j = sh_next(dt,j);
+    }
+  }
+  let ops: i64 = sh_has(ds,dt,st,d,"ops");
+  let last: i64 = w_last_undo(ds,dt,ops,st,false);
+  let stop: i64 = sh_stop(dt,ops);
+  let mut i: i64 = sh_first(dt,ops);
+  while i < stop invariant 0 <= i && stop <= len(dt)/6 decreases stop-i {
+    if i > last && sh_got(st,i) != 1 && w_is(ds,dt,i,"kind","apply") {
+      if w_written(ds,dt,sh_opt(ds,dt,i,"files")) { return true; }
+    }
+    i = sh_next(dt,i);
+  }
+  return false;
+}
+fn w_contains(ds: [u8], dt: [i64], d: i64, id: i64, stop: i64) -> bool {
+  if sh_f(dt,d,0) != 5 || d < 0 || d >= len(dt)/6 { return false; }
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < end && j < stop invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_eq(sh_raw(ds,dt,j),sh_raw(ds,dt,id)) { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+fn w_first_wait(ds: [u8], dt: [i64], d: i64, st: Shape) -> i64 ensures 0 <= result && result <= len(dt)/6 {
+  if d < 0 || d >= len(dt)/6 { return 0; }
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_got(st,j) != 1 && sh_has(ds,dt,st,j,"deliveryWait") >= 0 { return j; }
+    j = sh_next(dt,j);
+  }
+  return end;
+}
+fn w_keep(ds: [u8], dt: [i64], d: i64, rows: i64, refs: i64, first: i64, st: Shape) -> bool {
+  if w_is(ds,dt,d,"status","running") { return true; }
+  let id: i64 = sh_opt(ds,dt,d,"id");
+  if w_contains(ds,dt,refs,id,sh_stop(dt,refs)) { return true; }
+  if w_is(ds,dt,d,"mode","write") && w_kept_write(ds,dt,sh_opt(ds,dt,d,"write"),st) { return true; }
+  let end: i64 = sh_stop(dt,rows);
+  if first < 0 { return false; }
+  let mut j: i64 = first;
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_got(st,j) != 1 && sh_has(ds,dt,st,j,"deliveryWait") >= 0 {
+      if sh_eq(sh_raw(ds,dt,sh_opt(ds,dt,j,"id")),sh_raw(ds,dt,id)) { return true; }
+    }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+// note uses JSON Lines. Insert raw JSON values to preserve quotes and line breaks.
+fn w_note(ds: [u8], dt: [i64], d: i64, file: bool, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if !sh_basic(2,ds,dt,d) { return; }
+  let mut prefix: str = "{\"droppedWriteId\":";
+  if file { prefix = "{\"staleOutputFile\":"; }
+  let line: String = sh_push(string_from(prefix),sh_raw(ds,dt,d));
+  st.note = sn_add(move st.note,line);
+  st.note = sn_add(move st.note,"}\n");
+}
+// Keep original keys and attempt counts for recovery review only, in the same order as the cleaned rows.
+fn w_review_note(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let mut line: String = string_from("{\"keys\":[");
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < end-1 invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if j != sh_first(dt,d) { line = sn_add(move line,","); }
+    line = sh_push(move line,sh_raw(ds,dt,j));
+    j = sh_next(dt,j+1);
+  }
+  line = sn_add(move line,"]");
+  let attempts: i64 = sh_opt(ds,dt,sh_opt(ds,dt,d,"delivery"),"attempts");
+  if sh_f(dt,attempts,0) == 5 {
+    line = sn_add(move line,",\"originalCount\":");
+    if len(line)+20 <= 549755813888 { line = string_push_int(move line,w_count(dt,attempts)); }
+  }
+  st.note = sn_add(move st.note,line);
+  st.note = sn_add(move st.note,"}\n");
+}
+
+fn w_list(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let rows: i64 = sh_has(ds,dt,st,d,"rows");
+  let refs: i64 = sh_has(ds,dt,st,d,"refs");
+  if sh_f(dt,rows,0) != 5 {
+    sh_put(inout st,rows,string_from("[]"));
+    sh_mark(inout st,d,2);
+    return true;
+  }
+  let end: i64 = sh_stop(dt,rows);
+  let mut j: i64 = sh_first(dt,rows);
+  let first: i64 = w_first_wait(ds,dt,rows,st);
+  let mut count: i64 = 0;
+  while j < end invariant 0 <= j && end <= len(dt)/6 && 0 <= count && count <= j && len(st.mark) == len(old(st.mark)) decreases end-j {
+    if sh_got(st,j) == 1 {
+      if sh_f(dt,j,0) == 6 && w_is(ds,dt,j,"mode","write") { w_note(ds,dt,sh_opt(ds,dt,j,"id"),false,inout st); }
+    } else if !w_keep(ds,dt,j,rows,refs,first,st) { count = count+1; }
+    j = sh_next(dt,j);
+  }
+  j = sh_first(dt,rows);
+  while j < end && count > 50 invariant 0 <= j && end <= len(dt)/6 && 0 <= count && len(st.mark) == len(old(st.mark)) decreases end-j {
+    if sh_got(st,j) != 1 && !w_keep(ds,dt,j,rows,refs,first,st) {
+      if w_is(ds,dt,j,"mode","command") {
+        let file: i64 = sh_has(ds,dt,st,j,"outputFile");
+        w_note(ds,dt,file,true,inout st);
+      }
+      sh_mark(inout st,j,1);
+      sh_mark(inout st,rows,2);
+      sh_mark(inout st,d,2);
+      count = count-1;
+    }
+    j = sh_next(dt,j);
+  }
+  return true;
+}
+
+// Pass only retained delegations to the bridge. Omit the conversation's delegations field when empty.
+fn w_boot_list(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let rows: i64 = sh_opt(ds,dt,d,"rows");
+  if sh_f(dt,rows,0) != 5 { sh_put(inout st,d,string_from("{}")); return true; }
+  let end: i64 = sh_stop(dt,rows);
+  let review: bool = w_is(ds,dt,d,"review","yes");
+  let mut present: bool = false;
+  let mut j: i64 = sh_first(dt,rows);
+  while j < end invariant 0 <= j && end <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases end-j {
+    if sh_got(st,j) != 1 {
+      present = true;
+      if review { w_review_note(ds,dt,j,inout st); }
+      else { break; }
+    }
+    j = sh_next(dt,j);
+  }
+  if present {
+    let body: String = sh_emit(ds,dt,st,rows,string_from("{\"delegations\":"),200);
+    sh_put(inout st,d,sn_add(move body,"}"));
+  } else { sh_put(inout st,d,string_from("{}")); }
+  return true;
+}
+
+fn w_unique(ds: [u8], dt: [i64], d: i64, options: i64, st: Shape) -> bool {
+  if d < 0 || d >= len(dt)/6 { return false; }
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if w_contains(ds,dt,d,j,j) { return false; }
+    if options >= 0 && !w_lookup(ds,dt,options,"value",j,st) { return false; }
+    j = sh_next(dt,j);
+  }
+  return true;
+}
+fn w_count(dt: [i64], d: i64) -> i64 ensures 0 <= result && result <= len(dt)/6 {
+  if d < 0 || d >= len(dt)/6 { return 0; }
+  let end: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  let mut n: i64 = 0;
+  while j < end invariant 0 <= j && j <= len(dt)/6 && end <= len(dt)/6 && 0 <= n && n <= j decreases end-j {
+    n = n+1;
+    j = sh_next(dt,j);
+  }
+  return n;
+}
+fn w_answers(ds: [u8], dt: [i64], d: i64, st: Shape) -> bool {
+  let answers: i64 = sh_opt(ds,dt,d,"answers");
+  if answers < 0 { return true; }
+  let list: i64 = sh_opt(ds,dt,d,"questions");
+  if w_count(dt,answers) != 2*w_count(dt,list) { return false; }
+  let end: i64 = sh_stop(dt,list);
+  let mut j: i64 = sh_first(dt,list);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if sh_member(ds,dt,st,answers,sh_in(ds,dt,sh_opt(ds,dt,j,"question"))) < 0 { return false; }
+    j = sh_next(dt,j);
+  }
+  return true;
+}
+fn w_name(b: [u8]) -> bool {
+  if sh_is(b,"__proto__") || sh_is(b,"constructor") || sh_is(b,"prototype") { return false; }
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i decreases len(b)-i {
+    if b[i] == 127 || b[i] < 32 { return false; }
+    if b[i] == 92 {
+      if i >= len(b)-1 { return false; }
+      if b[i+1] != 92 && b[i+1] != 34 && b[i+1] != 47 { return false; }
+      i = i+2;
+    } else { i = i+1; }
+  }
+  return true;
+}
+fn w_field(ds: [u8], dt: [i64], d: i64, st: Shape) -> bool {
+  if !w_name(sh_in(ds,dt,sh_opt(ds,dt,d,"name"))) { return false; }
+  let v: i64 = sh_opt(ds,dt,d,"default");
+  if v < 0 { return true; }
+  if w_is(ds,dt,d,"type","select") { return w_lookup(ds,dt,sh_opt(ds,dt,d,"options"),"value",v,st); }
+  if w_is(ds,dt,d,"type","multiselect") { return w_unique(ds,dt,v,sh_opt(ds,dt,d,"options"),st); }
+  return true;
+}
+fn w_bounds(ds: [u8], dt: [i64], d: i64, n: i64, low: str, high: str) -> bool {
+  let lo: ShInt = sh_integer(sh_raw(ds,dt,sh_opt(ds,dt,d,low)));
+  let hi: ShInt = sh_integer(sh_raw(ds,dt,sh_opt(ds,dt,d,high)));
+  return (!lo.ok || n >= lo.v) && (!hi.ok || n <= hi.v);
+}
+// Significant digits and decimal exponent of a JSON.stringify number. Avoid rounding decimal or exponential forms to integers.
+struct WDecimal { sign: i64, power: i64, digits: i64 }
+fn w_decimal(b: [u8]) -> WDecimal {
+  let mut sign: i64 = 1;
+  let mut point: bool = false;
+  let mut exponent: bool = false;
+  let mut exp: i64 = 0;
+  let mut dir: i64 = 1;
+  let mut scale: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut count: i64 = 0;
+  if len(b) > 40 { return WDecimal { sign: 0, power: 0, digits: 0 }; }
+  for i in 0..len(b) invariant -1 <= dir && dir <= 1 && 0 <= exp && exp <= 10000 && -i <= scale && scale <= i && 0 <= count && count <= 17 && 0 <= digits && digits <= 999999999999999999 && len(b) <= 40 {
+    let c: i64 = b[i];
+    if c == 45 { if exponent { dir = -1; } else { sign = -1; } }
+    if c == 46 { point = true; }
+    if c == 101 || c == 69 { exponent = true; }
+    if !sh_digit(c) { continue; }
+    if exponent {
+      if exp < 1000 { exp = exp*10+(c-48); }
+      continue;
+    }
+    if !point && (digits > 0 || c != 48) { scale = scale+1; }
+    if point && digits == 0 && c == 48 { scale = scale-1; }
+    if count < 17 && digits < 100000000000000000 && (digits > 0 || c != 48) {
+      digits = digits*10+(c-48);
+      count = count+1;
+    }
+  }
+  if digits == 0 { sign = 0; }
+  for j in count..17 invariant 0 <= digits && digits <= 999999999999999999 {
+    if digits < 100000000000000000 { digits = digits*10; }
+  }
+  return WDecimal { sign: sign, power: scale+dir*exp, digits: digits };
+}
+fn w_less(a: [u8], b: [u8]) -> bool {
+  let x: WDecimal = w_decimal(a);
+  let y: WDecimal = w_decimal(b);
+  if x.sign != y.sign { return x.sign < y.sign; }
+  if x.power != y.power { return (x.power < y.power) == (x.sign > 0); }
+  if x.digits == y.digits { return false; }
+  return (x.digits < y.digits) == (x.sign > 0);
+}
+fn w_date(b: [u8], time: bool) -> bool {
+  let n: i64 = len(b);
+  if n < 10 || b[4] != 45 || b[7] != 45 { return false; }
+  let hi: i64 = sh_two(b,0);
+  let lo: i64 = sh_two(b,2);
+  let m: i64 = sh_two(b,5);
+  let day: i64 = sh_two(b,8);
+  if hi < 0 || lo < 0 || m < 1 || m > 12 || day < 1 { return false; }
+  let mut limit: i64 = 31;
+  if m == 4 || m == 6 || m == 9 || m == 11 { limit = 30; }
+  if m == 2 {
+    limit = 28;
+    if lo % 4 == 0 && (lo != 0 || hi % 4 == 0) { limit = 29; }
+  }
+  if day > limit { return false; }
+  if !time { return n == 10; }
+  if n < 20 || (b[10] != 84 && b[10] != 116) || b[13] != 58 || b[16] != 58 { return false; }
+  let h: i64 = sh_two(b,11);
+  let mm: i64 = sh_two(b,14);
+  let sec: i64 = sh_two(b,17);
+  if h < 0 || h > 23 || mm < 0 || mm > 59 || sec < 0 || sec > 59 { return false; }
+  let mut p: i64 = 19;
+  if b[p] == 46 {
+    p = 20;
+    while p < n && sh_digit(b[p]) invariant 20 <= p && p <= n && n == len(b) decreases n-p { p = p+1; }
+    if p == 20 { return false; }
+  }
+  if p >= n { return false; }
+  if b[p] == 90 || b[p] == 122 { return p+1 == n; }
+  if p+6 != n || (b[p] != 43 && b[p] != 45) || b[p+3] != 58 { return false; }
+  let oh: i64 = sh_two(b,p+1);
+  let om: i64 = sh_two(b,p+4);
+  return oh >= 0 && oh < 24 && om >= 0 && om < 60;
+}
+
+fn w_email(b: [u8]) -> bool {
+  let mut domain: bool = false;
+  let mut dot: bool = false;
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= i {
+    let c: i64 = b[i];
+    if !domain {
+      if c == 64 || c == 46 {
+        if start == i || i > 64 { return false; }
+        domain = c == 64;
+        start = i+1;
+      } else {
+        let atom: ref [u8] = subview(b,i,i+1);
+        if !sh_word(atom,"!#$%&'*+/=?^_`{|}~-",1,1,false) { return false; }
+      }
+    } else if c == 46 {
+      if i == start || i == 0 || b[i-1] == 45 { return false; }
+      dot = true;
+      start = i+1;
+    } else {
+      if i-start >= 63 || (!sh_alnum(c) && (i == start || c != 45)) { return false; }
+    }
+  }
+  return dot && start < len(b) && len(b) > 0 && b[len(b)-1] != 45;
+}
+fn w_points(b: [u8]) -> i64 {
+  let mut i: i64 = 0;
+  let mut n: i64 = 0;
+  while i < len(b) invariant 0 <= i && 0 <= n && n <= i decreases len(b)-i {
+    let c: i64 = b[i];
+    if c < 128 || c >= 192 { n = n+1; }
+    if c == 92 && i < len(b)-1 {
+      if b[i+1] == 117 { i = i+6; } else { i = i+2; }
+    } else { i = i+1; }
+  }
+  return n;
+}
+fn w_truth(ds: [u8], dt: [i64], d: i64) -> bool ! alloc {
+  if d < 0 || sh_f(dt,d,0) == 0 || sh_f(dt,d,0) == 1 { return false; }
+  if sh_is(sh_raw(ds,dt,d),"0") { return false; }
+  return !sh_basic(2,ds,dt,d) || len(sh_in(ds,dt,d)) != 0;
+}
+fn w_value(ds: [u8], dt: [i64], d: i64, v: i64, st: Shape) -> bool ! alloc {
+  let k: i64 = sh_f(dt,v,0);
+  if v < 0 || k == 0 || (k == 5 && w_count(dt,v) == 0) || (k == 4 && len(sh_in(ds,dt,v)) == 0) {
+    return !w_truth(ds,dt,sh_opt(ds,dt,d,"required"));
+  }
+  if w_is(ds,dt,d,"type","boolean") { return sh_basic(3,ds,dt,v); }
+  let integer: bool = w_is(ds,dt,d,"type","integer");
+  if integer || w_is(ds,dt,d,"type","number") {
+    if k != 3 || (integer && !sh_whole(sh_raw(ds,dt,v))) { return false; }
+    let lo: i64 = sh_opt(ds,dt,d,"minimum");
+    let hi: i64 = sh_opt(ds,dt,d,"maximum");
+    if lo >= 0 && w_less(sh_raw(ds,dt,v),sh_raw(ds,dt,lo)) { return false; }
+    return hi < 0 || !w_less(sh_raw(ds,dt,hi),sh_raw(ds,dt,v));
+  }
+  if w_is(ds,dt,d,"type","multiselect") {
+    if k != 5 || !w_bounds(ds,dt,d,w_count(dt,v),"minItems","maxItems") { return false; }
+    return w_unique(ds,dt,v,sh_opt(ds,dt,d,"options"),st);
+  }
+  if !sh_basic(2,ds,dt,v) { return false; }
+  if w_is(ds,dt,d,"type","select") { return w_lookup(ds,dt,sh_opt(ds,dt,d,"options"),"value",v,st); }
+  let b: ref [u8] = sh_in(ds,dt,v);
+  let n: i64 = w_points(b);
+  // sh_hook lacks the value table, so keep only the code point limit in sync with ELICITATION_TEXT in src/logic/elicitation.ts.
+  if n > 4000 || !w_bounds(ds,dt,d,n,"minLength","maxLength") { return false; }
+  if w_is(ds,dt,d,"format","email") { return w_email(b); }
+  if w_is(ds,dt,d,"format","date") { return w_date(b,false); }
+  if w_is(ds,dt,d,"format","date-time") { return w_date(b,true); }
+  return true;
+}
+fn w_content(ds: [u8], dt: [i64], d: i64, st: Shape) -> bool ! alloc {
+  let obj: i64 = sh_opt(ds,dt,d,"content");
+  if obj < 0 { return true; }
+  let spec: i64 = sh_opt(ds,dt,d,"elicitation");
+  if !w_is(ds,dt,spec,"mode","form") { return false; }
+  let fields: i64 = sh_opt(ds,dt,spec,"fields");
+  let end: i64 = sh_stop(dt,obj);
+  let mut j: i64 = sh_first(dt,obj);
+  while j < end-1 invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if !w_lookup(ds,dt,fields,"name",j,st) { return false; }
+    j = sh_next(dt,j+1);
+  }
+  let stop: i64 = sh_stop(dt,fields);
+  let mut i: i64 = sh_first(dt,fields);
+  while i < stop invariant 0 <= i && stop <= len(dt)/6 decreases stop-i {
+    let v: i64 = sh_member(ds,dt,st,obj,sh_in(ds,dt,sh_opt(ds,dt,i,"name")));
+    if !w_value(ds,dt,i,v,st) { return false; }
+    i = sh_next(dt,i);
+  }
+  return true;
+}
+fn w_outcome(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ensures len(st.mark) == len(old(st.mark)) {
+  w_cost(ds,dt,d,"costTotalUsd",inout st);
+  let turn: i64 = sh_opt(ds,dt,d,"turn");
+  let id: i64 = sh_opt(ds,dt,turn,"attemptId");
+  let list: i64 = sh_opt(ds,dt,turn,"approvals");
+  let end: i64 = sh_stop(dt,list);
+  let mut j: i64 = sh_first(dt,list);
+  while j < end invariant 0 <= j && end <= len(dt)/6 decreases end-j {
+    if !sh_eq(sh_raw(ds,dt,id),sh_raw(ds,dt,sh_opt(ds,dt,j,"attemptId"))) { return false; }
+    j = sh_next(dt,j);
+  }
+  return true;
+}
+fn w_lower(b: [u8]) -> String ! alloc {
+  let Some(v) = str_from_utf8_view(b) else { return string_new(); };
+  return text_lower(v);
+}
+fn w_pr(ds: [u8], dt: [i64], d: i64, create: bool, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let host: String = w_lower(sh_in(ds,dt,sh_opt(ds,dt,d,"host")));
+  let base: String = w_lower(sh_in(ds,dt,sh_opt(ds,dt,d,"baseRepo")));
+  let mut out: String = sn_add(string_from("\""),host);
+  out = sn_add(move out,"/");
+  out = sn_add(move out,base);
+  if create {
+    let head: String = w_lower(sh_in(ds,dt,sh_opt(ds,dt,d,"headRepo")));
+    out = sn_add(move out,"/");
+    out = sn_add(move out,head);
+    out = sn_add(move out,":");
+    out = sh_push(move out,sh_in(ds,dt,sh_opt(ds,dt,d,"headBranch")));
+  } else {
+    out = sn_add(move out,"#");
+    out = sh_push(move out,sh_raw(ds,dt,sh_opt(ds,dt,d,"number")));
+  }
+  out = sn_add(move out,"\"");
+  sh_put(inout st,d,move out);
+}
+
+// Match the original slice(...).replace(...) when JSON.stringify leaves a lone surrogate.
+fn w_edge(ds: [u8], dt: [i64], d: i64, key: str, tail: bool, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let v: i64 = sh_has(ds,dt,st,d,key);
+  if v < 0 || sh_got(st,v) != 0 { return; }
+  let b: ref [u8] = sh_in(ds,dt,v);
+  if len(b) < 6 { return; }
+  let mut p: i64 = len(b)-6;
+  if tail { p = 0; }
+  if b[p] != 92 || b[p+1] != 117 || b[p+2] != 100 { return; }
+  let c: i64 = b[p+3];
+  if tail {
+    if c < 99 || c > 102 { return; }
+  } else {
+    if c != 56 && c != 57 && c != 97 && c != 98 { return; }
+    let mut i: i64 = p;
+    while i > 0 && b[i-1] == 92 invariant 0 <= i && i <= p && p <= len(b) decreases i { i = i-1; }
+    if (p-i) % 2 == 1 { return; }
+  }
+  let mut out: String = string_from("\"");
+  if tail {
+    let rest: ref [u8] = subview(b,6,len(b));
+    out = sh_push(move out,rest);
+  } else {
+    let head: ref [u8] = subview(b,0,p);
+    out = sh_push(move out,head);
+  }
+  out = sn_add(move out,"\"");
+  sh_put(inout st,v,move out);
+  sh_mark(inout st,d,2);
+}
+fn sh_hook_work(name: [u8], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_is(name,"w-tokens") { return w_tokens(ds,dt,d,true,inout st); }
+  if sh_is(name,"w-terminal") {
+    let cli: i64 = sh_has(ds,dt,st,d,"cliSession");
+    if cli >= 0 && !sh_word(sh_in(ds,dt,cli),"_-",1,200,false) { w_drop(ds,dt,d,"cliSession",inout st); }
+    return true;
+  }
+  if sh_is(name,"w-engine-terminal") {
+    let t: i64 = sh_opt(ds,dt,d,"terminal");
+    if t >= 0 && sh_f(dt,t,0) != 6 {
+      sh_put(inout st,t,string_from("{}"));
+      sh_mark(inout st,d,2);
+    }
+    return true;
+  }
+  if sh_is(name,"w-cost") { w_cost(ds,dt,d,"costUsd",inout st); return true; }
+  if sh_is(name,"w-attempt") { return w_attempt(ds,dt,d,inout st); }
+  if sh_is(name,"w-full") || sh_is(name,"w-restore") {
+    w_restore(ds,dt,d,sh_is(name,"w-full"),inout st);
+    return true;
+  }
+  if sh_is(name,"w-write") { return w_write(ds,dt,d,inout st); }
+  if sh_is(name,"w-edge") {
+    w_edge(ds,dt,d,"target",false,inout st);
+    w_edge(ds,dt,d,"outputTail",true,inout st);
+    return true;
+  }
+  if sh_is(name,"w-row") { return w_row(ds,dt,d,inout st); }
+  if sh_is(name,"w-boot-list") { return w_boot_list(ds,dt,d,inout st); }
+  if sh_is(name,"w-list") { return w_list(ds,dt,d,inout st); }
+  if sh_is(name,"w-unique") { return w_unique(ds,dt,sh_opt(ds,dt,d,"kinds"),-1,st); }
+  if sh_is(name,"w-answers") { return w_answers(ds,dt,d,st); }
+  if sh_is(name,"w-field") { return w_field(ds,dt,d,st); }
+  if sh_is(name,"w-content") { return w_content(ds,dt,d,st); }
+  if sh_is(name,"w-outcome") { return w_outcome(ds,dt,d,inout st); }
+  if sh_is(name,"w-pr") || sh_is(name,"w-create") {
+    w_pr(ds,dt,d,sh_is(name,"w-create"),inout st);
+    return true;
+  }
+  return false;
+}
+
+// Use this when handling top-level validation failures because object hooks never see non-object values.
+fn w_terminal_default() -> ShapeRule ! alloc {
+  return ShapeRule { code: 1, text: string_from("{}"), note: string_new() };
+}
+
+fn w_read_record(inout book: RuleBook, kind: str, value: str) -> ShapeRule ! alloc {
+  let checked: ShapeRule = rb_read(inout book,kind,value);
+  if checked.code == 2 && string_eq(kind,"wTerminal") { return w_terminal_default(); }
+  return move checked;
+}

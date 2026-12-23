@@ -1,0 +1,318 @@
+/* Theme tokens for buttons, inputs, panel headers and tabs (control.*, input.border, area.panelHead.*, tab.*).
+   Themes set these variables only in documentElement's inline style and omit unspecified variables entirely.
+   Since var() with a missing variable invalidates the property, gate each rule with an attribute selector for that specific inline variable.
+   Without values no rules match and appearance stays unchanged. Use [data-ui-style] specificity to override existing CSS fragments without editing them.
+   Target .btn, .btn-primary, .btn-ghost and .btn-danger. Exclude icon buttons (.btn-icon and .is-icon) and quiet settings buttons (.is-quiet). */
+
+/* Button backgrounds for .btn and .btn-ghost only. Preserve semantic colors (primary, danger and settings is-primary/soft/danger). Hover and press values follow below. */
+html[style*="--ctl-bg:"][data-ui-style] :is(.btn, .btn-ghost):not(.btn-primary, .btn-danger, .btn-icon, .is-icon, .is-quiet, .is-primary, .is-soft, .is-danger):not(:hover, :active) {
+  background: var(--ctl-bg);
+}
+
+/* Border color and width for all .btn variants. */
+html[style*="--ctl-border:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet):not(:hover, :active) {
+  border-color: var(--ctl-border);
+}
+html[style*="--ctl-bw:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet) {
+  border-width: var(--ctl-bw);
+}
+
+/* Hover and pressed button backgrounds. */
+html[style*="--ctl-hover:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet):hover:not(:disabled, :active) {
+  background: var(--ctl-hover);
+}
+html[style*="--ctl-press:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet):active:not(:disabled) {
+  background: var(--ctl-press);
+}
+
+/* Solid button shadow offset down 3px. On press remove the shadow and move the button down 3px. */
+html[style*="--ctl-lift:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet) {
+  box-shadow: 0 3px 0 var(--ctl-lift);
+}
+html[style*="--ctl-lift:"][data-ui-style] :is(.btn, .btn-primary, .btn-ghost, .btn-danger):not(.btn-icon, .is-icon, .is-quiet):active:not(:disabled) {
+  box-shadow: none;
+  transform: translateY(3px);
+}
+
+/* Borders for sidebar search and settings and panel .lair-input and .input-base fields. Preserve focus borders and exclude #input-area, handled by area.input.border. */
+html[style*="--input-border:"][data-ui-style] :is(.sidebar-search input, .lair-input, .input-base):not(:focus):not(#input-area *) {
+  border-color: var(--input-border);
+}
+/* The .sv-search parent draws the settings search border since .sv-search-input uses border:0. Preserve :focus-within for internal focus. */
+html[style*="--input-border:"][data-ui-style] .sv-search:not(:focus-within) {
+  border-color: var(--input-border);
+}
+
+/* Right panel headers (.rsplit-header, .file-panel-header, .settings-panel-header). main defaults to transparent and borderless, line to a paper background with one rule. */
+html[style*="--area-panelhead-bg:"][data-ui-style] .right-split-panel :is(.rsplit-header, .file-panel-header, .settings-panel-header) {
+  background: var(--area-panelhead-bg);
+}
+html[style*="--area-panelhead-border:"][data-ui-style] .right-split-panel :is(.rsplit-header, .file-panel-header, .settings-panel-header) {
+  border-bottom: 1px solid var(--area-panelhead-border);
+}
+
+/* Bottom border of notes and schedule tabs (.np-tabs) and board tabs (.bd-tabs), plus selected tab backgrounds. */
+html[style*="--tab-border:"][data-ui-style] :is(.np-tabs, .bd-tabs) {
+  border-bottom-color: var(--tab-border);
+}
+html[style*="--tab-active-bg:"][data-ui-style] :is(.np-tab, .bd-tab, .file-tab, .file-tab-btn).active {
+  background: var(--tab-active-bg);
+}
+
+/* Buttons and inputs default to browser Arial. Inherit only for themes setting UI or body fonts. Zero specificity lets explicit fonts such as monospace win. */
+:where(html[style*="--font-sans:"], html[style*="--font-body:"]) :where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
+/* Conversation search in main and line styles uses border:0 so color alone is invisible. Create a border and retain its focus color on focus. */
+html[style*="--input-border:"][data-ui-style] .sidebar-search input {
+  box-sizing: border-box;
+  border: 1px solid var(--input-border);
+}
+html[style*="--input-border:"][data-ui-style] .sidebar-search input:focus {
+  border-color: var(--ux-focus-border);
+}
+html[style*="--input-border:"][data-ui-style] .fl-search:not(:focus) {
+  border-color: var(--input-border);
+}
+html[style*="--input-border:"][data-ui-style] #header #palette-btn:not(:focus-visible) {
+  border: 1px solid var(--input-border);
+}
+html[style*="--input-border:"][data-ui-style] :is(.fl-folder-search, .pane-find-input):not(:focus),
+html[style*="--input-border:"][data-ui-style] .terminal-search:not(.missing) .terminal-search-input:not(:focus-visible) {
+  border-color: var(--input-border);
+}
+html[style*="--input-border:"][data-ui-style] .cmd-input {
+  border-bottom-color: var(--input-border);
+}
+/* input.bg covers the search fields above and .lair-input and .input-base. Preserve UI style defaults for focused backgrounds. */
+html[style*="--input-bg:"][data-ui-style] :is(.sidebar-search input, .fl-search, .fl-folder-search, .pane-find-input, .terminal-search-input, .lair-input, .input-base):not(:focus):not(#input-area *) {
+  background-color: var(--input-bg);
+}
+html[style*="--input-bg:"][data-ui-style] .cmd-input,
+html[style*="--input-bg:"][data-ui-style] .sv-search:not(:focus-within) {
+  background-color: var(--input-bg);
+}
+html[style*="--input-bg:"][data-ui-style] #header #palette-btn:not(:hover, .active, [aria-pressed="true"]) {
+  background-color: var(--input-bg);
+}
+
+/* Hard shadows (shadow.hard) use Npx Npx without blur. Direct box-shadow declarations use var(--shadow-hard-box, fallback) since the variable is absent when unset. */
+html[style*="--shadow-hard:"],
+html[style*="--shadow-hard:"] body {
+  --shadow-hard-box: var(--shadow-hard) var(--shadow-hard) 0 0 var(--shadow-card-color);
+}
+html[style*="--shadow-hard:"][data-ui-style][data-theme],
+html[style*="--shadow-hard:"] body[data-ui-style][data-theme] {
+  --shadow-md: var(--shadow-hard-box);
+  --ui-lift: var(--shadow-hard-box);
+  --ui-seg-shadow: var(--shadow-hard-box);
+}
+/* Override direct values in unchanged CSS fragments only for themes specifying shadow color or strength. Also support hard shadows. */
+html:is([style*="--shadow-user-color:"], [style*="--shadow-k:"]) .next-suggestion-chip {
+  box-shadow: 0 3px 12px rgb(from var(--shadow-user-color) r g b / calc(0.28 * alpha * var(--shadow-k)));
+}
+html:is([style*="--shadow-user-color:"], [style*="--shadow-k:"]) .drop-overlay-card {
+  box-shadow: 0 12px 40px rgb(from var(--shadow-user-color) r g b / calc(0.3 * alpha * var(--shadow-k)));
+}
+/* Direct values for floating popovers, menus, modals and cards. Elements using --shadow-md or --ui-lift already inherit the rules above. */
+html[style*="--shadow-hard:"] :is(.next-suggestion-chip, .drop-overlay-card, .attention-popover, .terminal-notice, .terminal-search, .quick-open, .browser-suggest,
+  .browser-bookmark-bubble, .pane-leader-hint, .dict-pill, .rs-pop, .toast, .toast.toast-clickable.show:hover, .rename-modal, .session-clear-modal, .modal, .cmd-box),
+html[style*="--shadow-hard:"][data-terminal-look="card"] .terminal-body {
+  box-shadow: var(--shadow-hard-box);
+}
+
+/* Rounded components (radius.round). scripts/lair-css-fragments.mjs converts 50% and 999px to var(--ux-r-round, …) at build time. Handle other components here. */
+html[style*="--ux-r-chip:"],
+html[style*="--ux-r-chip:"] body {
+  --radius-pill: var(--ux-r-chip);
+}
+html[style*="--ux-r-round:"],
+html[style*="--ux-r-round:"] body {
+  --radius-pill: var(--ux-r-round);
+}
+html[style*="--ux-r-round:"][data-ui-style] :is(.toggle-slider, .cron-card-toggle-slider),
+html[style*="--ux-r-round:"][data-ui-style] :is(.toggle-slider, .cron-card-toggle-slider)::before {
+  border-radius: var(--ux-r-round);
+}
+/* Customize native selection controls and bars only when values exist. Zero specificity lets screen-specific sizing win. */
+/* Preserve native appearance in forced colors (Windows contrast themes) since shadows and background colors disappear. */
+@media not (forced-colors: active) {
+  :where(html[style*="--ux-r-round:"] input[type="radio"]) {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+  html[style*="--ux-r-round:"] input[type="radio"] {
+    -webkit-appearance: none;
+    appearance: none;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--ux-r-round);
+    background: transparent;
+    cursor: pointer;
+  }
+  html[style*="--ux-r-round:"] input[type="radio"]:checked {
+    border-color: var(--action);
+    background: var(--action);
+    box-shadow: inset 0 0 0 2px var(--bg-primary);
+  }
+  html[style*="--ux-r-round:"] input[type="radio"]:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  html[style*="--ux-r-round:"] input:is([type="radio"], [type="range"]):focus-visible {
+    outline: 2px solid var(--ux-focus-ring);
+    outline-offset: 2px;
+  }
+  html[style*="--ux-r-round:"] input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  html[style*="--ux-r-round:"] input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: var(--ux-r-round);
+    background: var(--border);
+  }
+  html[style*="--ux-r-round:"] input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    border: 0;
+    border-radius: var(--ux-r-round);
+    background: var(--action);
+  }
+  html[style*="--ux-r-round:"] input[type="range"]::-moz-range-track {
+    height: 4px;
+    border-radius: var(--ux-r-round);
+    background: var(--border);
+  }
+  html[style*="--ux-r-round:"] input[type="range"]::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 0;
+    border-radius: var(--ux-r-round);
+    background: var(--action);
+  }
+}
+/* Keep spinners circular regardless of radius.round to avoid rotating square borders. calc bypasses build-time radius replacement. */
+html[style*="--ux-r-round:"][data-ui-style] :is(.eng-spin, .cron-spinner, .btn.is-loading, .busy-shown)::after,
+html[style*="--ux-r-round:"][data-ui-style] :is(.eng-spin, .cron-spinner) {
+  border-radius: calc(50%);
+}
+/* Override the web unsaved text dialog's inline styling only when the theme supplies a radius. */
+html[style*="--ux-r-modal:"] .lair-web-unsaved > div {
+  border-radius: var(--ux-r-modal) !important;
+}
+html[style*="--ux-r-control:"] .lair-web-unsaved button {
+  border-radius: var(--ux-r-control) !important;
+}
+
+/* Conversation tag pills (tag.radius, tag.border, tag.text). */
+html[style*="--tag-r:"] .conv-color-pill {
+  border-radius: var(--tag-r);
+}
+html[style*="--tag-border:"] .conv-color-pill {
+  border: 1px solid var(--tag-border);
+}
+html[style*="--tag-fg:"] .conv-color-pill {
+  color: var(--tag-fg);
+}
+
+/* Text selection color (selection.bg). Terminal and code views use separate selection colors. */
+html[style*="--selection-bg:"] ::selection,
+html[style*="--selection-bg:"] .message.user ::selection {
+  background: var(--selection-bg);
+  color: var(--text-primary);
+}
+
+/* Remote screen notice boxes and video play buttons. */
+html[style*="--overlay-bg:"] :is(.lair-screen-ime, .lair-screen-message) {
+  background: var(--overlay-bg);
+}
+html[style*="--overlay-fg:"] :is(.lair-screen-ime, .lair-screen-message) {
+  color: var(--overlay-fg);
+}
+html[style*="--media-button-bg:"] :is(.bd-clip-play, .bd-clip-badge) {
+  background: var(--media-button-bg);
+}
+html[style*="--media-button-bg:"] .bd-clip-play:hover {
+  background: rgb(from var(--media-button-bg) r g b / calc(alpha + 0.16));
+}
+
+/* File card backgrounds by kind (fileKind.*). */
+/* Tint the background with fileKind.<kind>.color when customized unless explicitly overridden below. app.css already does this for pdf, sheet, slide and archive. */
+html[style*="--kind-video:"] :is(.fl-card-thumb, .fl-row-icon).kind-video { background: color-mix(in srgb, var(--kind-video) 12%, transparent); }
+html[style*="--kind-audio:"] :is(.fl-card-thumb, .fl-row-icon).kind-audio { background: color-mix(in srgb, var(--kind-audio) 12%, transparent); }
+html[style*="--kind-doc:"] :is(.fl-card-thumb, .fl-row-icon).kind-doc { background: color-mix(in srgb, var(--kind-doc) 12%, transparent); }
+html[style*="--kind-code:"] :is(.fl-card-thumb, .fl-row-icon).kind-code { background: color-mix(in srgb, var(--kind-code) 12%, transparent); }
+html[style*="--kind-video-bg:"] .fl-card-thumb.kind-video { background: var(--kind-video-bg); }
+html[style*="--kind-audio-bg:"] .fl-card-thumb.kind-audio { background: var(--kind-audio-bg); }
+html[style*="--kind-doc-bg:"] .fl-card-thumb.kind-doc { background: var(--kind-doc-bg); }
+html[style*="--kind-code-bg:"] .fl-card-thumb.kind-code { background: var(--kind-code-bg); }
+html[style*="--kind-broken-bg:"] .fl-card-thumb.kind-broken { background: var(--kind-broken-bg); }
+
+/* Active switches (switch.on) use a black or white thumb based on track luminance, matching --sv2-on-accent in settings-v2-theme.css. */
+html[style*="--switch-on:"] .toggle input:checked + .toggle-slider,
+html[style*="--switch-on:"] .cron-card-toggle:checked + .cron-card-toggle-slider {
+  background: var(--switch-on);
+}
+html[style*="--switch-on:"] .toggle input:checked + .toggle-slider::before,
+html[style*="--switch-on:"] .cron-card-toggle:checked + .cron-card-toggle-slider::before {
+  background: oklch(from var(--switch-on) round(nearest, clamp(0, (0.65 - l) * 1000 + 0.5, 1), 1) 0 0 / 1);
+}
+
+/* Command search defaults to existing brightness, style and text scale values unless individually overridden. */
+[data-theme] {
+  --palette-row-height: var(--ux-row-h);
+  --palette-row-gap: 10px;
+  --palette-row-padding: 12px;
+  --palette-row-radius: var(--ux-r-row);
+  --palette-text-size: var(--ux-fs-md);
+  --palette-text: var(--text-primary);
+  --palette-row-bg: transparent;
+  --palette-selection: var(--bg-tertiary);
+  --palette-selected-text: var(--palette-text);
+  --palette-icon: var(--text-secondary);
+  --palette-icon-size: 16px;
+  --palette-selected-icon: var(--accent-active);
+  --palette-heading: var(--text-tertiary);
+  --palette-heading-size: var(--ux-fs-xs);
+  --palette-check: var(--accent-active);
+  --palette-count: var(--text-tertiary);
+  --palette-key-text: var(--text-tertiary);
+  --palette-key-bg: transparent;
+  --palette-key-padding: 0px;
+  --palette-key-radius: 0px;
+  --palette-key-size: var(--ux-fs-sm);
+}
+[data-theme="light"] { --palette-selection: var(--bg-hover); }
+.cmd-palette .cmd-item {
+  min-height: var(--palette-row-height);
+  gap: var(--palette-row-gap);
+  padding-inline: var(--palette-row-padding);
+  border-radius: var(--palette-row-radius);
+  font-size: var(--palette-text-size);
+  color: var(--palette-text);
+  background: var(--palette-row-bg);
+}
+.cmd-palette .cmd-item.active { background: var(--palette-selection); color: var(--palette-selected-text); }
+.cmd-palette .cmd-ico { width: max(18px, var(--palette-icon-size)); color: var(--palette-icon); }
+.cmd-palette .cmd-ico svg { width: var(--palette-icon-size); height: var(--palette-icon-size); }
+.cmd-palette .cmd-item.active .cmd-ico { color: var(--palette-selected-icon); }
+.cmd-palette .cmd-group { color: var(--palette-heading); font-size: var(--palette-heading-size); }
+.cmd-palette .cmd-check { color: var(--palette-check); }
+.cmd-palette .cmd-item .palette-count { color: var(--palette-count); }
+.cmd-palette .cmd-item .palette-key {
+  color: var(--palette-key-text);
+  background: var(--palette-key-bg);
+  padding-inline: var(--palette-key-padding);
+  border-radius: var(--palette-key-radius);
+  font-size: var(--palette-key-size);
+}

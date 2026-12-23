@@ -1,0 +1,561 @@
+// The seven offsets per entry address the original zip and the packed XML buffer.
+fn office_name(zip:[u8],start:i64,n:i64,name:str) -> bool {
+  if start<0 || start>len(zip) || n!=len(name) || start+n>len(zip) { return false; }
+  for k in 0..n { if zip[start+k]!=name[k] { return false; } }
+  return true;
+}
+
+// Parts the Word and sheet readers never open; skipping them keeps the packed buffer to the text parts.
+fn office_skip(zip:[u8],name:i64,n:i64) -> bool {
+  return office_name(zip,name,9,"docProps/") || office_name(zip,name,10,"customXml/") ||
+    office_name(zip,name,14,"word/glossary/") || office_name(zip,name,12,"word/charts/") ||
+    office_name(zip,name,11,"word/theme/") || office_name(zip,name,14,"word/diagrams/") ||
+    office_name(zip,name,10,"xl/charts/") || office_name(zip,name,12,"xl/drawings/") ||
+    office_name(zip,name,9,"xl/theme/") || office_name(zip,name,13,"xl/pivotCache/") ||
+    office_name(zip,name,14,"xl/pivotTables/") || office_name(zip,name,16,"xl/externalLinks/") ||
+    office_name(zip,name,12,"xl/diagrams/");
+}
+
+pub fn office_entries(zip:[u8],budget:i64,sheet:bool) -> Vec<i64> ! alloc {
+  let mut end:i64=len(zip)-22;
+  if end<0 { return vec_new::<i64>(); }
+  while load_le(zip,end,4)!=101010256 || end+22+load_le(zip,end+20,2)!=len(zip)
+    invariant 0<=end && end+22<=len(zip)
+    decreases end
+  {
+    if end==0 || end==len(zip)-65557 || (end%4096==0 && stopped()) { return vec_new::<i64>(); }
+    end=end-1;
+  }
+  let count:i64=load_le(zip,end+10,2);
+  let base:i64=load_le(zip,end+16,4);
+  if count==65535 || load_le(zip,end+4,4)!=0 || load_le(zip,end+8,2)!=count ||
+     base+load_le(zip,end+12,4)!=end { return vec_new::<i64>(); }
+  let mut at:i64=base;
+  let mut total:i64=0;
+  let mut plan:Vec<i64> = vec_new::<i64>();
+  for i in 0..count
+    invariant 0<=at && at<=end && len(plan)<=7*i && 0<=total && total<=i*4294967294
+  {
+    if stopped() || at+46>end || load_le(zip,at,4)!=33639248 { return vec_new::<i64>(); }
+    let name:i64=at+46;
+    let n:i64=load_le(zip,at+28,2);
+    let next:i64=name+n+load_le(zip,at+30,2)+load_le(zip,at+32,2);
+    let local:i64=load_le(zip,at+42,4);
+    let packed:i64=load_le(zip,at+20,4);
+    let size:i64=load_le(zip,at+24,4);
+    let method:i64=load_le(zip,at+10,2);
+    let flags:i64=load_le(zip,at+8,2);
+    if n==0 || next>end || size==4294967295 || total+size>budget || flags%2!=0 ||
+       load_le(zip,at+34,2)!=0 || local+30+n>base || load_le(zip,local,4)!=67324752 ||
+       load_le(zip,local+26,2)!=n || load_le(zip,local+8,2)!=method || load_le(zip,local+6,2)!=flags ||
+       (method==0 && packed!=size) { return vec_new::<i64>(); }
+    if (flags/8)%2==0 && (load_le(zip,local+14,4)!=load_le(zip,at+16,4) ||
+       load_le(zip,local+18,4)!=packed || load_le(zip,local+22,4)!=size) { return vec_new::<i64>(); }
+    total=total+size;
+    let offset:i64=local+30+n+load_le(zip,local+28,2);
+    if offset+packed>base { return vec_new::<i64>(); }
+    for k in 0..n { if zip[local+30+k]!=zip[name+k] { return vec_new::<i64>(); } }
+    if ((n>=4 && office_name(zip,name+n-4,4,".xml")) || (n>=5 && office_name(zip,name+n-5,5,".rels"))) && !office_skip(zip,name,n) {
+      if method!=0 && method!=8 { return vec_new::<i64>(); }
+      let stream:i64=if sheet && size>262144 { 1 } else { 0 };
+      plan=vec_push::<i64>(move plan,offset);
+      plan=vec_push::<i64>(move plan,packed);
+      plan=vec_push::<i64>(move plan,size);
+      plan=vec_push::<i64>(move plan,method);
+      plan=vec_push::<i64>(move plan,name);
+      plan=vec_push::<i64>(move plan,n);
+      plan=vec_push::<i64>(move plan,stream);
+    }
+    at=next;
+  }
+  if at!=end { return vec_new::<i64>(); }
+  return move plan;
+}
+
+pub fn office_part(zip:[u8],plan:[i64],data:[u8],name:str) -> (i64,i64) {
+  let mut pos:i64=0;
+  if len(plan)%7!=0 { return (-1,-1); }
+  for i in 0..len(plan)/7
+    invariant 0<=pos && pos<=len(data)
+  {
+    let p:i64=i*7;
+    if p+7>len(plan) || stopped() { return (-1,-1); }
+    let size:i64=plan[p+2];
+    if size<0 || size>len(data)-pos { return (-1,-1); }
+    if office_name(zip,plan[p+4],plan[p+5],name) { return (pos,pos+size); }
+    pos=pos+size;
+  }
+  return (-1,-1);
+}
+
+// Keep the seven-field plan compatible with office_part and the ZIP reader.
+// Only entries selected by office_entries contribute to the allocation.
+pub fn office_unpack(zip: [u8], plan: [i64]) -> Option<[u8]> ! alloc {
+  let head: [i64] = alloc(0,0);
+  let first: [u8] = alloc(0,0);
+  return office_fill(zip,plan,head,first);
+}
+
+// head and first are an earlier office_unpack of the same entries: a part
+// that head already holds is copied from first instead of inflated again.
+fn office_fill(zip: [u8], plan: [i64], head: [i64], first: [u8]) -> Option<[u8]> ! alloc {
+  if len(plan) == 0 || len(plan)%7 != 0 || stopped() { return None; }
+  let mut total: i64 = 0;
+  for i in 0..len(plan)/7
+    invariant 0 <= total && total <= 1099511627776
+  {
+    let p: i64 = i*7;
+    if p+7 > len(plan) || stopped() { return None; }
+    let size: i64 = plan[p+2];
+    if size < 0 || size > 1099511627776-total { return None; }
+    total = total+size;
+  }
+  let mut out: [u8] = alloc(total,0);
+  let mut pos: i64 = 0;
+  let mut q: i64 = 0;
+  let reuse: bool = len(head) == len(plan);
+  for i in 0..len(plan)/7
+    invariant 0 <= pos && pos <= len(out) && 0 <= q && q <= len(first)
+  {
+    let p: i64 = i*7;
+    if p+7 > len(plan) || stopped() { return None; }
+    let at: i64 = plan[p];
+    let packed: i64 = plan[p+1];
+    let size: i64 = plan[p+2];
+    if at < 0 || at > len(zip) || packed < 0 || packed > len(zip)-at ||
+       size < 0 || size > len(out)-pos { return None; }
+    if reuse && head[p+2] > 0 {
+      if head[p+2] != size || size > len(first)-q { return None; }
+      if !office_copy(first,q,inout out,pos,size) { return None; }
+      q = q+size;
+    } else if plan[p+3] == 0 {
+      if packed != size { return None; }
+      if !office_copy(zip,at,inout out,pos,size) { return None; }
+    } else if plan[p+3] == 8 {
+      // Borrow two bytes of local header and four bytes of lookahead.
+      // The shared bit reader skips the former and never consumes the latter.
+      if at < 2 || at+packed > len(zip)-4 { return None; }
+      let data: ref [u8] = subview(zip,at-2,at+packed+4);
+      if !office_deflate(data,inout out,pos,pos+size) { return None; }
+    } else { return None; }
+    if pos+size > len(out) { return None; }
+    pos = pos+size;
+  }
+  if pos != total || (reuse && q != len(first)) || stopped() { return None; }
+  return Some(move out);
+}
+
+fn office_copy(data: [u8], at: i64, inout out: [u8], pos: i64, n: i64) -> bool {
+  if at < 0 || at > len(data) || pos < 0 || pos > len(out) ||
+     n < 0 || n > len(data)-at || n > len(out)-pos { return false; }
+  let mut j: i64 = 0;
+  while j < n
+    invariant 0 <= j && j <= n && pos+n <= len(out)
+    decreases n-j
+  {
+    if stopped() { return false; }
+    let next: i64 = if n-j > 16384 { j+16384 } else { n };
+    for k in j..next
+      invariant pos+n <= len(out)
+    { out[pos+k] = data[at+k]; }
+    j = next;
+  }
+  return true;
+}
+
+// RFC 1951 with a fresh history per entry. PDF uses the same Huffman
+// tables and bit reader, but verifies its own window and Adler checksum.
+// Eleven-bit roots: codes up to eleven bits resolve in one lookup.
+// A leaf packs what the decoder needs so no symbol arithmetic remains in
+// the loop: bits 0-4 code width plus extra bits, 5-8 extra bits, 9-12 code
+// width, 13-14 kind (0 literal or distance, 1 length, 2 end, 3 invalid),
+// 16 and up the literal, base length or base distance.
+fn office_leaf(sym: i64, width: i64, distance: bool) -> i64
+  requires 0 <= sym && sym < 288 && 1 <= width && width <= 15
+{
+  let mut kind: i64 = 3;
+  let mut value: i64 = 0;
+  let mut extra: i64 = 0;
+  if distance {
+    if sym < 4 { kind = 0; value = sym+1; }
+    else if sym < 30 { extra = sym/2-1; kind = 0; value = 1+((2+sym%2) << extra); }
+  } else if sym < 256 { kind = 0; value = sym; }
+  else if sym == 256 { kind = 2; }
+  else if sym < 265 { kind = 1; value = sym-254; }
+  else if sym < 285 { extra = 1+(sym-265)/4; kind = 1; value = 3+((4+(sym-265)%4) << extra); }
+  else if sym == 285 { kind = 1; value = 258; }
+  return (width+extra) | (extra << 5) | (width << 9) | (kind << 13) | (value << 16);
+}
+
+fn office_tree(widths: [u8], complete: bool, distance: bool, inout table: [i64]) -> bool ! alloc {
+  if len(widths) > 288 || len(table) < 2048 { return false; }
+  let mut codes: [i64] = alloc(16,0);
+  let mut used: i64 = 0;
+  for i in 0..len(widths)
+    invariant len(codes) == 16 && 0 <= used && used <= i
+  {
+    let n: i64 = widths[i];
+    if n > 15 { return false; }
+    if n > 0 {
+      if codes[n] < 0 || codes[n] >= 288 { return false; }
+      codes[n] = codes[n]+1;
+      used = used+1;
+    }
+  }
+  // Only the literal and distance alphabets permit a single one-bit
+  // symbol. A literal-only block can have no distance codes at all.
+  let sparse: bool = !complete && (used == 0 || (used == 1 && codes[1] == 1));
+  let mut first: i64 = 0;
+  let mut space: i64 = 1;
+  for n in 1..16
+    invariant len(codes) == 16 && 0 <= first && first <= 32768
+    invariant 1 <= space && space <= 32768
+  {
+    let count: i64 = codes[n];
+    if count < 0 || count > 288 || space > 16384 { return false; }
+    space = space*2;
+    codes[n] = first*2;
+    first = first*2+count;
+    if first > space { return false; }
+  }
+  if first != space && !sparse { return false; }
+  for i in 0..2048
+    invariant len(table) >= 2048
+  { table[i] = 0; }
+  let mut free: i64 = 2048;
+  for sym in 0..len(widths)
+    invariant len(codes) == 16 && len(table) >= 2048
+    invariant 2048 <= free && free <= len(table)
+  {
+    let width: i64 = widths[sym];
+    if width == 0 { continue; }
+    if width < 1 || width > 15 { return false; }
+    let code: i64 = codes[width];
+    if code < 0 || code >= 32768 { return false; }
+    codes[width] = code+1;
+    let leaf: i64 = office_leaf(sym,width,distance);
+    // Huffman codes arrive most significant bit first within an LSB stream.
+    let mut slot: i64 = 0;
+    for j in 0..width
+      invariant 0 <= slot && slot <= 32767
+    {
+      if slot > 16383 { return false; }
+      slot = 2*slot+((code >> j) & 1);
+    }
+    if width <= 11 {
+      let step: i64 = 1 << width;
+      if step < 1 || step > 2048 { return false; }
+      while slot < 2048
+        invariant 0 <= slot && slot <= 32767 && 2048 <= free && free <= len(table)
+        decreases 32768-slot
+      {
+        table[slot] = leaf;
+        slot = slot+step;
+      }
+    } else {
+      let mut node: i64 = slot & 2047;
+      for k in 11..width
+        invariant 2048 <= free && free <= len(table)
+        invariant len(table) >= 2048 && 0 <= node && node < len(table)
+      {
+        if table[node] == 0 {
+          if free > len(table)-2 { return false; }
+          table[node] = -free;
+          table[free] = 0;
+          table[free+1] = 0;
+          free = free+2;
+        }
+        let link: i64 = table[node];
+        if link > -2048 || link < 2-len(table) { return false; }
+        node = 0-link+((slot >> k) & 1);
+      }
+      table[node] = leaf;
+    }
+  }
+  return true;
+}
+
+fn office_tables(data: [u8], inout bit: i64, fixed: bool,
+                 inout lit: [i64], inout dist: [i64]) -> bool ! alloc {
+  let mut sizes: [u8] = alloc(320,0);
+  let mut split: i64 = 288;
+  if fixed {
+    for i in 0..320
+      invariant len(sizes) == 320
+    {
+      if i < 144 { sizes[i] = 8; }
+      else if i < 256 { sizes[i] = 9; }
+      else if i < 280 { sizes[i] = 7; }
+      else if i < 288 { sizes[i] = 8; }
+      else { sizes[i] = 5; }
+    }
+  } else {
+    split = pdf_fl_dynamic(data,inout bit,inout sizes);
+  }
+  if split < 257 || split > 288 || len(sizes) < split+32 { return false; }
+  let lengths: ref [u8] = subview(sizes,0,split);
+  let distances: ref [u8] = subview(sizes,split,split+32);
+  if !office_tree(lengths,false,false,inout lit) { return false; }
+  return office_tree(distances,false,true,inout dist);
+}
+
+// A pre-shifted word selects the packed table entry (see office_leaf).
+fn office_sym(table: [i64], w: i64) -> i64 {
+  if len(table) < 2048 { return -1; }
+  let mut entry: i64 = table[w & 2047];
+  for k in 11..15 {
+    if entry >= 0 { break; }
+    if entry < 2-len(table) { return -1; }
+    entry = table[0-entry+((w >> k) & 1)];
+  }
+  if entry <= 0 || (entry & 31) == 0 { return -1; }
+  return entry;
+}
+
+// Eight-byte words read only bytes already written when back >= 8. A word
+// may run past the match; the bytes it overwrites lie ahead of pos and are
+// decoded again before anything reads them.
+fn office_match(inout out: [u8], pos: i64, back: i64, n: i64, cap: i64) -> bool {
+  if back < 1 || back > pos || n < 0 || n > 258 || cap < 0 || cap > len(out) || pos > cap-n { return false; }
+  let l: i64 = len(out);
+  let mut j: i64 = 0;
+  if back >= 16 {
+    while j < n && pos+j+16 <= l
+      invariant 0 <= j && l == len(out)
+      decreases n-j
+    {
+      let a: i64 = load_le(out,pos-back+j,8);
+      let b: i64 = load_le(out,pos-back+j+8,8);
+      store_le(inout out,pos+j,a,8);
+      store_le(inout out,pos+j+8,b,8);
+      j = j+16;
+    }
+  }
+  if back >= 8 {
+    while j < n && pos+j+8 <= l
+      invariant 0 <= j && l == len(out)
+      decreases n-j
+    {
+      let w: i64 = load_le(out,pos-back+j,8);
+      store_le(inout out,pos+j,w,8);
+      j = j+8;
+    }
+  }
+  while j < n
+    invariant 0 <= j && pos+n <= len(out)
+    decreases n-j
+  {
+    out[pos+j] = out[pos-back+j];
+    j = j+1;
+  }
+  return true;
+}
+
+// One symbol, or a literal pair, from the low `left` bits of w. Returns
+// the bits used, plus 64 at the end of the block, or -1.
+fn office_step(lit: [i64], dist: [i64], w: i64, left: i64,
+               inout out: [u8], inout pos: i64, base: i64, cap: i64) -> i64 {
+  if left < 1 || left > 63 || base < 0 || base > pos || pos > cap || cap > len(out) { return -1; }
+  let e: i64 = office_sym(lit,w);
+  if e < 0 { return -1; }
+  let kind: i64 = (e >> 13) & 3;
+  let c: i64 = e & 31;
+  if c < 1 || c > left { return -1; }
+  if kind == 0 {
+    if pos >= cap { return -1; }
+    out[pos] = (e >> 16) & 255;
+    pos = pos+1;
+    let e2: i64 = office_sym(lit,w >> c);
+    if e2 > 0 && ((e2 >> 13) & 3) == 0 && pos < cap {
+      let c2: i64 = e2 & 31;
+      if c2 >= 1 && c2 <= left-c {
+        out[pos] = (e2 >> 16) & 255;
+        pos = pos+1;
+        return c+c2;
+      }
+    }
+    return c;
+  }
+  if kind == 2 { return c+64; }
+  if kind != 1 { return -1; }
+  let x: i64 = (e >> 5) & 15;
+  let xs: i64 = (e >> 9) & 15;
+  if x > 13 || xs > 15 { return -1; }
+  let n: i64 = (e >> 16)+((w >> xs) & ((1 << x)-1));
+  let d: i64 = office_sym(dist,w >> c);
+  if d < 0 || ((d >> 13) & 3) != 0 { return -1; }
+  let dc: i64 = d & 31;
+  let y: i64 = (d >> 5) & 15;
+  let ys: i64 = (d >> 9) & 15;
+  if dc < 1 || dc > left-c || y > 13 || ys > 15 { return -1; }
+  let back: i64 = (d >> 16)+((w >> (c+ys)) & ((1 << y)-1));
+  if n < 3 || n > 258 || back < 1 || back > 32768 || back > pos-base || n > cap-pos { return -1; }
+  if !office_match(inout out,pos,back,n,cap) { return -1; }
+  pos = pos+n;
+  return c+dc;
+}
+
+fn office_deflate(data: [u8], inout out: [u8], base: i64, cap: i64) -> bool ! alloc {
+  if len(data) < 8 || base < 0 || base > cap || cap > len(out) { return false; }
+  let trailer: i64 = len(data)-4;
+  let end: i64 = 8*trailer;
+  let mut bit: i64 = 16;
+  let mut pos: i64 = base;
+  let mut lit: [i64] = alloc(2048+2*288,0);
+  let mut dist: [i64] = alloc(2048+2*32,0);
+  let mut cached: bool = false;
+  while bit < end
+    invariant 16 <= bit && bit <= end
+    invariant base <= pos && pos <= cap && cap <= len(out)
+    decreases end-bit
+  {
+    if stopped() { return false; }
+    let start: i64 = bit;
+    let header: i64 = pdf_fl_bits(data,inout bit,3);
+    if header < 0 || header > 5 || bit <= start || bit > end { return false; }
+    if header < 2 {
+      let at: i64 = (bit+7)/8;
+      if at < 0 || at > trailer-4 { return false; }
+      let n: i64 = load_le(data,at,2);
+      if n < 0 || n > 65535 || load_le(data,at+2,2) != 65535-n ||
+         n > trailer-at-4 || n > cap-pos { return false; }
+      if !office_copy(data,at+4,inout out,pos,n) { return false; }
+      if cap > len(out) { return false; }
+      pos = pos+n;
+      bit = 8*(at+4+n);
+    } else {
+      let fixed: bool = header < 4;
+      if !fixed || !cached {
+        if !office_tables(data,inout bit,fixed,inout lit,inout dist) { return false; }
+        cached = fixed;
+      }
+      if bit <= start || bit >= end { return false; }
+      let mut poll: i64 = pos+4096;
+      let mut ended: bool = false;
+      // Register bit buffer: buf holds the next `left` stream bits and every
+      // byte before inp is already in it. Refills keep 48 bits available,
+      // which covers a literal pair or a whole length, distance and extras.
+      let mut inp: i64 = bit/8;
+      if inp < 0 || inp >= len(data) { return false; }
+      let mut left: i64 = 8-bit%8;
+      let mut buf: i64 = load_le(data,inp,1) >> (bit%8);
+      inp = inp+1;
+      while inp <= len(data)-8 && 8*inp-left < end
+        invariant 0 <= left && left <= 63 && 1 <= inp && inp <= len(data) && start < 8*inp-left
+        invariant base <= pos && pos <= cap && cap <= len(out)
+        decreases 8*len(data)-(8*inp-left)
+      {
+        if left <= 15 { buf = buf | (load_le(data,inp,6) << left); inp = inp+6; left = left+48; }
+        else if left <= 31 { buf = buf | (load_le(data,inp,4) << left); inp = inp+4; left = left+32; }
+        else if left <= 47 { buf = buf | (load_le(data,inp,2) << left); inp = inp+2; left = left+16; }
+        if pos >= poll {
+          if stopped() { return false; }
+          poll = pos+4096;
+        }
+        let r: i64 = office_step(lit,dist,buf,left,inout out,inout pos,base,cap);
+        if r < 1 || r > 127 || pos < base || pos > cap || cap > len(out) { return false; }
+        let mut c: i64 = r;
+        if r > 64 { c = r-64; ended = true; }
+        if c < 1 || c > left { return false; }
+        buf = buf >> c;
+        left = left-c;
+        if ended { break; }
+      }
+      bit = 8*inp-left;
+      if bit <= start || bit > end { return false; }
+      // The last bytes reread an eight-byte word per symbol. Near the
+      // trailer fewer bytes remain, and every stream bit still lies in them.
+      while !ended && bit < end
+        invariant start < bit && bit <= end
+        invariant base <= pos && pos <= cap && cap <= len(out)
+        decreases end-bit
+      {
+        if pos >= poll {
+          if stopped() { return false; }
+          poll = pos+4096;
+        }
+        let at: i64 = bit/8;
+        if at < 0 || at >= len(data) { return false; }
+        let mut w: i64 = 0;
+        if len(data)-at >= 8 { w = load_le(data,at,8) >> (bit%8); }
+        else { w = (load_le(data,len(data)-8,8) >> (8*(8-len(data)+at))) >> (bit%8); }
+        let room: i64 = if end-bit > 56 { 56 } else { end-bit };
+        let r: i64 = office_step(lit,dist,w,room,inout out,inout pos,base,cap);
+        if r < 1 || r > 127 || pos < base || pos > cap || cap > len(out) { return false; }
+        let mut c: i64 = r;
+        if r > 64 { c = r-64; ended = true; }
+        if c < 1 || c > end-bit { return false; }
+        bit = bit+c;
+      }
+      if !ended { return false; }
+    }
+    if bit <= start || bit > end { return false; }
+    if header%2 == 1 { return pos == cap && !stopped(); }
+  }
+  return false;
+}
+
+// Two-stage opening: the relationship parts are unpacked first, the reader
+// names the parts it follows from them, and only those are unpacked again.
+pub struct OfficeOpen { plan: Vec<i64>, data: [u8] }
+
+// One mark per plan entry; the relationship parts start marked.
+fn office_rels(zip:[u8],plan:[i64]) -> [i64] ! alloc {
+  let n:i64=len(plan)/7;
+  let mut keep:[i64]=alloc(n,0);
+  for i in 0..n
+    invariant len(keep)==n
+  {
+    let p:i64=i*7;
+    if p+7>len(plan) { break; }
+    let at:i64=plan[p+4];
+    let m:i64=plan[p+5];
+    if m>=5 && at>=0 && at<=len(zip)-m && office_name(zip,at+m-5,5,".rels") { keep[i]=1; }
+  }
+  return move keep;
+}
+
+fn office_mark(zip:[u8],plan:[i64],name:str,inout keep:[i64]) -> () {
+  let n:i64=len(keep);
+  for i in 0..n
+    invariant len(keep)==n
+  {
+    let p:i64=i*7;
+    if p+7>len(plan) { break; }
+    if office_name(zip,plan[p+4],plan[p+5],name) { keep[i]=1; }
+  }
+}
+
+fn office_all(inout keep:[i64]) -> () {
+  let n:i64=len(keep);
+  for i in 0..n
+    invariant len(keep)==n
+  { keep[i]=1; }
+}
+
+// Unmarked entries keep their name and hold no bytes, so office_part finds
+// them empty and office_unpack reads nothing for them.
+fn office_only(plan:[i64],keep:[i64]) -> Vec<i64> ! alloc {
+  let mut out:Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keep)
+    invariant len(out)==7*i
+  {
+    let p:i64=i*7;
+    if p+7>len(plan) { break; }
+    let live:bool=keep[i]!=0;
+    out=vec_push::<i64>(move out,plan[p]);
+    out=vec_push::<i64>(move out,if live { plan[p+1] } else { 0 });
+    out=vec_push::<i64>(move out,if live { plan[p+2] } else { 0 });
+    out=vec_push::<i64>(move out,if live { plan[p+3] } else { 0 });
+    out=vec_push::<i64>(move out,plan[p+4]);
+    out=vec_push::<i64>(move out,plan[p+5]);
+    out=vec_push::<i64>(move out,plan[p+6]);
+  }
+  return move out;
+}
+
+fn office_second(zip:[u8],plan:[i64],keep:[i64],head:[i64],first:[u8]) -> Option<OfficeOpen> ! alloc {
+  let need:Vec<i64> = office_only(plan,keep);
+  let Some(data)=office_fill(zip,need,head,first) else { return None; };
+  return Some::<OfficeOpen>(OfficeOpen { plan:move need,data:move data });
+}

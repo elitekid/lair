@@ -1,0 +1,197 @@
+{
+  "request": {
+    "kind": "backup-records",
+    "destination": "<root>/copies"
+  },
+  "response": {
+    "path": "<backup>",
+    "ok": true,
+    "integrity": "ok",
+    "matchesSource": true,
+    "sessions": 1,
+    "drafts": 0,
+    "folders": 1,
+    "files": 0,
+    "bytes": 0,
+    "attachmentCopies": 0,
+    "attachmentsMissing": 0,
+    "excluded": [
+      "작업 폴더 원본 파일",
+      "엔진 로그인 정보",
+      "화면 배치(칸 배치·파일함 설정)",
+      "캐시",
+      "문서 읽기 보관(복원 뒤 다시 읽음)",
+      "프로젝트 자료 중 프로젝트 폴더 안 원본(참조)",
+      "원격 등록부"
+    ],
+    "excludedI18n": [
+      {
+        "key": "wireRecords.backup.excluded.workspaceFiles"
+      },
+      {
+        "key": "wireRecords.backup.excluded.engineCredentials"
+      },
+      {
+        "key": "wireRecords.backup.excluded.screenLayout"
+      },
+      {
+        "key": "wireRecords.backup.excluded.cache"
+      },
+      {
+        "key": "wireRecords.backup.excluded.documentReadCache"
+      },
+      {
+        "key": "wireRecords.backup.excluded.projectSourceReferences"
+      },
+      {
+        "key": "wireRecords.backup.excluded.registry"
+      }
+    ]
+  },
+  "exists": true,
+  "rows": {
+    "sessions": [
+      {
+        "id": "<id-1>",
+        "record": {
+          "id": "<id-1>",
+          "title": "New chat",
+          "projectPath": "<root>/work/proj",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "seenAt": "<t>",
+          "instructionLanguage": "en",
+          "folderId": "<id-2>"
+        }
+      }
+    ],
+    "session_folders": [
+      {
+        "id": "<id-2>",
+        "record": {
+          "id": "<id-2>",
+          "name": "백업 폴더",
+          "createdAt": "<t>"
+        }
+      }
+    ],
+    "notes": [
+      {
+        "id": "<id-3>",
+        "title": "원본",
+        "body": "원본",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ],
+    "boards": [
+      {
+        "id": "<id-4>",
+        "name": "백업 보드",
+        "position": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 2
+      }
+    ],
+    "board_cards": [
+      {
+        "id": "<id-5>",
+        "board_id": "<id-4>",
+        "kind": "text",
+        "x": 10,
+        "y": 20,
+        "w": 200,
+        "h": 100,
+        "z": 1,
+        "text": "글 카드",
+        "file": "",
+        "px_w": 0,
+        "px_h": 0,
+        "source": "text",
+        "rev": 1,
+        "version": 0,
+        "bytes": 0,
+        "has_thumb": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "deleted_at": null,
+        "clip": null
+      }
+    ]
+  },
+  "format": "lair-next-records-backup",
+  "ok": true,
+  "files": [],
+  "integrity": "ok",
+  "copies": [],
+  "projectCopies": [],
+  "userVersion": 68,
+  "tables": {
+    "app_settings": 1,
+    "auto_deliveries": 0,
+    "auto_gaps": 0,
+    "auto_runs": 0,
+    "board_cards": 1,
+    "boards": 1,
+    "browser_action_grants": 0,
+    "browser_origins": 0,
+    "checkpoint_gaps": 0,
+    "checkpoints": 0,
+    "common_memories": 0,
+    "common_memory_log": 0,
+    "delegation_tasks": 0,
+    "delegation_texts": 0,
+    "delegations": 0,
+    "drafts": 0,
+    "effects": 0,
+    "engine_models": 0,
+    "file_favorites": 0,
+    "first_run": 0,
+    "github_check_events": 0,
+    "github_issue_links": 0,
+    "github_pr_creates": 0,
+    "github_prs": 0,
+    "kept_files": 0,
+    "mcp_calls": 0,
+    "memory_candidate_decisions": 0,
+    "migrate_items": 0,
+    "migrate_runs": 0,
+    "notes": 1,
+    "pane_sets": 0,
+    "project_sources": 0,
+    "projects": 1,
+    "removed_delegations": 0,
+    "removed_imports": 0,
+    "reply_summaries": 0,
+    "reply_summary_settings": 0,
+    "request_receipts": 0,
+    "restore_ops": 0,
+    "schedule_clock": 1,
+    "schedules": 0,
+    "session_compactions": 0,
+    "session_folders": 1,
+    "sessions": 1,
+    "store_compaction": 1,
+    "store_repairs": 1,
+    "task_actions": 0,
+    "task_ai_accepts": 0,
+    "task_ai_calls": 0,
+    "task_claims": 0,
+    "task_event_keys": 0,
+    "task_events": 0,
+    "task_ingest_state": 0,
+    "transfer_origins": 0,
+    "transfer_undo": 0,
+    "turn_details": 0,
+    "turns": 0,
+    "turns_start": 0,
+    "workspace_setting": 1,
+    "worktree_settings": 0,
+    "worktrees": 0
+  },
+  "matchesManifest": true
+}

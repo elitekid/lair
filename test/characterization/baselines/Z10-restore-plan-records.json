@@ -1,0 +1,308 @@
+{
+  "steps": [
+    {
+      "step": "plan-1",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "group": "restore",
+            "path": "a.txt"
+          },
+          {
+            "group": "restore",
+            "path": "b.txt"
+          }
+        ],
+        "otherSessions": []
+      }
+    },
+    {
+      "step": "plan-2",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "group": "restore",
+            "path": "a.txt"
+          },
+          {
+            "group": "restore",
+            "path": "b.txt"
+          }
+        ],
+        "otherSessions": [],
+        "sameHashAsPlan1": true
+      }
+    },
+    {
+      "step": "plan-3",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "group": "restore",
+            "path": "a.txt"
+          },
+          {
+            "group": "protect",
+            "note": "지금 내용이 마지막 기록과 달라(그 뒤 바뀜)",
+            "path": "b.txt",
+            "reason": "changed",
+            "wouldDo": "write"
+          }
+        ],
+        "otherSessions": []
+      }
+    },
+    {
+      "step": "run",
+      "request": {
+        "kind": "restore-run",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>",
+        "requestId": "z10-restore-run-0001",
+        "planHash": "<계획 판 해시>",
+        "overwrite": []
+      },
+      "response": {
+        "opId": "<id-3>",
+        "kind": "rewind",
+        "stage": "done",
+        "wrote": 1,
+        "trashed": 0,
+        "skipped": 0,
+        "unknown": null,
+        "error": null,
+        "results": [
+          {
+            "path": "a.txt",
+            "action": "write",
+            "outcome": "written",
+            "reason": null
+          }
+        ],
+        "pendingTrash": null
+      }
+    },
+    {
+      "step": "files-after-run",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "a-before\n",
+        "b.txt": "b-outside\n",
+        "keep.txt": "keep\n"
+      }
+    },
+    {
+      "step": "plan-4",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "group": "protect",
+            "note": "그 뒤 사용자나 다른 도구가 바꿨어 · 변경 기록이 끊겨 확인하지 못했어",
+            "path": "b.txt",
+            "reason": "outside",
+            "wouldDo": "write"
+          }
+        ],
+        "otherSessions": []
+      }
+    },
+    {
+      "step": "plan-5",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "group": "protect",
+            "note": "그 뒤 사용자나 다른 도구가 바꿨어 · 변경 기록이 끊겨 확인하지 못했어",
+            "path": "b.txt",
+            "reason": "outside",
+            "wouldDo": "write"
+          }
+        ],
+        "otherSessions": []
+      }
+    },
+    {
+      "step": "gaps-after-plans",
+      "request": {
+        "kind": "sqlite",
+        "table": "checkpoint_gaps",
+        "readOnly": true
+      },
+      "response": {
+        "count": 1
+      }
+    },
+    {
+      "step": "stored-checkpoints",
+      "request": {
+        "kind": "sqlite",
+        "table": "checkpoints"
+      },
+      "response": [
+        {
+          "stage": "before",
+          "op": null,
+          "owner": "outside",
+          "broken": false,
+          "interleaved": false,
+          "prev": null,
+          "changes": [],
+          "sessionIsChat": true,
+          "turnIsTarget": true
+        },
+        {
+          "stage": "after",
+          "op": null,
+          "owner": "request",
+          "broken": false,
+          "interleaved": false,
+          "prev": "previous-row",
+          "changes": [
+            "M:a.txt",
+            "M:b.txt"
+          ],
+          "sessionIsChat": true,
+          "turnIsTarget": true
+        },
+        {
+          "stage": "op",
+          "op": "op",
+          "owner": "outside",
+          "broken": false,
+          "interleaved": false,
+          "prev": "previous-row",
+          "changes": [
+            "M:b.txt"
+          ],
+          "sessionIsChat": true,
+          "turnIsTarget": true
+        },
+        {
+          "stage": "op",
+          "op": "op",
+          "owner": "op",
+          "broken": false,
+          "interleaved": false,
+          "prev": "previous-row",
+          "changes": [
+            "M:a.txt"
+          ],
+          "sessionIsChat": true,
+          "turnIsTarget": true
+        }
+      ]
+    },
+    {
+      "step": "stored-gaps",
+      "request": {
+        "kind": "sqlite",
+        "table": "checkpoint_gaps"
+      },
+      "response": {
+        "count": 1
+      }
+    },
+    {
+      "step": "hidden-refs",
+      "request": {
+        "kind": "git",
+        "gitDir": "<dir>/checkpoints/<repo>",
+        "command": "for-each-ref"
+      },
+      "response": {
+        "refs": [
+          "refs/lair/<chat>/<turn>/after",
+          "refs/lair/<chat>/<turn>/before",
+          "refs/lair/<chat>/<turn>/op-<uuid>-after",
+          "refs/lair/<chat>/<turn>/op-<uuid>-before"
+        ],
+        "lairView": 0
+      }
+    },
+    {
+      "step": "files-final",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "a-before\n",
+        "b.txt": "b-outside\n",
+        "keep.txt": "keep\n"
+      }
+    }
+  ]
+}

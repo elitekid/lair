@@ -1,0 +1,198 @@
+// Walk only the moov/trak/mdia/minf/stbl/stsd chain. Each end offset
+// is also the following sibling's start. A broken list ends at that level.
+fn avc(b: [u8], r: Stop) -> bool ! fs, alloc {
+  let mut ends: [i64] = alloc(6, 0);
+  ends[0] = len(b);
+  let mut depth: i64 = 0;
+  let mut at: i64 = 0;
+  let mut checked: i64 = 0;
+  for step in 0..len(b)
+    invariant 0 <= checked && checked <= len(b)
+    invariant 0 <= depth && depth <= 5
+    invariant len(ends) == 6
+    invariant 0 <= at && at <= len(b)
+  {
+    if at - checked >= 16384 {
+      if cancelled(r) { return false; }
+      checked = at;
+    }
+    let end: i64 = ends[depth];
+    if end < at || end > len(b) { return false; }
+    if end - at < 8 {
+      if depth == 0 { return false; }
+      at = end;
+      depth = depth - 1;
+      continue;
+    }
+    let tag: i64 = load_be(b,at+4,4);
+    let mut size: i64 = load_be(b,at,4);
+    let mut head: i64 = 8;
+    if size == 1 {
+      if end - at < 16 || load_be(b,at+8,4) != 0 { at = end; continue; }
+      head = 16;
+      size = load_be(b,at+12,4);
+    } else if size == 0 { size = end - at; }
+    if size < head || size > end - at { at = end; continue; }
+    if depth == 5 && (tag == 1635148593 || tag == 1635148595) { return true; }
+    if (depth == 0 && tag == 1953653099) || (depth == 1 && tag == 1835297121) ||
+      (depth == 2 && tag == 1835626086) || (depth == 3 && tag == 1937007212) ||
+      (depth == 4 && tag == 1937011556 && size >= head + 8) {
+      if depth == 4 { head = head + 8; }
+      depth = depth + 1;
+      ends[depth] = at + size;
+      at = at + head;
+    } else { at = at + size; }
+  }
+  return false;
+}
+
+fn vint(b: [u8], at: i64, keep: bool) -> Vint {
+  let bad: Vint = Vint { value: -1, next: -1 };
+  if at < 0 || at >= len(b) || b[at] == 0 { return bad; }
+  let mut flag: i64 = 128;
+  for i in 0..8
+    invariant 1 <= flag && flag <= 128
+  {
+    if b[at] >= flag {
+      if at + i >= len(b) { return bad; }
+      let mut value: i64 = b[at];
+      if !keep { value = value - flag; }
+      for j in 0..i
+        invariant 0 <= value && value <= 144115188075855871
+      {
+        if value > 562949953421311 { return bad; }
+        value = 256 * value + b[at+1+j];
+      }
+      return Vint { value: value, next: at + i + 1 };
+    }
+    if flag == 1 { return bad; }
+    flag = flag / 2;
+  }
+  return bad;
+}
+
+// EBML header DocType, followed by optional Void elements and a Segment ID.
+fn webm(b: [u8]) -> bool {
+  let header: Vint = vint(b,0,true);
+  if header.value != 440786851 { return false; }
+  let size: Vint = vint(b,header.next,false);
+  if size.next < 0 || size.next > len(b) || size.value < 0 || size.value > len(b)-size.next { return false; }
+  let end: i64 = size.next + size.value;
+  let mut at: i64 = size.next;
+  let mut found: bool = false;
+  for step in 0..len(b)
+    invariant 0 <= at && at <= len(b)
+  {
+    if at >= len(b) { return false; }
+    let id: Vint = vint(b,at,true);
+    if at >= end {
+      if !found { return false; }
+      if id.value == 408125543 { return true; }
+      if id.value != 236 { return false; }
+    }
+    if id.next <= at { return false; }
+    let child: Vint = vint(b,id.next,false);
+    if child.next <= at || child.next > len(b) || child.value < 0 || child.value > len(b)-child.next { return false; }
+    let next: i64 = child.next+child.value;
+    if at < end && next > end { return false; }
+    if id.value == 17026 {
+      found = child.value >= 4 && load_be(b,child.next,4) == 2003133037;
+      if child.value > 4 {
+        for i in 0..(child.value-4) {
+          if b[child.next+4+i] != 0 { found = false; }
+        }
+      }
+    }
+    at = next;
+  }
+  return false;
+}
+
+// A single asynchronous operation owns the descriptor and the read window.
+// -1 leaves I/O failures to the host. Zero is a definitive format rejection.
+// Never accumulate media payloads. Only a moov spanning windows needs storage.
+fn movie(r: Stop, inout f: ReadFile, offset: i64, length: i64, prefix: [u8]) -> i64 ! fs, alloc {
+  if offset < 0 || length < 0 || length > 1099511627776 || length > 9223372036854775807-offset { return -1; }
+  if len(prefix) >= length { return if avc(subview(prefix,0,length),r) { 1 } else { 0 }; }
+  let mut body: [u8] = alloc(0,0);
+  arr_reserve(inout body,length);
+  arr_append(inout body,prefix,0,len(prefix));
+  let capacity: i64 = if length-len(prefix) <= CHUNK { length-len(prefix) } else { CHUNK };
+  let mut chunk: [u8] = alloc(capacity,0);
+  let mut err: i64 = 0;
+  while len(body) < length
+    invariant len(body) <= length && length <= 1099511627776
+    invariant len(chunk) == capacity && capacity > 0
+    decreases length-len(body)
+  {
+    if cancelled(r) { return -1; }
+    let left: i64 = length-len(body);
+    let need: i64 = if left < capacity { left } else { capacity };
+    let n: i64 = pread_into(inout f,offset+len(body),inout chunk,need,inout err);
+    if err != 0 || n == 0 { return -1; }
+    arr_append(inout body,chunk,0,n);
+  }
+  return if avc(body,r) { 1 } else { 0 };
+}
+
+// 0 reject, 1 skip, 2 inspect this movie and finish.
+pub fn video_box(first: bool, ftyp: bool, moov: bool, large: bool) -> i64 {
+  if first && !ftyp { return 0; }
+  if !moov { return 1; }
+  return if large { 0 } else { 2 };
+}
+
+fn container_kind(r: Stop, inout f: ReadFile, size: i64, window: i64, boxes: i64, maximum: i64) -> i64 ! fs, alloc {
+  if size < 0 || window < 16 || window > 1099511627776 || boxes < 0 { return -1; }
+  let mut data: [u8] = alloc(window,0);
+  let mut base: i64 = 0;
+  let mut n: i64 = 0;
+  let mut at: i64 = 0;
+  let mut err: i64 = 0;
+  for i in 0..boxes
+    invariant 0 <= base && base <= at && at <= size
+    invariant 0 <= n && n <= window && len(data) == window
+  {
+    if size-at < 8 { return 0; }
+    if n-(at-base) < 16 && n-(at-base) < size-at {
+      if cancelled(r) { return -1; }
+      base = at;
+      let need: i64 = if size-at < window { size-at } else { window };
+      n = pread_into(inout f,base,inout data,need,inout err);
+      if err != 0 || n != need { return -1; }
+      if at == 0 && webm(subview(data,0,n)) { return 2; }
+    }
+    let pos: i64 = at-base;
+    if pos > n || n-pos < 8 { return -1; }
+    let tag: i64 = load_be(data,pos+4,4);
+    let mut length: i64 = load_be(data,pos,4);
+    let mut head: i64 = 8;
+    if length == 1 {
+      if n-pos < 16 { return 0; }
+      let high: i64 = load_be(data,pos+8,4);
+      if high > 2147483647 { return 0; }
+      length = high*4294967296 + load_be(data,pos+12,4);
+      head = 16;
+    } else if length == 0 { length = size-at; }
+    if length < head || length > size-at { return 0; }
+    let action: i64 = video_box(at == 0,tag == 1718909296,tag == 1836019574,length > maximum);
+    if action == 0 { return 0; }
+    if action == 2 {
+      if n-pos < head { return 0; }
+      let prefix: ref [u8] = subview(data,pos+head,n);
+      return movie(r,inout f,at+head,length-head,prefix);
+    }
+    at = at+length;
+  }
+  return 0;
+}
+
+pub fn video_kind(r: Stop, path: str, window: i64, boxes: i64, maximum: i64) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(f) = open_read(path,inout err) else { return -1; };
+  let Some(info) = stat(f,inout err) else { close(move f); return -1; };
+  if info.kind != 1 { close(move f); return -1; }
+  let kind: i64 = container_kind(r,inout f,info.size,window,boxes,maximum);
+  close(move f);
+  return kind;
+}

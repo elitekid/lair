@@ -1,0 +1,153 @@
+{
+  "table": [
+    {
+      "device": "view-only",
+      "item": "skills-list",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "skills-cache-empty",
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "view-only",
+      "item": "skills-list refresh=true",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "이 기기는 보기만 할 수 있어.",
+      "code": "view-only",
+      "i18n": {
+        "key": "wireRemote.refuse.viewOnly"
+      },
+      "reachedBackend": false,
+      "backend": []
+    },
+    {
+      "device": "view-only",
+      "item": "skills-list refresh=false",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "skills-cache-empty",
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "view-only",
+      "item": "skills-list refresh='true'",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "i18n": {
+        "key": "wireWork.request.inputShape"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "view-only",
+      "item": "lair-custom-skills-list refresh=true",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "i18n": {
+        "key": "wireWork.request.inputShape"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "lair-custom-skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "full",
+      "item": "skills-list",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "skills-cache-empty",
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "full",
+      "item": "skills-list refresh=true",
+      "channel": "lair:request",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "full",
+      "item": "skills-list refresh=false",
+      "channel": "lair:request",
+      "ok": true,
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "full",
+      "item": "skills-list refresh='true'",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "i18n": {
+        "key": "wireWork.request.inputShape"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "skills-list",
+          "remote": true
+        }
+      ]
+    },
+    {
+      "device": "full",
+      "item": "lair-custom-skills-list refresh=true",
+      "channel": "lair:request",
+      "ok": false,
+      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "i18n": {
+        "key": "wireWork.request.inputShape"
+      },
+      "reachedBackend": true,
+      "backend": [
+        {
+          "kind": "lair-custom-skills-list",
+          "remote": true
+        }
+      ]
+    }
+  ]
+}

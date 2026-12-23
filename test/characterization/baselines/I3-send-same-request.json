@@ -1,0 +1,424 @@
+{
+  "steps": [
+    {
+      "step": "state-after-edit",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "plain-ta-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-2>",
+        "text": "첫 요청"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "plain-ta-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-2>",
+        "text": "다른 글"
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-ta-other-attachment",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-2>",
+        "text": "첫 요청",
+        "attachmentIds": [
+          "<id-3>"
+        ]
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-mb1-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-4>",
+        "text": "합친 하나"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "plain-mb1-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-4>",
+        "text": "다른 글"
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-tb-own-id",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-5>",
+        "text": "합친 요청"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-q1-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-6>",
+        "text": "대기 요청"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "plain-q1-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-6>",
+        "text": "다른 글"
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-sc1-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-7>",
+        "text": "추가 지시"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "plain-sc1-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-7>",
+        "text": "다른 글"
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-new-id",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-8>",
+        "text": "새 요청"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "plain-prepared-request-id-no-host",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-8>",
+        "text": "새 요청",
+        "preparedRequestId": "<id-9>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "prepare-접수 하나",
+      "request": {
+        "kind": "prepare-send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-10>",
+        "text": "접수 하나"
+      },
+      "response": {
+        "ok": true,
+        "hasSession": true
+      }
+    },
+    {
+      "step": "prepare-접수 둘",
+      "request": {
+        "kind": "prepare-send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-11>",
+        "text": "접수 둘"
+      },
+      "response": {
+        "ok": true,
+        "hasSession": true
+      }
+    },
+    {
+      "step": "prepare-접수 셋",
+      "request": {
+        "kind": "prepare-send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-9>",
+        "text": "접수 셋"
+      },
+      "response": {
+        "ok": true,
+        "hasSession": true
+      }
+    },
+    {
+      "step": "discard-r2",
+      "request": {
+        "kind": "discard-prepared",
+        "sessionId": "<id-1>",
+        "requestIds": [
+          "<id-11>"
+        ]
+      },
+      "response": {
+        "results": [
+          {
+            "requestId": "<id-11>",
+            "state": "discarded",
+            "ok": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "receipt-r1",
+      "request": {
+        "kind": "request-receipt",
+        "sessionId": "<id-1>",
+        "requestId": "<id-10>"
+      },
+      "response": {
+        "state": "accepted"
+      }
+    },
+    {
+      "step": "receipt-r2",
+      "request": {
+        "kind": "request-receipt",
+        "sessionId": "<id-1>",
+        "requestId": "<id-11>"
+      },
+      "response": {
+        "state": "discarded"
+      }
+    },
+    {
+      "step": "receipt-r3",
+      "request": {
+        "kind": "request-receipt",
+        "sessionId": "<id-1>",
+        "requestId": "<id-9>"
+      },
+      "response": {
+        "state": "prepared"
+      }
+    },
+    {
+      "step": "receipt-r1-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-10>",
+        "text": "접수 하나"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "receipt-r1-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-10>",
+        "text": "다른 글"
+      },
+      "response": {
+        "error": "같은 요청 번호에 다른 내용이나 첨부가 들어왔어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.sameIdOtherContent"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "receipt-r2-discarded-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-11>",
+        "text": "접수 둘"
+      },
+      "response": {
+        "error": "버린 요청이라 보내지 않았어. 새로 보내 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.request.preparedDiscarded"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "receipt-r3-prepared-other-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-9>",
+        "text": "다른 글",
+        "preparedRequestId": "<id-9>"
+      },
+      "response": {
+        "error": "준비된 접수 내용과 다르게 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.receipt.preparedMismatch"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "receipt-r3-prepared-same-text",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-9>",
+        "text": "접수 셋",
+        "preparedRequestId": "<id-9>"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "receipt-ta-same-text-with-host",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-1>",
+        "requestId": "<id-2>",
+        "text": "첫 요청"
+      },
+      "response": {
+        "accepted": true,
+        "turnCount": 3,
+        "queueCount": 1
+      }
+    },
+    {
+      "step": "retry-save-empty",
+      "request": {
+        "kind": "retry-save"
+      },
+      "response": {
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    }
+  ]
+}

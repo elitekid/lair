@@ -1,0 +1,83 @@
+fn sat(x: f64) -> u8 {
+    if x > 0.0 {
+        if x < 255.0 { return u8(x); }
+        return 255;
+    }
+    return 0;
+}
+
+// Three 16-bit lanes per bin. The caller limits each bin to at most 64 pixels.
+fn pixel(lum: i64, r: f64, g1: f64, g2: f64, b: f64) -> i64 {
+    let l: f64 = f64(lum);
+    let red: u8 = sat(l+r);
+    let green: u8 = sat(l-g1-g2);
+    let blue: u8 = sat(l+b);
+    return i64(red) | (i64(green) << 16) | (i64(blue) << 32);
+}
+
+pub fn accumulate(lum: [u8], cb: [u8], cr: [u8], lut: [f64], bins: [u16], inout sums: [i64], pairs: i64) -> ()
+    requires 1 <= pairs && pairs <= 4096
+    requires 2*pairs <= len(lum) && pairs <= len(cb) && pairs <= len(cr)
+    requires len(lut) == 1024 && len(bins) >= 2*pairs && len(sums) == 2048
+{
+    for i in 0..pairs {
+        let u: i64 = cb[i]*4;
+        let v: i64 = cr[i]*4;
+        let r: f64 = lut[v];
+        let g1: f64 = lut[u+1];
+        let g2: f64 = lut[v+2];
+        let b: f64 = lut[u+3];
+        let a: i64 = bins[2*i] & 2047;
+        let c: i64 = bins[2*i+1] & 2047;
+        sums[a] = wrapping_add(sums[a], pixel(lum[2*i],r,g1,g2,b));
+        sums[c] = wrapping_add(sums[c], pixel(lum[2*i+1],r,g1,g2,b));
+    }
+}
+
+fn dct(inout data: [f64], i: i64, step: i64) -> ()
+    requires len(data) == 64 && 0 <= i && 1 <= step && step <= 8 && i+7*step < 64
+{
+    let a: f64 = data[i];
+    let b: f64 = data[i+step];
+    let c: f64 = data[i+2*step];
+    let d: f64 = data[i+3*step];
+    let e: f64 = data[i+4*step];
+    let f: f64 = data[i+5*step];
+    let g: f64 = data[i+6*step];
+    let h: f64 = data[i+7*step];
+    let s: f64 = a+h;
+    let t: f64 = b+g;
+    let u: f64 = c+f;
+    let v: f64 = d+e;
+    let p: f64 = a-h;
+    let q: f64 = b-g;
+    let r: f64 = c-f;
+    let l: f64 = d-e;
+    let aa: f64 = s+v;
+    let bb: f64 = t+u;
+    let cc: f64 = t-u;
+    let dd: f64 = s-v;
+    let z: f64 = (cc+dd)*0.707106781;
+    let x: f64 = l+r;
+    let y: f64 = r+q;
+    let w: f64 = q+p;
+    let z5: f64 = (x-w)*0.382683433;
+    let z2: f64 = 0.5411961*x+z5;
+    let z4: f64 = 1.306562965*w+z5;
+    let z3: f64 = y*0.707106781;
+    data[i] = aa+bb;
+    data[i+step] = p+z3+z4;
+    data[i+2*step] = dd+z;
+    data[i+3*step] = p-z3-z2;
+    data[i+4*step] = aa-bb;
+    data[i+5*step] = p-z3+z2;
+    data[i+6*step] = dd-z;
+    data[i+7*step] = p+z3-z4;
+}
+
+pub fn transform(inout data: [f64]) -> ()
+    requires len(data) == 64
+{
+    for j in 0..8 { dct(inout data, j*8, 1); }
+    for i in 0..8 { dct(inout data, i, 8); }
+}

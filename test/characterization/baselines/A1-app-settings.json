@@ -1,0 +1,2117 @@
+{
+  "steps": [
+    {
+      "step": "initial-settings",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-initial",
+      "stored": [
+        {
+          "osNotifications": true
+        }
+      ]
+    },
+    {
+      "step": "notifications-true",
+      "request": {
+        "kind": "set-notifications",
+        "os": true
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "notifications-false",
+      "request": {
+        "kind": "set-notifications",
+        "os": false
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "notifications-not-boolean",
+      "request": {
+        "kind": "set-notifications",
+        "os": "yes"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "stored-notifications",
+      "stored": [
+        {
+          "osNotifications": false
+        }
+      ]
+    },
+    {
+      "step": "tool-ask-removed",
+      "request": {
+        "kind": "set-tool-ask",
+        "mode": "ask"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "app-actions-false",
+      "request": {
+        "kind": "set-app-actions",
+        "enabled": false
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": false
+        }
+      }
+    },
+    {
+      "step": "stored-app-actions-false",
+      "stored": [
+        {
+          "osNotifications": false,
+          "appActionsEnabled": false
+        }
+      ]
+    },
+    {
+      "step": "app-actions-true",
+      "request": {
+        "kind": "set-app-actions",
+        "enabled": true
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-app-actions-true",
+      "stored": [
+        {
+          "osNotifications": false
+        }
+      ]
+    },
+    {
+      "step": "auto-compact-250000",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": 250000
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-auto-compact-250000",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000
+        }
+      ]
+    },
+    {
+      "step": "auto-compact-150000",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": 150000
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "auto-compact-null",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": null
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": null,
+          "autoCompact": null,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-auto-compact-null",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 0
+        }
+      ]
+    },
+    {
+      "step": "auto-compact-phone-70",
+      "request": {
+        "kind": "set-auto-compact",
+        "percent": 70
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-auto-compact-phone-70",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000
+        }
+      ]
+    },
+    {
+      "step": "auto-compact-300000",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": 300000
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "auto-compact-phone-60",
+      "request": {
+        "kind": "set-auto-compact",
+        "percent": 60
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "auto-compact-string",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": "150000"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "auto-compact-missing",
+      "request": {
+        "kind": "set-auto-compact"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "auto-restart-removed",
+      "request": {
+        "kind": "set-auto-restart",
+        "enabled": false
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "answer-language-en",
+      "request": {
+        "kind": "set-answer-language",
+        "value": "en"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "en",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-answer-language-en",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "answerLanguage": "en",
+          "quickSetup": {
+            "answered": [
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "answer-language-screen",
+      "request": {
+        "kind": "set-answer-language",
+        "value": "screen"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-answer-language-screen",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "quickSetup": {
+            "answered": [
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "answer-language-unknown",
+      "request": {
+        "kind": "set-answer-language",
+        "value": "xx"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "answer-language-missing",
+      "request": {
+        "kind": "set-answer-language"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "picked-engine-model",
+      "engine": "codex",
+      "model": "gpt-6-astra",
+      "effort": null,
+      "engines": [
+        "codex",
+        "claude",
+        "agy",
+        "grok",
+        "opencode",
+        "kiro",
+        "qwen",
+        "gemini",
+        "copilot",
+        "cursor"
+      ]
+    },
+    {
+      "step": "default-engine-model",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-default-engine-model",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            }
+          },
+          "quickSetup": {
+            "answered": [
+              "answer-language",
+              "engine"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "default-effort-unsupported",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "effort": "zz-unsupported"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "default-effort-unsupported-strict",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "effort": "zz-unsupported",
+        "effortStrict": true
+      },
+      "response": {
+        "error": "이 모델은 그 생각 강도를 지원하지 않아.",
+        "i18n": {
+          "key": "wireRequests.service.effortUnsupported"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-effort-null",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "effort": null
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "default-account-missing",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "account": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-account-unknown",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "account": "acc_0000000000000000"
+      },
+      "response": {
+        "error": "새 대화 기본으로 고른 계정을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireEngine.account.defaultPickNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-account-null",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "account": null
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-default-account-null",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            }
+          },
+          "quickSetup": {
+            "answered": [
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "default-engine-unknown",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "nope",
+        "model": "gpt-6-astra"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-model-bad",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "!bad model"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-effort-empty",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "effort": ""
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "default-strict-false",
+      "request": {
+        "kind": "set-new-chat-default",
+        "engine": "codex",
+        "model": "gpt-6-astra",
+        "effortStrict": false
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "approval-ask",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "ask"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "ask"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-approval-ask",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "ask"
+          },
+          "quickSetup": {
+            "answered": [
+              "engine",
+              "answer-language",
+              "work-style"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "approval-ask-again",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "ask"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "ask"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "approval-full-consent",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "full",
+        "consent": true,
+        "by": "시험 사용자"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-approval-full-consent",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "full"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "시험 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style",
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "approval-full-consent-again",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "full",
+        "consent": true,
+        "by": "다른 사용자"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-approval-full-consent-again",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "full"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "시험 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style",
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "approval-workspace",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "workspace"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "workspace"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "approval-unknown",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "always"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "approval-missing",
+      "request": {
+        "kind": "set-new-chat-approval"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "consent-already",
+      "request": {
+        "kind": "set-approval-consent",
+        "by": "또 다른 사용자"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "workspace"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-consent-already",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "workspace"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "시험 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style",
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "remote-answer-language-ko",
+      "request": {
+        "kind": "set-answer-language",
+        "value": "ko"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "workspace"
+          },
+          "answerLanguage": {
+            "setting": "ko",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "ko",
+              "name": "한국어"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "remote-answer-language-unknown",
+      "request": {
+        "kind": "set-answer-language",
+        "value": "xx"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-approval-ask",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "ask"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "ask"
+          },
+          "answerLanguage": {
+            "setting": "ko",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "ko",
+              "name": "한국어"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-remote",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "answerLanguage": "ko",
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "ask"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "시험 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style",
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "fresh-stored-initial",
+      "stored": [
+        {
+          "osNotifications": true
+        }
+      ]
+    },
+    {
+      "step": "fresh-consent-first",
+      "request": {
+        "kind": "set-approval-consent",
+        "by": "첫 사용자"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "fresh-stored-consent-first",
+      "stored": [
+        {
+          "osNotifications": true,
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "첫 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "fresh-consent-second",
+      "request": {
+        "kind": "set-approval-consent",
+        "by": "둘째 사용자"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "fresh-stored-consent-second",
+      "stored": [
+        {
+          "osNotifications": true,
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "첫 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "fresh-consent-no-by",
+      "request": {
+        "kind": "set-approval-consent"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "fresh-approval-full-after-consent",
+      "request": {
+        "kind": "set-new-chat-approval",
+        "approval": "full",
+        "consent": true
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "fresh-stored-approval-full-after-consent",
+      "stored": [
+        {
+          "osNotifications": true,
+          "newChat": {
+            "engine": "codex",
+            "models": {},
+            "approval": "full"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "첫 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "fresh-nobody-consent-no-by",
+      "request": {
+        "kind": "set-approval-consent"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": true
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 150000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "fresh-nobody-stored-consent-no-by",
+      "stored": [
+        {
+          "osNotifications": true,
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "이 컴퓨터"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "before-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "ask"
+          },
+          "answerLanguage": {
+            "setting": "ko",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "ko",
+              "name": "한국어"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": true,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": true,
+            "accounts": {},
+            "approval": "ask"
+          },
+          "answerLanguage": {
+            "setting": "ko",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "ko",
+              "name": "한국어"
+            }
+          },
+          "autoCompactTokens": 250000,
+          "autoCompact": 70,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-after-restart",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 250000,
+          "answerLanguage": "ko",
+          "newChat": {
+            "engine": "codex",
+            "models": {
+              "codex": "gpt-6-astra"
+            },
+            "approval": "ask"
+          },
+          "approvalConsent": {
+            "at": "<time>",
+            "by": "시험 사용자"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style",
+              "engine",
+              "answer-language"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2159 @@
+// T.88 Annex E and T.800 Annex C use the same MQ arithmetic decoder.
+// Each state packs Qe, next MPS state, next LPS state and the switch bit.
+fn pdf_mq_states() -> [i64] ! alloc {
+  let mut t: [i64] = alloc(47,0);
+  t[0] = 360726659;
+  t[1] = 218120460;
+  t[2] = 100680082;
+  t[3] = 45105688;
+  t[4] = 21512890;
+  t[5] = 8934210;
+  t[6] = 360727437;
+  t[7] = 352338972;
+  t[8] = 302007452;
+  t[9] = 234898716;
+  t[10] = 201344418;
+  t[11] = 151012900;
+  t[12] = 117458600;
+  t[13] = 92294826;
+  t[14] = 360728477;
+  t[15] = 352339996;
+  t[16] = 339757214;
+  t[17] = 302008608;
+  t[18] = 234899874;
+  t[19] = 218122788;
+  t[20] = 201345702;
+  t[21] = 167791398;
+  t[22] = 151014312;
+  t[23] = 142625834;
+  t[24] = 117460140;
+  t[25] = 100683054;
+  t[26] = 92294576;
+  t[27] = 83906098;
+  t[28] = 75517620;
+  t[29] = 71323446;
+  t[30] = 45109176;
+  t[31] = 40915002;
+  t[32] = 36196540;
+  t[33] = 21516606;
+  t[34] = 17846720;
+  t[35] = 11031106;
+  t[36] = 8934084;
+  t[37] = 5264198;
+  t[38] = 4477896;
+  t[39] = 2184266;
+  t[40] = 1201356;
+  t[41] = 611662;
+  t[42] = 349648;
+  t[43] = 153170;
+  t[44] = 87764;
+  t[45] = 22230;
+  t[46] = 360732508;
+  return move t;
+}
+
+struct PdfMq { a: i64, c: i64, ct: i64, p: i64, pad: i64 }
+
+fn pdf_mq_input(b: [u8], inout m: PdfMq) -> bool {
+  let p: i64 = m.p;
+  if p < 0 || p > len(b) || m.c < 0 || m.c > 4294967295 || m.pad < 0 || m.pad >= 3 { return false; }
+  let ff: bool = p == len(b) || b[p] == 255;
+  let v: i64 = if p+1 < len(b) { b[p+1] } else { 255 };
+  if ff && v > 143 {
+    m.c = m.c+65280;
+    m.ct = 8;
+    m.pad = m.pad+1;
+  } else {
+    m.p = p+1;
+    m.ct = if ff { 7 } else { 8 };
+    m.c = if ff { m.c+v*512 } else { m.c+v*256 };
+  }
+  return true;
+}
+
+fn pdf_mq_start(b: [u8]) -> Option<PdfMq> {
+  if len(b) == 0 { return None; }
+  let mut m: PdfMq = PdfMq { a: 32768, c: b[0]*65536, ct: 0, p: 0, pad: 0 };
+  if !pdf_mq_input(b,inout m) { return None; }
+  if m.c < 0 || m.c > 16777215 || m.ct < 7 || m.ct > 8 { return None; }
+  m.c = m.c*128;
+  m.ct = m.ct-7;
+  return Some(m);
+}
+
+fn pdf_mq_bit(b: [u8], inout m: PdfMq, t: [i64], inout ctx: [u8], i: i64) -> i64
+  ensures -1 <= result && result <= 1
+{
+  if i < 0 || i >= len(ctx) || len(t) != 47 || ctx[i] > 93 { return -1; }
+  let s: i64 = ctx[i];
+  let entry: i64 = t[s/2];
+  if entry < 16384 || entry > 536870911 || m.a < 32768 || m.a > 65535 ||
+     m.c < 0 || m.c > 4294967295 { return -1; }
+  let q: i64 = entry/16384;
+  let a: i64 = m.a-q;
+  let low: bool = m.c < q*65536;
+  let lps: bool = low == (a >= q);
+  if low { m.a = q; }
+  else {
+    m.c = m.c-q*65536;
+    m.a = a;
+    if a >= 32768 { return s%2; }
+  }
+  let mut v: i64 = s%2;
+  if lps {
+    v = 1-v;
+    ctx[i] = ((entry/2)%64)*2+(s+entry%2)%2;
+  } else {
+    ctx[i] = ((entry/128)%64)*2+v;
+  }
+  for j in 0..16 {
+    if m.a >= 32768 { return v; }
+    if m.ct == 0 {
+      if !pdf_mq_input(b,inout m) { return -1; }
+    }
+    if m.ct < 1 || m.ct > 8 || m.a < 1 || m.a >= 32768 || m.c < 0 || m.c > 4294967295 { return -1; }
+    m.a = m.a*2;
+    m.c = (m.c*2) & 4294967295;
+    m.ct = m.ct-1;
+  }
+  return -1;
+}
+
+fn pdf_jb_bit(out: [u8], row: i64, x: i64, y: i64, w: i64) -> i64
+  ensures 0 <= result && result <= 1
+{
+  if x < 0 || x >= w || x > 104857600 || y < 0 || y > 104857600 || row < 1 || row > 104857600 { return 0; }
+  let p: i64 = row*y+x/8;
+  if p < 0 || p >= len(out) { return 0; }
+  return (out[p] >> (7-x%8)) & 1;
+}
+
+// GBEXTTEMPLATE adds eight AT pairs to arithmetic template zero.
+fn pdf_jb_at_bytes(flags: i64) -> i64
+  ensures 0 <= result && result <= 24
+{
+  if flags < 0 || flags > 31 || (flags & 1) != 0 { return 0; }
+  if (flags & 16) != 0 { return if (flags & 6) == 0 { 24 } else { 0 }; }
+  return if (flags & 6) == 0 { 8 } else { 2 };
+}
+
+fn pdf_jb_arith(data: [u8], w: i64, h: i64, flags: i64, states: [i64]) -> Option<[u8]> ! alloc {
+  let start: i64 = pdf_jb_at_bytes(flags);
+  if start == 0 || start >= len(data) { return None; }
+  let b: ref [u8] = subview(data,start,len(data));
+  let Some(init) = pdf_mq_start(b) else { return None; };
+  let mut m: PdfMq = init;
+  let mut ctx: [u8] = alloc(65536,0);
+  let Some(delta) = pdf_jb_template(data,start) else { return None; };
+  return pdf_jb_bitmap(b,w,h,flags,states,delta,inout m,inout ctx,b,0);
+}
+
+fn pdf_jb_template(data: [u8], size: i64) -> Option<[i64]> ! alloc {
+  if (size != 2 && size != 8 && size != 24) || size > len(data) { return None; }
+  let capacity: i64 = if size == 24 { 24 } else { 8 };
+  let mut delta: [i64] = alloc(capacity,0);
+  for i in 0..size
+    invariant len(delta) == capacity
+  {
+    let v: i64 = data[i];
+    delta[i] = if v >= 128 { v-256 } else { v };
+    if i > 0 && i%2 == 1 && (delta[i] > 0 || (delta[i] == 0 && delta[i-1] >= 0)) { return None; }
+  }
+  return Some(move delta);
+}
+
+fn pdf_jb_bitmap(b: [u8], w: i64, h: i64, flags: i64, states: [i64], delta: [i64],
+                 inout m: PdfMq, inout ctx: [u8], skip: [u8], skip_row: i64) -> Option<[u8]> ! alloc {
+  if w < 1 || h < 1 || w > 104857600 || h > 104857600/w || flags < 0 || flags > 31 ||
+     len(delta) < 8 { return None; }
+  let template: i64 = (flags/2)%4;
+  let extended: bool = (flags & 16) != 0;
+  if extended && (template != 0 || len(delta) != 24) { return None; }
+  let standard: bool = !extended && template == 0 && delta[0] == 3 && delta[1] == -1 &&
+    delta[2] == -3 && delta[3] == -1 && delta[4] == 2 && delta[5] == -2 &&
+    delta[6] == -2 && delta[7] == -2;
+  let n: i64 = if extended { 12 } else { if template == 0 { 4 } else { 1 } };
+  let adaptive: i64 = if standard { 0 } else { n };
+  let mut weights: [i64] = alloc(adaptive,16);
+  if adaptive == 1 { weights[0] = if template == 2 { 4 } else { 8 }; }
+  if adaptive == 4 {
+    weights[1] = 1024;
+    weights[2] = 2048;
+    weights[3] = 32768;
+  }
+  if adaptive == 12 {
+    // Extended template 0 in AT order. Only bits 0, 6, 7 and 8 stay fixed.
+    weights[0] = 2;
+    weights[1] = 8192;
+    weights[2] = 512;
+    weights[3] = 16384;
+    weights[4] = 4096;
+    weights[5] = 32;
+    weights[6] = 4;
+    weights[7] = 8;
+    weights[8] = 16;
+    weights[9] = 1024;
+    weights[10] = 2048;
+    weights[11] = 32768;
+  }
+  if adaptive < 0 || adaptive > len(delta)/2 { return None; }
+  let row: i64 = (w+7)/8;
+  if row < 1 || row > PDF_ARRAY_MAX/h { return None; }
+  let mut out: [u8] = alloc(row*h,0);
+  let mut copy: bool = false;
+  let mut ltp: i64 = 39717;
+  if template == 1 { ltp = 1941; }
+  if template == 2 { ltp = 229; }
+  if template == 3 { ltp = 405; }
+  for y in 0..h
+    invariant len(out) == row*h
+  {
+    if stopped() { return None; }
+    if (flags & 8) != 0 {
+      let flip: i64 = pdf_mq_bit(b,inout m,states,inout ctx,ltp);
+      if flip < 0 { return None; }
+      if flip == 1 { copy = !copy; }
+    }
+    if copy {
+      if y > 0 {
+        for j in 0..row
+          invariant len(out) == row*h
+        {
+          if j%4096 == 0 && stopped() { return None; }
+          let p: i64 = y*row+j;
+          if p < row || p >= len(out) { return None; }
+          out[p] = out[p-row];
+        }
+      }
+      continue;
+    }
+    let mut prev: i64 = 0;
+    let mut above: i64 = 0;
+    let mut cur: i64 = 0;
+    let extent: i64 = if standard { 3 } else { 2 };
+    for k in 0..extent
+      invariant 0 <= prev && prev <= 127 && 0 <= above && above <= 31
+    {
+      prev = (prev*2+pdf_jb_bit(out,row,k,y-1,w)) & 127;
+      if k < 2 { above = (above*2+pdf_jb_bit(out,row,k,y-2,w)) & 31; }
+    }
+    for x in 0..w
+      invariant len(out) == row*h
+      invariant 0 <= prev && prev <= 127 && 0 <= above && above <= 31 && 0 <= cur && cur <= 15
+    {
+      if x%4096 == 0 && stopped() { return None; }
+      prev = (prev*2+pdf_jb_bit(out,row,x+extent,y-1,w)) & 127;
+      above = (above*2+pdf_jb_bit(out,row,x+2,y-2,w)) & 31;
+      let mut label: i64 = 0;
+      // Keep each adaptive sample in its template bit position. LTP and
+      // retained dictionaries must address the same probability states.
+      if extended { label = cur%2+64*((prev/2)%8); }
+      else if template == 0 && !standard { label = cur+32*(prev%32)+4096*((above/2)%8); }
+      if template == 1 { label = cur%8+16*(prev%32)+512*(above%16); }
+      if template == 2 { label = cur%4+8*((prev/2)%16)+128*((above/2)%8); }
+      if template == 3 { label = cur+32*((prev/2)%32); }
+      if standard { label = cur+16*prev+2048*above; }
+      for j in 0..adaptive
+        invariant 0 <= label && label <= 65535
+      {
+        let dx: i64 = delta[2*j];
+        let dy: i64 = delta[2*j+1];
+        if dx < -255 || dx > 127 || dy < -128 || dy > 0 { return None; }
+        let weight: i64 = weights[j];
+        if weight < 1 || weight > 32768 { return None; }
+        label = (label | (weight*pdf_jb_bit(out,row,x+dx,y+dy,w))) & 65535;
+      }
+      if skip_row > 0 && pdf_jb_bit(skip,skip_row,x,y,w) == 1 {
+        cur = (2*cur) & 15;
+        continue;
+      }
+      let v: i64 = pdf_mq_bit(b,inout m,states,inout ctx,label);
+      if v < 0 { return None; }
+      cur = (2*cur+v) & 15;
+      let pos: i64 = y*row+x/8;
+      if pos < 0 || pos >= len(out) { return None; }
+      if v == 1 { out[pos] = (out[pos] | (128 >> (x%8))) & 255; }
+    }
+  }
+  return Some(move out);
+}
+
+fn pdf_jb_region(b: [u8], w: i64, h: i64, states: [i64], lut: [i64]) -> Option<[u8]> ! alloc {
+  if len(b) <= 18 { return None; }
+  let flags: i64 = b[17];
+  let payload: ref [u8] = subview(b,18,len(b));
+  if flags == 1 {
+    let fax: PdfFax = PdfFax { k: -1, eol: false, align: false, black: true, block: false, damaged: 0 };
+    return pdf_fax_decode(payload,w,h,fax,lut);
+  }
+  if flags%2 != 0 { return None; }
+  return pdf_jb_arith(payload,w,h,flags,states);
+}
+
+fn pdf_jb_compose(inout page: [u8], stride: i64, data: [u8], x: i64, y: i64,
+                  w: i64, h: i64, op: i64) -> bool {
+  if stride < 1 || stride > 104857600 || x < 0 || y < 0 || y > 104857600 ||
+     w < 1 || w > stride*8 || x > stride*8-w || h < 1 || h > 104857600 || op < 0 || op > 4 { return false; }
+  let row: i64 = (w+7)/8;
+  if len(data) != row*h || len(page) < stride*(y+h) { return false; }
+  let shift: i64 = x%8;
+  let width: i64 = (w+shift+7)/8;
+  let size: i64 = len(page);
+  for j in 0..h
+    invariant len(page) == size
+  {
+    let mut carry: i64 = 0;
+    for i in 0..width
+      invariant len(page) == size && 0 <= carry && carry <= 255
+    {
+      if i%4096 == 0 && stopped() { return false; }
+      let src: i64 = j*row+i;
+      let dst: i64 = (y+j)*stride+x/8+i;
+      if src < 0 || (i < row && src >= len(data)) || dst < 0 || dst >= len(page) { return false; }
+      let v: i64 = if i < row { data[src] } else { 0 };
+      let value: i64 = (carry | (v >> shift)) & 255;
+      carry = (v << (8-shift)) & 255;
+      let old: i64 = page[dst];
+      let mut next: i64 = value;
+      if op == 0 { next = old | value; }
+      if op == 1 { next = old & value; }
+      if op == 2 || op == 3 {
+        next = (old+value-2*(old & value)) & 255;
+        if op == 3 { next = 255-next; }
+      }
+      let mut mask: i64 = if i == 0 { 255 >> shift } else { 255 };
+      if i+1 == width { mask = mask & (255 << (7-(w+shift-1)%8)); }
+      if mask < 0 || mask > 255 { return false; }
+      page[dst] = ((old & (255-mask)) | (next & mask)) & 255;
+    }
+  }
+  return true;
+}
+
+// PDF supplies sequential segments without the stand-alone file header.
+// No segment may silently disappear from the rendered page.
+pub struct PdfJbSymbol { w: i64, h: i64, bytes: [u8] }
+pub struct PdfJbDict {
+  id: i64, kind: i64, exported: [i64], gb: [u8], gr: [u8], storage_bytes: i64
+}
+
+// Retain one shared segment stream for this document. Local dictionaries
+// are discarded before decoding the next image, including after errors.
+pub struct PdfJbCache { start: i64, shared: i64, saved: i64, symbols: Vec<PdfJbSymbol>, dicts: Vec<PdfJbDict> }
+
+pub struct PdfJbCaches { first: PdfJbCache, second: PdfJbCache, recent: bool }
+
+fn pdf_jb_cache() -> PdfJbCache ! alloc {
+  return PdfJbCache { start: -1, shared: 0, saved: 0, symbols: vec_new::<PdfJbSymbol>(), dicts: vec_new::<PdfJbDict>() };
+}
+
+fn pdf_jb_globals(b: [u8], start: i64, inout cache: PdfJbCache) -> bool ! alloc {
+  let mut pool: PdfJbCache = pdf_jb_cache();
+  let Some(empty) = pdf_jb_stream(b,inout pool,1,1,false,true) else { return false; };
+  if len(empty) != 0 { return false; }
+  pool.start = start;
+  pool.shared = len(pool.dicts);
+  pool.saved = len(pool.symbols);
+  cache = move pool;
+  return true;
+}
+
+fn pdf_jb_top(t: i64, strips: i64) -> i64 {
+  if t < -104857600 || t > 104857600 || strips < 1 || strips > 8 { return -838860801; }
+  return t*strips;
+}
+
+fn pdf_jb_area(w: i64, h: i64) -> i64
+  ensures 0 <= result && result <= 10995116277760000
+{
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 { return 0; }
+  return w*h;
+}
+
+fn pdf_jbig2(b: [u8], inout cache: PdfJbCache, w: i64, h: i64, invert: bool) -> Option<[u8]> ! alloc {
+  return pdf_jb_stream(b,inout cache,w,h,invert,false);
+}
+
+fn pdf_jb_stream(b: [u8], inout cache: PdfJbCache, w: i64, h: i64, invert: bool,
+                 globals: bool) -> Option<[u8]> ! alloc {
+  if w < 1 || h < 1 || w > 104857600 || h > 104857600/w || stopped() { return None; }
+  let stride: i64 = (w+7)/8;
+  if stride < 1 || stride > PDF_ARRAY_MAX/h { return None; }
+  let bytes: i64 = pdf_jb_area(stride,h);
+  if bytes < 1 || bytes > PDF_ARRAY_MAX { return None; }
+  let mut page: [u8] = alloc(0,0);
+  let states: [i64] = pdf_mq_states();
+  let shared: i64 = cache.shared;
+  if shared < 0 || shared > len(cache.dicts) { return None; }
+  let saved: i64 = cache.saved;
+  if saved < 0 || saved > len(cache.symbols) { return None; }
+  vec_truncate::<PdfJbSymbol>(inout cache.symbols,saved);
+  vec_truncate::<PdfJbDict>(inout cache.dicts,shared);
+  let mut lut: [i64] = alloc(0,0);
+  let mut p: i64 = 0;
+  let mut last: i64 = -1;
+  let mut id: i64 = -1;
+  let mut flags: i64 = 0;
+  let mut done: bool = false;
+  let mut area: i64 = 0;
+  while p < len(b)
+    invariant 0 <= p && p <= len(b) && 0 <= area && area <= 419430400
+    decreases len(b)-p
+  {
+    if stopped() { return None; }
+    let Some(header) = pdf_jb_header(b,p,cache) else { return None; };
+    let kind: i64 = header.kind;
+    let assoc: i64 = header.assoc;
+    let at: i64 = header.at;
+    let size: i64 = header.size;
+    if at <= p || at > len(b) || size < 0 || size > len(b)-at || header.num <= last ||
+       (globals && assoc != 0) || flags < 0 || flags > 255 { return None; }
+    last = header.num;
+    let region: ref [u8] = subview(b,at,at+size);
+    let text: bool = kind == 4 || kind == 6 || kind == 7;
+    let half: bool = kind == 20 || kind == 22 || kind == 23;
+    let generic: bool = kind == 36 || kind == 38 || kind == 39;
+    let refinement: bool = kind == 40 || kind == 42 || kind == 43;
+    let intermediate: bool = kind == 4 || kind == 20 || kind == 36 || kind == 40;
+    if len(lut) == 0 && ((kind == 0 && size >= 2 && b[at+1]%4 == 1) ||
+       (kind == 16 && size >= 1 && b[at]%2 == 1) || ((generic || half) && size >= 18 && b[at+17]%2 == 1)) {
+      lut = pdf_fax_table();
+    }
+    if kind == 0 || kind == 16 || kind == 53 {
+      if done || (assoc != 0 && assoc != id) { return None; }
+      let Some(item) = pdf_jb_resource(region,header,states,lut,inout cache) else { return None; };
+      if !pdf_jb_save(inout cache,move item) { return None; }
+    } else if kind == 48 {
+      if globals || id >= 0 || assoc < 1 || size != 19 || load_be(b,at,4) != w { return None; }
+      let height: i64 = load_be(b,at+4,4);
+      if height != h && (height != 4294967295 || b[at+17] < 128) { return None; }
+      id = assoc;
+      flags = b[at+16];
+    } else if generic || half || text || refinement {
+      if done || size < 18 || (!intermediate && (id < 1 || assoc != id)) ||
+         (intermediate && assoc != 0 && assoc != id) { return None; }
+      let rw: i64 = load_be(b,at,4);
+      let rh: i64 = load_be(b,at+4,4);
+      let x: i64 = pdf_jb_signed(load_be(b,at+8,4));
+      let y: i64 = pdf_jb_signed(load_be(b,at+12,4));
+      let pixels: i64 = pdf_jb_area(rw,rh);
+      if pixels < 1 || pixels > 104857600 || pixels > 419430400-area || b[at+16] > 4 { return None; }
+      let op: i64 = if (flags & 64) != 0 { b[at+16] } else { (flags/8)%4 };
+      let fill: i64 = if (flags & 4) != 0 { 255 } else { 0 };
+      let mut data: [u8] = alloc(0,0);
+      if text {
+        let Some(bitmap) = pdf_jb_text(region,rw,rh,cache.dicts,cache.symbols,header.order,states) else { return None; };
+        data = move bitmap;
+      } else if half {
+        if len(header.order) != 1 { return None; }
+        let key: i64 = header.order[0];
+        if key < 0 || key >= len(cache.dicts) { return None; }
+        let patterns: ref PdfJbDict = vec_get::<PdfJbDict>(cache.dicts,key);
+        let Some(bitmap) = pdf_jb_halftone(region,rw,rh,patterns,cache.symbols,states,lut) else { return None; };
+        data = move bitmap;
+      } else if refinement {
+        if len(header.order) == 0 {
+          if id < 1 { return None; }
+          if len(page) == 0 { page = alloc(bytes,fill); }
+        }
+        let Some(bitmap) = pdf_jb_refinement(region,rw,rh,x,y,page,w,h,cache,header.order,states) else { return None; };
+        data = move bitmap;
+      } else {
+        if len(header.order) != 0 { return None; }
+        let Some(bitmap) = pdf_jb_region(region,rw,rh,states,lut) else { return None; };
+        data = move bitmap;
+      }
+      if intermediate {
+        let key: i64 = len(cache.symbols);
+        if key >= 1048576 { return None; }
+        let ids: [i64] = alloc(1,key);
+        cache.symbols = vec_push::<PdfJbSymbol>(move cache.symbols,PdfJbSymbol { w: rw, h: rh, bytes: move data });
+        let empty_gb: [u8] = alloc(0,0);
+        let empty_gr: [u8] = alloc(0,0);
+        let item: PdfJbDict = PdfJbDict { id: header.num, kind: kind, exported: move ids,
+          gb: move empty_gb, gr: move empty_gr, storage_bytes: pixels };
+        if !pdf_jb_save(inout cache,move item) { return None; }
+      } else {
+        if len(page) == 0 && x == 0 && y == 0 && rw == w && rh == h && fill == 0 &&
+           (op == 0 || op == 2 || op == 4) {
+          page = move data;
+        } else {
+          if len(page) == 0 { page = alloc(bytes,fill); }
+          if !pdf_jb_place(inout page,w,h,data,rw,rh,x,y,op) { return None; }
+        }
+        area = area+pixels;
+      }
+    } else if kind == 49 && size == 0 && assoc == id && !done {
+      done = true;
+    } else if kind == 51 && size == 0 && assoc == 0 && at == len(b) {
+      done = true;
+    } else if kind == 52 && size >= 4 && assoc == 0 {
+      let profiles: i64 = load_be(b,at,4);
+      if profiles < 0 || profiles > 4294967295 || size != 4+profiles*4 { return None; }
+    } else if kind == 62 && size >= 4 {
+      if b[at] >= 128 { return None; }
+    } else if kind != 50 || size != 4 || assoc != id || done { return None; }
+    p = at+size;
+  }
+  if globals { return Some(move page); }
+  if id < 1 || area == 0 || len(page) != bytes || stopped() { return None; }
+  if !invert {
+    for i in 0..len(page)
+      invariant len(page) == bytes
+    {
+      if i%4096 == 0 && stopped() { return None; }
+      page[i] = 255-page[i];
+    }
+  }
+  return Some(move page);
+}
+
+// Annex A integer contexts retain the low eight history bits after the
+// implicit leading one. Negative zero is the out-of-band class terminator.
+const PDF_JB_OOB: i64 = -2147483648;
+const PDF_JB_BAD: i64 = -2147483649;
+
+fn pdf_jb_integer(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8], group: i64) -> i64 {
+  if group < 0 || group > 14 { return PDF_JB_BAD; }
+  let base: i64 = group*512;
+  let neg: i64 = pdf_mq_bit(b,inout m,states,inout ctx,base+1);
+  if neg < 0 { return PDF_JB_BAD; }
+  let mut history: i64 = 2+neg;
+  let mut width: i64 = 2;
+  let mut value: i64 = 0;
+  for i in 0..5
+    invariant 1 <= history && history <= 127
+  {
+    let bit: i64 = pdf_mq_bit(b,inout m,states,inout ctx,base+history);
+    if bit < 0 || history > 63 { return PDF_JB_BAD; }
+    history = 2*history+bit;
+    if bit == 0 { break; }
+    if i == 0 { width = 4; value = 4; }
+    if i == 1 { width = 6; value = 20; }
+    if i == 2 { width = 8; value = 84; }
+    if i == 3 { width = 12; value = 340; }
+    if i == 4 { width = 32; value = 4436; }
+  }
+  if width < 2 || width > 32 || value < 0 || value > 4436 { return PDF_JB_BAD; }
+  let mut number: i64 = 0;
+  for i in 0..width
+    invariant 1 <= history && history <= 511 && 0 <= number && number <= 4294967295
+  {
+    let bit: i64 = pdf_mq_bit(b,inout m,states,inout ctx,base+history);
+    if bit < 0 || number > 2147483647 { return PDF_JB_BAD; }
+    history = if history < 256 { 2*history+bit } else { 256+(2*history+bit)%256 };
+    number = 2*number+bit;
+  }
+  if number > 2147483647-value { return PDF_JB_BAD; }
+  if neg == 0 { return number+value; }
+  if number+value == 0 { return PDF_JB_OOB; }
+  return 0-number-value;
+}
+
+// Annex B. Prefix length, number of extra bits and range base. Width
+// 33 denotes the lower escape, 34 denotes OOB. Keep each line in one
+// integer so a Tables segment and a built-in table use the same builder.
+fn pdf_jb_line(prefix: i64, width: i64, low: i64) -> i64
+  ensures 0 <= result && result < 281474976710656
+{
+  if prefix < 0 || prefix > 255 || width < 0 || width > 34 ||
+     low < -2147483649 || low > 2147483647 { return 0; }
+  return (low+2147483649)*32768+prefix*128+width;
+}
+
+fn pdf_jb_standard(number: i64) -> [i64] ! alloc {
+  if number == 1 {
+    let mut lines: [i64] = alloc(4,0);
+    lines[0] = pdf_jb_line(1,4,0);
+    lines[1] = pdf_jb_line(2,8,16);
+    lines[2] = pdf_jb_line(3,16,272);
+    lines[3] = pdf_jb_line(3,32,65808);
+    return move lines;
+  }
+  if number == 2 {
+    let mut lines: [i64] = alloc(7,0);
+    lines[0] = pdf_jb_line(1,0,0);
+    lines[1] = pdf_jb_line(2,0,1);
+    lines[2] = pdf_jb_line(3,0,2);
+    lines[3] = pdf_jb_line(4,3,3);
+    lines[4] = pdf_jb_line(5,6,11);
+    lines[5] = pdf_jb_line(6,32,75);
+    lines[6] = pdf_jb_line(6,34,0);
+    return move lines;
+  }
+  if number == 3 {
+    let mut lines: [i64] = alloc(9,0);
+    lines[0] = pdf_jb_line(8,8,-256);
+    lines[1] = pdf_jb_line(1,0,0);
+    lines[2] = pdf_jb_line(2,0,1);
+    lines[3] = pdf_jb_line(3,0,2);
+    lines[4] = pdf_jb_line(4,3,3);
+    lines[5] = pdf_jb_line(5,6,11);
+    lines[6] = pdf_jb_line(8,33,-257);
+    lines[7] = pdf_jb_line(7,32,75);
+    lines[8] = pdf_jb_line(6,34,0);
+    return move lines;
+  }
+  if number == 4 {
+    let mut lines: [i64] = alloc(6,0);
+    lines[0] = pdf_jb_line(1,0,1);
+    lines[1] = pdf_jb_line(2,0,2);
+    lines[2] = pdf_jb_line(3,0,3);
+    lines[3] = pdf_jb_line(4,3,4);
+    lines[4] = pdf_jb_line(5,6,12);
+    lines[5] = pdf_jb_line(5,32,76);
+    return move lines;
+  }
+  if number == 5 {
+    let mut lines: [i64] = alloc(8,0);
+    lines[0] = pdf_jb_line(7,8,-255);
+    lines[1] = pdf_jb_line(1,0,1);
+    lines[2] = pdf_jb_line(2,0,2);
+    lines[3] = pdf_jb_line(3,0,3);
+    lines[4] = pdf_jb_line(4,3,4);
+    lines[5] = pdf_jb_line(5,6,12);
+    lines[6] = pdf_jb_line(7,33,-256);
+    lines[7] = pdf_jb_line(6,32,76);
+    return move lines;
+  }
+  if number == 6 {
+    let mut lines: [i64] = alloc(14,0);
+    lines[0] = pdf_jb_line(5,10,-2048);
+    lines[1] = pdf_jb_line(4,9,-1024);
+    lines[2] = pdf_jb_line(4,8,-512);
+    lines[3] = pdf_jb_line(4,7,-256);
+    lines[4] = pdf_jb_line(5,6,-128);
+    lines[5] = pdf_jb_line(5,5,-64);
+    lines[6] = pdf_jb_line(4,5,-32);
+    lines[7] = pdf_jb_line(2,7,0);
+    lines[8] = pdf_jb_line(3,7,128);
+    lines[9] = pdf_jb_line(3,8,256);
+    lines[10] = pdf_jb_line(4,9,512);
+    lines[11] = pdf_jb_line(4,10,1024);
+    lines[12] = pdf_jb_line(6,33,-2049);
+    lines[13] = pdf_jb_line(6,32,2048);
+    return move lines;
+  }
+  if number == 7 {
+    let mut lines: [i64] = alloc(15,0);
+    lines[0] = pdf_jb_line(4,9,-1024);
+    lines[1] = pdf_jb_line(3,8,-512);
+    lines[2] = pdf_jb_line(4,7,-256);
+    lines[3] = pdf_jb_line(5,6,-128);
+    lines[4] = pdf_jb_line(5,5,-64);
+    lines[5] = pdf_jb_line(4,5,-32);
+    lines[6] = pdf_jb_line(4,5,0);
+    lines[7] = pdf_jb_line(5,5,32);
+    lines[8] = pdf_jb_line(5,6,64);
+    lines[9] = pdf_jb_line(4,7,128);
+    lines[10] = pdf_jb_line(3,8,256);
+    lines[11] = pdf_jb_line(3,9,512);
+    lines[12] = pdf_jb_line(3,10,1024);
+    lines[13] = pdf_jb_line(5,33,-1025);
+    lines[14] = pdf_jb_line(5,32,2048);
+    return move lines;
+  }
+  if number == 8 {
+    let mut lines: [i64] = alloc(21,0);
+    lines[0] = pdf_jb_line(8,3,-15);
+    lines[1] = pdf_jb_line(9,1,-7);
+    lines[2] = pdf_jb_line(8,1,-5);
+    lines[3] = pdf_jb_line(9,0,-3);
+    lines[4] = pdf_jb_line(7,0,-2);
+    lines[5] = pdf_jb_line(4,0,-1);
+    lines[6] = pdf_jb_line(2,1,0);
+    lines[7] = pdf_jb_line(5,0,2);
+    lines[8] = pdf_jb_line(6,0,3);
+    lines[9] = pdf_jb_line(3,4,4);
+    lines[10] = pdf_jb_line(6,1,20);
+    lines[11] = pdf_jb_line(4,4,22);
+    lines[12] = pdf_jb_line(4,5,38);
+    lines[13] = pdf_jb_line(5,6,70);
+    lines[14] = pdf_jb_line(5,7,134);
+    lines[15] = pdf_jb_line(6,7,262);
+    lines[16] = pdf_jb_line(7,8,390);
+    lines[17] = pdf_jb_line(6,10,646);
+    lines[18] = pdf_jb_line(9,33,-16);
+    lines[19] = pdf_jb_line(9,32,1670);
+    lines[20] = pdf_jb_line(2,34,0);
+    return move lines;
+  }
+  if number == 9 {
+    let mut lines: [i64] = alloc(22,0);
+    lines[0] = pdf_jb_line(8,4,-31);
+    lines[1] = pdf_jb_line(9,2,-15);
+    lines[2] = pdf_jb_line(8,2,-11);
+    lines[3] = pdf_jb_line(9,1,-7);
+    lines[4] = pdf_jb_line(7,1,-5);
+    lines[5] = pdf_jb_line(4,1,-3);
+    lines[6] = pdf_jb_line(3,1,-1);
+    lines[7] = pdf_jb_line(3,1,1);
+    lines[8] = pdf_jb_line(5,1,3);
+    lines[9] = pdf_jb_line(6,1,5);
+    lines[10] = pdf_jb_line(3,5,7);
+    lines[11] = pdf_jb_line(6,2,39);
+    lines[12] = pdf_jb_line(4,5,43);
+    lines[13] = pdf_jb_line(4,6,75);
+    lines[14] = pdf_jb_line(5,7,139);
+    lines[15] = pdf_jb_line(5,8,267);
+    lines[16] = pdf_jb_line(6,8,523);
+    lines[17] = pdf_jb_line(7,9,779);
+    lines[18] = pdf_jb_line(6,11,1291);
+    lines[19] = pdf_jb_line(9,33,-32);
+    lines[20] = pdf_jb_line(9,32,3339);
+    lines[21] = pdf_jb_line(2,34,0);
+    return move lines;
+  }
+  if number == 10 {
+    let mut lines: [i64] = alloc(21,0);
+    lines[0] = pdf_jb_line(7,4,-21);
+    lines[1] = pdf_jb_line(8,0,-5);
+    lines[2] = pdf_jb_line(7,0,-4);
+    lines[3] = pdf_jb_line(5,0,-3);
+    lines[4] = pdf_jb_line(2,2,-2);
+    lines[5] = pdf_jb_line(5,0,2);
+    lines[6] = pdf_jb_line(6,0,3);
+    lines[7] = pdf_jb_line(7,0,4);
+    lines[8] = pdf_jb_line(8,0,5);
+    lines[9] = pdf_jb_line(2,6,6);
+    lines[10] = pdf_jb_line(5,5,70);
+    lines[11] = pdf_jb_line(6,5,102);
+    lines[12] = pdf_jb_line(6,6,134);
+    lines[13] = pdf_jb_line(6,7,198);
+    lines[14] = pdf_jb_line(6,8,326);
+    lines[15] = pdf_jb_line(6,9,582);
+    lines[16] = pdf_jb_line(6,10,1094);
+    lines[17] = pdf_jb_line(7,11,2118);
+    lines[18] = pdf_jb_line(8,33,-22);
+    lines[19] = pdf_jb_line(8,32,4166);
+    lines[20] = pdf_jb_line(2,34,0);
+    return move lines;
+  }
+  if number == 11 {
+    let mut lines: [i64] = alloc(13,0);
+    lines[0] = pdf_jb_line(1,0,1);
+    lines[1] = pdf_jb_line(2,1,2);
+    lines[2] = pdf_jb_line(4,0,4);
+    lines[3] = pdf_jb_line(4,1,5);
+    lines[4] = pdf_jb_line(5,1,7);
+    lines[5] = pdf_jb_line(5,2,9);
+    lines[6] = pdf_jb_line(6,2,13);
+    lines[7] = pdf_jb_line(7,2,17);
+    lines[8] = pdf_jb_line(7,3,21);
+    lines[9] = pdf_jb_line(7,4,29);
+    lines[10] = pdf_jb_line(7,5,45);
+    lines[11] = pdf_jb_line(7,6,77);
+    lines[12] = pdf_jb_line(7,32,141);
+    return move lines;
+  }
+  if number == 12 {
+    let mut lines: [i64] = alloc(13,0);
+    lines[0] = pdf_jb_line(1,0,1);
+    lines[1] = pdf_jb_line(2,0,2);
+    lines[2] = pdf_jb_line(3,1,3);
+    lines[3] = pdf_jb_line(5,0,5);
+    lines[4] = pdf_jb_line(5,1,6);
+    lines[5] = pdf_jb_line(6,1,8);
+    lines[6] = pdf_jb_line(7,0,10);
+    lines[7] = pdf_jb_line(7,1,11);
+    lines[8] = pdf_jb_line(7,2,13);
+    lines[9] = pdf_jb_line(7,3,17);
+    lines[10] = pdf_jb_line(7,4,25);
+    lines[11] = pdf_jb_line(8,5,41);
+    lines[12] = pdf_jb_line(8,32,73);
+    return move lines;
+  }
+  if number == 13 {
+    let mut lines: [i64] = alloc(13,0);
+    lines[0] = pdf_jb_line(1,0,1);
+    lines[1] = pdf_jb_line(3,0,2);
+    lines[2] = pdf_jb_line(4,0,3);
+    lines[3] = pdf_jb_line(5,0,4);
+    lines[4] = pdf_jb_line(4,1,5);
+    lines[5] = pdf_jb_line(3,3,7);
+    lines[6] = pdf_jb_line(6,1,15);
+    lines[7] = pdf_jb_line(6,2,17);
+    lines[8] = pdf_jb_line(6,3,21);
+    lines[9] = pdf_jb_line(6,4,29);
+    lines[10] = pdf_jb_line(6,5,45);
+    lines[11] = pdf_jb_line(7,6,77);
+    lines[12] = pdf_jb_line(7,32,141);
+    return move lines;
+  }
+  if number == 14 {
+    let mut lines: [i64] = alloc(5,0);
+    lines[0] = pdf_jb_line(3,0,-2);
+    lines[1] = pdf_jb_line(3,0,-1);
+    lines[2] = pdf_jb_line(1,0,0);
+    lines[3] = pdf_jb_line(3,0,1);
+    lines[4] = pdf_jb_line(3,0,2);
+    return move lines;
+  }
+  if number == 15 {
+    let mut lines: [i64] = alloc(13,0);
+    lines[0] = pdf_jb_line(7,4,-24);
+    lines[1] = pdf_jb_line(6,2,-8);
+    lines[2] = pdf_jb_line(5,1,-4);
+    lines[3] = pdf_jb_line(4,0,-2);
+    lines[4] = pdf_jb_line(3,0,-1);
+    lines[5] = pdf_jb_line(1,0,0);
+    lines[6] = pdf_jb_line(3,0,1);
+    lines[7] = pdf_jb_line(4,0,2);
+    lines[8] = pdf_jb_line(5,1,3);
+    lines[9] = pdf_jb_line(6,2,5);
+    lines[10] = pdf_jb_line(7,4,9);
+    lines[11] = pdf_jb_line(7,33,-25);
+    lines[12] = pdf_jb_line(7,32,25);
+    return move lines;
+  }
+  return alloc(0,0);
+}
+
+fn pdf_jb_bits(b: [u8], inout bit: i64, width: i64) -> i64
+  ensures -1 <= result && result <= 4294967295
+{
+  if width < 0 || width > 32 || bit < 0 || bit > len(b)*8-width { return -1; }
+  let mut v: i64 = 0;
+  for i in 0..width
+    invariant 0 <= v && v <= 4294967295
+  {
+    let at: i64 = bit+i;
+    if at < 0 || at/8 >= len(b) || v > 2147483647 { return -1; }
+    v = 2*v+((b[at/8] >> (7-at%8)) & 1);
+  }
+  bit = bit+width;
+  return v;
+}
+
+fn pdf_jb_signed(n: i64) -> i64
+  ensures -2147483648 <= result && result <= 2147483647
+{
+  if n < 0 || n > 4294967295 { return 0; }
+  return if n >= 2147483648 { n-4294967296 } else { n };
+}
+
+fn pdf_jb_custom(b: [u8]) -> Option<[i64]> ! alloc {
+  if len(b) < 10 || b[0] >= 128 { return None; }
+  let p: i64 = 1+(b[0]/2)%8;
+  let r: i64 = 1+b[0]/16;
+  let mut low: i64 = pdf_jb_signed(load_be(b,1,4));
+  let high: i64 = pdf_jb_signed(load_be(b,5,4));
+  if low >= high { return None; }
+  let lower: i64 = low-1;
+  let mut bit: i64 = 72;
+  let mut lines: Vec<i64> = vec_new::<i64>();
+  while low < high
+    invariant -2147483648 <= low && low <= high
+    decreases high-low
+  {
+    if stopped() || len(lines) >= 1048573 { return None; }
+    let prefix: i64 = pdf_jb_bits(b,inout bit,p);
+    let width: i64 = pdf_jb_bits(b,inout bit,r);
+    if prefix < 0 || prefix > 255 || width < 0 || width > 32 { return None; }
+    let step: i64 = 1 << width;
+    if step < 1 || step > high-low { return None; }
+    lines = vec_push::<i64>(move lines,pdf_jb_line(prefix,width,low));
+    low = low+step;
+  }
+  let n: i64 = len(lines);
+  let tail: i64 = 2+b[0]%2;
+  if n > 1048573 { return None; }
+  let mut out: [i64] = alloc(n+tail,0);
+  for i in 0..n
+    invariant len(out) == n+tail
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    out[i] = vec_get::<i64>(lines,i);
+  }
+  for i in 0..tail
+    invariant len(out) == n+tail
+  {
+    let prefix: i64 = pdf_jb_bits(b,inout bit,p);
+    if prefix < 0 || prefix > 255 { return None; }
+    let width: i64 = if i == 0 { 33 } else { if i == 1 { 32 } else { 34 } };
+    out[n+i] = pdf_jb_line(prefix,width,if i == 0 { lower } else { high });
+  }
+  return Some(move out);
+}
+
+// Canonical groups need only the maximum length and adjacent leaf offsets.
+// A prefix length can use all eight bits of a custom HTPS field.
+struct PdfJbCode { entries: [i64] }
+
+fn pdf_jb_codes(lines: [i64]) -> Option<PdfJbCode> ! alloc {
+  if len(lines) > 1048576 { return None; }
+  let mut counts: [i64] = alloc(256,0);
+  let mut longest: i64 = 0;
+  for i in 0..len(lines)
+    invariant len(counts) == 256 && 0 <= longest && longest <= 255
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    let size: i64 = (lines[i] >> 7) & 255;
+    if size == 0 { continue; }
+    if size < 1 || size > 255 || counts[size] < 0 || counts[size] >= 1048576 { return None; }
+    counts[size] = counts[size]+1;
+    if size > longest { longest = size; }
+  }
+  let base: i64 = longest+2;
+  let n: i64 = base+len(lines);
+  let mut t: [i64] = alloc(n,0);
+  t[0] = longest;
+  let mut at: i64 = base;
+  let mut available: i64 = 2;
+  for i in 1..(longest+1)
+    invariant len(t) == n && base <= at && at <= n && 0 <= available && available <= 1048576
+  {
+    let count: i64 = counts[i];
+    if count < 0 || count > n-at || count > available { return None; }
+    at = at+count;
+    t[i] = at;
+    // No table has more than 2^20 leaves, even with a 255-bit prefix.
+    let branches: i64 = available-count;
+    available = if branches > 524288 { 1048576 } else { branches*2 };
+  }
+  t[longest+1] = at;
+  // Scatter backwards so equal-length codes retain their original order.
+  for k in 0..len(lines)
+    invariant len(t) == n
+  {
+    if k%4096 == 0 && stopped() { return None; }
+    let line: i64 = lines[len(lines)-1-k];
+    let size: i64 = (line >> 7) & 255;
+    if size == 0 { continue; }
+    if size < 1 || size > longest { return None; }
+    let end: i64 = t[size];
+    if end <= base || end > n { return None; }
+    t[end-1] = line;
+    t[size] = end-1;
+  }
+  return Some::<PdfJbCode>(PdfJbCode { entries: move t });
+}
+
+fn pdf_jb_huff(b: [u8], inout bit: i64, t: [i64]) -> i64 {
+  if len(t) < 2 || bit < 0 || bit > len(b)*8 { return PDF_JB_BAD; }
+  let longest: i64 = t[0];
+  if longest < 1 || longest > 255 || longest+2 > len(t) { return PDF_JB_BAD; }
+  // Rank is relative to the first code at this depth. Discard the leaves
+  // before descending, so no absolute prefix ever needs a machine word.
+  let mut rank: i64 = 0;
+  for i in 1..(longest+1)
+    invariant 0 <= rank && rank < 1048576 && 0 <= bit && bit <= len(b)*8
+  {
+    let pos: i64 = bit+i-1;
+    if pos < 0 || pos/8 >= len(b) { return PDF_JB_BAD; }
+    rank = rank*2+((b[pos/8] >> (7-pos%8)) & 1);
+    let start: i64 = t[i];
+    let end: i64 = t[i+1];
+    if start < longest+2 || end < start || end > len(t) { return PDF_JB_BAD; }
+    if rank >= end-start {
+      rank = rank-(end-start);
+      if rank >= 1048576 { return PDF_JB_BAD; }
+      continue;
+    }
+    let line: i64 = t[start+rank];
+    if line < 0 || line >= 281474976710656 { return PDF_JB_BAD; }
+    let width: i64 = line%128;
+    let low: i64 = line/32768-2147483649;
+    bit = bit+i;
+    if width == 34 { return PDF_JB_OOB; }
+    let extra: i64 = pdf_jb_bits(b,inout bit,if width == 33 { 32 } else { width });
+    if extra < 0 { return PDF_JB_BAD; }
+    let value: i64 = if width == 33 { low-extra } else { low+extra };
+    if value <= PDF_JB_OOB || value > 2147483647 { return PDF_JB_BAD; }
+    return value;
+  }
+  return PDF_JB_BAD;
+}
+
+fn pdf_jb_alphabet(b: [u8], inout bit: i64, total: i64) -> Option<PdfJbCode> ! alloc {
+  if total < 1 || total > 1048576 { return None; }
+  let mut runs: [i64] = alloc(35,0);
+  for i in 0..35
+    invariant len(runs) == 35
+  {
+    let width: i64 = pdf_jb_bits(b,inout bit,4);
+    if width < 0 { return None; }
+    runs[i] = pdf_jb_line(width,0,i);
+  }
+  let Some(tree) = pdf_jb_codes(runs) else { return None; };
+  let mut lines: [i64] = alloc(total,0);
+  let mut prev: i64 = 0;
+  let mut i: i64 = 0;
+  while i < total
+    invariant 0 <= i && i <= total && len(lines) == total && 0 <= prev && prev <= 31
+    decreases total-i
+  {
+    if stopped() { return None; }
+    let v: i64 = pdf_jb_huff(b,inout bit,tree.entries);
+    if v < 0 || v > 34 { return None; }
+    let mut run: i64 = 1;
+    if v <= 31 { prev = v; }
+    else {
+      if v != 32 { prev = 0; }
+      let width: i64 = if v == 32 { 2 } else { if v == 33 { 3 } else { 7 } };
+      let extra: i64 = pdf_jb_bits(b,inout bit,width);
+      if extra < 0 { return None; }
+      run = if v == 34 { 11+extra } else { 3+extra };
+    }
+    if run < 1 || run > total-i { return None; }
+    for j in 0..run
+      invariant len(lines) == total
+    { lines[i+j] = pdf_jb_line(prev,0,i+j); }
+    i = i+run;
+  }
+  if bit < 0 || bit > len(b)*8 { return None; }
+  bit = ((bit+7)/8)*8;
+  return pdf_jb_codes(lines);
+}
+
+// Slots 0..7 follow the text Huffman selector order, then DH, DW,
+// BMSIZE, AGGINST and EX. Arithmetic IT and RI have separate histories.
+// Nonnegative slots index local standard codes. -1 is unused and -2-key
+// references the compiled type 53 segment in the shared or local pool.
+struct PdfJbTables { slots: [i64], codes: Vec<PdfJbCode> }
+
+fn pdf_jb_no_tables() -> PdfJbTables ! alloc {
+  return PdfJbTables { slots: alloc(0,0), codes: vec_new::<PdfJbCode>() };
+}
+
+fn pdf_jb_tables(dicts: Vec<PdfJbDict>, order: [i64], flags: i64, dictionary: bool) -> Option<PdfJbTables> ! alloc {
+  if flags < 0 || flags > 65535 { return None; }
+  let mut spec: [i64] = alloc(13,1);
+  spec[0] = 6;
+  spec[1] = 8;
+  spec[2] = 11;
+  for i in 3..7
+    invariant len(spec) == 13
+  { spec[i] = 15; }
+  let mut tables: Vec<PdfJbCode> = vec_new::<PdfJbCode>();
+  let mut slots: [i64] = alloc(13,-1);
+  let mut built: [i64] = alloc(16,-1);
+  let mut next: i64 = 0;
+  let n: i64 = if dictionary { 13 } else { 8 };
+  for i in 0..n
+    invariant 0 <= next && next <= len(order) && len(slots) == 13 && len(built) == 16 && len(tables) <= i
+  {
+    if dictionary && (flags & 2) == 0 && i < 8 { continue; }
+    let mut choice: i64 = 0;
+    let mut number: i64 = spec[i];
+    if dictionary {
+      if i == 8 || i == 9 {
+        choice = (flags >> (2*(i-7))) & 3;
+        number = if i == 8 { 4 } else { 2 };
+      }
+      if i == 10 && (flags & 64) != 0 { choice = 3; }
+      if i == 11 && (flags & 128) != 0 { choice = 3; }
+    } else {
+      choice = (flags >> (2*i)) & 3;
+      if i == 7 && choice == 1 { choice = 3; }
+      if i >= 3 && i < 7 { number = 14; }
+    }
+    if choice == 3 {
+      let mut found: i64 = -1;
+      let cursor: i64 = next;
+      for k in cursor..len(order) {
+        if stopped() { return None; }
+        let key: i64 = order[k];
+        if key < 0 || key >= len(dicts) { return None; }
+        let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,key);
+        if d.kind == 53 {
+          next = k+1;
+          found = key;
+          break;
+        }
+      }
+      if found < 0 || found >= len(dicts) || next < 0 || next > len(order) { return None; }
+      slots[i] = -2-found;
+    } else {
+      if choice < 0 || choice > 2 || number < 1 || number > 15 ||
+         (choice == 2 && i != 1 && i != 2) { return None; }
+      let key: i64 = number+choice;
+      if key < 1 || key >= 16 { return None; }
+      if built[key] < 0 {
+        let lines: [i64] = pdf_jb_standard(key);
+        let Some(tree) = pdf_jb_codes(lines) else { return None; };
+        built[key] = len(tables);
+        tables = vec_push::<PdfJbCode>(move tables,move tree);
+      }
+      slots[i] = built[key];
+    }
+  }
+  return Some::<PdfJbTables>(PdfJbTables { slots: move slots, codes: move tables });
+}
+
+// A Huffman stream keeps its bit position in p. Embedded refinement
+// payloads start their own MQ interval at the next byte boundary.
+fn pdf_jb_start(b: [u8], huff: bool) -> Option<PdfMq> {
+  if !huff { return pdf_mq_start(b); }
+  return Some::<PdfMq>(PdfMq { a: 0, c: 0, ct: 0, p: 0, pad: 0 });
+}
+
+fn pdf_jb_value(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8],
+                tables: PdfJbTables, dicts: Vec<PdfJbDict>, slot: i64) -> i64 {
+  if len(tables.slots) == 0 { return pdf_jb_integer(b,inout m,states,inout ctx,slot); }
+  if slot < 0 || slot >= len(tables.slots) { return PDF_JB_BAD; }
+  let key: i64 = tables.slots[slot];
+  if key <= -2 {
+    if key < -1048577 { return PDF_JB_BAD; }
+    let index: i64 = -2-key;
+    if index < 0 || index >= len(dicts) { return PDF_JB_BAD; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,index);
+    if d.kind != 53 { return PDF_JB_BAD; }
+    return pdf_jb_huff(b,inout m.p,d.exported);
+  }
+  if key < 0 || key >= len(tables.codes) { return PDF_JB_BAD; }
+  let t: ref PdfJbCode = vec_get::<PdfJbCode>(tables.codes,key);
+  return pdf_jb_huff(b,inout m.p,t.entries);
+}
+
+fn pdf_jb_id_bits(total: i64) -> i64
+  ensures 0 <= result && result <= 20
+{
+  for i in 0..20 {
+    if total <= (1 << i) { return i; }
+  }
+  return 20;
+}
+
+fn pdf_jb_id(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8], bits: i64,
+             huff: bool, alphabet: [i64]) -> i64 {
+  if bits < 0 || bits > 20 { return -1; }
+  if huff {
+    if len(alphabet) != 0 { return pdf_jb_huff(b,inout m.p,alphabet); }
+    return pdf_jb_bits(b,inout m.p,if bits == 0 { 1 } else { bits });
+  }
+  let span: i64 = 1 << bits;
+  if span < 1 || span > 1048576 { return -1; }
+  let mut id: i64 = 1;
+  for i in 0..bits
+    invariant 1 <= id && id <= 2097151
+  {
+    if id >= span { return -1; }
+    let bit: i64 = pdf_mq_bit(b,inout m,states,inout ctx,7680+id);
+    if bit < 0 { return -1; }
+    id = id*2+bit;
+  }
+  return id-span;
+}
+
+// Flatten the references once, preserving segment order. New symbols
+// follow the imported ones and can be used by later aggregate symbols.
+fn pdf_jb_imports(dicts: Vec<PdfJbDict>, order: [i64], base: i64, added: i64) -> Option<[i64]> ! alloc {
+  if base < 0 || base > 1048576 || added < 0 || added > 1048576-base { return None; }
+  let mut n: i64 = added;
+  for i in 0..len(order)
+    invariant added <= n && n <= 1048576
+  {
+    if stopped() || order[i] < 0 || order[i] >= len(dicts) { return None; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,order[i]);
+    if d.kind == 53 { continue; }
+    if d.kind != 0 || len(d.exported) > 1048576-n { return None; }
+    n = n+len(d.exported);
+  }
+  let mut ids: [i64] = alloc(n,0);
+  let mut at: i64 = 0;
+  for i in 0..len(order)
+    invariant len(ids) == n && 0 <= at && at <= n-added
+  {
+    if stopped() || order[i] < 0 || order[i] >= len(dicts) { return None; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,order[i]);
+    if d.kind == 53 { continue; }
+    if len(d.exported) > n-added-at { return None; }
+    for j in 0..len(d.exported)
+      invariant len(ids) == n
+    {
+      if j%4096 == 0 && stopped() { return None; }
+      ids[at+j] = d.exported[j];
+    }
+    at = at+len(d.exported);
+  }
+  if at != n-added { return None; }
+  for i in 0..added
+    invariant len(ids) == n
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    ids[at+i] = base+i;
+  }
+  return Some(move ids);
+}
+
+// A symbol or pattern may cross a region boundary. Keep the byte-wide
+// composition path for fully contained bitmaps.
+fn pdf_jb_place(inout out: [u8], w: i64, h: i64, src: [u8], sw: i64, sh: i64,
+                x: i64, y: i64, op: i64) -> bool {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || sw < 1 || sw > 104857600 ||
+     sh < 1 || sh > 104857600 || op < 0 || op > 4 || x < -1099511627776 || x > 1099511627776 ||
+     y < -1099511627776 || y > 1099511627776 { return false; }
+  if x >= w || y >= h || x+sw <= 0 || y+sh <= 0 { return true; }
+  let row: i64 = (w+7)/8;
+  if x >= 0 && y >= 0 && x+sw <= w && y+sh <= h {
+    return pdf_jb_compose(inout out,row,src,x,y,sw,sh,op);
+  }
+  let stride: i64 = (sw+7)/8;
+  let left: i64 = if x < 0 { 0-x } else { 0 };
+  let top: i64 = if y < 0 { 0-y } else { 0 };
+  let right: i64 = if sw > w-x { w-x } else { sw };
+  let bottom: i64 = if sh > h-y { h-y } else { sh };
+  if left < 0 || right > sw || top < 0 || bottom > sh || left >= right || top >= bottom { return false; }
+  for j in top..bottom {
+    for i in left..right {
+      if (i-left)%4096 == 0 && stopped() { return false; }
+      let at: i64 = (j+y)*row+(i+x)/8;
+      if at < 0 || at >= len(out) || i+x < 0 { return false; }
+      let mask: i64 = 128 >> ((i+x)%8);
+      if mask < 1 || mask > 128 { return false; }
+      let old: bool = (out[at] & mask) != 0;
+      let v: bool = pdf_jb_bit(src,stride,i,j,sw) == 1;
+      let mut next: bool = v;
+      if op == 0 { next = old || v; }
+      if op == 1 { next = old && v; }
+      if op == 2 { next = old != v; }
+      if op == 3 { next = old == v; }
+      out[at] = if next { (out[at] | mask) & 255 } else { out[at] & (255-mask) };
+    }
+  }
+  return true;
+}
+
+fn pdf_jb_at(b: [u8], at: i64, enabled: bool) -> Option<[i64]> ! alloc {
+  let mut a: [i64] = alloc(4,0);
+  if enabled {
+    if at < 0 || at > len(b)-4 { return None; }
+    for i in 0..4
+      invariant len(a) == 4
+    {
+      let v: i64 = b[at+i];
+      a[i] = if v < 128 { v } else { v-256 };
+    }
+    if a[1] > 0 || (a[1] == 0 && a[0] >= 0) { return None; }
+  }
+  return Some(move a);
+}
+
+// T.88 6.3. The three reference rows are shifted once per output
+// pixel, including pixels predicted from a uniform neighbourhood.
+fn pdf_jb_refine(b: [u8], inout m: PdfMq, states: [i64], inout gr: [u8], flags: i64,
+                 a: [i64], w: i64, h: i64, src: [u8], sw: i64, sh: i64,
+                 dx: i64, dy: i64) -> Option<[u8]> ! alloc {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600/w || sw < 1 || sw > 104857600 ||
+     sh < 1 || sh > 104857600 || dx < -2147483648 || dx > 2147483647 || dy < -2147483648 ||
+     dy > 2147483647 || flags < 0 || flags > 3 || len(a) != 4 { return None; }
+  let ax: i64 = a[0];
+  let ay: i64 = a[1];
+  let rx: i64 = a[2];
+  let ry: i64 = a[3];
+  if ax < -128 || ax > 127 || ay < -128 || ay > 0 || rx < -128 || rx > 127 ||
+     ry < -128 || ry > 127 { return None; }
+  let row: i64 = (w+7)/8;
+  let stride: i64 = (sw+7)/8;
+  if row < 1 || row > PDF_ARRAY_MAX/h || len(src) != stride*sh { return None; }
+  let mut out: [u8] = alloc(row*h,0);
+  let short: bool = flags%2 == 1;
+  let mut typical: bool = false;
+  for y in 0..h
+    invariant len(out) == row*h
+  {
+    if stopped() { return None; }
+    if flags >= 2 {
+      let toggle: i64 = pdf_mq_bit(b,inout m,states,inout gr,if short { 8 } else { 32 });
+      if toggle < 0 { return None; }
+      if toggle == 1 { typical = !typical; }
+    }
+    let v: i64 = y-dy;
+    let mut above: i64 = 0;
+    let mut middle: i64 = 0;
+    let mut below: i64 = 0;
+    for k in 0..2
+      invariant 0 <= above && above <= 7 && 0 <= middle && middle <= 7 && 0 <= below && below <= 7
+    {
+      above = (2*above+pdf_jb_bit(src,stride,k-1-dx,v-1,sw)) & 7;
+      middle = (2*middle+pdf_jb_bit(src,stride,k-1-dx,v,sw)) & 7;
+      below = (2*below+pdf_jb_bit(src,stride,k-1-dx,v+1,sw)) & 7;
+    }
+    let base: i64 = y*row;
+    if base < 0 || base > PDF_ARRAY_MAX { return None; }
+    let mut prev: i64 = pdf_jb_bit(out,row,0,y-1,w);
+    let mut left: i64 = 0;
+    for x in 0..w
+      invariant len(out) == row*h && 0 <= prev && prev <= 7 && 0 <= left && left <= 1
+      invariant 0 <= above && above <= 7 && 0 <= middle && middle <= 7 && 0 <= below && below <= 7
+    {
+      if x%4096 == 0 && stopped() { return None; }
+      let u: i64 = x-dx;
+      above = (2*above+pdf_jb_bit(src,stride,u+1,v-1,sw)) & 7;
+      middle = (2*middle+pdf_jb_bit(src,stride,u+1,v,sw)) & 7;
+      below = (2*below+pdf_jb_bit(src,stride,u+1,v+1,sw)) & 7;
+      prev = (2*prev+pdf_jb_bit(out,row,x+1,y-1,w)) & 7;
+      if typical && above == middle && middle == below && (middle == 0 || middle == 7) {
+        left = middle%2;
+      } else {
+        let mut label: i64 = (prev*2+left)*64+((above/2)%2)*32+middle*4+below%4;
+        if !short {
+          let coding: i64 = (prev%4)*4+2*left+pdf_jb_bit(out,row,x+ax,y+ay,w);
+          label = coding*512+(above%4)*128+middle*16+below*2+pdf_jb_bit(src,stride,u+rx,v+ry,sw);
+        }
+        left = pdf_mq_bit(b,inout m,states,inout gr,label);
+        if left < 0 { return None; }
+      }
+      let p: i64 = base+x/8;
+      if p < 0 || p >= len(out) { return None; }
+      if left == 1 { out[p] = (out[p] | (128 >> (x%8))) & 255; }
+    }
+  }
+  return Some(move out);
+}
+
+fn pdf_jb_refined_symbol(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8],
+                         tables: PdfJbTables, dicts: Vec<PdfJbDict>, inout gr: [u8], template: i64, a: [i64],
+                         w: i64, h: i64, sym: PdfJbSymbol, dx: i64, dy: i64) -> Option<[u8]> ! alloc {
+  if len(tables.slots) == 0 {
+    return pdf_jb_refine(b,inout m,states,inout gr,template,a,w,h,sym.bytes,sym.w,sym.h,dx,dy);
+  }
+  let size: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,7);
+  if m.p < 0 || m.p > len(b)*8 { return None; }
+  let at: i64 = (m.p+7)/8;
+  if at < 0 || size < 1 || size > len(b)-at { return None; }
+  let payload: ref [u8] = subview(b,at,at+size);
+  let Some(init) = pdf_mq_start(payload) else { return None; };
+  let mut sub: PdfMq = init;
+  m.p = (at+size)*8;
+  return pdf_jb_refine(payload,inout sub,states,inout gr,template,a,w,h,sym.bytes,sym.w,sym.h,dx,dy);
+}
+
+fn pdf_jb_half(v: i64) -> i64
+  ensures -52428800 <= result && result <= 52428800
+{
+  if v < -104857600 || v > 104857600 { return 0; }
+  return if v < 0 { 0-(1-v)/2 } else { v/2 };
+}
+
+fn pdf_jb_instances(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8],
+                    tables: PdfJbTables, dicts: Vec<PdfJbDict>, alphabet: [i64], inout gr: [u8], a: [i64],
+                    symbols: Vec<PdfJbSymbol>, ids: [i64], w: i64, h: i64, flags: i64,
+                    count: i64, aggregate: bool) -> Option<[u8]> ! alloc {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600/w || flags < 0 || flags > 65535 ||
+     count < 0 || count > 1048576 || len(ids) > 1048576 { return None; }
+  let huff: bool = len(tables.slots) > 0;
+  let bits: i64 = pdf_jb_id_bits(len(ids));
+  let corner: i64 = (flags/16)%4;
+  let transposed: bool = (flags & 64) != 0;
+  let op: i64 = (flags/128)%4;
+  let fill: i64 = if (flags & 512) == 0 { 0 } else { 255 };
+  let raw: i64 = (flags/1024)%32;
+  let offset: i64 = if raw >= 16 { raw-32 } else { raw };
+  let shift: i64 = (flags/4)%4;
+  let strips: i64 = 1 << shift;
+  let stride: i64 = (w+7)/8;
+  if strips < 1 || strips > 8 || stride < 1 || stride > PDF_ARRAY_MAX/h { return None; }
+  let mut out: [u8] = alloc(stride*h,fill);
+  if count == 0 { return Some(move out); }
+  let initial: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,2);
+  if initial < -104857600 || initial > 104857600 { return None; }
+  let mut t: i64 = 0-initial;
+  let mut first: i64 = 0;
+  let mut drawn: i64 = 0;
+  let mut area: i64 = 0;
+  while drawn < count
+    invariant 0 <= drawn && drawn <= count && 0 <= area && area <= 104857600
+    invariant -104857600 <= t && t <= 104857600 && -104857600 <= first && first <= 104857600
+    decreases count-drawn
+  {
+    let before: i64 = drawn;
+    let dt: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,2);
+    let ds: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,0);
+    if dt < -104857600-t || dt > 104857600-t || ds < -104857600-first || ds > 104857600-first { return None; }
+    t = t+dt;
+    let top: i64 = pdf_jb_top(t,strips);
+    if top < -838860800 || top > 838860800 { return None; }
+    first = first+ds;
+    let mut s: i64 = first;
+    for j in 0..(count-before)
+      invariant before <= drawn && drawn <= count && 0 <= area && area <= 104857600
+      invariant -104857600 <= s && s <= 104857600
+    {
+      if stopped() || drawn >= count { return None; }
+      let mut line: i64 = 0;
+      if strips > 1 {
+        if huff { line = pdf_jb_bits(b,inout m.p,shift); }
+        else { line = pdf_jb_integer(b,inout m,states,inout ctx,13); }
+      }
+      if line < 0 || line >= strips { return None; }
+      let slot: i64 = pdf_jb_id(b,inout m,states,inout ctx,bits,huff,alphabet);
+      if slot < 0 || slot >= len(ids) { return None; }
+      let index: i64 = ids[slot];
+      if index < 0 || index >= len(symbols) { return None; }
+      let sym: ref PdfJbSymbol = vec_get::<PdfJbSymbol>(symbols,index);
+      if sym.w < 1 || sym.w > 104857600 || sym.h < 1 || sym.h > 104857600 { return None; }
+      let mut ri: i64 = 0;
+      if (flags & 2) != 0 {
+        if huff { ri = pdf_jb_bits(b,inout m.p,1); }
+        else { ri = pdf_jb_integer(b,inout m,states,inout ctx,14); }
+        if ri < 0 || ri > 1 { return None; }
+      }
+      let mut sw: i64 = sym.w;
+      let mut sh: i64 = sym.h;
+      let mut dx: i64 = 0;
+      let mut dy: i64 = 0;
+      if ri == 1 {
+        let dw: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,3);
+        let dh: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,4);
+        let rx: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,5);
+        let ry: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,6);
+        if dw < 1-sym.w || dw > 104857600-sym.w || dh < 1-sym.h || dh > 104857600-sym.h ||
+           rx < -104857600 || rx > 104857600 || ry < -104857600 || ry > 104857600 { return None; }
+        sw = sym.w+dw;
+        sh = sym.h+dh;
+        dx = pdf_jb_half(dw)+rx;
+        dy = pdf_jb_half(dh)+ry;
+      }
+      let pixels: i64 = pdf_jb_area(sw,sh);
+      if sw < 1 || sw > 104857600 || sh < 1 || sh > 104857600 || pixels < 1 || pixels > 104857600-area ||
+         s < -104857600 || s > 104857600 { return None; }
+      let mut x: i64 = s;
+      let mut y: i64 = if corner%2 == 0 { top+line-sh+1 } else { top+line };
+      let mut extent: i64 = sw;
+      if transposed {
+        x = if corner >= 2 { top+line-sw+1 } else { top+line };
+        y = s;
+        extent = sh;
+      }
+      if ri == 1 {
+        let Some(bitmap) = pdf_jb_refined_symbol(b,inout m,states,inout ctx,tables,dicts,inout gr,
+          flags/32768,a,sw,sh,sym,dx,dy) else { return None; };
+        if !pdf_jb_place(inout out,w,h,bitmap,sw,sh,x,y,op) { return None; }
+      } else {
+        if !pdf_jb_place(inout out,w,h,sym.bytes,sw,sh,x,y,op) { return None; }
+      }
+      area = area+pixels;
+      drawn = drawn+1;
+      if drawn == count && !aggregate { break; }
+      let advance: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,1);
+      if advance == PDF_JB_OOB { break; }
+      if drawn == count || advance < -104857600 || advance > 104857600 ||
+         extent < 1 || extent > 104857600 || offset < -16 || offset > 15 { return None; }
+      s = s+extent-1+advance+offset;
+      if s < -104857600 || s > 104857600 { return None; }
+    }
+    if drawn <= before { return None; }
+  }
+  return Some(move out);
+}
+
+fn pdf_jb_text(data: [u8], w: i64, h: i64, dicts: Vec<PdfJbDict>, symbols: Vec<PdfJbSymbol>,
+               order: [i64], states: [i64]) -> Option<[u8]> ! alloc {
+  if len(data) < 23 { return None; }
+  let flags: i64 = load_be(data,17,2);
+  if flags < 0 || flags > 65535 { return None; }
+  let huff: bool = flags%2 == 1;
+  let adaptive: bool = (flags & 2) != 0 && flags < 32768;
+  let at: i64 = if huff { 21 } else { 19 };
+  let pos: i64 = if adaptive { at+4 } else { at };
+  if pos > len(data)-4 { return None; }
+  let Some(a) = pdf_jb_at(data,at,adaptive) else { return None; };
+  let count: i64 = load_be(data,pos,4);
+  if count == 0 {
+    if w < 1 || w > 104857600 || h < 1 || h > 104857600/w { return None; }
+    let stride: i64 = (w+7)/8;
+    if stride < 1 || stride > PDF_ARRAY_MAX/h { return None; }
+    let blank: [u8] = alloc(stride*h,if (flags & 512) == 0 { 0 } else { 255 });
+    return Some(move blank);
+  }
+  // Table references may be interleaved with the only symbol dictionary.
+  // Borrow its exports until the region is complete, even for Huffman text.
+  let mut single: i64 = -1;
+  for i in 0..len(order) {
+    if stopped() || order[i] < 0 || order[i] >= len(dicts) { return None; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,order[i]);
+    if d.kind == 53 { continue; }
+    if d.kind != 0 { return None; }
+    if single >= 0 {
+      single = -1;
+      break;
+    }
+    single = order[i];
+  }
+  if single >= 0 && single < len(dicts) {
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,single);
+    return pdf_jb_text_symbols(data,pos,w,h,dicts,symbols,order,states,flags,a,count,d.exported);
+  }
+  let Some(ids) = pdf_jb_imports(dicts,order,len(symbols),0) else { return None; };
+  return pdf_jb_text_symbols(data,pos,w,h,dicts,symbols,order,states,flags,a,count,ids);
+}
+
+fn pdf_jb_text_symbols(data: [u8], pos: i64, w: i64, h: i64, dicts: Vec<PdfJbDict>,
+                       symbols: Vec<PdfJbSymbol>, order: [i64], states: [i64], flags: i64,
+                       a: [i64], count: i64, ids: [i64]) -> Option<[u8]> ! alloc {
+  if pos < 19 || pos > len(data)-4 || len(ids) < 1 || len(ids) > 1048576 { return None; }
+  let b: ref [u8] = subview(data,pos+4,len(data));
+  let huff: bool = flags%2 == 1;
+  let Some(init) = pdf_jb_start(b,huff) else { return None; };
+  let mut m: PdfMq = init;
+  let mut tables: PdfJbTables = pdf_jb_no_tables();
+  let mut alphabet: PdfJbCode = PdfJbCode { entries: alloc(0,0) };
+  if huff {
+    let Some(t) = pdf_jb_tables(dicts,order,load_be(data,19,2),false) else { return None; };
+    tables = move t;
+    let Some(tree) = pdf_jb_alphabet(b,inout m.p,len(ids)) else { return None; };
+    alphabet = move tree;
+  }
+  let span: i64 = 1 << pdf_jb_id_bits(len(ids));
+  if span < 1 || span > 1048576 { return None; }
+  let mut ctx: [u8] = alloc(if huff { 0 } else { 7680+span },0);
+  let mut gr: [u8] = alloc(8192,0);
+  return pdf_jb_instances(b,inout m,states,inout ctx,tables,dicts,alphabet.entries,inout gr,a,symbols,ids,w,h,flags,count,false);
+}
+
+// Collective bitmaps are packed across symbol boundaries. Read two
+// adjacent source bytes for unaligned cuts and clear the low padding.
+fn pdf_jb_cut(src: [u8], full: i64, x: i64, w: i64, h: i64) -> Option<[u8]> ! alloc {
+  if full < 1 || full > 104857600 || x < 0 || w < 1 || w > full || x > full-w ||
+     h < 1 || h > 104857600/full { return None; }
+  let stride: i64 = (full+7)/8;
+  let row: i64 = (w+7)/8;
+  if row < 1 || row > PDF_ARRAY_MAX/h || len(src) != stride*h { return None; }
+  let mut out: [u8] = alloc(row*h,0);
+  let shift: i64 = x%8;
+  for y in 0..h
+    invariant len(out) == row*h
+  {
+    for j in 0..row
+      invariant len(out) == row*h
+    {
+      if j%4096 == 0 && stopped() { return None; }
+      let p: i64 = y*stride+x/8+j;
+      let dest: i64 = y*row+j;
+      if p < 0 || p >= len(src) || dest < 0 || dest >= len(out) { return None; }
+      let mut v: i64 = (src[p] << shift) & 255;
+      if shift != 0 && p+1 < (y+1)*stride && p+1 < len(src) {
+        v = v | (src[p+1] >> (8-shift));
+      }
+      if j+1 == row { v = v & (255 << (7-(w-1)%8)); }
+      out[dest] = v & 255;
+    }
+  }
+  return Some(move out);
+}
+
+fn pdf_jb_split(data: [u8], widths: [i64], first: i64, n: i64, full: i64, h: i64,
+                inout pool: PdfJbCache) -> bool ! alloc {
+  if first < 0 || n < 1 || first > len(widths)-n || full < 1 || full > 104857600 ||
+     n > 1048576 || len(pool.symbols) > 1048576-n { return false; }
+  let mut x: i64 = 0;
+  for j in 0..n
+    invariant 0 <= x && x <= full && len(pool.symbols) <= 1048576-n+j
+  {
+    let w: i64 = widths[first+j];
+    if stopped() || w < 1 || w > full-x { return false; }
+    let Some(bytes) = pdf_jb_cut(data,full,x,w,h) else { return false; };
+    pool.symbols = vec_push::<PdfJbSymbol>(move pool.symbols,PdfJbSymbol { w: w, h: h, bytes: move bytes });
+    x = x+w;
+  }
+  return x == full;
+}
+
+fn pdf_jb_collective(b: [u8], inout m: PdfMq, size: i64, widths: [i64], first: i64, n: i64,
+                     full: i64, h: i64, lut: [i64], inout pool: PdfJbCache) -> bool ! alloc {
+  if m.p < 0 || m.p > len(b)*8 || size < 0 || full < 1 || full > 104857600 ||
+     h < 1 || h > 104857600/full { return false; }
+  let at: i64 = (m.p+7)/8;
+  let bytes: i64 = if size == 0 { ((full+7)/8)*h } else { size };
+  if at < 0 || bytes < 1 || bytes > len(b)-at { return false; }
+  m.p = 8*(at+bytes);
+  let payload: ref [u8] = subview(b,at,at+bytes);
+  if size == 0 { return pdf_jb_split(payload,widths,first,n,full,h,inout pool); }
+  let fax: PdfFax = PdfFax { k: -1, eol: false, align: false, black: true, block: false, damaged: 0 };
+  let Some(data) = pdf_fax_decode(payload,full,h,fax,lut) else { return false; };
+  return pdf_jb_split(data,widths,first,n,full,h,inout pool);
+}
+
+fn pdf_jb_aggregate(b: [u8], inout m: PdfMq, states: [i64], inout ctx: [u8], tables: PdfJbTables,
+                    dicts: Vec<PdfJbDict>, inout gr: [u8], template: i64, a: [i64], symbols: Vec<PdfJbSymbol>,
+                    ids: [i64], bits: i64, w: i64, h: i64) -> Option<[u8]> ! alloc {
+  let instances: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,11);
+  if instances < 1 || instances > 1048576 || template < 0 || template > 1 { return None; }
+  let empty: [i64] = alloc(0,0);
+  if instances > 1 {
+    return pdf_jb_instances(b,inout m,states,inout ctx,tables,dicts,empty,inout gr,a,symbols,ids,
+      w,h,2+template*32768,instances,true);
+  }
+  let slot: i64 = pdf_jb_id(b,inout m,states,inout ctx,bits,len(tables.slots) > 0,empty);
+  if slot < 0 || slot >= len(ids) || ids[slot] < 0 || ids[slot] >= len(symbols) { return None; }
+  let dx: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,5);
+  let dy: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,dicts,6);
+  if dx <= PDF_JB_OOB || dy <= PDF_JB_OOB { return None; }
+  let sym: ref PdfJbSymbol = vec_get::<PdfJbSymbol>(symbols,ids[slot]);
+  return pdf_jb_refined_symbol(b,inout m,states,inout ctx,tables,dicts,inout gr,template,a,w,h,sym,dx,dy);
+}
+
+fn pdf_jb_restore(dicts: Vec<PdfJbDict>, order: [i64], inout gb: [u8], inout gr: [u8]) -> bool {
+  for i in 0..len(order) {
+    let index: i64 = order[len(order)-1-i];
+    if stopped() || index < 0 || index >= len(dicts) { return false; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,index);
+    if d.kind != 0 { continue; }
+    if len(d.gb) != len(gb) || len(d.gr) != len(gr) { return false; }
+    let n: i64 = len(gb);
+    let r: i64 = len(gr);
+    for j in 0..n
+      invariant len(gb) == n
+    {
+      if j%4096 == 0 && stopped() { return false; }
+      gb[j] = d.gb[j];
+    }
+    for j in 0..r
+      invariant len(gr) == r
+    {
+      if j%4096 == 0 && stopped() { return false; }
+      gr[j] = d.gr[j];
+    }
+    return true;
+  }
+  return false;
+}
+
+// Aggregate symbol ID contexts. The shift is proved here so the long
+// dictionary path only carries the linear result bound.
+fn pdf_jb_span(bits: i64) -> i64
+  ensures 0 <= result && result <= 1048576
+{
+  if bits < 0 || bits > 20 { return 0; }
+  let span: i64 = 1 << bits;
+  if span < 1 || span > 1048576 { return 0; }
+  return span;
+}
+
+fn pdf_jb_dictionary(data: [u8], id: i64, states: [i64], lut: [i64], order: [i64],
+                     inout pool: PdfJbCache) -> Option<PdfJbDict> ! alloc {
+  if len(data) < 10 { return None; }
+  let flags: i64 = load_be(data,0,2);
+  if flags < 0 || flags >= 8192 { return None; }
+  let huff: bool = flags%2 == 1;
+  let aggregate: bool = (flags & 2) != 0;
+  let template: i64 = (flags/1024)%4;
+  let refine: i64 = flags/4096;
+  let n: i64 = if huff { 0 } else { if template == 0 { 8 } else { 2 } };
+  let adaptive: bool = aggregate && refine == 0;
+  let pos: i64 = if adaptive { 6+n } else { 2+n };
+  if pos < 2+n || pos > len(data)-8 { return None; }
+  let mut delta: [i64] = alloc(0,0);
+  if !huff {
+    let Some(d) = pdf_jb_template(subview(data,2,2+n),n) else { return None; };
+    delta = move d;
+  }
+  let Some(a) = pdf_jb_at(data,2+n,adaptive) else { return None; };
+  let count: i64 = load_be(data,pos,4);
+  let total: i64 = load_be(data,pos+4,4);
+  let base: i64 = len(pool.symbols);
+  if count < 0 || total < 0 || total > 1048576 || base > 1048576-total { return None; }
+  let Some(ids) = pdf_jb_imports(pool.dicts,order,base,total) else { return None; };
+  if count > len(ids) || len(ids) > 1048576 { return None; }
+  let b: ref [u8] = subview(data,pos+8,len(data));
+  let Some(init) = pdf_jb_start(b,huff) else { return None; };
+  let mut m: PdfMq = init;
+  let mut tables: PdfJbTables = pdf_jb_no_tables();
+  if huff {
+    let Some(t) = pdf_jb_tables(pool.dicts,order,flags,true) else { return None; };
+    tables = move t;
+  }
+  let bits: i64 = pdf_jb_id_bits(len(ids));
+  let span: i64 = if aggregate { pdf_jb_span(bits) } else { 0 };
+  if span < 0 || span > 1048576 { return None; }
+  let mut ctx: [u8] = alloc(7680+span,0);
+  let mut gb: [u8] = alloc(65536,0);
+  let mut gr: [u8] = alloc(8192,0);
+  if (flags & 256) != 0 {
+    if !pdf_jb_restore(pool.dicts,order,inout gb,inout gr) { return None; }
+  }
+  let collective: bool = huff && !aggregate;
+  let mut widths: [i64] = alloc(if collective { total } else { 0 },0);
+  let mut used: i64 = 0;
+  let mut h: i64 = 0;
+  let mut area: i64 = 0;
+  while used < total
+    invariant 0 <= used && used <= total && 0 <= h && h <= 104857600 && 0 <= area && area <= 104857600
+    decreases total-used
+  {
+    let before: i64 = used;
+    let dh: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,pool.dicts,8);
+    if dh < 1-h || dh > 104857600-h || stopped() { return None; }
+    h = h+dh;
+    let mut w: i64 = 0;
+    let mut full: i64 = 0;
+    for j in 0..(total-before+1)
+      invariant before <= used && used <= total && 0 <= full && full <= 104857600
+      invariant 0 <= w && w <= 104857600 && 0 <= area && area <= 104857600
+    {
+      if stopped() { return None; }
+      let dw: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,pool.dicts,9);
+      if dw == PDF_JB_OOB { break; }
+      if dw < 1-w || dw > 104857600-w || used >= total { return None; }
+      w = w+dw;
+      let size: i64 = pdf_jb_area(w,h);
+      if size == 0 || size > 104857600-area || w > 104857600-full { return None; }
+      area = area+size;
+      full = full+w;
+      if collective {
+        if used < 0 || used >= len(widths) { return None; }
+        widths[used] = w;
+      } else {
+        let mut bitmap: [u8] = alloc(0,0);
+        if aggregate {
+          let Some(refined) = pdf_jb_aggregate(b,inout m,states,inout ctx,tables,pool.dicts,inout gr,refine,
+            a,pool.symbols,ids,bits,w,h) else { return None; };
+          bitmap = move refined;
+        } else {
+          let Some(raw) = pdf_jb_bitmap(b,w,h,template*2,states,delta,inout m,inout gb,b,0) else { return None; };
+          bitmap = move raw;
+        }
+        if len(pool.symbols) >= 1048576 { return None; }
+        pool.symbols = vec_push::<PdfJbSymbol>(move pool.symbols,PdfJbSymbol { w: w, h: h, bytes: move bitmap });
+      }
+      used = used+1;
+    }
+    if used <= before { return None; }
+    if collective {
+      let size: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,pool.dicts,10);
+      if !pdf_jb_collective(b,inout m,size,widths,before,used-before,full,h,lut,inout pool) { return None; }
+    }
+  }
+  if len(pool.symbols) != base+total { return None; }
+  let mut exported: [i64] = alloc(count,0);
+  let mut at: i64 = 0;
+  let mut written: i64 = 0;
+  for i in 0..(2*len(ids)+1)
+    invariant 0 <= at && at <= len(ids) && 0 <= written && written <= count && len(exported) == count
+  {
+    if at == len(ids) { break; }
+    if i%256 == 0 && stopped() { return None; }
+    let run: i64 = pdf_jb_value(b,inout m,states,inout ctx,tables,pool.dicts,12);
+    if run < 0 || run > len(ids)-at { return None; }
+    if i%2 == 1 {
+      if run > count-written { return None; }
+      for k in 0..run
+        invariant len(exported) == count
+      {
+        if k%4096 == 0 && stopped() { return None; }
+        exported[written+k] = ids[at+k];
+      }
+      written = written+run;
+    }
+    at = at+run;
+  }
+  if at != len(ids) || written != count { return None; }
+  if (flags & 512) == 0 {
+    gb = alloc(0,0);
+    gr = alloc(0,0);
+  }
+  return Some::<PdfJbDict>(PdfJbDict { id: id, kind: 0, exported: move exported,
+    gb: move gb, gr: move gr, storage_bytes: area });
+}
+
+fn pdf_jb_pattern(data: [u8], id: i64, states: [i64], lut: [i64],
+                  inout pool: PdfJbCache) -> Option<PdfJbDict> ! alloc {
+  if len(data) <= 7 || data[0] > 7 { return None; }
+  let w: i64 = data[1];
+  let h: i64 = data[2];
+  let last: i64 = load_be(data,3,4);
+  if w == 0 || h == 0 || last < 0 || last >= 1048576 || len(pool.symbols) > 1048575-last { return None; }
+  let n: i64 = last+1;
+  let full: i64 = n*w;
+  if full < 1 || full > 104857600/h { return None; }
+  let b: ref [u8] = subview(data,7,len(data));
+  let mut bitmap: [u8] = alloc(0,0);
+  if data[0]%2 == 1 {
+    let fax: PdfFax = PdfFax { k: -1, eol: false, align: false, black: true, block: false, damaged: 0 };
+    let Some(raw) = pdf_fax_decode(b,full,h,fax,lut) else { return None; };
+    bitmap = move raw;
+  } else {
+    let Some(init) = pdf_mq_start(b) else { return None; };
+    let mut m: PdfMq = init;
+    let mut ctx: [u8] = alloc(65536,0);
+    let mut delta: [i64] = alloc(8,0);
+    delta[0] = 0-w;
+    delta[2] = -3;
+    delta[3] = -1;
+    delta[4] = 2;
+    delta[5] = -2;
+    delta[6] = -2;
+    delta[7] = -2;
+    let Some(raw) = pdf_jb_bitmap(b,full,h,data[0],states,delta,inout m,inout ctx,b,0) else { return None; };
+    bitmap = move raw;
+  }
+  let base: i64 = len(pool.symbols);
+  let mut ids: [i64] = alloc(n,0);
+  for i in 0..n
+    invariant len(ids) == n && len(pool.symbols) <= 1048575-last+i
+  {
+    if stopped() { return None; }
+    let Some(bytes) = pdf_jb_cut(bitmap,full,i*w,w,h) else { return None; };
+    ids[i] = base+i;
+    pool.symbols = vec_push::<PdfJbSymbol>(move pool.symbols,PdfJbSymbol { w: w, h: h, bytes: move bytes });
+  }
+  let empty_gb: [u8] = alloc(0,0);
+  let empty_gr: [u8] = alloc(0,0);
+  return Some::<PdfJbDict>(PdfJbDict { id: id, kind: 16, exported: move ids,
+    gb: move empty_gb, gr: move empty_gr, storage_bytes: full*h });
+}
+
+// Annex C MMR planes end with two EOL codes, then byte alignment.
+fn pdf_jb_plane(b: [u8], inout bit: i64, w: i64, h: i64, lut: [i64]) -> Option<[u8]> ! alloc {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600/w { return None; }
+  let row: i64 = (w+7)/8;
+  if row < 1 || row > PDF_ARRAY_MAX/h { return None; }
+  let mut out: [u8] = alloc(row*h,0);
+  for y in 0..h {
+    if stopped() { return None; }
+    if !pdf_fax_line(b,inout bit,lut,inout out,y*row,w,true,true) { return None; }
+  }
+  let end_code: i64 = pdf_jb_bits(b,inout bit,24);
+  if end_code != 4097 || bit < 0 || bit > len(b)*8 { return None; }
+  bit = ((bit+7)/8)*8;
+  return Some(move out);
+}
+
+fn pdf_jb_grid(v: i64) -> i64
+  ensures -1099511627776 <= result && result <= 1099511627776
+{
+  if v < -281474976710656 || v > 281474976710656 { return 0; }
+  return if v < 0 { 0-(255-v)/256 } else { v/256 };
+}
+
+// The three halftone passes run apart from the header checks so no pass
+// carries the region's size products. Grid offsets and byte offsets advance
+// by additions; every loop bound is a constant times a loop index.
+fn pdf_jb_ht_mask(gw: i64, gh: i64, row: i64, bytes: i64, gx: i64, gy: i64, rx: i64, ry: i64,
+                  w: i64, h: i64, pw: i64, ph: i64) -> Option<[u8]> ! alloc {
+  if gw < 1 || gw > 104857600 || gh < 1 || gh > 104857600 || row < 1 || row > 13107200 ||
+     bytes < 0 || bytes > PDF_ARRAY_MAX || gx < -2147483648 || gx > 2147483647 ||
+     gy < -2147483648 || gy > 2147483647 || rx < 0 || rx > 65535 || ry < 0 || ry > 65535 ||
+     pw < 1 || pw > 255 || ph < 1 || ph > 255 { return None; }
+  let mut mask: [u8] = alloc(bytes,0);
+  let mut line: i64 = 0;
+  let mut base_x: i64 = gx;
+  let mut base_y: i64 = gy;
+  for j in 0..gh
+    invariant len(mask) == bytes && 0 <= line && line <= 13107200*j
+    invariant -2147483648 <= base_x && base_x <= 2147483647+65535*j
+    invariant -2147483648 <= base_y && base_y <= 2147483647+65535*j
+  {
+    let mut x_at: i64 = base_x;
+    let mut y_at: i64 = base_y;
+    for i in 0..gw
+      invariant len(mask) == bytes
+      invariant -2147483648 <= x_at && x_at <= 2147483647+65535*(j+i)
+      invariant -2147483648-65535*i <= y_at && y_at <= 2147483647+65535*j
+    {
+      if i%4096 == 0 && stopped() { return None; }
+      let x: i64 = pdf_jb_grid(x_at);
+      let y: i64 = pdf_jb_grid(y_at);
+      if x+pw <= 0 || x >= w || y+ph <= 0 || y >= h {
+        let p: i64 = line+i/8;
+        if p < 0 || p >= len(mask) { return None; }
+        mask[p] = (mask[p] | (128 >> (i%8))) & 255;
+      }
+      x_at = x_at+rx;
+      y_at = y_at-ry;
+    }
+    line = line+row;
+    base_x = base_x+ry;
+    base_y = base_y+rx;
+  }
+  return Some(move mask);
+}
+
+fn pdf_jb_ht_gray(b: [u8], mmr: bool, template: i64, gw: i64, gh: i64, row: i64, depth: i64,
+                  size: i64, total: i64, states: [i64], lut: [i64], mask: [u8], skip_row: i64) -> Option<[u8]> ! alloc {
+  if template < 0 || template > 3 || depth < 0 || depth > 20 || size < 0 || size > 3 ||
+     total < 0 || total > 104857600 { return None; }
+  let Some(init) = pdf_jb_start(b,mmr || depth == 0) else { return None; };
+  let mut m: PdfMq = init;
+  let mut ctx: [u8] = alloc(65536,0);
+  let mut delta: [i64] = alloc(8,0);
+  delta[0] = if template < 2 { 3 } else { 2 };
+  delta[1] = -1;
+  delta[2] = -3;
+  delta[3] = -1;
+  delta[4] = 2;
+  delta[5] = -2;
+  delta[6] = -2;
+  delta[7] = -2;
+  // The last binary bit is the parity for the next Gray plane.
+  let mut values: [u8] = alloc(total,0);
+  for k in 0..depth
+    invariant len(values) == total
+  {
+    let mut plane: [u8] = alloc(0,0);
+    if mmr {
+      let Some(raw) = pdf_jb_plane(b,inout m.p,gw,gh,lut) else { return None; };
+      plane = move raw;
+    } else {
+      let Some(raw) = pdf_jb_bitmap(b,gw,gh,template*2,states,delta,inout m,inout ctx,mask,skip_row) else { return None; };
+      plane = move raw;
+    }
+    let bit: i64 = depth-k-1;
+    if bit < 0 || bit >= 20 { return None; }
+    // base is (j*gw+i)*size. Each passed check keeps it below total.
+    let mut base: i64 = 0;
+    for j in 0..gh
+      invariant len(values) == total && 0 <= base && base <= total+3
+    {
+      for i in 0..gw
+        invariant len(values) == total && 0 <= base && base <= total+3
+      {
+        if i%4096 == 0 && stopped() { return None; }
+        let p: i64 = base+bit/8;
+        if p < 0 || p >= len(values) { return None; }
+        let mut v: i64 = pdf_jb_bit(plane,row,i,j,gw);
+        if k > 0 {
+          let prev: i64 = base+(bit+1)/8;
+          if prev < 0 || prev >= len(values) { return None; }
+          v = (v+((values[prev] >> ((bit+1)%8)) & 1))%2;
+        }
+        values[p] = (values[p] | (v << (bit%8))) & 255;
+        base = base+size;
+      }
+    }
+  }
+  return Some(move values);
+}
+
+fn pdf_jb_ht_draw(inout out: [u8], w: i64, h: i64, gw: i64, gh: i64, gx: i64, gy: i64, rx: i64, ry: i64,
+                  mask: [u8], row: i64, skip: bool, values: [u8], size: i64, exported: [i64],
+                  symbols: Vec<PdfJbSymbol>, pw: i64, ph: i64, op: i64) -> bool {
+  if gw < 1 || gw > 104857600 || gh < 1 || gh > 104857600 || gx < -2147483648 || gx > 2147483647 ||
+     gy < -2147483648 || gy > 2147483647 || rx < 0 || rx > 65535 || ry < 0 || ry > 65535 ||
+     size < 0 || size > 3 { return false; }
+  let span: i64 = if size == 0 { 0 } else { if size == 1 { gw } else { if size == 2 { 2*gw } else { 3*gw } } };
+  let mut line: i64 = 0;
+  let mut base_x: i64 = gx;
+  let mut base_y: i64 = gy;
+  for j in 0..gh
+    invariant 0 <= line && line <= 314572800*j
+    invariant -2147483648 <= base_x && base_x <= 2147483647+65535*j
+    invariant -2147483648 <= base_y && base_y <= 2147483647+65535*j
+  {
+    let mut at: i64 = line;
+    let mut x_at: i64 = base_x;
+    let mut y_at: i64 = base_y;
+    for i in 0..gw
+      invariant line <= at && at <= line+3*i
+      invariant -2147483648 <= x_at && x_at <= 2147483647+65535*(j+i)
+      invariant -2147483648-65535*i <= y_at && y_at <= 2147483647+65535*j
+    {
+      if i%1024 == 0 && stopped() { return false; }
+      let cell: i64 = at;
+      let cx: i64 = x_at;
+      let cy: i64 = y_at;
+      at = at+size;
+      x_at = x_at+rx;
+      y_at = y_at-ry;
+      if skip && pdf_jb_bit(mask,row,i,j,gw) == 1 { continue; }
+      if cell < 0 || cell > len(values)-size { return false; }
+      let mut slot: i64 = 0;
+      for k in 0..size
+        invariant 0 <= slot && slot <= 16777215
+      {
+        if slot > 65535 { return false; }
+        slot = 256*slot+values[cell+size-1-k];
+      }
+      if slot < 0 || slot >= len(exported) { return false; }
+      let index: i64 = exported[slot];
+      if index < 0 || index >= len(symbols) { return false; }
+      let sym: ref PdfJbSymbol = vec_get::<PdfJbSymbol>(symbols,index);
+      if !pdf_jb_place(inout out,w,h,sym.bytes,pw,ph,pdf_jb_grid(cx),pdf_jb_grid(cy),op) { return false; }
+    }
+    line = line+span;
+    base_x = base_x+ry;
+    base_y = base_y+rx;
+  }
+  return true;
+}
+
+fn pdf_jb_halftone(data: [u8], w: i64, h: i64, patterns: PdfJbDict,
+                   symbols: Vec<PdfJbSymbol>, states: [i64], lut: [i64]) -> Option<[u8]> ! alloc {
+  // Size limits compare products from pdf_jb_area. A divided guard would
+  // leave a nonlinear fact on every later proof in this function.
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || pdf_jb_area(w,h) > 104857600 || len(data) < 38 ||
+     patterns.kind != 16 || len(patterns.exported) < 1 || len(patterns.exported) > 1048576 { return None; }
+  let first: i64 = patterns.exported[0];
+  if first < 0 || first >= len(symbols) { return None; }
+  let pat: ref PdfJbSymbol = vec_get::<PdfJbSymbol>(symbols,first);
+  let pw: i64 = pat.w;
+  let ph: i64 = pat.h;
+  if pw < 1 || pw > 255 || ph < 1 || ph > 255 { return None; }
+  let flags: i64 = data[17];
+  let mmr: bool = flags%2 == 1;
+  let template: i64 = (flags/2)%4;
+  let skip: bool = (flags & 8) != 0;
+  let op: i64 = (flags/16)%8;
+  let gw: i64 = load_be(data,18,4);
+  let gh: i64 = load_be(data,22,4);
+  let gx: i64 = pdf_jb_signed(load_be(data,26,4));
+  let gy: i64 = pdf_jb_signed(load_be(data,30,4));
+  let rx: i64 = load_be(data,34,2);
+  let ry: i64 = load_be(data,36,2);
+  if gw < 1 || gw > 104857600 || gh < 1 || gh > 104857600 || rx < 0 || rx > 65535 ||
+     ry < 0 || ry > 65535 || op > 4 || (mmr && (skip || template != 0)) { return None; }
+  let depth: i64 = pdf_jb_id_bits(len(patterns.exported));
+  let cells: i64 = pdf_jb_area(gw,gh);
+  let row: i64 = (gw+7)/8;
+  let packed: i64 = pdf_jb_area(row,gh);
+  if cells < 1 || cells > 104857600 || row < 1 || packed < 1 || packed > PDF_ARRAY_MAX ||
+     pdf_jb_area(cells,depth) > 419430400 || pdf_jb_area(cells,pdf_jb_area(pw,ph)) > 419430400 { return None; }
+  let mut mask: [u8] = alloc(0,0);
+  if skip {
+    let Some(built) = pdf_jb_ht_mask(gw,gh,row,packed,gx,gy,rx,ry,w,h,pw,ph) else { return None; };
+    mask = move built;
+  }
+  let size: i64 = (depth+7)/8;
+  let total: i64 = pdf_jb_area(cells,size);
+  if size < 0 || size > 3 || total > 104857600 { return None; }
+  let skip_row: i64 = if skip { row } else { 0 };
+  let b: ref [u8] = subview(data,38,len(data));
+  let Some(values) = pdf_jb_ht_gray(b,mmr,template,gw,gh,row,depth,size,total,states,lut,mask,skip_row) else { return None; };
+  let stride: i64 = (w+7)/8;
+  let bytes: i64 = pdf_jb_area(stride,h);
+  if stride < 1 || bytes < 1 || bytes > PDF_ARRAY_MAX { return None; }
+  let mut out: [u8] = alloc(bytes,if flags >= 128 { 255 } else { 0 });
+  if !pdf_jb_ht_draw(inout out,w,h,gw,gh,gx,gy,rx,ry,mask,row,skip,values,size,patterns.exported,
+                     symbols,pw,ph,op) { return None; }
+  return Some(move out);
+}
+
+fn pdf_jb_find(dicts: Vec<PdfJbDict>, start: i64, end: i64, id: i64) -> i64 {
+  if start < 0 || end < start || end > len(dicts) { return -1; }
+  let mut lo: i64 = start;
+  let mut hi: i64 = end;
+  while lo < hi
+    invariant start <= lo && lo <= hi && hi <= end
+    decreases hi-lo
+  {
+    let mid: i64 = lo+(hi-lo)/2;
+    if mid < lo || mid >= hi { return -1; }
+    let d: ref PdfJbDict = vec_get::<PdfJbDict>(dicts,mid);
+    if d.id == id { return mid; }
+    if d.id < id { lo = mid+1; }
+    else { hi = mid; }
+  }
+  return -1;
+}
+
+struct PdfJbHeader { num: i64, kind: i64, assoc: i64, at: i64, size: i64, order: [i64] }
+
+fn pdf_jb_header(b: [u8], p: i64, cache: PdfJbCache) -> Option<PdfJbHeader> ! alloc {
+  if p < 0 || p > len(b)-11 { return None; }
+  let num: i64 = load_be(b,p,4);
+  let kind: i64 = b[p+4]%64;
+  let span: i64 = if (b[p+4] & 64) != 0 { 4 } else { 1 };
+  let mut refs: i64 = b[p+5]/32;
+  let mut begin: i64 = p+6;
+  if refs == 7 {
+    refs = load_be(b,p+5,4) & 536870911;
+    if refs < 0 || refs > 1048576 { return None; }
+    begin = p+9+(refs+8)/8;
+  } else if refs > 4 { return None; }
+  if refs < 0 || refs > 1048576 || begin < p+6 || begin > len(b) { return None; }
+  let width: i64 = if num <= 256 { 1 } else { if num <= 65536 { 2 } else { 4 } };
+  let pos: i64 = begin+refs*width;
+  if pos < begin || pos > len(b)-4-span { return None; }
+  let mut order: [i64] = alloc(refs,0);
+  for j in 0..refs
+    invariant len(order) == refs
+  {
+    if stopped() { return None; }
+    let off: i64 = begin+j*width;
+    if off < 0 || off > len(b)-4 { return None; }
+    let mut key: i64 = b[off];
+    if width == 2 { key = load_be(b,off,2); }
+    if width == 4 { key = load_be(b,off,4); }
+    if key < 0 || key >= num { return None; }
+    let local: i64 = pdf_jb_find(cache.dicts,cache.shared,len(cache.dicts),key);
+    let global: i64 = pdf_jb_find(cache.dicts,0,cache.shared,key);
+    if (local < 0) == (global < 0) { return None; }
+    order[j] = if local >= 0 { local } else { global };
+  }
+  let assoc: i64 = if span == 1 { b[pos] } else { load_be(b,pos,4) };
+  let mut size: i64 = load_be(b,pos+span,4);
+  let at: i64 = pos+4+span;
+  if size == 4294967295 && kind == 38 {
+    if at < 0 || at > len(b)-24 { return None; }
+    let mmr: bool = b[at+17]%2 == 1;
+    let marker: i64 = if mmr { 0 } else { 65452 };
+    let mut start: i64 = 18;
+    if !mmr {
+      let at_bytes: i64 = pdf_jb_at_bytes(b[at+17]);
+      if at_bytes == 0 { return None; }
+      start = 18+at_bytes;
+    }
+    let rows: i64 = load_be(b,at+4,4);
+    let first: i64 = at+start;
+    if first < at || first > len(b)-6 { return None; }
+    for j in first..(len(b)-5) {
+      if j%4096 == 0 && stopped() { return None; }
+      if j < 0 || j > len(b)-6 { return None; }
+      if load_be(b,j,2) == marker && load_be(b,j+2,4) == rows {
+        size = j+6-at;
+        break;
+      }
+    }
+  }
+  if at < 0 || at > len(b) || size < 0 || size > len(b)-at || size == 4294967295 { return None; }
+  return Some::<PdfJbHeader>(PdfJbHeader { num: num, kind: kind, assoc: assoc, at: at, size: size, order: move order });
+}
+
+// Cost includes decoded pixels, retained probability state and exported
+// indices. The cumulative value at the global boundary survives truncation.
+fn pdf_jb_save(inout cache: PdfJbCache, take d: PdfJbDict) -> bool ! alloc {
+  let n: i64 = len(cache.dicts);
+  if n >= 1048576 || d.storage_bytes < 0 || d.storage_bytes > 104857600 { return false; }
+  let mut previous: i64 = 0;
+  if n > 0 {
+    let last: ref PdfJbDict = vec_get::<PdfJbDict>(cache.dicts,n-1);
+    previous = last.storage_bytes;
+  }
+  if previous < 0 || previous > 419430400 { return false; }
+  let storage_bytes: i64 = previous+128+d.storage_bytes+len(d.gb)+len(d.gr)+8*len(d.exported);
+  if storage_bytes > 419430400 { return false; }
+  let mut item: PdfJbDict = move d;
+  item.storage_bytes = storage_bytes;
+  cache.dicts = vec_push::<PdfJbDict>(move cache.dicts,move item);
+  return true;
+}
+
+fn pdf_jb_resource(data: [u8], header: PdfJbHeader, states: [i64], lut: [i64],
+                   inout cache: PdfJbCache) -> Option<PdfJbDict> ! alloc {
+  if header.kind == 0 { return pdf_jb_dictionary(data,header.num,states,lut,header.order,inout cache); }
+  if len(header.order) != 0 { return None; }
+  if header.kind == 16 { return pdf_jb_pattern(data,header.num,states,lut,inout cache); }
+  if header.kind != 53 { return None; }
+  let Some(lines) = pdf_jb_custom(data) else { return None; };
+  let Some(tree) = pdf_jb_codes(lines) else { return None; };
+  let empty_gb: [u8] = alloc(0,0);
+  let empty_gr: [u8] = alloc(0,0);
+  return Some::<PdfJbDict>(PdfJbDict { id: header.num, kind: 53, exported: move tree.entries,
+    gb: move empty_gb, gr: move empty_gr, storage_bytes: 0 });
+}
+
+fn pdf_jb_refinement(data: [u8], w: i64, h: i64, x: i64, y: i64, page: [u8], pw: i64, ph: i64,
+                     cache: PdfJbCache, order: [i64], states: [i64]) -> Option<[u8]> ! alloc {
+  if len(data) <= 18 || data[17] > 3 || len(order) > 1 || x < -104857600 || x > 104857600 ||
+     y < -104857600 || y > 104857600 { return None; }
+  let flags: i64 = data[17];
+  let at: i64 = if flags%2 == 0 { 22 } else { 18 };
+  if at >= len(data) { return None; }
+  let Some(a) = pdf_jb_at(data,18,flags%2 == 0) else { return None; };
+  let b: ref [u8] = subview(data,at,len(data));
+  let Some(init) = pdf_mq_start(b) else { return None; };
+  let mut m: PdfMq = init;
+  let mut gr: [u8] = alloc(8192,0);
+  if len(order) == 0 {
+    return pdf_jb_refine(b,inout m,states,inout gr,flags,a,w,h,page,pw,ph,0-x,0-y);
+  }
+  if order[0] < 0 || order[0] >= len(cache.dicts) { return None; }
+  let d: ref PdfJbDict = vec_get::<PdfJbDict>(cache.dicts,order[0]);
+  if (d.kind != 4 && d.kind != 20 && d.kind != 36 && d.kind != 40) || len(d.exported) != 1 { return None; }
+  let i: i64 = d.exported[0];
+  if i < 0 || i >= len(cache.symbols) { return None; }
+  let src: ref PdfJbSymbol = vec_get::<PdfJbSymbol>(cache.symbols,i);
+  return pdf_jb_refine(b,inout m,states,inout gr,flags,a,w,h,src.bytes,src.w,src.h,0,0);
+}

@@ -1,0 +1,610 @@
+{
+  "steps": [
+    {
+      "step": "list-empty",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": []
+        }
+      }
+    },
+    {
+      "step": "register",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "claude",
+          "codex"
+        ]
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-2>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": true,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "list-registered",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-2>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": true,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "set-enabled-false",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-1>",
+        "id": "<id-2>",
+        "enabled": false
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-2>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": false,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "list-disabled",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-2>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": false,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "set-enabled-true",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-1>",
+        "id": "<id-2>",
+        "enabled": true
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-2>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": true,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "register-duplicate",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "claude",
+          "codex"
+        ]
+      },
+      "response": {
+        "error": "같은 이름의 스킬 폴더가 이미 있어. 덮어쓰지 않았어.",
+        "i18n": {
+          "key": "wireRequests.customSkills.nameTaken"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-missing-folder",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/not-there",
+        "engines": [
+          "claude"
+        ]
+      },
+      "response": {
+        "error": "ENOENT: no such file or directory, lstat '<root>/skill-src/not-there'",
+        "code": "ENOENT",
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-no-skill-md",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/no-skill-md",
+        "engines": [
+          "claude"
+        ]
+      },
+      "response": {
+        "error": "SKILL.md 가 있는 폴더를 골라 줘.",
+        "i18n": {
+          "key": "wireRequests.customSkills.needSkillMd"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-empty-engines",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": []
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-bad-engine",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "grok"
+        ]
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-empty-folder-path",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "",
+        "engines": [
+          "claude"
+        ]
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-bad-project-id",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "nope",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "claude"
+        ]
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "register-missing-project",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-3>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "claude"
+        ]
+      },
+      "response": {
+        "error": "프로젝트를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.projectNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-bad-project-id",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-missing-project",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-3>"
+      },
+      "response": {
+        "error": "프로젝트를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.projectNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-enabled-missing-id",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-1>",
+        "id": "<id-3>",
+        "enabled": false
+      },
+      "response": {
+        "error": "등록한 스킬을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.registeredNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-enabled-bad-id",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-1>",
+        "id": "nope",
+        "enabled": false
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-enabled-not-boolean",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-1>",
+        "id": "<id-2>",
+        "enabled": "no"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-enabled-missing-project",
+      "request": {
+        "kind": "lair-custom-skill-set-enabled",
+        "projectId": "<id-3>",
+        "id": "<id-2>",
+        "enabled": false
+      },
+      "response": {
+        "error": "등록한 스킬을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.registeredNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-missing-id",
+      "request": {
+        "kind": "lair-custom-skill-delete",
+        "projectId": "<id-1>",
+        "id": "<id-3>"
+      },
+      "response": {
+        "error": "등록한 스킬을 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.registeredNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-bad-id",
+      "request": {
+        "kind": "lair-custom-skill-delete",
+        "projectId": "<id-1>",
+        "id": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-missing-project",
+      "request": {
+        "kind": "lair-custom-skill-delete",
+        "projectId": "<id-3>",
+        "id": "<id-2>"
+      },
+      "response": {
+        "error": "프로젝트를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.skills.projectNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete",
+      "request": {
+        "kind": "lair-custom-skill-delete",
+        "projectId": "<id-1>",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": []
+        }
+      }
+    },
+    {
+      "step": "list-after-delete",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": []
+        }
+      }
+    },
+    {
+      "step": "register-again",
+      "request": {
+        "kind": "lair-custom-skill-register",
+        "projectId": "<id-1>",
+        "sourceFolder": "<root>/skill-src/hello-skill",
+        "engines": [
+          "claude",
+          "codex"
+        ]
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [
+            {
+              "id": "<id-4>",
+              "displayName": "hello-skill",
+              "folderName": "hello-skill",
+              "engines": [
+                "claude",
+                "codex"
+              ],
+              "enabled": true,
+              "scope": "project"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "delete-edited",
+      "request": {
+        "kind": "lair-custom-skill-delete",
+        "projectId": "<id-1>",
+        "id": "<id-4>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": [],
+          "copiesPreserved": true,
+          "notice": "등록은 해제했지만 수정되었거나 링크가 있는 사본은 남겨 두었어.",
+          "noticeI18n": {
+            "key": "wireRequests.skills.copiesPreserved"
+          }
+        }
+      }
+    },
+    {
+      "step": "list-after-delete-edited",
+      "request": {
+        "kind": "lair-custom-skills-list",
+        "projectId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "projectId": "<id-1>",
+          "skills": []
+        }
+      }
+    }
+  ],
+  "copies": [
+    {
+      "step": "after-register",
+      "copies": {
+        "claude": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        },
+        "codex": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        }
+      }
+    },
+    {
+      "step": "after-toggle",
+      "copies": {
+        "claude": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        },
+        "codex": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        }
+      }
+    },
+    {
+      "step": "after-rejections",
+      "copies": {
+        "claude": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        },
+        "codex": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        }
+      }
+    },
+    {
+      "step": "after-delete",
+      "copies": {
+        "claude": {
+          "folder": false,
+          "skill": null,
+          "guide": null
+        },
+        "codex": {
+          "folder": false,
+          "skill": null,
+          "guide": null
+        }
+      }
+    },
+    {
+      "step": "after-edit",
+      "copies": {
+        "claude": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n\n사용자가 고친 줄\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        },
+        "codex": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        }
+      }
+    },
+    {
+      "step": "after-delete-edited",
+      "copies": {
+        "claude": {
+          "folder": true,
+          "skill": "---\nname: hello-skill\ndescription: 인사하는 짧은 스킬\n---\n\n# 인사\n\n사용자에게 한국어로 인사한다.\n\n사용자가 고친 줄\n",
+          "guide": "# 안내\n\n보조 문서.\n"
+        },
+        "codex": {
+          "folder": false,
+          "skill": null,
+          "guide": null
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+extern crate self as pruv_crypto;
+extern crate self as pruv_fs;
+extern crate self as pruv_host;
+extern crate self as pruv_str;
+extern crate self as pruv_text;
+include!(concat!(env!("OUT_DIR"), "/bridges.rs"));
+// Generated bridge/fs path code calls path_host::path at the crate root.
+extern crate self as path_host;
+mod path {
+    pub(crate) use crate::filesystem::*;
+}
+pub use crypto::{
+    Sha1, Sha256, print128, sha1_begin, sha1_finish, sha1_finish_into, sha1_update, sha256_begin, sha256_finish,
+    sha256_update,
+};
+pub use filesystem::{
+    Cancel, CancelScope, Entry, Info, WriteFile, access, cancelled, close_write, copy_exclusive, create_new, create_new_mode, dirname, enter_cancel,
+    interrupted, is_windows, join, leave_cancel, lstat, lstat_many, new_cancel, open_read, pread, pread_into,
+    basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
+};
+// As in assets, jstr resolves pruv_str::interrupted to the file bridge's interrupted. Synchronous calls have no cancellation scope.
+pub use strings::{utf8_error_at, utf8_to_string};
+pub use unicode::{lowercase, nfc, nfc_same, url_parts};
+pub use host::{ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
+#[allow(warnings)]
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+}

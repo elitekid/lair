@@ -1,0 +1,14 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index 73c730a..9b2b43e 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -172,6 +172,9 @@ whisper_full_params createFullParamsFromOptions(const Napi::Object& options) {
+             params.beam_search.beam_size = value.As<Napi::Number>().Int32Value();
+         } else if (key == "bestOf" && value.IsNumber()) {
+             params.greedy.best_of = value.As<Napi::Number>().Int32Value();
++        } else if (key == "audioCtx" && value.IsNumber()) {
++            // lair-next: Pass the window length to Whisper too. Zero uses the model default of 1500 (30 seconds).
++            params.audio_ctx = value.As<Napi::Number>().Int32Value();
+         }
+         // Note: language and prompt are handled in WhisperContext.cpp to ensure string lifetime
+     }

@@ -1,0 +1,1951 @@
+// kind 1 is packed, high bit first, with each row starting on a byte.
+// kind 2 is interleaved RGB24, including expanded eight-bit gray.
+pub struct PdfPixels { width: i64, height: i64, kind: i64, bytes: [u8] }
+
+const PDF_ARRAY_MAX: i64 = 1099511627776;
+
+// The predictor describes the byte stream independently of the image.
+// row is the restored row length, step the distance to the left pixel.
+struct PdfPredictor { mode: i64, row: i64, step: i64, packed: bool, early: i64 }
+
+// Mode 0 is a predictor pdf.js refuses. early is /EarlyChange, for LZW.
+fn pdf_predictor(b: [u8], at: i64) -> Option<PdfPredictor> {
+  let plain: PdfPredictor = PdfPredictor { mode: 1, row: 1, step: 1, packed: false, early: 1 };
+  if at == -1 { return Some(plain); }
+  if at < 0 || at >= len(b) { return None; }
+  let array: bool = b[at] == 91;
+  let start: i64 = if array { pdf_dict_skip(b,at+1) } else { at };
+  if start < at || start >= len(b) { return None; }
+  if pdf_dict_word(b,start,"null") {
+    if array {
+      let close: i64 = pdf_dict_skip(b,start+4);
+      if close < 0 || close >= len(b) || b[close] != 93 { return None; }
+    }
+    return Some(plain);
+  }
+  if start > len(b)-2 || !pdf_xref_word(b,start,"<<") { return None; }
+  let mut mode: i64 = 1;
+  let mut colors: i64 = 1;
+  let mut bits: i64 = 8;
+  let mut columns: i64 = 1;
+  let mut early: i64 = 1;
+  let mut p: i64 = start+2;
+  while p < len(b)
+    invariant start < p && p <= len(b)
+    invariant 0 <= early && early <= 1
+    decreases len(b)-p
+  {
+    if stopped() { return None; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return None; }
+    if pdf_xref_word(b,key,">>") {
+      if array {
+        let close: i64 = pdf_dict_skip(b,key+2);
+        if close < 0 || close >= len(b) || b[close] != 93 { return None; }
+      }
+      if mode == 1 { return Some(PdfPredictor { mode: 1, row: 1, step: 1, packed: false, early: early }); }
+      if mode != 2 && (mode < 10 || mode > 15) { return Some(PdfPredictor { mode: 0, row: 1, step: 1, packed: false, early: early }); }
+      if columns < 1 || columns > PDF_ARRAY_MAX || colors < 1 || colors > 32 { return None; }
+      if bits != 1 && bits != 8 && (mode < 10 || (bits != 2 && bits != 4 && bits != 16)) { return None; }
+      if mode == 2 && bits == 1 && colors != 1 { return None; }
+      let width: i64 = colors*bits;
+      let row: i64 = (columns*width+7)/8;
+      return Some(PdfPredictor { mode: mode, row: row, step: (width+7)/8, packed: bits == 1, early: early });
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= key || value < end || value >= len(b) { return None; }
+    let n: PdfXrefNumber = pdf_dict_uint(b,value);
+    // Like pdf.js, a missing or zero value is the default one.
+    if pdf_dict_name(b,key,end,"Predictor") { mode = if n.value > 0 { n.value } else { 1 }; }
+    else if pdf_dict_name(b,key,end,"Colors") { colors = if n.value > 0 { n.value } else { 1 }; }
+    else if pdf_dict_name(b,key,end,"BitsPerComponent") || pdf_dict_name(b,key,end,"BPC") { bits = if n.value > 0 { n.value } else { 8 }; }
+    else if pdf_dict_name(b,key,end,"Columns") { columns = if n.value > 0 { n.value } else { 1 }; }
+    else if pdf_dict_name(b,key,end,"EarlyChange") { early = if n.value == 0 { 0 } else { 1 }; }
+    let next: i64 = pdf_dict_unknown(b,value,n);
+    if next <= value || next > len(b) { return None; }
+    p = next;
+  }
+  return None;
+}
+
+fn pdf_paeth(left: i64, up: i64, corner: i64) -> i64
+  requires 0 <= left && left <= 255 && 0 <= up && up <= 255 && 0 <= corner && corner <= 255
+  ensures 0 <= result && result <= 255
+{
+  let estimate: i64 = left+up-corner;
+  let a: i64 = if estimate >= left { estimate-left } else { left-estimate };
+  let b: i64 = if estimate >= up { estimate-up } else { up-estimate };
+  let c: i64 = if estimate >= corner { estimate-corner } else { corner-estimate };
+  if a <= b && a <= c { return left; }
+  if b <= c { return up; }
+  return corner;
+}
+
+// TIFF differences are per sample. Carry only the preceding bit across
+// bytes, resetting at every row, including rows with padding bits.
+fn pdf_tiff_gray_byte(delta: i64, left: i64) -> i64
+  requires 0 <= delta && delta <= 255 && 0 <= left && left <= 255
+  ensures 0 <= result && result <= 255
+{
+  let mut prev: i64 = left & 1;
+  let mut value: i64 = 0;
+  for k in 0..8
+    invariant 0 <= prev && prev <= 1 && 0 <= value && value <= 255
+  {
+    prev = (prev+((delta >> (7-k)) & 1)) & 1;
+    value = (2*value+prev) & 255;
+  }
+  return value;
+}
+
+// Build the mapping once, before touching the stream. Empty means identity.
+fn pdf_decode_table(b: [u8], at: i64, colors: i64, bits: i64) -> Option<[u8]> ! alloc {
+  if at == -1 {
+    let empty: [u8] = alloc(0,0);
+    return Some(move empty);
+  }
+  if at < 0 || at >= len(b) || b[at] != 91 || (colors != 1 && colors != 3 && colors != 4) { return None; }
+  let mut table: [u8] = alloc(256*colors,0);
+  let mut identity: bool = true;
+  let mut p: i64 = at+1;
+  for channel in 0..colors
+    invariant at < p && p <= len(b)
+    invariant len(table) == 256*colors
+  {
+    let lo: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,p));
+    if lo.next <= p || lo.next > len(b) { return None; }
+    let hi: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,lo.next));
+    if hi.next <= lo.next || hi.next > len(b) { return None; }
+    p = hi.next;
+    if lo.value < -1000000000000 || lo.value > 1000000000000 ||
+       hi.value < -1000000000000 || hi.value > 1000000000000 { return None; }
+    let normal: bool = lo.value == 0 && hi.value == 1000000;
+    if !normal { identity = false; }
+    for x in 0..256
+      invariant len(table) == 256*colors
+    {
+      let mut v: i64 = x;
+      if !normal {
+        if bits == 1 {
+          // pdf.js inverts the packed byte, including the row padding.
+          v = 255-x;
+        } else {
+          v = ((255-x)*lo.value+x*hi.value)/1000000;
+          if v < 0 { v = 0; }
+          if v > 255 { v = 255; }
+        }
+      }
+      table[channel*256+x] = v;
+    }
+  }
+  let close: i64 = pdf_dict_skip(b,p);
+  if close < p || close >= len(b) || b[close] != 93 { return None; }
+  if identity { arr_truncate(inout table,0); }
+  return Some(move table);
+}
+
+fn pdf_mapped_byte(table: [u8], pos: i64, value: i64) -> i64
+  requires pos >= 0 && 0 <= value && value <= 255
+  ensures 0 <= result && result <= 255
+{
+  if len(table) == 768 { return table[(pos%3)*256+value]; }
+  if len(table) == 1024 { return table[(pos%4)*256+value]; }
+  if len(table) == 256 { return table[value]; }
+  return value;
+}
+
+// The prefix of data holds reconstructed bytes without PNG tag bytes.
+// Only those bytes can be used as history, before /Decode or gray expansion.
+fn pdf_predictor_byte(data: [u8], pos: i64, x: i64, row: i64, step: i64,
+                      filter: i64, delta: i64) -> i64
+  requires 0 <= pos && pos < len(data) && 0 <= x && x <= pos
+  requires 1 <= step && step <= row && row <= len(data)
+  requires 0 <= delta && delta <= 255
+  ensures 0 <= result && result <= 255
+{
+  if filter == 0 { return delta; }
+  let left: i64 = if x >= step { data[pos-step] } else { 0 };
+  if filter == 1 { return (delta+left) & 255; }
+  if filter == 5 { return pdf_tiff_gray_byte(delta,left); }
+  let up: i64 = if pos >= row { data[pos-row] } else { 0 };
+  if filter == 2 { return (delta+up) & 255; }
+  if filter == 3 { return (delta+(left+up)/2) & 255; }
+  let corner: i64 = if x >= step && pos >= row+step { data[pos-row-step] } else { 0 };
+  return (delta+pdf_paeth(left,up,corner)) & 255;
+}
+
+// Compact in place for xref and unmodified pixels. When color conversion
+// is needed, emit the final pixels in the same pass that restores history.
+fn pdf_restore_rows(inout data: [u8], spec: PdfPredictor, size: i64,
+                    table: [u8], expand: bool) -> bool ! alloc {
+  let row: i64 = spec.row;
+  let step: i64 = spec.step;
+  let n: i64 = len(data);
+  if size <= 0 || size > n || step < 1 || row < step || row > size { return false; }
+  let png: bool = spec.mode >= 10;
+  let mapped: bool = expand || len(table) != 0;
+  let total: i64 = if expand { 3*size } else { size };
+  if total > PDF_ARRAY_MAX { return false; }
+  let mut out: [u8] = alloc(0,0);
+  if mapped { arr_reserve(inout out,total); }
+  let mut src: i64 = 0;
+  let mut dst: i64 = 0;
+  while src < n
+    invariant 0 <= dst && dst <= src && src <= n && len(data) == n
+    decreases n-src
+  {
+    let mut filter: i64 = 0;
+    if png {
+      filter = data[src];
+      if filter > 4 { return false; }
+      src = src+1;
+    } else if spec.mode == 2 {
+      filter = if spec.packed { 5 } else { 1 };
+    }
+    if row > n-src || row > size-dst { return false; }
+    for x in 0..row
+      invariant len(data) == n
+    {
+      let pos: i64 = dst+x;
+      if pos%4096 == 0 && stopped() { return false; }
+      let delta: i64 = data[src+x];
+      let value: i64 = pdf_predictor_byte(data,pos,x,row,step,filter,delta);
+      data[pos] = value;
+      if mapped {
+        let v: i64 = pdf_mapped_byte(table,pos,value);
+        if len(out) >= total { return false; }
+        arr_push(inout out,v);
+        if expand {
+          if len(out) > total-2 { return false; }
+          arr_push(inout out,v);
+          arr_push(inout out,v);
+        }
+      }
+    }
+    src = src+row;
+    dst = dst+row;
+  }
+  if dst != size || stopped() { return false; }
+  if mapped {
+    if len(out) != total { return false; }
+    data = move out;
+  } else {
+    arr_truncate(inout data,dst);
+  }
+  return true;
+}
+
+// cap counts restored bytes before color conversion. PNG has exactly one
+// additional byte per complete row, even with a fixed Predictor of 10..14.
+fn pdf_flate_rows(b: [u8], at: i64, encoded: [u8], cap: i64, exact: bool,
+                  table: [u8], expand: bool) -> Option<PdfInflated> ! alloc {
+  if cap <= 0 || stopped() { return None; }
+  let Some(spec) = pdf_predictor(b,at) else { return None; };
+  if spec.mode == 0 || (!exact && !pdf_flate_header(encoded)) {
+    // pdf.js reads nothing from such a stream.
+    if exact { return None; }
+    let none: [u8] = alloc(0,0);
+    return Some::<PdfInflated>(PdfInflated { bytes: move none });
+  }
+  let max: i64 = if cap > PDF_ARRAY_MAX { PDF_ARRAY_MAX } else { cap };
+  let row: i64 = spec.row;
+  if row < 1 || row > max || (exact && max%row != 0) { return None; }
+  let png: bool = spec.mode >= 10;
+  let limit: i64 = if png { max+max/row } else { max };
+  let Some(decoded) = pdf_flate(encoded,limit) else { return None; };
+  return pdf_unpredict(move decoded,spec,cap,exact,table,expand);
+}
+
+fn pdf_unpredict(take decoded: PdfInflated, spec: PdfPredictor, cap: i64, exact: bool,
+                 table: [u8], expand: bool) -> Option<PdfInflated> ! alloc {
+  let row: i64 = spec.row;
+  if row < 1 || row > PDF_ARRAY_MAX { return None; }
+  let png: bool = spec.mode >= 10;
+  let n: i64 = len(decoded.bytes);
+  // A blank page may contain a valid empty Flate stream. Images still
+  // require their exact pixel count.
+  if n == 0 && !exact && !stopped() { return Some::<PdfInflated>(move decoded); }
+  if n == 0 || n > 2*PDF_ARRAY_MAX || stopped() { return None; }
+  let mut stream: PdfInflated = move decoded;
+  if spec.mode == 1 {
+    if n > cap || (exact && n != cap) { return None; }
+    if expand || len(table) != 0 {
+      let Some(mapped) = pdf_raw_pixels(stream.bytes,table,expand) else { return None; };
+      stream.bytes = move mapped;
+    }
+    return Some::<PdfInflated>(move stream);
+  }
+  let stride: i64 = if png { row+1 } else { row };
+  // pdf.js fills a short last row with zeros, after undoing the predictor.
+  let over: i64 = n%stride;
+  let tag: i64 = if png { 1 } else { 0 };
+  let mut lost: i64 = 0;
+  if over > 0 {
+    if exact { return None; }
+    if over <= tag { arr_truncate(inout stream.bytes,n-over); }
+    else {
+      // A bad row tag fails before a wide last row is filled in.
+      if n-over < 0 || (png && stream.bytes[n-over] > 4) { return None; }
+      lost = stride-over;
+      for i in 0..lost
+        invariant len(stream.bytes) == n+i
+      {
+        if i%65536 == 0 && stopped() { return None; }
+        arr_push(inout stream.bytes,0);
+      }
+    }
+  }
+  let full: i64 = len(stream.bytes);
+  if full == 0 { return Some::<PdfInflated>(move stream); }
+  let size: i64 = full-tag*(full/stride);
+  if size-lost > cap || (exact && size != cap) { return None; }
+  if !pdf_restore_rows(inout stream.bytes,spec,size,table,expand) { return None; }
+  if lost > 0 && lost < len(stream.bytes) {
+    let kept: i64 = len(stream.bytes);
+    for i in kept-lost..kept
+      invariant len(stream.bytes) == kept
+    { stream.bytes[i] = 0; }
+  }
+  return Some::<PdfInflated>(move stream);
+}
+
+// Non-image streams (including xref) supply the DecodeParms offset or -1.
+fn pdf_flate_predictor(b: [u8], at: i64, encoded: [u8], cap: i64) -> Option<PdfInflated> ! alloc {
+  let empty: [u8] = alloc(0,0);
+  return pdf_flate_rows(b,at,encoded,cap,false,empty,false);
+}
+
+fn pdf_raw_pixels(data: [u8], table: [u8], expand: bool) -> Option<[u8]> ! alloc {
+  let total: i64 = if expand { 3*len(data) } else { len(data) };
+  if total > PDF_ARRAY_MAX || stopped() { return None; }
+  let mut out: [u8] = alloc(0,0);
+  arr_reserve(inout out,total);
+  if !expand && len(table) == 0 {
+    while len(out) < len(data)
+      invariant len(out) <= len(data)
+      decreases len(data)-len(out)
+    {
+      if stopped() { return None; }
+      let p: i64 = len(out);
+      let count: i64 = if len(data)-p > 65536 { 65536 } else { len(data)-p };
+      let chunk: ref [u8] = subview(data,p,p+count);
+      if len(chunk) != count { return None; }
+      arr_append(inout out,chunk,0,count);
+    }
+  } else {
+    for i in 0..len(data)
+      invariant (expand && len(out) == 3*i) || (!expand && len(out) == i)
+    {
+      if i%4096 == 0 && stopped() { return None; }
+      let v: i64 = pdf_mapped_byte(table,i,data[i]);
+      arr_push(inout out,v);
+      if expand {
+        arr_push(inout out,v);
+        arr_push(inout out,v);
+      }
+    }
+  }
+  if len(out) != total || stopped() { return None; }
+  return Some(move out);
+}
+
+// A single DCT filter can have a dictionary or a one-element array.
+// -1 selects the JPEG default, -2 rejects malformed parameters.
+fn pdf_dct_transform(b: [u8], at: i64) -> i64 {
+  if at == -1 { return -1; }
+  if at < 0 || at >= len(b) { return -2; }
+  let array: bool = b[at] == 91;
+  let start: i64 = if array { pdf_dict_skip(b,at+1) } else { at };
+  if start < at || start > len(b)-2 { return -2; }
+  if pdf_dict_word(b,start,"null") {
+    let close: i64 = pdf_dict_skip(b,start+4);
+    if array && (close < 0 || close >= len(b) || b[close] != 93) { return -2; }
+    return -1;
+  }
+  if !pdf_xref_word(b,start,"<<") { return -2; }
+  let mut transform: i64 = -1;
+  let mut p: i64 = start+2;
+  while p < len(b)
+    invariant start < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -2; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return -2; }
+    if pdf_xref_word(b,key,">>") {
+      if array {
+        let close: i64 = pdf_dict_skip(b,key+2);
+        if close < 0 || close >= len(b) || b[close] != 93 { return -2; }
+      }
+      return transform;
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= key || value < end || value >= len(b) { return -2; }
+    if pdf_dict_word(b,value,"null") {
+      if value > len(b)-4 { return -2; }
+      p = value+4;
+      continue;
+    }
+    let n: PdfXrefNumber = pdf_dict_uint(b,value);
+    let mut next: i64 = n.next;
+    if pdf_dict_name(b,key,end,"ColorTransform") {
+      if transform >= 0 || n.value < 0 || n.value > 1 { return -2; }
+      transform = n.value;
+    } else {
+      next = pdf_dict_unknown(b,value,n);
+    }
+    if next <= value || next > len(b) { return -2; }
+    p = next;
+  }
+  return -2;
+}
+
+fn pdf_image_table(b: [u8], d: PdfDictionary, colors: i64, bits: i64, raw: bool) -> Option<[u8]> ! alloc {
+  if raw {
+    let empty: [u8] = alloc(0,0);
+    return Some(move empty);
+  }
+  if len(d.decode_bytes) > 0 { return pdf_decode_table(d.decode_bytes,0,colors,bits); }
+  return pdf_decode_table(b,d.decode,colors,bits);
+}
+
+struct PdfPlane { width: i64, height: i64, bytes: [u8] }
+
+fn pdf_image_copy(v: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(len(v),0);
+  for i in 0..len(v)
+    invariant len(out) == len(v)
+  {
+    out[i] = v[i];
+  }
+  return move out;
+}
+
+// One byte of 0..255 per mask sample, after its own /Decode.
+fn pdf_mask_plane(inout cache: PdfJbCaches, b: [u8], k: PdfImageMask, cap: i64, tight: bool) -> Option<PdfPlane> ! alloc {
+  let Some(found) = pdf_dictionary(b,k.at) else { return None; };
+  let mut m: PdfDictionary = move found;
+  m.image_width = k.width;
+  m.image_height = k.height;
+  m.bits = k.bits;
+  m.filter = k.filter;
+  m.colorspace = k.colorspace;
+  m.decode = k.decode;
+  m.decode_parms = k.decode_parms;
+  m.globals = k.globals;
+  m.globals_length = k.globals_length;
+  m.globals_flate = k.globals_flate;
+  let params: [u8] = pdf_image_copy(k.params);
+  m.params = move params;
+  let decode_bytes: [u8] = pdf_image_copy(k.decode_bytes);
+  m.decode_bytes = move decode_bytes;
+  let w: i64 = m.image_width;
+  let h: i64 = m.image_height;
+  if m.colorspace != 1 || w < 1 || w > 104857600 || h < 1 || h > 104857600 { return None; }
+  if h > 104857600/w || cap <= 0 || w*h > cap || stopped() { return None; }
+  let count: i64 = w*h;
+  if count < 0 || count > PDF_ARRAY_MAX { return None; }
+  // 8-bit stored or flate samples become the plane where they are.
+  let plain: bool = m.bits == 8 && (m.filter == 0 || m.filter == 1);
+  let mut out: [u8] = alloc(0,0);
+  // Near the pixel limit three channels leave no room for the reduced plane.
+  if m.bits == 8 && m.filter == 3 && count > (cap-1048576)/3 { m.colorspace = -9; }
+  if m.bits == 1 || (m.bits == 8 && !plain) || m.filter == 6 {
+    let Some(decoded) = pdf_base_pixels(inout cache,b,m,k.length,cap,false) else { return None; };
+    let mut pix: PdfPixels = move decoded;
+    if pix.width != w || pix.height != h { return None; }
+    if pix.kind != 1 && len(pix.bytes) == count {
+      let gray: [u8] = replace(inout pix.bytes,alloc(0,0));
+      return Some::<PdfPlane>(PdfPlane { width: w, height: h, bytes: move gray });
+    }
+    if pix.kind != 1 {
+      // Keep one channel of the decoded RGB. `tight` copies it into a buffer of
+      // its own size; without it the spare room stays but nothing new is held.
+      let mut rgb: [u8] = replace(inout pix.bytes,alloc(0,0));
+      if len(rgb)/3 < count { return None; }
+      for i in 0..count
+        invariant len(rgb)/3 >= count
+      {
+        if i%4096 == 0 && stopped() { return None; }
+        rgb[i] = rgb[3*i];
+      }
+      if !tight {
+        arr_truncate(inout rgb,count);
+        return Some::<PdfPlane>(PdfPlane { width: w, height: h, bytes: move rgb });
+      }
+      let gray: [u8] = pdf_image_copy(subview(rgb,0,count));
+      return Some::<PdfPlane>(PdfPlane { width: w, height: h, bytes: move gray });
+    }
+    let row: i64 = (w+7)/8;
+    let dots: [u8] = alloc(count,0);
+    out = move dots;
+    for y in 0..h
+      invariant len(out) == count
+    {
+      if stopped() { return None; }
+      for x in 0..w
+        invariant len(out) == count
+      {
+        let to: i64 = y*w+x;
+        if to < 0 || to >= len(out) { return None; }
+        let from: i64 = y*row+x/8;
+        if from < 0 || from >= len(pix.bytes) { return None; }
+        let set: i64 = (pix.bytes[from] >> (7-x%8)) & 1;
+        out[to] = if set == 1 { 255 } else { 0 };
+      }
+    }
+  } else {
+    let bits: i64 = m.bits;
+    if (bits != 2 && bits != 4 && bits != 8 && bits != 16) || (m.filter != 0 && m.filter != 1) { return None; }
+    let stride: i64 = (w*bits+7)/8;
+    if stride <= 0 || h > cap/stride { return None; }
+    let size: i64 = stride*h;
+    if m.data < 0 || m.data > len(b) || k.length <= 0 || k.length > len(b)-m.data { return None; }
+    let encoded: ref [u8] = subview(b,m.data,m.data+k.length);
+    let empty: [u8] = alloc(0,0);
+    let mut bytes: [u8] = alloc(0,0);
+    if m.filter == 0 {
+      if k.length != size { return None; }
+      let raw: [u8] = pdf_image_copy(encoded);
+      bytes = move raw;
+    } else if len(m.params) > 0 {
+      let Some(decoded) = pdf_flate_rows(m.params,m.decode_parms,encoded,size,true,empty,false) else { return None; };
+      let mut stream: PdfInflated = move decoded;
+      bytes = replace(inout stream.bytes,alloc(0,0));
+    } else {
+      let Some(decoded) = pdf_flate_rows(b,m.decode_parms,encoded,size,true,empty,false) else { return None; };
+      let mut stream: PdfInflated = move decoded;
+      bytes = replace(inout stream.bytes,alloc(0,0));
+    }
+    let Some(table) = pdf_image_table(b,m,1,8,false) else { return None; };
+    if plain {
+      if len(bytes) != count { return None; }
+      for i in 0..count
+        invariant len(bytes) == count
+      {
+        if i%4096 == 0 && stopped() { return None; }
+        bytes[i] = pdf_mapped_byte(table,0,bytes[i]);
+      }
+      return Some::<PdfPlane>(PdfPlane { width: w, height: h, bytes: move bytes });
+    }
+    let step: i64 = if bits == 16 { 2 } else { 1 };
+    let wide: [u8] = alloc(count,0);
+    out = move wide;
+    for y in 0..h
+      invariant len(out) == count
+    {
+      if stopped() { return None; }
+      for x in 0..w
+        invariant len(out) == count
+      {
+        let to: i64 = y*w+x;
+        let from: i64 = if bits >= 8 { y*stride+x*step } else { if bits == 4 { y*stride+x/2 } else { y*stride+x/4 } };
+        if to < 0 || to >= len(out) || from < 0 || from >= len(bytes) { return None; }
+        let byte: i64 = bytes[from];
+        let mut v: i64 = byte;
+        if bits == 4 { v = ((byte >> (4-4*(x%2))) & 15)*17; }
+        if bits == 2 { v = ((byte >> (6-2*(x%4))) & 3)*85; }
+        if v < 0 || v > 255 { return None; }
+        out[to] = pdf_mapped_byte(table,0,v);
+      }
+    }
+  }
+  if stopped() { return None; }
+  return Some::<PdfPlane>(PdfPlane { width: w, height: h, bytes: move out });
+}
+
+// Colour key without a plane: the keyed pixels are painted white where they are,
+// so a large picture needs no second buffer the size of itself.
+fn pdf_key_fits(pix: PdfPixels, keys: Vec<i64>, colors: i64) -> bool {
+  let w: i64 = pix.width;
+  let h: i64 = pix.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  if (colors != 1 && colors != 3 && colors != 4) || len(keys) != 2*colors { return false; }
+  if pix.kind == 1 && colors != 1 { return false; }
+  if pix.kind == 2 && colors == 4 { return false; }
+  if pix.kind == 4 && colors != 4 { return false; }
+  return true;
+}
+
+// 1 when the pixel is inside every key range, 0 when not, -1 on a short buffer.
+fn pdf_key_inside(bytes: [u8], kind: i64, w: i64, x: i64, y: i64, keys: Vec<i64>, colors: i64) -> i64 {
+  if w < 1 || w > 104857600 || x < 0 || x >= w || y < 0 || y >= 104857600/w || colors < 1 || colors > 4 { return -1; }
+  let step: i64 = if kind == 4 { 4 } else { 3 };
+  let row: i64 = (w+7)/8;
+  let at: i64 = y*w+x;
+  let mut inside: i64 = 1;
+  for c in 0..colors {
+    let mut sample: i64 = 0;
+    if kind == 1 {
+      let from: i64 = y*row+x/8;
+      if from < 0 || from >= len(bytes) { return -1; }
+      sample = (bytes[from] >> (7-x%8)) & 1;
+    } else {
+      if at < 0 || at >= len(bytes)/step { return -1; }
+      let from: i64 = step*at+c;
+      if from < 0 || from >= len(bytes) { return -1; }
+      sample = bytes[from];
+    }
+    if 2*c+1 >= len(keys) { return -1; }
+    if sample < vec_get::<i64>(keys,2*c) || sample > vec_get::<i64>(keys,2*c+1) { inside = 0; }
+  }
+  return inside;
+}
+
+// An 8-bit RGB picture without /Decode is its own raw samples.
+fn pdf_key_self(inout base: PdfPixels, keys: Vec<i64>, colors: i64) -> bool ! alloc {
+  if base.kind != 2 || !pdf_key_fits(base,keys,colors) { return false; }
+  let w: i64 = base.width;
+  let h: i64 = base.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  let mut out: [u8] = replace(inout base.bytes,alloc(0,0));
+  for y in 0..h {
+    if stopped() { return false; }
+    for x in 0..w {
+      let hit: i64 = pdf_key_inside(out,2,w,x,y,keys,colors);
+      if hit < 0 { return false; }
+      if hit == 1 {
+        let to: i64 = 3*(y*w+x);
+        if to < 0 || to > len(out)-3 { return false; }
+        out[to] = 255;
+        out[to+1] = 255;
+        out[to+2] = 255;
+      }
+    }
+  }
+  base.bytes = move out;
+  return true;
+}
+
+// Paint white into a 1-bit or RGB picture where its raw samples are keyed.
+fn pdf_key_onto(inout base: PdfPixels, samples: PdfPixels, keys: Vec<i64>, colors: i64) -> bool ! alloc {
+  if !pdf_key_fits(samples,keys,colors) { return false; }
+  let w: i64 = samples.width;
+  let h: i64 = samples.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  if base.width != w || base.height != h || (base.kind != 1 && base.kind != 2) { return false; }
+  let mono: bool = base.kind == 1;
+  let row: i64 = (w+7)/8;
+  let mut out: [u8] = replace(inout base.bytes,alloc(0,0));
+  for y in 0..h {
+    if stopped() { return false; }
+    for x in 0..w {
+      let hit: i64 = pdf_key_inside(samples.bytes,samples.kind,w,x,y,keys,colors);
+      if hit < 0 { return false; }
+      if hit == 1 {
+        if mono {
+          let to: i64 = y*row+x/8;
+          if to < 0 || to >= len(out) { return false; }
+          let shift: i64 = 7-x%8;
+          let old: i64 = out[to];
+          if ((old >> shift) & 1) == 0 {
+            let next: i64 = old+(1 << shift);
+            if next < 0 || next > 255 { return false; }
+            out[to] = next;
+          }
+        } else {
+          let to: i64 = 3*(y*w+x);
+          if to < 0 || to > len(out)-3 { return false; }
+          out[to] = 255;
+          out[to+1] = 255;
+          out[to+2] = 255;
+        }
+      }
+    }
+  }
+  base.bytes = move out;
+  return true;
+}
+
+// With no room even for gray (other pictures used the page budget), stay 1-bit
+// in place. A stencil looks the same; soft tones become a 4x4 ordered dither.
+fn pdf_blend_bits(inout base: PdfPixels, mask: PdfPlane, stencil: bool, matte: i64) -> bool ! alloc {
+  let w: i64 = base.width;
+  let h: i64 = base.height;
+  let mw: i64 = mask.width;
+  let mh: i64 = mask.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  if mw < 1 || mw > 104857600 || mh < 1 || mh > 104857600 || mh > 104857600/mw { return false; }
+  let row: i64 = (w+7)/8;
+  let mut out: [u8] = replace(inout base.bytes,alloc(0,0));
+  for y in 0..h {
+    if stopped() { return false; }
+    let my: i64 = y*mh/h;
+    if my < 0 || my >= mh { return false; }
+    for x in 0..w {
+      let mx: i64 = x*mw/w;
+      if mx < 0 || mx >= mw { return false; }
+      let at: i64 = my*mw+mx;
+      let to: i64 = y*row+x/8;
+      if at < 0 || at >= len(mask.bytes) || to < 0 || to >= len(out) { return false; }
+      let sample: i64 = mask.bytes[at];
+      let alpha: i64 = if stencil { 255-sample } else { sample };
+      let shift: i64 = 7-x%8;
+      let old: i64 = out[to];
+      let set: i64 = (old >> shift) & 1;
+      let ink: i64 = if set == 1 { 255 } else { 0 };
+      let tone: i64 = pdf_over_white(ink,alpha,matte,0);
+      let cell: i64 = 4*(2*((x%2+y%2)%2)+y%2)+2*(((x/2)%2+(y/2)%2)%2)+(y/2)%2;
+      let want: i64 = if tone > 16*cell+8 { 1 } else { 0 };
+      if want != set {
+        let next: i64 = if want == 1 { old+(1 << shift) } else { old-(1 << shift) };
+        if next < 0 || next > 255 { return false; }
+        out[to] = next;
+      }
+    }
+  }
+  base.bytes = move out;
+  return true;
+}
+
+// A 1-bit picture whose RGB form does not fit becomes 8-bit gray (kind 5):
+// the same tones at a third of the size.
+fn pdf_blend_gray(inout base: PdfPixels, mask: PdfPlane, stencil: bool, matte: i64) -> bool ! alloc {
+  let w: i64 = base.width;
+  let h: i64 = base.height;
+  let mw: i64 = mask.width;
+  let mh: i64 = mask.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  if mw < 1 || mw > 104857600 || mh < 1 || mh > 104857600 || mh > 104857600/mw { return false; }
+  let row: i64 = (w+7)/8;
+  let total: i64 = w*h;
+  if total < 0 || total > PDF_ARRAY_MAX { return false; }
+  let mut out: [u8] = alloc(total,0);
+  for y in 0..h
+    invariant len(out) == total
+  {
+    if stopped() { return false; }
+    let my: i64 = y*mh/h;
+    if my < 0 || my >= mh { return false; }
+    for x in 0..w
+      invariant len(out) == total
+    {
+      let mx: i64 = x*mw/w;
+      if mx < 0 || mx >= mw { return false; }
+      let at: i64 = my*mw+mx;
+      let from: i64 = y*row+x/8;
+      let to: i64 = y*w+x;
+      if at < 0 || at >= len(mask.bytes) || from < 0 || from >= len(base.bytes) || to < 0 || to >= len(out) { return false; }
+      let sample: i64 = mask.bytes[at];
+      let alpha: i64 = if stencil { 255-sample } else { sample };
+      let set: i64 = (base.bytes[from] >> (7-x%8)) & 1;
+      let ink: i64 = if set == 1 { 255 } else { 0 };
+      out[to] = pdf_over_white(ink,alpha,matte,0);
+    }
+  }
+  base.kind = 5;
+  base.bytes = move out;
+  return true;
+}
+
+// OCR pixels of a kind 5 picture, sampled and framed like the 1-bit ones.
+pub fn pdf_gray(w: i64, h: i64, data: [u8], max_pixels: i64) -> Option<Pixels> ! alloc {
+  if w < 1 || w > 16777216 || h < 1 || h > 16777216 || h > 104857600/w { return None; }
+  if len(data) < w*h || max_pixels < 1 || max_pixels > 281474976710656 { return None; }
+  let step: i64 = crate::png::png_step(w,h,1,max_pixels);
+  if step < 1 || w/step < 1 || h/step < 1 { return None; }
+  let ow: i64 = w/step;
+  let oh: i64 = h/step;
+  if ow > 104857600 || oh > 104857600 || oh > 104857600/ow { return None; }
+  let total: i64 = oh*(ow+1);
+  if total < 0 || total > PDF_ARRAY_MAX { return None; }
+  let mut out: [u8] = alloc(total,0);
+  for y in 0..oh
+    invariant len(out) == total
+  {
+    if stopped() { return None; }
+    for x in 0..ow
+      invariant len(out) == total
+    {
+      let from: i64 = y*step*w+x*step;
+      let to: i64 = y*(ow+1)+1+x;
+      if from < 0 || from >= len(data) || to < 0 || to >= len(out) { return None; }
+      out[to] = data[from];
+    }
+  }
+  return Some::<Pixels>(Pixels { w: ow, h: oh, data: move out });
+}
+
+// Box average of step x step samples, for a mask that does not fit beside its picture.
+fn pdf_mask_shrink(plane: PdfPlane, step: i64) -> Option<PdfPlane> ! alloc {
+  let w: i64 = plane.width;
+  let h: i64 = plane.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w || step < 1 || step > 4096 { return None; }
+  let nw: i64 = (w+step-1)/step;
+  let nh: i64 = (h+step-1)/step;
+  if nw < 1 || nw > w || nh < 1 || nh > h || nh > 104857600/nw { return None; }
+  let count: i64 = nw*nh;
+  if count < 0 || count > PDF_ARRAY_MAX { return None; }
+  let mut out: [u8] = alloc(count,0);
+  for y in 0..nh
+    invariant len(out) == count
+  {
+    if stopped() { return None; }
+    for x in 0..nw
+      invariant len(out) == count
+    {
+      let mut sum: i64 = 0;
+      let mut n: i64 = 0;
+      for dy in 0..step
+        invariant len(out) == count
+      {
+        for dx in 0..step
+          invariant len(out) == count
+        {
+          let sx: i64 = x*step+dx;
+          let sy: i64 = y*step+dy;
+          if sx >= 0 && sx < w && sy >= 0 && sy < h {
+            let at: i64 = sy*w+sx;
+            if at < 0 || at >= len(plane.bytes) || sum > 4278190080 || n > 16777216 { return None; }
+            sum = sum+plane.bytes[at];
+            n = n+1;
+          }
+        }
+      }
+      let to: i64 = y*nw+x;
+      if n < 1 || to < 0 || to >= len(out) { return None; }
+      let mean: i64 = sum/n;
+      if mean < 0 || mean > 255 { return None; }
+      out[to] = mean;
+    }
+  }
+  return Some::<PdfPlane>(PdfPlane { width: nw, height: nh, bytes: move out });
+}
+
+// Bytes the decoded picture keeps. Sides are bounded by the caller's checks.
+fn pdf_kept_bytes(w: i64, h: i64, mono: bool) -> i64 {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return 0; }
+  return if mono { ((w+7)/8)*h } else { 3*w*h };
+}
+
+// The smallest whole reduction that brings a w x h plane within room.
+fn pdf_mask_step(w: i64, h: i64, room: i64) -> i64 {
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 { return 4096; }
+  let mut step: i64 = 1;
+  while step < 4096
+    invariant 1 <= step && step <= 4096
+    decreases 4096-step
+  {
+    if ((w+step-1)/step)*((h+step-1)/step) <= room { break; }
+    step = step+1;
+  }
+  return step;
+}
+
+// When reading the mask beside the decoded picture would not fit, the mask is
+// read first, while nothing else large is alive, and reduced to what the
+// picture leaves.
+fn pdf_early_mask(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, cap: i64, inout early: PdfPlane) -> bool ! alloc {
+  if len(d.masks) == 0 { return true; }
+  let k: ref PdfImageMask = vec_get::<PdfImageMask>(d.masks,0);
+  let w: i64 = d.image_width;
+  let h: i64 = d.image_height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return true; }
+  if k.width < 1 || k.width > 104857600 || k.height < 1 || k.height > 104857600 || k.height > 104857600/k.width { return true; }
+  let mono: bool = d.colorspace == 1 && d.bits == 1;
+  let kept: i64 = pdf_kept_bytes(w,h,mono);
+  if kept > cap { return true; }
+  // The same sizes pdf_mask_plane refuses beside the picture.
+  let area: i64 = k.width*k.height;
+  let plain: bool = k.bits == 8 && (k.filter == 0 || k.filter == 1);
+  let wide: bool = k.bits == 8 && !plain;
+  let mut need: i64 = area;
+  // Decoded RGB and the copy of its one channel; other depths hold their
+  // samples while the plane is built from them.
+  if wide { need = 4*area; }
+  if (k.bits == 1 || k.bits == 2 || k.bits == 4 || k.bits == 16) && k.width <= 104857600 {
+    let stride: i64 = (k.width*k.bits+7)/8;
+    need = area+stride*k.height;
+  }
+  if need <= cap-kept { return true; }
+  // A 1-bit picture grows to gray; an 8-bit gray one holds its samples too while
+  // it becomes RGB.
+  let mut peak: i64 = kept;
+  if mono { peak = kept+w*h; }
+  if d.colorspace == 1 && d.bits == 8 && d.filter <= 3 { peak = 4*w*h; }
+  let room: i64 = if cap-peak > 1048576 { cap-peak } else { 1048576 };
+  let Some(full) = pdf_mask_plane(inout cache,b,k,cap,false) else { return false; };
+  let mut step: i64 = pdf_mask_step(k.width,k.height,room);
+  // A plane cut out of decoded RGB still owns that room, so it is copied out,
+  // or halved when the copy would not fit either.
+  if wide && step == 1 && area <= cap/4 {
+    let copy: [u8] = pdf_image_copy(full.bytes);
+    early = PdfPlane { width: full.width, height: full.height, bytes: move copy };
+    return true;
+  }
+  if wide && step == 1 { step = 2; }
+  if wide && area > cap/4 {
+    // The reduced plane is built beside all three channels. A mask at the pixel
+    // limit leaves nothing over, so it keeps the same 1MB floor as above.
+    let held: i64 = 3*area;
+    let mut spare: i64 = 1048576;
+    if cap >= 0 && cap-held > 1048576 { spare = cap-held; }
+    let fit: i64 = pdf_mask_step(k.width,k.height,spare);
+    if fit > step { step = fit; }
+  }
+  if step == 1 {
+    early = move full;
+    return true;
+  }
+  let Some(small) = pdf_mask_shrink(full,step) else { return false; };
+  early = move small;
+  return true;
+}
+
+// Blend over white, so clear ink does not turn black. The result takes the
+// larger size of picture and mask, keeping a sharp mask's detail if it fits.
+fn pdf_blend(inout base: PdfPixels, mask: PdfPlane, stencil: bool, matte: i64, cap: i64, later: i64) -> bool ! alloc {
+  let bw: i64 = base.width;
+  let bh: i64 = base.height;
+  let mw: i64 = mask.width;
+  let mh: i64 = mask.height;
+  if bw < 1 || bw > 104857600 || bh < 1 || bh > 104857600 || bh > 104857600/bw { return false; }
+  if mw < 1 || mw > 104857600 || mh < 1 || mh > 104857600 || mh > 104857600/mw { return false; }
+  let max: i64 = if cap > PDF_ARRAY_MAX { PDF_ARRAY_MAX } else { cap };
+  // A new RGB result is held together with the mask plane.
+  let spare: i64 = if max > len(mask.bytes) { max-len(mask.bytes) } else { 0 };
+  let mut w: i64 = if mw > bw { mw } else { bw };
+  let mut h: i64 = if mh > bh { mh } else { bh };
+  if h > 104857600/w || h > (spare/3)/w {
+    w = bw;
+    h = bh;
+  }
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  let mono: bool = base.kind == 1;
+  if !mono && base.kind != 2 { return false; }
+  if !mono && w == bw && h == bh { return pdf_blend_over(inout base,mask,stencil,matte); }
+  if mono && h > (spare/3)/w {
+    // Gray only out of what the pictures still to come do not need.
+    let free: i64 = if later >= 0 && spare > later { spare-later } else { 0 };
+    if h <= free/w { return pdf_blend_gray(inout base,mask,stencil,matte); }
+    return pdf_blend_bits(inout base,mask,stencil,matte);
+  }
+  if h > (max/3)/w { return false; }
+  let row: i64 = (bw+7)/8;
+  let total: i64 = 3*w*h;
+  if total < 0 || total > PDF_ARRAY_MAX { return false; }
+  let mut out: [u8] = alloc(total,0);
+  for y in 0..h
+    invariant len(out) == total
+  {
+    if stopped() { return false; }
+    let sy: i64 = y*bh/h;
+    let my: i64 = y*mh/h;
+    if sy < 0 || sy >= bh || my < 0 || my >= mh { return false; }
+    for x in 0..w
+      invariant len(out) == total
+    {
+      let sx: i64 = x*bw/w;
+      let mx: i64 = x*mw/w;
+      if sx < 0 || sx >= bw || mx < 0 || mx >= mw { return false; }
+      let at: i64 = my*mw+mx;
+      if at < 0 || at >= len(mask.bytes) { return false; }
+      let sample: i64 = mask.bytes[at];
+      let alpha: i64 = if stencil { 255-sample } else { sample };
+      let to: i64 = 3*(y*w+x);
+      if to < 0 || to > len(out)-3 { return false; }
+      for c in 0..3
+        invariant len(out) == total && 0 <= to && to <= total-3
+      {
+        let mut ink: i64 = 0;
+        if mono {
+          let from: i64 = sy*row+sx/8;
+          if from < 0 || from >= len(base.bytes) { return false; }
+          let set: i64 = (base.bytes[from] >> (7-sx%8)) & 1;
+          ink = if set == 1 { 255 } else { 0 };
+        } else {
+          let from: i64 = 3*(sy*bw+sx)+c;
+          if from < 0 || from >= len(base.bytes) { return false; }
+          ink = base.bytes[from];
+        }
+        out[to+c] = pdf_over_white(ink,alpha,matte,c);
+      }
+    }
+  }
+  base.width = w;
+  base.height = h;
+  base.kind = 2;
+  base.bytes = move out;
+  return true;
+}
+
+// A preblended sample holds matte*(1-alpha), so over white it needs only the
+// difference between white and the matte. Out-of-range data is clamped.
+fn pdf_over_white(ink: i64, alpha: i64, matte: i64, channel: i64) -> i64
+  requires 0 <= ink && ink <= 255 && 0 <= alpha && alpha <= 255 && 0 <= channel && channel < 3
+  ensures 0 <= result && result <= 255
+{
+  let mut v: i64 = 255-(255-ink)*alpha/255;
+  if matte >= 0 {
+    let back: i64 = (matte >> (8*channel)) & 255;
+    v = ink+((255-back)*(255-alpha)+127)/255;
+    if v < 255-alpha { v = 255-alpha; }
+  }
+  if v < 0 { v = 0; }
+  if v > 255 { v = 255; }
+  return v;
+}
+
+// Composite into the picture's own RGB bytes, so no second copy is needed.
+fn pdf_blend_over(inout base: PdfPixels, mask: PdfPlane, stencil: bool, matte: i64) -> bool ! alloc {
+  let w: i64 = base.width;
+  let h: i64 = base.height;
+  let mw: i64 = mask.width;
+  let mh: i64 = mask.height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600 || h > 104857600/w { return false; }
+  if mw < 1 || mw > 104857600 || mh < 1 || mh > 104857600 || mh > 104857600/mw { return false; }
+  let mut out: [u8] = replace(inout base.bytes,alloc(0,0));
+  if len(out) != 3*w*h { return false; }
+  for y in 0..h {
+    if stopped() { return false; }
+    let my: i64 = y*mh/h;
+    if my < 0 || my >= mh { return false; }
+    for x in 0..w {
+      let mx: i64 = x*mw/w;
+      if mx < 0 || mx >= mw { return false; }
+      let at: i64 = my*mw+mx;
+      if at < 0 || at >= len(mask.bytes) { return false; }
+      let sample: i64 = mask.bytes[at];
+      let alpha: i64 = if stencil { 255-sample } else { sample };
+      let to: i64 = 3*(y*w+x);
+      if to < 0 || to > len(out)-3 { return false; }
+      for c in 0..3
+        invariant 0 <= to && to <= len(out)-3
+      {
+        let ink: i64 = out[to+c];
+        out[to+c] = pdf_over_white(ink,alpha,matte,c);
+      }
+    }
+  }
+  base.bytes = move out;
+  return true;
+}
+
+// The raw samples are freed on return, before a 1-bit picture grows to RGB.
+fn pdf_keyed(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, inout base: PdfPixels, length: i64, cap: i64) -> bool ! alloc {
+  let Some(decoded) = pdf_base_pixels(inout cache,b,d,length,cap,true) else { return false; };
+  let samples: PdfPixels = move decoded;
+  let done: bool = pdf_key_onto(inout base,samples,d.color_key,d.colorspace);
+  return done;
+}
+
+// A declared mask we cannot use fails the picture: its clear area must not show.
+// Mask and result share what the base picture left of the budget.
+fn pdf_masked(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, inout base: PdfPixels, early: PdfPlane, length: i64, cap: i64, later: i64) -> bool ! alloc {
+  if d.smask_at < 0 && d.keyed_at < 0 { return true; }
+  let used: i64 = len(base.bytes);
+  if cap < used { return false; }
+  let rest: i64 = cap-used;
+  if len(d.masks) > 0 {
+    let k: ref PdfImageMask = vec_get::<PdfImageMask>(d.masks,0);
+    if early.width > 0 {
+      let fitted: bool = pdf_blend(inout base,early,k.mode == 2,k.matte,rest,later);
+      return fitted;
+    }
+    let Some(plane) = pdf_mask_plane(inout cache,b,k,rest,true) else { return false; };
+    let done: bool = pdf_blend(inout base,plane,k.mode == 2,k.matte,rest,later);
+    return done;
+  }
+  if len(d.color_key) == 0 { return false; }
+  // Without /Decode, an 8-bit picture's RGB bytes are its raw samples.
+  if base.kind == 2 && (d.colorspace == 1 || d.colorspace == 3) && d.decode < 0 && len(d.decode_bytes) == 0 && d.filter <= 3 {
+    let kept: bool = pdf_key_self(inout base,d.color_key,d.colorspace);
+    return kept;
+  }
+  let done: bool = pdf_keyed(inout cache,b,d,inout base,length,rest);
+  if !done { return false; }
+  if base.kind != 1 { return true; }
+  // A 1x1 opaque mask turns the keyed 1-bit picture into RGB.
+  let solid: [u8] = alloc(1,255);
+  let opaque: PdfPlane = PdfPlane { width: 1, height: 1, bytes: move solid };
+  let grown: bool = pdf_blend(inout base,opaque,false,-1,rest,later);
+  return grown;
+}
+
+// A progressive JPEG needs more than it keeps: give the mask read ahead up
+// almost wholly and decode again in the whole budget.
+fn pdf_early_base(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, length: i64, limit: i64, cap: i64, inout early: PdfPlane) -> Option<PdfPixels> ! alloc {
+  let Some(found) = pdf_base_pixels(inout cache,b,d,length,limit,false) else {
+    if early.width <= 0 || len(early.bytes) <= 1048576 || stopped() { return None; }
+    let step: i64 = pdf_mask_step(early.width,early.height,1048576);
+    let Some(small) = pdf_mask_shrink(early,step) else { return None; };
+    early = move small;
+    return pdf_base_pixels(inout cache,b,d,length,cap,false);
+  };
+  return Some::<PdfPixels>(move found);
+}
+
+// `later` is what the page's remaining pictures keep, so that this one's soft
+// tones do not push them out of the budget.
+fn pdf_pixels(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, length: i64, cap: i64, later: i64) -> Option<PdfPixels> ! alloc {
+  let none: [u8] = alloc(0,0);
+  let mut early: PdfPlane = PdfPlane { width: 0, height: 0, bytes: move none };
+  let ready: bool = pdf_early_mask(inout cache,b,d,cap,inout early);
+  if !ready { return None; }
+  // The picture decodes in what the mask read ahead of it leaves.
+  let mut limit: i64 = cap;
+  let used: i64 = len(early.bytes);
+  if early.width > 0 && used >= 0 && used <= cap {
+    let kept: i64 = pdf_kept_bytes(d.image_width,d.image_height,d.colorspace == 1 && d.bits == 1);
+    limit = cap-used;
+    if limit < kept { limit = if kept < cap { kept } else { cap }; }
+  }
+  let Some(found) = pdf_early_base(inout cache,b,d,length,limit,cap,inout early) else { return None; };
+  let mut base: PdfPixels = move found;
+  let usable: bool = pdf_masked(inout cache,b,d,inout base,early,length,cap,later);
+  if !usable || stopped() { return None; }
+  return Some::<PdfPixels>(move base);
+}
+
+fn pdf_base_pixels(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, length: i64, cap: i64, raw: bool) -> Option<PdfPixels> ! alloc {
+  if len(d.params) > 0 { return pdf_image_decode(inout cache,b,d.params,d,length,cap,raw); }
+  return pdf_image_decode(inout cache,b,b,d,length,cap,raw);
+}
+
+fn pdf_image_decode(inout cache: PdfJbCaches, b: [u8], params: [u8], d: PdfDictionary, length: i64, cap: i64, raw: bool) -> Option<PdfPixels> ! alloc {
+  if stopped() || cap <= 0 || d.kind != 4 || d.subtype != 1 { return None; }
+  if d.filter < 0 || d.filter == 2 || d.filter > 6 { return None; }
+  if d.data < 0 || d.data > len(b) || length <= 0 || length > len(b)-d.data { return None; }
+  if d.length >= 0 && d.length != length { return None; }
+  let w: i64 = d.image_width;
+  let h: i64 = d.image_height;
+  if w < 1 || w > PDF_ARRAY_MAX || h < 1 || h > PDF_ARRAY_MAX { return None; }
+  if d.filter >= 4 {
+    let scan: ref [u8] = subview(b,d.data,d.data+length);
+    return pdf_scan(inout cache,b,params,d,scan,cap,raw);
+  }
+  // -9 is pdf_mask_plane asking for a gray JPEG as one channel.
+  let lone: bool = d.colorspace == -9 && d.filter == 3;
+  let space: i64 = if lone { 1 } else { d.colorspace };
+  let mono: bool = space == 1 && d.bits == 1;
+  let expand: bool = space == 1 && d.bits == 8;
+  let cmyk: bool = space == 4;
+  if !mono && !expand && ((!cmyk && space != 3) || d.bits != 8) { return None; }
+  let stride: i64 = if mono { (w+7)/8 } else { 3*w };
+  let max: i64 = if cap > PDF_ARRAY_MAX { PDF_ARRAY_MAX } else { cap };
+  if stride <= 0 || stride > max || h > max/stride { return None; }
+  let total: i64 = stride*h;
+  if total <= 0 || total > max { return None; }
+  let inks: bool = cmyk && d.filter != 3;
+  if inks && total/3 > max/4 { return None; }
+  let size: i64 = if inks { 4*(total/3) } else { if expand { total/3 } else { total } };
+  if d.filter == 0 && (length != size || d.decode_parms != -1) { return None; }
+  let Some(table) = pdf_image_table(b,d,space,d.bits,raw) else { return None; };
+  let encoded: ref [u8] = subview(b,d.data,d.data+length);
+  if d.filter == 3 {
+    if mono { return None; }
+    let transform: i64 = pdf_dct_transform(params,d.decode_parms);
+    if transform < -1 { return None; }
+    let colors: i64 = if lone { 0 } else { space };
+    return pdf_dct(encoded,w,h,max,colors,transform,table,raw || d.decode < 0,raw);
+  }
+  let mut bytes: [u8] = alloc(0,0);
+  if d.filter == 0 {
+    let Some(direct) = pdf_raw_pixels(encoded,table,expand) else { return None; };
+    bytes = move direct;
+  } else {
+    let Some(decoded) = pdf_flate_rows(params,d.decode_parms,encoded,size,true,table,expand) else { return None; };
+    let mut stream: PdfInflated = move decoded;
+    bytes = replace(inout stream.bytes,alloc(0,0));
+  }
+  if inks && raw {
+    if len(bytes) != size || stopped() { return None; }
+    return Some::<PdfPixels>(PdfPixels { width: w, height: h, kind: 4, bytes: move bytes });
+  }
+  if inks {
+    // Read all four samples before overwriting their prefix with RGB.
+    let pixels: i64 = total/3;
+    if pixels < 1 || pixels > PDF_ARRAY_MAX/4 || len(bytes) != 4*pixels || total != 3*pixels { return None; }
+    for i in 0..pixels
+      invariant len(bytes) == 4*pixels
+    {
+      if i%4096 == 0 && stopped() { return None; }
+      let c: i64 = bytes[4*i];
+      let m: i64 = bytes[4*i+1];
+      let y: i64 = bytes[4*i+2];
+      let k: i64 = bytes[4*i+3];
+      bytes[3*i] = pdf_dct_ink(c,m,y,k,0);
+      bytes[3*i+1] = pdf_dct_ink(c,m,y,k,1);
+      bytes[3*i+2] = pdf_dct_ink(c,m,y,k,2);
+    }
+    arr_truncate(inout bytes,total);
+  }
+  if len(bytes) != total || stopped() { return None; }
+  let kind: i64 = if mono { 1 } else { 2 };
+  let pixels: PdfPixels = PdfPixels { width: w, height: h, kind: kind, bytes: move bytes };
+  return Some::<PdfPixels>(move pixels);
+}
+
+// A single image filter accepts a dictionary or a one-entry parameter array.
+// JBIG2Globals is resolved while the document directory is available.
+fn pdf_scan_params(b: [u8], at: i64, filter: i64, w: i64, h: i64) -> Option<PdfFax> {
+  let mut spec: PdfFax = PdfFax { k: 0, eol: false, align: false, black: false, block: true, damaged: 0 };
+  if at == -1 { return Some(spec); }
+  if at < 0 || at >= len(b) { return None; }
+  let array: bool = b[at] == 91;
+  let start: i64 = if array { pdf_dict_skip(b,at+1) } else { at };
+  if start < at || start > len(b)-2 { return None; }
+  if pdf_dict_word(b,start,"null") {
+    let close: i64 = pdf_dict_skip(b,start+4);
+    if array && (close < 0 || close >= len(b) || b[close] != 93) { return None; }
+    return Some(spec);
+  }
+  if !pdf_xref_word(b,start,"<<") { return None; }
+  let mut seen: i64 = 0;
+  let mut p: i64 = start+2;
+  let mut rows: i64 = 0;
+  while p < len(b)
+    invariant start < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return None; }
+    let key: i64 = pdf_dict_skip(b,p);
+    if key < p || key > len(b)-2 { return None; }
+    if pdf_xref_word(b,key,">>") {
+      if array {
+        let close: i64 = pdf_dict_skip(b,key+2);
+        if close < 0 || close >= len(b) || b[close] != 93 { return None; }
+      }
+      if !spec.block && rows != 0 && rows != h { return None; }
+      return Some(spec);
+    }
+    let end: i64 = pdf_dict_name_end(b,key);
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= key || value < end || value >= len(b) { return None; }
+    if pdf_dict_word(b,value,"null") && value <= len(b)-4 {
+      p = value+4;
+      continue;
+    }
+    if filter != 4 { return None; }
+    let mut flag: i64 = 0;
+    let mut next: i64 = value;
+    if pdf_dict_word(b,value,"true") || pdf_dict_word(b,value,"false") {
+      let yes: bool = b[value] == 116;
+      next = if yes { value+4 } else { value+5 };
+      if pdf_dict_name(b,key,end,"BlackIs1") {
+        flag = 1;
+        spec.black = yes;
+      } else if pdf_dict_name(b,key,end,"EncodedByteAlign") {
+        flag = 2;
+        spec.align = yes;
+      } else if pdf_dict_name(b,key,end,"EndOfLine") {
+        flag = 4;
+        spec.eol = yes;
+      } else if pdf_dict_name(b,key,end,"EndOfBlock") {
+        flag = 8;
+        spec.block = yes;
+      } else { return None; }
+    } else {
+      let neg: bool = b[value] == 45;
+      let pos: i64 = if neg { value+1 } else { value };
+      if pos >= len(b) || (neg && b[pos] == 43) { return None; }
+      let n: PdfXrefNumber = pdf_dict_uint(b,pos);
+      if n.value < 0 || n.value > 2147483647 || n.next <= pos { return None; }
+      next = n.next;
+      if pdf_dict_name(b,key,end,"K") {
+        flag = 16;
+        spec.k = if neg { 0-n.value } else { n.value };
+      } else if neg { return None; }
+      else if pdf_dict_name(b,key,end,"Columns") && n.value == w { flag = 32; }
+      else if pdf_dict_name(b,key,end,"Rows") {
+        flag = 64;
+        rows = n.value;
+      } else if pdf_dict_name(b,key,end,"DamagedRowsBeforeError") {
+        flag = 128;
+        spec.damaged = n.value;
+      } else { return None; }
+    }
+    if (seen & flag) != 0 || next <= value || next > len(b) { return None; }
+    seen = seen | flag;
+    p = next;
+  }
+  return None;
+}
+
+fn pdf_scan(inout cache: PdfJbCaches, b: [u8], params: [u8], d: PdfDictionary, data: [u8], cap: i64, raw: bool) -> Option<PdfPixels> ! alloc {
+  let w: i64 = d.image_width;
+  let h: i64 = d.image_height;
+  if w < 1 || w > 104857600 || h < 1 || h > 104857600/w || cap <= 0 || stopped() { return None; }
+  let parms: i64 = if d.filter == 5 && d.globals >= 0 { -1 } else { d.decode_parms };
+  let Some(spec) = pdf_scan_params(params,parms,d.filter,w,h) else { return None; };
+  if d.filter == 6 {
+    if w > cap/3 || h > (cap/3)/w || d.bits < -1 { return None; }
+    return pdf_jpx(data,w,h,d.colorspace,d.bits,cap);
+  }
+  let row: i64 = (w+7)/8;
+  if row < 1 || h > cap/row || d.bits != 1 || d.colorspace != 1 { return None; }
+  let Some(table) = pdf_image_table(b,d,1,1,raw) else { return None; };
+  let invert: bool = len(table) != 0;
+  let mut out: [u8] = alloc(0,0);
+  if d.filter == 4 {
+    let mut fax: PdfFax = spec;
+    fax.black = fax.black != invert;
+    let lut: [i64] = pdf_fax_table();
+    let Some(bytes) = pdf_fax_decode(data,w,h,fax,lut) else { return None; };
+    out = move bytes;
+  } else if d.filter == 5 {
+    let Some(bytes) = pdf_jb_pixels(inout cache,b,d,data,w,h,invert,cap) else { return None; };
+    out = move bytes;
+  } else { return None; }
+  if len(out) != row*h || stopped() { return None; }
+  return Some::<PdfPixels>(PdfPixels { width: w, height: h, kind: 1, bytes: move out });
+}
+
+// Called by the image registration path before moving the dictionary into
+// dir.pictures. Store only a checked extent. Defer inflation until selection.
+// Only retain the referenced parameter dictionary after releasing ObjStm.
+fn pdf_image_params(b: [u8], budget: i64) -> Option<[u8]> ! alloc {
+  let start: i64 = pdf_dict_skip(b,0);
+  if start < 0 || start > len(b)-2 || (b[start] != 91 && !pdf_xref_word(b,start,"<<")) { return None; }
+  let stop: i64 = pdf_dict_unknown(b,start,pdf_dict_uint(b,start));
+  if stop <= start || stop > len(b) || stop-start > budget || pdf_dict_skip(b,stop) != len(b) { return None; }
+  let mut out: [u8] = alloc(stop-start,0);
+  for i in 0..(stop-start)
+    invariant len(out) == stop-start
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    out[i] = b[start+i];
+  }
+  return Some(move out);
+}
+
+// A colour space member is a short name or array. Copy at most 4 KiB.
+fn pdf_space_copy(v: [u8]) -> Option<[u8]> ! alloc {
+  if len(v) <= 0 || len(v) > 4096 { return None; }
+  let mut out: [u8] = alloc(len(v),0);
+  for i in 0..len(v)
+    invariant len(out) == len(v)
+  {
+    out[i] = v[i];
+  }
+  return Some(move out);
+}
+
+// dict keeps only a checked parameter dictionary; otherwise copy a small value.
+fn pdf_image_object(b: [u8], row: PdfXrefEntry, inout dir: PdfDirectory, dict: bool) -> Option<[u8]> ! alloc {
+  let pos: i64 = pdf_cache_object(b,row.field,inout dir);
+  if pos < 0 || pos >= len(dir.objects) { return None; }
+  let obj: ref PdfObjectData = vec_get::<PdfObjectData>(dir.objects,pos);
+  let slot: i64 = i64(row.slot)-1;
+  if slot < 0 || slot >= len(obj.table.entries) { return None; }
+  let r: ref PdfObjectEntry = vec_get::<PdfObjectEntry>(obj.table.entries,slot);
+  if r.id != row.id || r.begin < 0 || r.end <= r.begin { return None; }
+  if obj.base >= 0 {
+    if obj.base > len(b) || r.end > len(b)-obj.base { return None; }
+    if !dict { return pdf_space_copy(subview(b,obj.base+r.begin,obj.base+r.end)); }
+    return pdf_image_params(subview(b,obj.base+r.begin,obj.base+r.end),dir.remaining);
+  }
+  if r.end > len(obj.payload.bytes) { return None; }
+  if !dict { return pdf_space_copy(subview(obj.payload.bytes,r.begin,r.end)); }
+  return pdf_image_params(subview(obj.payload.bytes,r.begin,r.end),dir.remaining);
+}
+
+// Component count for the decoders: 1 gray, 3 RGB, 4 CMYK, 0 unsupported.
+fn pdf_space_name(s: [u8], at: i64) -> i64 {
+  let stop: i64 = pdf_dict_name_end(s,at);
+  if stop <= at { return 0; }
+  if pdf_dict_name(s,at,stop,"DeviceGray") || pdf_dict_name(s,at,stop,"CalGray") { return 1; }
+  if pdf_dict_name(s,at,stop,"DeviceRGB") || pdf_dict_name(s,at,stop,"CalRGB") { return 3; }
+  if pdf_dict_name(s,at,stop,"DeviceCMYK") { return 4; }
+  return 0;
+}
+
+// A name or array value read from s (the file or one object-stream member).
+// [/ICCBased n g R] takes /N from the ICC stream, which always lives in b.
+// Indexed, Separation, DeviceN, Lab and Pattern stay unsupported.
+fn pdf_space_value(b: [u8], s: [u8], at: i64, dir: PdfDirectory) -> i64 ! alloc {
+  if at < 0 || at >= len(s) || stopped() { return 0; }
+  if s[at] == 47 { return pdf_space_name(s,at); }
+  if s[at] != 91 { return 0; }
+  let name: i64 = pdf_dict_skip(s,at+1);
+  if name < 0 || name >= len(s) || s[name] != 47 { return 0; }
+  let stop: i64 = pdf_dict_name_end(s,name);
+  if stop <= name { return 0; }
+  if !pdf_dict_name(s,name,stop,"ICCBased") { return pdf_space_name(s,name); }
+  let key: PdfXrefNumber = pdf_reference(s,pdf_dict_skip(s,stop));
+  if key.value <= 0 { return 0; }
+  let close: i64 = pdf_dict_skip(s,key.next);
+  if close < 0 || close >= len(s) || s[close] != 93 { return 0; }
+  let Some(row) = pdf_lookup(b,dir,key.value) else { return 0; };
+  if row.slot != 0 { return 0; }
+  return pdf_icc_space(b,row.field,key.value);
+}
+
+// Only /N and /Alternate matter: the profile itself is never read, so a
+// damaged stream still draws. A missing or bad /N uses the alternate space.
+fn pdf_icc_space(b: [u8], at: i64, key: i64) -> i64 {
+  let id: PdfXrefNumber = pdf_dict_uint(b,at);
+  let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return 0; };
+  if pdf_ref_number(h.id,h.generation) != key { return 0; }
+  let begin: i64 = pdf_dict_skip(b,h.next);
+  if begin < 0 || begin > len(b)-2 || !pdf_xref_word(b,begin,"<<") { return 0; }
+  let mut alternate: i64 = 0;
+  let mut p: i64 = begin+2;
+  while p < len(b)
+    invariant begin < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return 0; }
+    let name: i64 = pdf_dict_skip(b,p);
+    if name < p || name > len(b)-2 || pdf_xref_word(b,name,">>") { return alternate; }
+    let end: i64 = pdf_dict_name_end(b,name);
+    let value: i64 = pdf_dict_skip(b,end);
+    if end <= name || value < end || value >= len(b) { return alternate; }
+    let n: PdfXrefNumber = pdf_dict_uint(b,value);
+    let next: i64 = pdf_dict_unknown(b,value,n);
+    if next <= value || next > len(b) { return alternate; }
+    if pdf_dict_name(b,name,end,"N") && pdf_dict_ref(b,value,n) < 0 &&
+       (n.value == 1 || n.value == 3 || n.value == 4) { return n.value; }
+    if pdf_dict_name(b,name,end,"Alternate") {
+      let first: i64 = if b[value] == 91 { pdf_dict_skip(b,value+1) } else { value };
+      if first >= 0 && first < len(b) && b[first] == 47 { alternate = pdf_space_name(b,first); }
+    }
+    p = next;
+  }
+  return alternate;
+}
+
+// /ColorSpace n g R points at a name or array, possibly inside an ObjStm.
+fn pdf_image_space(b: [u8], at: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || stopped() { return 0; }
+  if b[at] == 47 || b[at] == 91 { return pdf_space_value(b,b,at,dir); }
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  if key.value <= 0 { return 0; }
+  let Some(row) = pdf_lookup(b,dir,key.value) else { return 0; };
+  if row.slot != 0 {
+    let Some(member) = pdf_image_object(b,row,inout dir,false) else { return 0; };
+    return pdf_space_value(b,member,pdf_dict_skip(member,0),dir);
+  }
+  let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return 0; };
+  if pdf_ref_number(h.id,h.generation) != key.value { return 0; }
+  return pdf_space_value(b,b,pdf_dict_skip(b,h.next),dir);
+}
+
+// Object key, copied from the file or an object stream (4 KiB).
+fn pdf_image_keyed(b: [u8], key: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  if key <= 0 || stopped() { return None; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return None; };
+  if row.slot != 0 {
+    let Some(member) = pdf_image_object(b,row,inout dir,false) else { return None; };
+    let start: i64 = pdf_dict_skip(member,0);
+    if start < 0 || start >= len(member) { return None; }
+    return pdf_space_copy(subview(member,start,len(member)));
+  }
+  let id: PdfXrefNumber = pdf_dict_uint(b,row.field);
+  let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return None; };
+  if pdf_ref_number(h.id,h.generation) != key { return None; }
+  let body: i64 = pdf_dict_skip(b,h.next);
+  if body < 0 || body >= len(b) { return None; }
+  let stop: i64 = if len(b)-body > 4096 { body+4096 } else { len(b) };
+  return pdf_space_copy(subview(b,body,stop));
+}
+
+// The value of "n g R" at this place.
+fn pdf_image_value(b: [u8], at: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  if at < 0 || at >= len(b) || stopped() { return None; }
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  return pdf_image_keyed(b,key.value,inout dir);
+}
+
+// Copy one name or number token and a space. Returns its end, or -1.
+fn pdf_image_token(v: [u8], at: i64, inout out: [u8]) -> i64 ! alloc {
+  if at < 0 || at >= len(v) { return -1; }
+  let number: PdfXrefNumber = pdf_txt_number(v,at);
+  let stop: i64 = if v[at] == 47 { pdf_dict_name_end(v,at) } else { number.next };
+  if stop <= at || stop > len(v) || stop-at > 256 { return -1; }
+  for i in at..stop { arr_push(inout out,v[i]); }
+  arr_push(inout out,32);
+  return stop;
+}
+
+// Rebuild the array at s[at] with every reference replaced by its value.
+// b is the file, which the references point into.
+fn pdf_image_array(b: [u8], s: [u8], at: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  if at < 0 || at >= len(s) || s[at] != 91 { return None; }
+  let mut out: [u8] = alloc(0,0);
+  arr_push(inout out,91);
+  let mut p: i64 = at+1;
+  while p < len(s)
+    invariant at < p && p <= len(s)
+    decreases len(s)-p
+  {
+    if stopped() || len(out) > 4096 { return None; }
+    let item: i64 = pdf_dict_skip(s,p);
+    if item < p || item >= len(s) { return None; }
+    if s[item] == 93 {
+      arr_push(inout out,93);
+      return Some(move out);
+    }
+    let key: PdfXrefNumber = pdf_reference(s,item);
+    let mut next: i64 = -1;
+    if key.value > 0 {
+      let Some(v) = pdf_image_keyed(b,key.value,inout dir) else { return None; };
+      let copied: i64 = pdf_image_token(v,pdf_dict_skip(v,0),inout out);
+      if copied < 0 { return None; }
+      next = key.next;
+    } else {
+      let copied: i64 = pdf_image_token(s,item,inout out);
+      next = copied;
+    }
+    if next <= p || next > len(s) { return None; }
+    p = next;
+  }
+  return None;
+}
+
+// s[at] is a filter name or an array; failures leave the unsupported filter.
+fn pdf_image_filter(b: [u8], s: [u8], at: i64, inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if at < 0 || at >= len(s) { return; }
+  if s[at] == 91 {
+    let Some(list) = pdf_image_array(b,s,at,inout dir) else { return; };
+    d.filter = -1;
+    let end: i64 = pdf_dict_filter(list,0,inout d);
+    if end < 0 { d.filter = 2; }
+  } else if s[at] != 47 {
+    d.filter = 0;
+  } else {
+    d.filter = -1;
+    let end: i64 = pdf_dict_filter(s,at,inout d);
+    if end < 0 { d.filter = 2; }
+  }
+}
+
+// Copy the DecodeParms dictionary at s[at], writing referenced values in.
+// JBIG2Globals names a stream, so that reference stays. Returns its end, or -1.
+fn pdf_image_parms(b: [u8], s: [u8], at: i64, inout dir: PdfDirectory, inout out: [u8], inout changed: bool) -> i64 ! alloc {
+  if at < 0 || at > len(s)-2 || !pdf_xref_word(s,at,"<<") { return -1; }
+  arr_push(inout out,60);
+  arr_push(inout out,60);
+  let mut p: i64 = at+2;
+  while p < len(s)
+    invariant at < p && p <= len(s)
+    decreases len(s)-p
+  {
+    if stopped() || len(out) > 4096 { return -1; }
+    let key: i64 = pdf_dict_skip(s,p);
+    if key < p || key > len(s)-2 { return -1; }
+    if pdf_xref_word(s,key,">>") {
+      arr_push(inout out,62);
+      arr_push(inout out,62);
+      return key+2;
+    }
+    let end: i64 = pdf_dict_name_end(s,key);
+    let value: i64 = pdf_dict_skip(s,end);
+    if end <= key || end > len(s) || value < end || value >= len(s) || end-key > 256 { return -1; }
+    for i in key..end { arr_push(inout out,s[i]); }
+    arr_push(inout out,32);
+    let id: PdfXrefNumber = pdf_reference(s,value);
+    let mut next: i64 = -1;
+    if id.value > 0 && !pdf_dict_name(s,key,end,"JBIG2Globals") {
+      let Some(v) = pdf_image_keyed(b,id.value,inout dir) else { return -1; };
+      let start: i64 = pdf_dict_skip(v,0);
+      if start < 0 || start >= len(v) { return -1; }
+      if pdf_dict_word(v,start,"true") { arr_push(inout out,116); arr_push(inout out,114); arr_push(inout out,117); arr_push(inout out,101); }
+      else if pdf_dict_word(v,start,"false") { arr_push(inout out,102); arr_push(inout out,97); arr_push(inout out,108); arr_push(inout out,115); arr_push(inout out,101); }
+      else if pdf_image_token(v,start,inout out) < 0 { return -1; }
+      arr_push(inout out,32);
+      changed = true;
+      next = id.next;
+    } else {
+      next = if id.value > 0 { id.next } else { pdf_dict_unknown(s,value,pdf_dict_uint(s,value)) };
+      if next <= value || next > len(s) || next-value > 4096 { return -1; }
+      for i in value..next { arr_push(inout out,s[i]); }
+      arr_push(inout out,32);
+    }
+    if next <= p || next > len(s) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// DecodeParms as a dictionary or array. None unless it held a reference.
+fn pdf_image_flat_parms(b: [u8], s: [u8], at: i64, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  if at < 0 || at >= len(s) || stopped() { return None; }
+  let mut out: [u8] = alloc(0,0);
+  let mut changed: bool = false;
+  if s[at] != 91 {
+    let done: i64 = pdf_image_parms(b,s,at,inout dir,inout out,inout changed);
+    if done < 0 || !changed { return None; }
+    return Some(move out);
+  }
+  arr_push(inout out,91);
+  let mut p: i64 = at+1;
+  while p < len(s)
+    invariant at < p && p <= len(s)
+    decreases len(s)-p
+  {
+    if stopped() || len(out) > 4096 { return None; }
+    let item: i64 = pdf_dict_skip(s,p);
+    if item < p || item >= len(s) { return None; }
+    if s[item] == 93 {
+      arr_push(inout out,93);
+      if !changed { return None; }
+      return Some(move out);
+    }
+    let id: PdfXrefNumber = pdf_reference(s,item);
+    let mut next: i64 = -1;
+    if id.value > 0 {
+      let Some(v) = pdf_image_keyed(b,id.value,inout dir) else { return None; };
+      let start: i64 = pdf_dict_skip(v,0);
+      if start < 0 || start >= len(v) { return None; }
+      if pdf_dict_word(v,start,"null") { arr_push(inout out,110); arr_push(inout out,117); arr_push(inout out,108); arr_push(inout out,108); }
+      else {
+        let inner: i64 = pdf_image_parms(b,v,start,inout dir,inout out,inout changed);
+        if inner < 0 { return None; }
+      }
+      changed = true;
+      next = id.next;
+    } else if pdf_dict_word(s,item,"null") {
+      arr_push(inout out,110); arr_push(inout out,117); arr_push(inout out,108); arr_push(inout out,108);
+      next = item+4;
+    } else {
+      next = pdf_image_parms(b,s,item,inout dir,inout out,inout changed);
+    }
+    arr_push(inout out,32);
+    if next <= p || next > len(s) { return None; }
+    p = next;
+  }
+  return None;
+}
+
+fn pdf_image_has_ref(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  for i in at..len(b) {
+    if b[i] == 93 || i-at > 4096 { return false; }
+    if b[i] == 82 { return true; }
+  }
+  return false;
+}
+
+fn pdf_image_number(b: [u8], at: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  let Some(v) = pdf_image_value(b,at,inout dir) else { return 0; };
+  let n: PdfXrefNumber = pdf_dict_uint(v,0);
+  return if n.value > 0 { n.value } else { 0 };
+}
+
+// 1 is true, 0 false (or null), -1 anything else.
+fn pdf_image_flag(b: [u8], at: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  if pdf_dict_word(b,at,"true") { return 1; }
+  if pdf_dict_word(b,at,"false") { return 0; }
+  let Some(v) = pdf_image_value(b,at,inout dir) else { return -1; };
+  if pdf_dict_word(v,0,"true") { return 1; }
+  if pdf_dict_word(v,0,"false") || pdf_dict_word(v,0,"null") { return 0; }
+  return -1;
+}
+
+// Runs before the size checks: fill in the values the dictionary only names.
+fn pdf_image_filters(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  let at: i64 = d.filter_at;
+  if at < 0 || at >= len(b) { return; }
+  if b[at] == 91 {
+    pdf_image_filter(b,b,at,inout dir,inout d);
+  } else {
+    let key: PdfXrefNumber = pdf_reference(b,at);
+    let Some(v) = pdf_image_keyed(b,key.value,inout dir) else {
+      // A missing object is null, and pdf.js applies no filter for it.
+      match pdf_lookup(b,dir,key.value) {
+        Some(row) => {}
+        None => { if key.value > 0 && !stopped() { d.filter = 0; } }
+      }
+      return;
+    };
+    let start: i64 = pdf_dict_skip(v,0);
+    pdf_image_filter(b,v,start,inout dir,inout d);
+  }
+}
+
+fn pdf_image_values(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.width_at >= 0 {
+    let width: i64 = pdf_image_number(b,d.width_at,inout dir);
+    d.image_width = width;
+  }
+  if d.height_at >= 0 {
+    let height: i64 = pdf_image_number(b,d.height_at,inout dir);
+    d.image_height = height;
+  }
+  if d.bits_at >= 0 {
+    let bits: i64 = pdf_image_number(b,d.bits_at,inout dir);
+    d.bits = bits;
+  }
+  pdf_image_filters(b,inout dir,inout d);
+  if d.mask_at >= 0 {
+    // A stencil paints its zero samples, the same as 1-bit gray.
+    let stencil: i64 = pdf_image_flag(b,d.mask_at,inout dir);
+    if stencil == 1 && (d.bits == -1 || d.bits == 1) && d.colorspace == -1 {
+      d.bits = 1;
+      d.colorspace = 1;
+    } else if stencil != 0 {
+      d.bits = -2;
+    }
+  }
+  if d.decode >= 0 && d.decode < len(b) {
+    if b[d.decode] == 91 {
+      if pdf_image_has_ref(b,d.decode) {
+        let Some(list) = pdf_image_array(b,b,d.decode,inout dir) else { return; };
+        d.decode_bytes = move list;
+      }
+    } else {
+      let Some(v) = pdf_image_value(b,d.decode,inout dir) else { return; };
+      let start: i64 = pdf_dict_skip(v,0);
+      if start < 0 || start >= len(v) { return; }
+      if pdf_dict_word(v,start,"null") { d.decode = -1; }
+      else if v[start] == 91 {
+        let Some(list) = pdf_image_array(b,v,start,inout dir) else { return; };
+        d.decode_bytes = move list;
+      } else { d.decode_bytes = move v; }
+    }
+  }
+}
+
+// /Matte as packed RGB: one gray, three RGB or four CMYK components, else -1.
+fn pdf_image_matte(b: [u8], at: i64, inout dir: PdfDirectory) -> i64 ! alloc {
+  let mut found: Option<[u8]> = None;
+  if pdf_reference(b,at).value > 0 {
+    let Some(v) = pdf_image_value(b,at,inout dir) else { return -1; };
+    found = pdf_image_array(b,v,pdf_dict_skip(v,0),inout dir);
+  } else { found = pdf_image_array(b,b,at,inout dir); }
+  let Some(list) = found else { return -1; };
+  if len(list) < 1 { return -1; }
+  let mut inks: Vec<i64> = vec_new::<i64>();
+  let mut p: i64 = 1;
+  while p < len(list)
+    invariant 1 <= p && p <= len(list)
+    decreases len(list)-p
+  {
+    let item: i64 = pdf_dict_skip(list,p);
+    if item < p || item >= len(list) { return -1; }
+    if list[item] == 93 { break; }
+    let n: PdfXrefNumber = pdf_txt_number(list,item);
+    if n.next <= p || n.next > len(list) || len(inks) >= 4 { return -1; }
+    let v: i64 = if n.value <= 0 { 0 } else { if n.value >= 1000000 { 255 } else { (n.value*255+500000)/1000000 } };
+    inks = vec_push::<i64>(move inks,v);
+    p = n.next;
+  }
+  if len(inks) == 1 {
+    let g: i64 = vec_get::<i64>(inks,0);
+    if g < 0 || g > 255 { return -1; }
+    return g+256*g+65536*g;
+  }
+  if len(inks) == 3 {
+    let r: i64 = vec_get::<i64>(inks,0);
+    let g: i64 = vec_get::<i64>(inks,1);
+    let c: i64 = vec_get::<i64>(inks,2);
+    if r < 0 || r > 255 || g < 0 || g > 255 || c < 0 || c > 255 { return -1; }
+    return r+256*g+65536*c;
+  }
+  if len(inks) != 4 { return -1; }
+  let c: i64 = vec_get::<i64>(inks,0);
+  let m: i64 = vec_get::<i64>(inks,1);
+  let y: i64 = vec_get::<i64>(inks,2);
+  let k: i64 = vec_get::<i64>(inks,3);
+  if c < 0 || c > 255 || m < 0 || m > 255 || y < 0 || y > 255 || k < 0 || k > 255 { return -1; }
+  return pdf_dct_ink(c,m,y,k,0)+256*pdf_dct_ink(c,m,y,k,1)+65536*pdf_dct_ink(c,m,y,k,2);
+}
+
+// A mask is a stream of its own, so it is always a plain xref object.
+fn pdf_mask_entry(b: [u8], key: i64, mode: i64, inout dir: PdfDirectory) -> Option<PdfImageMask> ! alloc {
+  if key <= 0 || stopped() { return None; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return None; };
+  if row.slot != 0 { return None; }
+  let Some(found) = pdf_dictionary(b,row.field) else { return None; };
+  let mut m: PdfDictionary = move found;
+  if m.kind != 4 || m.subtype != 1 || pdf_ref_number(m.id,m.generation) != key { return None; }
+  pdf_image_values(b,inout dir,inout m);
+  if m.colorspace_at >= 0 {
+    let space: i64 = pdf_image_space(b,m.colorspace_at,inout dir);
+    m.colorspace = space;
+  }
+  pdf_image_bind_params(b,inout dir,inout m);
+  let n: i64 = pdf_encoded_size(b,dir,m);
+  if n <= 0 { return None; }
+  let mut matte: i64 = -1;
+  if mode == 1 && m.matte_at >= 0 { matte = pdf_image_matte(b,m.matte_at,inout dir); }
+  let params: [u8] = replace(inout m.params,alloc(0,0));
+  let decode_bytes: [u8] = replace(inout m.decode_bytes,alloc(0,0));
+  return Some::<PdfImageMask>(PdfImageMask {
+    mode: mode, at: row.field, length: n, width: m.image_width, height: m.image_height,
+    bits: m.bits, filter: m.filter, colorspace: m.colorspace, decode: m.decode,
+    decode_parms: m.decode_parms, params: move params, decode_bytes: move decode_bytes,
+    globals: m.globals, globals_length: m.globals_length, globals_flate: m.globals_flate,
+    matte: matte,
+  });
+}
+
+// The /Mask colour key: pairs of raw sample limits.
+fn pdf_image_keys(b: [u8], s: [u8], at: i64, inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  let Some(list) = pdf_image_array(b,s,at,inout dir) else { return; };
+  if len(list) < 1 { return; }
+  let mut keys: Vec<i64> = vec_new::<i64>();
+  let mut p: i64 = 1;
+  while p < len(list)
+    invariant 1 <= p && p <= len(list)
+    decreases len(list)-p
+  {
+    let item: i64 = pdf_dict_skip(list,p);
+    if item < p || item >= len(list) { return; }
+    if list[item] == 93 {
+      d.color_key = move keys;
+      return;
+    }
+    let n: PdfXrefNumber = pdf_dict_uint(list,item);
+    if n.value < 0 || n.next <= p || n.next > len(list) || len(keys) >= 8 { return; }
+    keys = vec_push::<i64>(move keys,n.value);
+    p = n.next;
+  }
+}
+
+// /SMask wins over /Mask. /Mask is a stencil stream or a colour key array.
+fn pdf_image_mask(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.smask_at >= 0 && d.smask_at < len(b) {
+    let key: PdfXrefNumber = pdf_reference(b,d.smask_at);
+    if key.value > 0 {
+      let Some(soft) = pdf_mask_entry(b,key.value,1,inout dir) else { return; };
+      if len(d.masks) < 4 { d.masks = vec_push::<PdfImageMask>(move d.masks,move soft); }
+      return;
+    }
+  }
+  let at: i64 = d.keyed_at;
+  if at < 0 || at >= len(b) || stopped() { return; }
+  if b[at] == 91 {
+    pdf_image_keys(b,b,at,inout dir,inout d);
+    return;
+  }
+  let key: PdfXrefNumber = pdf_reference(b,at);
+  if key.value <= 0 { return; }
+  let Some(v) = pdf_image_keyed(b,key.value,inout dir) else { return; };
+  let start: i64 = pdf_dict_skip(v,0);
+  if start < 0 || start >= len(v) { return; }
+  if v[start] == 91 {
+    pdf_image_keys(b,v,start,inout dir,inout d);
+  } else {
+    let Some(stencil) = pdf_mask_entry(b,key.value,2,inout dir) else { return; };
+    if len(d.masks) < 4 { d.masks = vec_push::<PdfImageMask>(move d.masks,move stencil); }
+  }
+}
+
+fn pdf_jb_reference(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) || stopped() { return -1; }
+  let array: bool = b[at] == 91;
+  let start: i64 = if array { pdf_dict_skip(b,at+1) } else { at };
+  if start < at || start > len(b)-2 || !pdf_xref_word(b,start,"<<") { return -1; }
+  let key: i64 = pdf_dict_skip(b,start+2);
+  let end: i64 = pdf_dict_name_end(b,key);
+  if !pdf_dict_name(b,key,end,"JBIG2Globals") { return -1; }
+  let refnum: PdfXrefNumber = pdf_reference(b,pdf_dict_skip(b,end));
+  if refnum.value <= 0 || refnum.next <= end { return -1; }
+  let close: i64 = pdf_dict_skip(b,refnum.next);
+  if close < refnum.next || close > len(b)-2 || !pdf_xref_word(b,close,">>") { return -1; }
+  if array {
+    let tail: i64 = pdf_dict_skip(b,close+2);
+    if tail < 0 || tail >= len(b) || b[tail] != 93 { return -1; }
+  }
+  return refnum.value;
+}
+
+fn pdf_image_bind(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.colorspace_at >= 0 {
+    let space: i64 = pdf_image_space(b,d.colorspace_at,inout dir);
+    d.colorspace = space;
+  }
+  pdf_image_mask(b,inout dir,inout d);
+  pdf_image_bind_params(b,inout dir,inout d);
+}
+
+fn pdf_image_bind_params(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.decode_parms < 0 || d.decode_parms >= len(b) || stopped() { return; }
+  let refkey: PdfXrefNumber = pdf_reference(b,d.decode_parms);
+  if refkey.value > 0 {
+    let Some(entry) = pdf_lookup(b,dir,refkey.value) else { return; };
+    if entry.slot != 0 {
+      let Some(params) = pdf_image_object(b,entry,inout dir,true) else { return; };
+      if len(params) <= 0 || len(params) > dir.remaining { return; }
+      dir.remaining = dir.remaining-len(params);
+      d.params = move params;
+      d.decode_parms = 0;
+    } else {
+      let id: PdfXrefNumber = pdf_dict_uint(b,entry.field);
+      let Some(h) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return; };
+      if pdf_ref_number(h.id,h.generation) != refkey.value { return; }
+      let body: i64 = pdf_dict_skip(b,h.next);
+      if body < 0 || body >= len(b) || (b[body] != 91 && !pdf_xref_word(b,body,"<<")) { return; }
+      // Many streams may share one long list.
+      let mut whole: i64 = -1;
+      match map_get::<i64,i64>(dir.parms,body) {
+        Some(found) => { whole = found; }
+        None => {
+          let stop: i64 = pdf_dict_unknown(b,body,pdf_dict_uint(b,body));
+          whole = if stop > body && pdf_dict_word(b,pdf_dict_skip(b,stop),"endobj") { 1 } else { 0 };
+          if stopped() { return; }
+          if len(dir.parms) < PDF_XREF_OBJECTS { dir.parms = map_insert::<i64,i64>(move dir.parms,body,whole); }
+        }
+      }
+      if whole != 1 { return; }
+      d.decode_parms = body;
+    }
+  }
+  if len(d.params) > 0 {
+    let start: i64 = pdf_dict_skip(d.params,0);
+    let flat: Option<[u8]> = pdf_image_flat_parms(b,d.params,start,inout dir);
+    let Some(full) = flat else {
+      pdf_image_globals(b,inout dir,inout d);
+      return;
+    };
+    d.params = move full;
+  } else {
+    let Some(full) = pdf_image_flat_parms(b,b,d.decode_parms,inout dir) else {
+      pdf_image_globals(b,inout dir,inout d);
+      return;
+    };
+    d.params = move full;
+    d.decode_parms = 0;
+  }
+  pdf_image_globals(b,inout dir,inout d);
+}
+
+fn pdf_image_globals(b: [u8], inout dir: PdfDirectory, inout d: PdfDictionary) -> () ! alloc {
+  if d.filter != 5 { return; }
+  let key: i64 = if len(d.params) > 0 { pdf_jb_reference(d.params,0) } else { pdf_jb_reference(b,d.decode_parms) };
+  if key <= 0 { return; }
+  let Some(row) = pdf_lookup(b,dir,key) else { return; };
+  if row.slot != 0 { return; }
+  let Some(g) = pdf_dictionary(b,row.field) else { return; };
+  if g.kind != 3 || pdf_ref_number(g.id,g.generation) != key || g.decode_parms >= 0 { return; }
+  let length: i64 = pdf_resolved_size(b,dir,g);
+  if g.data < 0 || g.data > len(b) || length <= 0 || length > len(b)-g.data { return; }
+  d.globals = g.data;
+  d.globals_length = length;
+  d.globals_flate = g.filter == 1;
+}
+
+fn pdf_jb_pixels(inout cache: PdfJbCaches, b: [u8], d: PdfDictionary, data: [u8], w: i64, h: i64, invert: bool,
+                 cap: i64) -> Option<[u8]> ! alloc {
+  // Keep both shared dictionaries warm for alternating page templates.
+  let first: bool = cache.first.start == d.globals ||
+                    (cache.second.start != d.globals && !cache.recent);
+  cache.recent = first;
+  if first { return pdf_jb_decode(inout cache.first,b,d,data,w,h,invert,cap); }
+  return pdf_jb_decode(inout cache.second,b,d,data,w,h,invert,cap);
+}
+
+fn pdf_jb_decode(inout cache: PdfJbCache, b: [u8], d: PdfDictionary, data: [u8], w: i64, h: i64, invert: bool,
+                 cap: i64) -> Option<[u8]> ! alloc {
+  let start: i64 = d.globals;
+  let n: i64 = d.globals_length;
+  if cache.start != start {
+    if start == -1 {
+      cache = pdf_jb_cache();
+    } else {
+      if start < 0 || start > len(b) || n <= 0 || n > len(b)-start || stopped() { return None; }
+      let encoded: ref [u8] = subview(b,start,start+n);
+      if d.globals_flate {
+        let Some(decoded) = pdf_flate(encoded,cap) else { return None; };
+        if len(decoded.bytes) == 0 { return None; }
+        if !pdf_jb_globals(decoded.bytes,start,inout cache) { return None; }
+      } else if !pdf_jb_globals(encoded,start,inout cache) { return None; }
+    }
+  }
+  return pdf_jbig2(data,inout cache,w,h,invert);
+}

@@ -1,0 +1,1074 @@
+{
+  "steps": [
+    {
+      "step": "check-codex",
+      "request": {
+        "kind": "check-engine",
+        "engine": "codex"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "agy": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "copilot": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "cursor": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "gemini": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "grok": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "kiro": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "opencode": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "qwen": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "check-all",
+      "request": {
+        "kind": "check-engine"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "agy": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "copilot": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "cursor": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "gemini": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "grok": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "kiro": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "opencode": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "qwen": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "path-set",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": "/opt/lair-char/codex"
+      },
+      "response": {
+        "value": {
+          "rejected": true,
+          "engine": "codex",
+          "reason": "env-locked",
+          "text": "환경 변수 LAIR_NEXT_CODEX_BIN로 지정돼 있어 여기서 바꿀 수 없어.",
+          "textI18n": {
+            "key": "wireEngine.path.reason.envLocked",
+            "args": {
+              "env": "LAIR_NEXT_CODEX_BIN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "path-null",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": null
+      },
+      "response": {
+        "value": {
+          "rejected": true,
+          "engine": "codex",
+          "reason": "env-locked",
+          "text": "환경 변수 LAIR_NEXT_CODEX_BIN로 지정돼 있어 여기서 바꿀 수 없어.",
+          "textI18n": {
+            "key": "wireEngine.path.reason.envLocked",
+            "args": {
+              "env": "LAIR_NEXT_CODEX_BIN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "path-relative",
+      "request": {
+        "kind": "engine-path",
+        "engine": "claude",
+        "path": "bin/claude"
+      },
+      "response": {
+        "value": {
+          "rejected": true,
+          "engine": "claude",
+          "reason": "env-locked",
+          "text": "환경 변수 LAIR_NEXT_CLAUDE_BIN로 지정돼 있어 여기서 바꿀 수 없어.",
+          "textI18n": {
+            "key": "wireEngine.path.reason.envLocked",
+            "args": {
+              "env": "LAIR_NEXT_CLAUDE_BIN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "path-4096",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "value": {
+          "rejected": true,
+          "engine": "codex",
+          "reason": "env-locked",
+          "text": "환경 변수 LAIR_NEXT_CODEX_BIN로 지정돼 있어 여기서 바꿀 수 없어.",
+          "textI18n": {
+            "key": "wireEngine.path.reason.envLocked",
+            "args": {
+              "env": "LAIR_NEXT_CODEX_BIN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "install-codex",
+      "request": {
+        "kind": "engine-install",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어.",
+        "i18n": {
+          "key": "wireEngine.engine.installExplicitUnusable"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "update-codex",
+      "request": {
+        "kind": "engine-update",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "Codex 설치본을 아직 확인하지 못했어. 잠시 뒤 다시 눌러 줘.",
+        "i18n": {
+          "key": "wireEngine.engine.updateNotChecked",
+          "args": {
+            "name": "Codex"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-cancel-missing-job",
+      "request": {
+        "kind": "engine-install-cancel",
+        "engine": "codex",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "update-cancel-missing-job",
+      "request": {
+        "kind": "engine-update-cancel",
+        "engine": "claude",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "check-bad-engine",
+      "request": {
+        "kind": "check-engine",
+        "engine": "no-such-engine"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "check-number-engine",
+      "request": {
+        "kind": "check-engine",
+        "engine": 7
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "path-number",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": 5
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "path-4097",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "path-nul",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": "/opt/codex\u0000x"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "path-missing",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "path-bad-engine",
+      "request": {
+        "kind": "engine-path",
+        "engine": "no-such-engine",
+        "path": "/opt/x"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-bad-engine",
+      "request": {
+        "kind": "engine-install",
+        "engine": "no-such-engine"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-missing-engine",
+      "request": {
+        "kind": "engine-install"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-cancel-bad-job",
+      "request": {
+        "kind": "engine-install-cancel",
+        "engine": "codex",
+        "jobId": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-cancel-number-job",
+      "request": {
+        "kind": "engine-install-cancel",
+        "engine": "codex",
+        "jobId": 5
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "install-cancel-bad-engine",
+      "request": {
+        "kind": "engine-install-cancel",
+        "engine": "no-such-engine",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "update-bad-engine",
+      "request": {
+        "kind": "engine-update",
+        "engine": "no-such-engine"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "update-cancel-bad-job",
+      "request": {
+        "kind": "engine-update-cancel",
+        "engine": "codex",
+        "jobId": "nope"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "update-cancel-missing-job-id",
+      "request": {
+        "kind": "engine-update-cancel",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "update-cancel-bad-engine",
+      "request": {
+        "kind": "engine-update-cancel",
+        "engine": "no-such-engine",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-check-codex",
+      "request": {
+        "kind": "check-engine",
+        "engine": "codex"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "agy": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "copilot": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "cursor": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "gemini": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "grok": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "kiro": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "opencode": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "qwen": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "remote-path-set",
+      "request": {
+        "kind": "engine-path",
+        "engine": "codex",
+        "path": "/opt/lair-char/codex"
+      },
+      "response": {
+        "value": {
+          "rejected": true,
+          "engine": "codex",
+          "reason": "env-locked",
+          "text": "환경 변수 LAIR_NEXT_CODEX_BIN로 지정돼 있어 여기서 바꿀 수 없어.",
+          "textI18n": {
+            "key": "wireEngine.path.reason.envLocked",
+            "args": {
+              "env": "LAIR_NEXT_CODEX_BIN"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "remote-install",
+      "request": {
+        "kind": "engine-install",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어.",
+        "i18n": {
+          "key": "wireEngine.engine.installExplicitUnusable"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-update",
+      "request": {
+        "kind": "engine-update",
+        "engine": "codex"
+      },
+      "response": {
+        "error": "Codex 설치본을 아직 확인하지 못했어. 잠시 뒤 다시 눌러 줘.",
+        "i18n": {
+          "key": "wireEngine.engine.updateNotChecked",
+          "args": {
+            "name": "Codex"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "remote-install-cancel",
+      "request": {
+        "kind": "engine-install-cancel",
+        "engine": "codex",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "agy": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "copilot": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "cursor": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "gemini": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "grok": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "kiro": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "opencode": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "qwen": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "remote-update-cancel",
+      "request": {
+        "kind": "engine-update-cancel",
+        "engine": "codex",
+        "jobId": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "engines": {
+            "agy": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "claude": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "codex": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "copilot": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "cursor": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "gemini": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "grok": {
+              "state": "unknown",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "kiro": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "opencode": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            },
+            "qwen": {
+              "state": "missing",
+              "available": false,
+              "detail": "지정한 실행 파일 경로를 쓸 수 없어.",
+              "explicitUnusable": true,
+              "hideInstall": true,
+              "hasInstall": false,
+              "hasUpdate": false,
+              "hasSource": false,
+              "binaryFrom": "env"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

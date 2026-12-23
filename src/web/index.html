@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ko" data-i18n-pending>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <script src="/lair/web/theme-init.js"></script>
+  <title data-i18n="web.login.title"></title>
+  <link rel="icon" href="/lair/web/icons/favicon.ico" sizes="48x48">
+  <link rel="icon" href="/lair/web/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/lair/web/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/lair/web/app.css">
+</head>
+<body>
+  <main class="web-shell">
+    <header class="web-header">
+      <div class="logo"><!--lair:wordmark--></div>
+    </header>
+    <!-- While connecting with both panels hidden, center the bar and text to match the workspace boot veil (app.css). -->
+    <div class="web-status">
+      <div class="web-logo" aria-hidden="true"><!--lair:logo--></div>
+      <div class="web-bar" aria-hidden="true"><span></span></div>
+      <p class="web-sub" id="host-line" data-i18n="web.login.connecting"></p>
+    </div>
+    <section class="web-card" id="register-panel" hidden>
+      <h1 data-i18n="web.login.registerTitle"></h1>
+      <p class="web-help" id="route-help"></p>
+      <label class="web-field"><span data-i18n="web.login.deviceName"></span><input id="device-name" maxlength="80" data-i18n-placeholder="web.login.deviceNamePlaceholder"></label>
+      <fieldset class="web-modes">
+        <legend data-i18n="web.login.modeLegend"></legend>
+        <label><input type="radio" name="mode" value="remembered" checked> <span data-i18n="web.login.modeRemembered"></span></label>
+        <label><input type="radio" name="mode" value="public"> <span data-i18n="web.login.modePublic"></span></label>
+      </fieldset>
+      <div id="branch-code" class="web-branch" hidden>
+        <label class="web-field"><span data-i18n="web.login.code"></span><input id="code" autocomplete="off" spellcheck="false" data-i18n-placeholder="web.login.codePlaceholder"></label>
+      </div>
+      <div id="branch-password" class="web-branch" hidden>
+        <label class="web-field"><span data-i18n="web.login.password"></span><input id="password" type="password" autocomplete="off"></label>
+      </div>
+      <p class="web-note" id="tailscale-note" hidden data-i18n="web.login.tailscaleNote"></p>
+      <div class="web-actions">
+        <button type="button" class="web-primary" id="register-btn" data-i18n="web.login.connect"></button>
+      </div>
+      <p class="web-error" id="error" hidden></p>
+    </section>
+    <section class="web-card" id="session-panel" hidden>
+      <h1 data-i18n="web.login.sessionTitle"></h1>
+      <div class="web-actions">
+        <button type="button" class="web-danger" id="logout-btn" data-i18n="web.login.logout"></button>
+      </div>
+      <p class="web-error" id="session-error" hidden></p>
+    </section>
+  </main>
+  <script src="/lair/web/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1441 @@
+{
+  "steps": [
+    {
+      "step": "boot-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-61>"
+      },
+      "response": {
+        "count": 50,
+        "compactions": [
+          {
+            "id": "<id-8>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-9>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-10>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-11>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-12>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-13>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-14>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-15>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-16>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 20000
+          },
+          {
+            "id": "<id-17>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-18>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-19>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-20>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-21>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-22>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-23>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-24>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-25>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-26>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-27>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-28>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-29>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-30>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-31>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-32>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-33>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-34>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-35>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-36>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-37>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-38>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-39>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-40>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-41>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-42>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-43>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-44>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-45>",
+            "kind": null,
+            "status": "unknown",
+            "afterTurnId": "<id-1>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-46>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-47>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-48>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-49>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-50>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-51>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-52>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-53>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-54>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-55>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-56>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-57>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-62>"
+      },
+      "response": {
+        "count": 3,
+        "compactions": [
+          {
+            "id": "<id-58>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-59>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-60>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-read",
+      "request": {
+        "kind": "read-compaction",
+        "sessionId": "<id-61>",
+        "compactionIds": [
+          "<id-16>",
+          "<id-19>",
+          "<id-6>",
+          "<id-58>"
+        ]
+      },
+      "response": {
+        "long": {
+          "text": {
+            "length": 20000,
+            "sha256": "97cbb5e168ff99ec",
+            "head": "[long-summary]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) 조사 결과를 "
+          }
+        },
+        "short": {
+          "text": "짧은 요약 글"
+        },
+        "pruned": {
+          "error": "이 압축에는 받은 요약 글이 없어."
+        },
+        "otherSession": {
+          "text": "둘째 대화 요약 0"
+        }
+      }
+    },
+    {
+      "step": "reopen-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-61>"
+      },
+      "response": {
+        "count": 50,
+        "compactions": [
+          {
+            "id": "<id-8>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-9>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-10>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-11>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-12>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-13>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-14>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-15>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-16>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 20000
+          },
+          {
+            "id": "<id-17>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-18>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-19>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-20>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-21>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-22>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-23>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-24>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-25>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-26>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-27>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-28>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-29>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-30>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-31>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-32>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-33>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-34>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-35>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-36>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-37>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-38>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-39>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-40>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-41>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-42>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-43>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-44>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-45>",
+            "kind": null,
+            "status": "unknown",
+            "afterTurnId": "<id-1>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-46>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-47>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-48>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-49>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-50>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-51>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-52>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-53>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-54>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-55>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-56>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-57>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-62>"
+      },
+      "response": {
+        "count": 3,
+        "compactions": [
+          {
+            "id": "<id-58>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-59>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-60>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-read",
+      "request": {
+        "kind": "read-compaction",
+        "sessionId": "<id-61>",
+        "compactionIds": [
+          "<id-16>",
+          "<id-19>",
+          "<id-6>",
+          "<id-58>"
+        ]
+      },
+      "response": {
+        "long": {
+          "text": {
+            "length": 20000,
+            "sha256": "97cbb5e168ff99ec",
+            "head": "[long-summary]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) 조사 결과를 "
+          }
+        },
+        "short": {
+          "text": "짧은 요약 글"
+        },
+        "pruned": {
+          "error": "이 압축에는 받은 요약 글이 없어."
+        },
+        "otherSession": {
+          "text": "둘째 대화 요약 0"
+        }
+      }
+    },
+    {
+      "step": "undo-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-61>"
+      },
+      "response": {
+        "count": 50,
+        "compactions": [
+          {
+            "id": "<id-8>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-9>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-10>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-11>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-12>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-13>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-14>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-15>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-16>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 20000
+          },
+          {
+            "id": "<id-17>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-18>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-19>",
+            "kind": "summary",
+            "status": "completed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": true,
+            "summaryChars": 7
+          },
+          {
+            "id": "<id-20>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-21>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-22>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-23>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-24>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-25>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-26>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-27>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-28>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-29>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-30>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-31>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-32>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-33>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-34>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-35>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-36>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-37>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-38>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-39>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-40>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-41>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-42>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-43>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-44>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-45>",
+            "kind": null,
+            "status": "unknown",
+            "afterTurnId": "<id-1>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-46>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-47>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-48>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-49>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-50>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-51>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-52>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-53>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-54>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-2>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-55>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-3>",
+            "hasSummary": true,
+            "summaryChars": 8
+          },
+          {
+            "id": "<id-56>",
+            "kind": null,
+            "status": "failed",
+            "afterTurnId": "<id-4>",
+            "hasSummary": null,
+            "summaryChars": null
+          },
+          {
+            "id": "<id-57>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-1>",
+            "hasSummary": true,
+            "summaryChars": 8
+          }
+        ]
+      }
+    },
+    {
+      "step": "undo-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-62>"
+      },
+      "response": {
+        "count": 3,
+        "compactions": [
+          {
+            "id": "<id-58>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-59>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          },
+          {
+            "id": "<id-60>",
+            "kind": null,
+            "status": "completed",
+            "afterTurnId": "<id-5>",
+            "hasSummary": true,
+            "summaryChars": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "undo-read",
+      "request": {
+        "kind": "read-compaction",
+        "sessionId": "<id-61>",
+        "compactionIds": [
+          "<id-16>",
+          "<id-19>",
+          "<id-6>",
+          "<id-58>"
+        ]
+      },
+      "response": {
+        "long": {
+          "text": {
+            "length": 20000,
+            "sha256": "97cbb5e168ff99ec",
+            "head": "[long-summary]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) 조사 결과를 "
+          }
+        },
+        "short": {
+          "text": "짧은 요약 글"
+        },
+        "pruned": {
+          "error": "이 압축에는 받은 요약 글이 없어."
+        },
+        "otherSession": {
+          "text": "둘째 대화 요약 0"
+        }
+      }
+    }
+  ]
+}

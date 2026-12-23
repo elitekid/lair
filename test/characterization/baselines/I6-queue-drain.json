@@ -1,0 +1,262 @@
+{
+  "steps": [
+    {
+      "step": "queue-after-edit",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "queue": [
+          {
+            "id": "<id-2>",
+            "text": "첫 대기",
+            "state": "held",
+            "heldReason": "중지해서 멈춰 뒀어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.stopped",
+              "args": null
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-3>",
+            "text": "둘째 대기",
+            "state": "held",
+            "heldReason": null,
+            "heldReasonI18n": null,
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-4>",
+            "text": "",
+            "state": "held",
+            "heldReason": null,
+            "heldReasonI18n": null,
+            "delivery": [
+              "<id-5>"
+            ],
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-6>",
+            "text": "이어 갈 지시",
+            "state": "held",
+            "heldReason": null,
+            "heldReasonI18n": null,
+            "delivery": null,
+            "continuation": "<id-7>",
+            "heldFor": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "queue-resume",
+      "request": {
+        "kind": "queue-resume",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "queue": [
+          {
+            "id": "<id-2>",
+            "text": "첫 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-3>",
+            "text": "둘째 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-6>",
+            "text": "이어 갈 지시",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": "<id-7>",
+            "heldFor": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "queue-after-resume",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "queue": [
+          {
+            "id": "<id-2>",
+            "text": "첫 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-3>",
+            "text": "둘째 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-6>",
+            "text": "이어 갈 지시",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": "<id-7>",
+            "heldFor": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "queue-send-first",
+      "request": {
+        "kind": "queue-send",
+        "sessionId": "<id-1>",
+        "itemId": "<id-2>"
+      },
+      "response": {
+        "error": "지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.queueSteerNotNow"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "stored-queue",
+      "request": {
+        "table": "sessions",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "queue": [
+          {
+            "id": "<id-2>",
+            "text": "첫 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-3>",
+            "text": "둘째 대기",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": null,
+            "heldFor": null
+          },
+          {
+            "id": "<id-6>",
+            "text": "이어 갈 지시",
+            "state": "held",
+            "heldReason": "Codex 준비가 필요해 멈춰 뒀어. 지정한 실행 파일 경로를 쓸 수 없어.",
+            "heldReasonI18n": {
+              "key": "wireWork.held.engineNotReady",
+              "args": {
+                "engine": "Codex",
+                "problem": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+                "problemEn": "The executable path set by the environment variable can't be used."
+              }
+            },
+            "delivery": null,
+            "continuation": "<id-7>",
+            "heldFor": null
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,211 @@
+/* Shared component bases (.btn and
+   .input-base). Define them early so later
+   button classes such as .icon-btn win
+   specificity ties, preserving about 40
+   existing button styles. Only new elements
+   such as confirmDialog use the full base. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  transition: background 0.2s, color 0.2s, border-color 0.2s, opacity 0.2s;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.btn:disabled, .btn[disabled] {
+  opacity: var(--btn-disabled-opacity);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.btn-primary {
+  background: var(--accent-active);
+  color: var(--text-on-accent);
+  border-color: var(--accent-active);
+}
+.btn-primary:hover { opacity: 0.85; }
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+.btn-ghost:hover { border-color: var(--accent-active); color: var(--accent-active); }
+.btn-danger {
+  background: var(--danger);
+  color: var(--text-on-accent);
+  border-color: var(--danger);
+}
+.btn-danger:hover { opacity: 0.85; }
+.btn-icon {
+  width: var(--btn-icon-size);
+  height: var(--btn-icon-size);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.btn-icon:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+/* Hide loading text and show a spinner. The global reduced-motion rule stops rotation, so keep the progress cursor. */
+.btn.is-loading {
+  position: relative;
+  color: transparent !important;
+  pointer-events: none;
+  cursor: progress;
+}
+.btn.is-loading::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: btn-spin 0.6s linear infinite;
+  color: var(--text-secondary);
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+
+/* Use .rsplit-header alongside each *-panel-header class. --header-height
+   sets the shared 56px height. Scoping to .right-split-panel
+   gives this rule precedence over a single custom header class. */
+.right-split-panel .rsplit-header,
+.rsplit-header {
+  height: var(--header-height);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+}
+
+/* Add the input base gradually to controls such as .rename-modal-input while preserving existing declarations. */
+.input-base {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 1rem;
+  font-family: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  outline: none;
+  box-sizing: border-box;
+}
+.input-base:focus { border-color: var(--accent-active); }
+
+html, body {
+  height: 100vh; /* fallback */
+  height: 100dvh; /* Keep dynamic mobile toolbars and keyboards from covering the input. */
+  font-family: var(--font-sans);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  display: flex;
+  height: 100%;
+  position: relative;
+}
+
+#workspace {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+}
+
+#main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  flex: 1;
+  max-width: 1200px; /* Raise the readability cap from 900px to 1200px to avoid early wrapping on wide screens. */
+  margin: 0 auto;
+  width: 100%;
+  min-width: 0;
+  position: relative; /* Positioning context for absolute elements such as the scroll-to-bottom button */
+}
+
+/* Toggle .hidden to show each pane’s scroll-to-bottom button only after scrolling up
+   from the latest message. Anchor it to the relatively positioned .pane-host. The input
+   sits outside #main, so replace the global 84px input offset with 16px of pane padding
+   plus --pane-bottom-h: the bottom strip height (chips, tray, holds, queue), measured by
+   SessionPane’s ResizeObserver. Fall back to --pane-suggest-h. Cap with min(45%, …) to
+   keep the button near the expanded tray’s top edge instead of halfway up the pane. */
+.scroll-bottom-fab {
+  position: absolute;
+  right: 16px;
+  bottom: min(45%, calc(16px + var(--pane-bottom-h, var(--pane-suggest-h, 0px))));
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  z-index: 50;
+  transition: opacity 0.15s, background 0.15s;
+}
+.scroll-bottom-fab:hover { background: var(--bg-hover); }
+
+/* When file panel is open, remove max-width constraint */
+#workspace.split #main {
+  max-width: none;
+}
+
+/* Above 1200px, extend header, footer and context bar backgrounds across the
+   workspace while centering content at 1200px. Skip this at smaller widths,
+   including mobile, and when a right panel occupies part of the workspace. */
+@media (min-width: 1201px) {
+  #main { max-width: none; }
+  /* Apply the same adjustment to #header in the 05-header.css media query because its later
+     padding shorthand overrides rules here. Handle only the remaining shell elements below. */
+  #view-container,
+  #input-area {
+    padding-inline: max(16px, calc((100% - 1200px) / 2));
+  }
+  /* Disable centering when a right panel takes up space.
+     Include docs-open so retained chat padding cannot
+     make the Docs panel appear a different width. */
+  /* With multiple panes, centering at 1200px further halves the available pane
+     width. chat-view toggles body.pane-split for multiple leaves. Disable
+     centering as for split and docs-open to fill the workspace immediately. */
+  #workspace.split #view-container,
+  #workspace.docs-open #view-container,
+  body.pane-split #view-container,
+  #workspace.split #input-area,
+  #workspace.docs-open #input-area,
+  body.pane-split #input-area {
+    padding-inline: 16px;
+  }
+  /* Remove padding only from the split chat grid so pane
+     edges reach the screen without 16px side gaps. Keep
+     the input’s own 8px by 16px .input-wrapper padding
+     to inset the box, and retain 16px in 05-header.css
+     for header alignment. Include #workspace to match
+     the two IDs in #workspace.split above. Otherwise
+     opening a right panel overrides body.pane-split
+     #view-container and restores the 16px gaps. */
+  body.pane-split #workspace #view-container {
+    padding-inline: 0;
+  }
+  /* .pane-host already matches the content width, so its floating button needs no viewport centering calculation. */
+}
+

@@ -1,0 +1,40 @@
+fn capture(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<String> ! proc, alloc {
+  let names: ProcessArgs = proc_args_push(proc_args_new(), "LC_ALL");
+  let values: ProcessArgs = proc_args_push(proc_args_new(), locale);
+  match proc_run(file, args, "", names, values, timeout_ms, cap, true, false) {
+    Ok(text) => { return Some::<String>(move text); }
+    Err(code) => { return None::<String>; }
+  }
+}
+
+pub fn run_command(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<String> ! proc, alloc {
+  return capture(file, args, timeout_ms, locale, cap);
+}
+
+// Join a reservation (-1) only for the same timeout, otherwise return an absolute deadline.
+pub fn ps_capture_action(phase: i64, now: f64, value: f64, state: f64) -> f64 {
+  if phase == 0 && state == value { return -1.0; }
+  return now + value;
+}
+
+pub fn ps_batch_timers(periodic: bool, trackers: i64) -> bool {
+  return periodic && trackers > 1;
+}
+
+fn hidden_output_limit() -> f64 {
+  return 1048576.0;
+}
+
+// Build once per OS. Look up by ended at startup, groupGone after lookup,
+// and gone and ended bits after cleanup. 0 run, 1 release, 2 keep, 3 query.
+pub fn hidden_cleanup_plan(windows: bool) -> [f64] ! alloc {
+  let mut plan: [f64] = alloc(9, 0.0);
+  plan[1] = if windows { 1.0 } else { 3.0 };
+  plan[3] = 1.0;
+  plan[4] = 2.0;
+  plan[5] = 1.0;
+  plan[6] = 1.0;
+  plan[7] = 1.0;
+  plan[8] = hidden_output_limit();
+  return move plan;
+}

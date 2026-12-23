@@ -1,0 +1,42 @@
+/* Simple row view uses plain text without pills and only Lair design tokens. */
+
+/* Shared short lines below activity rows use 14px indentation and 12.5px text. */
+.work-viewed-row, .work-sub-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 2px 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--text-secondary); }
+.work-deleg { margin: 0; }
+.work-deleg > .lair-delegations { margin: 6px 0 0 14px; }
+
+/* Viewed images use a single horizontal thumbnail row in the existing tool-item-image placeholder from activity.ts. */
+.work-thumbs { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.work-thumbs::-webkit-scrollbar { display: none; }
+.work-thumb { flex: none; box-sizing: border-box; width: 56px; height: 38px; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 3px; background: var(--bg-secondary); animation: viewed-image-seen 1ms; }
+.work-thumb .inline-screenshot { display: block; width: 100%; height: 100%; margin: 0; border: 0; border-radius: 0; }
+.work-thumb .inline-screenshot img { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; border-radius: 0; cursor: zoom-in; }
+
+/* Delegation status row */
+.work-deleg-line { flex-wrap: nowrap; }
+.work-deleg-line > .work-sub-btn { flex: none; white-space: nowrap; }
+.work-deleg-progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
+.work-sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); }
+.work-dot.is-running { background: var(--text-secondary); }
+.work-dot.is-done, .work-dot.is-blocked { background: none; }
+.work-sub-btn, .work-file-name { padding: 0; border: 0; background: none; font: inherit; color: var(--link); cursor: pointer; }
+.work-file-name { color: var(--text-secondary); }
+.work-sub-btn:hover, .work-file-name:hover { text-decoration: underline; }
+.work-file-name:hover { color: var(--text-primary); }
+.work-sub-btn:disabled, .work-file-name:disabled { color: var(--text-tertiary); cursor: default; text-decoration: none; }
+.work-sub-btn:focus-visible, .work-file-name:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
+
+/* Changed filenames inside expanded activity rows use borderless text without backgrounds. Deleted files are dimmed and noninteractive. */
+.work-files-list { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0 0 4px; font-size: 12.5px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.work-files-note { color: var(--warn); }
+.work-file-name.is-deleted { color: var(--text-tertiary); cursor: default; }
+.work-file-name.is-deleted:hover { text-decoration: none; }
+
+/* Uploaded photo chip thumbnails in conversations without folders replace the icon with a 36px square using the standard 4px button radius. */
+.lair-file-chip-icon.is-thumb { width: 36px; height: 36px; overflow: hidden; align-items: center; justify-content: center; border-radius: 4px; background: var(--bg-tertiary); }
+.lair-file-chip-icon.is-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+@media (forced-colors: active) {
+  .work-dot { forced-color-adjust: none; }
+}

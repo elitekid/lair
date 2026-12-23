@@ -1,0 +1,1514 @@
+{
+  "steps": [
+    {
+      "step": "events-after-start",
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": []
+        }
+      ]
+    },
+    {
+      "step": "post-provider-keys-empty",
+      "note": {
+        "posted": "provider-keys",
+        "keys": 0
+      }
+    },
+    {
+      "step": "state-initial",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "create-provider-p",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 하나",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [
+            "char-model"
+          ],
+          "needsKey": true
+        }
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 하나",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-1>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "create-provider-r",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 둘",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [
+            "char-model"
+          ],
+          "needsKey": true
+        }
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 하나",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-1>",
+            "<acc-2>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "create-plain",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "일반 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 하나",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "post-provider-keys-both",
+      "note": {
+        "posted": "provider-keys",
+        "accounts": [
+          "<acc-1>",
+          "<acc-2>"
+        ],
+        "keyLength": 22
+      }
+    },
+    {
+      "step": "state-with-keys",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "연결 하나",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "연결 둘",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "login-provider-start",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "start"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "login-provider-open",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "open"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "login-provider-submit",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "submit",
+        "code": "abc-123"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "login-provider-cancel",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "cancel"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "login-provider-dismiss",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "dismiss"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "login-provider-logout",
+      "request": {
+        "kind": "account-login",
+        "accountId": "<acc-1>",
+        "action": "logout"
+      },
+      "response": {
+        "error": "연결 계정은 로그인하지 않아. 키는 이 컴퓨터의 Lair 앱 설정에서 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.account.linkedNoLogin"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "check-limits-provider",
+      "request": {
+        "kind": "check-limits",
+        "engine": "claude",
+        "account": "<acc-1>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 하나",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "state-after-provider-login-limits",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "연결 하나",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "연결 둘",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "default-to-provider-p",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-1>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 하나",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-1>"
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-delete-provider-default-without-replacement",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-1>"
+      },
+      "response": {
+        "error": "이 계정은 새 대화 기본입니다. 지우기 전에 대신 쓸 계정을 고르거나 기본 없음을 고르세요.",
+        "i18n": {
+          "key": "wireWork.account.deleteDefault"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "delete-provider-default-replacement-r",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-1>",
+        "replacement": "<acc-2>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-2>",
+            "<acc-3>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "state-after-delete-provider-p",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "연결 둘",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "post-provider-keys-with-deleted-account",
+      "note": {
+        "posted": "provider-keys",
+        "accounts": [
+          "<acc-1>",
+          "<acc-2>"
+        ],
+        "keyLength": 22
+      }
+    },
+    {
+      "step": "state-after-stale-keys",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-2>",
+                "name": "연결 둘",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-2>"
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "post-provider-keys-r-only",
+      "note": {
+        "posted": "provider-keys",
+        "accounts": [
+          "<acc-2>"
+        ],
+        "keyLength": 22
+      }
+    },
+    {
+      "step": "state-after-keys-r-only",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "연결 둘",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": true,
+              "limits": null
+            },
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "reject-secret-store-deleted-provider",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "키를 넣을 수 있는 연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireWork.secret.notProviderAccount"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "delete-provider-again",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-1>"
+      },
+      "response": {
+        "error": "계정을 찾을 수 없어. 목록을 다시 확인해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "delete-provider-r-default-null",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-2>",
+        "replacement": null
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-3>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "post-provider-keys-cleared",
+      "note": {
+        "posted": "provider-keys",
+        "keys": 0
+      }
+    },
+    {
+      "step": "state-after-delete-provider-r",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "create-provider-s",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 셋",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [
+            "char-model"
+          ],
+          "needsKey": false
+        }
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "연결 셋",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": false,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": null
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-3>",
+            "<acc-4>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "default-to-provider-s",
+      "request": {
+        "kind": "set-default-account",
+        "engine": "claude",
+        "account": "<acc-4>"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              },
+              {
+                "id": "<acc-4>",
+                "name": "연결 셋",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": false,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {
+            "claude": "<acc-4>"
+          },
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "delete-provider-s-replacement-default",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-4>",
+        "replacement": "default"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-3>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "delete-plain-account",
+      "request": {
+        "kind": "account-delete",
+        "accountId": "<acc-3>"
+      },
+      "response": {
+        "error": "계정 상태를 알 수 없어 지우지 않았어. 다시 확인한 뒤 시도해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.deleteUnknown"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "state-after-delete-all",
+      "state": {
+        "codex": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "claude": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": [
+            {
+              "name": "일반 계정",
+              "state": "unknown",
+              "available": false,
+              "login": null,
+              "usedBy": 0,
+              "authBusy": false,
+              "hasKey": null,
+              "limits": null
+            }
+          ]
+        },
+        "agy": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "grok": {
+          "state": "unknown",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "opencode": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "kiro": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "qwen": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "gemini": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "copilot": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        },
+        "cursor": {
+          "state": "missing",
+          "available": false,
+          "login": null,
+          "limits": null,
+          "accounts": []
+        }
+      }
+    },
+    {
+      "step": "state-before-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "events-after-restart",
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-3>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "state-after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-3>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null,
+                "loginState": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null,
+          "engineLoginStates": {}
+        }
+      },
+      "events": []
+    }
+  ]
+}

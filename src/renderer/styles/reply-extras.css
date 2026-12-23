@@ -1,0 +1,18 @@
+/* reply-extras styles for components below everyday chat replies in phase two. */
+.rx-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.rx-label { color: var(--text-secondary); font-size: 12px; }
+.rx-src, .rx-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-tertiary); color: var(--text-primary); font: inherit; font-size: 12px; cursor: pointer; }
+.rx-src:hover, .rx-btn:hover { background: var(--bg-hover); }
+.rx-src[hidden] { display: none; }
+.rx-src-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 12px; height: 12px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-secondary); font-size: 8px; line-height: 1; }
+.rx-src-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rx-more { height: 26px; padding: 0 4px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.rx-more:hover { color: var(--text-primary); text-decoration: underline; }
+.rx-mail { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-secondary); font-size: 13px; }
+.rx-mail-row { display: flex; gap: 8px; align-items: baseline; }
+.rx-mail-value { min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.rx-mail-body { margin-top: 2px; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
+.rx-mail-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.rx-note { color: var(--text-secondary); font-size: 12px; }
+.rx-src:focus-visible, .rx-btn:focus-visible, .rx-more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.rx-mail-full .rx-mail-body { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }

@@ -1,0 +1,514 @@
+{
+  "steps": [
+    {
+      "step": "plan",
+      "request": {
+        "kind": "restore-plan",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>"
+      },
+      "response": {
+        "ok": true,
+        "reason": null,
+        "kind": "rewind",
+        "hasTurnId": true,
+        "hash": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        },
+        "items": [
+          {
+            "path": "x.txt",
+            "group": "trash",
+            "wouldDo": null,
+            "reason": null
+          },
+          {
+            "path": "y.txt",
+            "group": "trash",
+            "wouldDo": null,
+            "reason": null
+          },
+          {
+            "path": "z.txt",
+            "group": "trash",
+            "wouldDo": null,
+            "reason": null
+          }
+        ],
+        "otherSessions": []
+      }
+    },
+    {
+      "step": "run",
+      "request": {
+        "kind": "restore-run",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>",
+        "requestId": "z4-restore-run-0001",
+        "planHash": "<계획 판 해시>",
+        "overwrite": []
+      },
+      "response": {
+        "opId": "<id-3>",
+        "kind": "rewind",
+        "stage": "writing",
+        "wrote": 0,
+        "trashed": 0,
+        "skipped": 0,
+        "unknown": null,
+        "error": null,
+        "results": [
+          {
+            "path": "x.txt",
+            "action": "trash",
+            "outcome": "pending",
+            "reason": null
+          },
+          {
+            "path": "y.txt",
+            "action": "trash",
+            "outcome": "pending",
+            "reason": null
+          },
+          {
+            "path": "z.txt",
+            "action": "trash",
+            "outcome": "pending",
+            "reason": null
+          }
+        ],
+        "pendingTrash": [
+          {
+            "folder": "<root>/work/proj",
+            "path": "x.txt"
+          },
+          {
+            "folder": "<root>/work/proj",
+            "path": "y.txt"
+          },
+          {
+            "folder": "<root>/work/proj",
+            "path": "z.txt"
+          }
+        ]
+      }
+    },
+    {
+      "step": "files-after-run",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "keep\n",
+        "x.txt": "x-original\n",
+        "y.txt": "y-original\n",
+        "z.txt": "z-original\n"
+      }
+    },
+    {
+      "step": "trash-x-changed",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "x.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "reason",
+          "trashed"
+        ],
+        "trashed": false,
+        "reason": "그사이 바뀌었어.",
+        "trash": null
+      }
+    },
+    {
+      "step": "trash-y-approved",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "y.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "trash"
+        ],
+        "trashed": null,
+        "reason": null,
+        "trash": {
+          "abs": "<root>/work/proj/y.txt",
+          "parentReal": "<root>/work/proj",
+          "devIsNumber": true,
+          "inoIsNumber": true,
+          "expect": {
+            "size": 11,
+            "kind": "file",
+            "sha256Shape": {
+              "type": "string",
+              "length": 64,
+              "hex": true
+            }
+          }
+        },
+        "expectMatchesContent": true
+      }
+    },
+    {
+      "step": "trash-z-approved",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "z.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "trash"
+        ],
+        "trashed": null,
+        "reason": null,
+        "trash": {
+          "abs": "<root>/work/proj/z.txt",
+          "parentReal": "<root>/work/proj",
+          "devIsNumber": true,
+          "inoIsNumber": true,
+          "expect": {
+            "size": 11,
+            "kind": "file",
+            "sha256Shape": {
+              "type": "string",
+              "length": 64,
+              "hex": true
+            }
+          }
+        },
+        "expectMatchesContent": true
+      }
+    },
+    {
+      "step": "trash-other-folder",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj/sub",
+          "path": "w.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "reason",
+          "trashed"
+        ],
+        "trashed": false,
+        "reason": "이 작업의 폴더가 아니야.",
+        "trash": null
+      }
+    },
+    {
+      "step": "trash-not-pending-file",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "a.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "reason",
+          "trashed"
+        ],
+        "trashed": false,
+        "reason": "이 작업이 옮기려는 파일이 아니야.",
+        "trash": null
+      }
+    },
+    {
+      "step": "trash-unknown-op",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "y.txt",
+          "restoreOp": "<id-4>"
+        }
+      },
+      "response": {
+        "keys": [
+          "reason",
+          "trashed"
+        ],
+        "trashed": false,
+        "reason": "이 되돌리기 작업은 휴지통 결과를 기다리고 있지 않아.",
+        "trash": null
+      }
+    },
+    {
+      "step": "restore-trashed",
+      "request": {
+        "kind": "restore-trashed",
+        "opId": "<id-3>",
+        "results": [
+          {
+            "path": "x.txt",
+            "trashed": false,
+            "reason": "그사이 바뀌었어."
+          },
+          {
+            "path": "y.txt",
+            "trashed": false,
+            "reason": "그사이 바뀌었습니다."
+          },
+          {
+            "path": "z.txt",
+            "trashed": true
+          }
+        ]
+      },
+      "response": {
+        "opId": "<id-3>",
+        "kind": "rewind",
+        "stage": "done",
+        "wrote": 0,
+        "trashed": 1,
+        "skipped": 2,
+        "unknown": null,
+        "error": null,
+        "results": [
+          {
+            "path": "x.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "그사이 바뀌어 옮기지 않았어."
+          },
+          {
+            "path": "y.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "휴지통으로 옮기지 못했어. 그사이 바뀌었습니다."
+          },
+          {
+            "path": "z.txt",
+            "action": "trash",
+            "outcome": "trashed",
+            "reason": null
+          }
+        ],
+        "pendingTrash": null
+      }
+    },
+    {
+      "step": "files-after-settle",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "keep\n",
+        "x.txt": "x-changed-after-run\n",
+        "y.txt": "y-original\n",
+        "z.txt": null
+      }
+    },
+    {
+      "step": "run-again-same-request",
+      "request": {
+        "kind": "restore-run",
+        "sessionId": "<id-1>",
+        "turnId": "<id-2>",
+        "requestId": "z4-restore-run-0001",
+        "planHash": "<계획 판 해시>",
+        "overwrite": []
+      },
+      "response": {
+        "opId": "<id-3>",
+        "kind": "rewind",
+        "stage": "done",
+        "wrote": 0,
+        "trashed": 1,
+        "skipped": 2,
+        "unknown": null,
+        "error": null,
+        "results": [
+          {
+            "path": "x.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "그사이 바뀌어 옮기지 않았어."
+          },
+          {
+            "path": "y.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "휴지통으로 옮기지 못했어. 그사이 바뀌었습니다."
+          },
+          {
+            "path": "z.txt",
+            "action": "trash",
+            "outcome": "trashed",
+            "reason": null
+          }
+        ],
+        "pendingTrash": null
+      }
+    },
+    {
+      "step": "restore-trashed-again",
+      "request": {
+        "kind": "restore-trashed",
+        "opId": "<id-3>",
+        "results": [
+          {
+            "path": "y.txt",
+            "trashed": true
+          }
+        ]
+      },
+      "response": {
+        "opId": "<id-3>",
+        "kind": "rewind",
+        "stage": "done",
+        "wrote": 0,
+        "trashed": 1,
+        "skipped": 2,
+        "unknown": null,
+        "error": null,
+        "results": [
+          {
+            "path": "x.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "그사이 바뀌어 옮기지 않았어."
+          },
+          {
+            "path": "y.txt",
+            "action": "trash",
+            "outcome": "skipped",
+            "reason": "휴지통으로 옮기지 못했어. 그사이 바뀌었습니다."
+          },
+          {
+            "path": "z.txt",
+            "action": "trash",
+            "outcome": "trashed",
+            "reason": null
+          }
+        ],
+        "pendingTrash": null
+      }
+    },
+    {
+      "step": "trash-after-done",
+      "request": {
+        "kind": "project-files",
+        "action": {
+          "kind": "trash",
+          "folder": "<root>/work/proj",
+          "path": "y.txt",
+          "restoreOp": "<id-3>"
+        }
+      },
+      "response": {
+        "keys": [
+          "reason",
+          "trashed"
+        ],
+        "trashed": false,
+        "reason": "이 되돌리기 작업은 휴지통 결과를 기다리고 있지 않아.",
+        "trash": null
+      }
+    },
+    {
+      "step": "snapshot-restores",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>",
+        "field": "restores"
+      },
+      "response": [
+        {
+          "id": "<id-3>",
+          "kind": "rewind",
+          "stage": "done",
+          "wrote": 0,
+          "trashed": 1,
+          "skipped": 2,
+          "unknown": 0
+        }
+      ]
+    },
+    {
+      "step": "stored-restore-ops",
+      "request": {
+        "kind": "sqlite",
+        "table": "restore_ops"
+      },
+      "response": [
+        {
+          "id": "<id-3>",
+          "requestId": "z4-restore-run-0001",
+          "rowStage": "done",
+          "kind": "rewind",
+          "stage": "done",
+          "error": null,
+          "hasBefore": true,
+          "hasAfter": true,
+          "hasLate": false,
+          "targetIsCheckpoint": true,
+          "results": [
+            {
+              "path": "x.txt",
+              "action": "trash",
+              "outcome": "skipped",
+              "reason": "그사이 바뀌어 옮기지 않았어."
+            },
+            {
+              "path": "y.txt",
+              "action": "trash",
+              "outcome": "skipped",
+              "reason": "휴지통으로 옮기지 못했어. 그사이 바뀌었습니다."
+            },
+            {
+              "path": "z.txt",
+              "action": "trash",
+              "outcome": "trashed",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "files-final",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "keep\n",
+        "x.txt": "x-changed-after-run\n",
+        "y.txt": "y-original\n",
+        "z.txt": null,
+        "zExists": false
+      }
+    }
+  ]
+}

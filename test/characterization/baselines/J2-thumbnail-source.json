@@ -1,0 +1,103 @@
+{
+  "table": [
+    {
+      "label": "png:no-flag",
+      "media": "image",
+      "size": 68,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "png:bytes-true",
+      "media": "image",
+      "size": 68,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": {
+        "length": 92,
+        "sha256": "6dfa1ec815436323"
+      },
+      "outside": null
+    },
+    {
+      "label": "png:bytes-string",
+      "media": "image",
+      "size": 68,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "png:bytes-one",
+      "media": "image",
+      "size": 68,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "text:no-flag",
+      "media": null,
+      "size": 21,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "text:bytes-true",
+      "media": null,
+      "size": 21,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "large-png:no-flag",
+      "media": "image",
+      "size": 12582913,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": null,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "large-png:bytes-true",
+      "media": "image",
+      "size": 12582913,
+      "path": true,
+      "modified": true,
+      "file": true,
+      "noBytes": true,
+      "bytes": null,
+      "outside": null
+    },
+    {
+      "label": "missing:bytes-true",
+      "error": "파일이 이동되었거나 없어졌습니다. 목록에서 빼거나 다시 선택하세요."
+    },
+    {
+      "label": "bad-target:bytes-true",
+      "error": "열 파일을 확인해 줘."
+    }
+  ]
+}

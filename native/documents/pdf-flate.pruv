@@ -1,0 +1,469 @@
+// RFC 1950 and 1951. The caller applies PDF predictors to the verified bytes.
+pub struct PdfInflated { bytes: [u8] }
+
+// Up to four bytes, low byte first. Those past the end read as zero.
+fn pdf_fl_word(data: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(data) { return 0; }
+  if at <= len(data)-4 { return load_le(data,at,4); }
+  let mut word: i64 = i64(data[at]);
+  if at < len(data)-1 { word = word+256*i64(data[at+1]); }
+  if at < len(data)-2 { word = word+65536*i64(data[at+2]); }
+  return word;
+}
+
+// Absolute bit offsets. No read can pass the end of the data.
+fn pdf_fl_bits(data: [u8], inout bit: i64, width: i64) -> i64 {
+  if bit < 16 || width < 0 || width > 15 || bit > 8*len(data)-width { return -1; }
+  if width == 0 { return 0; }
+  let word: i64 = pdf_fl_word(data,bit/8);
+  let value: i64 = (word >> (bit%8)) & ((1 << width)-1);
+  bit = bit+width;
+  return value;
+}
+
+// Nine low bits select a leaf (symbol * 16 + width) or a negative
+// reference to a pair of children. Zero denotes an unused prefix.
+fn pdf_fl_tree(widths: [u8], complete: bool, inout table: [i64]) -> bool ! alloc {
+  if len(widths) > 288 || len(table) < 512 { return false; }
+  let mut codes: [i64] = alloc(16,0);
+  let mut used: i64 = 0;
+  for i in 0..len(widths)
+    invariant len(codes) == 16 && 0 <= used && used <= i
+  {
+    let n: i64 = widths[i];
+    if n > 15 { return false; }
+    if n > 0 {
+      if codes[n] < 0 || codes[n] >= 288 { return false; }
+      codes[n] = codes[n]+1;
+      used = used+1;
+    }
+  }
+  // Only the literal and distance alphabets permit a single one-bit
+  // symbol. A literal-only block can have no distance codes at all.
+  let sparse: bool = !complete && (used == 0 || (used == 1 && codes[1] == 1));
+  let mut first: i64 = 0;
+  let mut space: i64 = 1;
+  for n in 1..16
+    invariant len(codes) == 16 && 0 <= first && first <= 32768
+    invariant 1 <= space && space <= 32768
+  {
+    let count: i64 = codes[n];
+    if count < 0 || count > 288 || space > 16384 { return false; }
+    space = space*2;
+    codes[n] = first*2;
+    first = first*2+count;
+    if first > space { return false; }
+  }
+  if first != space && !sparse { return false; }
+  for i in 0..512
+    invariant len(table) >= 512
+  { table[i] = 0; }
+  let mut free: i64 = 512;
+  for sym in 0..len(widths)
+    invariant len(codes) == 16 && len(table) >= 512
+    invariant 512 <= free && free <= len(table)
+  {
+    let width: i64 = widths[sym];
+    if width == 0 { continue; }
+    if width < 1 || width > 15 { return false; }
+    let code: i64 = codes[width];
+    if code < 0 || code >= 32768 { return false; }
+    codes[width] = code+1;
+    let leaf: i64 = sym*16+width;
+    // Huffman codes arrive most significant bit first within an LSB stream.
+    let mut slot: i64 = 0;
+    for j in 0..width
+      invariant 0 <= slot && slot <= 32767
+    {
+      if slot > 16383 { return false; }
+      slot = 2*slot+((code >> j) & 1);
+    }
+    if width <= 9 {
+      let step: i64 = 1 << width;
+      if step < 1 || step > 512 { return false; }
+      while slot < 512
+        invariant 0 <= slot && slot <= 32767 && 512 <= free && free <= len(table)
+        decreases 32768-slot
+      {
+        table[slot] = leaf;
+        slot = slot+step;
+      }
+    } else {
+      let mut node: i64 = slot & 511;
+      for k in 9..width
+        invariant 512 <= free && free <= len(table)
+        invariant len(table) >= 512 && 0 <= node && node < len(table)
+      {
+        if table[node] == 0 {
+          if free > len(table)-2 { return false; }
+          table[node] = -free;
+          table[free] = 0;
+          table[free+1] = 0;
+          free = free+2;
+        }
+        let link: i64 = table[node];
+        if link > -512 || link < 2-len(table) { return false; }
+        node = 0-link+((slot >> k) & 1);
+      }
+      table[node] = leaf;
+    }
+  }
+  return true;
+}
+
+fn pdf_fl_symbol(data: [u8], inout bit: i64, table: [i64]) -> i64 {
+  if bit < 16 || bit >= 8*len(data) || len(table) < 512 { return -1; }
+  let word: i64 = pdf_fl_word(data,bit/8) >> (bit%8);
+  let mut entry: i64 = table[word & 511];
+  for k in 9..15 {
+    if entry >= 0 { break; }
+    if entry < 2-len(table) { return -1; }
+    entry = table[0-entry+((word >> k) & 1)];
+  }
+  if entry <= 0 || entry > 4607 { return -1; }
+  let width: i64 = entry%16;
+  if width == 0 || bit > 8*len(data)-width { return -1; }
+  bit = bit+width;
+  return entry/16;
+}
+
+fn pdf_fl_dynamic(data: [u8], inout bit: i64, inout sizes: [u8]) -> i64 ! alloc {
+  if len(sizes) < 320 { return -1; }
+  let header: i64 = pdf_fl_bits(data,inout bit,14);
+  if header < 0 || header > 16383 { return -1; }
+  let literals: i64 = 257+(header & 31);
+  let distances: i64 = 1+((header >> 5) & 31);
+  let count: i64 = 4+(header >> 10);
+  if literals > 286 || count < 4 || count > 19 { return -1; }
+  let mut widths: [u8] = alloc(19,0);
+  for i in 0..count
+    invariant len(widths) == 19
+  {
+    // 16, 17, 18, 0, 8, 7, 9, 6, 10, ... , 1, 15
+    let mut index: i64 = 0;
+    if i < 3 { index = 16+i; }
+    if i >= 4 { index = if i%2 == 0 { 6+i/2 } else { 9-i/2 }; }
+    let n: i64 = pdf_fl_bits(data,inout bit,3);
+    if index < 0 || index >= 19 || n < 0 || n > 7 { return -1; }
+    widths[index] = n;
+  }
+  let mut tree: [i64] = alloc(512,0);
+  if !pdf_fl_tree(widths,true,inout tree) { return -1; }
+  // Repeats are allowed to cross the alphabet boundary.
+  let total: i64 = literals+distances;
+  if total <= 0 || total > len(sizes) { return -1; }
+  let mut p: i64 = 0;
+  while p < total
+    invariant 0 <= p && p <= total && total <= len(sizes)
+    decreases total-p
+  {
+    let sym: i64 = pdf_fl_symbol(data,inout bit,tree);
+    if sym < 0 || sym > 18 { return -1; }
+    let mut size: i64 = sym;
+    let mut run: i64 = 1;
+    if sym >= 16 {
+      let extra: i64 = if sym == 18 { 7 } else { sym-14 };
+      let value: i64 = pdf_fl_bits(data,inout bit,extra);
+      if value < 0 || value > 127 { return -1; }
+      run = if sym == 18 { 11+value } else { 3+value };
+      size = 0;
+      if sym == 16 {
+        if p == 0 { return -1; }
+        size = sizes[p-1];
+      }
+    }
+    if run <= 0 || run > total-p || size < 0 || size > 15 { return -1; }
+    for j in 0..run
+      invariant total <= len(sizes)
+    { sizes[p+j] = size; }
+    p = p+run;
+  }
+  if len(sizes) < 320 || sizes[256] == 0 { return -1; }
+  // The rest of the zero-initialised distance alphabet remains unused.
+  return literals;
+}
+
+fn pdf_fl_tables(data: [u8], inout bit: i64, fixed: bool,
+                 inout lit: [i64], inout dist: [i64]) -> bool ! alloc {
+  let mut sizes: [u8] = alloc(320,0);
+  let mut split: i64 = 288;
+  if fixed {
+    for i in 0..320
+      invariant len(sizes) == 320
+    {
+      if i < 144 { sizes[i] = 8; }
+      else if i < 256 { sizes[i] = 9; }
+      else if i < 280 { sizes[i] = 7; }
+      else if i < 288 { sizes[i] = 8; }
+      else { sizes[i] = 5; }
+    }
+  } else {
+    split = pdf_fl_dynamic(data,inout bit,inout sizes);
+  }
+  if split < 257 || split > 288 || len(sizes) < split+32 { return false; }
+  let lengths: ref [u8] = subview(sizes,0,split);
+  let distances: ref [u8] = subview(sizes,split,split+32);
+  if !pdf_fl_tree(lengths,false,inout lit) { return false; }
+  return pdf_fl_tree(distances,false,inout dist);
+}
+
+fn pdf_fl_length(data: [u8], inout bit: i64, sym: i64) -> i64 {
+  if sym < 257 || sym > 287 { return -1; }
+  // pdf.js reads the two unused codes as no bytes.
+  if sym > 285 { return 0; }
+  if sym <= 264 { return sym-254; }
+  if sym == 285 { return 258; }
+  let width: i64 = 1+(sym-265)/4;
+  let extra: i64 = pdf_fl_bits(data,inout bit,width);
+  if extra < 0 || extra > 31 { return -1; }
+  let base: i64 = (4+(sym-265)%4) << width;
+  if base < 8 || base > 224 { return -1; }
+  return 3+base+extra;
+}
+
+fn pdf_fl_distance(data: [u8], inout bit: i64, dist: [i64]) -> i64 {
+  let sym: i64 = pdf_fl_symbol(data,inout bit,dist);
+  if sym < 0 || sym > 31 { return -1; }
+  if sym > 29 { return 0; }
+  if sym <= 3 { return sym+1; }
+  let width: i64 = sym/2-1;
+  let extra: i64 = pdf_fl_bits(data,inout bit,width);
+  if extra < 0 || extra > 8191 { return -1; }
+  let base: i64 = (2+sym%2) << width;
+  if base < 4 || base > 24576 { return -1; }
+  return 1+base+extra;
+}
+
+pub fn pdf_flate(data: [u8], limit: i64) -> Option<PdfInflated> ! alloc {
+  let mut end: i64 = 0;
+  let read: Option<PdfInflated> = pdf_flate_end(data,limit,inout end);
+  if end < 0 { return None; }
+  return read;
+}
+
+// A zlib header pdf.js accepts. It reads nothing from any other stream.
+fn pdf_flate_header(data: [u8]) -> bool {
+  if len(data) < 2 { return false; }
+  return data[0]%16 == 8 && (data[1] & 32) == 0 && load_be(data,0,2)%31 == 0;
+}
+
+// Like pdf.js, ignore the checksum and anything after the final block. Data
+// that run out between blocks end the stream. end is where the final block
+// stopped, 0 when it is missing, -1 after an error inside a block, with what
+// the blocks before it hold, and -2 past the limit or when stopped.
+fn pdf_flate_end(data: [u8], limit: i64, inout end: i64) -> Option<PdfInflated> ! alloc {
+  end = 0;
+  if limit < 0 || stopped() || !pdf_flate_header(data) { return None; }
+  let cap: i64 = if limit > 1099511627776 { 1099511627776 } else { limit };
+  let size: i64 = 8*len(data);
+  let mut bit: i64 = 16;
+  let mut out: [u8] = alloc(0,0);
+  // A binary tree has fewer internal nodes than leaves. Reuse the tables
+  // across blocks and retain the fixed pair until a dynamic block replaces it.
+  let mut lit: [i64] = alloc(512+2*288,0);
+  let mut dist: [i64] = alloc(512+2*32,0);
+  let mut cached: bool = false;
+  let mut broken: bool = false;
+  // How much the finished blocks wrote.
+  let mut whole: i64 = 0;
+  while bit < size
+    invariant 16 <= bit && bit <= size
+    decreases size-bit
+  {
+    if stopped() { end = -2; return None; }
+    let start: i64 = bit;
+    let header: i64 = pdf_fl_bits(data,inout bit,3);
+    if header < 0 { break; }
+    if header > 5 || bit <= start || bit > size { broken = true; break; }
+    if header < 2 {
+      let at: i64 = (bit+7)/8;
+      if at < 0 || at > len(data)-4 { break; }
+      let n: i64 = load_le(data,at,2);
+      let check: i64 = load_le(data,at+2,2);
+      if n < 0 || n > 65535 || (check != 65535-n && (n != 0 || check != 0)) { broken = true; break; }
+      let pos: i64 = at+4;
+      let rest: i64 = len(data)-pos;
+      let count: i64 = if n > rest { rest } else { n };
+      if count < 0 || count > cap-len(out) { end = -2; return None; }
+      let raw: ref [u8] = subview(data,pos,pos+count);
+      if len(raw) > cap-len(out) { end = -2; return None; }
+      arr_append(inout out,raw,0,len(raw));
+      bit = 8*(pos+count);
+    } else {
+      let fixed: bool = header < 4;
+      if !fixed || !cached {
+        if !pdf_fl_tables(data,inout bit,fixed,inout lit,inout dist) { broken = true; break; }
+        cached = fixed;
+      }
+      if bit <= start || bit >= size { broken = true; break; }
+      let mut poll: i64 = len(out)+4096;
+      let mut ended: bool = false;
+      while bit < size
+        invariant start < bit && bit <= size
+        decreases size-bit
+      {
+        if len(out) >= poll {
+          if stopped() { end = -2; return None; }
+          poll = len(out)+4096;
+        }
+        let prev: i64 = bit;
+        let sym: i64 = pdf_fl_symbol(data,inout bit,lit);
+        if sym < 0 || bit <= prev || bit > size { break; }
+        if sym == 256 { ended = true; break; }
+        if sym < 256 {
+          if len(out) >= cap { end = -2; return None; }
+          arr_push(inout out,sym);
+        } else {
+          let n: i64 = pdf_fl_length(data,inout bit,sym);
+          if n > cap-len(out) { end = -2; return None; }
+          if n < 0 || n > 258 { break; }
+          let back: i64 = pdf_fl_distance(data,inout bit,dist);
+          if back < 0 || back > 32768 || bit <= prev || bit > size { break; }
+          if back < 1 || back > len(out) {
+            // pdf.js copies zeros from outside what was written.
+            let from: i64 = len(out)-back;
+            for i in 0..n {
+              let place: i64 = from+i;
+              let mut value: i64 = 0;
+              if back > 0 && place >= 0 && place < len(out) { value = out[place]; }
+              arr_push(inout out,value);
+            }
+            continue;
+          }
+          // The newly written bytes become history immediately, including
+          // runs with a distance of one and references across block boundaries.
+          let base: i64 = len(out);
+          for i in 0..n
+            invariant len(out) == base+i
+          {
+            let value: i64 = out[len(out)-back];
+            arr_push(inout out,value);
+          }
+        }
+      }
+      if !ended { broken = true; break; }
+    }
+    if bit <= start || bit > size { broken = true; break; }
+    whole = len(out);
+    if header%2 == 1 {
+      end = (bit+7)/8;
+      break;
+    }
+  }
+  if stopped() { end = -2; return None; }
+  if broken {
+    end = -1;
+    if whole > 0 && whole < len(out) { arr_truncate(inout out,whole); }
+    if whole <= 0 { return None; }
+  }
+  return Some::<PdfInflated>(PdfInflated { bytes: move out });
+}
+
+// EarlyChange widens a code one entry before the table needs it. The strings
+// are kept as ranges of the output: each is the previous one and a character.
+pub fn pdf_lzw(data: [u8], limit: i64, early: i64) -> Option<PdfInflated> ! alloc {
+  if limit < 0 || early < 0 || early > 1 || stopped() { return None; }
+  let cap: i64 = if limit > 1099511627776 { 1099511627776 } else { limit };
+  let mut out: [u8] = alloc(0,0);
+  let mut starts: [i64] = alloc(4096,0);
+  let mut sizes: [i64] = alloc(4096,0);
+  let mut next: i64 = 258;
+  let mut width: i64 = 9;
+  let mut from: i64 = 0;
+  let mut size: i64 = 0;
+  let mut word: i64 = 0;
+  let mut held: i64 = 0;
+  for i in 0..len(data)
+    invariant 0 <= held && held < width && 9 <= width && width <= 12
+    invariant 0 <= word && word < 4096 && 258 <= next && next <= 4096
+    invariant 0 <= from && 0 <= size && size <= len(out) && from <= len(out)-size
+    invariant len(starts) == 4096 && len(sizes) == 4096
+  {
+    if i%4096 == 0 && stopped() { return None; }
+    word = word*256+i64(data[i]);
+    held = held+8;
+    if held < width { 
+      word = word & 4095;
+      continue;
+    }
+    held = held-width;
+    let code: i64 = (word >> held) & ((1 << width)-1);
+    word = word & ((1 << held)-1);
+    if code == 257 { break; }
+    if code == 256 {
+      width = 9;
+      next = 258;
+      size = 0;
+      continue;
+    }
+    let base: i64 = len(out);
+    let mut source: i64 = from;
+    let mut count: i64 = size+1;
+    if code >= 258 && code < next && code < 4096 {
+      source = starts[code];
+      count = sizes[code];
+    }
+    if code < 256 {
+      if base >= cap { return None; }
+      arr_push(inout out,code);
+      count = 1;
+    } else {
+      // A string that is not in the table repeats the previous one.
+      if source < 0 || source >= base || count < 1 || count > cap-base { return None; }
+      for k in 0..count
+        invariant len(out) == base+k
+      {
+        let value: i64 = out[source+k];
+        arr_push(inout out,value);
+      }
+    }
+    if size > 0 && next < 4096 {
+      starts[next] = from;
+      sizes[next] = size+1;
+      next = next+1;
+      let edge: i64 = next+early;
+      if edge >= 2048 { width = 12; }
+      else if edge >= 1024 { width = 11; }
+      else if edge >= 512 { width = 10; }
+    }
+    from = base;
+    size = count;
+  }
+  if stopped() { return None; }
+  return Some::<PdfInflated>(PdfInflated { bytes: move out });
+}
+
+// A count below 128 copies that many bytes and one more, a count above it
+// repeats the next byte and 128 ends the data.
+pub fn pdf_run_length(data: [u8], limit: i64) -> Option<PdfInflated> ! alloc {
+  if limit < 0 { return None; }
+  let cap: i64 = if limit > 1099511627776 { 1099511627776 } else { limit };
+  let mut out: [u8] = alloc(0,0);
+  let mut p: i64 = 0;
+  while p < len(data)-1
+    invariant 0 <= p
+    decreases len(data)-p
+  {
+    if stopped() { return None; }
+    let n: i64 = i64(data[p]);
+    if n == 128 { break; }
+    if n < 128 {
+      let rest: i64 = len(data)-p-1;
+      let count: i64 = if n+1 > rest { rest } else { n+1 };
+      if count > cap-len(out) { return None; }
+      let raw: ref [u8] = subview(data,p+1,p+1+count);
+      if len(raw) > cap-len(out) { return None; }
+      arr_append(inout out,raw,0,len(raw));
+      p = p+1+count;
+    } else {
+      let value: i64 = data[p+1];
+      if 257-n > cap-len(out) { return None; }
+      let base: i64 = len(out);
+      for k in 0..257-n
+        invariant len(out) == base+k
+      { arr_push(inout out,value); }
+      p = p+2;
+    }
+  }
+  return Some::<PdfInflated>(PdfInflated { bytes: move out });
+}

@@ -1,0 +1,62 @@
+/* Bind --sv2-* settings colors to public theme variables without duplicating definitions.
+   theme-custom.ts sets html[data-settings-colored] only while settings colors are customized for the current brightness. Otherwise retain fixed shell defaults.
+   Target both html and body on web since matching data-theme attributes allow body declarations to override inherited values.
+   Green (--sv2-green and green-bg) indicates success such as completed updates or connections. Override only for status.success (--success) below. Preserve danger and warning colors.
+   Active switches change only with switch.on in theme-controls.css since a white action color would disappear on white cards.
+   Apply --action only to selection and emphasis (soft buttons, badges, links and selected tile checks), keeping foregrounds legible against it. */
+html[data-settings-colored],
+html[data-settings-colored] body {
+  --sv2-bg: var(--area-chat-bg);
+  --sv2-card: color-mix(in srgb, var(--text-primary) 4%, var(--area-chat-bg));
+  --sv2-line: var(--border);
+  --sv2-ink: var(--text-primary);
+  --sv2-muted: var(--text-secondary);
+  --sv2-faint: var(--text-tertiary);
+  --sv2-neutral-bg: color-mix(in srgb, var(--text-tertiary) 16%, transparent);
+  --sv2-neutral-fg: var(--text-secondary);
+  --sv2-tile-bg: var(--bg-sunken);
+  --sv2-tile-line: var(--border);
+  --sv2-btn-line: var(--border);
+  --sv2-btn-fg: var(--text-secondary);
+  /* Filled buttons use text color for fill and opaque background color for text so translucent backgrounds cannot produce matching text. */
+  --sv2-primary-bg: rgb(from var(--text-primary) r g b / 1);
+  --sv2-primary-fg: rgb(from var(--area-chat-bg) r g b / 1);
+  --sv2-notice-bg: color-mix(in srgb, var(--text-tertiary) 10%, transparent);
+  --sv2-notice-fg: var(--text-secondary);
+  --sv2-foot-bg: color-mix(in srgb, var(--text-tertiary) 6%, transparent);
+  --sv2-avatar-bg: var(--bg-sunken);
+  --sv2-crumb: var(--text-tertiary);
+  --sv2-crumb-sep: var(--text-tertiary);
+  --sv2-select-bg: var(--area-chat-bg);
+  --sv2-accent: rgb(from var(--action) r g b / 1);
+  /* Choose black or white text by action color brightness, rounding to zero or one to avoid intermediate grays. */
+  --sv2-on-accent: oklch(from var(--sv2-accent) round(nearest, clamp(0, (0.65 - l) * 1000 + 0.5, 1), 1) 0 0);
+  --sv2-soft-bg: color-mix(in srgb, var(--sv2-accent) 12%, transparent);
+  --sv2-soft-fg: color-mix(in srgb, var(--sv2-accent) 35%, var(--text-primary));
+  --sv2-soft-line: color-mix(in srgb, var(--sv2-accent) 30%, transparent);
+  --sv2-badge-bg: color-mix(in srgb, var(--sv2-accent) 12%, transparent);
+  --sv2-badge-fg: color-mix(in srgb, var(--sv2-accent) 35%, var(--text-primary));
+  --sv2-link: var(--link);
+}
+/* Selected theme tile with an action-colored circle and contrasting check. */
+html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"] { border-color: var(--sv2-accent); box-shadow: 0 0 0 1px var(--sv2-accent); }
+html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::after { background: var(--sv2-accent); }
+html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::before {
+  content: ""; position: absolute; top: 6px; right: 6px; z-index: 1; width: 16px; height: 16px; background: var(--sv2-on-accent);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+}
+/* Apply theme status.success to settings green when supplied. */
+html[style*="--success:"],
+html[style*="--success:"] body {
+  --sv2-green: var(--success);
+  --sv2-green-bg: color-mix(in srgb, var(--success) 14%, transparent);
+}
+/* White checks disappear on bright success colors. Choose black or white by success brightness. Customized settings use the action rule above. */
+html[style*="--success:"]:not([data-settings-colored]) .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::after { background: var(--sv2-green); }
+html[style*="--success:"]:not([data-settings-colored]) .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::before {
+  content: ""; position: absolute; top: 6px; right: 6px; z-index: 1; width: 16px; height: 16px;
+  background: oklch(from var(--success) round(nearest, clamp(0, (0.65 - l) * 1000 + 0.5, 1), 1) 0 0 / 1);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+}

@@ -1,0 +1,380 @@
+
+// Keep the index and archive in the same invocation. Only finished files cross N-API.
+pub struct Payload { bin: [u8], table: [u8], index: [u8], count: i64, chars: i64 }
+
+pub fn pack(take drafts: Vec<crate::chunker::Draft>) -> Payload ! alloc
+  requires len(drafts) <= 1000000
+{
+  let mut texts: Vec<String> = vec_with_capacity::<String>(usize(len(drafts)));
+  let table: crate::archive::Table = crate::archive::chunk_table(drafts);
+  let mut rows: Vec<crate::chunker::Draft> = move drafts;
+  let mut total: i64 = 0;
+  for k in 0..len(rows)
+    invariant len(texts) <= 1000000 && 0 <= total && total <= 1099511627776
+  {
+    let mut value: String = string_new();
+    match vec_at_mut::<crate::chunker::Draft>(inout rows,k) {
+      Some(item) => { value = replace(inout item.text,string_new()); }
+      None => { break; }
+    }
+    if len(texts) >= 1000000 || total+len(value) > 1099511627776 || stopped() { break; }
+    total = total + len(value);
+    texts = vec_push::<String>(move texts,move value);
+  }
+  // Build the index and release its scratch space before allocating the body batch so neither overlaps the other while the body copy is live.
+  let index: [u8] = crate::bm25::build_bytes(texts);
+  let count: i64 = len(texts);
+  // Allocate the body batch once without spare capacity from doubling because it passes directly to JS as a Buffer.
+  let mut bin: [u8] = alloc(0,0);
+  arr_reserve(inout bin,total);
+  for k in 0..len(texts) {
+    let text: ref str = vec_get::<String>(texts,k);
+    if len(bin)+len(text) > 1099511627776 { break; }
+    arr_append(inout bin,text,0,len(text));
+  }
+  let chars:i64=table.chars;
+  let bytes: str = string_into_str(move table.text);
+  return Payload { bin: move bin, table: str_into_bytes(move bytes), index: move index, count: count, chars: chars };
+}
+
+// Absolute byte offsets. The same locator applies when offset points at an
+// indirect xref stream object. marker is the exclusive limit of this revision.
+pub struct PdfXrefStart { offset: i64, marker: i64 }
+
+// In file order, without allocating gaps between object numbers.
+// With slot zero, field is the next free number or the file offset.
+// Otherwise field names the ObjStm and slot is its zero-based index plus one.
+// Keep free entries so older revisions cannot revive them.
+pub struct PdfXrefEntry { field: i64, id: u32, slot: u32, generation: u16, free: bool }
+pub struct PdfXref {
+  start: PdfXrefStart,
+  trailer: i64,
+  dictionary: i64,
+  entries: Vec<PdfXrefEntry>
+}
+
+// Use the PDF 1.7 object number limit. Never allocate by the highest number
+// or by a count from an unchecked subsection header.
+const PDF_XREF_OBJECTS: i64 = 8388608;
+
+fn pdf_xref_word(b: [u8], at: i64, word: str) -> bool {
+  if at < 0 || at > len(b)-len(word) { return false; }
+  for i in 0..len(word) {
+    if b[at+i] != word[i] { return false; }
+  }
+  return true;
+}
+
+fn pdf_xref_eol(c: i64) -> bool {
+  return c == 10 || c == 13;
+}
+
+fn pdf_xref_space(c: i64) -> bool {
+  return c == 0 || c == 9 || c == 12 || c == 32 || pdf_xref_eol(c);
+}
+
+fn pdf_xref_trim(b: [u8]) -> i64
+  ensures -1 <= result && result <= len(b)
+{
+  let mut end: i64 = len(b);
+  while end > 0 && pdf_xref_space(b[end-1])
+    invariant 0 <= end && end <= len(b)
+    decreases end
+  {
+    if end%4096 == 0 && stopped() { return -1; }
+    end = end-1;
+  }
+  return end;
+}
+
+fn pdf_xref_skip(b: [u8], at: i64, lines: bool) -> i64
+  requires 0 <= at && at <= len(b)
+  ensures result == -1 || (at <= result && result <= len(b))
+{
+  let mut p: i64 = at;
+  let mut comment: bool = false;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if pdf_xref_eol(b[p]) {
+      if !lines { break; }
+      comment = false;
+    } else if lines && b[p] == 37 {
+      comment = true;
+    } else if !comment && !pdf_xref_space(b[p]) { break; }
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return p;
+}
+
+// Consume one line ending, treating CRLF as a unit. A number or keyword
+// immediately followed by more data on the same line is not a complete line.
+fn pdf_xref_line(b: [u8], at: i64) -> i64
+  ensures result == -1 || (at < result && result <= len(b))
+{
+  if at < 0 || at >= len(b) { return -1; }
+  let p: i64 = pdf_xref_skip(b,at,false);
+  if p < 0 || p >= len(b) || !pdf_xref_eol(b[p]) { return -1; }
+  if b[p] == 13 && p+1 < len(b) && b[p+1] == 10 { return p+2; }
+  return p+1;
+}
+
+struct PdfXrefNumber { value: i64, next: i64 }
+
+// 13 decimal digits cover the entire Pruv byte array address space.
+fn pdf_xref_uint(b: [u8], at: i64) -> PdfXrefNumber {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if at < 0 || at >= len(b) { return bad; }
+  let mut p: i64 = at;
+  let mut n: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= n && n <= 9999999999999
+    decreases len(b)-p
+  {
+    let c: i64 = b[p];
+    if c < 48 || c > 57 { break; }
+    if p-at >= 13 || n > 999999999999 { return bad; }
+    n = n*10 + c - 48;
+    p = p+1;
+  }
+  if p == at { return bad; }
+  return PdfXrefNumber { value: n, next: p };
+}
+
+// The last locator wins, whatever follows it, as in pdf.js.
+pub fn pdf_startxref(bytes: [u8]) -> Option<PdfXrefStart> {
+  let mut pos: i64 = len(bytes);
+  while pos > 0
+    invariant 0 <= pos && pos <= len(bytes)
+    decreases pos
+  {
+    if pos%4096 == 0 && stopped() { return None; }
+    pos = pos-1;
+    if bytes[pos] != 115 || !pdf_xref_word(bytes,pos,"startxref") || pos > len(bytes)-9 { continue; }
+    let offset: PdfXrefNumber = pdf_xref_uint(bytes,pdf_xref_skip(bytes,pos+9,true));
+    if pos <= 0 || offset.value <= 0 || offset.value >= len(bytes) { return None; }
+    return Some(PdfXrefStart { offset: offset.value, marker: pos });
+  }
+  return None;
+}
+
+// One "offset generation n|f" row. Returns its end, or -1.
+struct PdfXrefRow { field: i64, generation: i64, free: bool, next: i64 }
+
+fn pdf_xref_row(b: [u8], at: i64) -> PdfXrefRow {
+  let bad: PdfXrefRow = PdfXrefRow { field: 0, generation: 0, free: true, next: -1 };
+  if at < 0 || at >= len(b) { return bad; }
+  let start: i64 = pdf_xref_skip(b,at,true);
+  let field: PdfXrefNumber = pdf_xref_uint(b,start);
+  if field.next <= start || field.next >= len(b) { return bad; }
+  let second: i64 = pdf_xref_skip(b,field.next,true);
+  if second <= field.next { return bad; }
+  let generation: PdfXrefNumber = pdf_xref_uint(b,second);
+  if generation.next <= second || generation.next >= len(b) { return bad; }
+  let kind: i64 = pdf_xref_skip(b,generation.next,true);
+  if kind <= generation.next || kind >= len(b) || field.value < 0 || generation.value < 0 { return bad; }
+  if b[kind] != 102 && b[kind] != 110 { return bad; }
+  if kind+1 < len(b) && !pdf_xref_space(b[kind+1]) && b[kind+1] != 37 { return bad; }
+  return PdfXrefRow { field: field.value, generation: generation.value, free: b[kind] == 102, next: kind+1 };
+}
+
+// Rows are read token by token, so any line width is accepted. The first row
+// for a number wins, a row at byte zero is null and out-of-range numbers are
+// passed over. All of this follows pdf.js.
+fn pdf_xref_rows(b: [u8], at: i64, first: i64, count: i64,
+                 inout seen: HashSet<i64>, inout entries: Vec<PdfXrefEntry>) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || first < 0 || count < 0 || count > len(b) || first > 9999999999999 { return -1; }
+  let mut p: i64 = at;
+  let mut base: i64 = first;
+  for i in 0..count
+    invariant at <= p && p <= len(b)
+    invariant 0 <= base && base <= first
+  {
+    if i%512 == 0 && stopped() { return -1; }
+    let row: PdfXrefRow = pdf_xref_row(b,p);
+    if row.next <= p || row.next > len(b) { return -1; }
+    p = row.next;
+    // Some writers number a table from 1 although its first row is object 0.
+    if i == 0 && row.free && first == 1 { base = 0; }
+    let id: i64 = base+i;
+    if id >= PDF_XREF_OBJECTS || row.field < 0 || row.generation < 0 { continue; }
+    if len(entries) >= PDF_XREF_OBJECTS || len(seen) >= PDF_XREF_OBJECTS { return -1; }
+    let fresh: bool = set_insert::<i64>(inout seen,id);
+    if !fresh { continue; }
+    // Keep a tombstone, so an older revision cannot supply a stale object.
+    let free: bool = row.free || id == 0 || row.field == 0 || row.generation > 65535;
+    let generation: i64 = if row.generation > 65535 { 65535 } else { row.generation };
+    entries = vec_push::<PdfXrefEntry>(move entries,PdfXrefEntry {
+      field: row.field, id: u32(id), slot: u32(0), generation: u16(generation), free: free
+    });
+  }
+  return p;
+}
+
+// Return a single classic section. The caller still has to decode
+// the trailer dictionary and resolve /Prev and /XRefStm before using the index.
+pub fn pdf_xref(bytes: [u8]) -> Option<PdfXref> ! alloc {
+  let Some(start) = pdf_startxref(bytes) else { return None; };
+  return pdf_xref_section(bytes,start);
+}
+
+fn pdf_xref_section(b: [u8], start: PdfXrefStart) -> Option<PdfXref> ! alloc {
+  if start.offset <= 0 || start.offset > len(b)-4 { return None; }
+  if !pdf_xref_word(b,start.offset,"xref") { return None; }
+  let mut p: i64 = start.offset+4;
+  let mut seen: HashSet<i64> = set_new::<i64>();
+  let mut entries: Vec<PdfXrefEntry> = vec_new::<PdfXrefEntry>();
+  while p < len(b)
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return None; }
+    let begin: i64 = pdf_xref_skip(b,p,true);
+    if begin < 0 || begin >= len(b) { return None; }
+    if b[begin] == 116 {
+      if begin > len(b)-7 || !pdf_xref_word(b,begin,"trailer") { return None; }
+      let dict: i64 = pdf_xref_skip(b,begin+7,true);
+      if dict < 0 || !pdf_xref_word(b,dict,"<<") { return None; }
+      let table: PdfXref = PdfXref {
+        start: PdfXrefStart { offset: start.offset, marker: start.marker },
+        trailer: begin,
+        dictionary: dict,
+        entries: move entries
+      };
+      return Some::<PdfXref>(move table);
+    }
+    let first: PdfXrefNumber = pdf_xref_uint(b,begin);
+    if first.next <= begin || first.next >= len(b) { return None; }
+    let second: i64 = pdf_xref_skip(b,first.next,true);
+    if second <= first.next { return None; }
+    let count: PdfXrefNumber = pdf_xref_uint(b,second);
+    let next: i64 = pdf_xref_rows(b,count.next,first.value,count.value,inout seen,inout entries);
+    if next <= p || next > len(b) { return None; }
+    p = next;
+  }
+  return None;
+}
+
+pub struct PdfStreamRows { entries: Vec<PdfXrefEntry> }
+
+// Unsigned big-endian fields. Even with leading zero padding, reject a
+// value that would overflow before shifting in the next byte.
+fn pdf_xref_binary(data: [u8], at: i64, width: i64) -> i64 {
+  if at < 0 || at > len(data) || width < 0 || width > len(data)-at { return -1; }
+  if width == 0 { return 0; }
+  if width == 1 { return data[at]; }
+  if width == 2 { return load_be(data,at,2); }
+  if width == 4 { return load_be(data,at,4); }
+  let mut value: i64 = 0;
+  for j in 0..width
+    invariant 0 <= value
+  {
+    if value > 36028797018963967 || (j%4096 == 4095 && stopped()) { return -1; }
+    value = 256 * value + data[at+j];
+  }
+  return value;
+}
+
+// Anything that cannot name an object is null: an unrecognised type, byte
+// zero or a number out of range. Null still masks the older revision.
+fn pdf_xref_stream_entry(id: i64, kind: i64, field: i64, last: i64) -> PdfXrefEntry
+  requires 0 <= id && id < PDF_XREF_OBJECTS
+{
+  let null: PdfXrefEntry = PdfXrefEntry { field: 0, id: u32(id), slot: u32(0), generation: u16(0), free: true };
+  if id == 0 || kind < 1 || kind > 2 || field <= 0 || last < 0 { return null; }
+  if kind == 2 {
+    // The number at this slot is checked when resolving the stream.
+    if field == id || field >= PDF_XREF_OBJECTS || last >= PDF_XREF_OBJECTS-1 { return null; }
+    return PdfXrefEntry { field: field, id: u32(id), slot: u32(last+1), generation: u16(0), free: false };
+  }
+  if last > 65535 { return null; }
+  return PdfXrefEntry { field: field, id: u32(id), slot: u32(0), generation: u16(last), free: false };
+}
+
+// The caller supplies decoded bytes. /Index pairs may come in any order and
+// overlap: the first row for a number wins, and rows past the data are absent.
+pub fn pdf_xref_stream(data: [u8], size: i64, widths: Vec<i64>, ranges: Vec<i64>) -> Option<PdfStreamRows> ! alloc {
+  if stopped() || size < 0 || len(widths) != 3 || len(ranges)%2 != 0 { return None; }
+  let w0: i64 = vec_get::<i64>(widths,0);
+  let w1: i64 = vec_get::<i64>(widths,1);
+  let w2: i64 = vec_get::<i64>(widths,2);
+  if w0 < 0 || w0 > len(data) || w1 < 0 || w1 > len(data) || w2 < 0 || w2 > len(data) { return None; }
+  let stride: i64 = w0+w1+w2;
+  if stride <= 0 { return None; }
+  let sections: i64 = if len(ranges) == 0 { 1 } else { len(ranges)/2 };
+  let mut entries: Vec<PdfXrefEntry> = vec_with_capacity::<PdfXrefEntry>(usize(len(data)/stride));
+  let mut p: i64 = 0;
+  for k in 0..sections
+    invariant 0 <= p && p <= len(data)
+  {
+    let mut first: i64 = 0;
+    let mut count: i64 = size;
+    if len(ranges) != 0 {
+      let pair: i64 = 2*k;
+      if pair < 0 || pair+1 >= len(ranges) { return None; }
+      first = vec_get::<i64>(ranges,pair);
+      count = vec_get::<i64>(ranges,pair+1);
+    }
+    if first < 0 || first > 9999999999999 || count < 0 || count > 9999999999999 || (k%512 == 0 && stopped()) { return None; }
+    for i in 0..count
+      invariant 0 <= p && p <= len(data)
+    {
+      if i%512 == 0 && stopped() { return None; }
+      if p > len(data)-stride { break; }
+      let kind: i64 = if w0 == 0 { 1 } else { pdf_xref_binary(data,p,w0) };
+      let field: i64 = pdf_xref_binary(data,p+w0,w1);
+      let last: i64 = pdf_xref_binary(data,p+w0+w1,w2);
+      p = p+stride;
+      let id: i64 = first+i;
+      if id >= PDF_XREF_OBJECTS || len(entries) >= PDF_XREF_OBJECTS { continue; }
+      entries = vec_push::<PdfXrefEntry>(move entries,pdf_xref_stream_entry(id,kind,field,last));
+    }
+  }
+  if stopped() { return None; }
+  let rows: PdfStreamRows = PdfStreamRows { entries: move entries };
+  return Some::<PdfStreamRows>(move rows);
+}
+
+// Half-open byte ranges in the decoded ObjStm, in header (slot) order.
+pub struct PdfObjectEntry { id: u32, begin: i64, end: i64 }
+pub struct PdfObjectRows { entries: Vec<PdfObjectEntry> }
+
+// The offsets may leave gaps, and a number may repeat. Only an offset that
+// runs backwards breaks the stream, as in pdf.js.
+pub fn pdf_object_stream(data: [u8], count: i64, first: i64) -> Option<PdfObjectRows> ! alloc {
+  if stopped() || count < 0 || count >= PDF_XREF_OBJECTS || count > len(data) || first < 0 || first > len(data) { return None; }
+  let mut entries: Vec<PdfObjectEntry> = vec_with_capacity::<PdfObjectEntry>(usize(count));
+  let mut p: i64 = 0;
+  let mut previous: i64 = 0;
+  let mut begin: i64 = first;
+  for i in 0..count
+    invariant 0 <= p && p <= len(data)
+    invariant first <= begin && begin <= len(data)
+    invariant 0 <= previous && previous < PDF_XREF_OBJECTS
+  {
+    if i%512 == 0 && stopped() { return None; }
+    let one: i64 = pdf_xref_skip(data,p,true);
+    let number: PdfXrefNumber = pdf_xref_uint(data,one);
+    if number.next <= one || number.next >= len(data) { return None; }
+    let two: i64 = pdf_xref_skip(data,number.next,true);
+    let offset: PdfXrefNumber = pdf_xref_uint(data,two);
+    if two <= number.next || offset.next <= two || offset.next > len(data) || offset.value < 0 { return None; }
+    let next: i64 = if offset.value > len(data)-first { len(data) } else { first+offset.value };
+    if i > 0 {
+      if next < begin || len(entries) >= PDF_XREF_OBJECTS { return None; }
+      entries = vec_push::<PdfObjectEntry>(move entries,PdfObjectEntry { id: u32(previous), begin: begin, end: next });
+    }
+    previous = if number.value > 0 && number.value < PDF_XREF_OBJECTS { number.value } else { 0 };
+    begin = next;
+    p = offset.next;
+  }
+  if stopped() || len(entries) >= PDF_XREF_OBJECTS { return None; }
+  if count > 0 {
+    entries = vec_push::<PdfObjectEntry>(move entries,PdfObjectEntry { id: u32(previous), begin: begin, end: len(data) });
+  }
+  let rows: PdfObjectRows = PdfObjectRows { entries: move entries };
+  return Some::<PdfObjectRows>(move rows);
+}

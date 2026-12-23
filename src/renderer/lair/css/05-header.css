@@ -1,0 +1,202 @@
+/* Header */
+#header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--header-height);
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+/* Above 1200px, center the logo and icons with the chat, convo-bar and
+   input while the header background spans the workspace. Repeat the
+   adjustment here because this file’s padding shorthand overrides 01-base. */
+@media (min-width: 1201px) {
+  #header { padding-inline: max(16px, calc((100% - 1200px) / 2)); }
+  /* Include docs-open to match the padding reset in 01-base
+     and keep header and body edges aligned when Docs opens. */
+  /* Disable header centering for body.pane-split too. Otherwise icons
+     stay within 1200px while 01-base lets the body and input expand. */
+  #workspace.split #header,
+  #workspace.docs-open #header,
+  body.pane-split #header { padding-inline: 16px; }
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;            /* Keep the left toggle and logo from shrinking. */
+}
+
+/* Let the session title fill only the space between groups and
+   truncate overflow. Without flex growth and a zero minimum width,
+   long titles push .header-right icons off mobile and tablet screens. */
+.header-center {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+/* In single-pane mode, show the engine badge left of the title when pane-bar is hidden. Match pane-engine-badge. */
+.shell-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-tertiary) 80%, transparent);
+  font-size: 0.65rem;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  user-select: none;
+  pointer-events: none;
+}
+.shell-engine-badge.hidden {
+  display: none;
+}
+.shell-engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--engine-unknown);
+}
+.shell-engine-name {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;            /* Keep right-side icons visible even with long titles. */
+}
+
+.logo {
+  font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: var(--text-primary);
+}
+
+.logo .ai {
+  /* Keep Claude branding separate from light-mode action blue (accent-active). */
+  color: var(--accent-claude);
+}
+
+/* With the single CLI tab (.agent-selector and .agent-tab) removed, only the connection dot stays beside the logo. */
+.channel-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.channel-dot.online { background: var(--success); }
+.channel-dot.offline { background: var(--danger); }
+
+.session-title {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;              /* Allow the flex item to shrink below its content width for ellipsis. */
+  /* Let the title use all available .header-center space without a width cap.
+     The nonshrinking .header-right protects icons, so truncate only on overflow. */
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+  transition: all 0.2s;
+}
+
+.icon-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+/* Highlight the button that opened the current panel or sidebar. */
+.icon-btn.active {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+/* Show a dot at the library icon’s top right when the current session has files. */
+.icon-btn.has-files { position: relative; }
+.icon-btn.has-files::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-active);
+}
+
+/* Give Phosphor icons in icon-btn a consistent default size without inline widths. Regular
+   Phosphor strokes are thinner with more whitespace, so 21px looks similar to 18px Lucide. */
+.icon-btn svg { width: 21px; height: 21px; }
+
+.new-chat-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 1.2rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.new-chat-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-claude);
+}
+
+.status {
+  font-size: 0.75rem;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-weight: 500;
+}
+
+.status.online {
+  background: rgba(63, 185, 80, 0.15);
+  color: var(--success);
+}
+
+.status.offline {
+  background: rgba(248, 81, 73, 0.15);
+  color: var(--danger);
+}
+

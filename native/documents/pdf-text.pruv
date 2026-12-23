@@ -1,0 +1,4619 @@
+// Preserve one more Unicode scalar than the document limit. Otherwise
+// cutting a long page first turns an over-budget chunk into a shorter
+// one that cap() would incorrectly retain. A scalar takes up to two units.
+const PDF_TEXT_WINDOW: i64 = 10000002;
+
+// Keep PDF numbers in millionths and pen positions in billionths of a point.
+// Thus a width in thousandths of an em times the size is a pen displacement.
+fn pdf_txt_number(b: [u8], at: i64) -> PdfXrefNumber {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: 0, next: -1 };
+  if at < 0 || at >= len(b) { return bad; }
+  let negative: bool = b[at] == 45;
+  let mut p: i64 = if negative || b[at] == 43 { at+1 } else { at };
+  let mut value: i64 = 0;
+  let mut digit: bool = false;
+  let mut point: bool = false;
+  let mut scale: i64 = 1000000;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= scale && scale <= 1000000
+    invariant 0 <= value && value <= 1000000000000
+    decreases len(b)-p
+  {
+    let c: i64 = b[p];
+    if c == 46 && !point {
+      point = true;
+    } else if c >= 48 && c <= 57 {
+      digit = true;
+      if point {
+        scale = scale/10;
+        if scale == 0 && c != 48 { return bad; }
+        value = value+(c-48)*scale;
+      } else {
+        value = value*10+(c-48)*1000000;
+      }
+      if value > 1000000000000 { return bad; }
+    } else { break; }
+    if p-at >= 63 { return bad; }
+    p = p+1;
+  }
+  if !digit || !pdf_dict_boundary(b,p) { return bad; }
+  let n: i64 = if negative { 0-value } else { value };
+  return PdfXrefNumber { value: n, next: p };
+}
+
+// No replacement glyphs. In particular, the PDF font's bytes are neither
+// UTF-8 nor the PDFDocEncoding used by metadata.
+fn pdf_txt_code(c: i64, winansi: bool) -> i64 {
+  if c >= 32 && c <= 126 {
+    if !winansi && c == 39 { return 8217; }
+    if !winansi && c == 96 { return 8216; }
+    return c;
+  }
+  if winansi {
+    if c == 173 { return 45; }
+    if c >= 160 && c <= 255 { return c; }
+    return match c {
+      128 => 8364, 130 => 8218, 131 => 402, 132 => 8222, 133 => 8230,
+      134 => 8224, 135 => 8225, 136 => 710, 137 => 8240, 138 => 352,
+      139 => 8249, 140 => 338, 142 => 381, 145 => 8216, 146 => 8217,
+      147 => 8220, 148 => 8221, 149 => 8226, 150 => 8211, 151 => 8212,
+      152 => 732, 153 => 8482, 154 => 353, 155 => 8250, 156 => 339,
+      158 => 382, 159 => 376, _ => -1
+    };
+  }
+  return match c {
+    161 => 161, 162 => 162, 163 => 163, 164 => 8260, 165 => 165,
+    166 => 402, 167 => 167, 168 => 164, 169 => 39, 170 => 8220,
+    171 => 171, 172 => 8249, 173 => 8250, 174 => 64257, 175 => 64258,
+    177 => 8211, 178 => 8224, 179 => 8225, 180 => 183, 182 => 182,
+    183 => 8226, 184 => 8218, 185 => 8222, 186 => 8221, 187 => 187,
+    188 => 8230, 189 => 8240, 191 => 191, 193 => 96, 194 => 180,
+    195 => 710, 196 => 732, 197 => 175, 198 => 728, 199 => 729,
+    200 => 168, 202 => 730, 203 => 184, 205 => 733, 206 => 731,
+    207 => 711, 208 => 8212, 225 => 198, 227 => 170, 232 => 321,
+    233 => 216, 234 => 338, 235 => 186, 241 => 230, 245 => 305,
+    248 => 322, 249 => 248, 250 => 339, 251 => 223, _ => -1
+  };
+}
+
+// Helvetica advances, in thousandths of an em, keyed by decoded glyph.
+fn pdf_txt_width(cp: i64) -> i64 {
+  if cp <= 126 {
+    return match cp {
+      32 => 278, 33 => 278, 34 => 355, 35..=36 => 556, 37 => 889,
+      38 => 667, 39 => 191, 40..=41 => 333, 42 => 389, 43 => 584,
+      44 => 278, 45 => 333, 46..=47 => 278, 48..=57 => 556,
+      58..=59 => 278, 60..=62 => 584, 63 => 556, 64 => 1015,
+      65..=66 => 667, 67..=68 => 722, 69 => 667, 70 => 611, 71 => 778,
+      72 => 722, 73 => 278, 74 => 500, 75 => 667, 76 => 556, 77 => 833,
+      78 => 722, 79 => 778, 80 => 667, 81 => 778, 82 => 722, 83 => 667,
+      84 => 611, 85 => 722, 86 => 667, 87 => 944, 88..=89 => 667, 90 => 611,
+      91..=93 => 278, 94 => 469, 95 => 556, 96 => 333,
+      97..=98 => 556, 99 => 500, 100..=101 => 556, 102 => 278,
+      103..=104 => 556, 105..=106 => 222, 107 => 500, 108 => 222,
+      109 => 833, 110..=113 => 556, 114 => 333, 115 => 500, 116 => 278,
+      117 => 556, 118 => 500, 119 => 722, 120..=122 => 500,
+      123 => 334, 124 => 260, 125 => 334, 126 => 584, _ => -1
+    };
+  }
+  return match cp {
+    160 => 278, 161 => 333, 162..=165 => 556, 166 => 260, 167 => 556,
+    168 => 333, 169 => 737, 170 => 370, 171 => 556, 172 => 584,
+    173 => 333, 174 => 737, 175 => 333, 176 => 400, 177 => 584,
+    178..=179 => 333, 180 => 333, 181 => 556, 182 => 537, 183 => 278,
+    184..=185 => 333, 186 => 365, 187 => 556, 188..=190 => 834, 191 => 611,
+    192..=197 => 667, 198 => 1000, 199 => 722, 200..=203 => 667,
+    204..=207 => 278, 208 => 722, 209 => 722, 210..=214 => 778, 215 => 584,
+    216 => 778, 217..=220 => 722, 221..=222 => 667, 223 => 611,
+    224..=229 => 556, 230 => 889, 231 => 500, 232..=235 => 556,
+    236..=239 => 278, 240..=246 => 556, 247 => 584, 248 => 611,
+    249..=252 => 556, 253 => 500, 254 => 556, 255 => 500,
+    305 => 278, 321 => 556, 322 => 222, 338 => 1000, 339 => 944,
+    352 => 667, 353 => 500, 376 => 667, 381 => 611, 382 => 500, 402 => 556,
+    710..=711 => 333, 728..=733 => 333, 8211 => 556, 8212 => 1000,
+    8216..=8218 => 222, 8220..=8222 => 333, 8224..=8225 => 556,
+    8226 => 350, 8230 => 1000, 8240 => 1000, 8249..=8250 => 333,
+    8260 => 167, 8364 => 556, 8482 => 1000, 64257..=64258 => 500,
+    _ => -1
+  };
+}
+
+// rise is the Ts text rise in text units (1e-6).
+struct PdfTxtStyle { size: i64, word: i64, letter: i64, face: i64, font_name: i64, rise: i64 }
+
+// One pdf.js text content item and the two last characters it keeps.
+// Positions are absolute page units, widths text units (1e-9). thr is the
+// font size the spacing thresholds use, adv the text advance scale and
+// height_b the item height. cur_size and cur_face stand for currentTextState.
+struct PdfTxtItem {
+  init: bool, has_prev: bool, prev_x: i64, prev_y: i64, prev_rise: i64, sp_old: bool, sp_new: bool,
+  width_t: i64, total_s: i64, thr: i64, adv: i64, height_b: i64, cur_size: i64, cur_face: i64
+}
+
+fn pdf_txt_item() -> PdfTxtItem {
+  return PdfTxtItem {
+    init: false, has_prev: false, prev_x: 0, prev_y: 0, prev_rise: 0, sp_old: true, sp_new: true,
+    width_t: 0, total_s: 0, thr: 0, adv: 1, height_b: 0, cur_size: 0, cur_face: -1
+  };
+}
+
+fn pdf_txt_item_copy(i: PdfTxtItem) -> PdfTxtItem {
+  return PdfTxtItem {
+    init: i.init, has_prev: i.has_prev, prev_x: i.prev_x, prev_y: i.prev_y, prev_rise: i.prev_rise,
+    sp_old: i.sp_old, sp_new: i.sp_new,
+    width_t: i.width_t, total_s: i.total_s, thr: i.thr, adv: i.adv, height_b: i.height_b,
+    cur_size: i.cur_size, cur_face: i.cur_face
+  };
+}
+
+// Spacing of one show operator in page units: Tc, Tw and the scaled size.
+struct PdfTxtShow { letter: i64, word: i64, sm: i64 }
+
+// A decoded code: its first scalar, where the rest are (Adobe table when
+// pos < 0, else the ToUnicode values) and its advance in thousandths.
+struct PdfTxtGlyph { cp: i64, pos: i64, start: i64, count: i64, width: i64 }
+
+fn pdf_txt_clamp(v: i64, limit: i64) -> i64
+  requires 0 <= limit && limit <= 4000000000000000000
+  ensures 0-limit <= result && result <= limit
+{
+  if v > limit { return limit; }
+  if v < 0-limit { return 0-limit; }
+  return v;
+}
+
+// a+b held within limit; operands past 4e18 saturate first.
+fn pdf_txt_sum(a: i64, b: i64, limit: i64) -> i64
+  requires 0 <= limit && limit <= 4000000000000000000
+  ensures 0-limit <= result && result <= limit
+{
+  let x: i64 = pdf_txt_clamp(a,4000000000000000000);
+  let y: i64 = pdf_txt_clamp(b,4000000000000000000);
+  return pdf_txt_clamp(x+y,limit);
+}
+
+// JavaScript \s, which pdf.js tests on the first scalar of a glyph.
+fn pdf_txt_space(cp: i64) -> bool {
+  return match cp {
+    9..=13 => true, 32 => true, 160 => true, 5760 => true, 8192..=8202 => true,
+    8232 => true, 8233 => true, 8239 => true, 8287 => true, 12288 => true, 65279 => true,
+    _ => false
+  };
+}
+
+// A character code as one UTF-16 unit.
+fn pdf_code_unit(c: i64) -> i64 {
+  let unit: i64 = c & 65535;
+  return if unit >= 55296 && unit <= 57343 { 65533 } else { unit };
+}
+
+fn pdf_txt_decode(adobe: [u8], c: i64, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics) -> Option<PdfTxtGlyph> {
+  let mut cp: i64 = -1;
+  let mut start: i64 = 0;
+  let mut count: i64 = 1;
+  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) } else { c };
+  if cid < 0 { return None; }
+  let mut pos: i64 = -1;
+  if c > 65535 {
+    pos = pdf_wide_get(cmap.wide,c);
+  } else if len(cmap.index) != 0 { pos = pdf_glyph_get(cmap.index,c); }
+  // Without any ToUnicode, a collection font reads its CID through Adobe.
+  let table: i64 = if len(cmap.values) > 0 { -1 } else if font.encoding >= 34 { font.encoding } else { metrics.collection };
+  if pos < 0 && table >= 34 && (cid > 0 || font.encoding < 34) {
+    cp = pdf_adobe_scalar(adobe,table,cid);
+    if cp >= 2147483648 {
+      let at: i64 = cp-2147483648;
+      if at < 0 || at > len(adobe)-8 { return None; }
+      count = load_le(adobe,at,4);
+      start = at+4;
+      if count < 1 || count > 64 || 4*count > len(adobe)-start { return None; }
+      cp = load_le(adobe,start,4);
+    }
+    if cp <= 0 { cp = pdf_code_unit(c); }
+  } else if pos < 0 && font.bytes != 1 {
+    // A code no map knows stands for itself.
+    cp = pdf_code_unit(c);
+  } else if pos < 0 {
+    // pdf.js fills codes a partial ToUnicode leaves out from the encoding
+    // when the font has one, else from the code itself.
+    cp = if len(cmap.index) > 0 && !font.has_encoding { c } else { pdf_simple_char(c,font) };
+    if cp < 0 { cp = c; }
+  } else {
+    if pos >= len(cmap.values) { return None; }
+    count = vec_get::<i64>(cmap.values,pos);
+    start = pos+1;
+    if count < 1 || count > len(cmap.values)-start { return None; }
+    cp = vec_get::<i64>(cmap.values,start);
+  }
+  let mut width: i64 = metrics.default_width;
+  if width == -1 {
+    width = pdf_simple_width(c,font);
+  } else if width >= 0 {
+    let w: i64 = pdf_glyph_get(metrics.widths,cid);
+    if w >= 0 { width = w; }
+  }
+  // A Type1 font without a program shows a code its encoding leaves
+  // unnamed as a space, with the space width when it has none.
+  if font.missing_file && font.bytes == 1 && c >= 0 && c <= 255 && font.base >= 0 &&
+     (c >= len(font.differences) || font.differences[c] == 0) && pdf_base_char(c,font.base) < 0 {
+    cp = 32;
+    count = 1;
+    pos = -1;
+    if width == 0 { width = font.space_width; }
+  }
+  return Some(PdfTxtGlyph { cp: cp, pos: pos, start: start, count: count, width: width });
+}
+
+// Scalar i (from 1) of a glyph, or -1.
+fn pdf_txt_at(adobe: [u8], cmap: PdfCMap, g: PdfTxtGlyph, i: i64) -> i64 {
+  if g.pos < 0 {
+    if i < 1 || i > 63 || g.start < 0 || g.start > len(adobe)-4-4*i { return -1; }
+    return load_le(adobe,g.start+4*i,4);
+  }
+  if i < 1 || g.start < 0 || g.start >= len(cmap.values) || i >= len(cmap.values)-g.start { return -1; }
+  return vec_get::<i64>(cmap.values,g.start+i);
+}
+
+// Append one scalar. Stop at the budget, counting UTF-16 units.
+fn pdf_txt_put(cp: i64, inout s: PdfTxtPage) -> bool ! alloc {
+  if s.truncated { return true; }
+  if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { return false; }
+  let n: i64 = if cp > 65535 { 2 } else { 1 };
+  let chars: i64 = s.chars;
+  if chars < 0 || chars > PDF_TEXT_WINDOW || len(s.text) > 3*PDF_TEXT_WINDOW { return false; }
+  if chars+n > s.budget || chars+n > PDF_TEXT_WINDOW {
+    s.truncated = true;
+    return true;
+  }
+  s.text = string_push_char(move s.text,cp);
+  s.chars = chars+n;
+  return true;
+}
+
+// pdf.js normalizeUnicode on one scalar.
+fn pdf_txt_put_norm(cp: i64, inout s: PdfTxtPage) -> bool ! alloc {
+  let k: i64 = pdf_txt_norm(cp);
+  if k < 0 { return pdf_txt_put(cp,inout s); }
+  let start: i64 = k/64;
+  let count: i64 = k%64;
+  for i in 0..count {
+    if !pdf_txt_put(pdf_txt_norm_at(start+i),inout s) { return false; }
+  }
+  return true;
+}
+
+fn pdf_txt_reset(inout t: PdfTxtItem) -> () {
+  t.sp_old = true;
+  t.sp_new = true;
+}
+
+// pdf.js saveLastChar: whether a pending space goes before this character.
+fn pdf_txt_last(space: bool, inout t: PdfTxtItem) -> bool {
+  let ret: bool = !t.sp_old && t.sp_new;
+  t.sp_old = t.sp_new;
+  t.sp_new = space;
+  return ret;
+}
+
+fn pdf_txt_flush(inout t: PdfTxtItem) -> () {
+  if !t.init { return; }
+  let w: i64 = pdf_txt_clamp(t.width_t,100000000000000);
+  let a: i64 = if t.adv < 1 || t.adv > 10000 { 1 } else { t.adv };
+  t.total_s = pdf_txt_clamp(pdf_txt_clamp(t.total_s,1000000000000000000)+w*a,1000000000000000000);
+  t.init = false;
+}
+
+// pdf.js updateAdvanceScale, after Tm.
+fn pdf_txt_advance_scale(inout s: PdfTxtPage) -> () {
+  if !s.item.init || s.item.adv == s.scale { return; }
+  pdf_txt_flush(inout s.item);
+  s.item.init = true;
+  s.item.width_t = 0;
+  s.item.adv = s.scale;
+}
+
+fn pdf_txt_ensure(inout s: PdfTxtPage) -> () {
+  if s.item.init { return; }
+  s.item.width_t = 0;
+  s.item.total_s = 0;
+  let size: i64 = s.style.size;
+  let scale: i64 = s.scale;
+  // Out of range fails the next comparison, as other unbounded values do.
+  s.item.height_b = if size >= 0 && size <= 10000000000 && scale >= 1 && scale <= 10000 { size*1000*scale } else { -1 };
+  s.item.adv = s.scale;
+  s.item.thr = s.style.size;
+  s.item.init = true;
+}
+
+fn pdf_txt_eol(inout s: PdfTxtPage) -> bool ! alloc {
+  pdf_txt_reset(inout s.item);
+  pdf_txt_flush(inout s.item);
+  return pdf_txt_put(10,inout s);
+}
+
+// The start of pdf.js buildTextContentItem: a new font or size ends the item.
+fn pdf_txt_current(inout s: PdfTxtPage) -> () {
+  if s.style.size != s.item.cur_size || s.style.face != s.item.cur_face {
+    pdf_txt_flush(inout s.item);
+    s.item.cur_size = s.style.size;
+    s.item.cur_face = s.style.face;
+  }
+}
+
+// A Ts rise in page units under the text scale. Ts accepts at most
+// 5e10, so a difference of two rises stays within the bound.
+fn pdf_txt_rise(rise: i64, scale: i64) -> i64
+  ensures -1000000000000000000 <= result && result <= 1000000000000000000
+{
+  if rise == 0 || scale <= 0 || scale > 10000 || rise < -100000000000 || rise > 100000000000 { return 0; }
+  return rise*scale*1000;
+}
+
+// pdf.js compareWithLastPosition for horizontal text: 1 to show the
+// glyph, 0 when it lies outside the crop box, -1 on error.
+fn pdf_txt_compare(g_text: i64, inout s: PdfTxtPage) -> i64 ! alloc {
+  if s.x < -1000000000000000000 || s.x > 1000000000000000000 ||
+     s.y < -1000000000000000000 || s.y > 1000000000000000000 ||
+     s.ox < 0 || s.ox > 1000000000000000 || s.oy < 0 || s.oy > 1000000000000000 ||
+     g_text < 0 || g_text > 100000000000000000 { return -1; }
+  let rise: i64 = s.style.rise;
+  let ax: i64 = s.x+s.ox;
+  let ay: i64 = s.y+s.oy+pdf_txt_rise(rise,s.scale);
+  if ax+g_text < s.left || ax > s.right || ay < s.bottom || ay > s.top { return 0; }
+  if !s.item.has_prev { return 1; }
+  let px: i64 = s.item.prev_x;
+  let py: i64 = s.item.prev_y;
+  if px == ax && py == ay { return 1; }
+  let adv: i64 = s.item.adv;
+  let thr: i64 = s.item.thr;
+  let height: i64 = s.item.height_b;
+  if adv < 1 || adv > 10000 || thr < 0 || thr > 10000000000 || height < 0 || height > 100000000000000000 ||
+     px < -2000000000000000000 || px > 2000000000000000000 ||
+     py < -2000000000000000000 || py > 2000000000000000000 { return -1; }
+  let dx: i64 = ax-px;
+  let dy: i64 = ay-py;
+  let ady: i64 = if dy < 0 { 0-dy } else { dy };
+  // The line test ignores a change of Ts, as pdf.js advanceYCorrected.
+  let prev_rise: i64 = s.item.prev_rise;
+  if prev_rise < -50000000000 || prev_rise > 50000000000 || rise < -50000000000 || rise > 50000000000 { return -1; }
+  let cy: i64 = dy-pdf_txt_rise(rise-prev_rise,s.scale);
+  let acy: i64 = if cy < 0 { 0-cy } else { cy };
+  let w: i64 = s.item.width_t;
+  let total: i64 = s.item.total_s;
+  let orient: i64 = if w > 0 { 1 } else if w < 0 { -1 } else if total > 0 { 1 } else if total < 0 { -1 } else { 0 };
+  // Thresholds in em thousandths of the font size, times the advance scale.
+  let unit: i64 = orient*thr*adv;
+  let big: bool = ady > 100000000000000000;
+  if dx < -200*unit {
+    if big || 2*ady > height { return if pdf_txt_eol(inout s) { 1 } else { -1 }; }
+    pdf_txt_reset(inout s.item);
+    pdf_txt_flush(inout s.item);
+    return 1;
+  }
+  if acy > 100000000000000000 || acy > height { return if pdf_txt_eol(inout s) { 1 } else { -1 }; }
+  let advance: i64 = dx/adv;
+  if dx <= 30*unit { pdf_txt_reset(inout s.item); }
+  if dx <= 102*unit {
+    if !s.item.sp_old && s.item.sp_new {
+      pdf_txt_reset(inout s.item);
+      pdf_txt_flush(inout s.item);
+      if !pdf_txt_put(32,inout s) { return -1; }
+    } else {
+      s.item.width_t = pdf_txt_sum(s.item.width_t,advance,100000000000000);
+    }
+  } else if 102*unit <= dx && dx <= 600*unit {
+    // addFakeSpaces within the flow adds one space, to the item if open.
+    pdf_txt_reset(inout s.item);
+    if !pdf_txt_put(32,inout s) { return -1; }
+    if s.item.init { s.item.width_t = pdf_txt_sum(s.item.width_t,advance,100000000000000); }
+  } else {
+    pdf_txt_flush(inout s.item);
+    pdf_txt_reset(inout s.item);
+    if !pdf_txt_put(32,inout s) { return -1; }
+  }
+  if big || 4*ady > height { pdf_txt_flush(inout s.item); }
+  return 1;
+}
+
+// One glyph of pdf.js buildTextContentItem. extra is the TJ adjustment
+// in page units, nonzero only on the last glyph before a number.
+fn pdf_txt_glyph(adobe: [u8], c: i64, extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+  if s.truncated { return true; }
+  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,metrics) else { return false; };
+  pdf_txt_current(inout s);
+  let size: i64 = s.style.size;
+  if g.width < 0 || g.width > 1000000 || size <= 0 || size > 10000000000 || k.sm <= 0 || k.sm > 10000000000 ||
+     extra < -100000000000000000 || extra > 100000000000000000 ||
+     k.letter < -1000000000000000000 || k.letter > 1000000000000000000 ||
+     k.word < -1000000000000000000 || k.word > 1000000000000000000 ||
+     s.x < -1000000000000000000 || s.x > 1000000000000000000 { return false; }
+  // pdf.js getCharUnicodeCategory on the unnormalized text.
+  let space: bool = pdf_txt_space(g.cp);
+  let mut mark: bool = pdf_txt_mn(g.cp);
+  let mut tail: i64 = g.cp;
+  for i in 1..g.count {
+    let v: i64 = pdf_txt_at(adobe,cmap,g,i);
+    if v < 0 { return false; }
+    if pdf_txt_mn(v) { mark = true; }
+    tail = v;
+  }
+  if !space && !mark && pdf_txt_cf(tail) { return true; }
+  let mut g_text: i64 = g.width*size;
+  let mut g_page: i64 = g.width*k.sm;
+  let mut spacing: i64 = k.letter+extra;
+  if c == 32 { spacing = spacing+k.word; }
+  if space {
+    s.x = pdf_txt_sum(s.x,spacing+g_page,1000000000000000000);
+    let _spaced: bool = pdf_txt_last(true,inout s.item);
+    return true;
+  }
+  if !mark {
+    let shown: i64 = pdf_txt_compare(g_text,inout s);
+    if shown < 0 { return false; }
+    if shown == 0 {
+      s.x = pdf_txt_sum(s.x,g_page,1000000000000000000);
+      return true;
+    }
+  }
+  pdf_txt_ensure(inout s);
+  if mark {
+    g_text = 0;
+    g_page = 0;
+  }
+  s.x = pdf_txt_sum(s.x,g_page,1000000000000000000);
+  s.item.width_t = pdf_txt_sum(s.item.width_t,g_text,100000000000000);
+  if g_page != 0 {
+    s.item.prev_x = pdf_txt_sum(s.x,s.ox,2000000000000000000);
+    let base_y: i64 = pdf_txt_sum(s.y,s.oy,2000000000000000000);
+    s.item.prev_y = pdf_txt_sum(base_y,pdf_txt_rise(s.style.rise,s.scale),2000000000000000000);
+    s.item.prev_rise = s.style.rise;
+    s.item.has_prev = true;
+  }
+  if pdf_txt_last(false,inout s.item) {
+    if !pdf_txt_put(32,inout s) { return false; }
+  }
+  if !pdf_txt_put_norm(g.cp,inout s) { return false; }
+  for i in 1..g.count {
+    if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s) { return false; }
+  }
+  if spacing != 0 { s.x = pdf_txt_sum(s.x,spacing,1000000000000000000); }
+  return true;
+}
+
+// The end of a buildTextContentItem call: the buffered last code takes
+// extra, or with no characters the pen moves by Tc and extra alone.
+fn pdf_txt_build_end(adobe: [u8], extra: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+  if s.truncated {
+    s.pend = -1;
+    return true;
+  }
+  if s.pend >= 0 {
+    let c: i64 = s.pend;
+    s.pend = -1;
+    return pdf_txt_glyph(adobe,c,extra,k,font,cmap,metrics,inout s);
+  }
+  pdf_txt_current(inout s);
+  if s.x < -1000000000000000000 || s.x > 1000000000000000000 ||
+     k.letter < -1000000000000000000 || k.letter > 1000000000000000000 ||
+     extra < -100000000000000000 || extra > 100000000000000000 { return false; }
+  let spacing: i64 = k.letter+extra;
+  if spacing != 0 { s.x = pdf_txt_sum(s.x,spacing,1000000000000000000); }
+  return true;
+}
+
+// A negative value with a valid next position denotes a line continuation.
+fn pdf_txt_escape(b: [u8], at: i64) -> PdfXrefNumber {
+  if at < 0 || at >= len(b) { return PdfXrefNumber { value: -1, next: -1 }; }
+  let c: i64 = b[at];
+  let mut p: i64 = at+1;
+  if pdf_xref_eol(c) {
+    if c == 13 && p < len(b) && b[p] == 10 { p = p+1; }
+    return PdfXrefNumber { value: -1, next: p };
+  }
+  if c >= 48 && c <= 55 {
+    let mut oct: i64 = c-48;
+    while p < len(b) && p-at < 3
+      invariant at < p && p <= len(b)
+      invariant 0 <= oct && oct <= 255
+      decreases len(b)-p
+    {
+      let d: i64 = b[p];
+      if d < 48 || d > 55 { break; }
+      oct = (oct*8+d-48)%256;
+      p = p+1;
+    }
+    return PdfXrefNumber { value: oct, next: p };
+  }
+  // The named control escapes denote byte codes, not text positioning.
+  // Unmapped controls fail the same font check as raw and hex bytes.
+  let code: i64 = match c {
+    110 => 10, 114 => 13, 116 => 9, 98 => 8, 102 => 12, _ => c
+  };
+  return PdfXrefNumber { value: code, next: p };
+}
+
+
+// pdf.js applies the TJ adjustment to the last glyph of the strings
+// before it, so each code waits in s.pend until the next one or the end.
+fn pdf_txt_code_at(adobe: [u8], c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> bool ! alloc {
+  if s.pend >= 0 {
+    let prev: i64 = s.pend;
+    s.pend = -1;
+    if !pdf_txt_glyph(adobe,prev,0,k,font,cmap,metrics,inout s) { return false; }
+  }
+  s.pend = c;
+  return true;
+}
+
+// TJ subtracts thousandths of the current em, scaled to the page.
+fn pdf_txt_extra(n: i64, sm: i64) -> i64 {
+  if n < -1000000000000 || n > 1000000000000 || sm <= 0 || sm > 10000000000 { return 0-9000000000000000000; }
+  let units: i64 = n/1000000;
+  let fraction: i64 = n%1000000;
+  return 0-(units*sm+fraction*sm/1000000);
+}
+
+// pdf_txt_glyph with extra 0 for the common case: a one-byte code that
+// decodes to one ASCII scalar, shown on the current item and line within
+// 0.03 em of the previous glyph or one word gap after it. 1 when done, 0 to leave the code to
+// pdf_txt_glyph with s unchanged, -1 on error.
+fn pdf_txt_quick(c: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
+  if c < 0 || c > 255 || font.bytes != 1 || font.encoding >= 34 || font.missing_file || s.truncated ||
+     s.style.size != s.item.cur_size || s.style.face != s.item.cur_face ||
+     s.style.rise != 0 || s.item.prev_rise != 0 { return 0; }
+  let mut cp: i64 = -1;
+  let mut pos: i64 = -1;
+  if len(cmap.index) != 0 { pos = pdf_glyph_get(cmap.index,c); }
+  if pos >= 0 {
+    if pos >= len(cmap.values)-1 || vec_get::<i64>(cmap.values,pos) != 1 { return 0; }
+    cp = vec_get::<i64>(cmap.values,pos+1);
+  } else {
+    if len(cmap.values) == 0 && metrics.collection >= 34 { return 0; }
+    cp = if len(cmap.index) > 0 && !font.has_encoding { c } else { pdf_simple_char(c,font) };
+    if cp < 0 { cp = c; }
+  }
+  if cp < 32 || cp > 126 { return 0; }
+  let mut width: i64 = metrics.default_width;
+  if width == -1 {
+    width = pdf_simple_width(c,font);
+  } else if width >= 0 {
+    let w: i64 = pdf_glyph_get(metrics.widths,c);
+    if w >= 0 { width = w; }
+  }
+  // The bounds below keep every sum inside the limits pdf_txt_glyph clamps
+  // to, so plain arithmetic gives the same values. Anything wider falls
+  // back to pdf_txt_glyph.
+  let size: i64 = s.style.size;
+  let x: i64 = s.x;
+  if width < 0 || width > 1000000 || size <= 0 || size > 10000000000 || k.sm <= 0 || k.sm > 10000000000 ||
+     k.letter < -100000000000000000 || k.letter > 100000000000000000 ||
+     k.word < -100000000000000000 || k.word > 100000000000000000 ||
+     x < -700000000000000000 || x > 700000000000000000 { return 0; }
+  let g_page: i64 = width*k.sm;
+  let spacing: i64 = if c == 32 { k.letter+k.word } else { k.letter };
+  if cp == 32 {
+    s.x = x+spacing+g_page;
+    let _spaced: bool = pdf_txt_last(true,inout s.item);
+    return 1;
+  }
+  // pdf_txt_compare returning 1 without a break, a space or a flush.
+  if s.y < -1000000000000000000 || s.y > 1000000000000000000 ||
+     s.ox < 0 || s.ox > 1000000000000000 || s.oy < 0 || s.oy > 1000000000000000 { return 0; }
+  let g_text: i64 = width*size;
+  let ox: i64 = s.ox;
+  let ax: i64 = x+ox;
+  let ay: i64 = s.y+s.oy;
+  let w: i64 = s.item.width_t;
+  if ax+g_text < s.left || ax > s.right || ay < s.bottom || ay > s.top || g_text > 1000000000000 ||
+     w < -90000000000000 || w > 90000000000000 ||
+     !s.item.has_prev || !s.item.init || s.item.prev_y != ay { return 0; }
+  let px: i64 = s.item.prev_x;
+  let mut wt: i64 = w;
+  if px != ax {
+    let adv: i64 = s.item.adv;
+    let thr: i64 = s.item.thr;
+    let height: i64 = s.item.height_b;
+    if adv < 1 || adv > 10000 || thr < 0 || thr > 10000000000 || height < 0 || height > 100000000000000000 ||
+       px < -2000000000000000000 || px > 2000000000000000000 { return 0; }
+    let dx: i64 = ax-px;
+    let total: i64 = s.item.total_s;
+    let orient: i64 = if w > 0 { 1 } else if w < 0 { -1 } else if total > 0 { 1 } else if total < 0 { -1 } else { 0 };
+    let unit: i64 = orient*thr*adv;
+    if unit <= 0 || dx < -200*unit || dx > 600*unit || (dx > 30*unit && dx <= 102*unit) { return 0; }
+    pdf_txt_reset(inout s.item);
+    // A word gap within the flow adds one space, as in pdf_txt_compare.
+    if dx > 102*unit {
+      if !pdf_txt_put(32,inout s) { return -1; }
+    }
+    wt = w+dx/adv;
+  }
+  // prev_y already equals ay and has_prev is already set.
+  let nx: i64 = x+g_page;
+  s.x = nx;
+  s.item.width_t = wt+g_text;
+  if g_page != 0 { s.item.prev_x = nx+ox; }
+  if pdf_txt_last(false,inout s.item) {
+    if !pdf_txt_put(32,inout s) { return -1; }
+  }
+  // pdf_txt_put for one UTF-16 unit that fits, else the full check.
+  let chars: i64 = s.chars;
+  if !s.truncated && chars >= 0 && chars < s.budget && chars < PDF_TEXT_WINDOW && len(s.text) <= 3*PDF_TEXT_WINDOW {
+    s.text = string_push_char(move s.text,cp);
+    s.chars = chars+1;
+  } else if !pdf_txt_put(cp,inout s) { return -1; }
+  if spacing != 0 { s.x = nx+spacing; }
+  return 1;
+}
+
+fn pdf_txt_string(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || (b[at] != 40 && b[at] != 60) { return -1; }
+  let hex: bool = b[at] == 60;
+  let one: bool = font.bytes == 1 && font.encoding < 34 && !font.missing_file;
+  // Nibbles and CID lead bytes are local to a single PDF string, even in TJ.
+  let mut high: i64 = -1;
+  let mut lead: i64 = -1;
+  let mut used: i64 = 0;
+  let mut depth: i64 = 1;
+  let mut p: i64 = at+1;
+  let mut checked: i64 = at;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant at <= checked && checked <= p
+    invariant 1 <= depth && depth <= 256
+    invariant -1 <= high && high <= 15
+    invariant -1 <= lead && lead <= 16777215 && 0 <= used && used <= 3
+    decreases len(b)-p
+  {
+    if p-checked >= 4096 {
+      if stopped() { return -1; }
+      checked = p;
+    }
+    let c: i64 = b[p];
+    p = p+1;
+    let mut code: i64 = c;
+    let mut ended: bool = false;
+    if hex {
+      if c == 62 {
+        // A code cut short reads zeros past the end of the string.
+        if high < 0 && lead < 0 { return p; }
+        code = if high < 0 { 0 } else { high*16 };
+        ended = true;
+      } else {
+        if pdf_xref_space(c) { continue; }
+        let d: i64 = pdf_dict_hex(c);
+        if d < 0 || d > 15 { return -1; }
+        if high < 0 { high = d; continue; }
+        code = high*16+d;
+        high = -1;
+      }
+    } else if c == 92 {
+      let escaped: PdfXrefNumber = pdf_txt_escape(b,p);
+      if escaped.next <= p || escaped.next > len(b) { return -1; }
+      p = escaped.next;
+      if escaped.value < 0 { continue; }
+      code = escaped.value;
+    } else if c == 13 {
+      if p < len(b) && b[p] == 10 { p = p+1; }
+      code = 10;
+    } else if c == 40 {
+      if depth >= 256 { return -1; }
+      depth = depth+1;
+    } else if c == 41 {
+      if depth == 1 {
+        if lead < 0 { return p; }
+        code = 0;
+        ended = true;
+      } else { depth = depth-1; }
+    }
+    if code < 0 || code > 255 { return -1; }
+    if font.encoding >= 34 {
+      if lead >= 0 { code = lead*256+code; }
+      used = used+1;
+      if !pdf_adobe_code(adobe,font.encoding,code,used) {
+        if ended { return p; }
+        lead = if used >= 4 || code > 16777215 { -1 } else { code };
+        if lead < 0 { used = 0; }
+        continue;
+      }
+      lead = -1;
+      used = 0;
+    } else if font.bytes == 2 {
+      if lead < 0 && !ended {
+        lead = code;
+        continue;
+      }
+      code = if lead < 0 { code*256 } else { lead*256+code };
+      lead = -1;
+    }
+    let mut quick: i64 = 0;
+    let prev: i64 = s.pend;
+    if one && prev >= 0 {
+      quick = pdf_txt_quick(prev,k,font,cmap,metrics,inout s);
+      if quick < 0 { return -1; }
+      if quick > 0 { s.pend = code; }
+    }
+    if quick == 0 {
+      if !pdf_txt_code_at(adobe,code,k,font,cmap,metrics,inout s) { return -1; }
+    }
+    if ended { return p; }
+  }
+  return -1;
+}
+
+fn pdf_txt_array(adobe: [u8], b: [u8], at: i64, k: PdfTxtShow, font: PdfFont, cmap: PdfCMap, metrics: PdfMetrics, inout s: PdfTxtPage) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 { return -1; }
+  let mut p: i64 = at+1;
+  let mut buffered: bool = false;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return -1; }
+    let c: i64 = b[start];
+    if c == 93 {
+      let op: i64 = pdf_dict_skip(b,start+1);
+      if op < start+1 || op > len(b)-2 || !pdf_dict_word(b,op,"TJ") { return -1; }
+      if buffered {
+        if !pdf_txt_build_end(adobe,0,k,font,cmap,metrics,inout s) { return -1; }
+      }
+      return op+2;
+    }
+    if c == 40 || c == 60 {
+      let next: i64 = pdf_txt_string(adobe,b,start,k,font,cmap,metrics,inout s);
+      if next <= start || next > len(b) { return -1; }
+      buffered = true;
+      p = next;
+    } else {
+      let amount: PdfXrefNumber = pdf_txt_number(b,start);
+      if amount.next <= start || amount.next > len(b) { return -1; }
+      if amount.value != 0 {
+        let extra: i64 = pdf_txt_extra(amount.value,k.sm);
+        if extra < -100000000000000000 { return -1; }
+        if !pdf_txt_build_end(adobe,extra,k,font,cmap,metrics,inout s) { return -1; }
+        buffered = false;
+      }
+      p = amount.next;
+    }
+  }
+  return -1;
+}
+
+const PDF_CONTENT_MAX: i64 = 104857600;
+struct PdfLayout { name: i64, width: i64, height: i64, crop: PdfCrop }
+pub struct PdfText {
+  left: i64, bottom: i64, right: i64, top: i64,
+  truncated: bool, name: i64, width: i64, height: i64, chars: i64, images: Vec<i64>, text: String
+}
+
+// One q level. Text state belongs to the graphics state, so Q restores
+// the font and spacing together with the translation set by cm.
+struct PdfTxtSaved {
+  size: i64, word: i64, letter: i64, face: i64, font_name: i64, rise: i64, leading: i64,
+  tx: i64, ty: i64, plain: bool
+}
+
+// depth is the first q level owned by the stream being read. tx and ty
+// are the stream's translation, plain is false after any other cm.
+struct PdfTxtPage {
+  depth: i64,
+  left: i64, bottom: i64, right: i64, top: i64,
+  width: i64, height: i64, ox: i64, oy: i64, budget: i64, scale: i64,
+  style: PdfTxtStyle, leading: i64,
+  line_x: i64, x: i64, y: i64,
+  item: PdfTxtItem, pend: i64,
+  tx: i64, ty: i64, plain: bool, saved: Vec<PdfTxtSaved>,
+  truncated: bool, chars: i64, text: String
+}
+
+// Td is relative to the text line matrix, never to the end of a string.
+fn pdf_txt_move(dx: i64, dy: i64, inout s: PdfTxtPage) -> bool {
+  let x: i64 = s.line_x;
+  let y: i64 = s.y;
+  if dx < -1000000000000 || dx > 1000000000000 ||
+     dy < -1000000000000 || dy > 1000000000000 ||
+     x < -100000000000000000 || x > 100000000000000000 ||
+     y < -100000000000000000 || y > 100000000000000000 { return false; }
+  let factor: i64 = s.scale;
+  if factor <= 0 || factor > 10000 { return false; }
+  let mx: i64 = dx*factor;
+  let my: i64 = dy*factor;
+  if mx < -9000000000000000 || mx > 9000000000000000 ||
+     my < -9000000000000000 || my > 9000000000000000 { return false; }
+  s.line_x = x+mx*1000;
+  s.x = s.line_x;
+  s.y = y+my*1000;
+  return true;
+}
+
+fn pdf_txt_next_line(inout s: PdfTxtPage) -> bool {
+  let leading: i64 = s.leading;
+  if leading < -1000000000000 || leading > 1000000000000 { return false; }
+  return pdf_txt_move(0,0-leading,inout s);
+}
+
+
+fn pdf_txt_show(adobe: [u8], b: [u8], at: i64, double_quote: bool, fonts: PdfFonts, inout s: PdfTxtPage) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || s.style.size <= 0 { return -1; }
+  let face: i64 = s.style.face;
+  if face < 0 || face >= len(fonts.faces) { return -1; }
+  let font: ref PdfFont = vec_get::<PdfFont>(fonts.faces,face);
+  if font.map_id < 0 || font.map_id >= len(fonts.maps) || font.metrics < 0 || font.metrics >= len(fonts.metrics) { return -1; }
+  let cmap: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.map_id);
+  let metrics: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,font.metrics);
+  if metrics.fine || (font.bytes != 1 && font.bytes != 2) { return -1; }
+  if s.chars < 0 || s.chars > PDF_TEXT_WINDOW || s.budget < s.chars { return -1; }
+  // Tf size and spacing stay in text space; the show scales them by Tm.
+  let size: i64 = s.style.size;
+  let word: i64 = s.style.word;
+  let letter: i64 = s.style.letter;
+  let factor: i64 = s.scale;
+  if factor <= 0 || factor > 10000 || size <= 0 || size > 10000000000 ||
+     word < -1000000000000 || word > 1000000000000 ||
+     letter < -1000000000000 || letter > 1000000000000 { return -1; }
+  let sm: i64 = size*factor;
+  let wp: i64 = word*factor;
+  let lp: i64 = letter*factor;
+  if sm > 10000000000 || wp < -1000000000000000 || wp > 1000000000000000 ||
+     lp < -1000000000000000 || lp > 1000000000000000 { return -1; }
+  let k: PdfTxtShow = PdfTxtShow { letter: lp*1000, word: wp*1000, sm: sm };
+  s.pend = -1;
+  let mut next: i64 = -1;
+  if b[at] == 91 {
+    if double_quote { return -1; }
+    next = pdf_txt_array(adobe,b,at,k,font,cmap,metrics,inout s);
+  } else {
+    // Scan the string once. Only a ' after it moves the line first, so that
+    // rare operator alone rolls the glyphs back and replays them.
+    let mark: i64 = len(s.text);
+    let chars: i64 = s.chars;
+    let truncated: bool = s.truncated;
+    let x: i64 = s.x;
+    let item: PdfTxtItem = pdf_txt_item_copy(s.item);
+    if double_quote {
+      if !pdf_txt_next_line(inout s) { return -1; }
+    }
+    let end: i64 = pdf_txt_string(adobe,b,at,k,font,cmap,metrics,inout s);
+    if end <= at || end > len(b) { return -1; }
+    let op: i64 = pdf_dict_skip(b,end);
+    if op < end || op >= len(b) { return -1; }
+    if double_quote || b[op] == 39 {
+      let quote: i64 = if double_quote { 34 } else { 39 };
+      if b[op] != quote || !pdf_dict_boundary(b,op+1) { return -1; }
+      if !double_quote {
+        if mark < 0 || mark > len(s.text) || !is_char_boundary(s.text,mark) { return -1; }
+        s.text = string_truncate(move s.text,mark);
+        s.chars = chars;
+        s.truncated = truncated;
+        s.x = x;
+        s.item = item;
+        s.pend = -1;
+        if !pdf_txt_next_line(inout s) { return -1; }
+        if pdf_txt_string(adobe,b,at,k,font,cmap,metrics,inout s) != end { return -1; }
+      }
+      next = op+1;
+    } else if op <= len(b)-2 && pdf_dict_word(b,op,"Tj") {
+      next = op+2;
+    } else {
+      return -1;
+    }
+    if !pdf_txt_build_end(adobe,0,k,font,cmap,metrics,inout s) { return -1; }
+  }
+  if next <= at || next > len(b) || stopped() { return -1; }
+  return next;
+}
+
+fn pdf_txt_font(b: [u8], at: i64, fonts: PdfFonts, group: i64, inout style: PdfTxtStyle) -> i64 {
+  if at < 0 || at >= len(b) || b[at] != 47 { return -1; }
+  let end: i64 = pdf_dict_name_end(b,at);
+  if end <= at+1 || end > len(b) { return -1; }
+  let name: i64 = pdf_font_name(b,at,end);
+  if name < 0 { return -1; }
+  let size: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,end));
+  if size.next <= end || size.next > len(b) || size.value <= 0 || size.value > 10000000000 {
+    return -1;
+  }
+  let op: i64 = pdf_dict_skip(b,size.next);
+  if op < size.next || op > len(b)-2 || !pdf_dict_word(b,op,"Tf") { return -1; }
+  // A Form inherits the selected font even if its resources shadow the name.
+  if style.face >= 0 && style.font_name == name && style.size == size.value { return op+2; }
+  let Some(face) = pdf_resource_get(fonts,group,name) else { return -1; };
+  if face < 0 || face >= len(fonts.faces) || pdf_face_late(fonts,face) { return -1; }
+  style.font_name = name;
+  style.face = face;
+  style.size = size.value;
+  return op+2;
+}
+
+// A graphics state with /Font ends the text item and picks a face and size.
+// Returns 0 for any other operator or state, -1 for a late face.
+fn pdf_txt_state(b: [u8], at: i64, fonts: PdfFonts, group: i64, inout s: PdfTxtPage) -> i64 ! alloc {
+  if len(fonts.styles) == 0 || at < 0 || at >= len(b) || b[at] != 47 { return 0; }
+  let end: i64 = pdf_dict_name_end(b,at);
+  if end <= at || end > len(b) { return 0; }
+  let op: i64 = pdf_dict_skip(b,end);
+  if op < end || op > len(b)-2 || !pdf_dict_word(b,op,"gs") { return 0; }
+  let slot: i64 = pdf_state_get(fonts,group,pdf_font_name(b,at,end));
+  if slot < 0 || slot >= len(fonts.styles) { return 0; }
+  let style: ref PdfGState = vec_get::<PdfGState>(fonts.styles,slot);
+  if style.size == PDF_STATE_ODD || pdf_face_late(fonts,style.font) { return -1; }
+  pdf_txt_flush(inout s.item);
+  s.style.font_name = -1;
+  s.style.face = style.font;
+  s.style.size = pdf_txt_clamp(style.size,10000000000);
+  return op+2;
+}
+
+// The first two coefficients have already been read. For a horizontal
+// uniform scale, Tm sets the absolute origin of both text matrices.
+fn pdf_txt_matrix(b: [u8], at: i64, scale: i64, inout s: PdfTxtPage) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: PdfXrefNumber = pdf_txt_number(b,at);
+  if c.next <= at || c.next > len(b) || c.value != 0 { return -1; }
+  let d: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,c.next));
+  if d.next <= c.next || d.next > len(b) || d.value != scale { return -1; }
+  let x: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,d.next));
+  if x.next <= d.next || x.next > len(b) { return -1; }
+  let y: PdfXrefNumber = pdf_txt_number(b,pdf_dict_skip(b,x.next));
+  if y.next <= x.next || y.next > len(b) { return -1; }
+  let op: i64 = pdf_dict_skip(b,y.next);
+  if op < y.next || op > len(b)-2 || !pdf_dict_word(b,op,"Tm") { return -1; }
+  s.line_x = s.tx;
+  s.y = s.ty;
+  s.scale = 1;
+  if !pdf_txt_move(x.value,y.value,inout s) { return -1; }
+  s.scale = scale/1000000;
+  pdf_txt_advance_scale(inout s);
+  return op+2;
+}
+
+fn pdf_txt_spacing(word: i64, letter: i64, inout style: PdfTxtStyle) -> () {
+  style.word = word;
+  style.letter = letter;
+}
+
+fn pdf_txt_operands(adobe: [u8], b: [u8], at: i64, fonts: PdfFonts, inout s: PdfTxtPage) -> i64 ! alloc {
+  if at < 0 || at >= len(b) { return -1; }
+  let a: PdfXrefNumber = pdf_txt_number(b,at);
+  if a.next <= at || a.next > len(b) { return -1; }
+  let second: i64 = pdf_dict_skip(b,a.next);
+  if second < a.next || second >= len(b) { return -1; }
+  if second <= len(b)-2 && b[second] == 84 {
+    if pdf_dict_word(b,second,"TL") {
+      s.leading = a.value;
+    } else if pdf_dict_word(b,second,"Tc") {
+      let word: i64 = s.style.word;
+      pdf_txt_spacing(word,a.value,inout s.style);
+    } else if pdf_dict_word(b,second,"Tw") {
+      let letter: i64 = s.style.letter;
+      pdf_txt_spacing(a.value,letter,inout s.style);
+    } else if a.value != 100000000 || !pdf_dict_word(b,second,"Tz") {
+      return -1;
+    }
+    return second+2;
+  }
+  let d: PdfXrefNumber = pdf_txt_number(b,second);
+  if d.next <= second || d.next > len(b) { return -1; }
+  let op: i64 = pdf_dict_skip(b,d.next);
+  if op < d.next || op >= len(b) { return -1; }
+  if op <= len(b)-2 && b[op] == 84 {
+    if pdf_dict_word(b,op,"TD") {
+      if d.value < -1000000000000 || d.value > 1000000000000 { return -1; }
+      s.leading = 0-d.value;
+    } else if !pdf_dict_word(b,op,"Td") { return -1; }
+    if !pdf_txt_move(a.value,d.value,inout s) { return -1; }
+    return op+2;
+  }
+  if b[op] != 40 && b[op] != 60 {
+    if a.value <= 0 || a.value > 10000000000 || a.value%1000000 != 0 || d.value != 0 { return -1; }
+    return pdf_txt_matrix(b,op,a.value,inout s);
+  }
+  // The double quote sets persistent word and character spacing before
+  // advancing the line and showing its string.
+  pdf_txt_spacing(a.value,d.value,inout s.style);
+  return pdf_txt_show(adobe,b,op,true,fonts,inout s);
+}
+
+// Only the invoked XObjects are visited. Images on text pages contribute
+// a note in painting order without decoding their pixel data.
+struct PdfDrawing {
+  image: bool, resources: i64, width: i64, height: i64, dx: i64, dy: i64,
+  base: i64, length: i64, payload: PdfInflated,
+  matrix: PdfAffine, translation: bool
+}
+
+// The place of a drawing, -2 for an XObject pdf.js passes over, -1 past a limit.
+fn pdf_drawing(adobe: [u8], b: [u8], key: i64, inout fonts: PdfFonts, inout dir: PdfDirectory) -> i64 ! alloc {
+  match map_get::<i64,i64>(dir.draw_index,key) {
+    Some(found) => { return found; }
+    None => {}
+  }
+  let pos: i64 = pdf_draw_read(adobe,b,key,inout fonts,inout dir);
+  if pos != -2 { return pos; }
+  if stopped() || len(dir.draw_index) >= PDF_XREF_OBJECTS { return -1; }
+  dir.draw_index = map_insert::<i64,i64>(move dir.draw_index,key,-2);
+  return -2;
+}
+
+// A form /Matrix. Anything but six numbers, each here or elsewhere, is the unit.
+fn pdf_form_matrix(b: [u8], at: i64, inout dir: PdfDirectory, inout drawing: PdfDrawing) -> () ! alloc {
+  if at < 0 || at >= len(b) { return; }
+  let mut node: PdfNode = pdf_empty_node();
+  let mut six: PdfAffine = pdf_free_unit();
+  if pdf_reals(b,at,false,inout six) > at {
+    drawing.matrix = move six;
+    let mut m: PdfMatrix = pdf_identity();
+    let close: i64 = pdf_graphics(b,pdf_dict_skip(b,at+1),true,inout m);
+    drawing.translation = m.translation && close > at && close < len(b) && b[close] == 93;
+    drawing.dx = m.dx;
+    drawing.dy = m.dy;
+    return;
+  }
+  drawing.translation = false;
+  let whole: i64 = pdf_reference(b,at).value;
+  if whole > 0 {
+    node.matrix = pdf_free_unit();
+    let read: bool = pdf_encoding_object(b,whole,7,inout node,inout dir);
+    if read { drawing.matrix = pdf_affine(node.matrix); }
+    return;
+  }
+  if b[at] != 91 { return; }
+  let mut sides: [f64] = alloc(6,0.0);
+  let mut p: i64 = at+1;
+  for i in 0..6
+    invariant len(sides) == 6
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    let refer: PdfXrefNumber = pdf_reference(b,start);
+    if refer.value > 0 {
+      let read: bool = pdf_encoding_object(b,refer.value,6,inout node,inout dir);
+      if !read { return; }
+      sides[i] = node.number;
+      p = refer.next;
+    } else {
+      let n: PdfReal = pdf_real(b,start);
+      if n.next <= start { return; }
+      sides[i] = n.value;
+      p = n.next;
+    }
+  }
+  let close: i64 = pdf_dict_skip(b,p);
+  if close < 0 || close >= len(b) || b[close] != 93 { return; }
+  drawing.matrix = PdfAffine { a: sides[0], b: sides[1], c: sides[2], d: sides[3], e: sides[4], f: sides[5] };
+}
+
+fn pdf_draw_read(adobe: [u8], b: [u8], key: i64, inout fonts: PdfFonts, inout dir: PdfDirectory) -> i64 ! alloc {
+  let Some(row) = pdf_lookup(b,dir,key) else { return -2; };
+  if row.slot != 0 { return -2; }
+  let Some(found) = pdf_text_stream(b,row.field,inout dir) else { return -2; };
+  let mut d: PdfDictionary = move found;
+  if d.subtype < 0 && d.subtype_at >= 0 {
+    let Some(name) = pdf_image_value(b,d.subtype_at,inout dir) else { return -2; };
+    d.subtype = pdf_dict_subtype(name,pdf_dict_skip(name,0));
+    if d.subtype > 0 { d.kind = 4; }
+  }
+  if d.kind != 4 || pdf_ref_number(d.id,d.generation) != key { return -2; }
+  let empty: [u8] = alloc(0,0);
+  let mut drawing: PdfDrawing = PdfDrawing {
+    image: d.subtype == 1, resources: -1, width: -1, height: -1, dx: 0, dy: 0,
+    base: -1, length: 0, payload: PdfInflated { bytes: move empty },
+    matrix: pdf_free_unit(), translation: true
+  };
+  if d.subtype == 2 {
+    let mut node: PdfNode = pdf_empty_node();
+    if d.matrix >= 0 { pdf_form_matrix(b,d.matrix,inout dir,inout drawing); }
+    // Only the integer path clips a form to its box.
+    if pdf_media_box(b,d.bbox,inout node) < 0 { drawing.translation = false; }
+    drawing.width = node.width;
+    drawing.height = node.height;
+    // Without a dictionary of its own a form uses its caller's.
+    let own: bool = pdf_is_map(b,d.resources,inout dir);
+    if own {
+      if pdf_resources(b,d.resources,inout node) < 0 { return if stopped() { -1 } else { -2 }; }
+      let resources: i64 = pdf_prepare_fonts(adobe,b,inout node,inout dir,inout fonts);
+      if resources < 0 { return -1; }
+      drawing.resources = resources;
+    }
+    let n: i64 = pdf_text_size(b,dir,d);
+    let p: i64 = d.data;
+    if p < 0 || p > len(b) || n < 0 || n > len(b)-p { return -2; }
+    let cap: i64 = if dir.remaining < PDF_CONTENT_MAX { dir.remaining } else { PDF_CONTENT_MAX };
+    if d.filter == 0 {
+      if n > cap { return -1; }
+      drawing.base = p;
+      drawing.length = n;
+    } else {
+      let mut spare: i64 = dir.remaining;
+      let Some(decoded) = pdf_text_content(b,d,subview(b,p,p+n),cap,true,inout spare) else {
+        return if pdf_damaged(d,subview(b,p,p+n),cap) { -2 } else { -1 };
+      };
+      dir.remaining = spare;
+      drawing.length = len(decoded.bytes);
+      drawing.payload = move decoded;
+    }
+    if drawing.length < 0 || drawing.length > dir.remaining { return -1; }
+    dir.remaining = dir.remaining-drawing.length;
+    let mut clean: Option<[u8]> = None;
+    if drawing.base < 0 { clean = pdf_inline_clean(drawing.payload.bytes,false,inout dir); }
+    else { clean = pdf_inline_clean(subview(b,p,p+n),false,inout dir); }
+    match clean {
+      Some(bytes) => {
+        drawing.base = -1;
+        drawing.length = len(bytes);
+        drawing.payload = PdfInflated { bytes: move bytes };
+      }
+      None => {}
+    }
+  } else {
+    if d.subtype != 1 { return -2; }
+    let mut image: PdfDictionary = move d;
+    pdf_image_values(b,inout dir,inout image);
+    if image.image_width <= 0 || image.image_width > 104857600 ||
+       image.image_height <= 0 || image.image_height > 104857600 { return -2; }
+    let n: i64 = pdf_encoded_size(b,dir,image);
+    if n < 0 { return -2; }
+    image.length = n;
+    pdf_image_bind(b,inout dir,inout image);
+    if len(dir.pictures) >= PDF_XREF_OBJECTS { return -1; }
+    drawing.base = len(dir.pictures);
+    dir.pictures = vec_push::<PdfDictionary>(move dir.pictures,move image);
+  }
+  let pos: i64 = len(dir.drawings);
+  if pos >= PDF_XREF_OBJECTS || len(dir.draw_index) >= PDF_XREF_OBJECTS { return -1; }
+  dir.drawings = vec_push::<PdfDrawing>(move dir.drawings,move drawing);
+  dir.draw_index = map_insert::<i64,i64>(move dir.draw_index,key,pos);
+  return pos;
+}
+
+struct PdfMatrix { dx: i64, dy: i64, translation: bool, applied: bool }
+
+fn pdf_identity() -> PdfMatrix {
+  return PdfMatrix { dx: 0, dy: 0, translation: true, applied: false };
+}
+
+struct PdfInvoke { key: i64, next: i64, transformed: bool, dx: i64, dy: i64 }
+
+// A picture's pixel grid is independent of the caller's placement.
+// A form carries its translated origin through all nested drawings.
+fn pdf_invoke(b: [u8], p: i64, fonts: PdfFonts, group: i64, tx: i64, ty: i64, plain: bool) -> Option<PdfInvoke> {
+  if p < 0 || p >= len(b) || b[p] != 47 { return None; }
+  let end: i64 = pdf_dict_name_end(b,p);
+  let name: i64 = pdf_font_name(b,p,end);
+  if name <= 0 { return None; }
+  let op: i64 = pdf_dict_skip(b,end);
+  if op <= p || op > len(b)-2 || !pdf_dict_word(b,op,"Do") { return None; }
+  let Some(key) = pdf_resource_get(fonts,group,0-name) else { return None; };
+  return Some(PdfInvoke { key: key, next: op+2, transformed: !plain, dx: tx, dy: ty });
+}
+
+// Operators that only paint or set graphics state other than the CTM.
+// None of them moves text, so the text layer may pass over them.
+fn pdf_txt_paint(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  if pdf_dict_word(b,at,"g") || pdf_dict_word(b,at,"G") || pdf_dict_word(b,at,"k") ||
+     pdf_dict_word(b,at,"K") || pdf_dict_word(b,at,"w") || pdf_dict_word(b,at,"J") ||
+     pdf_dict_word(b,at,"j") || pdf_dict_word(b,at,"M") || pdf_dict_word(b,at,"d") ||
+     pdf_dict_word(b,at,"i") || pdf_dict_word(b,at,"m") || pdf_dict_word(b,at,"l") ||
+     pdf_dict_word(b,at,"c") || pdf_dict_word(b,at,"v") || pdf_dict_word(b,at,"y") ||
+     pdf_dict_word(b,at,"h") || pdf_dict_word(b,at,"S") || pdf_dict_word(b,at,"s") ||
+     pdf_dict_word(b,at,"f") || pdf_dict_word(b,at,"F") || pdf_dict_word(b,at,"B") ||
+     pdf_dict_word(b,at,"b") || pdf_dict_word(b,at,"n") || pdf_dict_word(b,at,"W") { return at+1; }
+  if pdf_dict_word(b,at,"cs") || pdf_dict_word(b,at,"CS") || pdf_dict_word(b,at,"sc") ||
+     pdf_dict_word(b,at,"SC") || pdf_dict_word(b,at,"rg") || pdf_dict_word(b,at,"RG") ||
+     pdf_dict_word(b,at,"ri") || pdf_dict_word(b,at,"gs") || pdf_dict_word(b,at,"re") ||
+     pdf_dict_word(b,at,"f*") || pdf_dict_word(b,at,"B*") || pdf_dict_word(b,at,"b*") ||
+     pdf_dict_word(b,at,"W*") || pdf_dict_word(b,at,"MP") || pdf_dict_word(b,at,"DP") ||
+     pdf_dict_word(b,at,"sh") || pdf_dict_word(b,at,"Tr") { return at+2; }
+  if pdf_dict_word(b,at,"scn") || pdf_dict_word(b,at,"SCN") || pdf_dict_word(b,at,"BMC") ||
+     pdf_dict_word(b,at,"BDC") || pdf_dict_word(b,at,"EMC") { return at+3; }
+  return -1;
+}
+
+// An operator of up to three bytes, packed as pdf_operator does.
+fn pdf_txt_word(b: [u8], at: i64, end: i64) -> i64 {
+  if at < 0 || at >= end || end > len(b) || end > at+3 { return -1; }
+  if end == at+1 { return b[at]; }
+  if end == at+2 { return b[at]*256+b[at+1]; }
+  return (b[at]*256+b[at+1])*256+b[at+2];
+}
+
+// Only reached when the text subset did not recognize an instruction.
+// Skip its operands and accept it only if pdf_txt_paint does.
+fn pdf_txt_skip(b: [u8], at: i64, inout rise: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  // Ts sets the text rise, part of the text state like Tc.
+  let r: PdfXrefNumber = pdf_txt_number(b,at);
+  if r.next > at && r.next <= len(b) {
+    let op: i64 = pdf_dict_skip(b,r.next);
+    if op >= r.next && op <= len(b)-2 && pdf_dict_word(b,op,"Ts") {
+      rise = pdf_txt_clamp(r.value,50000000000);
+      return op+2;
+    }
+  }
+  let none: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  let mut p: i64 = at;
+  // pdf.js ends the stream after 33 operands, and an operator short of its
+  // own takes what earlier ones left. The general path has both.
+  for i in 0..34
+    invariant at <= p && p < len(b)
+  {
+    let c: i64 = b[p];
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      let done: i64 = pdf_txt_paint(b,p);
+      if done <= p || done > len(b) || i < pdf_operator_need(pdf_txt_word(b,p,done)) { return -1; }
+      // The state named before a spare operand may set a font.
+      if i != 1 && pdf_dict_word(b,p,"gs") { return -1; }
+      return done;
+    }
+    let next: i64 = pdf_dict_unknown(b,p,none);
+    if next <= p || next > len(b) { return -1; }
+    if (c == 91 || c == 60) && !pdf_free_sound(b,p,next) { return -1; }
+    let after: i64 = pdf_dict_skip(b,next);
+    if after < next || after >= len(b) { return -1; }
+    p = after;
+  }
+  return -1;
+}
+
+// A clipping path affects painting, but not the page text layer or
+// its coordinates. Consume the path operators without changing the CTM.
+fn pdf_graphics(b: [u8], at: i64, array: bool, inout m: PdfMatrix) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  if !array && b[at] >= 65 {
+    if pdf_dict_word(b,at,"f") || pdf_dict_word(b,at,"S") || pdf_dict_word(b,at,"n") ||
+       pdf_dict_word(b,at,"h") || pdf_dict_word(b,at,"B") { return at+1; }
+    if at <= len(b)-2 && (pdf_dict_word(b,at,"f*") || pdf_dict_word(b,at,"B*")) { return at+2; }
+    return -1;
+  }
+  // Keep coefficients until the operator distinguishes a curve from cm.
+  // A Form's Matrix array has the same six operands and ends at ']'.
+  let mut translation: bool = true;
+  let mut dx: i64 = 0;
+  let mut p: i64 = at;
+  for i in 0..6
+    invariant at <= p && p < len(b)
+  {
+    let n: PdfXrefNumber = pdf_txt_number(b,p);
+    if n.next <= p || n.next >= len(b) || n.value < -1000000000000 || n.value > 1000000000000 { return -1; }
+    p = pdf_dict_skip(b,n.next);
+    if p < n.next || p >= len(b) { return -1; }
+    if i < 4 {
+      let expected: i64 = if i == 0 || i == 3 { 1000000 } else { 0 };
+      if n.value != expected { translation = false; }
+    } else if i == 4 { dx = n.value*1000; }
+    else {
+      if !array {
+        if b[p] != 99 { return -1; }
+        if pdf_dict_boundary(b,p+1) { return p+1; }
+        if p > len(b)-2 || b[p+1] != 109 || !pdf_dict_boundary(b,p+2) { return -1; }
+        p = p+2;
+      }
+      m = PdfMatrix { dx: dx, dy: n.value*1000, translation: translation, applied: true };
+      return p;
+    }
+    if array || b[p] < 65 { continue; }
+    if i == 0 && (pdf_dict_word(b,p,"g") || pdf_dict_word(b,p,"G") ||
+                 pdf_dict_word(b,p,"w") || pdf_dict_word(b,p,"j") || pdf_dict_word(b,p,"J")) { return p+1; }
+    if i == 1 && (pdf_dict_word(b,p,"m") || pdf_dict_word(b,p,"l")) { return p+1; }
+    if i == 2 && p <= len(b)-2 && (pdf_dict_word(b,p,"rg") || pdf_dict_word(b,p,"RG")) { return p+2; }
+    if i == 3 {
+      if pdf_dict_word(b,p,"k") || pdf_dict_word(b,p,"K") ||
+         pdf_dict_word(b,p,"v") || pdf_dict_word(b,p,"y") { return p+1; }
+      if p <= len(b)-2 && pdf_dict_word(b,p,"re") {
+        let clip: i64 = pdf_dict_skip(b,p+2);
+        if clip < p+2 || clip > len(b) { return -1; }
+        if clip == len(b) { return clip; }
+        let even: bool = clip <= len(b)-2 && pdf_dict_word(b,clip,"W*");
+        if !even && !pdf_dict_word(b,clip,"W") { return clip; }
+        let end: i64 = pdf_dict_skip(b,if even { clip+2 } else { clip+1 });
+        if end <= clip || end >= len(b) || !pdf_dict_word(b,end,"n") { return -1; }
+        return end+1;
+      }
+    }
+    return -1;
+  }
+  return -1;
+}
+
+// q and Q nest across Do. s.depth is the first level the current stream
+// owns, so a stray Q never restores the state of the stream's caller.
+fn pdf_txt_save(inout s: PdfTxtPage) -> bool ! alloc {
+  if len(s.saved) >= 256 { return false; }
+  let level: PdfTxtSaved = PdfTxtSaved {
+    size: s.style.size, word: s.style.word, letter: s.style.letter, face: s.style.face, font_name: s.style.font_name, rise: s.style.rise,
+    leading: s.leading, tx: s.tx, ty: s.ty, plain: s.plain
+  };
+  s.saved = vec_push::<PdfTxtSaved>(move s.saved,move level);
+  return true;
+}
+
+fn pdf_txt_restore(inout s: PdfTxtPage) -> () ! alloc {
+  let n: i64 = len(s.saved);
+  if n <= s.depth || n <= 0 { return; }
+  let level: ref PdfTxtSaved = vec_get::<PdfTxtSaved>(s.saved,n-1);
+  let size: i64 = level.size;
+  let word: i64 = level.word;
+  let letter: i64 = level.letter;
+  let face: i64 = level.face;
+  let font_name: i64 = level.font_name;
+  let rise: i64 = level.rise;
+  let leading: i64 = level.leading;
+  let tx: i64 = level.tx;
+  let ty: i64 = level.ty;
+  let plain: bool = level.plain;
+  s.style = PdfTxtStyle { size: size, word: word, letter: letter, face: face, font_name: font_name, rise: rise };
+  s.leading = leading;
+  s.tx = tx;
+  s.ty = ty;
+  s.plain = plain;
+  vec_truncate::<PdfTxtSaved>(inout s.saved,n-1);
+}
+
+// A translation keeps text positions exact. Any other CTM only matters
+// if text or a Form follows before Q, and both then refuse the page.
+fn pdf_txt_concat(m: PdfMatrix, inout s: PdfTxtPage) -> bool {
+  if !m.translation || !s.plain {
+    s.plain = false;
+    return true;
+  }
+  if m.dx < -1000000000000000 || m.dx > 1000000000000000 ||
+     m.dy < -1000000000000000 || m.dy > 1000000000000000 ||
+     s.tx < -100000000000000000 || s.tx > 100000000000000000 ||
+     s.ty < -100000000000000000 || s.ty > 100000000000000000 { return false; }
+  s.tx = s.tx+m.dx;
+  s.ty = s.ty+m.dy;
+  return true;
+}
+
+// BMC, BDC and EMC end the text item in pdf.js.
+fn pdf_txt_marked(b: [u8], at: i64, next: i64) -> bool {
+  if next < 3 || next-3 < at || next > len(b) { return false; }
+  return pdf_dict_word(b,next-3,"BMC") || pdf_dict_word(b,next-3,"BDC") || pdf_dict_word(b,next-3,"EMC");
+}
+
+fn pdf_text_ops(adobe: [u8], data: [u8], at: i64, group: i64, fonts: PdfFonts, inout s: PdfTxtPage) -> Option<PdfInvoke> ! alloc {
+  let mut inside: bool = false;
+  if at < 0 || at > len(data) || group < 0 || group >= len(fonts.resources) { return None; }
+  let mut p: i64 = at;
+  while p < len(data)
+    invariant 0 <= p && p <= len(data)
+    decreases len(data)-p
+  {
+    if stopped() { return None; }
+    let start: i64 = pdf_dict_skip(data,p);
+    if start < p || start > len(data) { return None; }
+    if start == len(data) { break; }
+    let c: i64 = data[start];
+    let mut next: i64 = -1;
+    if !inside {
+      if c == 113 && pdf_dict_word(data,start,"q") {
+        if !pdf_txt_save(inout s) { return None; }
+        next = start+1;
+      } else if c == 81 && pdf_dict_word(data,start,"Q") {
+        pdf_txt_restore(inout s);
+        next = start+1;
+      } else if c == 47 {
+        match pdf_invoke(data,start,fonts,group,s.tx,s.ty,s.plain) {
+          Some(found) => {
+            // pdf.js ends the text item before any XObject.
+            pdf_txt_flush(inout s.item);
+            return Some(found);
+          }
+          None => {}
+        }
+        next = pdf_txt_state(data,start,fonts,group,inout s);
+        if next == 0 { next = pdf_txt_skip(data,start,inout s.style.rise); }
+      } else if start <= len(data)-2 && pdf_dict_word(data,start,"BT") {
+        // BT resets both matrices to the current translation. Text state
+        // and the preceding visible glyph survive ET, so separate objects
+        // can still form one line.
+        if !s.plain { return None; }
+        s.scale = 1;
+        s.x = s.tx;
+        s.line_x = s.tx;
+        s.y = s.ty;
+        inside = true;
+        next = start+2;
+      } else {
+        let mut m: PdfMatrix = pdf_identity();
+        next = pdf_graphics(data,start,false,inout m);
+        if next > start && next <= len(data) {
+          if m.applied {
+            let moved: bool = pdf_txt_concat(m,inout s);
+            if !moved { return None; }
+          }
+        } else {
+          next = pdf_txt_skip(data,start,inout s.style.rise);
+        }
+      }
+    } else if c == 69 && start <= len(data)-2 && pdf_dict_word(data,start,"ET") {
+      inside = false;
+      next = start+2;
+    } else if c == 47 {
+      next = pdf_txt_font(data,start,fonts,group,inout s.style);
+      if next <= start {
+        next = pdf_txt_state(data,start,fonts,group,inout s);
+        if next == 0 { next = pdf_txt_skip(data,start,inout s.style.rise); }
+      }
+    } else if c == 84 && start <= len(data)-2 && pdf_dict_word(data,start,"T*") {
+      if !pdf_txt_next_line(inout s) { return None; }
+      next = start+2;
+    } else if c == 40 || c == 60 || c == 91 {
+      // A failed run may leave its scaled style behind. Never skip it.
+      next = pdf_txt_show(adobe,data,start,false,fonts,inout s);
+    } else {
+      next = pdf_txt_operands(adobe,data,start,fonts,inout s);
+      if next <= start || next > len(data) { next = pdf_txt_skip(data,start,inout s.style.rise); }
+    }
+    if next <= start || next > len(data) { return None; }
+    if pdf_txt_marked(data,start,next) { pdf_txt_flush(inout s.item); }
+    if s.truncated { break; }
+    p = next;
+  }
+  if !s.truncated && inside { return None; }
+  return Some(PdfInvoke { key: -1, next: len(data), transformed: false, dx: 0, dy: 0 });
+}
+
+// A Do instruction suspends its parent stream at the next operator. Keep
+// graphics state on a bounded stack, never a borrowed view into the cache.
+struct PdfFrame {
+  depth: i64, saved: i64, tx: i64, ty: i64, plain: bool,
+  item: PdfTxtItem,
+  drawing: i64, group: i64, resume: i64, width: i64, height: i64, ox: i64, oy: i64,
+  size: i64, face: i64, font_name: i64, word: i64, letter: i64, rise: i64, leading: i64
+}
+
+fn pdf_resume(adobe: [u8], b: [u8], data: [u8], drawings: Vec<PdfDrawing>, current: i64, p: i64,
+              group: i64, fonts: PdfFonts, inout s: PdfTxtPage) -> Option<PdfInvoke> ! alloc {
+  if current < 0 { return pdf_text_ops(adobe,data,p,group,fonts,inout s); }
+  if current >= len(drawings) { return None; }
+  let d: ref PdfDrawing = vec_get::<PdfDrawing>(drawings,current);
+  if d.base < 0 { return pdf_text_ops(adobe,d.payload.bytes,p,group,fonts,inout s); }
+  let start: i64 = d.base;
+  let n: i64 = d.length;
+  if start < 0 || start > len(b) || n < 0 || n > len(b)-start { return None; }
+  return pdf_text_ops(adobe,subview(b,start,start+n),p,group,fonts,inout s);
+}
+
+fn pdf_txt_page(layout: PdfLayout, budget: i64) -> PdfTxtPage ! alloc {
+  return PdfTxtPage {
+    depth: 0,
+    left: layout.crop.left, bottom: layout.crop.bottom, right: layout.crop.right, top: layout.crop.top,
+    width: layout.width, height: layout.height, ox: 0, oy: 0, budget: budget, scale: 1,
+    style: PdfTxtStyle { size: 0, word: 0, letter: 0, face: -1, font_name: -1, rise: 0 },
+    leading: 0, line_x: 0, x: 0, y: 0, item: pdf_txt_item(), pend: -1,
+    tx: 0, ty: 0, plain: true, saved: vec_new::<PdfTxtSaved>(),
+    truncated: false, chars: 0, text: string_new()
+  };
+}
+
+fn pdf_content_plain(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
+                     b: [u8], inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+  if layout.name < 0 || len(data) > PDF_CONTENT_MAX || stopped() { return None; }
+  let mut s: PdfTxtPage = pdf_txt_page(layout,budget);
+  let mut p: i64 = 0;
+  let mut images: Vec<i64> = vec_new::<i64>();
+  let mut work: i64 = PDF_CONTENT_MAX;
+  let mut stack: Vec<PdfFrame> = vec_new::<PdfFrame>();
+  let mut group: i64 = layout.name;
+  let mut current: i64 = -1;
+  let mut complete: bool = false;
+  // Each invocation consumes at least one operator byte, each return
+  // closes one invocation, and all expanded streams share a work limit.
+  for step in 0..(2*(len(data)+PDF_CONTENT_MAX)+1)
+    invariant 0 <= work && work <= PDF_CONTENT_MAX
+  {
+    let Some(draw) = pdf_resume(adobe,b,data,dir.drawings,current,p,group,fonts,inout s) else { return None; };
+    if draw.key < 0 {
+      if s.truncated || len(stack) == 0 { complete = true; break; }
+      let last: i64 = len(stack)-1;
+      let frame: ref PdfFrame = vec_get::<PdfFrame>(stack,last);
+      s.depth = frame.depth;
+      s.tx = frame.tx;
+      s.ty = frame.ty;
+      s.plain = frame.plain;
+      if frame.saved < 0 || frame.saved > len(s.saved) { return None; }
+      vec_truncate::<PdfTxtSaved>(inout s.saved,frame.saved);
+      current = frame.drawing;
+      group = frame.group;
+      p = frame.resume;
+      s.style = PdfTxtStyle { size: frame.size, word: frame.word, letter: frame.letter, face: frame.face, font_name: frame.font_name, rise: frame.rise };
+      s.leading = frame.leading;
+      s.item = pdf_txt_item_copy(frame.item);
+      s.width = frame.width;
+      s.height = frame.height;
+      s.ox = frame.ox;
+      s.oy = frame.oy;
+      vec_truncate::<PdfFrame>(inout stack,last);
+      continue;
+    }
+    if draw.next <= p { return None; }
+    p = draw.next;
+    let i: i64 = pdf_drawing(adobe,b,draw.key,inout fonts,inout dir);
+    if i == -2 { continue; }
+    if i < 0 || i >= len(dir.drawings) { return None; }
+    // A form that draws itself again is passed over.
+    let mut again: bool = current == i;
+    for k in 0..len(stack) {
+      if vec_get::<PdfFrame>(stack,k).drawing == i { again = true; }
+    }
+    if again { continue; }
+    let d: ref PdfDrawing = vec_get::<PdfDrawing>(dir.drawings,i);
+    if d.image {
+      if len(images) >= PDF_XREF_OBJECTS { return None; }
+      images = vec_push::<i64>(move images,d.base);
+      continue;
+    }
+    if draw.transformed || !d.translation || d.length < 0 || d.length > work || len(stack) >= 64 { return None; }
+    work = work-d.length;
+    let frame: PdfFrame = PdfFrame {
+      depth: s.depth, saved: len(s.saved), tx: s.tx, ty: s.ty, plain: s.plain,
+      item: pdf_txt_item_copy(s.item),
+      drawing: current, group: group, resume: p, width: s.width, height: s.height, ox: s.ox, oy: s.oy,
+      size: s.style.size, face: s.style.face, font_name: s.style.font_name, word: s.style.word, letter: s.style.letter, rise: s.style.rise,
+      leading: s.leading
+    };
+    stack = vec_push::<PdfFrame>(move stack,move frame);
+    // A Form starts its own text item and last characters, like pdf.js.
+    s.item = pdf_txt_item();
+    if draw.dx < -1000000000000000 || draw.dx > 1000000000000000 ||
+       draw.dy < -1000000000000000 || draw.dy > 1000000000000000 ||
+       d.dx < -1000000000000000 || d.dx > 1000000000000000 ||
+       d.dy < -1000000000000000 || d.dy > 1000000000000000 { return None; }
+    let dx: i64 = d.dx+draw.dx;
+    let dy: i64 = d.dy+draw.dy;
+    if dx < 0 || dy < 0 || dx > s.width || dy > s.height ||
+       s.ox < 0 || s.oy < 0 || s.ox > 1000000000000000 || s.oy > 1000000000000000 { return None; }
+    s.ox = s.ox+dx;
+    s.oy = s.oy+dy;
+    s.width = s.width-dx;
+    s.height = s.height-dy;
+    if d.width < s.width { s.width = d.width; }
+    if d.height < s.height { s.height = d.height; }
+    if d.resources >= 0 { group = d.resources; }
+    s.depth = len(s.saved);
+    s.tx = 0;
+    s.ty = 0;
+    s.plain = true;
+    current = i;
+    p = 0;
+  }
+  if !complete || stopped() { return None; }
+  let text: String = replace(inout s.text,string_new());
+  let out: PdfText = PdfText {
+    left: s.left, bottom: s.bottom, right: s.right, top: s.top,
+    truncated: s.truncated, name: layout.name, width: layout.width, height: layout.height,
+    chars: s.chars, images: move images, text: move text
+  };
+  return Some::<PdfText>(move out);
+}
+
+// The general text path. pdf_content_plain reads the common page, upright
+// and evenly scaled, in integers. Everything it turns down (rotation,
+// mirroring, Tz, long decimals, Type3 and fractional widths) is read again
+// here with the f64 steps of pdf.js getTextContent.
+struct PdfFree {
+  ctm: PdfAffine, tm: PdfAffine, lm: PdfAffine,
+  size: f64, hscale: f64, letter: f64, word: f64, leading: f64, rise: f64,
+  // -1 before any font.
+  face: i64,
+  // named is set by Tf and cleared by a graphics state.
+  named: bool, font_name: i64,
+  // typed is set while one of the notes is a text.
+  typed: bool, notes: PdfFreeNotes
+}
+struct PdfFreeItem {
+  init: bool, has_prev: bool, prev: PdfAffine, prev_rise: f64, sp_old: bool, sp_new: bool,
+  width: f64, height: f64, total: f64, adv: f64, thr: f64, cur_size: f64, cur_face: i64
+}
+struct PdfFreePage {
+  gs: PdfFree, item: PdfFreeItem, saved: Vec<PdfFree>, depth: i64,
+  left: f64, bottom: f64, right: f64, top: f64, last: i64, fallback: i64, spare: PdfOperands, broken: bool, texts: [u8], out: PdfTxtPage
+}
+struct PdfFreeFrame {
+  chars: i64, images: i64, caller: i64,
+  depth: i64, saved: i64, gs: PdfFree, item: PdfFreeItem, drawing: i64, group: i64, resume: i64
+}
+
+fn pdf_free_unit() -> PdfAffine {
+  return PdfAffine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+}
+
+fn pdf_free_copy(g: PdfFree) -> PdfFree {
+  return PdfFree {
+    ctm: pdf_affine(g.ctm), tm: pdf_affine(g.tm), lm: pdf_affine(g.lm),
+    size: g.size, hscale: g.hscale, letter: g.letter, word: g.word, leading: g.leading, rise: g.rise, face: g.face,
+    named: g.named, font_name: g.font_name, typed: g.typed, notes: g.notes
+  };
+}
+
+fn pdf_free_item() -> PdfFreeItem {
+  return PdfFreeItem {
+    init: false, has_prev: false, prev: pdf_free_unit(), prev_rise: 0.0, sp_old: true, sp_new: true,
+    width: 0.0, height: 0.0, total: 0.0, adv: 1.0, thr: 0.0, cur_size: 0.0, cur_face: -1
+  };
+}
+
+fn pdf_free_item_copy(i: PdfFreeItem) -> PdfFreeItem {
+  return PdfFreeItem {
+    init: i.init, has_prev: i.has_prev, prev: pdf_affine(i.prev), prev_rise: i.prev_rise,
+    sp_old: i.sp_old, sp_new: i.sp_new, width: i.width, height: i.height, total: i.total,
+    adv: i.adv, thr: i.thr, cur_size: i.cur_size, cur_face: i.cur_face
+  };
+}
+
+// pdf.js Util.transform.
+fn pdf_free_mul(m: PdfAffine, n: PdfAffine) -> PdfAffine {
+  return PdfAffine {
+    a: m.a*n.a+m.c*n.b, b: m.b*n.a+m.d*n.b,
+    c: m.a*n.c+m.c*n.d, d: m.b*n.c+m.d*n.d,
+    e: m.a*n.e+m.c*n.f+m.e, f: m.b*n.e+m.d*n.f+m.f
+  };
+}
+
+fn pdf_free_hypot(x: f64, y: f64) -> f64 {
+  if x == 0.0 { return f64_abs(y); }
+  if y == 0.0 { return f64_abs(x); }
+  return f64_sqrt(x*x+y*y);
+}
+
+// A number JavaScript takes as true: neither zero nor NaN.
+fn pdf_free_some(x: f64) -> bool {
+  return x > 0.0 || x < 0.0;
+}
+
+// JavaScript adds text where a file has a string for a number: "3" and 0 is
+// "30". Such texts are kept in a page's texts, each up to a zero byte. A
+// place of -1 is a plain number and -2 a text that is not one.
+struct PdfFreeNotes { letter: i64, word: i64, e: i64, f: i64, line_e: i64, line_f: i64 }
+struct PdfFreeGap { value: f64, moves: bool }
+
+fn pdf_free_notes() -> PdfFreeNotes {
+  return PdfFreeNotes { letter: -1, word: -1, e: -1, f: -1, line_e: -1, line_f: -1 };
+}
+
+// One byte of a string as far as it matters to a number: a space, itself or
+// an x.
+fn pdf_text_put(c: i64, inout out: [u8]) -> () ! alloc {
+  let kept: i64 = if (c >= 9 && c <= 13) || c == 32 || c == 160 { 32 } else if c > 32 && c < 127 { c } else { 120 };
+  arr_push(inout out,kept);
+}
+
+// Decode the string at a place to the end of out.
+fn pdf_text_string(b: [u8], at: i64, inout out: [u8]) -> () ! alloc {
+  if at < 0 || at >= len(b) { return; }
+  let hex: bool = b[at] == 60;
+  let mut high: i64 = -1;
+  let mut depth: i64 = 1;
+  let mut p: i64 = at+1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant 1 <= depth && depth <= p-at
+    invariant -1 <= high && high <= 15
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return; }
+    let c: i64 = b[p];
+    p = p+1;
+    if hex {
+      if c == 62 {
+        if high >= 0 { pdf_text_put(high*16,inout out); }
+        return;
+      }
+      let d: i64 = pdf_dict_hex(c);
+      if d < 0 || d > 15 { continue; }
+      if high < 0 { high = d; continue; }
+      pdf_text_put(high*16+d,inout out);
+      high = -1;
+    } else if c == 92 {
+      let escaped: PdfXrefNumber = pdf_txt_escape(b,p);
+      if escaped.next <= p || escaped.next > len(b) { return; }
+      p = escaped.next;
+      if escaped.value >= 0 { pdf_text_put(escaped.value,inout out); }
+    } else {
+      if c == 40 { depth = depth+1; }
+      if c == 41 {
+        if depth == 1 { return; }
+        depth = depth-1;
+      }
+      pdf_text_put(c,inout out);
+    }
+  }
+}
+
+fn pdf_text_real(x: f64, inout out: [u8]) -> () ! alloc {
+  if x == 0.0 {
+    arr_push(inout out,48);
+    return;
+  }
+  let text: String = string_push_f64(string_new(),x);
+  pdf_inline_put(text,inout out);
+}
+
+// The text JavaScript makes of a string or of an array. False for others.
+fn pdf_operand_text(b: [u8], at: i64, inout out: [u8]) -> bool ! alloc {
+  let mut p: i64 = at;
+  for step in 0..64 {
+    let shape: i64 = pdf_operand_shape(b,p);
+    if p < 0 || p >= len(b) || (step == 0 && shape != 40 && shape != 91) { return false; }
+    if shape == 40 {
+      pdf_text_string(b,p,inout out);
+      return true;
+    }
+    if shape == 0 {
+      pdf_text_real(pdf_real(b,p).value,inout out);
+      return true;
+    }
+    if shape != 91 {
+      if !pdf_dict_word(b,p,"null") { arr_push(inout out,120); }
+      return true;
+    }
+    let first: i64 = pdf_paint_item(subview(b,p,len(b)),0);
+    if first == -1 { return true; }
+    if first < 0 || pdf_paint_item(subview(b,p,len(b)),1) != -1 {
+      arr_push(inout out,120);
+      return true;
+    }
+    if first >= len(b)-p { return false; }
+    p = p+first;
+  }
+  arr_push(inout out,120);
+  return true;
+}
+
+fn pdf_text_parse(t: str) -> f64 {
+  let Some(value) = str_parse_f64(t) else { return 0.0/0.0; };
+  return value;
+}
+
+// JavaScript's Number of the text from a place on.
+fn pdf_text_number(t: [u8], from: i64) -> f64 ! alloc {
+  if from < 0 { return 0.0/0.0; }
+  let mut at: i64 = from;
+  while at < len(t) && t[at] == 32
+    invariant from <= at
+    decreases len(t)-at
+  {
+    at = at+1;
+  }
+  let mut end: i64 = at;
+  let mut last: i64 = at;
+  while end < len(t) && t[end] != 0
+    invariant at <= last && last <= end
+    decreases len(t)-end
+  {
+    if t[end] != 32 { last = end+1; }
+    end = end+1;
+  }
+  if last == at { return 0.0; }
+  if last > len(t) || last-at > 4096 { return 0.0/0.0; }
+  if last-at > 2 && t[at] == 48 && t[at+1] > 57 {
+    let kind: i64 = t[at+1]|32;
+    let base: i64 = if kind == 120 { 16 } else if kind == 111 { 8 } else if kind == 98 { 2 } else { 0 };
+    if base > 0 {
+      let mut whole: f64 = 0.0;
+      for i in at+2..last {
+        let d: i64 = pdf_dict_hex(t[i]);
+        if d < 0 || d >= base { return 0.0/0.0; }
+        whole = whole*f64(base)+f64(d);
+      }
+      return whole;
+    }
+  }
+  let signed: bool = t[at] == 43 || t[at] == 45;
+  if pdf_dict_word(t,if signed { at+1 } else { at },"Infinity") && last-at == (if signed { 9 } else { 8 }) {
+    return if t[at] == 45 { -1.0/0.0 } else { 1.0/0.0 };
+  }
+  let mut text: String = string_new();
+  for i in at..last
+    invariant len(text) <= 4*(i-at)
+  {
+    let c: i64 = t[i];
+    if (c < 48 || c > 57) && c != 43 && c != 45 && c != 46 && c != 69 && c != 101 { return 0.0/0.0; }
+    text = string_push_char(move text,c);
+  }
+  return pdf_text_parse(text);
+}
+
+// Keep the text of an operand.
+fn pdf_free_note(b: [u8], at: i64, inout texts: [u8]) -> i64 ! alloc {
+  let start: i64 = len(texts);
+  let found: bool = pdf_operand_text(b,at,inout texts);
+  if !found { return -1; }
+  if len(texts)-start > 1024 || start > 16777216 {
+    arr_truncate(inout texts,start);
+    return -2;
+  }
+  arr_push(inout texts,0);
+  return start;
+}
+
+fn pdf_text_copy(id: i64, inout texts: [u8]) -> () ! alloc {
+  if id < 0 { return; }
+  let mut p: i64 = id;
+  while p < len(texts)
+    invariant id <= p && p-id <= 1048575
+    decreases 1048576-(p-id)
+  {
+    let c: i64 = texts[p];
+    if c == 0 || p-id >= 1048575 { return; }
+    arr_push(inout texts,c);
+    p = p+1;
+  }
+}
+
+// Join two parts, each a text or, with a place of -1, a number.
+fn pdf_free_join(x: f64, left: i64, y: f64, right: i64, inout texts: [u8]) -> i64 ! alloc {
+  let start: i64 = len(texts);
+  if left == -2 || right == -2 || start > 16777216 { return -2; }
+  if left < 0 { pdf_text_real(x,inout texts); } else { pdf_text_copy(left,inout texts); }
+  if right < 0 { pdf_text_real(y,inout texts); } else { pdf_text_copy(right,inout texts); }
+  if len(texts)-start > 1024 {
+    arr_truncate(inout texts,start);
+    return -2;
+  }
+  arr_push(inout texts,0);
+  return start;
+}
+
+// Note which operands of an operator that sets text state are texts.
+fn pdf_free_mark(b: [u8], odd: bool, op: i64, inout s: PdfFreePage) -> () ! alloc {
+  if !odd && !s.gs.typed { return; }
+  let n: i64 = len(s.spare.at);
+  let mut one: i64 = -1;
+  let mut two: i64 = -1;
+  let mut three: i64 = -1;
+  if odd && n > 0 && op != 34 { one = pdf_free_note(b,vec_get::<i64>(s.spare.at,n-1),inout s.texts); }
+  if odd && n > 1 && op != 21603 && op != 21623 { two = pdf_free_note(b,vec_get::<i64>(s.spare.at,n-2),inout s.texts); }
+  if odd && n > 2 && op == 34 { three = pdf_free_note(b,vec_get::<i64>(s.spare.at,n-3),inout s.texts); }
+  let was: PdfFreeNotes = s.gs.notes;
+  let mut now: PdfFreeNotes = was;
+  if op == 21603 { now.letter = one; }
+  else if op == 21623 { now.word = one; }
+  else if op == 34 { now.letter = two; now.word = three; }
+  else { now.e = two; now.f = one; now.line_e = two; now.line_f = one; }
+  s.gs.notes = now;
+  s.gs.typed = now.letter != -1 || now.word != -1 || now.e != -1 || now.f != -1 || now.line_e != -1 || now.line_f != -1;
+}
+
+// The spacing after a glyph, or with its width when wide is set.
+fn pdf_free_spacing(extra: f64, space: bool, w: f64, wide: bool, inout s: PdfFreePage) -> PdfFreeGap ! alloc {
+  let word: f64 = if space { s.gs.word } else { 0.0 };
+  let mut sum: f64 = s.gs.letter+extra+word;
+  if wide { sum = sum+w; }
+  let letter: i64 = s.gs.notes.letter;
+  let after: i64 = if space { s.gs.notes.word } else { -1 };
+  if letter == -1 && after == -1 { return PdfFreeGap { value: sum, moves: pdf_free_some(sum) }; }
+  let start: i64 = len(s.texts);
+  sum = s.gs.letter+extra;
+  let mut id: i64 = -1;
+  if letter != -1 { id = pdf_free_join(0.0,letter,extra,-1,inout s.texts); }
+  if space { id = pdf_free_join(sum,id,word,after,inout s.texts); }
+  if wide { id = pdf_free_join(0.0,id,w,-1,inout s.texts); }
+  let value: f64 = pdf_text_number(s.texts,id);
+  if len(s.texts) > start { arr_truncate(inout s.texts,start); }
+  return PdfFreeGap { value: value, moves: true };
+}
+
+fn pdf_free_step(x: f64, inout g: PdfFree) -> () {
+  let e: f64 = g.tm.a*x+g.tm.e;
+  let f: f64 = g.tm.b*x+g.tm.f;
+  g.tm.e = e;
+  g.tm.f = f;
+}
+
+fn pdf_free_move(x: f64, inout s: PdfFreePage) -> () ! alloc {
+  if !s.gs.typed || (s.gs.notes.e == -1 && s.gs.notes.f == -1) {
+    pdf_free_step(x,inout s.gs);
+    return;
+  }
+  let e: i64 = s.gs.notes.e;
+  let f: i64 = s.gs.notes.f;
+  let across: f64 = s.gs.tm.a*x;
+  let up: f64 = s.gs.tm.b*x;
+  pdf_free_step(x,inout s.gs);
+  if e != -1 {
+    let id: i64 = pdf_free_join(across,-1,0.0,e,inout s.texts);
+    s.gs.notes.e = id;
+    s.gs.tm.e = pdf_text_number(s.texts,id);
+  }
+  if f != -1 {
+    let id: i64 = pdf_free_join(up,-1,0.0,f,inout s.texts);
+    s.gs.notes.f = id;
+    s.gs.tm.f = pdf_text_number(s.texts,id);
+  }
+}
+
+// Td: move the line matrix and start the text matrix there.
+fn pdf_free_line(x: f64, y: f64, inout s: PdfFreePage) -> () ! alloc {
+  let across: f64 = s.gs.lm.a*x+s.gs.lm.c*y;
+  let up: f64 = s.gs.lm.b*x+s.gs.lm.d*y;
+  s.gs.lm.e = across+s.gs.lm.e;
+  s.gs.lm.f = up+s.gs.lm.f;
+  if s.gs.typed {
+    let e: i64 = s.gs.notes.line_e;
+    let f: i64 = s.gs.notes.line_f;
+    if e != -1 {
+      let id: i64 = pdf_free_join(across,-1,0.0,e,inout s.texts);
+      s.gs.notes.line_e = id;
+      s.gs.lm.e = pdf_text_number(s.texts,id);
+    }
+    if f != -1 {
+      let id: i64 = pdf_free_join(up,-1,0.0,f,inout s.texts);
+      s.gs.notes.line_f = id;
+      s.gs.lm.f = pdf_text_number(s.texts,id);
+    }
+    let lines: PdfFreeNotes = s.gs.notes;
+    s.gs.notes.e = lines.line_e;
+    s.gs.notes.f = lines.line_f;
+  }
+  let next: PdfAffine = pdf_affine(s.gs.lm);
+  s.gs.tm = next;
+}
+
+// pdf.js getCurrentTextTransform.
+fn pdf_free_current(m: PdfMetrics, inout s: PdfFreePage) -> PdfAffine ! alloc {
+  let mut d: f64 = s.gs.size;
+  if m.type3 && (s.gs.size <= 1.0 || m.char_box) && m.glyph_height > 0.0 {
+    if !pdf_glyph_unit(m.matrix) { d = d*(m.glyph_height*m.matrix.d); }
+  }
+  let own: PdfAffine = PdfAffine { a: s.gs.size*s.gs.hscale, b: 0.0, c: 0.0, d: d, e: 0.0, f: s.gs.rise };
+  let mut at: PdfAffine = pdf_free_mul(s.gs.tm,own);
+  if s.gs.typed {
+    let start: i64 = len(s.texts);
+    if s.gs.notes.e != -1 {
+      let e: i64 = s.gs.notes.e;
+      let id: i64 = pdf_free_join(s.gs.tm.c*s.gs.rise,-1,0.0,e,inout s.texts);
+      at.e = pdf_text_number(s.texts,id);
+    }
+    if s.gs.notes.f != -1 {
+      let f: i64 = s.gs.notes.f;
+      let id: i64 = pdf_free_join(s.gs.tm.d*s.gs.rise,-1,0.0,f,inout s.texts);
+      at.f = pdf_text_number(s.texts,id);
+    }
+    if len(s.texts) > start { arr_truncate(inout s.texts,start); }
+  }
+  return pdf_free_mul(s.gs.ctm,at);
+}
+
+fn pdf_free_scale(g: PdfFree) -> f64 {
+  return pdf_free_hypot(g.ctm.a,g.ctm.b)*pdf_free_hypot(g.lm.a,g.lm.b);
+}
+
+fn pdf_free_reset(inout t: PdfFreeItem) -> () {
+  t.sp_old = true;
+  t.sp_new = true;
+}
+
+fn pdf_free_last(space: bool, inout t: PdfFreeItem) -> bool {
+  let ret: bool = !t.sp_old && t.sp_new;
+  t.sp_old = t.sp_new;
+  t.sp_new = space;
+  return ret;
+}
+
+fn pdf_free_flush(inout t: PdfFreeItem) -> () {
+  if !t.init { return; }
+  t.total = t.total+t.width*t.adv;
+  t.init = false;
+}
+
+fn pdf_free_ensure(m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
+  if s.item.init { return; }
+  let at: PdfAffine = pdf_free_current(m,inout s);
+  s.item.width = 0.0;
+  s.item.total = 0.0;
+  s.item.height = pdf_free_hypot(at.c,at.d);
+  let adv: f64 = pdf_free_scale(s.gs);
+  s.item.adv = adv;
+  s.item.thr = s.gs.size;
+  s.item.init = true;
+}
+
+// pdf.js updateAdvanceScale, after Tm.
+fn pdf_free_rescale(inout s: PdfFreePage) -> () {
+  if !s.item.init { return; }
+  let adv: f64 = pdf_free_scale(s.gs);
+  if adv == s.item.adv { return; }
+  s.item.total = s.item.total+s.item.width*s.item.adv;
+  s.item.width = 0.0;
+  s.item.adv = adv;
+}
+
+fn pdf_free_eol(inout s: PdfFreePage) -> i64 ! alloc {
+  pdf_free_reset(inout s.item);
+  pdf_free_flush(inout s.item);
+  return if pdf_txt_put(10,inout s.out) { 1 } else { -1 };
+}
+
+// pdf.js compareWithLastPosition: 0 when the glyph is off the page, -1 on
+// failure, else 1 after the space or line break before it.
+fn pdf_free_compare(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
+  let cur: PdfAffine = pdf_free_current(m,inout s);
+  let mut x: f64 = cur.e;
+  let mut y: f64 = cur.f;
+  if x+w < s.left || x > s.right || y < s.bottom || y > s.top { return 0; }
+  if !s.item.has_prev { return 1; }
+  let mut lx: f64 = s.item.prev.e;
+  let mut ly: f64 = s.item.prev.f;
+  if lx == x && ly == y { return 1; }
+  if cur.a != 0.0 && cur.b == 0.0 && cur.c == 0.0 {
+    if !(cur.a > 0.0) {
+      x = 0.0-x; y = 0.0-y; lx = 0.0-lx; ly = 0.0-ly;
+    }
+  } else if cur.b != 0.0 && cur.a == 0.0 && cur.d == 0.0 {
+    let sign: f64 = if cur.b > 0.0 { 1.0 } else { -1.0 };
+    let turned: f64 = sign*y;
+    y = sign*x;
+    x = turned;
+    let before: f64 = sign*ly;
+    ly = sign*lx;
+    lx = before;
+  } else {
+    let n: f64 = pdf_free_hypot(cur.a,cur.b);
+    let turned: f64 = (cur.a*x+cur.b*y)/n;
+    y = (cur.c*x+cur.d*y)/n;
+    x = turned;
+    let k: f64 = pdf_free_hypot(s.item.prev.a,s.item.prev.b);
+    let before: f64 = (s.item.prev.a*lx+s.item.prev.b*ly)/k;
+    ly = (s.item.prev.c*lx+s.item.prev.d*ly)/k;
+    lx = before;
+  }
+  let ax: f64 = (x-lx)/s.item.adv;
+  let ay: f64 = y-ly;
+  let run: f64 = if pdf_free_some(s.item.width) { s.item.width } else { s.item.total };
+  let side: f64 = if run > 0.0 { 1.0 } else if run < 0.0 { -1.0 } else { run };
+  let thr: f64 = s.item.thr;
+  let height: f64 = s.item.height;
+  if ax < side*(thr*-0.2) {
+    if f64_abs(ay) > 0.5*height { return pdf_free_eol(inout s); }
+    pdf_free_reset(inout s.item);
+    pdf_free_flush(inout s.item);
+    return 1;
+  }
+  let rise: f64 = s.gs.rise-s.item.prev_rise;
+  let level: f64 = if rise == 0.0 { ay } else { ay-cur.d/s.gs.size*rise };
+  if f64_abs(level) > height { return pdf_free_eol(inout s); }
+  if ax <= side*(thr*0.03) { pdf_free_reset(inout s.item); }
+  if ax <= side*(thr*0.102) {
+    if !s.item.sp_old && s.item.sp_new {
+      pdf_free_reset(inout s.item);
+      pdf_free_flush(inout s.item);
+      if !pdf_txt_put(32,inout s.out) { return -1; }
+    } else {
+      s.item.width = s.item.width+ax;
+    }
+  } else {
+    let near: bool = side*(thr*0.102) <= ax && ax <= side*(thr*0.6);
+    if !near { pdf_free_flush(inout s.item); }
+    pdf_free_reset(inout s.item);
+    if !pdf_txt_put(32,inout s.out) { return -1; }
+    if near { s.item.width = s.item.width+ax; }
+  }
+  if f64_abs(ay) > height*0.25 { pdf_free_flush(inout s.item); }
+  return 1;
+}
+
+// Advance of a code in thousandths of the text size.
+fn pdf_free_units(adobe: [u8], c: i64, g: PdfTxtGlyph, font: PdfFont, m: PdfMetrics) -> f64 {
+  if !m.fine { return f64(g.width); }
+  let cid: i64 = if font.encoding >= 34 { pdf_adobe_cid(adobe,font.encoding,c) } else { c };
+  let units: f64 = pdf_real_width(m,cid);
+  if units != 0.0 || !font.missing_file || font.bytes != 1 || c < 0 || c > 255 || font.base < 0 { return units; }
+  if c < len(font.differences) && font.differences[c] != 0 { return units; }
+  return if pdf_base_char(c,font.base) < 0 { font.space_real } else { units };
+}
+
+// 1 for a glyph with a combining mark, 2 for one pdf.js drops, -1 on failure.
+fn pdf_free_kind(adobe: [u8], g: PdfTxtGlyph, cmap: PdfCMap) -> i64 {
+  let mut mark: bool = pdf_txt_mn(g.cp);
+  let mut tail: i64 = g.cp;
+  for i in 1..g.count {
+    let v: i64 = pdf_txt_at(adobe,cmap,g,i);
+    if v < 0 { return -1; }
+    if pdf_txt_mn(v) { mark = true; }
+    tail = v;
+  }
+  if mark { return 1; }
+  return if pdf_txt_cf(tail) { 2 } else { 0 };
+}
+
+fn pdf_free_emit(adobe: [u8], g: PdfTxtGlyph, cmap: PdfCMap, inout s: PdfFreePage) -> bool ! alloc {
+  if pdf_free_last(false,inout s.item) {
+    if !pdf_txt_put(32,inout s.out) { return false; }
+  }
+  if !pdf_txt_put_norm(g.cp,inout s.out) { return false; }
+  for i in 1..g.count {
+    if !pdf_txt_put_norm(pdf_txt_at(adobe,cmap,g,i),inout s.out) { return false; }
+  }
+  return true;
+}
+
+fn pdf_free_advance(w: f64, m: PdfMetrics, inout s: PdfFreePage) -> () ! alloc {
+  if w == 0.0 && !s.gs.typed { return; }
+  pdf_free_move(w,inout s);
+  s.item.width = s.item.width+w;
+  if !pdf_free_some(w) { return; }
+  let at: PdfAffine = pdf_free_current(m,inout s);
+  s.item.prev = at;
+  s.item.prev_rise = s.gs.rise;
+  s.item.has_prev = true;
+}
+
+// One glyph of pdf.js buildTextContentItem.
+fn pdf_free_glyph(adobe: [u8], c: i64, extra: f64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
+  let Some(g) = pdf_txt_decode(adobe,c,font,cmap,m) else { return false; };
+  let unit: f64 = if m.type3 { m.matrix.a } else { 0.001 };
+  let w: f64 = pdf_free_units(adobe,c,g,font,m)*(unit*s.gs.size);
+  let wide: bool = pdf_txt_space(g.cp);
+  let gap: PdfFreeGap = pdf_free_spacing(extra,c == 32,w,wide,inout s);
+  let across: f64 = s.gs.hscale;
+  if wide {
+    pdf_free_move(gap.value*across,inout s);
+    let _spaced: bool = pdf_free_last(true,inout s.item);
+    return true;
+  }
+  let kind: i64 = pdf_free_kind(adobe,g,cmap);
+  if kind < 0 { return false; }
+  if kind == 2 { return true; }
+  if kind == 0 {
+    let shown: i64 = pdf_free_compare(w,m,inout s);
+    if shown < 0 { return false; }
+    if shown == 0 {
+      pdf_free_move(w*across,inout s);
+      return true;
+    }
+  }
+  pdf_free_ensure(m,inout s);
+  let moved: f64 = if kind == 1 { 0.0 } else { w*across };
+  pdf_free_advance(moved,m,inout s);
+  if !pdf_free_emit(adobe,g,cmap,inout s) { return false; }
+  if gap.moves { pdf_free_move(gap.value*across,inout s); }
+  return true;
+}
+
+// A changed face or size ends the item before its next glyph. A stream that
+// starts before any font compares the names of the two faces when the size
+// stays 0, which is an error in pdf.js.
+fn pdf_free_begin(inout s: PdfFreePage) -> () ! alloc {
+  if s.item.cur_face == -1 && s.item.cur_size == s.gs.size {
+    // A face from a gs has no name there, which is no change.
+    s.broken = s.gs.named;
+    return;
+  }
+  if s.item.cur_face != s.gs.face || s.item.cur_size != s.gs.size {
+    pdf_free_flush(inout s.item);
+    s.item.cur_face = s.gs.face;
+    s.item.cur_size = s.gs.size;
+  }
+}
+
+// An empty string moves the position by its spacing.
+fn pdf_free_gap(extra: f64, inout s: PdfFreePage) -> () ! alloc {
+  pdf_free_begin(inout s);
+  let gap: PdfFreeGap = pdf_free_spacing(extra,false,0.0,false,inout s);
+  if s.broken || !gap.moves { return; }
+  let across: f64 = s.gs.hscale;
+  pdf_free_move(gap.value*across,inout s);
+}
+
+// End one buildTextContentItem call. Only its last glyph, held in s.last,
+// takes the extra spacing. Without a glyph the spacing moves the position.
+fn pdf_free_build(adobe: [u8], extra: f64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> bool ! alloc {
+  let last: i64 = s.last;
+  s.last = -1;
+  if last < 0 {
+    pdf_free_gap(extra,inout s);
+    return true;
+  }
+  pdf_free_begin(inout s);
+  if s.broken || s.out.truncated { return true; }
+  return pdf_free_glyph(adobe,last,extra,font,cmap,m,inout s);
+}
+
+// Show the character codes of one string, all but the last one, and return
+// its end. A full page stops inside the string.
+fn pdf_free_codes(adobe: [u8], b: [u8], at: i64, font: PdfFont, cmap: PdfCMap, m: PdfMetrics, inout s: PdfFreePage) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || (b[at] != 40 && b[at] != 60) { return -1; }
+  let hex: bool = b[at] == 60;
+  let mut high: i64 = -1;
+  let mut lead: i64 = -1;
+  let mut used: i64 = 0;
+  let mut depth: i64 = 1;
+  let mut p: i64 = at+1;
+  let mut checked: i64 = at;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant at <= checked && checked <= p
+    invariant 1 <= depth && depth <= 256
+    invariant -1 <= high && high <= 15
+    invariant -1 <= lead && lead <= 16777215 && 0 <= used && used <= 3
+    decreases len(b)-p
+  {
+    if p-checked >= 4096 {
+      if stopped() { return -1; }
+      checked = p;
+    }
+    let c: i64 = b[p];
+    p = p+1;
+    let mut code: i64 = c;
+    let mut ended: bool = false;
+    if hex {
+      if c == 62 {
+        // A code cut short reads zeros past the end of the string.
+        if high < 0 && lead < 0 { return p; }
+        code = if high < 0 { 0 } else { high*16 };
+        ended = true;
+      } else {
+        if pdf_xref_space(c) { continue; }
+        let d: i64 = pdf_dict_hex(c);
+        if d < 0 || d > 15 { continue; }
+        if high < 0 { high = d; continue; }
+        code = high*16+d;
+        high = -1;
+      }
+    } else if c == 92 {
+      let escaped: PdfXrefNumber = pdf_txt_escape(b,p);
+      if escaped.next <= p || escaped.next > len(b) { return -1; }
+      p = escaped.next;
+      if escaped.value < 0 { continue; }
+      code = escaped.value;
+    } else if c == 13 {
+      if p < len(b) && b[p] == 10 { p = p+1; }
+      code = 10;
+    } else if c == 40 {
+      if depth >= 256 { return -1; }
+      depth = depth+1;
+    } else if c == 41 {
+      if depth == 1 {
+        if lead < 0 { return p; }
+        code = 0;
+        ended = true;
+      } else { depth = depth-1; }
+    }
+    if code < 0 || code > 255 { return -1; }
+    if font.encoding >= 34 {
+      if lead >= 0 { code = lead*256+code; }
+      used = used+1;
+      if !pdf_adobe_code(adobe,font.encoding,code,used) {
+        if ended { return p; }
+        lead = if used >= 4 || code > 16777215 { -1 } else { code };
+        if lead < 0 { used = 0; }
+        continue;
+      }
+      lead = -1;
+      used = 0;
+    } else if font.bytes == 2 {
+      if lead < 0 && !ended {
+        lead = code;
+        continue;
+      }
+      code = if lead < 0 { code*256 } else { lead*256+code };
+      lead = -1;
+    }
+    let last: i64 = s.last;
+    if last >= 0 {
+      if !pdf_free_glyph(adobe,last,0.0,font,cmap,m,inout s) { return -1; }
+      if s.out.truncated { return p; }
+    } else {
+      pdf_free_begin(inout s);
+      if s.broken { return p; }
+    }
+    s.last = code;
+    if ended { return p; }
+  }
+  return -1;
+}
+
+// Tj, ', " and TJ (list) with an operand of any kind.
+fn pdf_free_text(adobe: [u8], b: [u8], at: i64, list: bool, fonts: PdfFonts, inout s: PdfFreePage) -> bool ! alloc {
+  // pdf.js passes over text shown before any font.
+  if s.gs.face == -1 { return true; }
+  let shape: i64 = pdf_operand_shape(b,at);
+  if shape < 0 { return false; }
+  if shape == 40 || (list && shape == 91) {
+    // TJ goes through a string by its characters, so an empty one is nothing.
+    if list && shape == 40 && pdf_free_empty(b,at) { return true; }
+    return pdf_free_show(adobe,b,at,fonts,inout s);
+  }
+  if list {
+    // Only a dictionary can be gone through, and it has nothing to show.
+    if shape != 1 { s.broken = true; }
+    return true;
+  }
+  let zero: bool = shape == 3 || (shape == 0 && !pdf_free_some(pdf_operand_value(b,at)));
+  if zero {
+    pdf_free_gap(0.0,inout s);
+    return true;
+  }
+  pdf_free_begin(inout s);
+  if shape == 91 && at >= 0 && at < len(b) {
+    let first: i64 = pdf_dict_skip(b,at+1);
+    if first <= at || first >= len(b) { return false; }
+    if b[first] != 93 { s.broken = true; }
+  }
+  return true;
+}
+
+// Whether the string at the given place has no characters.
+fn pdf_free_empty(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  let mut p: i64 = at+1;
+  if b[at] == 60 { p = pdf_dict_skip(b,p); }
+  if p <= at || p >= len(b) { return false; }
+  return b[p] == (if b[at] == 60 { 62 } else { 41 });
+}
+
+// A string or an array of them in a font with glyphs.
+fn pdf_free_show(adobe: [u8], b: [u8], at: i64, fonts: PdfFonts, inout s: PdfFreePage) -> bool ! alloc {
+  let face: i64 = s.gs.face;
+  if at < 0 || at >= len(b) || face < 0 || face >= len(fonts.faces) { return false; }
+  let font: ref PdfFont = vec_get::<PdfFont>(fonts.faces,face);
+  if font.map_id < 0 || font.map_id >= len(fonts.maps) || font.metrics < 0 || font.metrics >= len(fonts.metrics) { return false; }
+  let cmap: ref PdfCMap = vec_get::<PdfCMap>(fonts.maps,font.map_id);
+  let m: ref PdfMetrics = vec_get::<PdfMetrics>(fonts.metrics,font.metrics);
+  if font.bytes != 1 && font.bytes != 2 { return false; }
+  if b[at] != 91 {
+    if pdf_free_codes(adobe,b,at,font,cmap,m,inout s) <= at { return false; }
+    if s.broken { return true; }
+    return pdf_free_build(adobe,0.0,font,cmap,m,inout s);
+  }
+  let factor: f64 = (0.0-s.gs.size)/1000.0;
+  let mut held: bool = false;
+  let mut p: i64 = at+1;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant 0 <= steps && steps <= p
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) || s.out.truncated || s.broken { return s.out.truncated || s.broken; }
+    steps = steps+1;
+    if steps%1024 == 0 && stopped() { return false; }
+    let c: i64 = b[start];
+    let mut next: i64 = -1;
+    if c == 93 {
+      if held { return pdf_free_build(adobe,0.0,font,cmap,m,inout s); }
+      return true;
+    }
+    if c == 40 || (c == 60 && !pdf_xref_word(b,start,"<<")) {
+      next = pdf_free_codes(adobe,b,start,font,cmap,m,inout s);
+      held = true;
+    } else if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let n: PdfReal = pdf_real(b,start);
+      next = n.next;
+      if n.value != 0.0 && next > start {
+        if !pdf_free_build(adobe,n.value*factor,font,cmap,m,inout s) { return false; }
+        held = false;
+      }
+    } else {
+      // Anything else in the array shows nothing.
+      next = if c == 47 || c == 91 || c == 60 { pdf_free_operand(b,start) } else { start+1 };
+      if pdf_xref_word(b,start,">>") { next = start+2; }
+      if !pdf_dict_boundary(b,start) {
+        let word: PdfXrefNumber = pdf_operator(b,start);
+        next = word.next;
+      }
+    }
+    if next <= start || next > len(b) { return false; }
+    p = next;
+  }
+  return false;
+}
+
+fn pdf_free_save(inout s: PdfFreePage) -> bool ! alloc {
+  if len(s.saved) >= 256 { return false; }
+  let copy: PdfFree = pdf_free_copy(s.gs);
+  s.saved = vec_push::<PdfFree>(move s.saved,move copy);
+  return true;
+}
+
+fn pdf_free_restore(inout s: PdfFreePage) -> () {
+  let last: i64 = len(s.saved)-1;
+  if last < 0 || last < s.depth { return; }
+  let back: PdfFree = pdf_free_copy(vec_get::<PdfFree>(s.saved,last));
+  s.gs = back;
+  vec_truncate::<PdfFree>(inout s.saved,last);
+}
+
+// 1 for the packed bytes of a content operator, 2 for the words and word
+// beginnings pdf.js also keeps in its table, 0 for anything else.
+fn pdf_operator_known(code: i64) -> i64 {
+  return match code {
+    34 => 1,
+    39 => 1,
+    66 => 1,
+    70 => 1,
+    71 => 1,
+    74 => 1,
+    75 => 1,
+    77 => 1,
+    81 => 1,
+    83 => 1,
+    87 => 1,
+    98 => 1,
+    99 => 1,
+    100 => 1,
+    102 => 1,
+    103 => 1,
+    104 => 1,
+    105 => 1,
+    106 => 1,
+    107 => 1,
+    108 => 1,
+    109 => 1,
+    110 => 1,
+    113 => 1,
+    115 => 1,
+    118 => 1,
+    119 => 1,
+    121 => 1,
+    16938 => 1,
+    16969 => 1,
+    16980 => 1,
+    16984 => 1,
+    17235 => 1,
+    17488 => 1,
+    17519 => 1,
+    17737 => 1,
+    17748 => 1,
+    17752 => 1,
+    18756 => 1,
+    19792 => 1,
+    21063 => 1,
+    21315 => 1,
+    21546 => 1,
+    21572 => 1,
+    21578 => 1,
+    21580 => 1,
+    21603 => 1,
+    21604 => 1,
+    21606 => 1,
+    21610 => 1,
+    21613 => 1,
+    21618 => 1,
+    21619 => 1,
+    21623 => 1,
+    21626 => 1,
+    22314 => 1,
+    25130 => 1,
+    25453 => 1,
+    25459 => 1,
+    25648 => 1,
+    25649 => 1,
+    26154 => 1,
+    26483 => 1,
+    29285 => 1,
+    29287 => 1,
+    29289 => 1,
+    29539 => 1,
+    29544 => 1,
+    4342851 => 1,
+    4345155 => 1,
+    4541763 => 1,
+    5456718 => 1,
+    7562094 => 1,
+    16964 => 2,
+    16973 => 2,
+    26209 => 2,
+    28277 => 2,
+    6709612 => 2,
+    7239020 => 2,
+    1717660787 => 2,
+    1853189228 => 2,
+    1953658213 => 2,
+    439721161573 => 2,
+    _ => 0
+  };
+}
+
+// The operator token at start and its end. As in pdf.js a known operator ends
+// where one more byte would make it unknown, so TjET is Tj and ET. value packs
+// the bytes of an operator and is -1 for a word that is none.
+fn pdf_operator(b: [u8], start: i64) -> PdfXrefNumber {
+  if start < 0 || start >= len(b) { return PdfXrefNumber { value: -1, next: -1 }; }
+  let first: i64 = b[start];
+  let mut p: i64 = start+1;
+  if (first < 32 || first > 127) && p < len(b) {
+    let after: i64 = b[p];
+    if after >= 32 && after <= 127 { return PdfXrefNumber { value: -1, next: p }; }
+  }
+  let mut op: i64 = first;
+  let mut known: i64 = pdf_operator_known(op);
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant start < p && p <= len(b)
+    invariant -1 <= op && op <= 1099511627775
+    decreases len(b)-p
+  {
+    let wide: i64 = if op >= 0 && op <= 4294967295 { op*256+b[p] } else { -1 };
+    let longer: i64 = pdf_operator_known(wide);
+    if known > 0 && longer == 0 { break; }
+    op = wide;
+    known = longer;
+    p = p+1;
+  }
+  return PdfXrefNumber { value: if known == 1 { op } else { -1 }, next: p };
+}
+
+// Operands an operator had too many of wait in left for a later one with too
+// few, as in pdf.js. Places are offsets in the same stream. at holds the
+// operands of one operator read that way, and missing counts the path
+// operators in a row that came up short.
+struct PdfOperands { left: Vec<i64>, at: Vec<i64>, missing: i64, path: bool }
+
+fn pdf_no_operands() -> PdfOperands ! alloc {
+  return PdfOperands { left: vec_new::<i64>(), at: vec_new::<i64>(), missing: 0, path: false };
+}
+
+// The operands an operator takes, -1 for the colors that take any number.
+fn pdf_operator_need(code: i64) -> i64 {
+  return match code {
+    34 => 3,
+    39 => 1,
+    71 => 1,
+    74 => 1,
+    75 => 4,
+    77 => 1,
+    99 => 6,
+    100 => 2,
+    103 => 1,
+    105 => 1,
+    106 => 1,
+    107 => 4,
+    108 => 2,
+    109 => 2,
+    118 => 4,
+    119 => 1,
+    121 => 4,
+    17235 => 1,
+    17488 => 2,
+    17519 => 1,
+    17737 => 1,
+    19792 => 1,
+    21063 => 3,
+    21315 => -1,
+    21572 => 2,
+    21578 => 1,
+    21580 => 1,
+    21603 => 1,
+    21604 => 2,
+    21606 => 2,
+    21610 => 1,
+    21613 => 6,
+    21618 => 1,
+    21619 => 1,
+    21623 => 1,
+    21626 => 1,
+    25453 => 6,
+    25459 => 1,
+    25648 => 2,
+    25649 => 6,
+    26483 => 1,
+    29285 => 4,
+    29287 => 3,
+    29289 => 1,
+    29539 => -1,
+    29544 => 1,
+    4342851 => 2,
+    4345155 => 1,
+    5456718 => -1,
+    7562094 => -1,
+    _ => 0
+  };
+}
+
+fn pdf_operator_path(code: i64) -> bool {
+  return match code {
+    66 => true,
+    70 => true,
+    83 => true,
+    98 => true,
+    99 => true,
+    102 => true,
+    104 => true,
+    108 => true,
+    109 => true,
+    110 => true,
+    115 => true,
+    118 => true,
+    121 => true,
+    16938 => true,
+    25130 => true,
+    26154 => true,
+    29285 => true,
+    _ => false
+  };
+}
+
+// 0 number, 1 dictionary, 2 true, 3 false, 40 string, 47 name, 91 array, -1
+// for anything else.
+fn pdf_operand_shape(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: i64 = b[at];
+  if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) { return 0; }
+  if c == 60 { return if pdf_xref_word(b,at,"<<") { 1 } else { 40 }; }
+  if c == 40 || c == 47 || c == 91 { return c; }
+  if pdf_xref_word(b,at,"true") { return 2; }
+  return if pdf_xref_word(b,at,"false") { 3 } else { -1 };
+}
+
+// A word pdf.js reads as an operand: true or false, between its two ends.
+fn pdf_operand_flag(b: [u8], at: i64, end: i64) -> bool {
+  if at < 0 || at >= end || end > len(b) || (b[at] != 116 && b[at] != 102) { return false; }
+  return (end-at == 4 && pdf_xref_word(b,at,"true")) || (end-at == 5 && pdf_xref_word(b,at,"false"));
+}
+
+fn pdf_operand_value(b: [u8], at: i64) -> f64 ! alloc {
+  let shape: i64 = pdf_operand_shape(b,at);
+  if shape == 0 {
+    let r: PdfReal = pdf_real(b,at);
+    return r.value;
+  }
+  if shape == 40 || shape == 91 {
+    let mut text: [u8] = alloc(0,0);
+    let _found: bool = pdf_operand_text(b,at,inout text);
+    return pdf_text_number(text,0);
+  }
+  return if shape == 2 { 1.0 } else if shape == 3 { 0.0 } else { 0.0/0.0 };
+}
+
+// The last six operands of at as numbers, the last one in f. What Tj, TJ, '
+// and " show is not looked at.
+fn pdf_operand_values(b: [u8], op: i64, at: Vec<i64>) -> PdfAffine ! alloc {
+  let shown: bool = op == 21610 || op == 21578 || op == 39 || op == 34;
+  let mut v: PdfAffine = PdfAffine { a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
+  for i in 0..len(at) {
+    let mut next: f64 = 0.0/0.0;
+    if !shown || i < len(at)-1 { next = pdf_operand_value(b,vec_get::<i64>(at,i)); }
+    v = PdfAffine { a: v.b, b: v.c, c: v.d, d: v.e, e: v.f, f: next };
+  }
+  return v;
+}
+
+// The last or the first operand of at, -1 without any.
+fn pdf_operand_pick(at: Vec<i64>, last: bool) -> i64 {
+  let n: i64 = len(at);
+  if n == 0 { return -1; }
+  return if last { vec_get::<i64>(at,n-1) } else { vec_get::<i64>(at,0) };
+}
+
+// The places of the operands between from and end, a stretch already read.
+fn pdf_operand_places(b: [u8], from: i64, end: i64) -> Vec<i64> ! alloc {
+  let mut at: Vec<i64> = vec_new::<i64>();
+  if from < 0 || end > len(b) { return move at; }
+  let mut p: i64 = from;
+  while p < end
+    invariant from <= p
+    decreases end-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= end || len(at) >= 64 { break; }
+    let c: i64 = b[start];
+    let mut next: i64 = -1;
+    let mut kept: bool = true;
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(b,start);
+      next = r.next;
+    } else if c == 47 || c == 40 || c == 60 || c == 91 {
+      next = pdf_free_operand(b,start);
+    } else if pdf_dict_boundary(b,start) {
+      next = start+1;
+      kept = false;
+    } else {
+      let word: PdfXrefNumber = pdf_operator(b,start);
+      next = word.next;
+      kept = pdf_operand_flag(b,start,next);
+    }
+    if next <= start { break; }
+    if kept { at = vec_push::<i64>(move at,start); }
+    p = next;
+  }
+  return move at;
+}
+
+// 1 when w reads as the operators of a page, else as pdf_inline_follow.
+fn pdf_inline_ops(w: [u8]) -> i64 {
+  let mut p: i64 = 0;
+  let mut count: i64 = 0;
+  while p < len(w)
+    invariant 0 <= p && p <= len(w) && 0 <= count && count <= p
+    decreases len(w)-p
+  {
+    let start: i64 = pdf_dict_skip(w,p);
+    if start < p || start >= len(w) { return 0; }
+    let c: i64 = w[start];
+    let mut next: i64 = -1;
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(w,start);
+      if r.next <= start { return -1; }
+      next = r.next;
+    } else if c == 41 {
+      return -1;
+    } else if c == 47 {
+      next = pdf_dict_name_end(w,start);
+    } else if c == 40 || (c == 60 && !pdf_xref_word(w,start,"<<")) {
+      next = pdf_free_string(w,start);
+    } else if pdf_dict_boundary(w,start) {
+      return 0;
+    } else {
+      let word: PdfXrefNumber = pdf_operator(w,start);
+      next = word.next;
+      if word.value >= 0 {
+        let need: i64 = pdf_operator_need(word.value);
+        let most: i64 = if word.value == 21315 || word.value == 29539 { 4 } else { 33 };
+        if count == need || (need < 0 && count <= most) { return 1; }
+        if next <= start || next > len(w) { return 0; }
+        p = next;
+        count = 0;
+        continue;
+      }
+      if !pdf_operand_flag(w,start,next) && !pdf_dict_word(w,start,"null") { return 0; }
+    }
+    if next <= start || next > len(w) { return 0; }
+    p = next;
+    count = count+1;
+  }
+  return 0;
+}
+
+// 1 when the bytes after an EI read as the operators of a page, 0 when it is
+// part of the image data and -1 for an error in pdf.js.
+fn pdf_inline_follow(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  let near: i64 = if len(b)-at > 15 { at+15 } else { len(b) };
+  for i in at..near {
+    let c: i64 = b[i];
+    if c == 0 && !(i+1 < near && b[i+1] == 0) { continue; }
+    if c != 10 && c != 13 && (c < 32 || c > 127) { return 0; }
+  }
+  return pdf_inline_ops(subview(b,at,if len(b)-at > 75 { at+75 } else { len(b) }));
+}
+
+// Where reading goes on after the data of an inline image, as in pdf.js
+// findDefaultInlineStreamEnd. at is the end of ID. -1 for an error or a stop.
+fn pdf_inline_end(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  if at == len(b) { return at; }
+  let mut p: i64 = at+1;
+  let mut seen: i64 = 0;
+  let mut maybe: i64 = len(b);
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    let c: i64 = b[p];
+    p = p+1;
+    if seen == 0 {
+      if c == 69 { seen = 1; }
+    } else if seen == 1 {
+      seen = if c == 73 { 2 } else { 0 };
+    } else {
+      seen = 0;
+      if c != 32 && c != 10 && c != 13 { continue; }
+      maybe = p;
+      if p == len(b) { break; }
+      let found: i64 = pdf_inline_follow(b,p);
+      if found != 0 { return if found == 1 { p } else { -1 }; }
+    }
+  }
+  return maybe;
+}
+
+// An inline image: the place after its ID, where its data end, and where the
+// values of its dictionary are, -1 without one. The short name of a key comes
+// before the long one, and the last of two equal keys counts.
+struct PdfInline { data: i64, stop: i64, places: Vec<i64> }
+
+fn pdf_no_inline() -> PdfInline ! alloc {
+  let mut places: Vec<i64> = vec_new::<i64>();
+  for i in 0..12
+    invariant len(places) == i
+  { places = vec_push::<i64>(move places,-1); }
+  return PdfInline { data: 0, stop: 0, places: move places };
+}
+
+// The key at start as its place in PdfInline, 12 for one of no use here.
+fn pdf_inline_key(b: [u8], start: i64, end: i64) -> i64 {
+  if pdf_dict_name(b,start,end,"W") { return 0; }
+  if pdf_dict_name(b,start,end,"Width") { return 1; }
+  if pdf_dict_name(b,start,end,"H") { return 2; }
+  if pdf_dict_name(b,start,end,"Height") { return 3; }
+  if pdf_dict_name(b,start,end,"IM") { return 4; }
+  if pdf_dict_name(b,start,end,"ImageMask") { return 5; }
+  if pdf_dict_name(b,start,end,"D") { return 6; }
+  if pdf_dict_name(b,start,end,"Decode") { return 7; }
+  if pdf_dict_name(b,start,end,"F") { return 8; }
+  if pdf_dict_name(b,start,end,"Filter") { return 9; }
+  if pdf_dict_name(b,start,end,"DP") { return 10; }
+  if pdf_dict_name(b,start,end,"DecodeParms") { return 11; }
+  return 12;
+}
+
+// Where the value for a short key and its long name is.
+fn pdf_inline_place(d: PdfInline, key: i64) -> i64 {
+  if key < 0 || key >= len(d.places)-1 { return -1; }
+  let short: i64 = vec_get::<i64>(d.places,key);
+  return if short >= 0 { short } else { vec_get::<i64>(d.places,key+1) };
+}
+
+// The end of "n g R" from its first number to end, or end.
+fn pdf_inline_ref(b: [u8], start: i64, end: i64) -> i64 {
+  let one: PdfReal = pdf_real(b,start);
+  let at: i64 = pdf_dict_skip(b,end);
+  if at < end || at >= len(b) || one.value != f64_floor(one.value) { return end; }
+  let two: PdfReal = pdf_real(b,at);
+  let last: i64 = pdf_dict_skip(b,two.next);
+  if two.next <= at || last < two.next || last >= len(b) || two.value != f64_floor(two.value) || !pdf_dict_word(b,last,"R") { return end; }
+  return last+1;
+}
+
+// The end of DCT data, -1 without an end marker.
+fn pdf_inline_dct(b: [u8], at: i64) -> i64 {
+  if at < 0 { return -1; }
+  let mut p: i64 = at;
+  while p < len(b)-1
+    invariant at <= p
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    if b[p] != 255 { p = p+1; continue; }
+    let c: i64 = b[p+1];
+    if c == 255 { p = p+1; continue; }
+    p = p+2;
+    if c == 217 { return p; }
+    if (c >= 192 && c <= 207 && c != 200) || (c >= 218 && c <= 239) || c == 254 {
+      if p > len(b)-2 { return -1; }
+      let n: i64 = b[p]*256+b[p+1];
+      if n > 2 { p = p+n; }
+    }
+  }
+  return -1;
+}
+
+// The end of ASCII85 data, -1 without one.
+fn pdf_inline_a85(b: [u8], at: i64) -> i64 {
+  if at < 0 { return -1; }
+  let mut p: i64 = at;
+  while p < len(b)
+    invariant at <= p
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    let c: i64 = b[p];
+    p = p+1;
+    if c != 126 { continue; }
+    let tilde: i64 = p;
+    while p < len(b) && pdf_inline_white(b,p)
+      invariant tilde <= p && p <= len(b)
+      decreases len(b)-p
+    {
+      p = p+1;
+    }
+    if p >= len(b) { return -1; }
+    if b[p] == 62 { return p+1; }
+    if p > tilde && p < len(b)-1 && b[p] == 69 && b[p+1] == 73 { return p; }
+  }
+  return -1;
+}
+
+fn pdf_inline_white(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  return b[at] == 32 || b[at] == 9 || b[at] == 10 || b[at] == 13;
+}
+
+// Past the EI after data that has an end of its own, and one byte more.
+fn pdf_inline_skip(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  let mut p: i64 = at;
+  let mut seen: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    let c: i64 = b[p];
+    p = p+1;
+    if seen == 2 { return p; }
+    seen = if seen == 0 { if c == 69 { 1 } else { 0 } } else { if c == 73 { 2 } else { 0 } };
+  }
+  return p;
+}
+
+// Find the data of an image whose dictionary is read, and return where
+// reading goes on.
+fn pdf_inline_data(b: [u8], inout d: PdfInline) -> i64 {
+  let at: i64 = d.data;
+  d.stop = at;
+  if at < 0 || at > len(b) { return -1; }
+  if at == len(b) { return at; }
+  let mut name: i64 = pdf_inline_place(d,8);
+  if name >= 0 && name < len(b) && b[name] == 91 { name = pdf_dict_skip(b,name+1); }
+  let end: i64 = pdf_dict_name_end(b,name);
+  let mut closed: i64 = -1;
+  if pdf_dict_name(b,name,end,"DCT") || pdf_dict_name(b,name,end,"DCTDecode") {
+    closed = pdf_inline_dct(b,at+1);
+  } else if pdf_dict_name(b,name,end,"A85") || pdf_dict_name(b,name,end,"ASCII85Decode") {
+    closed = pdf_inline_a85(b,at+1);
+  } else if pdf_dict_name(b,name,end,"AHx") || pdf_dict_name(b,name,end,"ASCIIHexDecode") {
+    let found: i64 = find_byte(b,62,at+1,len(b));
+    if found > at && found < len(b) { closed = found+1; }
+  }
+  if closed > at {
+    d.stop = closed;
+    return pdf_inline_skip(b,closed);
+  }
+  let next: i64 = pdf_inline_end(b,at);
+  if next <= at { return -1; }
+  let mut stop: i64 = if pdf_inline_white(b,next-4) { next-4 } else { next-3 };
+  if stop <= at { stop = at+1; }
+  d.stop = stop;
+  return next;
+}
+
+// Read an inline image from the end of its BI and return where reading goes
+// on. -1 is an error in pdf.js, which ends the stream before the BI, and -2
+// one in the token after it, which pdf.js meets one token earlier.
+fn pdf_inline_image(b: [u8], at: i64, inout d: PdfInline) -> i64 ! alloc {
+  if at < 0 || at > len(b) { return -1; }
+  let mut p: i64 = at;
+  // The key waiting for its value.
+  let mut key: i64 = -1;
+  let mut first: bool = true;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || stopped() { return -1; }
+    if start >= len(b) { break; }
+    let c: i64 = b[start];
+    let mut next: i64 = start+1;
+    let mut bad: bool = c == 41;
+    let mut data: bool = false;
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(b,start);
+      next = r.next;
+      bad = next <= start;
+      if key >= 0 && !bad { next = pdf_inline_ref(b,start,next); }
+    } else if c == 47 {
+      next = pdf_dict_name_end(b,start);
+    } else if c == 91 || pdf_xref_word(b,start,"<<") {
+      if key < 0 { return -1; }
+      next = pdf_free_container(b,start);
+      if next <= start || !pdf_free_sound(b,start,next) { return -1; }
+    } else if c == 40 || c == 60 {
+      next = pdf_free_string(b,start);
+      if next <= start {
+        if key < 0 || stopped() { return -1; }
+        break;
+      }
+    } else if pdf_xref_word(b,start,">>") {
+      next = start+2;
+    } else if !pdf_dict_boundary(b,start) {
+      let word: PdfXrefNumber = pdf_operator(b,start);
+      next = word.next;
+      bad = next > start && next-start > 128;
+      data = word.value == 18756;
+    }
+    if bad { return if first { -2 } else { -1 }; }
+    if next <= start || next > len(b) { return -1; }
+    if key >= 0 {
+      // An ID as a value leaves no key after it.
+      if data { return -1; }
+      if key < len(d.places) { let _old: i64 = replace(inout d.places[key],start); }
+      key = -1;
+    } else {
+      if data {
+        d.data = next;
+        return pdf_inline_data(b,inout d);
+      }
+      if c != 47 { return -1; }
+      key = pdf_inline_key(b,start,next);
+    }
+    first = false;
+    p = next;
+  }
+  d.data = len(b);
+  d.stop = len(b);
+  return len(b);
+}
+
+// The token at start: its end, -1 where reading stops, and 16969 for a BI.
+fn pdf_inline_token(v: [u8], start: i64) -> PdfXrefNumber {
+  let mut end: PdfXrefNumber = PdfXrefNumber { value: 0, next: -1 };
+  if start < 0 || start >= len(v) { return move end; }
+  let c: i64 = v[start];
+  if c == 41 { return move end; }
+  if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+    let r: PdfReal = pdf_real(v,start);
+    end.next = r.next;
+  } else if c == 40 || (c == 60 && !pdf_xref_word(v,start,"<<")) {
+    end.next = pdf_free_string(v,start);
+  } else if c == 47 {
+    end.next = pdf_dict_name_end(v,start);
+  } else if c == 60 || pdf_xref_word(v,start,">>") {
+    end.next = start+2;
+  } else if !pdf_dict_boundary(v,start) {
+    let word: PdfXrefNumber = pdf_operator(v,start);
+    if word.next > start && word.next-start <= 128 { return word; }
+  } else {
+    end.next = start+1;
+  }
+  return move end;
+}
+
+// Writes what comes before the BI at start and what stands for its image. The
+// end of the image, -1 when nothing after it is read, -2 for no image at all
+// and -3 when the work was stopped.
+fn pdf_inline_swap(v: [u8], start: i64, next: i64, kept: i64, glyph: bool, inout d: PdfInline, inout dir: PdfDirectory, inout out: [u8]) -> i64 ! alloc {
+  let after: i64 = pdf_inline_image(v,next,inout d);
+  if stopped() || kept < 0 || kept > start || start > len(v) || len(out)+len(v) > 1099511627776 { return -3; }
+  arr_append(inout out,v,kept,start-kept);
+  if after == -1 {
+    // A glyph with an error has no shape at all.
+    if glyph { pdf_inline_put(")",inout out); }
+    return -1;
+  }
+  if after == -2 {
+    pdf_inline_put("EI ",inout out);
+    return -2;
+  }
+  if after < next { return -3; }
+  if glyph { pdf_glyph_picture(v,d,inout dir,inout out); } else { pdf_inline_put("/I",inout out); }
+  pdf_inline_put(" EI ",inout out);
+  return after;
+}
+
+// The stream with each inline image as the operand of its EI, the way pdf.js
+// hands it on: a name in a page, and what pdf_glyph_picture writes in a
+// glyph. None for a stream without one. An image that is an error in pdf.js
+// ends the stream.
+fn pdf_inline_clean(b: [u8], glyph: bool, inout dir: PdfDirectory) -> Option<[u8]> ! alloc {
+  let mut near: i64 = find_byte(b,66,0,len(b));
+  while near >= 0 && near < len(b) && !pdf_dict_word(b,near,"BI")
+    invariant 0 <= near
+    decreases len(b)-near
+  {
+    let next: i64 = find_byte(b,66,near+1,len(b));
+    if next <= near { return None; }
+    near = next;
+  }
+  if near < 0 || near >= len(b) { return None; }
+  // The byte after ID is read again after the image, so v has it there.
+  let mut v: [u8] = alloc(0,0);
+  arr_append(inout v,b,0,len(b));
+  let mut out: [u8] = alloc(0,0);
+  let mut kept: i64 = 0;
+  let mut p: i64 = 0;
+  let mut steps: i64 = 0;
+  let mut nest: PdfNest = pdf_no_nest();
+  while p < len(v)
+    invariant 0 <= steps && steps <= p && 0 <= p && p <= len(v)
+    decreases len(v)-p
+  {
+    let start: i64 = pdf_dict_skip(v,p);
+    if start < p || start >= len(v) { break; }
+    steps = steps+1;
+    if steps%4096 == 0 && stopped() { return None; }
+    let word: PdfXrefNumber = pdf_inline_token(v,start);
+    let next: i64 = word.next;
+    if next <= start || next > len(v) { break; }
+    // A BI where a dictionary wants a key is passed over.
+    let key: bool = pdf_nest_dict(nest) && !nest.value;
+    if pdf_nest_step(v,start,inout nest) < 0 { break; }
+    if word.value == 16969 && !key {
+      let mut d: PdfInline = pdf_no_inline();
+      let after: i64 = pdf_inline_swap(v,start,next,kept,glyph,inout d,inout dir,inout out);
+      if after == -1 { return Some(move out); }
+      if after == -2 {
+        kept = next;
+        break;
+      }
+      if after <= start+1 || after > len(v) { return None; }
+      kept = after;
+      p = after;
+      let again: i64 = d.data;
+      if again >= 0 && again < after && again < len(v) {
+        v[after-1] = v[again];
+        kept = after-1;
+        p = after-1;
+      }
+      continue;
+    }
+    p = next;
+  }
+  if len(out) == 0 && kept == 0 { return None; }
+  if kept < 0 || kept > len(v) || len(out)+len(v) > 1099511627776 { return None; }
+  arr_append(inout out,v,kept,len(v)-kept);
+  return Some(move out);
+}
+
+fn pdf_inline_put(text: str, inout out: [u8]) -> () ! alloc {
+  if len(out)+len(text) > 1099511627776 { return; }
+  arr_append(inout out,text,0,len(text));
+}
+
+// The end of a string, -1 when it has none. pdf.js passes over what is not a
+// digit in a hex string.
+fn pdf_free_string(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  if b[at] != 60 { return pdf_dict_string(b,at); }
+  let mut p: i64 = at+1;
+  while p < len(b) && b[p] != 62
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return if p < len(b) { p+1 } else { -1 };
+}
+
+// The end of the word at start, or -1 for one pdf_free_cut has to read token
+// by token: a sign without a number, more than 128 bytes, a sign or second
+// point inside, or the ID of image data.
+fn pdf_free_word(b: [u8], start: i64) -> i64 {
+  if start < 0 || start >= len(b) { return -1; }
+  let c: i64 = b[start];
+  let sign: bool = c == 43 || c == 45;
+  if sign || c == 46 {
+    let r: PdfReal = pdf_real(b,start);
+    if r.next <= start { return -1; }
+  }
+  let mut point: bool = !sign && (c < 48 || c > 57);
+  let mut next: i64 = start+1;
+  while next < len(b)
+    invariant start < next && next <= len(b)
+    decreases len(b)-next
+  {
+    let d: i64 = b[next];
+    if d < 48 || d > 57 {
+      if d == 43 || d == 45 || (d == 46 && point) { return -1; }
+      if d < 65 && d != 46 && pdf_dict_boundary(b,next) { break; }
+      if d > 90 && pdf_dict_boundary(b,next) { break; }
+      point = true;
+    }
+    next = next+1;
+  }
+  if next-start > 128 || (next-start >= 2 && b[next-2] == 73 && b[next-1] == 68) { return -1; }
+  return next;
+}
+
+// pdf.js reads two tokens ahead. A command of more than 128 bytes, a lone ')'
+// or a sign without a number is an error there, so the stream ends before the
+// two tokens in front of it. This is that place, or the length of a stream
+// without one. A string without an end takes the rest of the stream, and no
+// operator is left to use it.
+fn pdf_free_limit(b: [u8]) -> i64 {
+  let mut p: i64 = 0;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant 0 <= steps && steps <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return len(b); }
+    steps = steps+1;
+    if steps%4096 == 0 && stopped() { return len(b); }
+    let c: i64 = b[start];
+    let mut next: i64 = start+1;
+    if c == 41 { return pdf_free_cut(b); }
+    if c == 40 || (c == 60 && !pdf_xref_word(b,start,"<<")) {
+      next = pdf_free_string(b,start);
+      if next < 0 { return start; }
+    } else if c == 60 {
+      next = start+2;
+    } else if c == 47 {
+      next = pdf_dict_name_end(b,start);
+    } else if !pdf_dict_boundary(b,start) {
+      next = pdf_free_word(b,start);
+      if next < 0 { return pdf_free_cut(b); }
+    }
+    if next <= start || next > len(b) { return len(b); }
+    p = next;
+  }
+  return len(b);
+}
+
+// Whether pdf.js reads the array or dictionary from start to end.
+fn pdf_free_sound(b: [u8], start: i64, end: i64) -> bool {
+  if start < 0 || end < start || end > len(b) { return false; }
+  return pdf_free_limit(subview(b,start,end)) >= end-start;
+}
+
+fn pdf_free_cut(b: [u8]) -> i64 {
+  let mut p: i64 = 0;
+  let mut one: i64 = 0;
+  let mut two: i64 = 0;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant 0 <= steps && steps <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return len(b); }
+    steps = steps+1;
+    if steps%4096 == 0 && stopped() { return len(b); }
+    let c: i64 = b[start];
+    let mut next: i64 = start+1;
+    if c == 41 { return two; }
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(b,start);
+      next = r.next;
+      if next <= start { return two; }
+    } else if c == 40 || (c == 60 && !pdf_xref_word(b,start,"<<")) {
+      next = pdf_free_string(b,start);
+      if next < 0 { return start; }
+    } else if c == 47 {
+      next = pdf_dict_name_end(b,start);
+    } else if c == 60 || pdf_xref_word(b,start,">>") {
+      next = start+2;
+    } else if !pdf_dict_boundary(b,start) {
+      let word: PdfXrefNumber = pdf_operator(b,start);
+      next = word.next;
+      if next > start && next <= len(b) && next-start > 128 { return two; }
+      // pdf.js reads nothing ahead of an ID.
+      if word.value == 18756 { one = start; }
+    }
+    if next <= start || next > len(b) { return len(b); }
+    two = one;
+    one = start;
+    p = next;
+  }
+  return len(b);
+}
+
+// Settle the operands of op, count of them between from and its place end:
+// 0 when they are just what it takes, 1 when o.at holds what it takes,
+// 2 when pdf.js passes over it for want of operands, -1 when pdf.js ends the
+// stream there.
+fn pdf_operands_fit(b: [u8], op: i64, from: i64, end: i64, count: i64, inout o: PdfOperands) -> i64 ! alloc {
+  let need: i64 = pdf_operator_need(op);
+  if !o.path { o.missing = 0; }
+  o.path = pdf_operator_path(op);
+  if need < 0 || count == need { return 0; }
+  let mut own: Vec<i64> = vec_new::<i64>();
+  if count > 0 { own = pdf_operand_places(b,from,end); }
+  let mut at: Vec<i64> = vec_new::<i64>();
+  let extra: i64 = len(own)-need;
+  if extra < 0 {
+    let held: i64 = len(o.left);
+    let first: i64 = if held+extra > 0 { held+extra } else { 0 };
+    for i in first..held {
+      if len(at) >= 33 { return -1; }
+      at = vec_push::<i64>(move at,vec_get::<i64>(o.left,i));
+    }
+    vec_truncate::<i64>(inout o.left,first);
+    if held+extra < 0 {
+      if !o.path { return 2; }
+      if o.missing >= 10 { return -1; }
+      o.missing = o.missing+1;
+      return 2;
+    }
+  }
+  for i in 0..len(own) {
+    let place: i64 = vec_get::<i64>(own,i);
+    if i < extra {
+      if len(o.left) >= PDF_XREF_OBJECTS { return -1; }
+      o.left = vec_push::<i64>(move o.left,place);
+    } else {
+      if len(at) >= 33 { return -1; }
+      at = vec_push::<i64>(move at,place);
+    }
+  }
+  o.at = move at;
+  return 1;
+}
+
+// Whether the operands of an operator that has the number it takes are also
+// of the kinds the caller keeps apart. The quote operator never is: its
+// numbers come before the string.
+fn pdf_free_plain(op: i64, n: i64, name: i64, last: i64) -> bool {
+  if op == 21610 || op == 21578 || op == 39 { return true; }
+  if op == 34 { return false; }
+  if op == 21606 { return n == 1 && name >= 0 && name < last; }
+  if op == 26483 || op == 17519 { return name >= 0; }
+  let numbers: bool = op == 25453 || op == 21604 || op == 21572 || op == 21613 || op == 21603 ||
+    op == 21623 || op == 21626 || op == 21580 || op == 21619;
+  return !numbers || n == pdf_operator_need(op);
+}
+
+// Run operators until the stream ends (key -1), Do suspends it or a late face
+// is set (-2). Operands wait in
+// six numbers, the last one in f, and the places of the last name and of the
+// last operand. An operator with other operands than it takes goes through
+// pdf_operands_fit.
+fn pdf_free_ops(adobe: [u8], b: [u8], at: i64, group: i64, fonts: PdfFonts, inout s: PdfFreePage) -> Option<PdfInvoke> ! alloc {
+  if at < 0 || at > len(b) { return None; }
+  let mut p: i64 = at;
+  let mut from: i64 = at;
+  let mut count: i64 = 0;
+  let mut n: i64 = 0;
+  let mut v: PdfAffine = pdf_free_unit();
+  let mut name: i64 = -1;
+  let mut last: i64 = -1;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= n && n <= 33 && 0 <= count && count <= 33 && 0 <= steps && steps <= p
+    decreases len(b)-p
+  {
+    if s.out.truncated { break; }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start > len(b) { return None; }
+    if start == len(b) { break; }
+    steps = steps+1;
+    if steps%256 == 0 && stopped() { return None; }
+    let c: i64 = b[start];
+    if c == 43 || c == 45 || c == 46 || (c >= 48 && c <= 57) {
+      let r: PdfReal = pdf_real(b,start);
+      if r.next <= start || r.next > len(b) { return None; }
+      v = PdfAffine { a: v.b, b: v.c, c: v.d, d: v.e, e: v.f, f: r.value };
+      // pdf.js gives up on a stream with more than 33 operands in a row.
+      if count >= 33 || n >= 33 { break; }
+      count = count+1;
+      n = n+1;
+      last = start;
+      p = r.next;
+      continue;
+    }
+    if c == 47 || c == 40 || c == 60 || c == 91 {
+      let next: i64 = pdf_free_operand(b,start);
+      if next <= start || next > len(b) {
+        // One without an end is an error in pdf.js too.
+        if !stopped() { break; }
+        return None;
+      }
+      if count >= 33 { break; }
+      count = count+1;
+      if c == 47 { name = start; }
+      last = start;
+      p = next;
+      continue;
+    }
+    p = start+1;
+    if pdf_dict_boundary(b,start) { continue; }
+    let word: PdfXrefNumber = pdf_operator(b,start);
+    if word.next <= start || word.next > len(b) { return None; }
+    p = word.next;
+    let op: i64 = word.value;
+    // An unknown word leaves the operands to the next operator.
+    if op < 0 {
+      if !pdf_operand_flag(b,start,p) { continue; }
+      if count >= 33 { break; }
+      count = count+1;
+      last = start;
+      continue;
+    }
+    let fit: i64 = pdf_operands_fit(b,op,from,start,count,inout s.spare);
+    if fit < 0 { break; }
+    let odd: bool = fit == 1 || (fit == 0 && !pdf_free_plain(op,n,name,last));
+    if odd {
+      if fit == 0 { s.spare.at = pdf_operand_places(b,from,start); }
+      v = pdf_operand_values(b,op,s.spare.at);
+      last = pdf_operand_pick(s.spare.at,true);
+      name = pdf_operand_pick(s.spare.at,false);
+      if pdf_operand_shape(b,name) != 47 { name = -1; }
+    }
+    from = p;
+    count = 0;
+    n = 0;
+    if fit == 2 {
+      name = -1;
+      last = -1;
+      continue;
+    }
+    if op == 113 {
+      if !pdf_free_save(inout s) { return None; }
+    } else if op == 81 {
+      pdf_free_restore(inout s);
+    } else if op == 25453 {
+      let next: PdfAffine = pdf_free_mul(s.gs.ctm,v);
+      s.gs.ctm = next;
+    } else if op == 16980 {
+      s.gs.tm = pdf_free_unit();
+      s.gs.lm = pdf_free_unit();
+      pdf_free_mark(b,false,op,inout s);
+    } else if op == 21604 || op == 21572 {
+      if op == 21572 { s.gs.leading = 0.0-v.f; }
+      pdf_free_line(v.e,v.f,inout s);
+    } else if op == 21546 {
+      let y: f64 = 0.0-s.gs.leading;
+      pdf_free_line(0.0,y,inout s);
+    } else if op == 21613 {
+      s.gs.tm = pdf_affine(v);
+      s.gs.lm = pdf_affine(v);
+      pdf_free_mark(b,odd,op,inout s);
+      pdf_free_rescale(inout s);
+    } else if op == 21603 {
+      s.gs.letter = v.f;
+      pdf_free_mark(b,odd,op,inout s);
+    } else if op == 21623 {
+      s.gs.word = v.f;
+      pdf_free_mark(b,odd,op,inout s);
+    } else if op == 21626 {
+      s.gs.hscale = v.f/100.0;
+    } else if op == 21580 {
+      s.gs.leading = v.f;
+    } else if op == 21619 {
+      s.gs.rise = v.f;
+    } else if op == 21606 {
+      // Compare Tf operands before looking in the current resource group.
+      // A missing .name (undefined) differs from the null name set by gs.
+      let id: i64 = if name < 0 { -2 } else { pdf_font_name(b,name,pdf_dict_name_end(b,name)) };
+      let numeric: bool = !odd || pdf_operand_shape(b,last) == 0;
+      if s.gs.face < 0 || !s.gs.named || s.gs.font_name != id || !numeric || s.gs.size != v.f {
+        s.gs.size = v.f;
+        s.gs.named = true;
+        s.gs.font_name = if numeric { id } else { -3 };
+        s.gs.face = s.fallback;
+        if id >= 0 {
+          match pdf_resource_get(fonts,group,id) {
+            Some(face) => { s.gs.face = face; }
+            None => {}
+          }
+        }
+        if s.gs.face < 0 || s.gs.face >= len(fonts.faces) { return None; }
+        if pdf_face_late(fonts,s.gs.face) { return Some(PdfInvoke { key: -2, next: p, transformed: false, dx: 0, dy: 0 }); }
+      }
+    } else if op == 21610 || op == 21578 {
+      if !pdf_free_text(adobe,b,last,op == 21578,fonts,inout s) { return None; }
+    } else if op == 39 || op == 34 {
+      if s.gs.face != -1 {
+        if op == 34 {
+          s.gs.word = v.d;
+          s.gs.letter = v.e;
+          pdf_free_mark(b,odd,op,inout s);
+        }
+        let y: f64 = 0.0-s.gs.leading;
+        pdf_free_line(0.0,y,inout s);
+        if !pdf_free_text(adobe,b,last,false,fonts,inout s) { return None; }
+      }
+    } else if op == 26483 {
+      if name >= 0 {
+        let slot: i64 = pdf_state_get(fonts,group,pdf_font_name(b,name,pdf_dict_name_end(b,name)));
+        if slot >= 0 && slot < len(fonts.styles) {
+          let style: ref PdfGState = vec_get::<PdfGState>(fonts.styles,slot);
+          pdf_free_flush(inout s.item);
+          s.gs.face = style.font;
+          s.gs.size = if style.size == PDF_STATE_ODD { 0.0/0.0 } else { f64(style.size)/1000000.0 };
+          s.gs.named = false;
+          s.gs.font_name = -1;
+          if pdf_face_late(fonts,s.gs.face) { return Some(PdfInvoke { key: -2, next: p, transformed: false, dx: 0, dy: 0 }); }
+        }
+      }
+    } else if op == 17519 {
+      if name >= 0 {
+        let id: i64 = pdf_font_name(b,name,pdf_dict_name_end(b,name));
+        if id <= 0 { return None; }
+        match pdf_resource_get(fonts,group,0-id) {
+          Some(key) => {
+            pdf_free_flush(inout s.item);
+            return Some(PdfInvoke { key: key, next: p, transformed: false, dx: 0, dy: 0 });
+          }
+          None => {}
+        }
+      }
+      pdf_free_flush(inout s.item);
+    } else if op == 4345155 || op == 4342851 || op == 4541763 {
+      pdf_free_flush(inout s.item);
+    }
+    // An error in pdf.js ends the stream but keeps the text before it.
+    if s.broken {
+      s.broken = false;
+      break;
+    }
+    name = -1;
+    last = -1;
+  }
+  return Some(PdfInvoke { key: -1, next: len(b), transformed: false, dx: 0, dy: 0 });
+}
+
+// Where a reader stands in nested arrays and dictionaries: a byte per level,
+// 1 for a dictionary, and whether a key still waits for its value.
+struct PdfNest { kinds: [u8], depth: i64, value: bool }
+// About as deep as pdf.js reads before it runs out of stack.
+const PDF_NEST_MAX: i64 = 8192;
+
+fn pdf_no_nest() -> PdfNest ! alloc {
+  let kinds: [u8] = alloc(0,0);
+  return PdfNest { kinds: move kinds, depth: 0, value: false };
+}
+
+fn pdf_nest_dict(nest: PdfNest) -> bool {
+  let depth: i64 = nest.depth;
+  if depth <= 0 || depth > len(nest.kinds) { return false; }
+  return nest.kinds[depth-1] == 1;
+}
+
+// Takes the token at start. The end of a bracket that opens or closes a
+// level, 0 for any other token and -1 for one level too many. pdf.js passes
+// over what is no name where a key is wanted.
+fn pdf_nest_step(b: [u8], start: i64, inout nest: PdfNest) -> i64 ! alloc {
+  if start < 0 || start >= len(b) || nest.depth < 0 || nest.depth > PDF_NEST_MAX { return -1; }
+  let c: i64 = b[start];
+  let pair: bool = pdf_xref_word(b,start,"<<");
+  let dict: bool = pdf_nest_dict(nest);
+  let key: bool = dict && !nest.value;
+  if (c == 91 || pair) && !key {
+    let kind: i64 = if pair { 1 } else { 0 };
+    let at: i64 = nest.depth;
+    if at >= PDF_NEST_MAX { return -1; }
+    if at < len(nest.kinds) {
+      nest.kinds[at] = kind;
+    } else {
+      if len(nest.kinds) > PDF_NEST_MAX { return -1; }
+      arr_push(inout nest.kinds,kind);
+    }
+    nest.depth = at+1;
+    nest.value = false;
+    return if pair { start+2 } else { start+1 };
+  }
+  if (key && pdf_xref_word(b,start,">>")) || (c == 93 && nest.depth > 0 && !dict) {
+    nest.depth = nest.depth-1;
+    nest.value = false;
+    return if c == 93 { start+1 } else { start+2 };
+  }
+  nest.value = key && c == 47;
+  return 0;
+}
+
+// The end of an array or dictionary of a content stream as the parser of
+// pdf.js reads it, -1 without one. A word, brace or bracket that closes
+// nothing is a value of its own, and a dictionary skips what is no name where
+// it wants a key. The words and strings are not checked.
+fn pdf_free_container(b: [u8], at: i64) -> i64 ! alloc {
+  if at < 0 || at >= len(b) { return -1; }
+  let mut nest: PdfNest = pdf_no_nest();
+  let mut p: i64 = at;
+  let mut steps: i64 = 0;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant 0 <= steps && steps <= p-at
+    decreases len(b)-p
+  {
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return -1; }
+    steps = steps+1;
+    if steps%4096 == 0 && stopped() { return -1; }
+    let c: i64 = b[start];
+    let mut next: i64 = pdf_nest_step(b,start,inout nest);
+    if next > start {
+      if next > len(b) || nest.depth <= 0 { return next; }
+      p = next;
+      continue;
+    }
+    if next < 0 { return -1; }
+    next = start+1;
+    if c == 47 {
+      next = pdf_dict_name_end(b,start);
+    } else if pdf_xref_word(b,start,"<<") || pdf_xref_word(b,start,">>") {
+      next = start+2;
+    } else if c == 40 || c == 60 {
+      next = pdf_free_string(b,start);
+    } else if !pdf_dict_boundary(b,start) {
+      let r: PdfReal = pdf_real(b,start);
+      next = r.next;
+      if next <= start {
+        let word: PdfXrefNumber = pdf_operator(b,start);
+        next = word.next;
+      }
+    }
+    if next <= start || next > len(b) { return -1; }
+    p = next;
+  }
+  return -1;
+}
+
+// The end of a name, string, array or dictionary of a content stream.
+fn pdf_free_operand(b: [u8], at: i64) -> i64 ! alloc {
+  if at < 0 || at >= len(b) { return -1; }
+  if b[at] == 91 || pdf_xref_word(b,at,"<<") { return pdf_free_container(b,at); }
+  if b[at] == 60 { return pdf_free_string(b,at); }
+  return pdf_dict_unknown(b,at,PdfXrefNumber { value: -1, next: -1 });
+}
+
+// The part of a drawing pdf.js reads.
+fn pdf_free_edge(b: [u8], d: PdfDrawing) -> i64 {
+  if d.base < 0 { return pdf_free_limit(d.payload.bytes); }
+  let start: i64 = d.base;
+  let n: i64 = d.length;
+  if start > len(b) || n < 0 || n > len(b)-start { return -1; }
+  return pdf_free_limit(subview(b,start,start+n));
+}
+
+fn pdf_free_resume(adobe: [u8], b: [u8], data: [u8], drawings: Vec<PdfDrawing>, current: i64, p: i64, edge: i64,
+                   group: i64, fonts: PdfFonts, inout s: PdfFreePage) -> Option<PdfInvoke> ! alloc {
+  if edge < 0 { return None; }
+  if current < 0 {
+    if edge > len(data) { return None; }
+    return pdf_free_ops(adobe,subview(data,0,edge),p,group,fonts,inout s);
+  }
+  if current >= len(drawings) { return None; }
+  let d: ref PdfDrawing = vec_get::<PdfDrawing>(drawings,current);
+  if d.base < 0 {
+    if edge > len(d.payload.bytes) { return None; }
+    return pdf_free_ops(adobe,subview(d.payload.bytes,0,edge),p,group,fonts,inout s);
+  }
+  let start: i64 = d.base;
+  if start > len(b) || edge > len(b)-start { return None; }
+  return pdf_free_ops(adobe,subview(b,start,start+edge),p,group,fonts,inout s);
+}
+
+// A nested call can encounter the same drawing without replacing the
+// entry in its caller. Both indices are bounded by the stream work limits.
+fn pdf_free_empty_key(call: i64, drawing: i64) -> i64 {
+  if call < 0 || call > 4*PDF_CONTENT_MAX+1 || drawing < 0 || drawing >= PDF_XREF_OBJECTS { return -1; }
+  return call*PDF_XREF_OBJECTS+drawing;
+}
+
+fn pdf_free_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
+                    b: [u8], inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+  if layout.name < 0 || len(data) > PDF_CONTENT_MAX || stopped() { return None; }
+  let texts: [u8] = alloc(0,0);
+  let mut s: PdfFreePage = PdfFreePage {
+    gs: PdfFree {
+      ctm: pdf_free_unit(), tm: pdf_free_unit(), lm: pdf_free_unit(),
+      size: 0.0, hscale: 1.0, letter: 0.0, word: 0.0, leading: 0.0, rise: 0.0, face: -1, named: false, font_name: -1, typed: false, notes: pdf_free_notes()
+    },
+    item: pdf_free_item(), saved: vec_new::<PdfFree>(), depth: 0,
+    left: f64(layout.crop.left)/1000000000.0, bottom: f64(layout.crop.bottom)/1000000000.0,
+    right: f64(layout.crop.right)/1000000000.0, top: f64(layout.crop.top)/1000000000.0,
+    last: -1, fallback: pdf_fallback_font(adobe,b,inout dir,inout fonts), spare: pdf_no_operands(), broken: false, texts: move texts, out: pdf_txt_page(layout,budget)
+  };
+  let whole: i64 = pdf_free_limit(data);
+  // Each getTextContent call remembers Forms that enqueued no text.
+  let mut call: i64 = 0;
+  let mut empty: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut edges: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut p: i64 = 0;
+  let mut images: Vec<i64> = vec_new::<i64>();
+  let mut work: i64 = PDF_CONTENT_MAX;
+  let mut stack: Vec<PdfFreeFrame> = vec_new::<PdfFreeFrame>();
+  let mut spares: Vec<PdfOperands> = vec_new::<PdfOperands>();
+  let mut group: i64 = layout.name;
+  let mut current: i64 = -1;
+  let mut complete: bool = false;
+  for step in 0..(2*(len(data)+PDF_CONTENT_MAX)+1)
+    invariant 0 <= work && work <= PDF_CONTENT_MAX
+  {
+    if step%64 == 63 && stopped() { return None; }
+    let mut edge: i64 = whole;
+    if current >= 0 {
+      match map_get::<i64,i64>(edges,current) {
+        Some(found) => { edge = found; }
+        None => {
+          if current >= len(dir.drawings) || len(edges) >= PDF_XREF_OBJECTS { return None; }
+          edge = pdf_free_edge(b,vec_get::<PdfDrawing>(dir.drawings,current));
+          edges = map_insert::<i64,i64>(move edges,current,edge);
+        }
+      }
+    }
+    let Some(draw) = pdf_free_resume(adobe,b,data,dir.drawings,current,p,edge,group,fonts,inout s) else { return None; };
+    if draw.key == -2 {
+      if draw.next <= p { return None; }
+      p = draw.next;
+      if !pdf_type3_late(b,group,s.gs.face,inout fonts,inout dir) { return None; }
+      continue;
+    }
+    if draw.key < 0 {
+      if s.out.truncated || len(stack) == 0 { complete = true; break; }
+      let last: i64 = len(stack)-1;
+      if len(spares) != len(stack) { return None; }
+      let back: PdfOperands = replace(inout spares[last],pdf_no_operands());
+      s.spare = move back;
+      vec_truncate::<PdfOperands>(inout spares,last);
+      let frame: ref PdfFreeFrame = vec_get::<PdfFreeFrame>(stack,last);
+      if frame.saved < 0 || frame.saved > len(s.saved) { return None; }
+      vec_truncate::<PdfFree>(inout s.saved,frame.saved);
+      s.depth = frame.depth;
+      call = frame.caller;
+      // Keep expanding Forms with images for the separate image collector.
+      let key: i64 = pdf_free_empty_key(call,current);
+      if key >= 0 && s.out.chars == frame.chars && len(images) == frame.images && len(empty) < PDF_XREF_OBJECTS {
+        empty = map_insert::<i64,i64>(move empty,key,1);
+      }
+      s.gs = pdf_free_copy(frame.gs);
+      s.item = pdf_free_item_copy(frame.item);
+      current = frame.drawing;
+      group = frame.group;
+      p = frame.resume;
+      vec_truncate::<PdfFreeFrame>(inout stack,last);
+      continue;
+    }
+    if draw.next <= p { return None; }
+    p = draw.next;
+    let i: i64 = pdf_drawing(adobe,b,draw.key,inout fonts,inout dir);
+    if i == -2 { continue; }
+    if i < 0 || i >= len(dir.drawings) { return None; }
+    // A form that draws itself again is passed over.
+    let mut again: bool = current == i;
+    for k in 0..len(stack) {
+      if vec_get::<PdfFreeFrame>(stack,k).drawing == i { again = true; }
+    }
+    if again { continue; }
+    let d: ref PdfDrawing = vec_get::<PdfDrawing>(dir.drawings,i);
+    if d.image {
+      if len(images) >= PDF_XREF_OBJECTS { return None; }
+      images = vec_push::<i64>(move images,d.base);
+      continue;
+    }
+    match map_get::<i64,i64>(empty,pdf_free_empty_key(call,i)) {
+      Some(_seen) => { continue; }
+      None => {}
+    }
+    if d.length < 0 || d.length > work || len(stack) >= 64 { return None; }
+    work = work-d.length;
+    let frame: PdfFreeFrame = PdfFreeFrame {
+      chars: s.out.chars, images: len(images), caller: call,
+      depth: s.depth, saved: len(s.saved), gs: pdf_free_copy(s.gs), item: pdf_free_item_copy(s.item),
+      drawing: current, group: group, resume: p
+    };
+    stack = vec_push::<PdfFreeFrame>(move stack,move frame);
+    if len(spares) >= 64 { return None; }
+    let held: PdfOperands = replace(inout s.spare,pdf_no_operands());
+    spares = vec_push::<PdfOperands>(move spares,move held);
+    call = step+1;
+    s.item = pdf_free_item();
+    s.item.cur_face = s.gs.face;
+    s.item.cur_size = s.gs.size;
+    let placed: PdfAffine = pdf_free_mul(s.gs.ctm,d.matrix);
+    s.gs.ctm = placed;
+    if d.resources >= 0 { group = d.resources; }
+    s.depth = len(s.saved);
+    current = i;
+    p = 0;
+  }
+  if !complete || stopped() { return None; }
+  let text: String = replace(inout s.out.text,string_new());
+  let out: PdfText = PdfText {
+    left: s.out.left, bottom: s.out.bottom, right: s.out.right, top: s.out.top,
+    truncated: s.out.truncated, name: layout.name, width: layout.width, height: layout.height,
+    chars: s.out.chars, images: move images, text: move text
+  };
+  return Some::<PdfText>(move out);
+}
+
+fn pdf_content(adobe: [u8], data: [u8], layout: PdfLayout, budget: i64,
+               b: [u8], inout fonts: PdfFonts, inout dir: PdfDirectory) -> Option<PdfText> ! alloc {
+  let plain: Option<PdfText> = pdf_content_plain(adobe,data,layout,budget,b,inout fonts,inout dir);
+  match plain {
+    Some(text) => { return Some::<PdfText>(move text); }
+    None => {}
+  }
+  if stopped() || len(data) > PDF_CONTENT_MAX { return None; }
+  match pdf_inline_clean(data,false,inout dir) {
+    Some(clean) => { return pdf_free_content(adobe,clean,layout,budget,b,inout fonts,inout dir); }
+    None => {}
+  }
+  return pdf_free_content(adobe,data,layout,budget,b,inout fonts,inout dir);
+}
+
+// Generated by gen-txt-tables.mjs from pdf.js 6.3.289 and Node 17.0 Unicode data.
+
+fn pdf_txt_mn(cp: i64) -> bool {
+  if cp < 768 {
+    return false;
+  }
+  if cp < 43045 {
+    if cp < 3764 {
+      if cp < 2672 {
+        if cp < 2089 {
+          if cp < 1759 {
+            if cp < 1476 {
+              return match cp { 768..=879 => true, 1155..=1159 => true, 1425..=1469 => true, 1471 => true, 1473..=1474 => true, _ => false };
+            }
+            return match cp { 1476..=1477 => true, 1479 => true, 1552..=1562 => true, 1611..=1631 => true, 1648 => true, 1750..=1756 => true, _ => false };
+          }
+          if cp < 1958 {
+            return match cp { 1759..=1764 => true, 1767..=1768 => true, 1770..=1773 => true, 1809 => true, 1840..=1866 => true, _ => false };
+          }
+          return match cp { 1958..=1968 => true, 2027..=2035 => true, 2045 => true, 2070..=2073 => true, 2075..=2083 => true, 2085..=2087 => true, _ => false };
+        }
+        if cp < 2433 {
+          if cp < 2362 {
+            return match cp { 2089..=2093 => true, 2137..=2139 => true, 2199..=2207 => true, 2250..=2273 => true, 2275..=2306 => true, _ => false };
+          }
+          return match cp { 2362 => true, 2364 => true, 2369..=2376 => true, 2381 => true, 2385..=2391 => true, 2402..=2403 => true, _ => false };
+        }
+        if cp < 2561 {
+          return match cp { 2433 => true, 2492 => true, 2497..=2500 => true, 2509 => true, 2530..=2531 => true, 2558 => true, _ => false };
+        }
+        return match cp { 2561..=2562 => true, 2620 => true, 2625..=2626 => true, 2631..=2632 => true, 2635..=2637 => true, 2641 => true, _ => false };
+      }
+      if cp < 3142 {
+        if cp < 2879 {
+          if cp < 2759 {
+            return match cp { 2672..=2673 => true, 2677 => true, 2689..=2690 => true, 2748 => true, 2753..=2757 => true, _ => false };
+          }
+          return match cp { 2759..=2760 => true, 2765 => true, 2786..=2787 => true, 2810..=2815 => true, 2817 => true, 2876 => true, _ => false };
+        }
+        if cp < 3008 {
+          return match cp { 2879 => true, 2881..=2884 => true, 2893 => true, 2901..=2902 => true, 2914..=2915 => true, 2946 => true, _ => false };
+        }
+        return match cp { 3008 => true, 3021 => true, 3072 => true, 3076 => true, 3132 => true, 3134..=3136 => true, _ => false };
+      }
+      if cp < 3387 {
+        if cp < 3260 {
+          return match cp { 3142..=3144 => true, 3146..=3149 => true, 3157..=3158 => true, 3170..=3171 => true, 3201 => true, _ => false };
+        }
+        return match cp { 3260 => true, 3263 => true, 3270 => true, 3276..=3277 => true, 3298..=3299 => true, 3328..=3329 => true, _ => false };
+      }
+      if cp < 3538 {
+        return match cp { 3387..=3388 => true, 3393..=3396 => true, 3405 => true, 3426..=3427 => true, 3457 => true, 3530 => true, _ => false };
+      }
+      return match cp { 3538..=3540 => true, 3542 => true, 3633 => true, 3636..=3642 => true, 3655..=3662 => true, 3761 => true, _ => false };
+    }
+    if cp < 6752 {
+      if cp < 4253 {
+        if cp < 4038 {
+          if cp < 3897 {
+            return match cp { 3764..=3772 => true, 3784..=3790 => true, 3864..=3865 => true, 3893 => true, 3895 => true, _ => false };
+          }
+          return match cp { 3897 => true, 3953..=3966 => true, 3968..=3972 => true, 3974..=3975 => true, 3981..=3991 => true, 3993..=4028 => true, _ => false };
+        }
+        if cp < 4184 {
+          return match cp { 4038 => true, 4141..=4144 => true, 4146..=4151 => true, 4153..=4154 => true, 4157..=4158 => true, _ => false };
+        }
+        return match cp { 4184..=4185 => true, 4190..=4192 => true, 4209..=4212 => true, 4226 => true, 4229..=4230 => true, 4237 => true, _ => false };
+      }
+      if cp < 6155 {
+        if cp < 6002 {
+          return match cp { 4253 => true, 4957..=4959 => true, 5906..=5908 => true, 5938..=5939 => true, 5970..=5971 => true, _ => false };
+        }
+        return match cp { 6002..=6003 => true, 6068..=6069 => true, 6071..=6077 => true, 6086 => true, 6089..=6099 => true, 6109 => true, _ => false };
+      }
+      if cp < 6450 {
+        return match cp { 6155..=6157 => true, 6159 => true, 6277..=6278 => true, 6313 => true, 6432..=6434 => true, 6439..=6440 => true, _ => false };
+      }
+      return match cp { 6450 => true, 6457..=6459 => true, 6679..=6680 => true, 6683 => true, 6742 => true, 6744..=6750 => true, _ => false };
+    }
+    if cp < 7222 {
+      if cp < 6972 {
+        if cp < 6832 {
+          return match cp { 6752 => true, 6754 => true, 6757..=6764 => true, 6771..=6780 => true, 6783 => true, _ => false };
+        }
+        return match cp { 6832..=6845 => true, 6847..=6877 => true, 6880..=6891 => true, 6912..=6915 => true, 6964 => true, 6966..=6970 => true, _ => false };
+      }
+      if cp < 7083 {
+        return match cp { 6972 => true, 6978 => true, 7019..=7027 => true, 7040..=7041 => true, 7074..=7077 => true, 7080..=7081 => true, _ => false };
+      }
+      return match cp { 7083..=7085 => true, 7142 => true, 7144..=7145 => true, 7149 => true, 7151..=7153 => true, 7212..=7219 => true, _ => false };
+    }
+    if cp < 11503 {
+      if cp < 7412 {
+        return match cp { 7222..=7223 => true, 7376..=7378 => true, 7380..=7392 => true, 7394..=7400 => true, 7405 => true, _ => false };
+      }
+      return match cp { 7412 => true, 7416..=7417 => true, 7616..=7679 => true, 8400..=8412 => true, 8417 => true, 8421..=8432 => true, _ => false };
+    }
+    if cp < 42612 {
+      return match cp { 11503..=11505 => true, 11647 => true, 11744..=11775 => true, 12330..=12333 => true, 12441..=12442 => true, 42607 => true, _ => false };
+    }
+    return match cp { 42612..=42621 => true, 42654..=42655 => true, 42736..=42737 => true, 43010 => true, 43014 => true, 43019 => true, _ => false };
+  }
+  if cp < 71219 {
+    if cp < 69506 {
+      if cp < 43713 {
+        if cp < 43493 {
+          if cp < 43302 {
+            return match cp { 43045..=43046 => true, 43052 => true, 43204..=43205 => true, 43232..=43249 => true, 43263 => true, _ => false };
+          }
+          return match cp { 43302..=43309 => true, 43335..=43345 => true, 43392..=43394 => true, 43443 => true, 43446..=43449 => true, 43452..=43453 => true, _ => false };
+        }
+        if cp < 43596 {
+          return match cp { 43493 => true, 43561..=43566 => true, 43569..=43570 => true, 43573..=43574 => true, 43587 => true, _ => false };
+        }
+        return match cp { 43596 => true, 43644 => true, 43696 => true, 43698..=43700 => true, 43703..=43704 => true, 43710..=43711 => true, _ => false };
+      }
+      if cp < 66422 {
+        if cp < 44013 {
+          return match cp { 43713 => true, 43756..=43757 => true, 43766 => true, 44005 => true, 44008 => true, _ => false };
+        }
+        return match cp { 44013 => true, 64286 => true, 65024..=65039 => true, 65056..=65071 => true, 66045 => true, 66272 => true, _ => false };
+      }
+      if cp < 68325 {
+        return match cp { 66422..=66426 => true, 68097..=68099 => true, 68101..=68102 => true, 68108..=68111 => true, 68152..=68154 => true, 68159 => true, _ => false };
+      }
+      return match cp { 68325..=68326 => true, 68900..=68903 => true, 68969..=68973 => true, 69291..=69292 => true, 69370..=69375 => true, 69446..=69456 => true, _ => false };
+    }
+    if cp < 70371 {
+      if cp < 69933 {
+        if cp < 69759 {
+          return match cp { 69506..=69509 => true, 69633 => true, 69688..=69702 => true, 69744 => true, 69747..=69748 => true, _ => false };
+        }
+        return match cp { 69759..=69761 => true, 69811..=69814 => true, 69817..=69818 => true, 69826 => true, 69888..=69890 => true, 69927..=69931 => true, _ => false };
+      }
+      if cp < 70191 {
+        return match cp { 69933..=69940 => true, 70003 => true, 70016..=70017 => true, 70070..=70078 => true, 70089..=70092 => true, 70095 => true, _ => false };
+      }
+      return match cp { 70191..=70193 => true, 70196 => true, 70198..=70199 => true, 70206 => true, 70209 => true, 70367 => true, _ => false };
+    }
+    if cp < 70712 {
+      if cp < 70512 {
+        return match cp { 70371..=70378 => true, 70400..=70401 => true, 70459..=70460 => true, 70464 => true, 70502..=70508 => true, _ => false };
+      }
+      return match cp { 70512..=70516 => true, 70587..=70592 => true, 70606 => true, 70608 => true, 70610 => true, 70625..=70626 => true, _ => false };
+    }
+    if cp < 70847 {
+      return match cp { 70712..=70719 => true, 70722..=70724 => true, 70726 => true, 70750 => true, 70835..=70840 => true, 70842 => true, _ => false };
+    }
+    return match cp { 70847..=70848 => true, 70850..=70851 => true, 71090..=71093 => true, 71100..=71101 => true, 71103..=71104 => true, 71132..=71133 => true, _ => false };
+  }
+  if cp < 73472 {
+    if cp < 72273 {
+      if cp < 71727 {
+        if cp < 71344 {
+          return match cp { 71219..=71226 => true, 71229 => true, 71231..=71232 => true, 71339 => true, 71341 => true, _ => false };
+        }
+        return match cp { 71344..=71349 => true, 71351 => true, 71453 => true, 71455 => true, 71458..=71461 => true, 71463..=71467 => true, _ => false };
+      }
+      if cp < 72154 {
+        return match cp { 71727..=71735 => true, 71737..=71738 => true, 71995..=71996 => true, 71998 => true, 72003 => true, 72148..=72151 => true, _ => false };
+      }
+      return match cp { 72154..=72155 => true, 72160 => true, 72193..=72202 => true, 72243..=72248 => true, 72251..=72254 => true, 72263 => true, _ => false };
+    }
+    if cp < 72874 {
+      if cp < 72546 {
+        return match cp { 72273..=72278 => true, 72281..=72283 => true, 72330..=72342 => true, 72344..=72345 => true, 72544 => true, _ => false };
+      }
+      return match cp { 72546..=72548 => true, 72550 => true, 72752..=72758 => true, 72760..=72765 => true, 72767 => true, 72850..=72871 => true, _ => false };
+    }
+    if cp < 73023 {
+      return match cp { 72874..=72880 => true, 72882..=72883 => true, 72885..=72886 => true, 73009..=73014 => true, 73018 => true, 73020..=73021 => true, _ => false };
+    }
+    return match cp { 73023..=73029 => true, 73031 => true, 73104..=73105 => true, 73109 => true, 73111 => true, 73459..=73460 => true, _ => false };
+  }
+  if cp < 121403 {
+    if cp < 94031 {
+      if cp < 78912 {
+        return match cp { 73472..=73473 => true, 73526..=73530 => true, 73536 => true, 73538 => true, 73562 => true, _ => false };
+      }
+      return match cp { 78912 => true, 78919..=78933 => true, 90398..=90409 => true, 90413..=90415 => true, 92912..=92916 => true, 92976..=92982 => true, _ => false };
+    }
+    if cp < 119143 {
+      return match cp { 94031 => true, 94095..=94098 => true, 94180 => true, 113821..=113822 => true, 118528..=118573 => true, 118576..=118598 => true, _ => false };
+    }
+    return match cp { 119143..=119145 => true, 119163..=119170 => true, 119173..=119179 => true, 119210..=119213 => true, 119362..=119364 => true, 121344..=121398 => true, _ => false };
+  }
+  if cp < 123184 {
+    if cp < 122880 {
+      return match cp { 121403..=121452 => true, 121461 => true, 121476 => true, 121499..=121503 => true, 121505..=121519 => true, _ => false };
+    }
+    return match cp { 122880..=122886 => true, 122888..=122904 => true, 122907..=122913 => true, 122915..=122916 => true, 122918..=122922 => true, 123023 => true, _ => false };
+  }
+  if cp < 124646 {
+    return match cp { 123184..=123190 => true, 123566 => true, 123628..=123631 => true, 124140..=124143 => true, 124398..=124399 => true, 124643 => true, _ => false };
+  }
+  return match cp { 124646 => true, 124654..=124655 => true, 124661 => true, 125136..=125142 => true, 125252..=125258 => true, 917760..=917999 => true, _ => false };
+}
+
+fn pdf_txt_cf(cp: i64) -> bool {
+  if cp < 173 {
+    return false;
+  }
+  if cp < 8288 {
+    if cp < 2192 {
+      return match cp { 173 => true, 1536..=1541 => true, 1564 => true, 1757 => true, 1807 => true, _ => false };
+    }
+    return match cp { 2192..=2193 => true, 2274 => true, 6158 => true, 8203..=8207 => true, 8234..=8238 => true, _ => false };
+  }
+  if cp < 69837 {
+    return match cp { 8288..=8292 => true, 8294..=8303 => true, 65279 => true, 65529..=65531 => true, 69821 => true, _ => false };
+  }
+  return match cp { 69837 => true, 78896..=78911 => true, 113824..=113827 => true, 119155..=119162 => true, 917505 => true, 917536..=917631 => true, _ => false };
+}
+
+// start*64+count into pdf_txt_norm_at, -1 when pdf.js keeps the scalar.
+
+fn pdf_txt_norm(cp: i64) -> i64 {
+  if cp < 160 {
+    return -1;
+  }
+  if cp < 64573 {
+    if cp < 64397 {
+      if cp < 64333 {
+        if cp < 64296 {
+          if cp < 8486 {
+            if cp < 8196 {
+              return match cp { 160 => 1, 181 => 65, 894 => 129, 3763 => 194, 8192 => 321, 8193 => 385, 8194 => 449, 8195 => 513, _ => -1 };
+            }
+            return match cp { 8196 => 577, 8197 => 641, 8198 => 705, 8199 => 769, 8200 => 833, 8201 => 897, 8202 => 961, 8239 => 1025, _ => -1 };
+          }
+          if cp < 64288 {
+            return match cp { 8486 => 1089, 64256 => 1154, 64257 => 1282, 64258 => 1410, 64259 => 1539, 64260 => 1731, 64261 => 1922, 64262 => 2050, _ => -1 };
+          }
+          return match cp { 64288 => 2177, 64289 => 2241, 64290 => 2305, 64291 => 2369, 64292 => 2433, 64293 => 2497, 64294 => 2561, 64295 => 2625, _ => -1 };
+        }
+        if cp < 64313 {
+          if cp < 64304 {
+            return match cp { 64296 => 2689, 64297 => 2753, 64298 => 2818, 64299 => 2946, 64300 => 3075, 64301 => 3267, 64302 => 3458, 64303 => 3586, _ => -1 };
+          }
+          return match cp { 64304 => 3714, 64305 => 3842, 64306 => 3970, 64307 => 4098, 64308 => 4226, 64309 => 4354, 64310 => 4482, 64312 => 4610, _ => -1 };
+        }
+        if cp < 64324 {
+          return match cp { 64313 => 4738, 64314 => 4866, 64315 => 4994, 64316 => 5122, 64318 => 5250, 64320 => 5378, 64321 => 5506, 64323 => 5634, _ => -1 };
+        }
+        return match cp { 64324 => 5762, 64326 => 5890, 64327 => 6018, 64328 => 6146, 64329 => 6274, 64330 => 6402, 64331 => 6530, 64332 => 6658, _ => -1 };
+      }
+      if cp < 64365 {
+        if cp < 64349 {
+          if cp < 64341 {
+            return match cp { 64333 => 6786, 64334 => 6914, 64335 => 7042, 64336 => 7169, 64337 => 7233, 64338 => 7297, 64339 => 7361, 64340 => 7425, _ => -1 };
+          }
+          return match cp { 64341 => 7489, 64342 => 7553, 64343 => 7617, 64344 => 7681, 64345 => 7745, 64346 => 7809, 64347 => 7873, 64348 => 7937, _ => -1 };
+        }
+        if cp < 64357 {
+          return match cp { 64349 => 8001, 64350 => 8065, 64351 => 8129, 64352 => 8193, 64353 => 8257, 64354 => 8321, 64355 => 8385, 64356 => 8449, _ => -1 };
+        }
+        return match cp { 64357 => 8513, 64358 => 8577, 64359 => 8641, 64360 => 8705, 64361 => 8769, 64362 => 8833, 64363 => 8897, 64364 => 8961, _ => -1 };
+      }
+      if cp < 64381 {
+        if cp < 64373 {
+          return match cp { 64365 => 9025, 64366 => 9089, 64367 => 9153, 64368 => 9217, 64369 => 9281, 64370 => 9345, 64371 => 9409, 64372 => 9473, _ => -1 };
+        }
+        return match cp { 64373 => 9537, 64374 => 9601, 64375 => 9665, 64376 => 9729, 64377 => 9793, 64378 => 9857, 64379 => 9921, 64380 => 9985, _ => -1 };
+      }
+      if cp < 64389 {
+        return match cp { 64381 => 10049, 64382 => 10113, 64383 => 10177, 64384 => 10241, 64385 => 10305, 64386 => 10369, 64387 => 10433, 64388 => 10497, _ => -1 };
+      }
+      return match cp { 64389 => 10561, 64390 => 10625, 64391 => 10689, 64392 => 10753, 64393 => 10817, 64394 => 10881, 64395 => 10945, 64396 => 11009, _ => -1 };
+    }
+    if cp < 64503 {
+      if cp < 64468 {
+        if cp < 64413 {
+          if cp < 64405 {
+            return match cp { 64397 => 11073, 64398 => 11137, 64399 => 11201, 64400 => 11265, 64401 => 11329, 64402 => 11393, 64403 => 11457, 64404 => 11521, _ => -1 };
+          }
+          return match cp { 64405 => 11585, 64406 => 11649, 64407 => 11713, 64408 => 11777, 64409 => 11841, 64410 => 11905, 64411 => 11969, 64412 => 12033, _ => -1 };
+        }
+        if cp < 64423 {
+          return match cp { 64413 => 12097, 64414 => 12161, 64415 => 12225, 64416 => 12289, 64417 => 12353, 64420 => 12417, 64421 => 12481, 64422 => 12545, _ => -1 };
+        }
+        return match cp { 64423 => 12609, 64424 => 12673, 64425 => 12737, 64430 => 12801, 64431 => 12865, 64432 => 12929, 64433 => 12993, 64467 => 13057, _ => -1 };
+      }
+      if cp < 64485 {
+        if cp < 64476 {
+          return match cp { 64468 => 13121, 64469 => 13185, 64470 => 13249, 64471 => 13313, 64472 => 13377, 64473 => 13441, 64474 => 13505, 64475 => 13569, _ => -1 };
+        }
+        return match cp { 64476 => 13633, 64478 => 13697, 64479 => 13761, 64480 => 13825, 64481 => 13889, 64482 => 13953, 64483 => 14017, 64484 => 14081, _ => -1 };
+      }
+      if cp < 64495 {
+        return match cp { 64485 => 14145, 64486 => 14209, 64487 => 14273, 64490 => 14338, 64491 => 14466, 64492 => 14594, 64493 => 14722, 64494 => 14850, _ => -1 };
+      }
+      return match cp { 64495 => 14978, 64496 => 15106, 64497 => 15234, 64498 => 15362, 64499 => 15490, 64500 => 15618, 64501 => 15746, 64502 => 15874, _ => -1 };
+    }
+    if cp < 64540 {
+      if cp < 64524 {
+        if cp < 64516 {
+          return match cp { 64503 => 16002, 64504 => 16130, 64508 => 16257, 64509 => 16321, 64512 => 16386, 64513 => 16514, 64514 => 16642, 64515 => 16770, _ => -1 };
+        }
+        return match cp { 64516 => 16898, 64517 => 17026, 64518 => 17154, 64519 => 17282, 64520 => 17410, 64521 => 17538, 64522 => 17666, 64523 => 17794, _ => -1 };
+      }
+      if cp < 64532 {
+        return match cp { 64524 => 17922, 64525 => 18050, 64526 => 18178, 64527 => 18306, 64528 => 18434, 64529 => 18562, 64530 => 18690, 64531 => 18818, _ => -1 };
+      }
+      return match cp { 64532 => 18946, 64533 => 19074, 64534 => 19202, 64535 => 19330, 64536 => 19458, 64537 => 19586, 64538 => 19714, 64539 => 19842, _ => -1 };
+    }
+    if cp < 64556 {
+      if cp < 64548 {
+        return match cp { 64540 => 19970, 64541 => 20098, 64542 => 20226, 64543 => 20354, 64544 => 20482, 64545 => 20610, 64546 => 20738, 64547 => 20866, _ => -1 };
+      }
+      return match cp { 64548 => 20994, 64549 => 21122, 64550 => 21250, 64551 => 21378, 64552 => 21506, 64553 => 21634, 64554 => 21762, 64555 => 21890, _ => -1 };
+    }
+    if cp < 64564 {
+      return match cp { 64556 => 22018, 64557 => 22146, 64558 => 22274, 64559 => 22402, 64560 => 22530, 64561 => 22658, 64562 => 22786, 64563 => 22914, _ => -1 };
+    }
+    if cp < 64568 {
+      return match cp { 64564 => 23042, 64565 => 23170, 64566 => 23298, 64567 => 23426, _ => -1 };
+    }
+    return match cp { 64568 => 23554, 64569 => 23682, 64570 => 23810, 64571 => 23938, 64572 => 24066, _ => -1 };
+  }
+  if cp < 64707 {
+    if cp < 64643 {
+      if cp < 64605 {
+        if cp < 64589 {
+          if cp < 64581 {
+            return match cp { 64573 => 24194, 64574 => 24322, 64575 => 24450, 64576 => 24578, 64577 => 24706, 64578 => 24834, 64579 => 24962, 64580 => 25090, _ => -1 };
+          }
+          return match cp { 64581 => 25218, 64582 => 25346, 64583 => 25474, 64584 => 25602, 64585 => 25730, 64586 => 25858, 64587 => 25986, 64588 => 26114, _ => -1 };
+        }
+        if cp < 64597 {
+          return match cp { 64589 => 26242, 64590 => 26370, 64591 => 26498, 64592 => 26626, 64593 => 26754, 64594 => 26882, 64595 => 27010, 64596 => 27138, _ => -1 };
+        }
+        return match cp { 64597 => 27266, 64598 => 27394, 64599 => 27522, 64600 => 27650, 64601 => 27778, 64602 => 27906, 64603 => 28034, 64604 => 28162, _ => -1 };
+      }
+      if cp < 64627 {
+        if cp < 64619 {
+          return match cp { 64605 => 28290, 64612 => 28418, 64613 => 28546, 64614 => 28674, 64615 => 28802, 64616 => 28930, 64617 => 29058, 64618 => 29186, _ => -1 };
+        }
+        return match cp { 64619 => 29314, 64620 => 29442, 64621 => 29570, 64622 => 29698, 64623 => 29826, 64624 => 29954, 64625 => 30082, 64626 => 30210, _ => -1 };
+      }
+      if cp < 64635 {
+        return match cp { 64627 => 30338, 64628 => 30466, 64629 => 30594, 64630 => 30722, 64631 => 30850, 64632 => 30978, 64633 => 31106, 64634 => 31234, _ => -1 };
+      }
+      return match cp { 64635 => 31362, 64636 => 31490, 64637 => 31618, 64638 => 31746, 64639 => 31874, 64640 => 32002, 64641 => 32130, 64642 => 32258, _ => -1 };
+    }
+    if cp < 64675 {
+      if cp < 64659 {
+        if cp < 64651 {
+          return match cp { 64643 => 32386, 64644 => 32514, 64645 => 32642, 64646 => 32770, 64647 => 32898, 64648 => 33026, 64649 => 33154, 64650 => 33282, _ => -1 };
+        }
+        return match cp { 64651 => 33410, 64652 => 33538, 64653 => 33666, 64654 => 33794, 64655 => 33922, 64656 => 34050, 64657 => 34178, 64658 => 34306, _ => -1 };
+      }
+      if cp < 64667 {
+        return match cp { 64659 => 34434, 64660 => 34562, 64661 => 34690, 64662 => 34818, 64663 => 34946, 64664 => 35074, 64665 => 35202, 64666 => 35330, _ => -1 };
+      }
+      return match cp { 64667 => 35458, 64668 => 35586, 64669 => 35714, 64670 => 35842, 64671 => 35970, 64672 => 36098, 64673 => 36226, 64674 => 36354, _ => -1 };
+    }
+    if cp < 64691 {
+      if cp < 64683 {
+        return match cp { 64675 => 36482, 64676 => 36610, 64677 => 36738, 64678 => 36866, 64679 => 36994, 64680 => 37122, 64681 => 37250, 64682 => 37378, _ => -1 };
+      }
+      return match cp { 64683 => 37506, 64684 => 37634, 64685 => 37762, 64686 => 37890, 64687 => 38018, 64688 => 38146, 64689 => 38274, 64690 => 38402, _ => -1 };
+    }
+    if cp < 64699 {
+      return match cp { 64691 => 38530, 64692 => 38658, 64693 => 38786, 64694 => 38914, 64695 => 39042, 64696 => 39170, 64697 => 39298, 64698 => 39426, _ => -1 };
+    }
+    return match cp { 64699 => 39554, 64700 => 39682, 64701 => 39810, 64702 => 39938, 64703 => 40066, 64704 => 40194, 64705 => 40322, 64706 => 40450, _ => -1 };
+  }
+  if cp < 64774 {
+    if cp < 64739 {
+      if cp < 64723 {
+        if cp < 64715 {
+          return match cp { 64707 => 40578, 64708 => 40706, 64709 => 40834, 64710 => 40962, 64711 => 41090, 64712 => 41218, 64713 => 41346, 64714 => 41474, _ => -1 };
+        }
+        return match cp { 64715 => 41602, 64716 => 41730, 64717 => 41858, 64718 => 41986, 64719 => 42114, 64720 => 42242, 64721 => 42370, 64722 => 42498, _ => -1 };
+      }
+      if cp < 64731 {
+        return match cp { 64723 => 42626, 64724 => 42754, 64725 => 42882, 64726 => 43010, 64727 => 43138, 64728 => 43266, 64729 => 43394, 64730 => 43522, _ => -1 };
+      }
+      return match cp { 64731 => 43650, 64732 => 43778, 64733 => 43906, 64734 => 44034, 64735 => 44162, 64736 => 44290, 64737 => 44418, 64738 => 44546, _ => -1 };
+    }
+    if cp < 64758 {
+      if cp < 64747 {
+        return match cp { 64739 => 44674, 64740 => 44802, 64741 => 44930, 64742 => 45058, 64743 => 45186, 64744 => 45314, 64745 => 45442, 64746 => 45570, _ => -1 };
+      }
+      return match cp { 64747 => 45698, 64748 => 45826, 64749 => 45954, 64750 => 46082, 64751 => 46210, 64752 => 46338, 64753 => 46466, 64757 => 46594, _ => -1 };
+    }
+    if cp < 64766 {
+      return match cp { 64758 => 46722, 64759 => 46850, 64760 => 46978, 64761 => 47106, 64762 => 47234, 64763 => 47362, 64764 => 47490, 64765 => 47618, _ => -1 };
+    }
+    return match cp { 64766 => 47746, 64767 => 47874, 64768 => 48002, 64769 => 48130, 64770 => 48258, 64771 => 48386, 64772 => 48514, 64773 => 48642, _ => -1 };
+  }
+  if cp < 64806 {
+    if cp < 64790 {
+      if cp < 64782 {
+        return match cp { 64774 => 48770, 64775 => 48898, 64776 => 49026, 64777 => 49154, 64778 => 49282, 64779 => 49410, 64780 => 49538, 64781 => 49666, _ => -1 };
+      }
+      return match cp { 64782 => 49794, 64783 => 49922, 64784 => 50050, 64785 => 50178, 64786 => 50306, 64787 => 50434, 64788 => 50562, 64789 => 50690, _ => -1 };
+    }
+    if cp < 64798 {
+      return match cp { 64790 => 50818, 64791 => 50946, 64792 => 51074, 64793 => 51202, 64794 => 51330, 64795 => 51458, 64796 => 51586, 64797 => 51714, _ => -1 };
+    }
+    return match cp { 64798 => 51842, 64799 => 51970, 64800 => 52098, 64801 => 52226, 64802 => 52354, 64803 => 52482, 64804 => 52610, 64805 => 52738, _ => -1 };
+  }
+  if cp < 64822 {
+    if cp < 64814 {
+      return match cp { 64806 => 52866, 64807 => 52994, 64808 => 53122, 64809 => 53250, 64810 => 53378, 64811 => 53506, 64812 => 53634, 64813 => 53762, _ => -1 };
+    }
+    return match cp { 64814 => 53890, 64815 => 54018, 64816 => 54146, 64817 => 54274, 64818 => 54402, 64819 => 54530, 64820 => 54658, 64821 => 54786, _ => -1 };
+  }
+  if cp < 64904 {
+    return match cp { 64822 => 54914, 64823 => 55042, 64824 => 55170, 64825 => 55298, 64826 => 55426, 64827 => 55554, 64828 => 55682, 64829 => 55810, _ => -1 };
+  }
+  if cp < 65137 {
+    return match cp { 64904 => 55939, 65012 => 56132, 65018 => 56402, 65019 => 57544, _ => -1 };
+  }
+  return match cp { 65137 => 58050, 65143 => 58178, 65145 => 58306, 65147 => 58434, 65149 => 58562, _ => -1 };
+}
+
+// Split into 16-entry leaves: one flat match nests so deep in the generated Rust that rustc on Linux overflows its stack.
+fn pdf_txt_norm_at(i: i64) -> i64 {
+  if i < 464 {
+    if i < 224 {
+      if i < 112 {
+        if i < 48 {
+          if i < 16 {
+            return match i {
+              0 => 32, 1 => 956, 2 => 59, 3 => 3789, 4 => 3762, 5 => 32, 6 => 32, 7 => 32,
+              8 => 32, 9 => 32, 10 => 32, 11 => 32, 12 => 32, 13 => 32, 14 => 32, 15 => 32,
+              _ => -1
+            };
+          }
+          if i < 32 {
+            return match i {
+              16 => 32, 17 => 937, 18 => 102, 19 => 102, 20 => 102, 21 => 105, 22 => 102, 23 => 108,
+              24 => 102, 25 => 102, 26 => 105, 27 => 102, 28 => 102, 29 => 108, 30 => 383, 31 => 116,
+              _ => -1
+            };
+          }
+          return match i {
+            32 => 115, 33 => 116, 34 => 1506, 35 => 1488, 36 => 1491, 37 => 1492, 38 => 1499, 39 => 1500,
+            40 => 1501, 41 => 1512, 42 => 1514, 43 => 43, 44 => 1513, 45 => 1473, 46 => 1513, 47 => 1474,
+            _ => -1
+          };
+        }
+        if i < 80 {
+          if i < 64 {
+            return match i {
+              48 => 1513, 49 => 1468, 50 => 1473, 51 => 1513, 52 => 1468, 53 => 1474, 54 => 1488, 55 => 1463,
+              56 => 1488, 57 => 1464, 58 => 1488, 59 => 1468, 60 => 1489, 61 => 1468, 62 => 1490, 63 => 1468,
+              _ => -1
+            };
+          }
+          return match i {
+            64 => 1491, 65 => 1468, 66 => 1492, 67 => 1468, 68 => 1493, 69 => 1468, 70 => 1494, 71 => 1468,
+            72 => 1496, 73 => 1468, 74 => 1497, 75 => 1468, 76 => 1498, 77 => 1468, 78 => 1499, 79 => 1468,
+            _ => -1
+          };
+        }
+        if i < 96 {
+          return match i {
+            80 => 1500, 81 => 1468, 82 => 1502, 83 => 1468, 84 => 1504, 85 => 1468, 86 => 1505, 87 => 1468,
+            88 => 1507, 89 => 1468, 90 => 1508, 91 => 1468, 92 => 1510, 93 => 1468, 94 => 1511, 95 => 1468,
+            _ => -1
+          };
+        }
+        return match i {
+          96 => 1512, 97 => 1468, 98 => 1513, 99 => 1468, 100 => 1514, 101 => 1468, 102 => 1493, 103 => 1465,
+          104 => 1489, 105 => 1471, 106 => 1499, 107 => 1471, 108 => 1508, 109 => 1471, 110 => 1488, 111 => 1500,
+          _ => -1
+        };
+      }
+      if i < 160 {
+        if i < 128 {
+          return match i {
+            112 => 1649, 113 => 1649, 114 => 1659, 115 => 1659, 116 => 1659, 117 => 1659, 118 => 1662, 119 => 1662,
+            120 => 1662, 121 => 1662, 122 => 1664, 123 => 1664, 124 => 1664, 125 => 1664, 126 => 1658, 127 => 1658,
+            _ => -1
+          };
+        }
+        if i < 144 {
+          return match i {
+            128 => 1658, 129 => 1658, 130 => 1663, 131 => 1663, 132 => 1663, 133 => 1663, 134 => 1657, 135 => 1657,
+            136 => 1657, 137 => 1657, 138 => 1700, 139 => 1700, 140 => 1700, 141 => 1700, 142 => 1702, 143 => 1702,
+            _ => -1
+          };
+        }
+        return match i {
+          144 => 1702, 145 => 1702, 146 => 1668, 147 => 1668, 148 => 1668, 149 => 1668, 150 => 1667, 151 => 1667,
+          152 => 1667, 153 => 1667, 154 => 1670, 155 => 1670, 156 => 1670, 157 => 1670, 158 => 1671, 159 => 1671,
+          _ => -1
+        };
+      }
+      if i < 192 {
+        if i < 176 {
+          return match i {
+            160 => 1671, 161 => 1671, 162 => 1677, 163 => 1677, 164 => 1676, 165 => 1676, 166 => 1678, 167 => 1678,
+            168 => 1672, 169 => 1672, 170 => 1688, 171 => 1688, 172 => 1681, 173 => 1681, 174 => 1705, 175 => 1705,
+            _ => -1
+          };
+        }
+        return match i {
+          176 => 1705, 177 => 1705, 178 => 1711, 179 => 1711, 180 => 1711, 181 => 1711, 182 => 1715, 183 => 1715,
+          184 => 1715, 185 => 1715, 186 => 1713, 187 => 1713, 188 => 1713, 189 => 1713, 190 => 1722, 191 => 1722,
+          _ => -1
+        };
+      }
+      if i < 208 {
+        return match i {
+          192 => 1723, 193 => 1723, 194 => 1728, 195 => 1728, 196 => 1729, 197 => 1729, 198 => 1729, 199 => 1729,
+          200 => 1746, 201 => 1746, 202 => 1747, 203 => 1747, 204 => 1709, 205 => 1709, 206 => 1709, 207 => 1709,
+          _ => -1
+        };
+      }
+      return match i {
+        208 => 1735, 209 => 1735, 210 => 1734, 211 => 1734, 212 => 1736, 213 => 1736, 214 => 1739, 215 => 1739,
+        216 => 1733, 217 => 1733, 218 => 1737, 219 => 1737, 220 => 1744, 221 => 1744, 222 => 1744, 223 => 1744,
+        _ => -1
+      };
+    }
+    if i < 336 {
+      if i < 272 {
+        if i < 240 {
+          return match i {
+            224 => 1574, 225 => 1575, 226 => 1574, 227 => 1575, 228 => 1574, 229 => 1749, 230 => 1574, 231 => 1749,
+            232 => 1574, 233 => 1608, 234 => 1574, 235 => 1608, 236 => 1574, 237 => 1735, 238 => 1574, 239 => 1735,
+            _ => -1
+          };
+        }
+        if i < 256 {
+          return match i {
+            240 => 1574, 241 => 1734, 242 => 1574, 243 => 1734, 244 => 1574, 245 => 1736, 246 => 1574, 247 => 1736,
+            248 => 1574, 249 => 1744, 250 => 1574, 251 => 1744, 252 => 1574, 253 => 1744, 254 => 1740, 255 => 1740,
+            _ => -1
+          };
+        }
+        return match i {
+          256 => 1574, 257 => 1580, 258 => 1574, 259 => 1581, 260 => 1574, 261 => 1605, 262 => 1574, 263 => 1609,
+          264 => 1574, 265 => 1610, 266 => 1576, 267 => 1580, 268 => 1576, 269 => 1581, 270 => 1576, 271 => 1582,
+          _ => -1
+        };
+      }
+      if i < 304 {
+        if i < 288 {
+          return match i {
+            272 => 1576, 273 => 1605, 274 => 1576, 275 => 1609, 276 => 1576, 277 => 1610, 278 => 1578, 279 => 1580,
+            280 => 1578, 281 => 1581, 282 => 1578, 283 => 1582, 284 => 1578, 285 => 1605, 286 => 1578, 287 => 1609,
+            _ => -1
+          };
+        }
+        return match i {
+          288 => 1578, 289 => 1610, 290 => 1579, 291 => 1580, 292 => 1579, 293 => 1605, 294 => 1579, 295 => 1609,
+          296 => 1579, 297 => 1610, 298 => 1580, 299 => 1581, 300 => 1580, 301 => 1605, 302 => 1581, 303 => 1580,
+          _ => -1
+        };
+      }
+      if i < 320 {
+        return match i {
+          304 => 1581, 305 => 1605, 306 => 1582, 307 => 1580, 308 => 1582, 309 => 1581, 310 => 1582, 311 => 1605,
+          312 => 1587, 313 => 1580, 314 => 1587, 315 => 1581, 316 => 1587, 317 => 1582, 318 => 1587, 319 => 1605,
+          _ => -1
+        };
+      }
+      return match i {
+        320 => 1589, 321 => 1581, 322 => 1589, 323 => 1605, 324 => 1590, 325 => 1580, 326 => 1590, 327 => 1581,
+        328 => 1590, 329 => 1582, 330 => 1590, 331 => 1605, 332 => 1591, 333 => 1581, 334 => 1591, 335 => 1605,
+        _ => -1
+      };
+    }
+    if i < 400 {
+      if i < 368 {
+        if i < 352 {
+          return match i {
+            336 => 1592, 337 => 1605, 338 => 1593, 339 => 1580, 340 => 1593, 341 => 1605, 342 => 1594, 343 => 1580,
+            344 => 1594, 345 => 1605, 346 => 1601, 347 => 1580, 348 => 1601, 349 => 1581, 350 => 1601, 351 => 1582,
+            _ => -1
+          };
+        }
+        return match i {
+          352 => 1601, 353 => 1605, 354 => 1601, 355 => 1609, 356 => 1601, 357 => 1610, 358 => 1602, 359 => 1581,
+          360 => 1602, 361 => 1605, 362 => 1602, 363 => 1609, 364 => 1602, 365 => 1610, 366 => 1603, 367 => 1575,
+          _ => -1
+        };
+      }
+      if i < 384 {
+        return match i {
+          368 => 1603, 369 => 1580, 370 => 1603, 371 => 1581, 372 => 1603, 373 => 1582, 374 => 1603, 375 => 1604,
+          376 => 1603, 377 => 1605, 378 => 1603, 379 => 1609, 380 => 1603, 381 => 1610, 382 => 1604, 383 => 1580,
+          _ => -1
+        };
+      }
+      return match i {
+        384 => 1604, 385 => 1581, 386 => 1604, 387 => 1582, 388 => 1604, 389 => 1605, 390 => 1604, 391 => 1609,
+        392 => 1604, 393 => 1610, 394 => 1605, 395 => 1580, 396 => 1605, 397 => 1581, 398 => 1605, 399 => 1582,
+        _ => -1
+      };
+    }
+    if i < 432 {
+      if i < 416 {
+        return match i {
+          400 => 1605, 401 => 1605, 402 => 1605, 403 => 1609, 404 => 1605, 405 => 1610, 406 => 1606, 407 => 1580,
+          408 => 1606, 409 => 1581, 410 => 1606, 411 => 1582, 412 => 1606, 413 => 1605, 414 => 1606, 415 => 1609,
+          _ => -1
+        };
+      }
+      return match i {
+        416 => 1606, 417 => 1610, 418 => 1607, 419 => 1580, 420 => 1607, 421 => 1605, 422 => 1607, 423 => 1609,
+        424 => 1607, 425 => 1610, 426 => 1610, 427 => 1580, 428 => 1610, 429 => 1581, 430 => 1610, 431 => 1582,
+        _ => -1
+      };
+    }
+    if i < 448 {
+      return match i {
+        432 => 1610, 433 => 1605, 434 => 1610, 435 => 1609, 436 => 1610, 437 => 1610, 438 => 1584, 439 => 1648,
+        440 => 1585, 441 => 1648, 442 => 1609, 443 => 1648, 444 => 1574, 445 => 1585, 446 => 1574, 447 => 1586,
+        _ => -1
+      };
+    }
+    return match i {
+      448 => 1574, 449 => 1605, 450 => 1574, 451 => 1606, 452 => 1574, 453 => 1609, 454 => 1574, 455 => 1610,
+      456 => 1576, 457 => 1585, 458 => 1576, 459 => 1586, 460 => 1576, 461 => 1605, 462 => 1576, 463 => 1606,
+      _ => -1
+    };
+  }
+  if i < 688 {
+    if i < 576 {
+      if i < 512 {
+        if i < 480 {
+          return match i {
+            464 => 1576, 465 => 1609, 466 => 1576, 467 => 1610, 468 => 1578, 469 => 1585, 470 => 1578, 471 => 1586,
+            472 => 1578, 473 => 1605, 474 => 1578, 475 => 1606, 476 => 1578, 477 => 1609, 478 => 1578, 479 => 1610,
+            _ => -1
+          };
+        }
+        if i < 496 {
+          return match i {
+            480 => 1579, 481 => 1585, 482 => 1579, 483 => 1586, 484 => 1579, 485 => 1605, 486 => 1579, 487 => 1606,
+            488 => 1579, 489 => 1609, 490 => 1579, 491 => 1610, 492 => 1601, 493 => 1609, 494 => 1601, 495 => 1610,
+            _ => -1
+          };
+        }
+        return match i {
+          496 => 1602, 497 => 1609, 498 => 1602, 499 => 1610, 500 => 1603, 501 => 1575, 502 => 1603, 503 => 1604,
+          504 => 1603, 505 => 1605, 506 => 1603, 507 => 1609, 508 => 1603, 509 => 1610, 510 => 1604, 511 => 1605,
+          _ => -1
+        };
+      }
+      if i < 544 {
+        if i < 528 {
+          return match i {
+            512 => 1604, 513 => 1609, 514 => 1604, 515 => 1610, 516 => 1605, 517 => 1575, 518 => 1605, 519 => 1605,
+            520 => 1606, 521 => 1585, 522 => 1606, 523 => 1586, 524 => 1606, 525 => 1605, 526 => 1606, 527 => 1606,
+            _ => -1
+          };
+        }
+        return match i {
+          528 => 1606, 529 => 1609, 530 => 1606, 531 => 1610, 532 => 1609, 533 => 1648, 534 => 1610, 535 => 1585,
+          536 => 1610, 537 => 1586, 538 => 1610, 539 => 1605, 540 => 1610, 541 => 1606, 542 => 1610, 543 => 1609,
+          _ => -1
+        };
+      }
+      if i < 560 {
+        return match i {
+          544 => 1610, 545 => 1610, 546 => 1574, 547 => 1580, 548 => 1574, 549 => 1581, 550 => 1574, 551 => 1582,
+          552 => 1574, 553 => 1605, 554 => 1574, 555 => 1607, 556 => 1576, 557 => 1580, 558 => 1576, 559 => 1581,
+          _ => -1
+        };
+      }
+      return match i {
+        560 => 1576, 561 => 1582, 562 => 1576, 563 => 1605, 564 => 1576, 565 => 1607, 566 => 1578, 567 => 1580,
+        568 => 1578, 569 => 1581, 570 => 1578, 571 => 1582, 572 => 1578, 573 => 1605, 574 => 1578, 575 => 1607,
+        _ => -1
+      };
+    }
+    if i < 624 {
+      if i < 592 {
+        return match i {
+          576 => 1579, 577 => 1605, 578 => 1580, 579 => 1581, 580 => 1580, 581 => 1605, 582 => 1581, 583 => 1580,
+          584 => 1581, 585 => 1605, 586 => 1582, 587 => 1580, 588 => 1582, 589 => 1605, 590 => 1587, 591 => 1580,
+          _ => -1
+        };
+      }
+      if i < 608 {
+        return match i {
+          592 => 1587, 593 => 1581, 594 => 1587, 595 => 1582, 596 => 1587, 597 => 1605, 598 => 1589, 599 => 1581,
+          600 => 1589, 601 => 1582, 602 => 1589, 603 => 1605, 604 => 1590, 605 => 1580, 606 => 1590, 607 => 1581,
+          _ => -1
+        };
+      }
+      return match i {
+        608 => 1590, 609 => 1582, 610 => 1590, 611 => 1605, 612 => 1591, 613 => 1581, 614 => 1592, 615 => 1605,
+        616 => 1593, 617 => 1580, 618 => 1593, 619 => 1605, 620 => 1594, 621 => 1580, 622 => 1594, 623 => 1605,
+        _ => -1
+      };
+    }
+    if i < 656 {
+      if i < 640 {
+        return match i {
+          624 => 1601, 625 => 1580, 626 => 1601, 627 => 1581, 628 => 1601, 629 => 1582, 630 => 1601, 631 => 1605,
+          632 => 1602, 633 => 1581, 634 => 1602, 635 => 1605, 636 => 1603, 637 => 1580, 638 => 1603, 639 => 1581,
+          _ => -1
+        };
+      }
+      return match i {
+        640 => 1603, 641 => 1582, 642 => 1603, 643 => 1604, 644 => 1603, 645 => 1605, 646 => 1604, 647 => 1580,
+        648 => 1604, 649 => 1581, 650 => 1604, 651 => 1582, 652 => 1604, 653 => 1605, 654 => 1604, 655 => 1607,
+        _ => -1
+      };
+    }
+    if i < 672 {
+      return match i {
+        656 => 1605, 657 => 1580, 658 => 1605, 659 => 1581, 660 => 1605, 661 => 1582, 662 => 1605, 663 => 1605,
+        664 => 1606, 665 => 1580, 666 => 1606, 667 => 1581, 668 => 1606, 669 => 1582, 670 => 1606, 671 => 1605,
+        _ => -1
+      };
+    }
+    return match i {
+      672 => 1606, 673 => 1607, 674 => 1607, 675 => 1580, 676 => 1607, 677 => 1605, 678 => 1607, 679 => 1648,
+      680 => 1610, 681 => 1580, 682 => 1610, 683 => 1581, 684 => 1610, 685 => 1582, 686 => 1610, 687 => 1605,
+      _ => -1
+    };
+  }
+  if i < 800 {
+    if i < 736 {
+      if i < 704 {
+        return match i {
+          688 => 1610, 689 => 1607, 690 => 1574, 691 => 1605, 692 => 1574, 693 => 1607, 694 => 1576, 695 => 1605,
+          696 => 1576, 697 => 1607, 698 => 1578, 699 => 1605, 700 => 1578, 701 => 1607, 702 => 1579, 703 => 1605,
+          _ => -1
+        };
+      }
+      if i < 720 {
+        return match i {
+          704 => 1579, 705 => 1607, 706 => 1587, 707 => 1605, 708 => 1587, 709 => 1607, 710 => 1588, 711 => 1605,
+          712 => 1588, 713 => 1607, 714 => 1603, 715 => 1604, 716 => 1603, 717 => 1605, 718 => 1604, 719 => 1605,
+          _ => -1
+        };
+      }
+      return match i {
+        720 => 1606, 721 => 1605, 722 => 1606, 723 => 1607, 724 => 1610, 725 => 1605, 726 => 1610, 727 => 1607,
+        728 => 1591, 729 => 1609, 730 => 1591, 731 => 1610, 732 => 1593, 733 => 1609, 734 => 1593, 735 => 1610,
+        _ => -1
+      };
+    }
+    if i < 768 {
+      if i < 752 {
+        return match i {
+          736 => 1594, 737 => 1609, 738 => 1594, 739 => 1610, 740 => 1587, 741 => 1609, 742 => 1587, 743 => 1610,
+          744 => 1588, 745 => 1609, 746 => 1588, 747 => 1610, 748 => 1581, 749 => 1609, 750 => 1581, 751 => 1610,
+          _ => -1
+        };
+      }
+      return match i {
+        752 => 1580, 753 => 1609, 754 => 1580, 755 => 1610, 756 => 1582, 757 => 1609, 758 => 1582, 759 => 1610,
+        760 => 1589, 761 => 1609, 762 => 1589, 763 => 1610, 764 => 1590, 765 => 1609, 766 => 1590, 767 => 1610,
+        _ => -1
+      };
+    }
+    if i < 784 {
+      return match i {
+        768 => 1588, 769 => 1580, 770 => 1588, 771 => 1581, 772 => 1588, 773 => 1582, 774 => 1588, 775 => 1605,
+        776 => 1588, 777 => 1585, 778 => 1587, 779 => 1585, 780 => 1589, 781 => 1585, 782 => 1590, 783 => 1585,
+        _ => -1
+      };
+    }
+    return match i {
+      784 => 1591, 785 => 1609, 786 => 1591, 787 => 1610, 788 => 1593, 789 => 1609, 790 => 1593, 791 => 1610,
+      792 => 1594, 793 => 1609, 794 => 1594, 795 => 1610, 796 => 1587, 797 => 1609, 798 => 1587, 799 => 1610,
+      _ => -1
+    };
+  }
+  if i < 864 {
+    if i < 832 {
+      if i < 816 {
+        return match i {
+          800 => 1588, 801 => 1609, 802 => 1588, 803 => 1610, 804 => 1581, 805 => 1609, 806 => 1581, 807 => 1610,
+          808 => 1580, 809 => 1609, 810 => 1580, 811 => 1610, 812 => 1582, 813 => 1609, 814 => 1582, 815 => 1610,
+          _ => -1
+        };
+      }
+      return match i {
+        816 => 1589, 817 => 1609, 818 => 1589, 819 => 1610, 820 => 1590, 821 => 1609, 822 => 1590, 823 => 1610,
+        824 => 1588, 825 => 1580, 826 => 1588, 827 => 1581, 828 => 1588, 829 => 1582, 830 => 1588, 831 => 1605,
+        _ => -1
+      };
+    }
+    if i < 848 {
+      return match i {
+        832 => 1588, 833 => 1585, 834 => 1587, 835 => 1585, 836 => 1589, 837 => 1585, 838 => 1590, 839 => 1585,
+        840 => 1588, 841 => 1580, 842 => 1588, 843 => 1581, 844 => 1588, 845 => 1582, 846 => 1588, 847 => 1605,
+        _ => -1
+      };
+    }
+    return match i {
+      848 => 1587, 849 => 1607, 850 => 1588, 851 => 1607, 852 => 1591, 853 => 1605, 854 => 1587, 855 => 1580,
+      856 => 1587, 857 => 1581, 858 => 1587, 859 => 1582, 860 => 1588, 861 => 1580, 862 => 1588, 863 => 1581,
+      _ => -1
+    };
+  }
+  if i < 896 {
+    if i < 880 {
+      return match i {
+        864 => 1588, 865 => 1582, 866 => 1591, 867 => 1605, 868 => 1592, 869 => 1605, 870 => 1575, 871 => 1611,
+        872 => 1575, 873 => 1611, 874 => 1604, 875 => 1605, 876 => 1581, 877 => 1605, 878 => 1581, 879 => 1605,
+        _ => -1
+      };
+    }
+    return match i {
+      880 => 1583, 881 => 1589, 882 => 1604, 883 => 1609, 884 => 32, 885 => 1575, 886 => 1604, 887 => 1604,
+      888 => 1607, 889 => 32, 890 => 1593, 891 => 1604, 892 => 1610, 893 => 1607, 894 => 32, 895 => 1608,
+      _ => -1
+    };
+  }
+  if i < 912 {
+    return match i {
+      896 => 1587, 897 => 1604, 898 => 1605, 899 => 1580, 900 => 1604, 901 => 32, 902 => 1580, 903 => 1604,
+      904 => 1575, 905 => 1604, 906 => 1607, 907 => 1600, 908 => 1611, 909 => 1600, 910 => 1614, 911 => 1600,
+      _ => -1
+    };
+  }
+  return match i {
+    912 => 1615, 913 => 1600, 914 => 1616, 915 => 1600, 916 => 1617,
+    _ => -1
+  };
+}

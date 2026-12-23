@@ -1,0 +1,1158 @@
+fn advance(word: str, pos: i64, lower: i64) -> i64 {
+  if pos < 0 || pos >= len(word) { return -1; }
+  if i64(word[pos]) != lower { return -1; }
+  return pos + 1;
+}
+
+struct Scope {
+  start: i64,
+  end: i64,
+  units: i64,
+  cut: i64,
+  matched: i64
+}
+
+fn empty_scope() -> Scope {
+  return Scope { start: -1, end: -1, units: 0, cut: -1, matched: 0 };
+}
+
+fn scope_char(inout scope: Scope, at: i64, end: i64, lower: i64, space: bool) -> () {
+  if scope.units == 0 {
+    if space {
+      scope.start = end;
+      scope.end = end;
+      return;
+    }
+    scope.start = at;
+  }
+  // Track the trimmed end separately from the 40-unit boundary. Whitespace there may be internal.
+  if scope.units >= 0 && scope.units <= 40 {
+    scope.units = scope.units + (if lower > 65535 { 2 } else { 1 });
+    if scope.units > 40 { scope.cut = at; }
+  }
+  if !space {
+    scope.end = end;
+    scope.matched = advance("all models", scope.matched, lower);
+  } else if scope.matched == len("all") {
+    scope.matched = len("all ");
+  } else if scope.matched != len("all ") && scope.matched != len("all models") {
+    scope.matched = -1;
+  }
+}
+
+struct Percent {
+  digits: i64,
+  places: i64,
+  scale: f64,
+  extra: String
+}
+
+fn empty_percent() -> Percent ! alloc {
+  return Percent { digits: -1, places: -1, scale: 1.0, extra: string_new() };
+}
+
+// Up to 12 decimal places, both numerator and denominator fit exactly in f64. Round only at division.
+fn percent_digit(inout p: Percent, code: i64) -> bool ! alloc {
+  if code < 48 || code > 57 { return false; }
+  if p.places < 12 {
+    let prev: i64 = if p.digits < 0 { 0 } else { p.digits };
+    if prev >= 1001 * 100000000000 { return false; }
+    p.digits = prev * 10 + (code - 48);
+    if p.places < 0 { return p.digits <= 1000; }
+    p.scale = p.scale * 10.0;
+  } else {
+    // Half the smallest positive f64 is 2^-1075. Beyond that, only a nonzero tail matters.
+    if p.places > 1075 || (p.places == 1075 && code == 48) { return true; }
+    if p.places == 12 { p.extra = string_push_int(string_new(), p.digits); }
+    if len(p.extra) > 1080 { return false; }
+    p.extra = string_push_char(move p.extra, code);
+  }
+  p.places = p.places + 1;
+  return true;
+}
+
+fn decimal_value(digits: str) -> f64 {
+  let Some(value) = str_parse_f64(digits) else { return -1.0; };
+  return value;
+}
+
+fn percent_value(inout p: Percent) -> f64 ! alloc {
+  if p.digits < 0 || p.places == 0 { return -1.0; }
+  if p.places <= 12 { return f64(p.digits) / p.scale; }
+  if len(p.extra) > 1081 { return -1.0; }
+  p.extra = string_push_str(move p.extra, "e-");
+  let places: i64 = p.places;
+  p.extra = string_push_int(move p.extra, places);
+  return decimal_value(p.extra);
+}
+
+const SKIP: i64 = -1;
+const HEADER: i64 = 0;
+const OPEN: i64 = 1;
+const SCOPE: i64 = 2;
+const COLON: i64 = 3;
+const NUMBER: i64 = 4;
+const USED: i64 = 5;
+const AFTER_USED: i64 = 6;
+const RESET: i64 = 7;
+
+// Record UTF-16 ranges for JS slice and UTF-8 ranges for time parsing in one pass.
+pub fn usage_rows(text: str, max_windows: i64, inout out: [f64]) -> i64 ! alloc {
+  if max_windows <= 0 || max_windows > len(text) || len(out) < 1 + 10 * max_windows { return 0; }
+  let mut count: i64 = 0;
+  let mut units: i64 = 0;
+  let mut phase: i64 = HEADER;
+  let mut pos: i64 = 0;
+  let mut weekly: bool = false;
+  let mut scope: Scope = empty_scope();
+  let mut percent: Percent = empty_percent();
+  let mut used: f64 = 0.0;
+  let mut reset_start: i64 = -1;
+  let mut reset_end: i64 = -1;
+  let mut byte_start: i64 = -1;
+  let mut byte_stop: i64 = -1;
+  let mut cut: i64 = -1;
+  let mut line_break: bool = false;
+
+  // Count skipped lines in UTF-16 offsets to avoid rescanning the input for conversion.
+  for (offset, c) in text.char_indices()
+    invariant 0 <= units && units <= 2 * index(c)
+    invariant 0 <= count && count < max_windows
+  {
+    let code: i64 = i64(c);
+    let at: i64 = units;
+    units = units + (if code > 65535 { 2 } else { 1 });
+    if phase == SKIP && code != 10 { continue; }
+    let mut width: i64 = 1;
+    if code > 65535 { width = 4; }
+    else if code > 2047 { width = 3; }
+    else if code > 127 { width = 2; }
+    let byte_end: i64 = i64(offset) + width;
+    let end: i64 = units;
+    if code != 10 {
+      let space: bool = code == 65279 || (code != 133 && c.is_whitespace());
+      let lower: i64 = if code >= 65 && code <= 90 { code + 32 } else { code };
+      if phase == HEADER {
+        if pos == 0 && space { continue; }
+        if pos == len("current ") { weekly = c == 'w' || c == 'W'; }
+        if weekly {
+          pos = advance("current week", pos, lower);
+          if pos == len("current week") { phase = OPEN; }
+        } else {
+          pos = advance("current session:", pos, lower);
+          if pos == len("current session:") { phase = NUMBER; }
+        }
+        if pos < 0 { phase = SKIP; }
+      } else if phase == OPEN {
+        if c == '(' { phase = SCOPE; }
+        else if !space { phase = SKIP; }
+      } else if phase == SCOPE {
+        if c == ')' {
+          // Empty brackets are invalid. Preserve whitespace-only ranges as empty strings.
+          phase = if scope.start < 0 { SKIP } else { COLON };
+          if scope.matched == len("all models") {
+            scope.start = -1;
+            scope.end = -1;
+          }
+          if scope.cut >= 0 && scope.cut < scope.end { scope.end = scope.cut; }
+        } else {
+          scope_char(inout scope, at, end, lower, space);
+        }
+      } else if phase == COLON {
+        phase = if c == ':' { NUMBER } else { SKIP };
+      } else if phase == NUMBER {
+        if space && percent.digits < 0 { continue; }
+        if c == '.' && percent.digits >= 0 && percent.places < 0 {
+          percent.places = 0;
+        } else if c == '%' {
+          used = percent_value(inout percent);
+          phase = if used >= 0.0 && used <= 1000.0 { USED } else { SKIP };
+          pos = 0;
+        } else if !percent_digit(inout percent, code) {
+          phase = SKIP;
+        }
+      } else if phase == USED {
+        if pos == 0 && space { continue; }
+        pos = advance("used", pos, lower);
+        if pos < 0 { phase = SKIP; }
+        else if pos == len("used") { phase = AFTER_USED; }
+      } else if phase == AFTER_USED {
+        // Keep the text after a middle dot (·), bullet (•) or vertical bar intact until time parsing.
+        if code == 183 || code == 8226 || c == '|' { phase = RESET; }
+        else if !space { phase = SKIP; }
+      } else if phase == RESET {
+        // JS dot matching stops at internal line terminators. Exclude trailing whitespace and CRLF.
+        if reset_start >= 0 && cut < 0 && end - reset_start > 120 { cut = at; }
+        if !space {
+          if line_break { phase = SKIP; }
+          if reset_start < 0 { reset_start = at; byte_start = i64(offset); }
+          byte_stop = byte_end;
+          reset_end = end;
+        } else if reset_start >= 0 && (code == 13 || code == 8232 || code == 8233) {
+          line_break = true;
+        }
+      }
+      if byte_end < len(text) { continue; }
+    }
+
+    if phase == AFTER_USED || (phase == RESET && reset_start >= 0) {
+      let base: i64 = 1 + 10 * count;
+      if base < 1 || base + 9 >= len(out) { break; }
+      out[base] = if weekly { 1.0 } else { 0.0 };
+      out[base+1] = if weekly { 10080.0 } else { 300.0 };
+      out[base+2] = used;
+      out[base+3] = 0.0/0.0;
+      out[base+4] = f64(scope.start);
+      out[base+5] = f64(scope.end);
+      out[base+6] = f64(reset_start);
+      out[base+7] = f64(if cut >= 0 && cut < reset_end { cut } else { reset_end });
+      out[base+8] = f64(byte_start);
+      out[base+9] = f64(byte_stop);
+      count = count + 1;
+      if count == max_windows { break; }
+    }
+    phase = HEADER;
+    pos = 0;
+    weekly = false;
+    scope = empty_scope();
+    percent = empty_percent();
+    byte_start = -1;
+    byte_stop = -1;
+    cut = -1;
+    reset_start = -1;
+    reset_end = -1;
+    line_break = false;
+  }
+  out[0] = f64(count);
+  return count;
+}
+
+pub fn row_limit(text: str, windows: f64) -> i64 {
+  if !(windows >= 1.0 && windows <= 9007199254740991.0) { return 0; }
+  let n: i64 = i64(windows);
+  if f64(n) != windows { return 0; }
+  if n > len(text) { return len(text); }
+  return n;
+}
+
+pub struct LineRange { start: i64, end: i64, more: bool }
+
+fn js_space(c: i64) -> bool {
+  return c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760
+    || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239
+    || c == 8287 || c == 12288 || c == 65279;
+}
+
+// Wait until truncation is known when only whitespace follows.
+pub fn line_range(inout units: [u16], maximum: i64, partial: bool) -> LineRange {
+  let mut start: i64 = 0;
+  let mut end: i64 = 0;
+  for i in 0..len(units) {
+    let c: i64 = i64(units[i]);
+    if js_space(c) {
+      if i == start { start = i + 1; end = start; }
+      else if c == 10 { return LineRange { start: start, end: end, more: false }; }
+    } else {
+      if maximum >= 0 && maximum <= i && start >= 0 && start <= i - maximum {
+        let mut cut: i64 = start + maximum;
+        if cut > start && cut <= i && units[cut - 1] >= 55296 && units[cut - 1] <= 56319 { cut = cut - 1; }
+        if cut >= 0 && cut <= i {
+          units[cut] = 8230;
+          return LineRange { start: start, end: cut + 1, more: false };
+        }
+      }
+      end = i + 1;
+    }
+  }
+  return LineRange { start: start, end: end, more: partial };
+}
+
+fn octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn fold(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c + 32; }
+  return c;
+}
+
+fn alpha(c: i64) -> bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+fn word_byte(c: i64) -> bool { return digit(c) || alpha(c) || c == 95; }
+fn field_byte(c: i64) -> bool { return word_byte(c) || c == 45 || c == 46; }
+
+fn matches_at(s: str, at: i64, pattern: str, insensitive: bool) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    let c: i64 = octet(s, at + j);
+    if (if insensitive { fold(c) } else { c }) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+fn whitespace(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = octet(s, at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = octet(s, at + 1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = octet(s, at + 2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+fn skip_spaces(s: str, at: i64) -> i64 {
+  let mut p: i64 = at;
+  for i in 0..len(s) {
+    let width: i64 = whitespace(s, p);
+    if width <= 0 || width > 3 || p < 0 || p >= len(s) { break; }
+    p = p + width;
+  }
+  return p;
+}
+
+// 0 = URL-safe, 1 = GitHub, 2 = PAT, 3 = AWS, 4 = hex, 5 = HTTP authentication.
+fn token_end(s: str, at: i64, kind: i64) -> i64 {
+  if at < 0 || at >= len(s) { return at; }
+  for i in at..len(s) {
+    let c: i64 = i64(s[i]);
+    if kind == 4 {
+      if !digit(c) && (fold(c) < 97 || fold(c) > 102) { return i; }
+    } else if kind == 3 {
+      if !digit(c) && (c < 65 || c > 90) { return i; }
+    } else if !alpha(c) && !digit(c) {
+      if c == 95 && kind != 1 { continue; }
+      if c == 45 && (kind == 0 || kind == 5) { continue; }
+      if kind == 5 && (c == 46 || c == 126 || c == 43 || c == 47 || c == 61) { continue; }
+      return i;
+    }
+  }
+  return len(s);
+}
+
+fn credential_end(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return at; }
+  let c: i64 = octet(s, at);
+  let mut start: i64 = at;
+  let mut minimum: i64 = 16;
+  let mut kind: i64 = 0;
+  if (c == 115 || c == 114 || c == 112) && matches_at(s, at + 1, "k-", false) {
+    start = at + 3;
+  } else if c == 120 && matches_at(s, at, "xai-", false) { start = at + 4; }
+  else if c == 103 && matches_at(s, at, "github_pat_", false) {
+    start = at + 11;
+    kind = 2;
+    minimum = 20;
+  } else if c == 103 && matches_at(s, at, "gh", false) && octet(s, at + 3) == 95 {
+    let tag: i64 = octet(s, at + 2);
+    if tag != 112 && tag != 111 && tag != 117 && tag != 115 && tag != 114 { return at; }
+    start = at + 4;
+    kind = 1;
+    minimum = 20;
+  } else if c == 65 && matches_at(s, at, "AKIA", false) {
+    start = at + 4;
+    kind = 3;
+  } else if c == 65 && matches_at(s, at, "AIza", false) {
+    start = at + 4;
+    minimum = 30;
+  } else if c == 101 && matches_at(s, at, "eyJ", false) {
+    start = at + 3;
+    for part in 0..2 {
+      let end: i64 = token_end(s, start, 0);
+      if start < 0 || start > len(s) || end < start + 8 || end >= len(s) || octet(s, end) != 46 { return at; }
+      start = end + 1;
+    }
+    minimum = 8;
+  } else {
+    if !digit(c) && (fold(c) < 97 || fold(c) > 102) { return at; }
+    kind = 4;
+    minimum = 32;
+  }
+  let end: i64 = token_end(s, start, kind);
+  if start < 0 || start > len(s) || minimum < 0 || minimum > 32 || end < start + minimum { return at; }
+  if kind == 3 && end != start + 16 { return at; }
+  if (kind == 3 || kind == 4) && word_byte(octet(s, end)) { return at; }
+  return end;
+}
+
+fn sensitive_part(s: str, at: i64) -> bool {
+  if at < 0 || at >= len(s) { return false; }
+  let first: i64 = fold(octet(s, at));
+  if first == 116 { return matches_at(s, at, "token", true); }
+  if first == 115 { return matches_at(s, at, "secret", true); }
+  if first == 112 && (matches_at(s, at, "password", true) || matches_at(s, at, "passwd", true)) { return true; }
+  let mut p: i64 = at;
+  if first == 97 && matches_at(s, at, "api", true) { p = at + 3; }
+  else if first == 97 && matches_at(s, at, "access", true) { p = at + 6; }
+  else if first == 112 && matches_at(s, at, "private", true) { p = at + 7; }
+  else { return false; }
+  if octet(s, p) == 95 || octet(s, p) == 45 { p = p + 1; }
+  return matches_at(s, p, "key", true);
+}
+
+fn query_start(s: str, p: i64) -> i64 {
+  if p < 0 || p >= len(s) { return -1; }
+  if matches_at(s, p, "token=", true) { return p + 6; }
+  if matches_at(s, p, "access_token=", true) { return p + 13; }
+  if matches_at(s, p, "refresh_token=", true) { return p + 14; }
+  if matches_at(s, p, "id_token=", true) || matches_at(s, p, "password=", true) { return p + 9; }
+  if matches_at(s, p, "code=", true) || matches_at(s, p, "auth=", true) { return p + 5; }
+  if matches_at(s, p, "key=", true) || matches_at(s, p, "sig=", true) { return p + 4; }
+  if matches_at(s, p, "api_key=", true) { return p + 8; }
+  if matches_at(s, p, "apikey=", true) || matches_at(s, p, "secret=", true) { return p + 7; }
+  if matches_at(s, p, "signature=", true) { return p + 10; }
+  return -1;
+}
+
+fn value_end(s: str, start: i64, query: bool) -> i64 {
+  if start < 0 || start >= len(s) { return start; }
+  let quote: i64 = i64(s[start]);
+  if !query && (quote == 34 || quote == 39) {
+    let first: i64 = start + 1;
+    for i in first..len(s) {
+      if s[i] == 10 { break; }
+      if i64(s[i]) == quote { return i + 1; }
+    }
+    return start;
+  }
+  for i in start..len(s) {
+    let c: i64 = i64(s[i]);
+    if whitespace(s, i) > 0 || c == 38 || c == 34 || c == 39 { return i; }
+    if query && (c == 60 || c == 62 || c == 35) { return i; }
+    if !query && (c == 44 || c == 59) { return i; }
+  }
+  return len(s);
+}
+
+fn email_end(s: str, at: i64) -> i64 {
+  let mut dot: i64 = -1;
+  let mut end: i64 = at;
+  if at < 0 || at >= len(s) { return at; }
+  let first: i64 = at + 1;
+  for i in first..len(s) {
+    let c: i64 = i64(s[i]);
+    if c == 46 && i > at + 1 { dot = i; }
+    else if alpha(c) {
+      if dot >= 0 && dot < i && i >= dot + 2 { end = i + 1; }
+    } else {
+      if c != 46 && c != 45 && !digit(c) { break; }
+      dot = -1;
+    }
+  }
+  return end;
+}
+
+fn home_end(s: str, at: i64, home: str) -> i64 {
+  if len(home) <= 1 || at < 0 || at > len(s) - len(home) { return at; }
+  let mut original: bool = true;
+  let mut normalized: bool = true;
+  for j in 0..len(home) {
+    let c: i64 = octet(s, at + j);
+    let h: i64 = i64(home[j]);
+    if c != h { original = false; }
+    if c != (if h == 92 { 47 } else { h }) { normalized = false; }
+    if !original && !normalized { return at; }
+  }
+  if field_byte(octet(s, at + len(home))) { return at; }
+  return at + len(home);
+}
+
+fn profile_end(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return at; }
+  let mut slash: i64 = at;
+  if matches_at(s, at, "/Users", false) { slash = at + 6; }
+  else if matches_at(s, at, "/home", false) { slash = at + 5; }
+  else if alpha(octet(s, at)) && !word_byte(octet(s, at - 1)) && matches_at(s, at + 1, ":\\Users", false) {
+    slash = at + 8;
+  } else { return at; }
+  if octet(s, slash) != 47 && octet(s, slash) != 92 { return at; }
+  let mut end: i64 = slash + 1;
+  if end < 0 || end >= len(s) { return at; }
+  for i in end..len(s) {
+    let c: i64 = i64(s[i]);
+    if c == 47 || c == 92 || c == 34 || c == 39 || c == 96 || c == 41 || whitespace(s, i) > 0 { break; }
+    end = i + 1;
+  }
+  if end == slash + 1 { return at; }
+  return end;
+}
+
+pub struct MaskedFailure {
+  text: String,
+  secrets: f64,
+  emails: f64,
+  paths: f64
+}
+
+// Redaction range. end == at means nothing to redact here.
+// Kinds are 0 secret, 1 email, 2 home, 3 user directory, 4 already redacted, 5 token after an auth scheme.
+struct MaskSpan { start: i64, end: i64, kind: i64 }
+
+fn no_span(at: i64) -> MaskSpan { return MaskSpan { start: at, end: at, kind: 0 }; }
+
+// Value after a sensitive key and a colon or equals sign.
+fn sensitive_span(s: str, at: i64, stored_log: bool) -> MaskSpan
+  requires 0 <= at && at < len(s)
+{
+  let mut out: MaskSpan = no_span(at);
+  let mut p: i64 = skip_spaces(s, at);
+  if p >= 0 && p < len(s) && (octet(s, p) == 34 || octet(s, p) == 39) { p = skip_spaces(s, p + 1); }
+  if p >= 0 && p < len(s) && (octet(s, p) == 58 || octet(s, p) == 61) {
+    let start: i64 = skip_spaces(s, p + 1);
+    let end: i64 = value_end(s, start, false);
+    if end != start {
+      out.start = start;
+      out.end = end;
+      if !stored_log && start >= 0 && start < len(s) && end == start + 10 && matches_at(s, start, "<redacted>", false) { out.kind = 4; }
+    }
+  }
+  return out;
+}
+
+// Sensitive query value following ? or &.
+fn query_span(s: str, at: i64) -> MaskSpan
+  requires 0 <= at && at < len(s)
+{
+  let mut out: MaskSpan = no_span(at);
+  let start: i64 = query_start(s, at + 1);
+  if start >= 0 {
+    let end: i64 = value_end(s, start, true);
+    if end != start { out.start = start; out.end = end; }
+  }
+  return out;
+}
+
+// Cookie and Set-Cookie header values and Bearer or Basic tokens.
+fn header_span(s: str, at: i64, c: i64, prev: i64, cookie: bool) -> MaskSpan
+  requires 0 <= at && at < len(s)
+{
+  let mut out: MaskSpan = no_span(at);
+  if cookie && !field_byte(prev) && (matches_at(s, at, "cookie:", true) || matches_at(s, at, "set-cookie:", true)) {
+    let mut start: i64 = at + (if fold(c) == 99 { 7 } else { 11 });
+    let mut end: i64 = start;
+    for i in start..len(s) {
+      if s[i] == 13 || s[i] == 10 { break; }
+      if start == i && (s[i] == 32 || s[i] == 9) { start = i + 1; }
+      end = i + 1;
+    }
+    out.start = start;
+    out.end = end;
+  } else if !cookie && fold(c) == 98 && (matches_at(s, at, "bearer", true) || matches_at(s, at, "basic", true)) {
+    let scheme: i64 = at + (if fold(octet(s, at + 1)) == 101 { 6 } else { 5 });
+    let token: i64 = skip_spaces(s, scheme);
+    if token > scheme && token < len(s) {
+      let stop: i64 = token_end(s, token, 5);
+      if stop >= token + 8 { out.start = scheme; out.end = stop; out.kind = 5; }
+    }
+  }
+  return out;
+}
+
+// Later rules read markers from earlier rules. Skip ahead only within the same pass.
+fn mask_pass(s: str, home: str, stored_log: bool, stage: i64, secrets: f64, emails: f64, paths: f64) -> MaskedFailure ! alloc {
+  let mut out: MaskedFailure = MaskedFailure { text: string_new(), secrets: secrets, emails: emails, paths: paths };
+  let mut copied: i64 = 0;
+  let mut local: i64 = 0;
+  let mut sensitive: bool = false;
+  let mut cursor: i64 = 0;
+  while cursor >= 0 && cursor < len(s)
+    decreases len(s) - cursor
+  {
+    let at: i64 = cursor;
+    let c: i64 = i64(s[at]);
+    cursor = at + 1;
+    // Compute email and path ranges only at possible start positions.
+    if stage == 5 && c != 64 {
+      if !field_byte(c) && c != 37 && c != 43 { local = cursor; }
+      continue;
+    }
+    if stage == 6 && c != 47 && c != octet(home, 0) { continue; }
+    if stage == 7 && c != 47 && (!alpha(c) || octet(s, at + 1) != 58) { continue; }
+    let span: MaskSpan = stage_span(s, home, stored_log, stage, at, c, local, inout sensitive);
+    let start: i64 = span.start;
+    let end: i64 = span.end;
+    let kind: i64 = span.kind;
+    if stage == 5 { local = cursor; }
+    if end <= at { continue; }
+    if copied < 0 || start < copied || start > end || end > len(s)
+      || !is_char_boundary(s, copied) || !is_char_boundary(s, start) || !is_char_boundary(s, end) { continue; }
+    if len(out.text) + (start - copied) + 21 > 1099511627776 {
+      out.text = string_from("<redacted>");
+      return move out;
+    }
+    // Allocate space for the prefix, marker and remainder only after confirming the first replacement.
+    if copied == 0 && len(s) <= 8192 {
+      out.text = string_with_capacity(usize(len(s) + 10));
+    }
+    out.text = string_push_str(move out.text, subview(s, copied, start));
+    if kind == 1 {
+      out.text = string_push_str(move out.text, "<email>");
+      out.emails = out.emails + 1.0;
+    } else if kind == 2 || kind == 3 {
+      if kind == 2 { out.text = string_push_str(move out.text, "~"); }
+      else { out.text = string_push_str(move out.text, "<home>"); }
+      out.paths = out.paths + 1.0;
+    } else {
+      if kind == 5 { out.text = string_push_str(move out.text, " "); }
+      out.text = string_push_str(move out.text, "<redacted>");
+      if kind != 4 { out.secrets = out.secrets + 1.0; }
+    }
+    sensitive = false;
+    let first_match: bool = copied == 0;
+    copied = end;
+    local = end;
+    cursor = end;
+    // Without a separator after the first field, defer the remaining paths and emails to the next pass.
+    if stage == 4 && first_match && end < len(s) && is_char_boundary(s, len(s)) {
+      let tail: ref str = subview(s, end, len(s));
+      if !tail.contains("=") && !tail.contains(":") { break; }
+    }
+  }
+  if copied > 0 && copied < len(s) && is_char_boundary(s, copied) && is_char_boundary(s, len(s)) {
+    if len(out.text) + (len(s) - copied) > 1099511627776 {
+      out.text = string_from("<redacted>");
+      return move out;
+    }
+    out.text = string_push_str(move out.text, subview(s, copied, len(s)));
+  }
+  return move out;
+}
+
+// Identify applicable passes in one scan of the input. Reassess the new string after replacement.
+// Credentials span at least 19 bytes including dots and hyphens. Sensitive field names span at least five.
+fn mask_candidates(s: str, home: str) -> i64 {
+  let first: i64 = if len(home) > 1 { octet(home, 0) } else { -1 };
+  let mut flags: i64 = 0;
+  let mut field: i64 = 0;
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    if c == first || (first == 92 && c == 47) { flags = flags | 64; }
+    if field_byte(c) {
+      if i >= 18 && field >= 0 && field <= i - 18 { flags = flags | 2; }
+      if c == 66 || c == 98 {
+        let next: i64 = fold(octet(s, i + 1));
+        if next == 97 || next == 101 { flags = flags | 4; }
+      }
+      continue;
+    }
+    if c == 58 || c == 61 {
+      if c == 58 && fold(octet(s, i - 1)) == 101 { flags = flags | 1; }
+      // Whitespace or a closing quote may separate the name from the delimiter.
+      if field == i || field <= i - 5 { flags = flags | 16; }
+    } else if c == 63 || c == 38 { flags = flags | 8; }
+    else if c == 64 { flags = flags | 32; }
+    else if c == 47 || c == 92 { flags = flags | 128; }
+    field = i + 1;
+  }
+  return flags;
+}
+
+fn needed(s: str, home: str, stage: i64) -> bool {
+  if stage == 0 { return s.contains("e:") || s.contains("E:"); }
+  if stage == 1 { return len(s) >= 19; }
+  if stage == 2 { return len(s) >= 14 && (s.contains("B") || s.contains("b")); }
+  if stage == 3 { return s.contains("?") || s.contains("&"); }
+  if stage == 4 {
+    return (s.contains("=") || s.contains(":")) && (s.contains("a") || s.contains("A") || s.contains("e") || s.contains("E"));
+  }
+  if stage == 5 { return s.contains("@"); }
+  if stage == 6 { return len(home) > 1 && (s.contains(home) || home.contains("\\")); }
+  return s.contains("Users") || s.contains("/home");
+}
+
+pub fn redact_failure(s: str, home: str, stored_log: bool, secrets: f64, emails: f64, paths: f64) -> MaskedFailure ! alloc {
+  let mut out: MaskedFailure = mask_changes(s, home, stored_log, secrets, emails, paths);
+  if len(out.text) == 0 { out.text = string_from(s); }
+  return move out;
+}
+
+// Leave an empty string when unchanged so document assembly can append the original directly.
+fn mask_changes(s: str, home: str, stored_log: bool, secrets: f64, emails: f64, paths: f64) -> MaskedFailure ! alloc {
+  let mut out: MaskedFailure = MaskedFailure { text: string_new(), secrets: secrets, emails: emails, paths: paths };
+  let candidates: i64 = mask_candidates(s, home);
+  if candidates == 0 { return move out; }
+  for stage in 0..8 {
+    let mut next: MaskedFailure = MaskedFailure { text: string_new(), secrets: secrets, emails: emails, paths: paths };
+    if len(out.text) == 0 {
+      if (candidates & (1 << stage)) == 0 { continue; }
+      next = mask_pass(s, home, stored_log, stage, secrets, emails, paths);
+    } else {
+      if !needed(out.text, home, stage) { continue; }
+      next = mask_pass(out.text, home, stored_log, stage, out.secrets, out.emails, out.paths);
+    }
+    if len(next.text) > 0 { out = move next; }
+  }
+  return move out;
+}
+
+// Follow DIAGNOSTICS_SECTIONS order. Check the original array length when inserting separators.
+fn section_bit(id: str) -> i64 {
+  if id == "app" { return 1; }
+  if id == "engines" { return 2; }
+  if id == "storage" { return 4; }
+  if id == "failures" { return 8; }
+  if id == "errors" { return 16; }
+  if id == "settings" { return 32; }
+  if id == "workspace" { return 64; }
+  if id == "log" { return 128; }
+  return 0;
+}
+
+pub fn diagnostic_start(length: i64, direct: bool) -> i64 {
+  return if !direct && length > 8 { -1 } else { 0 };
+}
+
+pub fn diagnostic_sections(ids: [String], direct: bool) -> i64 {
+  if diagnostic_start(len(ids), direct) < 0 { return -1; }
+  let mut mask: i64 = 0;
+  for i in 0..len(ids) {
+    let id: ref str = ids[i];
+    let bit: i64 = section_bit(id);
+    if bit == 0 && !direct { return -1; }
+    mask = mask | bit;
+  }
+  return mask;
+}
+
+// Limit display length after redaction. Move untruncated strings intact.
+fn clip_error(text: str) -> String ! alloc {
+  if len(text) <= 300 { return string_new(); }
+  let mut units: i64 = 0;
+  for (offset, c) in text.char_indices() {
+    if units < 0 || units > 300 { break; }
+    units = units + (if i64(c) > 65535 { 2 } else { 1 });
+    if units > 300 {
+      let end: i64 = i64(offset);
+      if end >= 0 && end <= len(text) && end <= 1099511627773 && is_char_boundary(text, 0) && is_char_boundary(text, end) {
+        return string_push_str(string_from(subview(text, 0, end)), "…");
+      }
+    }
+  }
+  return string_new();
+}
+
+// Redact the entire translation before showing its first line. Ignore surrounding whitespace in the length.
+fn display_range(text: str, maximum: i64) -> LineRange {
+  if maximum < 0 || maximum > 4294967295 { return LineRange { start: 0, end: 0, more: false }; }
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  let mut cut: i64 = -1;
+  let mut units: i64 = 0;
+  for (offset, c) in text.char_indices()
+    invariant 0 <= units && units <= 4294967297
+  {
+    let at: i64 = i64(offset);
+    let code: i64 = i64(c);
+    let space: bool = js_space(code);
+    if start < 0 {
+      if space { continue; }
+      start = at;
+    }
+    if code == 10 { break; }
+    if units <= maximum {
+      units = units + (if code > 65535 { 2 } else { 1 });
+      if units > maximum { cut = at; }
+    }
+    if space { continue; }
+    if start >= 0 && cut >= start && cut <= len(text) && cut <= 1099511627773
+      && is_char_boundary(text, start) && is_char_boundary(text, cut) {
+      return LineRange { start: start, end: cut, more: true };
+    }
+    end = at + (if code < 128 { 1 } else { if code < 2048 { 2 } else { if code < 65536 { 3 } else { 4 } } });
+  }
+  if start < 0 || start >= end || end > len(text) || !is_char_boundary(text, start) || !is_char_boundary(text, end) { return LineRange { start: 0, end: 0, more: false }; }
+  return LineRange { start: start, end: end, more: false };
+}
+
+fn append_recorded(inout out: String, text: str, maximum: i64) -> () ! alloc {
+  // Skip recounting UTF-16 units for short single lines known to have no surrounding whitespace.
+  if len(text) > 0 && len(text) <= maximum && text[0] > 32 && text[0] < 128
+    && text[len(text)-1] > 32 && text[len(text)-1] < 128 && !text.contains("\n") {
+    append_text(inout out, text);
+    return;
+  }
+  let line: LineRange = display_range(text, maximum);
+  let start: i64 = line.start;
+  let end: i64 = line.end;
+  if start < 0 || start > end || end > len(text) || !is_char_boundary(text, start) || !is_char_boundary(text, end) { return; }
+  append_text(inout out, subview(text, start, end));
+  if line.more { append_text(inout out, "…"); }
+}
+
+fn append_text(inout out: String, value: str) -> () ! alloc {
+  if len(out) + len(value) <= 1099511627776 { out = string_push_str(move out, value); }
+}
+
+fn append_kind(inout out: String, label: str) -> i64 ! alloc {
+  let mut units: i64 = 0;
+  let mut end: i64 = len(label);
+  for (offset, c) in label.char_indices()
+    invariant 0 <= units && units <= 60
+  {
+    let width: i64 = if i64(c) > 65535 { 2 } else { 1 };
+    if units + width > 60 { end = i64(offset); break; }
+    units = units + width;
+  }
+  if end > 0 && end <= len(label) && is_char_boundary(label, 0) && is_char_boundary(label, end) {
+    append_text(inout out, subview(label, 0, end));
+  }
+  return units;
+}
+
+// Separate names by UTF-16 length because they may contain newlines.
+pub fn record_failure(kind: str, message: str, ko: str, en: str, home: str, inout row: [f64]) -> String ! alloc {
+  if len(row) < 4 { return string_new(); }
+  let name: MaskedFailure = mask_changes(kind, home, false, 0.0, 0.0, 0.0);
+  let original: MaskedFailure = mask_changes(message, home, false, name.secrets, name.emails, name.paths);
+  row[0] = original.secrets;
+  row[1] = original.emails;
+  row[2] = original.paths;
+  let mut out: String = string_with_capacity(usize(128));
+  let mut units: i64 = 0;
+  if len(name.text) == 0 { units = append_kind(inout out, kind); }
+  else { units = append_kind(inout out, name.text); }
+  row[3] = f64(units);
+  if len(original.text) == 0 { append_recorded(inout out, message, 300); }
+  else { append_recorded(inout out, original.text, 300); }
+  if len(ko) > 0 || len(en) > 0 {
+    let korean: MaskedFailure = redact_failure(ko, home, false, 0.0, 0.0, 0.0);
+    let english: MaskedFailure = redact_failure(en, home, false, 0.0, 0.0, 0.0);
+    append_text(inout out, "\n");
+    append_recorded(inout out, korean.text, 300);
+    append_text(inout out, "\n");
+    append_recorded(inout out, english.text, 300);
+  }
+  return move out;
+}
+
+// 0 already redacted, 1 plain, 2 log, 3 original failure, 4 first line after processing connection keys.
+// Negative values limit the first line before interpolation into a translation.
+fn append_part(inout out: MaskedFailure, text: str, mode: i64, home: str) -> () ! alloc {
+  if mode == 0 { append_text(inout out.text, text); return; }
+  if mode == 3 {
+    let line: LineRange = display_range(text, 4294967295);
+    let start: i64 = line.start;
+    let end: i64 = line.end;
+    if start >= 0 && start < end && end <= len(text) && is_char_boundary(text, start) && is_char_boundary(text, end) {
+      append_masked(inout out, subview(text, start, end), home, false, true);
+    }
+    return;
+  }
+  append_masked(inout out, text, home, mode == 2, mode == 4);
+}
+
+// Cache the last input, kind and result. The input and kind alone determine the redaction and additive count increments.
+struct PartMemo {
+  kind: i64,
+  text: String,
+  out: String,
+  secrets: f64,
+  emails: f64,
+  paths: f64
+}
+
+fn no_memo() -> PartMemo ! alloc {
+  return PartMemo { kind: -1, text: string_new(), out: string_new(), secrets: 0.0, emails: 0.0, paths: 0.0 };
+}
+
+// Reuse the result for consecutive identical inputs, such as requests that failed with the same error.
+fn append_part_memo(inout out: MaskedFailure, inout memo: PartMemo, text: str, kind: i64, home: str) -> () ! alloc {
+  if kind == memo.kind && text == memo.text {
+    append_text(inout out.text, memo.out);
+    out.secrets = out.secrets + memo.secrets;
+    out.emails = out.emails + memo.emails;
+    out.paths = out.paths + memo.paths;
+    return;
+  }
+  let start: i64 = len(out.text);
+  let secrets: f64 = out.secrets;
+  let emails: f64 = out.emails;
+  let paths: f64 = out.paths;
+  append_part(inout out, text, kind, home);
+  let end: i64 = len(out.text);
+  memo.kind = -1;
+  let Some(saved) = copied_range(out.text, start, end) else { return; };
+  let mut source: String = string_new();
+  append_text(inout source, text);
+  memo = PartMemo { kind: kind, text: move source, out: move saved,
+    secrets: out.secrets - secrets, emails: out.emails - emails, paths: out.paths - paths };
+}
+
+fn copied_range(whole: str, start: i64, end: i64) -> Option<String> ! alloc {
+  if start < 0 || start > end || end > len(whole) || !is_char_boundary(whole, start) || !is_char_boundary(whole, end) {
+    return None::<String>;
+  }
+  let mut saved: String = string_new();
+  append_text(inout saved, subview(whole, start, end));
+  return Some::<String>(move saved);
+}
+
+fn append_masked(inout out: MaskedFailure, text: str, home: str, stored_log: bool, clip: bool) -> () ! alloc {
+  let item: MaskedFailure = mask_changes(text, home, stored_log, out.secrets, out.emails, out.paths);
+  out.secrets = item.secrets;
+  out.emails = item.emails;
+  out.paths = item.paths;
+  if len(item.text) == 0 {
+    append_display(inout out.text, text, clip);
+  } else {
+    append_display(inout out.text, item.text, clip);
+  }
+}
+
+fn append_display(inout out: String, text: str, clip: bool) -> () ! alloc {
+  if clip {
+    let clipped: String = clip_error(text);
+    if len(clipped) > 0 { append_text(inout out, clipped); return; }
+  }
+  append_text(inout out, text);
+}
+
+// Mode 5 bodies contain the original text, Korean and English in that order.
+fn append_local_message(inout out: String, text: str, language: str) -> () ! alloc {
+  let target: i64 = if language == "ko" { 1 } else { 2 };
+  let mut line: i64 = 0;
+  let mut start: i64 = 0;
+  let mut original: i64 = len(text);
+  for i in 0..(len(text) + 1)
+    invariant 0 <= line && line <= 2
+  {
+    if i < len(text) && text[i] != 10 { continue; }
+    if line == 0 { original = i; }
+    if line == target {
+      if start >= 0 && start < i && i <= len(text) && is_char_boundary(text, start) && is_char_boundary(text, i) {
+        append_text(inout out, subview(text, start, i));
+        return;
+      }
+      break;
+    }
+    if line >= 2 { break; }
+    line = line + 1;
+    start = i + 1;
+  }
+  if original >= 0 && original <= len(text) && is_char_boundary(text, 0) && is_char_boundary(text, original) {
+    append_text(inout out, subview(text, 0, original));
+  }
+}
+
+// Headers use fixed dictionary text. Leave embedded control characters in the body intact.
+fn document_text(head: str, stamp: str, zone: str, body: str, secrets: f64, emails: f64, paths: f64) -> String ! alloc {
+  let capacity: i64 = len(head) + len(body);
+  if capacity < 0 || capacity > 1099511627676 { return string_new(); }
+  let mut result_text: String = string_with_capacity(usize(capacity + 100));
+  let mut start: i64 = 0;
+  for i in 0..len(head) {
+    let tag: i64 = head[i];
+    if tag < 1 || tag > 5 { continue; }
+    if start >= 0 && start <= i && is_char_boundary(head, start) && is_char_boundary(head, i) {
+      append_text(inout result_text, subview(head, start, i));
+    }
+    if tag == 4 || tag == 5 {
+      if tag == 4 { append_text(inout result_text, stamp); }
+      else { append_text(inout result_text, zone); }
+      start = i + 1;
+      continue;
+    }
+    let n: f64 = if tag == 1 { secrets } else if tag == 2 { emails } else { paths };
+    if n >= 0.0 && n <= 9007199254740991.0 && len(result_text) <= 1099511627756 {
+      result_text = string_push_int(move result_text, i64(n));
+    }
+    start = i + 1;
+  }
+  if start >= 0 && start <= len(head) && is_char_boundary(head, start) && is_char_boundary(head, len(head)) {
+    append_text(inout result_text, subview(head, start, len(head)));
+  }
+  let mut end: i64 = len(body);
+  for i in 0..len(body) {
+    if end <= 0 || end > len(body) { break; }
+    if whitespace(body, end - 1) == 1 { end = end - 1; }
+    else if whitespace(body, end - 2) == 2 { end = end - 2; }
+    else if whitespace(body, end - 3) == 3 { end = end - 3; }
+    else { break; }
+  }
+  if end > 0 { append_text(inout result_text, "\n\n"); }
+  start = 0;
+  for i in 0..len(body) {
+    if i >= end { break; }
+    if i < 2 || body[i] != 10 || body[i-1] != 10 || body[i-2] != 10 { continue; }
+    if start >= 0 && start < i && is_char_boundary(body, start) && is_char_boundary(body, i) {
+      append_text(inout result_text, subview(body, start, i));
+    }
+    start = i + 1;
+  }
+  if start >= 0 && start < end && end <= len(body) && is_char_boundary(body, start) && is_char_boundary(body, end) {
+    append_text(inout result_text, subview(body, start, end));
+  }
+  append_text(inout result_text, "\n");
+  return move result_text;
+}
+
+// Six failure header slots hold day, time, source, model, status and failure type.
+fn failure_title(parts: [String], i: i64) -> String ! alloc {
+  if i < 0 || i > 4294967295 || i + 5 >= len(parts) { return string_new(); }
+  let mut title: String = string_with_capacity(usize(128));
+  append_text(inout title, "- ");
+  append_text(inout title, parts[i]);
+  append_text(inout title, " · ");
+  append_text(inout title, parts[i+1]);
+  append_text(inout title, " · ");
+  append_text(inout title, parts[i+2]);
+  if len(parts[i+3]) > 0 {
+    if len(parts[i+2]) > 0 { append_text(inout title, " "); }
+    append_text(inout title, parts[i+3]);
+  }
+  append_text(inout title, " · ");
+  append_text(inout title, parts[i+4]);
+  if len(parts[i+5]) > 0 {
+    append_text(inout title, "(");
+    append_text(inout title, parts[i+5]);
+    append_text(inout title, ")");
+  }
+  return move title;
+}
+
+// 7 starts an entry, negative values limit the first line, and 8 and 9 end plain and log entries respectively.
+fn section_piece(inout section: String, text: str, mode: i64) -> () ! alloc {
+  if mode < 0 && mode >= -4294967295 { append_recorded(inout section, text, 0 - mode); }
+  else { append_text(inout section, text); }
+}
+
+fn key_field(mode: i64) -> bool {
+  return mode == 1 || mode == 2 || mode == 3 || mode == 8 || mode == 9 || mode == 10;
+}
+
+// Hand off to JS at entry boundaries only for registered keys. Omit the second line of the original error.
+pub fn provider_parts(parts: [String], rows: i64, data: [f64]) -> Vec<String> ! alloc {
+  let mut fields: Vec<String> = vec_new::<String>();
+  if rows < 0 || rows > 50 { return move fields; }
+  let mut section: String = string_new();
+  for i in 0..len(parts) {
+    let at: i64 = 3 + rows * 4 + i;
+    if at < 0 || at >= len(data) || len(fields) >= 1099511627776 { break; }
+    let tag: f64 = data[at];
+    if !(tag >= -4294967295.0 && tag <= 11.0) { break; }
+    let mode: i64 = i64(tag);
+    if mode == 6 { break; }
+    if mode == 7 || mode < 0 {
+      section_piece(inout section, parts[i], mode);
+      continue;
+    }
+    if !key_field(mode) { continue; }
+    if mode == 10 { section = failure_title(parts, i); }
+    else if mode == 3 { append_recorded(inout section, parts[i], 4294967295); }
+    else { append_text(inout section, parts[i]); }
+    fields = vec_push::<String>(move fields, move section);
+    section = string_new();
+  }
+  return move fields;
+}
+
+// The first three slots hold totals, followed by app error rows and per-string kinds.
+pub fn diagnostic_batch(parts: [String], masked: [String], home: str, rows: i64, language: str, inout data: [f64]) -> String ! alloc {
+  if rows < 0 || rows > 50 || len(data) < 3 + rows * 4 { return string_new(); }
+  let mut out: MaskedFailure = MaskedFailure { text: string_with_capacity(usize(1024)), secrets: 0.0, emails: 0.0, paths: 0.0 };
+  for i in 0..rows {
+    let at: i64 = 3 + i * 4;
+    if at >= 0 && at + 2 < len(data) {
+      out.secrets = out.secrets + data[at];
+      out.emails = out.emails + data[at + 1];
+      out.paths = out.paths + data[at + 2];
+    }
+  }
+  let mut section: String = string_new();
+  let mut head: i64 = -1;
+  let mut field: i64 = 0;
+  let mut memo: PartMemo = no_memo();
+  for i in 0..len(parts) {
+    let at: i64 = 3 + rows * 4 + i;
+    if at < 0 || at >= len(data) { break; }
+    let tag: f64 = data[at];
+    if !(tag >= -4294967295.0 && tag <= 11.0) { break; }
+    let mode: i64 = i64(tag);
+    if mode == 6 { head = i; break; }
+    if mode == 11 { continue; }
+    if mode == 7 || mode < 0 {
+      if len(masked) == 0 { section_piece(inout section, parts[i], mode); }
+      continue;
+    }
+    if mode == 3 || mode == 5 { append_text(inout out.text, " · "); }
+    else if i > 0 && ((mode != 8 && mode != 9) || len(out.text) > 0) { append_text(inout out.text, "\n"); }
+    if len(masked) > 0 && key_field(mode) {
+      if field < 0 || field >= len(masked) { return string_new(); }
+      let kind: i64 = if mode == 3 { 4 } else if mode == 10 { 1 } else if mode >= 8 { mode - 7 } else { mode };
+      append_part_memo(inout out, inout memo, masked[field], kind, home);
+      field = field + 1;
+    } else if mode == 10 {
+      let title: String = failure_title(parts, i);
+      append_masked(inout out, title, home, false, false);
+    } else if mode == 8 || mode == 9 {
+      append_text(inout section, parts[i]);
+      append_part(inout out, section, mode - 7, home);
+      section = string_new();
+    } else if mode == 5 { append_local_message(inout out.text, parts[i], language); }
+    else if mode == 0 { append_part(inout out, parts[i], mode, home); }
+    else { append_part_memo(inout out, inout memo, parts[i], mode, home); }
+  }
+  if len(data) >= 3 {
+    data[0] = out.secrets;
+    data[1] = out.emails;
+    data[2] = out.paths;
+  }
+  if head >= 0 && head <= 4294967295 && head + 2 < len(parts) {
+    return document_text(parts[head], parts[head+1], parts[head+2], out.text, out.secrets, out.emails, out.paths);
+  }
+  return string_new();
+}
+
+fn stage_span(s: str, home: str, stored_log: bool, stage: i64, at: i64, c: i64, local: i64, inout sensitive: bool) -> MaskSpan
+  requires 0 <= at && at < len(s)
+{
+  let prev: i64 = octet(s, at - 1);
+  let mut span: MaskSpan = no_span(at);
+  if stage == 0 || stage == 2 {
+    if !word_byte(prev) && (fold(c) == 99 || fold(c) == 115 || fold(c) == 98) { span = header_span(s, at, c, prev, stage == 0); }
+  } else if stage == 1 {
+    if !word_byte(prev) && word_byte(c) { span.end = credential_end(s, at); }
+  } else if stage == 3 {
+    if c == 63 || c == 38 { span = query_span(s, at); }
+  } else if stage == 4 {
+    if field_byte(c) {
+      if !sensitive && sensitive_part(s, at) { sensitive = true; }
+    } else if sensitive {
+      sensitive = false;
+      span = sensitive_span(s, at, stored_log);
+    }
+  } else if stage == 5 {
+    if c == 64 && local < at {
+      span.end = email_end(s, at);
+      if span.end > at { span.start = local; span.kind = 1; }
+    }
+  } else if stage == 6 {
+    if c == octet(home, 0) || c == 47 {
+      span.end = home_end(s, at, home);
+      span.kind = 2;
+    }
+  } else if c == 47 || (alpha(c) && octet(s, at + 1) == 58) {
+    span.end = profile_end(s, at);
+    span.kind = 3;
+  }
+  return span;
+}
+
+// All secret, email and profile rules include ASCII alphanumerics.
+// Home can be any string, so include its first byte and normalized separators too.
+pub fn may_mask(units: [u16], home: str) -> bool {
+  let first: i64 = octet(home, 0);
+  if first >= 128 { return true; }
+  for i in 0..len(units) {
+    let c: i64 = i64(units[i]);
+    if c == first || (first == 92 && c == 47) || digit(c) || alpha(c) { return true; }
+  }
+  return false;
+}

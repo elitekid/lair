@@ -1,0 +1,371 @@
+// Shared SQLite bindings live in sq.pruv. The build concatenates files in name order after index.pruv.
+
+// Code 0 means success, 1 a newer format, 2 a SQLite error and 4 a storage format error.
+// value holds the format version (0 or 1 for index checks) or the SQLite error number for code 2.
+// For code 4, value 1 identifies sessionFormat, 2 projectFormat and 3 worktreeRecordFormat.
+pub struct StoreResult { code: i64, value: i64, message: String, missing: bool }
+// book holds the shape.pruv rules for correcting rows on read and save. Backup and auxiliary connections use an empty table.
+// Cache the last draft this connection wrote so the next save for that conversation can compare the on-disk text without parsing it again.
+// The record occupies the first size bytes of record. Stage the next save in next_id and next and swap only after the write succeeds.
+// This keeps the cache intact on failure and reuses buffers across saves to avoid repeated allocation and release.
+pub struct DraftKept { id: String, revision: i64, record: [u8], size: i64, next_id: String, next: [u8] }
+
+pub fn dk_none() -> DraftKept ! alloc {
+  let record: [u8] = alloc(0,0);
+  let next: [u8] = alloc(0,0);
+  return DraftKept { id: string_new(), revision: 0, record: move record, size: 0, next_id: string_new(), next: move next };
+}
+
+pub struct SessionDb { db: Option<SqConn>, version: i64, opened: StoreResult, book: RuleBook, kept: DraftKept }
+
+pub fn store_close(take s: SessionDb) -> bool ! fs {
+  let slot: Option<SqConn> = move s.db;
+  match slot {
+    Some(db) => { return sq_close(move db); }
+    None => { return true; }
+  }
+}
+
+trusted rust fn store_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+fn st_status(code: i64, value: i64) -> StoreResult ! alloc {
+  return StoreResult { code: code, value: value, message: string_new(), missing: false };
+}
+
+fn st_failure(err: i64) -> StoreResult ! alloc {
+  return StoreResult { code: 2, value: err, message: sq_error_text(err), missing: false };
+}
+
+fn st_db_failure(db: SqConn, err: i64) -> StoreResult ! fs, alloc {
+  let msg: String = sq_error_message(db);
+  if msg == "not an error" || len(msg) == 0 { return st_failure(err); }
+  return StoreResult { code: 2, value: err, message: move msg, missing: false };
+}
+
+// Read one row and release resources in reverse borrowing order.
+fn st_scalar(db: SqConn, sql: str, optional: bool) -> StoreResult ! fs, alloc {
+  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut value: i64 = 0;
+  let Some(row) = sq_next(inout rows,inout err) else {
+    sq_finish(move rows);
+    sq_finalize(move q);
+    if err != 0 { return st_db_failure(db,err); }
+    if optional { return st_status(0,0); }
+    return st_failure(1);
+  };
+  if let Some(n) = sq_int(row,0) { value = n; } else { err = 20; }
+  sq_release(move row);
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,value);
+}
+
+fn st_version_of(db: SqConn) -> StoreResult ! fs, alloc {
+  return st_scalar(db,"PRAGMA user_version",false);
+}
+
+fn st_needs_start(db: SqConn) -> StoreResult ! fs, alloc {
+  let found: StoreResult = st_scalar(db,"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turns_start'",true);
+  if found.code != 0 { return move found; }
+  return st_status(0,if found.value == 0 { 1 } else { 0 });
+}
+
+pub fn store_format(path: str) -> StoreResult ! fs, alloc {
+  let mut err: i64 = 0;
+  let present: bool = store_access(path,0,inout err);
+  if !present && err == 1 {
+    return StoreResult { code: 0, value: 0, message: string_new(), missing: true };
+  }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let cached: bool = sq_statement_cache(db,256);
+  let answer: StoreResult = st_version_of(db);
+  let closed: bool = sq_close(move db);
+  if !closed && answer.code == 0 { return st_failure(5); }
+  return move answer;
+}
+
+pub fn store_format_version(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_version_of(db);
+}
+
+pub fn store_needs_turn_start_index(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_needs_start(db);
+}
+
+fn st_columns(db: SqConn, table: str, inout names: HashSet<String>) -> i64 ! fs, alloc {
+  let Some(q) = sq_prepare(db,"SELECT name FROM pragma_table_info(?)") else { return 1; };
+  if !sq_bind_text(inout q,1,table) { sq_finalize(move q); return 25; }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  // SQLite allows at most 32767 columns.
+  for step in 0..32768 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(name) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    if len(names) >= 32767 { sq_release(move row); err = 18; break; }
+    let added: bool = set_insert::<String>(inout names,name);
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  return err;
+}
+
+fn st_first_run(db: SqConn, now_iso: str) -> i64 ! fs, alloc {
+  let Some(q) = sq_prepare(db,"INSERT OR IGNORE INTO first_run (id, record) VALUES (1, json_object('step',3,'finishedAt',?,'finishedWith','existing'))") else { return 1; };
+  if !sq_bind_text(inout q,1,now_iso) { sq_finalize(move q); return 25; }
+  let n: i64 = sq_execute(inout q);
+  sq_finalize(move q);
+  if n < -2147483647 { return 1; }
+  if n < 0 { return -n; }
+  return 0;
+}
+
+// Names of existing tables, indexes and triggers.
+fn st_objects(db: SqConn, inout names: HashSet<String>) -> i64 ! fs, alloc {
+  let Some(q) = sq_prepare(db,"SELECT name FROM sqlite_master") else { return 1; };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  for step in 0..32768 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(name) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    if len(names) >= 32767 { sq_release(move row); err = 18; break; }
+    let added: bool = set_insert::<String>(inout names,name);
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  return err;
+}
+
+fn st_word(b: [u8], at: i64, word: [u8]) -> bool {
+  if at < 0 || at > len(b) || len(word) > len(b)-at { return false; }
+  for i in 0..len(word) { if b[at+i] != word[i] { return false; } }
+  return true;
+}
+
+// Skip parsing the batch if all IF NOT EXISTS targets exist and all DROP … IF EXISTS targets are absent.
+// Otherwise run the entire batch unchanged. Read names from the statements themselves to avoid maintaining a separate list.
+fn st_ensure(db: SqConn, names: HashSet<String>, sql: str) -> i64 ! fs, alloc {
+  let b: ref [u8] = str_bytes(sql);
+  let mut at: i64 = 0;
+  while at < len(b) invariant 0 <= at decreases len(b)-at {
+    let mut from: i64 = 0;
+    let mut present: bool = false;
+    if b[at] == 73 {
+      if st_word(b,at,str_bytes("IF NOT EXISTS ")) { from = at+14; present = true; }
+      else if st_word(b,at,str_bytes("IF EXISTS ")) { from = at+10; }
+    }
+    if from > at {
+      let mut end: i64 = from;
+      while end < len(b) && (b[end] == 95 || (b[end] >= 97 && b[end] <= 122) || (b[end] >= 48 && b[end] <= 57)) invariant from <= end decreases len(b)-end { end = end+1; }
+      if end > len(b) || set_contains::<String>(names,path_view(sql,from,end)) != present { return sq_exec(db,sql); }
+      at = end;
+    } else { at = at+1; }
+  }
+  return 0;
+}
+
+fn st_schema(db: SqConn) -> i64 ! fs, alloc {
+  let mut names: HashSet<String> = set_new::<String>();
+  let mut err: i64 = st_objects(db,inout names);
+  if err != 0 { return err; }
+  err = st_ensure(db,names,"CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS workspace_setting (id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS drafts (session_id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS session_folders (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS first_run (id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS kept_files (session_id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS removed_imports (origin TEXT PRIMARY KEY, removed_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS file_favorites (id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner_id TEXT NOT NULL, path TEXT NOT NULL, path_key TEXT NOT NULL, added_at INTEGER NOT NULL, seen_mtime INTEGER, seen_at INTEGER, seen_text TEXT, UNIQUE(scope, owner_id, path_key)); CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS project_sources (project_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (project_id, id)); CREATE TABLE IF NOT EXISTS worktrees (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_prs (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_pr_creates (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_check_events (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_issue_links (session_id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS worktree_settings (source_root TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS checkpoints (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, ref TEXT NOT NULL, at TEXT NOT NULL, record TEXT NOT NULL); CREATE INDEX IF NOT EXISTS checkpoints_key ON checkpoints (key, seq); CREATE TABLE IF NOT EXISTS checkpoint_gaps (key TEXT PRIMARY KEY, at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS restore_ops (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, stage TEXT NOT NULL, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS browser_origins (project_key TEXT NOT NULL, origin TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (project_key, origin)); CREATE TABLE IF NOT EXISTS browser_action_grants (project_key TEXT NOT NULL, origin TEXT NOT NULL, risk TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (project_key, origin, risk)); CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS notes_updated ON notes (updated_at); CREATE TABLE IF NOT EXISTS boards (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS board_cards (id TEXT PRIMARY KEY, board_id TEXT NOT NULL, kind TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, z INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '', file TEXT NOT NULL DEFAULT '', px_w INTEGER NOT NULL DEFAULT 0, px_h INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, has_thumb INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER); CREATE INDEX IF NOT EXISTS board_cards_board_z ON board_cards (board_id, z); CREATE INDEX IF NOT EXISTS board_cards_live ON board_cards (board_id) WHERE deleted_at IS NULL; CREATE TABLE IF NOT EXISTS store_compaction (id INTEGER PRIMARY KEY CHECK(id=1), format INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS store_repairs (name TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS turns (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE IF NOT EXISTS request_receipts (host_id TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL, kind TEXT NOT NULL, content_hash TEXT NOT NULL, canonical_payload TEXT NOT NULL, draft_revision INTEGER, execution_id TEXT, boot_generation INTEGER NOT NULL, state TEXT NOT NULL, prepared_at TEXT NOT NULL, accepted_at TEXT, dispatched_at TEXT, completed_at TEXT, PRIMARY KEY (host_id, request_id));CREATE TABLE IF NOT EXISTS common_memories (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, project_id TEXT, text TEXT NOT NULL, rev INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, how TEXT NOT NULL, source_session_id TEXT, source_turn_id TEXT, session_id TEXT); CREATE TABLE IF NOT EXISTS common_memory_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, memory_id TEXT NOT NULL, rev INTEGER NOT NULL, action TEXT NOT NULL, how TEXT NOT NULL, scope TEXT NOT NULL, project_id TEXT, text TEXT, source_session_id TEXT, source_turn_id TEXT, at TEXT NOT NULL, session_id TEXT); CREATE INDEX IF NOT EXISTS common_memory_log_memory ON common_memory_log (memory_id, rev); CREATE TABLE IF NOT EXISTS memory_candidate_decisions (turn_id TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, memory_id TEXT, rev INTEGER, how TEXT NOT NULL, at TEXT NOT NULL, text TEXT, PRIMARY KEY (turn_id, key)); CREATE TABLE IF NOT EXISTS mcp_calls (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, server_id TEXT NOT NULL, session_id TEXT, turn_id TEXT, tool TEXT NOT NULL, decision TEXT NOT NULL, result TEXT NOT NULL, ms INTEGER, input_bytes INTEGER, error_kind TEXT, message TEXT); CREATE INDEX IF NOT EXISTS mcp_calls_server ON mcp_calls (server_id, seq); CREATE INDEX IF NOT EXISTS mcp_calls_session ON mcp_calls (session_id); CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS schedule_clock (id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS delegation_texts (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id)); CREATE TABLE IF NOT EXISTS delegations (session_id TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, id)); CREATE INDEX IF NOT EXISTS delegations_session_seq ON delegations (session_id, seq); CREATE TABLE IF NOT EXISTS removed_delegations (parent_id TEXT NOT NULL, session_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, record TEXT NOT NULL, result TEXT, partial TEXT, PRIMARY KEY (parent_id, session_id, id)); CREATE INDEX IF NOT EXISTS removed_delegations_session ON removed_delegations (session_id); CREATE TABLE IF NOT EXISTS session_compactions (session_id TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, id)); CREATE INDEX IF NOT EXISTS session_compactions_session_seq ON session_compactions (session_id, seq); CREATE TABLE IF NOT EXISTS delegation_tasks (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id)); CREATE TABLE IF NOT EXISTS engine_models (key TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migrate_runs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, state TEXT NOT NULL, folders INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS migrate_runs_started ON migrate_runs (started_at); CREATE INDEX IF NOT EXISTS migrate_runs_state ON migrate_runs (state) WHERE state='running'; CREATE TABLE IF NOT EXISTS migrate_items (run_id TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, source_ref TEXT NOT NULL, target_ref TEXT, state TEXT NOT NULL, outcome TEXT, code TEXT, detail_json TEXT, undo_json TEXT, PRIMARY KEY (run_id, seq)); CREATE INDEX IF NOT EXISTS migrate_items_memory ON migrate_items (target_ref) WHERE kind='memory'; CREATE TABLE IF NOT EXISTS reply_summaries (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, scope TEXT NOT NULL, target_hash TEXT NOT NULL, quote TEXT, text TEXT NOT NULL, engine TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS reply_summaries_turn ON reply_summaries (session_id, turn_id, scope, target_hash); CREATE TABLE IF NOT EXISTS reply_summary_settings (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pane_sets (id TEXT PRIMARY KEY, position INTEGER NOT NULL, record TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS pane_sets_position ON pane_sets (position); \nCREATE TABLE IF NOT EXISTS transfer_origins (\n local_kind TEXT NOT NULL, local_id TEXT NOT NULL, source_computer TEXT NOT NULL,\n source_id TEXT NOT NULL, source_updated_at INTEGER NOT NULL, sent_at INTEGER NOT NULL,\n received_at INTEGER NOT NULL, PRIMARY KEY(local_kind, local_id));\nCREATE INDEX IF NOT EXISTS transfer_origin_source ON transfer_origins(source_computer, source_id, local_kind);\nCREATE TABLE IF NOT EXISTS transfer_undo (\n undo_id TEXT NOT NULL, local_kind TEXT NOT NULL, local_id TEXT NOT NULL,\n record TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(undo_id, local_kind, local_id)); CREATE TABLE IF NOT EXISTS auto_runs (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, result TEXT NOT NULL, exit_code INTEGER, output_hash TEXT NOT NULL, output_head TEXT NOT NULL, count INTEGER NOT NULL, merged_ticks INTEGER NOT NULL, cause TEXT NOT NULL); CREATE INDEX IF NOT EXISTS auto_runs_schedule ON auto_runs (schedule_id); CREATE TABLE IF NOT EXISTS auto_gaps (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL, missed INTEGER NOT NULL, cause TEXT NOT NULL, recorded_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS auto_gaps_schedule ON auto_gaps (schedule_id); CREATE TABLE IF NOT EXISTS effects (id TEXT PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL, result TEXT NOT NULL, effect_key TEXT UNIQUE); CREATE INDEX IF NOT EXISTS effects_actor_schedule ON effects (json_extract(actor, '$.scheduleId'), at); CREATE INDEX IF NOT EXISTS effects_target ON effects (target, at); CREATE TABLE IF NOT EXISTS task_actions (schedule_id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS task_events (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_events_schedule ON task_events (schedule_id); CREATE INDEX IF NOT EXISTS task_events_state ON task_events (schedule_id, json_extract(data, '$.state')); CREATE TABLE IF NOT EXISTS task_ai_accepts (event_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_ai_accepts_schedule ON task_ai_accepts (schedule_id); CREATE TABLE IF NOT EXISTS task_ai_calls (schedule_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (schedule_id, day)); CREATE TABLE IF NOT EXISTS task_event_keys (schedule_id TEXT NOT NULL, key TEXT NOT NULL, event_id TEXT NOT NULL DEFAULT '', root_id TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '', PRIMARY KEY (schedule_id, key)); CREATE TABLE IF NOT EXISTS auto_deliveries (request_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, event_id TEXT NOT NULL, root_id TEXT NOT NULL, depth INTEGER NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS auto_deliveries_schedule ON auto_deliveries (schedule_id); CREATE TABLE IF NOT EXISTS task_claims (key TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_claims_schedule ON task_claims (schedule_id); CREATE TABLE IF NOT EXISTS task_ingest_state (schedule_id TEXT PRIMARY KEY, secret TEXT NOT NULL);");
+  if err != 0 { return err; }
+
+  let mut checkpoints: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"checkpoints",inout checkpoints);
+  if err != 0 { return err; }
+  if !set_contains::<String>(checkpoints,"repo") {
+    err = sq_exec(db,"ALTER TABLE checkpoints ADD COLUMN repo TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(checkpoints,"added_bytes") {
+    err = sq_exec(db,"ALTER TABLE checkpoints ADD COLUMN added_bytes INTEGER;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(checkpoints,"used_at") {
+    err = sq_exec(db,"ALTER TABLE checkpoints ADD COLUMN used_at INTEGER;");
+    if err != 0 { return err; }
+  }
+  err = st_ensure(db,names,"CREATE INDEX IF NOT EXISTS checkpoints_repo ON checkpoints(repo, key) WHERE repo IS NOT NULL;");
+  if err != 0 { return err; }
+
+  let mut task_event_keys: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"task_event_keys",inout task_event_keys);
+  if err != 0 { return err; }
+  if !set_contains::<String>(task_event_keys,"event_id") {
+    err = sq_exec(db,"ALTER TABLE task_event_keys ADD COLUMN event_id TEXT NOT NULL DEFAULT '';");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(task_event_keys,"root_id") {
+    err = sq_exec(db,"ALTER TABLE task_event_keys ADD COLUMN root_id TEXT NOT NULL DEFAULT '';");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(task_event_keys,"at") {
+    err = sq_exec(db,"ALTER TABLE task_event_keys ADD COLUMN at TEXT NOT NULL DEFAULT '';");
+    if err != 0 { return err; }
+  }
+  err = st_ensure(db,names,"CREATE INDEX IF NOT EXISTS task_event_keys_root ON task_event_keys (root_id);\nCREATE INDEX IF NOT EXISTS task_event_keys_at ON task_event_keys (schedule_id, at);");
+  if err != 0 { return err; }
+
+  let mut board_cards: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"board_cards",inout board_cards);
+  if err != 0 { return err; }
+  if !set_contains::<String>(board_cards,"clip") {
+    err = sq_exec(db,"ALTER TABLE board_cards ADD COLUMN clip TEXT;");
+    if err != 0 { return err; }
+  }
+
+  let mut request_receipts: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"request_receipts",inout request_receipts);
+  if err != 0 { return err; }
+  if !set_contains::<String>(request_receipts,"discarded_at") {
+    err = sq_exec(db,"ALTER TABLE request_receipts ADD COLUMN discarded_at TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(request_receipts,"dismissed_at") {
+    err = sq_exec(db,"ALTER TABLE request_receipts ADD COLUMN dismissed_at TEXT;");
+    if err != 0 { return err; }
+  }
+
+  let mut common_memories: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"common_memories",inout common_memories);
+  if err != 0 { return err; }
+  if !set_contains::<String>(common_memories,"session_id") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN session_id TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"expires_at") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN expires_at TEXT;");
+    if err != 0 { return err; }
+  }
+
+  let mut common_memory_log: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"common_memory_log",inout common_memory_log);
+  if err != 0 { return err; }
+  if !set_contains::<String>(common_memory_log,"session_id") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN session_id TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memory_log,"expires_at") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN expires_at TEXT;");
+    if err != 0 { return err; }
+  }
+  err = st_ensure(db,names,"CREATE INDEX IF NOT EXISTS common_memories_scope_session ON common_memories (scope, session_id); DROP INDEX IF EXISTS common_memories_expires;\nCREATE INDEX IF NOT EXISTS common_memories_live ON common_memories (scope, ifnull(expires_at, '~'));\nCREATE INDEX IF NOT EXISTS common_memories_live_project ON common_memories (scope, project_id, ifnull(expires_at, '~'));\nCREATE INDEX IF NOT EXISTS common_memories_live_session ON common_memories (scope, session_id, ifnull(expires_at, '~'));");
+  if err != 0 { return err; }
+
+  let mut memory_candidate_decisions: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"memory_candidate_decisions",inout memory_candidate_decisions);
+  if err != 0 { return err; }
+  if !set_contains::<String>(memory_candidate_decisions,"text") {
+    err = sq_exec(db,"ALTER TABLE memory_candidate_decisions ADD COLUMN text TEXT;");
+    if err != 0 { return err; }
+  }
+  err = st_ensure(db,names,"DROP INDEX IF EXISTS request_receipts_prepared;\nCREATE INDEX IF NOT EXISTS request_receipts_prepared_at ON request_receipts (host_id, prepared_at) WHERE state='prepared' AND dismissed_at IS NULL;");
+  if err != 0 { return err; }
+  return 0;
+}
+
+fn st_upgrade_body(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, alloc {
+  let mut err: i64 = st_schema(db);
+  if err != 0 { return st_db_failure(db,err); }
+  if version < 62 {
+    let expiry: StoreResult = st_memory_expiry(db);
+    if expiry.code != 0 { return move expiry; }
+  }
+  if version == 0 {
+    let settings: StoreResult = st_scalar(db,"SELECT 1 FROM app_settings WHERE id=1",true);
+    if settings.code != 0 { return move settings; }
+    if settings.value == 0 {
+      let any: StoreResult = st_scalar(db,"SELECT 1 FROM sessions LIMIT 1",true);
+      if any.code != 0 { return move any; }
+      if any.value == 0 {
+        err = sq_exec(db,"INSERT INTO app_settings (id, record) VALUES (1, '{\"releaseNotes\":{\"seen\":\"\"}}')");
+        if err != 0 { return st_db_failure(db,err); }
+      }
+    }
+  }
+  if version < 7 {
+    let existing: StoreResult = st_scalar(db,"SELECT COUNT(*) AS count FROM sessions",false);
+    if existing.code != 0 { return move existing; }
+    if existing.value > 0 {
+      err = st_first_run(db,now_iso);
+      if err != 0 { return st_db_failure(db,err); }
+    }
+  }
+  let migrated: StoreResult = st_migrate(db,version);
+  if migrated.code != 0 { return move migrated; }
+  if version < 68 {
+    err = sq_exec(db,"CREATE INDEX IF NOT EXISTS github_prs_head ON github_prs(\n          lower(json_extract(record, '$.host')), lower(json_extract(record, '$.headRepo')), json_extract(record, '$.headBranch')\n        ) WHERE json_valid(record);\n        CREATE INDEX IF NOT EXISTS github_prs_folder ON github_prs(json_extract(record, '$.folder')) WHERE json_valid(record);");
+    if err != 0 { return st_db_failure(db,err); }
+  }
+  let needed: StoreResult = st_needs_start(db);
+  if needed.code != 0 { return move needed; }
+  if needed.value != 0 {
+    err = sq_exec(db,"\n  CREATE TABLE IF NOT EXISTS turns_start (\n    session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL,\n    PRIMARY KEY(session_id, position)\n  ) WITHOUT ROWID;\n  CREATE TRIGGER IF NOT EXISTS turns_start_update AFTER UPDATE ON turns BEGIN\n    DELETE FROM turns_start WHERE session_id = OLD.session_id AND position = OLD.position;\n  END;\n  CREATE TRIGGER IF NOT EXISTS turns_start_delete AFTER DELETE ON turns BEGIN\n    DELETE FROM turns_start WHERE session_id = OLD.session_id AND position = OLD.position;\n  END;\n  CREATE TRIGGER IF NOT EXISTS turns_start_insert AFTER INSERT ON turns BEGIN\n    DELETE FROM turns_start WHERE session_id = NEW.session_id AND position = NEW.position;\n  END;");
+    if err != 0 { return st_db_failure(db,err); }
+    if version != 0 {
+      err = sq_exec(db,"PRAGMA mmap_size=134217728");
+      if err != 0 { return st_db_failure(db,err); }
+    }
+  }
+  // Rewriting the same version dirties the first page. A delete matching no rows tests write access so read-only files fail here.
+  err = sq_exec(db,if version == 68 { "DELETE FROM app_settings WHERE 0; COMMIT;" } else { "PRAGMA user_version=68; COMMIT;" });
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,68);
+}
+
+fn st_upgrade_from(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, alloc {
+  if version > 68 { return st_status(1,version); }
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE;");
+  if err != 0 { return st_db_failure(db,err); }
+  let answer: StoreResult = st_upgrade_body(db,version,now_iso);
+  if answer.code != 0 {
+    let rollback: i64 = sq_exec(db,"ROLLBACK;");
+    if rollback != 0 && answer.code == 4 { return st_db_failure(db,rollback); }
+  }
+  return move answer;
+}
+
+pub fn store_upgrade(inout s: SessionDb, now_iso: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let current: StoreResult = st_version_of(db);
+  if current.code != 0 { return move current; }
+  let answer: StoreResult = st_upgrade_from(db,current.value,now_iso);
+  if answer.code == 0 { s.version = answer.value; }
+  return move answer;
+}
+
+fn st_initialize(db: SqConn, upgrade: bool, now_iso: str) -> StoreResult ! fs, alloc {
+  let err: i64 = sq_exec(db,"PRAGMA page_size=65536; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;");
+  if err != 0 { return st_db_failure(db,err); }
+  let current: StoreResult = st_version_of(db);
+  if current.code != 0 { return move current; }
+  if current.value > 68 { return st_status(1,current.value); }
+  if upgrade { return st_upgrade_from(db,current.value,now_iso); }
+  return move current;
+}
+
+// The N-API state constructor returns a single state object, so include the open result in it.
+// values holds the src/shared limits and types as JSON from src/backend/store-rules.ts. Parse the rules once per connection.
+pub fn store_open(path: str, upgrade: bool, now_iso: str, values: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else {
+    return SessionDb { db: None::<SqConn>, version: 0, opened: st_failure(14), book: rb_empty(), kept: dk_none() };
+  };
+  let cached: bool = sq_statement_cache(db,256);
+  let answer: StoreResult = st_initialize(db,upgrade,now_iso);
+  if answer.code != 0 {
+    let closed: bool = sq_close(move db);
+    return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none() };
+  }
+  return SessionDb { db: Some::<SqConn>(move db), version: answer.value, opened: move answer, book: rb_open(values), kept: dk_none() };
+}
+
+pub fn store_open_result(inout s: SessionDb) -> StoreResult ! alloc {
+  return StoreResult { code: s.opened.code, value: s.opened.value, message: string_from(s.opened.message), missing: false };
+}

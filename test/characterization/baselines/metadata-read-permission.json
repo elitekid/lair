@@ -1,0 +1,19 @@
+{
+  "locked": "wireWork.lock.folder.denied",
+  "folders": [
+    {
+      "branch": "main"
+    },
+    {
+      "branch": "main"
+    },
+    {
+      "branch": "linked",
+      "worktree": true
+    }
+  ],
+  "changes": {
+    "code": null,
+    "key": "wireRequests.service.folderCheckFailed"
+  }
+}

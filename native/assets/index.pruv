@@ -1,0 +1,1141 @@
+fn sep(c: i64) -> bool { return c == 32 || c == 44 || (c >= 9 && c <= 13); }
+fn number_end(s: str, a: i64, limit: f64) -> i64 ! alloc
+ requires 0 <= a && a < len(s)
+ ensures result == -1 || (a < result && result <= len(s))
+{
+ let mut i: i64 = a;
+ if s[i] == 45 || s[i] == 43 { i = i + 1; }
+ let b: i64 = i;
+ while i < len(s) && digit(s[i])
+ invariant b <= i && i <= len(s)
+ decreases len(s) - i { i = i + 1; }
+ let integer_digits: i64 = i - b;
+ let had: bool = integer_digits > 0;
+ if i < len(s) && s[i] == 46 {
+   i = i + 1;
+   let after: i64 = i;
+   while i < len(s) && digit(s[i])
+   invariant after <= i && i <= len(s)
+   decreases len(s) - i { i = i + 1; }
+   if !had && i == after { return -1; }
+ } else { if !had { return -1; } }
+ let has_exp: bool = i < len(s) && (s[i] == 69 || s[i] == 101);
+ if has_exp {
+   i = i + 1;
+   if i < len(s) && (s[i] == 45 || s[i] == 43) { i = i + 1; }
+   let exp: i64 = i;
+   while i < len(s) && digit(s[i])
+   invariant exp <= i && i <= len(s)
+   decreases len(s) - i { i = i + 1; }
+   if i == exp { return -1; }
+ }
+ if i <= a || !is_char_boundary(s,a) || !is_char_boundary(s,i) { return -1; }
+ // Without an exponent, up to four integer digits give |n| < 10000.
+ // Rounding to f64 can reach exactly 10000 but cannot exceed it in magnitude.
+ if !has_exp && integer_digits <= 4 && limit >= 10000.0 { return i; }
+ if let Some(n) = str_parse_f64(subview(s,a,i)) {
+   if n >= -limit && n <= limit { return i; }
+ }
+ return -1;
+}
+pub fn svg(s: str, limit: f64, arities: [u8]) -> bool ! alloc {
+ if len(arities) != 128 { return false; }
+ let mut i: i64 = 0;
+ let mut first: bool = true;
+ let mut count: i64 = 0;
+ let mut k: i64 = 0;
+ while i < len(s)
+ invariant 0 <= i && i <= len(s)
+ invariant 0 <= k && k <= count && count <= 7
+ decreases len(s) - i {
+   let c: i64 = s[i];
+   if sep(c) { i = i + 1; }
+   else if c >= 128 {
+     // JS also accepts non-ASCII whitespace between path tokens.
+     let width: i64 = arg_space(s,i);
+     if width == 0 { return false; }
+     i = i + width;
+   } else {
+     let arity: i64 = arities[c];
+     if arity <= 7 {
+       if k != count || (first && c != 77 && c != 109) { return false; }
+       first = false;
+       count = arity;
+       k = 0;
+       i = i + 1;
+     } else {
+       if count == 0 { return false; }
+       if k == count { k = 0; }
+       if count == 7 && (k == 3 || k == 4) {
+         if c != 48 && c != 49 { return false; }
+         i = i + 1;
+       } else {
+         let next: i64 = number_end(s,i,limit);
+         if next == -1 { return false; }
+         i = next;
+       }
+       k = k + 1;
+     }
+   }
+ }
+ return !first && k == count;
+}
+
+// Canonical ZIP32 produced by the package writers. Other encodings and
+// diagnostic errors are handled by the existing full reader.
+pub struct Directory { start: i64, size: i64, count: i64 }
+pub fn directory(tail: [u8], size: i64) -> Option<Directory> {
+  if len(tail) != 22 { return None; }
+  return directory_at(tail,0,size);
+}
+
+// Validate the records against the absolute offset, even for a borrowed tail.
+fn directory_at(tail: [u8], at: i64, size: i64) -> Option<Directory> {
+  if at < 0 || at > len(tail)-22 || size < len(tail) || load_le(tail,at,4) != 101010256 ||
+     load_le(tail,at+4,4) != 0 || load_le(tail,at+20,2) != len(tail)-at-22 { return None; }
+  let count: i64 = load_le(tail,at+10,2);
+  let bytes: i64 = load_le(tail,at+12,4);
+  let start: i64 = load_le(tail,at+16,4);
+  if count == 65535 || count != load_le(tail,at+8,2) || start == 4294967295 ||
+     bytes == 4294967295 || start+bytes != size-len(tail)+at || count*46 > bytes { return None; }
+  return Some(Directory { start: start, size: bytes, count: count });
+}
+
+pub fn complete_directory(pos: i64, local: i64, size: i64, start: i64) -> bool {
+  return pos == size && local == start;
+}
+
+pub struct Member {
+  next: i64, next_local: i64, name_len: i64, packed: i64, bytes: i64, crc: i64,
+  flags: i64, method: i64, data: i64, folder: bool, link: bool, descriptor: bool, extra: i64
+}
+
+// Require consecutive local records. This also proves no overlap, no
+// unaccounted data and no prefix without storing or sorting intervals.
+pub fn member(b: [u8], pos: i64, local: i64, end: i64, theme: bool, link_limit: i64, unix_id: i64) -> Option<Member> {
+  if pos < 0 || pos > len(b) - 46 || local < 0 || local > 4294967294 { return None; }
+  if load_le(b,pos,4) != 33639248 ||
+     load_le(b,pos+34,2) != 0 || load_le(b,pos+42,4) != local { return None; }
+  let n: i64 = load_le(b,pos+28,2);
+  let extra: i64 = load_le(b,pos+30,2);
+  let mut local_extra: i64 = 0;
+  if extra != 0 { local_extra = 16; }
+  let next: i64 = pos + 46 + n + extra + load_le(b,pos+32,2);
+  if n == 0 || next > len(b) { return None; }
+  // Canonical packages use ASCII names. Fall back before local IO for a
+  // BOM, invalid UTF-8 or another spelling handled by the full decoder.
+  for i in 0..n {
+    if b[pos+46+i] >= 128 { return None; }
+  }
+  if extra != 0 {
+    if theme || extra != 12 || load_le(b,pos+46+n,2) != unix_id || load_le(b,pos+48+n,2) != 8 { return None; }
+  }
+  let flags: i64 = load_le(b,pos+8,2);
+  let descriptor: bool = flags == 8 && !theme;
+  let method: i64 = load_le(b,pos+10,2);
+  let packed: i64 = load_le(b,pos+20,4);
+  let bytes: i64 = load_le(b,pos+24,4);
+  let data: i64 = local + 30 + n + local_extra;
+  if (flags != 0 && flags != 2048 && !descriptor) || (method != 0 && method != 8) ||
+     (method == 0 && bytes != packed) || packed == 4294967295 ||
+     bytes == 4294967295 || data + packed > end { return None; }
+  let mode: i64 = load_le(b,pos+40,2) / 4096;
+  let folder: bool = b[pos+45+n] == 47;
+  let link: bool = mode == 10;
+  if theme {
+    if link { return None; }
+  } else {
+    if b[pos+5] != 3 {
+      if load_le(b,pos+40,2) != 0 { return None; }
+    } else if mode != 0 && ((folder && mode != 4) || (!folder && mode != 8 && !link)) { return None; }
+    if link && (descriptor || method != 0 || bytes == 0 || bytes > link_limit) { return None; }
+  }
+  let suffix: i64 = if descriptor { 16 } else { 0 };
+  return Some(Member {
+    next: next, next_local: data+packed+suffix, name_len: n, packed: packed, bytes: bytes, crc: load_le(b,pos+16,4),
+    flags: flags, method: method, data: data, folder: folder, link: link, descriptor: descriptor, extra: local_extra
+  });
+}
+
+pub fn matches_local(b: [u8], name: [u8], item: Member, unix_id: i64) -> bool {
+  if len(b) < 30 || len(name) > len(b) - 30 || len(b) - 30 - len(name) != item.extra ||
+     load_le(b,0,4) != 67324752 || load_le(b,6,2) != item.flags ||
+     load_le(b,8,2) != item.method || load_le(b,26,2) != len(name) ||
+     load_le(b,28,2) != item.extra { return false; }
+  if item.extra != 0 {
+    if item.extra != 16 || load_le(b,30+len(name),2) != unix_id ||
+       load_le(b,32+len(name),2) != 12 { return false; }
+  }
+  if !item.descriptor && (load_le(b,14,4) != item.crc ||
+     load_le(b,18,4) != item.packed || load_le(b,22,4) != item.bytes) { return false; }
+  for i in 0..len(name) {
+    if b[30+i] != name[i] { return false; }
+  }
+  return true;
+}
+
+pub fn matches_descriptor(b: [u8], item: Member) -> bool {
+  return len(b) == 16 && load_le(b,0,4) == 134695760 && load_le(b,4,4) == item.crc &&
+         load_le(b,8,4) == item.packed && load_le(b,12,4) == item.bytes;
+}
+
+// A malformed field goes through the TS diagnostic path, which distinguishes
+// binary numbers, damaged headers and unsupported formats.
+fn octal(b: [u8], at: i64, width: i64) -> i64
+  requires 0 <= at && 0 <= width && width <= 12 && at + width <= len(b)
+  ensures -1 <= result && result <= 68719476735
+{
+  let mut value: i64 = 0;
+  let mut seen: bool = false;
+  let mut done: bool = false;
+  for i in 0..width
+    invariant 0 <= value && value <= 68719476735
+  {
+    let c: i64 = b[at+i];
+    if c >= 48 && c <= 55 {
+      if done || value > 8589934591 { return -1; }
+      seen = true;
+      value = value * 8 + c - 48;
+    } else {
+      if c != 32 && c != 0 { return -1; }
+      if seen || c == 0 { done = true; }
+    }
+  }
+  if !seen { return -1; }
+  return value;
+}
+
+pub struct Tar { size: i64, mode: i64, posix: bool }
+pub fn tar(b: [u8]) -> Option<Tar> {
+  if len(b) != 512 { return None; }
+  let mut sum: i64 = 0;
+  for i in 0..512
+    invariant 0 <= sum && sum <= 255*i
+  {
+    if i >= 148 && i < 156 { sum = sum + 32; }
+    else { sum = sum + b[i]; }
+  }
+  if sum != octal(b,148,8) || load_be(b,257,4) != 1970500705 || b[261] != 114 { return None; }
+  let posix: bool = b[262] == 0 && b[263] == 48 && b[264] == 48;
+  if !posix && (b[262] != 32 || b[263] != 32 || b[264] != 0) { return None; }
+  let size: i64 = octal(b,124,12);
+  let mode: i64 = octal(b,100,8);
+  if size < 0 || mode < 0 { return None; }
+  return Some(Tar { size: size, mode: mode, posix: posix });
+}
+
+pub struct Tables { name: i64, name_size: i64, style: i64, style_size: i64 }
+pub fn tables(b: [u8]) -> Tables {
+  let mut out: Tables = Tables { name: 0, name_size: 0, style: 0, style_size: 0 };
+  if len(b) >= 12 {
+    let count: i64 = load_be(b,4,2);
+    for i in 0..count {
+      let at: i64 = 12 + 16*i;
+      if at + 16 > len(b) { return out; }
+      let tag: i64 = load_be(b,at,4);
+      if tag == 1851878757 || tag == 1330851634 {
+        let offset: i64 = load_be(b,at+8,4);
+        let size: i64 = load_be(b,at+12,4);
+        if offset + size <= len(b) {
+          if tag == 1851878757 { out.name = offset; out.name_size = size; }
+          else { out.style = offset; out.style_size = size; }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Validate zipinfo / tar -tf output in one scan. Return false for unusual
+// spelling so the caller can produce its existing, specific diagnostic.
+pub fn listed(s: str) -> bool {
+  let mut start: i64 = 0;
+  let mut part: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= start && start <= part && part <= i
+  {
+    let c: i64 = s[i];
+    if c == 13 && i+1 < len(s) && s[i+1] == 10 {
+      if i > part && !path_part(s,part,i) { return false; }
+      part = i+1;
+    } else if c == 10 || c == 47 {
+      if i == part && c == 47 { return false; }
+      if i-part == 1 && s[part] == 46 { return false; }
+      if i-part == 2 && s[part] == 46 && s[part+1] == 46 { return false; }
+      part = i+1;
+      if c == 10 { start = i+1; }
+    } else {
+      if c < 32 || c > 126 || c == 92 || (i-start == 1 && c == 58) { return false; }
+    }
+  }
+  return part == len(s) || path_part(s,part,len(s));
+}
+
+pub struct ZipKey { name: String, key: String, link: bool }
+
+pub fn folded(name: str) -> String ! alloc {
+  if len(name) > 65535 { return string_new(); }
+  return folded_path(name);
+}
+
+// A manifest may list signatures that are absent from the archive. Only
+// actual ZIP entries are limited by the 16-bit filename field.
+fn folded_path(name: str) -> String ! alloc {
+  // Both the JS string and the ZIP32 source fit in an unsigned 32-bit length.
+  if len(name) > 4294967295 { return string_new(); }
+  let mut s: String = string_new();
+  for i in 0..len(name)
+    invariant len(s) <= 4*i
+  {
+    let c: i64 = name[i];
+    if c < 32 || c > 126 { return string_new(); }
+    if c != 47 || i+1 != len(name) {
+      if c >= 65 && c <= 90 { s = string_push_char(move s,c+32); }
+      else { s = string_push_char(move s,c); }
+    }
+  }
+  return move s;
+}
+
+fn under_link(key: str, links: HashSet<ref str>) -> bool {
+  for i in 0..len(key) {
+    if key[i] == 47 && is_char_boundary(key,i) {
+      let prefix: ref str = subview(key,0,i);
+      if set_contains::<ref str>(links,prefix) { return true; }
+    }
+  }
+  return false;
+}
+
+// Only the successful ordered case suppresses regular entries. For a
+// reordered listing or a conflict keep the records for the full diagnostics.
+pub fn matches_list(r: Stop, items: [ZipKey], text: str) -> bool ! fs, alloc {
+  if len(items) == 0 || len(items) > 65534 { return false; }
+  let mut at: i64 = 0;
+  let mut seen: HashSet<ref str> = set_new::<ref str>();
+  let mut links: HashSet<ref str> = set_new::<ref str>();
+  for i in 0..len(items)
+    invariant 0 <= at && at <= len(text)
+    invariant len(seen) <= i && len(links) <= i
+  {
+    if cancelled(r) { return false; }
+    let item: ref ZipKey = items[i];
+    let n: i64 = len(item.name);
+    if len(item.key) == 0 || n > len(text)-at { return false; }
+    for j in 0..n {
+      if item.name[j] != text[at+j] { return false; }
+    }
+    at = at+n;
+    if at < len(text) && text[at] == 13 { at = at+1; }
+    if at < len(text) {
+      if text[at] != 10 { return false; }
+      at = at+1;
+    }
+    let added: bool = set_insert::<ref str>(inout seen,item.key);
+    if !added { return false; }
+    if item.link {
+      let inserted: bool = set_insert::<ref str>(inout links,item.key);
+    }
+  }
+  if at != len(text) { return false; }
+  if len(links) != 0 {
+    for i in 0..len(items) {
+      if cancelled(r) { return false; }
+      let item: ref ZipKey = items[i];
+      if under_link(item.key,links) { return false; }
+    }
+  }
+  return true;
+}
+
+// Node owns the transport and HTTP header decoding. Decide range recovery
+// once per response, outside the stream's chunk loop.
+pub fn receive(status: i64, partial: bool, matches: bool, restarted: bool, codes: [i64]) -> i64 {
+  if len(codes) != 3 { return 3; }
+  if status == codes[0] {
+    if partial { return 1; }
+    return 0;
+  }
+  if status == codes[1] { return 2; }
+  if status != codes[2] { return 3; }
+  if matches { return 0; }
+  if restarted || !partial { return 4; }
+  return 5;
+}
+
+// The transport keeps the last accepted position. A rejected chunk is never written.
+pub fn progress(received: f64, bytes: f64, total: f64, exact: bool) -> f64 {
+  let next: f64 = received+bytes;
+  if next > total || (exact && next != total) { return -1.0; }
+  return next;
+}
+
+// The host passes the original text after the optional XML declaration.
+// Unsupported syntax goes back to the full reader for detailed diagnostics.
+fn xml_space(c: i64) -> bool { return c == 32 || (c >= 9 && c <= 13); }
+
+fn skip_xml(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  let mut i: i64 = start;
+  while i < len(s) && xml_space(s[i])
+    invariant start <= i && i <= len(s)
+    decreases len(s)-i { i = i+1; }
+  return i;
+}
+
+fn xml_letter(c: i64) -> bool {
+  return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn xml_name(s: str, start: i64) -> i64
+  requires 0 <= start && start <= len(s)
+  ensures start <= result && result <= len(s)
+{
+  if start == len(s) || !xml_letter(s[start]) { return start; }
+  let mut i: i64 = start+1;
+  while i < len(s)
+    invariant start < i && i <= len(s)
+    decreases len(s)-i
+  {
+    let c: i64 = s[i];
+    if !xml_letter(c) && !digit(c) && c != 45 && c != 46 && c != 58 { return i; }
+    i = i+1;
+  }
+  return i;
+}
+
+pub struct XmlAttr { name: String, value: String }
+pub struct XmlTag { style: i64, name: String, attrs: Vec<XmlAttr>, single: bool, closing: bool, next: i64, parent: i64 }
+
+// The same CRC and sizes go into both directory views of a stored theme member.
+pub fn emit_theme(inout local: [u8], inout central: [u8], at: i64, n: i64, crc: i64, size: i64, offset: i64) -> ()
+  requires len(local) >= 30 && 0 <= at && at <= len(central)-46
+{
+  store_le(inout local,0,67324752,4);
+  store_le(inout local,4,20,2);
+  store_le(inout local,6,2048,2);
+  store_le(inout local,12,33,2);
+  store_le(inout local,14,crc,4);
+  store_le(inout local,18,size,4);
+  store_le(inout local,22,size,4);
+  store_le(inout local,26,n,2);
+  store_le(inout central,at+0,33639248,4);
+  store_le(inout central,at+4,20,2);
+  store_le(inout central,at+6,20,2);
+  store_le(inout central,at+8,2048,2);
+  store_le(inout central,at+14,33,2);
+  store_le(inout central,at+16,crc,4);
+  store_le(inout central,at+20,size,4);
+  store_le(inout central,at+24,size,4);
+  store_le(inout central,at+28,n,2);
+  store_le(inout central,at+42,offset,4);
+}
+
+pub fn finish_theme(inout tail: [u8], at: i64, count: i64, central: i64, payload: i64) -> ()
+  requires 0 <= at && at <= len(tail)-22
+{
+  store_le(inout tail,at+0,101010256,4);
+  store_le(inout tail,at+8,count,2);
+  store_le(inout tail,at+10,count,2);
+  store_le(inout tail,at+12,central,4);
+  store_le(inout tail,at+16,payload,4);
+}
+
+// Batch desktop theme colors. Empty means use the CSS reader (functional
+// notation and its diagnostics stay identical in the renderer).
+// Indexed by total length including '#'. Bit 0 selects doubled digits,
+// bit 1 supplies opaque alpha. Full RGBA has no expansion.
+fn hex_form(n: i64) -> i64 {
+  if n == 4 { return 3; }
+  if n == 5 { return 1; }
+  if n == 7 { return 2; }
+  return if n == 9 { 4 } else { 0 };
+}
+
+pub fn hex_forms() -> Vec<i64> ! alloc {
+  let mut forms: Vec<i64> = vec_new::<i64>();
+  for i in 0..10
+    invariant len(forms) == i
+  {
+    forms = vec_push::<i64>(move forms,hex_form(i));
+  }
+  return move forms;
+}
+
+fn canonical_hex(text: str) -> String ! alloc {
+  let n: i64 = len(text);
+  let form: i64 = hex_form(n);
+  if n == 0 || form == 0 || text[0] != 35 { return string_new(); }
+  let mut out: String = string_from("#");
+  for i in 1..n
+    invariant len(out) <= 2*i
+  {
+    let mut c: i64 = text[i];
+    if c >= 65 && c <= 70 { c = c+32; }
+    if !digit(c) && (c < 97 || c > 102) { return string_new(); }
+    if c < 48 || c > 102 { return string_new(); }
+    out = string_push_char(move out,c);
+    if (form & 1) != 0 { out = string_push_char(move out,c); }
+  }
+  if (form & 2) != 0 {
+    out = string_push_char(move out,102);
+    out = string_push_char(move out,102);
+  }
+  return move out;
+}
+
+pub fn colors(values: [String]) -> Vec<String> ! alloc {
+  let mut output: Vec<String> = vec_new::<String>();
+  for i in 0..len(values)
+    invariant len(output) <= i
+  {
+    let color: String = canonical_hex(values[i]);
+    output = vec_push::<String>(move output,move color);
+  }
+  return move output;
+}
+
+// Reuse the original host blob records and return only their positions.
+pub fn blob_order(requested: [String], available: [String]) -> Option<Vec<i64>> ! alloc {
+  let mut by_name: HashMap<ref str, i64> = map_new::<ref str, i64>();
+  for i in 0..len(available)
+    invariant len(by_name) <= i
+  {
+    by_name = map_insert::<ref str, i64>(move by_name,available[i],i);
+    if len(by_name) != i+1 { return None; }
+  }
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(requested)
+    invariant len(order) <= i
+  {
+    match map_get::<ref str, i64>(by_name, requested[i]) {
+      Some(j) => { order = vec_push::<i64>(move order,j); },
+      None => { return None; }
+    }
+  }
+  return Some(move order);
+}
+
+// Image plans: 0 invalid, 1 too large, 2 JPEG, 3 PNG/WebP.
+// For range measurement, only the format matters (negative side limit).
+fn image_dimensions(w: i64, h: i64, side: i64, pixels: i64, jpeg: bool) -> i64 {
+  if side >= 0 {
+    if w < 1 || h < 1 { return 0; }
+    if w > side || h > side || pixels < 0 || w > pixels/h { return 1; }
+  }
+  if jpeg { return 2; }
+  return 3;
+}
+
+pub fn image_plan(b: [u8], limit: i64, side: i64, pixels: i64) -> i64 {
+  if len(b) > limit { return 1; }
+  if len(b) >= 24 && load_be(b,0,4) == 2303741511 && load_be(b,12,4) == 1229472850 {
+    return image_dimensions(load_be(b,16,4),load_be(b,20,4),side,pixels,false);
+  }
+  if len(b) >= 4 && load_be(b,0,2) == 65496 {
+    let mut at: i64 = 2;
+    while at+9 < len(b)
+      invariant 2 <= at && at <= len(b)+65537
+      decreases len(b)+65537-at
+    {
+      let marker: i64 = b[at+1];
+      if b[at] != 255 || marker == 255 { at = at+1; }
+      else if marker == 216 || marker == 1 || (marker >= 208 && marker <= 215) { at = at+2; }
+      else if marker >= 192 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
+        return image_dimensions(load_be(b,at+7,2),load_be(b,at+5,2),side,pixels,true);
+      }
+      else { at = at+2+load_be(b,at+2,2); }
+    }
+    return 0;
+  }
+  if len(b) < 30 || load_be(b,0,4) != 1380533830 || load_be(b,8,4) != 1464156752 { return 0; }
+  let tag: i64 = load_be(b,12,4);
+  if tag == 1448097880 {
+    return image_dimensions(1+load_le(b,24,3),1+load_le(b,27,3),side,pixels,false);
+  }
+  if tag == 1448097824 {
+    return image_dimensions(load_le(b,26,2) & 16383,load_le(b,28,2) & 16383,side,pixels,false);
+  }
+  if tag == 1448097868 && b[20] == 47 {
+    let bits: i64 = load_le(b,21,4);
+    return image_dimensions((bits & 16383)+1,((bits >> 14) & 16383)+1,side,pixels,false);
+  }
+  return 0;
+}
+
+pub fn image_output(large: bool, size: i64, limit: i64) -> i64 {
+  if large || size > limit { return 1; }
+  if size < 0 { return 0; }
+  return 2;
+}
+
+pub fn font_kind(b: [u8]) -> i64 {
+  if len(b) < 12 { return 0; }
+  let tag: i64 = load_be(b,0,4);
+  if tag == 2001684018 { return 3; }
+  if tag == 1330926671 { return 2; }
+  if tag == 1953658213 || tag == 65536 { return 1; }
+  return 0;
+}
+
+// WOFF2 directory. Keep only the final ranges. Earlier duplicates still count
+// against the decompression and per-table limits.
+fn base128(b: [u8], at: i64) -> Vint {
+  let bad: Vint = Vint { value: -1, next: -1 };
+  if at < 0 || at >= len(b) { return bad; }
+  let mut n: i64 = 0;
+  for i in 0..5
+    invariant 0 <= n && n <= 34359738367
+  {
+    if at+i >= len(b) || n > 268435455 { return bad; }
+    let c: i64 = b[at+i];
+    n = n*128+(c & 127);
+    if c < 128 { return Vint { value: n, next: at+i+1 }; }
+  }
+  return bad;
+}
+
+pub struct WoffPlan { data: i64, packed: i64, need: i64, ranges: Tables }
+pub fn woff_plan(b: [u8], unpack: i64, limit: i64) -> Option<WoffPlan> {
+  if len(b) < 48 { return None; }
+  let mut ranges: Tables = Tables { name: -1, name_size: 0, style: -1, style_size: 0 };
+  let mut at: i64 = 48;
+  let mut offset: i64 = 0;
+  let mut need: i64 = 0;
+  let count: i64 = load_be(b,12,2);
+  for i in 0..count
+    invariant 0 <= offset && offset <= 2251799813685248
+  {
+    if at < 0 || at >= len(b) { return None; }
+    let flags: i64 = b[at];
+    at = at+1;
+    let mut tag: i64 = flags & 63;
+    if tag == 63 {
+      if at+4 > len(b) { return None; }
+      let raw: i64 = load_be(b,at,4);
+      at = at+4;
+      if raw == 1851878757 { tag = 5; }
+      else if raw == 1330851634 { tag = 6; }
+      else if raw == 1735162214 || raw == 1819239265 { tag = 10; }
+    }
+    let original: Vint = base128(b,at);
+    if original.value < 0 { return None; }
+    at = original.next;
+    let mut size: i64 = original.value;
+    let transformed: bool = (tag == 10 || tag == 11) == (flags < 64);
+    if transformed {
+      let other: Vint = base128(b,at);
+      at = other.next;
+      size = other.value;
+    }
+    if at < 0 || at > len(b) || size < 0 || size > 2251799813685248-offset { return None; }
+    if !transformed && (tag == 5 || tag == 6) {
+      if size > limit || offset+size > unpack { return None; }
+      need = offset+size;
+      if tag == 5 { ranges.name = offset; ranges.name_size = size; }
+      else { ranges.style = offset; ranges.style_size = size; }
+    }
+    offset = offset+size;
+  }
+  if ranges.name < 0 && ranges.style < 0 { return None; }
+  return Some(WoffPlan { data: at, packed: load_be(b,20,4), need: need, ranges: ranges });
+}
+
+// Select the winning name record before any string decoding. For equal IDs,
+// the last Unicode name wins; without Unicode keep the first Mac Roman one.
+pub struct FontMetadata { weight: i64, italic: bool, offset: i64, size: i64, roman: bool }
+pub fn font_metadata(names: [u8], style: [u8], limit: i64, budget: i64) -> FontMetadata {
+  let mut out: FontMetadata = FontMetadata { weight: 400, italic: false, offset: 0, size: 0, roman: false };
+  if len(style) >= 64 {
+    let weight: i64 = load_be(style,4,2);
+    if weight >= 1 && weight <= 1000 { out.weight = weight; }
+    out.italic = (style[63] & 1) == 1;
+  }
+  if len(names) < 6 || budget < 0 { return out; }
+  let count: i64 = load_be(names,2,2);
+  let start: i64 = load_be(names,4,2);
+  let mut best: i64 = 0;
+  let mut left: i64 = budget;
+  for i in 0..count
+    invariant left >= 0
+  {
+    let at: i64 = 6+i*12;
+    if at+12 > len(names) { break; }
+    let id: i64 = load_be(names,at+6,2);
+    let size: i64 = load_be(names,at+8,2);
+    let offset: i64 = start+load_be(names,at+10,2);
+    if (id != 1 && id != 16) || size > limit || offset+size > len(names) { continue; }
+    if size > left { break; }
+    left = left-size;
+    if id < best || size == 0 { continue; }
+    let platform: i64 = load_be(names,at,2);
+    let encoding: i64 = load_be(names,at+2,2);
+    let roman: bool = platform == 1 && encoding == 0;
+    if roman && id == best { continue; }
+    let unicode: bool = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10));
+    if !roman && (!unicode || size < 2) { continue; }
+    best = id;
+    out.offset = offset;
+    out.size = size;
+    out.roman = roman;
+  }
+  return out;
+}
+
+// Three stream decisions: full response, range, unsatisfiable range.
+// Saturate decimal input above the largest file size representable by JS.
+pub struct StreamRange { kind: i64, first: i64, last: i64 }
+pub fn stream_range(header: str, size: i64) -> StreamRange {
+  let full: StreamRange = StreamRange { kind: 0, first: 0, last: 0 };
+  if size < 0 || size > 9007199254740991 || len(header) < 8 || !part_at(header,0,"bytes=") { return full; }
+  let mut dash: i64 = -1;
+  let mut first: i64 = 0;
+  let mut value: i64 = 0;
+  for i in 6..len(header)
+    invariant 0 <= value && value <= 9007199254740992
+    invariant 0 <= first && first <= 9007199254740992
+    invariant -1 <= dash && dash < i
+  {
+    let c: i64 = header[i];
+    if c == 45 && dash == -1 {
+      first = value;
+      value = 0;
+      dash = i;
+    } else {
+      if c < 48 || c > 57 { return full; }
+      value = value*10+c-48;
+      if value > 9007199254740992 { value = 9007199254740992; }
+    }
+  }
+  if dash < 0 { return full; }
+  let mut last: i64 = size-1;
+  if dash == 6 {
+    if value < size { first = size-value; }
+  } else if dash+1 < len(header) && value < last { last = value; }
+  if first > last || first >= size { return StreamRange { kind: 2, first: 0, last: 0 }; }
+  return StreamRange { kind: 1, first: first, last: last };
+}
+
+fn theme_id(id: str) -> bool {
+  if len(id) != 14 || id[0] != 116 || id[1] != 45 { return false; }
+  for i in 2..14 {
+    let c: i64 = id[i];
+    if !digit(c) && (c < 97 || c > 122) { return false; }
+  }
+  return true;
+}
+
+pub fn theme_target(id: str, global: bool, name: str, extensions: [String]) -> bool {
+  if (!global && !theme_id(id)) || !stored_prefix(name) { return false; }
+  for i in 0..len(extensions) {
+    if len(extensions[i]) == len(name)-17 && part_at(name,17,extensions[i]) { return true; }
+  }
+  return false;
+}
+
+fn stored_prefix(name: str) -> bool {
+  if len(name) < 18 || name[16] != 46 { return false; }
+  for i in 0..16 {
+    let c: i64 = name[i];
+    if !digit(c) && (c < 97 || c > 102) { return false; }
+  }
+  return true;
+}
+
+pub fn scene_request(id: str, path: str, maximum: i64, depth: i64, known: bool) -> bool {
+  return known && theme_id(id) && scene_path(path,maximum,depth);
+}
+
+fn scene_path(path: str, maximum: i64, depth: i64) -> bool {
+  if len(path) == 0 || len(path) > maximum || depth < 1 { return false; }
+  let mut parts: i64 = 1;
+  let mut start: bool = true;
+  for i in 0..len(path)
+    invariant 1 <= parts && parts <= depth
+  {
+    let c: i64 = path[i];
+    if c == 47 {
+      if start || parts == depth { return false; }
+      parts = parts+1;
+      start = true;
+    } else {
+      if !digit(c) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122)
+        && c != 95 && c != 45 && (start || c != 46) { return false; }
+      start = false;
+    }
+  }
+  return !start;
+}
+
+pub fn history_numbers(names: [String]) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(names)
+    invariant len(out) <= i
+  {
+    let name: ref str = subview(names[i],0,len(names[i]));
+    if len(name) >= 6 && len(name) <= 14 && has_suffix(name,".json") {
+      let mut n: i64 = 0;
+      for j in 0..(len(name)-5)
+        invariant 0 <= n && n <= 999999999
+      {
+        let c: i64 = name[j];
+        if c < 48 || c > 57 || n > 99999999 { n = -1; break; }
+        n = n*10+c-48;
+      }
+      if n >= 0 { out = vec_push::<i64>(move out,n); }
+    }
+  }
+  return move out;
+}
+
+// Each file is charged only to its newest reference. Slot zero is live data.
+// A NaN limit fits nothing.
+pub fn history_fit(charges: [f64], limit: f64) -> i64 {
+  if limit != limit { return -1; }
+  let mut total: f64 = 0.0;
+  for i in 0..len(charges) {
+    total = total+charges[i];
+    if total > limit { return i-1; }
+  }
+  return len(charges)-1;
+}
+
+// A staging request has only paths. A decoded bundle adds byte counts and
+// a saved scene also has stored names. Report the first bad row so a caller
+// reading paths can still report an earlier I/O error first.
+pub fn scene_problem(paths: [String], sizes: [f64], stored: [String], extensions: [String],
+                     maximum: i64, depth: i64, per_file: f64, total: f64, payload: f64, extension_limit: i64,
+                     entry: str, layer: str, layers: [String], entry_types: [String]) -> i64 ! alloc {
+  let saved: bool = len(stored) != 0;
+  if saved && !has_text(layers,layer) { return 0; }
+  let mut found: bool = false;
+  if (len(sizes) != 0 && len(sizes) != len(paths)) || (len(stored) != 0 && len(stored) != len(paths)) { return 0; }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut sum: f64 = 0.0;
+  for i in 0..len(paths)
+    invariant len(seen) <= i
+  {
+    if !scene_path(paths[i],maximum,depth) { return i; }
+    let key: String = folded(paths[i]);
+    let mut at: i64 = 0;
+    for k in 0..len(key)
+      invariant 0 <= at && at <= k
+    {
+      if key[k] == 46 { at = k+1; }
+    }
+    if !is_char_boundary(key,at) { return i; }
+    let ext: ref str = subview(key,at,len(key));
+    if !has_text(extensions,ext) { return i; }
+    if (saved && string_eq(paths[i],entry)) || (payload >= 0.0 && i == 0) {
+      if at == 0 || !has_text(entry_types,ext) { return i; }
+      found = true;
+    }
+    if i < len(stored) && (!stored_prefix(stored[i]) || len(ext) > extension_limit
+        || len(stored[i]) != 17+len(ext) || !part_at(stored[i],17,ext)) { return i; }
+    let added: bool = set_insert::<String>(inout seen,move key);
+    if !added { return i; }
+    if i < len(sizes) {
+      if !valid_version_number(sizes[i],true) || sizes[i] > per_file { return i; }
+      sum = sum+sizes[i];
+      if sum > total { return i; }
+    }
+  }
+  if (saved && !found) || (payload >= 0.0 && payload != sum) { return len(paths); }
+  return -1;
+}
+
+pub fn transfer_ids(ids: [String], limit: i64, single: bool) -> bool ! alloc {
+  if len(ids) < 1 || len(ids) > limit || (single && len(ids) != 1) { return false; }
+  let mut seen: HashSet<ref str> = set_new::<ref str>();
+  for i in 0..len(ids)
+    invariant len(seen) <= i
+  {
+    if !theme_id(ids[i]) { return false; }
+    let added: bool = set_insert::<ref str>(inout seen,ids[i]);
+    if !added { return false; }
+  }
+  return true;
+}
+
+// Map sparse edits into preview order without searching the preview per edit.
+// -1 means use the preview default. An empty plan rejects an invalid edit.
+pub fn transfer_choices(keys: [String], edits: [String], picks: [String], allowed: [String], ends: [i64]) -> Vec<i64> ! alloc {
+  let mut changes: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  let mut order: Vec<i64> = vec_new::<i64>();
+  if len(edits) > len(keys) || len(edits) != len(picks) || len(keys) != len(ends) { return move order; }
+  for i in 0..len(edits)
+    invariant len(changes) <= i
+  {
+    changes = map_insert::<ref str,i64>(move changes,edits[i],i);
+    if len(changes) != i+1 { return move order; }
+  }
+  let mut count: i64 = 0;
+  let mut start: i64 = 0;
+  for i in 0..len(keys)
+    invariant start >= 0 && 0 <= count && count <= i && len(order) <= i
+  {
+    let end: i64 = ends[i];
+    if end < start || end > len(allowed) { return vec_new::<i64>(); }
+    match map_get::<ref str,i64>(changes,keys[i]) {
+      Some(j) => {
+        if j < 0 || j >= len(picks) { return vec_new::<i64>(); }
+        let mut valid: bool = false;
+        for k in start..end {
+          if string_eq(allowed[k],picks[j]) { valid = true; break; }
+        }
+        if !valid { return vec_new::<i64>(); }
+        order = vec_push::<i64>(move order,j);
+        count = count+1;
+      }
+      None => { order = vec_push::<i64>(move order,-1); }
+    }
+    start = end;
+  }
+  if count != len(edits) { return vec_new::<i64>(); }
+  return move order;
+}
+
+// Recheck every ancestor in one worker invocation. Device and inode each
+// arrive in two unsigned halves to avoid rounding through JS numbers.
+fn file_matches(info: Info, ids: [i64], at: i64) -> bool {
+  return at >= 0 && at <= len(ids)-4 && info.dev_hi == ids[at] && info.dev_lo == ids[at+1]
+      && info.ino_hi == ids[at+2] && info.ino_lo == ids[at+3];
+}
+
+// When opening a file the last two identities are the name before open
+// and the opened descriptor. Stat the name again before the ancestors,
+// but preserve directory error priority. Code 2 requests the OS error.
+pub fn same_directories(paths: [String], ids: [i64], file: str, regular: bool) -> i64 ! fs {
+  let base: i64 = len(paths)*4;
+  let mut err: i64 = 0;
+  let mut changed: bool = false;
+  if len(file) != 0 {
+    if base+8 != len(ids) { return 2; }
+    let Some(current) = lstat(file,inout err) else { return 2; };
+    changed = !regular || current.kind != 1 || !file_matches(current,ids,base) || !file_matches(current,ids,base+4);
+  } else if base != len(ids) { return 2; }
+  for i in 0..len(paths) {
+    let Some(info) = lstat(paths[i],inout err) else { return 2; };
+    if info.kind != 2 || !file_matches(info,ids,4*i) { return 1; }
+  }
+  if changed { return 3; }
+  return 0;
+}
+
+// Local themes keep precedence. Preserve host order, including repetitions.
+pub fn remote_rows(local: [String], remote: [String]) -> Vec<i64> ! alloc {
+  let mut ids: HashSet<ref str> = set_new::<ref str>();
+  for i in 0..len(local)
+    invariant len(ids) <= i
+  {
+    let added: bool = set_insert::<ref str>(inout ids,local[i]);
+  }
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(remote)
+    invariant len(rows) <= i
+  {
+    if !set_contains::<ref str>(ids,remote[i]) {
+      rows = vec_push::<i64>(move rows,i);
+    }
+  }
+  return move rows;
+}
+
+// Staging accepts the image subset that can be reopened by the desktop.
+// The more expensive video codec check belongs to the subsequent import.
+pub fn stage_media(kind: str, data: [u8]) -> bool {
+  if string_eq(kind,"font") { return font_kind(data) != 0; }
+  if string_eq(kind,"image") {
+    if len(data) >= 4 && load_be(data,0,4) == 1380533830 { return false; }
+    return image_plan(data,len(data),-1,0) != 0;
+  }
+  if string_eq(kind,"video") {
+    return (len(data) >= 12 && load_be(data,4,4) == 1718909296)
+        || (len(data) >= 4 && load_be(data,0,4) == 440786851);
+  }
+  return true;
+}
+
+// The host retains origin and filesystem capabilities. Classify an entire
+// package request before looking up themes, files or staged imports.
+// 0 unknown theme, 1 commit, 2 discard, 3 inspect, 4 export, 5 bad name,
+// 6 unavailable. Web allows a null name, AI accepts only an omitted name.
+pub fn package_action(op: i64, web: bool, id: str, present: bool, name: i64) -> i64 {
+  if op == 1 {
+    if !present { if web { return 0; } return 6; }
+    if name == 2 || (name == 1 && !web) { return 5; }
+    return 1;
+  }
+  if op == 2 && present { return 2; }
+  if op == 3 { return 3; }
+  if op == 4 && present && theme_id(id) { return 4; }
+  return 0;
+}
+
+fn target_part(text: str, host: bool, limit: i64) -> bool {
+  let begin: i64 = if host { 2 } else { 0 };
+  if host && string_eq(text,"local") { return true; }
+  if len(text) <= begin || len(text)-begin > limit || (host && !part_at(text,0,"h-")) { return false; }
+  for k in begin..len(text) {
+    let c: i64 = text[k];
+    if !digit(c) && (c < 65 || c > 90) && (c < 97 || c > 122) && c != 45 && c != 95
+        && (host || (c != 46 && c != 58)) { return false; }
+  }
+  return true;
+}
+
+// Validate a complete revision in storage order. Return positions instead of
+// names so that an invalid reference keeps its original diagnostic index.
+pub fn target_rows(hosts: [String], kinds: [String], ids: [String], allowed: [String],
+                   host_limit: i64, id_limit: i64) -> Vec<i64> ! alloc {
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  if len(hosts) != len(ids) || len(kinds) != len(ids) { return move rows; }
+  for i in 0..len(ids)
+    invariant len(rows) <= i
+  {
+    if target_part(hosts[i],true,host_limit) && has_text(allowed,kinds[i]) && target_part(ids[i],false,id_limit) {
+      rows = vec_push::<i64>(move rows,i);
+    }
+  }
+  return move rows;
+}
+
+// Keep expiration order independent of wall-clock adjustments. The final
+// slot is the admission result, preceded by indices of entries to release.
+pub fn stage_plan(kind: str, data: [u8], held: [f64], now: f64, count: i64, capacity: f64) -> Vec<i64> ! alloc {
+  let mut result: Vec<i64> = vec_new::<i64>();
+  if !stage_media(kind,data) { return move result; }
+  let mut live: i64 = 0;
+  let mut bytes: f64 = 0.0;
+  for i in 0..(len(held)/2)
+    invariant len(result) <= i && 0 <= live && live <= i
+  {
+    if held[i*2] <= now {
+      result = vec_push::<i64>(move result,i);
+    } else {
+      bytes = bytes+held[i*2+1];
+      live = live+1;
+    }
+  }
+  if live < count && bytes <= capacity { return vec_push::<i64>(move result,1); }
+  return vec_push::<i64>(move result,0);
+}
+
+// After reservation, the host retains promise handles. A committed result
+// may already be visible while its cleanup is still running (phase 4).
+pub fn flow_step(op: i64, incoming: bool, phase: i64) -> i64 {
+  if op == 1 { return 2; }
+  if !incoming { return 0; }
+  if op == 0 { return 1; }
+  if op == 4 {
+    if phase == 4 || phase == 5 { return 6; }
+    if phase == 3 { return 7; }
+  }
+  if phase >= 2 && phase <= 4 { return 0; }
+  if op == 2 {
+    if phase == 0 { return 4; }
+    if phase == 1 { return 3; }
+  }
+  if op == 3 || op == 4 { return 5; }
+  return 0;
+}
+
+// Match by original spelling. Only collision detection is case-insensitive.
+// -1 marks a missing file. -2 validates a signature without importing it.
+pub fn package_rows(paths: [String], sizes: [f64], hashes: [String], archive: [String],
+                    manifest: str, signature: str, prefixes: [String], classes: [u8], bounds: [i64], extensions: [String]) -> Vec<i64> ! alloc {
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  if len(paths) != len(sizes) || len(paths) != len(hashes) { return move rows; }
+  let mut index: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  for i in 0..len(archive)
+    invariant len(index) <= i
+  {
+    index = map_insert::<ref str,i64>(move index,archive[i],i);
+  }
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(paths)
+    invariant len(seen) <= i && len(rows) <= i
+  {
+    let role: i64 = package_role(paths[i],manifest,signature,prefixes,classes,bounds,extensions);
+    if role < 0 || role >= 8 || !valid_version_number(sizes[i],true) || !good_hash(hashes[i]) { return vec_new::<i64>(); }
+    let key: String = folded_path(paths[i]);
+    let added: bool = set_insert::<String>(inout seen,move key);
+    if !added { return vec_new::<i64>(); }
+    if role == 7 {
+      rows = vec_push::<i64>(move rows,-2);
+      continue;
+    }
+    match map_get::<ref str,i64>(index,paths[i]) {
+      Some(j) => { rows = vec_push::<i64>(move rows,j); }
+      None => { rows = vec_push::<i64>(move rows,-1); }
+    }
+  }
+  return move rows;
+}
+
+// The first RPC response fixes the allocation. Only metadata crosses this
+// boundary. Later frames are bounded by the original buffer and chunk size.
+pub fn asset_start(total: f64, encoded: f64, padding: f64, chunk: f64, video: bool,
+                   ordinary_limit: f64, video_limit: f64) -> f64 {
+  let limit: f64 = if video { video_limit } else { ordinary_limit };
+  if !valid_version_number(total,true) || total > limit { return -1.0; }
+  let bytes: f64 = f64_floor((encoded+3.0)/4.0)*3.0-padding;
+  if bytes < 0.0 || bytes > chunk || bytes > total || (bytes == 0.0 && total != 0.0) { return -1.0; }
+  return bytes;
+}
+
+// Session equality and byte slices belong to the host. Compile the access
+// policy to a small table so reads never cross N-API once per frame.
+// 0 unavailable, 1 expired and removable, 2 kind mismatch, 3 readable.
+pub fn asset_access(owner: bool, expired: bool, matching: bool) -> i64 {
+  if !owner { return 0; }
+  if expired { return 1; }
+  if !matching { return 2; }
+  return 3;
+}
+
+// 0 local, 1 follow the active view, 2 use explicit theme ownership.
+pub fn theme_route(op: str, targets: bool, explicit: bool) -> i64 {
+  if string_eq(op,"target-background") || string_eq(op,"target-forget")
+      || string_eq(op,"create") || string_eq(op,"switch") || (string_eq(op,"undo") && targets) { return 0; }
+  if string_eq(op,"rename") || string_eq(op,"delete") { return 2; }
+  if explicit && (string_eq(op,"set") || string_eq(op,"icons") || string_eq(op,"scene")) { return 2; }
+  return 1;
+}
+
+// Decide which input a target change needs before processing any images.
+// 0 unknown target, 1 remove, 2 missing image, 3 full, 4 replace, 5 edit.
+pub fn target_change(remove: bool, present: bool, image: bool, full: bool) -> i64 {
+  if remove { if present { return 1; } return 0; }
+  if !present {
+    if !image { return 2; }
+    if full { return 3; }
+  }
+  if image { return 4; }
+  return 5;
+}
+
+pub fn begin_digest() -> Sha { return sha256_begin(); }
+pub fn end_digest(take h: Sha) -> String ! alloc { return digest_hex(move h); }
+pub fn digest_bytes(bytes: [u8]) -> String ! alloc {
+  let mut h: Sha = sha256_begin();
+  sha256_update(inout h,bytes);
+  return digest_hex(move h);
+}
+
+pub struct FontDecision { kind: i64, info: Option<FontMetadata>, compressed: Option<WoffPlan> }
+pub fn font_plan(b: [u8], unpack: i64, table: i64, limit: i64, budget: i64) -> FontDecision {
+  let kind: i64 = font_kind(b);
+  if kind == 3 { return FontDecision { kind: kind, info: None, compressed: woff_plan(b,unpack,table) }; }
+  if kind == 0 { return FontDecision { kind: kind, info: None, compressed: None }; }
+  let r: Tables = tables(b);
+  if r.name < 0 || r.name > len(b) || r.name_size < 0 || r.name_size > len(b)-r.name ||
+     r.style < 0 || r.style > len(b) || r.style_size < 0 || r.style_size > len(b)-r.style {
+    return FontDecision { kind: kind, info: None, compressed: None };
+  }
+  let mut info: FontMetadata = font_metadata(subview(b,r.name,r.name+r.name_size),subview(b,r.style,r.style+r.style_size),limit,budget);
+  if info.size > 0 && info.offset >= 0 && info.offset <= r.name_size { info.offset = r.name+info.offset; }
+  return FontDecision { kind: kind, info: Some(info), compressed: None };
+}

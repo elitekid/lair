@@ -1,0 +1,124 @@
+// Map size can change during async reads, so compute the eviction index for each size immediately after insertion.
+// -1 keeps all entries and 0 selects the first key. Both index Maps share this table.
+pub fn archive_victims() -> Vec<i64> ! alloc {
+  let limit:i64=4;
+  let mut slots:Vec<i64> = vec_new::<i64>();
+  for i in 0..(limit+1) invariant len(slots)==i {
+    slots=vec_push::<i64>(move slots,-1);
+  }
+  return vec_push::<i64>(move slots,0);
+}
+
+pub fn archive_recent(size:i64) -> bool {
+  return size>=0 && size<=2097152;
+}
+
+// mtime, ctime, size and ino at save time and before and after reading, followed by the length read.
+// 0 uses the regular index, 1 a live reference, 2 restores from the read buffer, 3 retries after a change during reading.
+pub fn archive_index(samples:[f64]) -> i64 {
+  if len(samples)!=8 && len(samples)!=13 { return 0; }
+  for i in 0..4 {
+    if samples[i]!=samples[i+4] { return 0; }
+  }
+  if len(samples)==8 { return 1; }
+  if samples[12]!=samples[2] { return 3; }
+  for i in 0..4 {
+    if samples[i]!=samples[i+8] { return 3; }
+  }
+  return 2;
+}
+
+fn archive_score(score:f64) -> f64 {
+  let scaled:f64=score*1000.0;
+  let base:f64=f64_floor(scaled);
+  if scaled-base>=0.5 { return (base+1.0)/1000.0; }
+  return base/1000.0;
+}
+
+// Append [data index, start, end, score...] after matched, skipped and used.
+pub fn archive_finish(take hits:Vec<crate::search::Hit>,budget:f64,limit:f64) -> Vec<f64> ! alloc {
+  let ranked:crate::search::ResultSet=rank(move hits,budget,limit);
+  let count:i64=len(ranked.picked);
+  let mut cap:i64=count;
+  if count<=68719476735 { cap=3+4*count; }
+  let mut out:Vec<f64> = vec_with_capacity::<f64>(usize(cap));
+  out=vec_push::<f64>(move out,f64(ranked.matched));
+  out=vec_push::<f64>(move out,f64(ranked.matched)-f64(count));
+  out=vec_push::<f64>(move out,f64(ranked.used));
+  let mut start:i64=0;
+  for i in 0..count
+    invariant 0<=start && start<=i
+    invariant len(out)<=1099511627780
+  {
+    if stopped() || len(out)>=1099511627770 { break; }
+    let h:crate::search::Hit=vec_get::<crate::search::Hit>(ranked.picked,i);
+    if i+1<count {
+      let next:crate::search::Hit=vec_get::<crate::search::Hit>(ranked.picked,i+1);
+      if h.source==next.source && h.cell<9223372036854775807 && next.cell==h.cell+1 { continue; }
+    }
+    let first:crate::search::Hit=vec_get::<crate::search::Hit>(ranked.picked,start);
+    out=vec_push::<f64>(move out,f64(h.source));
+    out=vec_push::<f64>(move out,f64(first.cell)+1.0);
+    out=vec_push::<f64>(move out,f64(h.cell)+1.0);
+    for j in start..(i+1) invariant len(out)<=1099511627780 {
+      if stopped() || len(out)>=1099511627776 { break; }
+      let item:crate::search::Hit=vec_get::<crate::search::Hit>(ranked.picked,j);
+      out=vec_push::<f64>(move out,archive_score(item.score));
+    }
+    start=i+1;
+  }
+  return move out;
+}
+
+struct ArchiveEntry { slot:i64, mtime:f64, bytes:f64 }
+fn archive_older(a:ArchiveEntry,b:ArchiveEntry) -> i64 {
+  if a.mtime<b.mtime { return -1; }
+  if a.mtime>b.mtime { return 1; }
+  if a.slot<b.slot { return -1; }
+  if a.slot>b.slot { return 1; }
+  return 0;
+}
+
+// Skip cleanup before stat and metadata reads if the only folder is the current version.
+pub fn archive_skip(count:i64,first:str,keep:str) -> bool {
+  return count==1 && first==keep;
+}
+
+// Each directory supplies mtime, version flag, metadata presence, bytes and pin status.
+// Write indices into names in deletion order, followed by the count of canonical versions.
+pub fn archive_evict(names:Vec<String>,rows:[f64],keep:str,now:f64,limit:f64) -> Vec<i64> ! alloc {
+  let mut out:Vec<i64> = vec_new::<i64>();
+  if len(names)>1099511627000 || len(rows)!=len(names)*5 { return vec_push::<i64>(move out,0); }
+  let mut candidates:Vec<ArchiveEntry> = vec_new::<ArchiveEntry>();
+  let mut total:f64=0.0;
+  for i in 0..len(names)
+    invariant len(out)<=i && len(candidates)<=i
+  {
+    let name:ref str=vec_get::<String>(names,i);
+    let p:i64=i*5;
+    let time:f64=rows[p];
+    if rows[p+1]==0.0 || rows[p+2]==0.0 {
+      if now-time>3600000.0 && (rows[p+1]!=0.0 || name.starts_with(".tmp-") || name.starts_with(".old-")) {
+        out=vec_push::<i64>(move out,i);
+      }
+      continue;
+    }
+    let bytes:f64=rows[p+3];
+    total=total+bytes;
+    if rows[p+4]==0.0 && name!=keep {
+      candidates=vec_push::<ArchiveEntry>(move candidates,ArchiveEntry {slot:i,mtime:time,bytes:bytes});
+    }
+  }
+  if total<=limit { return vec_push::<i64>(move out,0); }
+  vec_sort_by::<ArchiveEntry>(inout candidates,archive_older);
+  let mut removed:i64=0;
+  for e in candidates.iter()
+    invariant 0<=removed && removed<=1099511627776 && len(out)<=1099511627775
+  {
+    if total<=limit || removed>=1099511627776 || len(out)>=1099511627775 { break; }
+    total=total-e.bytes;
+    out=vec_push::<i64>(move out,e.slot);
+    removed=removed+1;
+  }
+  return vec_push::<i64>(move out,removed);
+}

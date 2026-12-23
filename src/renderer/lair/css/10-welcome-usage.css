@@ -1,0 +1,219 @@
+/* Welcome Screen */
+.welcome-screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start; /* Top-align the dashboard so sections appearing as data arrives cannot shift centered content. */
+  padding: clamp(24px, 7vh, 72px) 20px 32px;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.welcome-logo {
+  font-size: 3rem;
+  font-weight: 700;
+  letter-spacing: -1px;
+  color: var(--text-primary);
+}
+
+.welcome-logo .ai {
+  color: var(--accent-claude);
+}
+
+.welcome-text {
+  color: var(--text-secondary);
+  font-size: 1rem;
+}
+
+.quick-commands {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  max-width: 500px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.quick-cmd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.2s;
+}
+/* Give plain text pills a leading icon and accent it on hover. */
+.qc-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--text-secondary); transition: color 0.2s; }
+.qc-ico svg { width: 17px; height: 17px; }
+.qc-label { flex: 1; min-width: 0; }
+
+.quick-cmd:hover {
+  border-color: var(--accent-active);
+  background: var(--bg-tertiary);
+}
+.quick-cmd:hover .qc-ico { color: var(--accent-active); }
+
+/* Personal dashboard landing page */
+.welcome-greeting {
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: center;
+  margin-top: -4px;
+}
+.welcome-greeting .welcome-name { color: var(--accent-claude); }
+
+.welcome-empty {
+  max-width: 500px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+.welcome-empty.hidden { display: none; }
+.welcome-empty b { color: var(--text-primary); }
+
+.welcome-banner {
+  max-width: 500px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-active);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-secondary);
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+.welcome-banner.hidden { display: none; }
+.welcome-banner b { color: var(--text-primary); font-weight: 600; }
+.welcome-banner.danger { border-left-color: var(--danger); }
+.welcome-banner .wb-icon { flex-shrink: 0; }
+
+.welcome-section {
+  max-width: 500px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.welcome-section.hidden { display: none; }
+.welcome-section-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+  margin: 4px 0 0;
+}
+
+.welcome-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.welcome-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+  min-width: 0;
+}
+.welcome-card:hover {
+  border-color: var(--accent-active);
+  background: var(--bg-tertiary);
+}
+.welcome-card .wc-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+/* Use a small, muted favorite star as a pin so repeated stars look less like bullets. */
+.welcome-card .wc-title .wc-fav { color: var(--favorite); flex-shrink: 0; display: inline-flex; opacity: 0.8; }
+.welcome-card .wc-title .wc-fav svg { width: 0.8em; height: 0.8em; }
+
+/* Distinguish light-mode home cards with an inset surface brighter than the shell. */
+[data-theme="light"] .welcome-banner,
+[data-theme="light"] .welcome-card,
+[data-theme="light"] .quick-cmd {
+  background: var(--bg-inset);
+}
+[data-theme="light"] .welcome-card:hover,
+[data-theme="light"] .quick-cmd:hover {
+  background: color-mix(in srgb, var(--action) 6%, var(--bg-inset));
+}
+
+.welcome-card .wc-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.welcome-card .wc-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+}
+.welcome-card .wc-badge.busy {
+  color: var(--accent-active);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 0.64rem;
+}
+
+.welcome-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+}
+.welcome-footnote .welcome-stat { font-variant-numeric: tabular-nums; }
+.welcome-footnote .welcome-hint { opacity: 0.85; }
+
+/* _renderAll reveals the resume section and banners together via .is-revealed
+   after all four socket responses arrive. Fade in only these sections. Greetings
+   and quick start appear immediately. Skip the transition for reduced motion. */
+#welcome-continue,
+#welcome-banner {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.34s ease, transform 0.34s ease;
+}
+.welcome-screen.is-revealed #welcome-continue,
+.welcome-screen.is-revealed #welcome-banner {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #welcome-continue,
+  #welcome-banner { transition: none; transform: none; }
+}
+
+/* Removed .convo-bar after moving session files into the header library’s session scope. */
+

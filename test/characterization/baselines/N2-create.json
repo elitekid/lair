@@ -1,0 +1,54 @@
+{
+  "steps": [
+    {
+      "step": "note-save-new",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "첫 메모 제목\n둘째 줄 본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "첫 메모 제목",
+          "body": "첫 메모 제목\n둘째 줄 본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 15
+        }
+      }
+    },
+    {
+      "step": "notes-list",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "title": "첫 메모 제목",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 15
+          }
+        ]
+      }
+    }
+  ],
+  "rows": {
+    "notes": [
+      {
+        "id": "<id-1>",
+        "title": "첫 메모 제목",
+        "body": "첫 메모 제목\n둘째 줄 본문",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ]
+  }
+}

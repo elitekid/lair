@@ -1,0 +1,320 @@
+// 0 OK, 1 case mismatch, 2 replacement, 3 out of bounds.
+pub struct FolderCheck { root: String, canonical: String, path: String, linked: bool, boundary: bool, platform: i64 }
+pub fn folder_check(a: FolderCheck) -> i64 ! fs, alloc {
+  if a.linked { return 2; }
+  let result: i64 = compare_paths(a.canonical,a.path,a.platform);
+  if result == 0 && a.boundary && !within_path(a.root,a.canonical,true,a.platform) { return 3; }
+  return result;
+}
+fn target_absolute(p: str, platform: i64) -> bool {
+  let win: bool = platform == 2;
+  return (len(p) > 0 && path_sep(p[0],win)) || (win && len(p) >= 3 && drive_letter(p[0]) && p[1] == 58 && path_sep(p[2],true));
+}
+fn target_clean(p: str) -> bool {
+  for i in 0..len(p) { if p[i] == 0 { return false; } }
+  return true;
+}
+pub fn attachment_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc {
+  if !target_absolute(path,platform) { return 2; }
+  if within_path(root,path,true,platform) { return 0; }
+  return 1;
+}
+
+// Send the common prefix once. A positive at is the failing component index from path_state.
+pub struct PiecePlan { valid: bool, prefix: [u8], ends: Vec<f64> }
+fn no_plan() -> PiecePlan ! alloc {
+  return PiecePlan { valid: false, prefix: no_bytes(), ends: vec_new::<f64>() };
+}
+pub struct PieceRequest { path: String, below: String, platform: i64, absolute: bool, at: i64 }
+pub fn piece_plan(a: PieceRequest) -> PiecePlan ! fs, alloc {
+  let platform: i64 = a.platform;
+  let path: ref str = a.path;
+  let below: ref str = a.below;
+  if a.at == 0 {
+    if a.absolute && (!target_absolute(path,platform) || !target_clean(path)) { return no_plan(); }
+    if !within_path(below,path,true,platform) { return no_plan(); }
+  }
+  let win: bool = platform == 2;
+  let p: ref [u8] = str_bytes(path);
+  let root: i64 = path_root(p,win);
+  let mut buf: [u8] = owned(subview(p,0,root));
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut first: i64 = 0;
+  for i in root..len(p) {
+    if path_sep(p[i],win) { continue; }
+    if len(buf) >= MAX_LEN-1 { return no_plan(); }
+    if (i == root || path_sep(p[i-1],win)) && len(buf) > 0 && !path_sep(buf[len(buf)-1],win) {
+      if win { arr_push(inout buf,92); } else { arr_push(inout buf,47); }
+    }
+    arr_push(inout buf,p[i]);
+    if i+1 == len(p) || path_sep(p[i+1],win) {
+      if len(ends) >= MAX_LEN { return no_plan(); }
+      ends = vec_push::<i64>(move ends,len(buf));
+      if first == 0 && len(below) > 0 && (platform == 1 || (win && len(buf) <= len(below)+6) || len(buf) == len(below)) {
+        let candidate: String = lossy(buf);
+        if compare_paths(candidate,below,platform) == 0 { first = len(ends); }
+      }
+    }
+  }
+  if first < 0 || first > len(ends) { return no_plan(); }
+  let mut offsets: Vec<f64> = vec_new::<f64>();
+  for k in first..len(ends) {
+    if a.at != 0 && a.at != k-first+1 { continue; }
+    if len(offsets) >= MAX_LEN { return no_plan(); }
+    offsets = vec_push::<f64>(move offsets,f64(vec_get::<i64>(ends,k)));
+  }
+  return PiecePlan { valid: true, prefix: move buf, ends: move offsets };
+}
+
+fn scope_key(path: str, platform: i64) -> String ! fs, alloc {
+  let Some(key) = inside_key(path,platform) else { return string_new(); };
+  return move key;
+}
+// 1 previous location, 2 new location, 3 first Git source at the previous location.
+pub struct ScopePaths { old_root: String, new_root: String, paths: Vec<String>, kinds: [u8], platform: i64 }
+pub fn scope_flags(a: ScopePaths) -> [u8] ! fs, alloc {
+  let p: i64 = a.platform;
+  let old: String = scope_key(a.old_root,p);
+  let dest: String = scope_key(a.new_root,p);
+  let mut flags: [u8] = no_bytes();
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(a.paths) {
+    if i >= len(a.kinds) || len(flags) >= MAX_LEN { break; }
+    let path: ref str = vec_get::<String>(a.paths,i);
+    let key: String = scope_key(path,p);
+    let mut flag: i64 = 0;
+    if len(old) > 0 && within_key(old,key,true,p) {
+      flag = 1;
+      if a.kinds[i] == 3 {
+        if let Some(form) = path_form(path,p) {
+          match map_get::<String,bool>(seen,form) {
+            Some(hit) => {}
+            None => {
+              if len(seen) < MAX_LEN {
+                seen = map_insert::<String,bool>(move seen,move form,true);
+                flag = 3;
+              }
+            }
+          }
+        }
+      }
+    } else if a.kinds[i] == 2 && len(dest) > 0 && within_key(dest,key,true,p) { flag = 2; }
+    arr_push(inout flags,flag);
+  }
+  return move flags;
+}
+
+// Accept project/loose only from resolvedTarget. Fall through to the next kind for an invalid transferPackage.
+// Match the input bits in file-targets.ts routeOf. The low four bits encode the kind. The next four indicate
+// valid attachment index, turn required, open denied and delegation. Higher bits encode context (1 no conversation, 2 invalid index, 3 copy, 4 neutral).
+pub fn target_route(flags: i64, path: str, platform: i64) -> i64 {
+  let session_ok: bool = (flags & 131072) != 0;
+  let turn_ok: bool = (flags & 262144) != 0;
+  let id: bool = (flags & 524288) != 0;
+  let package_ok: bool = (flags & 1048576) != 0;
+  let mut kind: i64 = 0;
+  if (flags & 1) != 0 {
+    if (flags & 2) != 0 && (flags & 4) != 0 { kind = 1; }
+    else if (flags & 2) != 0 && (flags & 8) != 0 {
+      kind = if session_ok && id { 2 } else { 12 };
+    } else if package_ok { kind = 3; }
+    else if (flags & 16) != 0 {
+      kind = if target_absolute(path,platform) && !too_long(path,32768) && target_clean(path) { 4 } else { 11 };
+    } else if !session_ok || ((flags & 32) != 0 && !turn_ok) { kind = 12; }
+    else if (flags & 64) != 0 { kind = 5; }
+    else if (flags & 128) != 0 { kind = 6; }
+    else if (flags & 256) != 0 { kind = 7; }
+    else if (flags & 512) != 0 { kind = 8; }
+    else { kind = 9; }
+  }
+  let delegated: bool = (flags & 512) != 0 && (flags & 1024) != 0;
+  let mut result_flags: i64 = kind;
+  if id { result_flags = result_flags | 16; }
+  if (flags & 32) != 0 && !delegated { result_flags = result_flags | 32; }
+  if (kind == 7 || kind == 8) && (flags & 6144) == 0 { result_flags = result_flags | 64; }
+  if delegated { result_flags = result_flags | 128; }
+  if (flags & 8192) == 0 {
+    if (flags & 16384) == 0 || (flags & 32) != 0 || kind != 5 { return result_flags | 256; }
+    if !id { return result_flags | 512; }
+    return result_flags | 768;
+  }
+  if kind == 5 && attachment_base((flags & 65536) != 0,(flags & 32768) != 0) == 2 {
+    return result_flags | 1024;
+  }
+  return result_flags;
+}
+
+pub fn target_result_absolute(path: str, platform: i64) -> bool {
+  return target_absolute(path,platform);
+}
+
+pub struct TargetMedia { image: bool, named: bool, svg: bool, bytes: bool, requested: bool, name: String, preview: bool }
+pub struct MediaPlan { reject: bool, by_name: bool, candidate: bool, read_bytes: bool, explicit: bool }
+pub fn target_media(a: TargetMedia) -> MediaPlan ! alloc {
+  let mut named: bool = false;
+  let name: ref str = a.name;
+  if !a.svg && a.named && len(name) >= 4 {
+    let suffix: ref str = path_view(name,len(name)-4,len(name));
+    named = string_eq(suffix.to_lowercase(),".svg");
+  }
+  let candidate: bool = a.svg || named;
+  return MediaPlan { reject: a.image && !a.preview, by_name: named, candidate: candidate,
+    read_bytes: if candidate { a.requested } else { a.bytes || a.requested }, explicit: !candidate && a.requested };
+}
+
+pub struct MoveTarget { real: String, given: String, original: String, canonical: String, others: Vec<String>, platform: i64 }
+pub fn move_target(a: MoveTarget) -> i64 ! fs, alloc {
+  let p: i64 = a.platform;
+  if compare_paths(a.real,a.given,p) != 0 { return 1; }
+  if compare_paths(a.original,a.canonical,p) == 0 { return 2; }
+  for i in 0..len(a.others) {
+    if compare_paths(vec_get::<String>(a.others,i),a.canonical,p) == 0 { return 3; }
+  }
+  if within_path(a.original,a.canonical,true,p) || within_path(a.canonical,a.original,true,p) { return 4; }
+  return 0;
+}
+
+pub struct FolderBatch { roots: Vec<String>, paths: Vec<String>, strict: bool, platform: i64 }
+pub fn folder_batch(a: FolderBatch) -> [u8] ! fs, alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  for i in 0..len(a.roots) {
+    if len(keys) >= MAX_LEN { break; }
+    if let Some(key) = inside_key(vec_get::<String>(a.roots,i),a.platform) {
+      keys = vec_push::<String>(move keys,move key);
+    }
+  }
+  let mut flags: [u8] = no_bytes();
+  for i in 0..len(a.paths) {
+    if len(flags) >= MAX_LEN { break; }
+    let mut found: i64 = 0;
+    if let Some(key) = inside_key(vec_get::<String>(a.paths,i),a.platform) {
+      for j in 0..len(keys) invariant 0 <= found && found <= 1 {
+        if within_key(vec_get::<String>(keys,j),key,!a.strict,a.platform) { found = 1; break; }
+      }
+    }
+    arr_push(inout flags,found);
+  }
+  return move flags;
+}
+
+// Preserve order and treat incomparable device paths as distinct.
+pub fn distinct_folders(a: PathsAsk) -> [u8] ! alloc {
+  let mut flags: [u8] = no_bytes();
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  for i in 0..len(a.paths) {
+    if len(flags) >= MAX_LEN { break; }
+    let mut keep: i64 = 1;
+    if let Some(form) = path_form(vec_get::<String>(a.paths,i),a.platform) {
+      match map_get::<String,bool>(seen,form) {
+        Some(hit) => { keep = 0; }
+        None => {
+          if len(seen) < MAX_LEN { seen = map_insert::<String,bool>(move seen,move form,true); }
+        }
+      }
+    }
+    arr_push(inout flags,keep);
+  }
+  return move flags;
+}
+
+const SAVE_LIMIT: i64 = 180;
+
+fn save_forbidden(c: i64) -> bool {
+  return c < 32 || c == 127 || c == 60 || c == 62 || c == 58 || c == 34
+    || c == 47 || c == 92 || c == 124 || c == 63 || c == 42;
+}
+
+fn save_tail(c: i64) -> bool { return c == 46 || c == 32; }
+
+fn save_reserved(name: [u8]) -> bool {
+  if len(name) < 3 { return false; }
+  let a: i64 = name[0] | 32;
+  let b: i64 = name[1] | 32;
+  let c: i64 = name[2] | 32;
+  if len(name) == 3 || name[3] == 46 {
+    return (a == 99 && b == 111 && c == 110) || (a == 112 && b == 114 && c == 110)
+      || (a == 97 && b == 117 && c == 120) || (a == 110 && b == 117 && c == 108);
+  }
+  return name[3] >= 49 && name[3] <= 57 && (len(name) == 4 || name[4] == 46)
+    && ((a == 99 && b == 111 && c == 109) || (a == 108 && b == 112 && c == 116));
+}
+
+fn save_name_valid(name: str) -> bool {
+  if len(name) == 0 || len(name) > SAVE_LIMIT || save_tail(name[len(name)-1]) { return false; }
+  for i in 0..len(name) {
+    if save_forbidden(name[i]) { return false; }
+  }
+  return !save_reserved(str_bytes(name));
+}
+
+pub fn safe_name(name: str) -> String ! alloc {
+  let win: bool = is_windows();
+  let start: i64 = if win && len(name) >= 2 && drive_letter(name[0]) && name[1] == 58 { 2 } else { 0 };
+  // Reserve the first slot for a reserved-name prefix. Discard the previous component only when the next starts.
+  let mut buf: [u8] = alloc(SAVE_LIMIT+1,95);
+  let mut next: i64 = 1;
+  let mut end: i64 = 1;
+  let mut separated: bool = false;
+  for i in start..len(name) invariant len(buf) == SAVE_LIMIT+1 && 1 <= next && next <= len(buf) && 1 <= end && end <= next {
+    let c: i64 = name[i];
+    if path_sep(c,win) { separated = true; continue; }
+    if separated { next = 1; end = 1; separated = false; }
+    if next < len(buf) {
+      buf[next] = if save_forbidden(c) { 95 } else { c };
+      next = next+1;
+    }
+    // If characters follow the limit, dots and spaces within it are nonterminal.
+    if !save_tail(c) { end = next; }
+  }
+  if end == 1 { return string_from("attachment"); }
+  let first: i64 = if save_reserved(subview(buf,1,end)) { 0 } else { 1 };
+  let part: ref [u8] = subview(buf,first,minimum(end,first+SAVE_LIMIT));
+  return lossy(subview(part,0,w_cut(part)));
+}
+
+pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc {
+  if !target_absolute(path,platform) || too_long(path,limit) || !target_clean(path) || !save_name_valid(name) { return false; }
+  // On Windows, windows_form can reject even identical path strings.
+  if platform != 2 && string_eq(path,normalized) && string_eq(path,joined) { return true; }
+  let Some(key) = path_form(path,platform) else { return false; };
+  let Some(normal) = path_form(normalized,platform) else { return false; };
+  if !string_eq(key,normal) { return false; }
+  let Some(full) = path_form(joined,platform) else { return false; };
+  return string_eq(key,full);
+}
+
+pub fn image_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc {
+  if compare_paths(root,path,platform) == 0 { return 2; }
+  if within_path(root,path,true,platform) { return 0; }
+  return 1;
+}
+
+pub fn reply_base(relative: str, platform: i64) -> bool {
+  if target_absolute(relative,platform) { return false; }
+  return !(len(relative) >= 2 && relative[0] == 46 && relative[1] == 46 && (len(relative) == 2 || path_sep(relative[2],true)));
+}
+
+pub fn image_remap(root: str, project: str, path: str, platform: i64) -> bool ! fs, alloc {
+  let Some(key) = inside_key(path,platform) else { return false; };
+  if let Some(actual) = inside_key(root,platform) {
+    if within_key(actual,key,true,platform) { return false; }
+  }
+  let Some(given) = inside_key(project,platform) else { return false; };
+  return within_key(given,key,true,platform);
+}
+
+pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc {
+  if len(backup) < 6 || len(backup) > 14 || !backup.starts_with("file-") { return false; }
+  for i in 5..len(backup) { if backup[i] < 48 || backup[i] > 57 { return false; } }
+  return target_absolute(path,platform) && within_path(root,path,false,platform);
+}
+
+pub fn attachment_base(workspace: bool, neutral: bool) -> i64 {
+  if workspace { return 1; }
+  if neutral { return 2; }
+  return 0;
+}
+
+pub fn reply_source(source: str, requested: str, platform: i64) -> bool {
+  return target_absolute(source,platform) && string_eq(source,requested);
+}

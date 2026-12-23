@@ -1,0 +1,10 @@
+/* Simple card view uses plain text without pills and only Lair design tokens. */
+.lair-result-card .rc-simple-state {
+  margin: 0 0 6px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.lair-result-card :is(.rc-simple-state, .rc-state).is-warned { color: var(--warn); }

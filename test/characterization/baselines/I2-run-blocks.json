@@ -1,0 +1,613 @@
+{
+  "steps": [
+    {
+      "step": "global-before-workspace",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": false,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "state-normal",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "sessionLockReason": null,
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": null,
+          "lockedReasonI18n": null
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "state-retired",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "sessionLockReason": null,
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": null,
+          "lockedReasonI18n": null
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "send-retired",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-2>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "Gemini CLI 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Gemini CLI"
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "state-unknown-engine",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-4>"
+      },
+      "response": {
+        "sessionLockReason": "이 앱 버전이 모르는 엔진의 대화라 보낼 수 없어. 앱을 업데이트해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "이 앱 버전이 모르는 엔진의 대화라 보낼 수 없어. 앱을 업데이트해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.engineUnknown"
+          }
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "send-unknown-engine",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-4>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "이 앱 버전이 모르는 엔진의 대화라 보낼 수 없어. 앱을 업데이트해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireWork.lock.engineUnknown"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "state-unknown-result",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-5>"
+      },
+      "response": {
+        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.resultUnknown"
+          }
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "send-unknown-result",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-5>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "state-resolved",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-6>"
+      },
+      "response": {
+        "sessionLockReason": null,
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": null,
+          "lockedReasonI18n": null
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "state-retired-unknown",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-7>"
+      },
+      "response": {
+        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.resultUnknown"
+          }
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "send-retired-unknown",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-7>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "Gemini CLI 엔진은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.engineHidden",
+          "args": {
+            "engine": "Gemini CLI"
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "state-folder-gone",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-8>"
+      },
+      "response": {
+        "sessionLockReason": "이 대화의 작업 폴더를 찾을 수 없어(<root>/work/gone). 지워졌거나 옮겨졌거나 이름이 바뀌었을 수 있고, 외장 디스크라면 연결이 끊겼을 수 있어. 폴더를 같은 경로에 되돌린 뒤 목록에서 이 대화를 다시 누르면 이어서 보낼 수 있어. 입력칸 위 '다른 폴더로 옮기기'로 앱 작업 폴더나 등록한 프로젝트 안의 다른 폴더에 옮겨 이어 갈 수도 있어. 기록은 그대로 남아 있어.",
+        "sessionRelocatable": true,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "이 대화의 작업 폴더를 찾을 수 없어(<root>/work/gone). 지워졌거나 옮겨졌거나 이름이 바뀌었을 수 있고, 외장 디스크라면 연결이 끊겼을 수 있어. 폴더를 같은 경로에 되돌린 뒤 목록에서 이 대화를 다시 누르면 이어서 보낼 수 있어. 입력칸 위 '다른 폴더로 옮기기'로 앱 작업 폴더나 등록한 프로젝트 안의 다른 폴더에 옮겨 이어 갈 수도 있어. 기록은 그대로 남아 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.folder.missing",
+            "args": {
+              "path": "<root>/work/gone"
+            }
+          }
+        },
+        "workspace": {
+          "restartRequired": false,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": false
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "send-folder-gone",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-8>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
+        "code": null,
+        "i18n": {
+          "key": "wireEngine.blocked.notSent",
+          "args": {
+            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
+            "detailEn": "The executable path set by the environment variable can't be used."
+          }
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "global-restart-required",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-normal",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-retired",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-2>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-send-retired",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-2>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.workspaceRestartRun"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "restart-required-unknown-engine",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-4>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-send-unknown-engine",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-4>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.workspaceRestartRun"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "restart-required-unknown-result",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-5>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-send-unknown-result",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-5>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.workspaceRestartRun"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "restart-required-resolved",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-6>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-retired-unknown",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-7>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-send-retired-unknown",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-7>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.workspaceRestartRun"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "restart-required-folder-gone",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-8>"
+      },
+      "response": {
+        "sessionLockReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+        "sessionRelocatable": false,
+        "steerable": false,
+        "summary": {
+          "lockedReason": "작업 폴더 변경을 적용하려면 앱을 다시 시작해 줘.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.restartRequired"
+          }
+        },
+        "workspace": {
+          "restartRequired": true,
+          "problem": null,
+          "hasPath": true,
+          "hasPendingPath": true
+        },
+        "storage": {
+          "error": "",
+          "pendingResults": 0
+        }
+      }
+    },
+    {
+      "step": "restart-required-send-folder-gone",
+      "request": {
+        "kind": "send",
+        "sessionId": "<id-8>",
+        "requestId": "<id-3>",
+        "text": "차단 확인"
+      },
+      "response": {
+        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
+        "code": null,
+        "i18n": {
+          "key": "wireRequests.service.workspaceRestartRun"
+        },
+        "rejectedSend": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,1413 @@
+// Synchronous filesystem primitives run only inside the native file job.
+// Identity is the full device/inode pair, never rounded through a JS number.
+trusted rust struct Meta { kind: i64, size: i64, time: f64, id: String } = "::pruv_str::io::Meta";
+trusted rust fn stat(path: str) -> Option<Meta> ! fs, alloc ensures true = "::pruv_str::io::stat";
+trusted rust fn entries(path: str, inout err: i64) -> Vec<String> ! fs, alloc ensures true = "::pruv_str::io::entries";
+trusted rust fn canonical(path: str) -> String ! fs, alloc ensures true = "::pruv_str::io::canonical";
+trusted rust fn windows() -> bool ensures true = "::pruv_str::io::windows";
+trusted rust fn join(a: str, b: str) -> String ! alloc ensures true = "::pruv_str::io::join";
+trusted rust fn under_home(a: str, b: str) -> bool ensures true = "::pruv_str::io::under_home";
+// The job holds at most one input and one output file. close() drops both.
+trusted rust fn open_input(path: str) -> Option<Meta> ! fs, alloc ensures true = "::pruv_str::io::open_input";
+trusted rust fn create(path: str) -> bool ! fs ensures true = "::pruv_str::io::create";
+trusted rust fn close() -> () ! fs ensures true = "::pruv_str::io::close";
+trusted rust fn buffer(n: i64) -> bool ! fs ensures true = "::pruv_str::io::buffer";
+trusted rust fn fill(at: i64, from: i64, n: i64) -> bool ! fs ensures true = "::pruv_str::io::fill";
+trusted rust fn pump() -> i64 ! fs ensures true = "::pruv_str::io::pump";
+trusted rust fn take_input() -> Option<[u8]> ! fs, alloc ensures true = "::pruv_str::io::take_input";
+trusted rust fn mkdir(path: str, parents: bool) -> bool ! fs ensures true = "::pruv_str::io::mkdir";
+trusted rust fn move_path(a: str, b: str) -> i64 ! fs ensures true = "::pruv_str::io::move_path";
+trusted rust fn remove_tree(path: str) -> bool ! fs ensures true = "::pruv_str::io::remove_tree";
+trusted rust fn cancelled() -> bool ! fs ensures true = "::pruv_str::io::cancelled";
+trusted rust fn alive(n: i64) -> bool ! fs ensures true = "::pruv_str::io::alive";
+
+const SUMMARY_MAX: i64 = 64 * 1024;
+
+pub struct Listing {
+  thread: String, title: String, updated: String, path: String,
+  entry: String, size: i64, messages: f64, open: bool
+}
+pub struct Output {
+  head: crate::window::Edge, sample: String, mtime: f64,
+  error: String, list: Vec<Listing>, title: String, model: String,
+  path: String, identity: String, size: i64, skipped: i64, omitted: bool,
+  // The caller must take back path and identity to undo this job, even when aborted.
+  owned: bool,
+  // Set only when this job read a conversation for the parser.
+  engine: String
+}
+
+fn empty(code: str) -> Output ! alloc ensures len(result.list) == 0 {
+  let head: crate::window::Edge = crate::window::Edge {
+    cwd: string_new(), has_cwd: false, entry: string_new(), has_entry: false, title: string_new(), at: string_new()
+  };
+  return Output { head: move head, sample: string_new(), mtime: 0.0, error: string_from(code), list: vec_new::<Listing>(), title: string_new(),
+    model: string_new(), path: string_new(), identity: string_new(), size: -1, skipped: 0, omitted: false, owned: false, engine: string_new() };
+}
+
+// Windows canonical paths carry a verbatim prefix. Drop it where a plain form exists.
+fn real(path: str) -> String ! fs, alloc {
+  let full: String = canonical(path);
+  if !windows() || !full.starts_with("\\\\?\\") { return move full; }
+  if full.starts_with("\\\\?\\UNC\\") && len(full) >= 8 && is_char_boundary(full,8) {
+    let rest: ref str = subview(full,8,len(full));
+    return string_push_str(string_from("\\\\"),rest);
+  }
+  if len(full) > 5 && full[5] == 58 && is_char_boundary(full,4) {
+    let rest: ref str = subview(full,4,len(full));
+    return string_from(rest);
+  }
+  return move full;
+}
+
+// Only the regular file whose identity was checked before may be read. -1 refuses it.
+fn opened(path: str, id: str) -> i64 ! fs, alloc
+  ensures -1 <= result
+{
+  if cancelled() { return -1; }
+  let Some(m) = open_input(path) else { return -1; };
+  if m.kind != 1 || m.size < 0 || !string_eq(m.id, id) { close(); return -1; }
+  return m.size;
+}
+
+// Reads the first head and last tail bytes, or the whole file when both cover it.
+// 1 is loaded, 2 is over the head limit when the caller needs the whole file.
+fn load(path: str, id: str, head: i64, tail: i64, whole: bool) -> i64 ! fs, alloc {
+  if head < 0 || tail < 0 || head > 1000000000 || tail > 1000000000 { return 0; }
+  let size: i64 = opened(path, id);
+  if size < 0 { return 0; }
+  if whole && size > head { close(); return 2; }
+  let n: i64 = if size < head+tail { size } else { head+tail };
+  let mut ok: bool = buffer(n);
+  let mut at: i64 = 0;
+  while ok && at < n
+    invariant 0 <= at && at <= n && n <= size && (n == size || n == head+tail)
+    decreases if ok { n-at+1 } else { 0 }
+  {
+    let front: bool = n < size && at < head;
+    let end: i64 = if front { head } else { n };
+    let next: i64 = if end-at > 262144 { at+262144 } else { end };
+    let from: i64 = if n < size && !front { size-n+at } else { at };
+    if cancelled() || !fill(at, from, next-at) { ok = false; }
+    else { at = next; }
+  }
+  close();
+  if ok { return 1; }
+  return 0;
+}
+
+fn read(path: str, id: str, head: i64, tail: i64) -> Option<[u8]> ! fs, alloc {
+  if load(path, id, head, tail, false) != 1 { return None; }
+  return take_input();
+}
+
+// Leaves the bytes in the job for the parser.
+fn transfer(path: str, id: str, tail: i64) -> bool ! fs, alloc {
+  return load(path, id, 0, tail, false) == 1;
+}
+
+fn stream_copy(a: str, b: str, id: str) -> bool ! fs, alloc {
+  if opened(a, id) < 0 { return false; }
+  let mut n: i64 = if create(b) { 1 } else { -1 };
+  for step in 0..9223372036854775807 {
+    if n <= 0 { break; }
+    n = if cancelled() { -1 } else { pump() };
+  }
+  close();
+  return n == 0;
+}
+
+// Never replaces anything. 4 means the target is taken.
+fn rename(a: str, b: str) -> i64 ! fs, alloc {
+  let Some(m) = stat(b) else { return 4; };
+  if m.kind > 0 { return 4; }
+  return move_path(a, b);
+}
+
+fn remove(path: str, id: str) -> bool ! fs, alloc {
+  let Some(m) = stat(path) else { return false; };
+  return m.kind == 2 && string_eq(m.id, id) && remove_tree(path);
+}
+
+fn dir(path: str) -> bool ! fs, alloc {
+  let Some(m) = stat(path) else { return false; };
+  return m.kind == 2;
+}
+
+fn checked(home: str, path: str) -> Option<Meta> ! fs, alloc {
+  let Some(m) = stat(path) else { return None; };
+  if m.kind != 1 || m.size < 0 || len(m.id) == 0 { return None; }
+  let actual: String = real(path);
+  if len(home) == 0 || len(actual) == 0 || !inside(home, actual) { return None; }
+  return Some(move m);
+}
+
+fn small(home: str, path: str, limit: i64) -> Option<[u8]> ! fs, alloc {
+  let Some(m) = checked(home, path) else { return None; };
+  if m.size > limit || limit < 0 || limit >= 1000000000 { return None; }
+  let Some(b) = read(path, m.id, limit + 1, 0) else { return None; };
+  if len(b) > limit { return None; }
+  return Some(move b);
+}
+
+fn plain(s: str) -> bool {
+  if len(s) == 0 || s == "." || s == ".." { return false; }
+  for i in 0..len(s) { if s[i] == 0 || s[i] == 47 || s[i] == 92 { return false; } }
+  return true;
+}
+
+fn projects(home: str, name: str, qwen: bool, prefix: i64) -> Vec<String> ! fs, alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  if !plain(name) { return move dirs; }
+  let root: String = join(home, "projects");
+  if !dir(root) { return move dirs; }
+  let exact: String = join(root, name);
+  if qwen {
+    let chats: String = join(exact, "chats");
+    if dir(exact) && dir(chats) { dirs = vec_push::<String>(move dirs, move chats); }
+    return move dirs;
+  }
+  if crate::data::units(name) <= prefix && dir(exact) { return vec_push::<String>(move dirs, move exact); }
+  let mut err: i64 = 0;
+  let names: Vec<String> = entries(root, inout err);
+  if err != 0 { return move dirs; }
+  let part: String = crate::data::short(name, prefix);
+  let start: String = key(part);
+  for i in 0..len(names)
+    invariant len(dirs) <= i
+  {
+    if cancelled() { break; }
+    let s: ref str = vec_get::<String>(names, i);
+    if !plain(s) { continue; }
+    let k: String = key(s);
+    if k.starts_with(start) {
+      let path: String = join(root, s);
+      if dir(path) { dirs = vec_push::<String>(move dirs, move path); }
+    }
+  }
+  return move dirs;
+}
+
+struct File { path: String, thread: String, time: f64, size: i64, id: String }
+fn newest(a: File, b: File) -> i64 {
+  if a.time > b.time { return -1; }
+  if a.time < b.time { return 1; }
+  return 0;
+}
+
+fn jsonl_id(s: str) -> String ! alloc {
+  if len(s) < 7 || !s.ends_with(".jsonl") { return string_new(); }
+  return string_from(subview(s, 0, len(s) - 6));
+}
+
+fn is_json(s: str) -> bool { return s.ends_with(".json"); }
+// Sort before reading any preview. Claude examines one batch. Qwen skips
+// empty conversations and keeps looking until it fills the list.
+fn candidates(home: str, dirs: Vec<String>) -> Vec<File> ! fs, alloc {
+  let mut files: Vec<File> = vec_new::<File>();
+  for i in 0..len(dirs) {
+    let base: ref str = vec_get::<String>(dirs, i);
+    let mut err: i64 = 0;
+    let names: Vec<String> = entries(base, inout err);
+    if err != 0 { continue; }
+    for j in 0..len(names) {
+      if cancelled() { return move files; }
+      let s: ref str = vec_get::<String>(names, j);
+      let name: String = jsonl_id(s);
+      if !crate::data::valid(name) { continue; }
+      let path: String = join(base, s);
+      let Some(info) = checked(home, path) else { continue; };
+      if len(files) < 1099511627776 {
+        files = vec_push::<File>(move files, File {path: move path, thread: move name, time: info.time, size: info.size, id: string_from(info.id)});
+      }
+    }
+  }
+  vec_sort_by::<File>(inout files, newest);
+  return move files;
+}
+
+fn claude_active(home: str, root: str) -> HashSet<String> ! fs, alloc {
+  let mut active: HashSet<String> = set_new::<String>();
+  let folder: String = join(home, "sessions");
+  if !dir(folder) { return move active; }
+  let mut err: i64 = 0;
+  let names: Vec<String> = entries(folder, inout err);
+  if err != 0 { return move active; }
+  let mut seen: i64 = 0;
+  for i in 0..len(names)
+    invariant 0 <= seen && seen <= 200
+  {
+    if seen >= 200 || cancelled() { break; }
+    let name: ref str = vec_get::<String>(names, i);
+    if !is_json(name) { continue; }
+    seen = seen + 1;
+    let file: String = join(folder, name);
+    let Some(b) = small(root, file, 16384) else { continue; };
+    match crate::parse::parse_json(b) {
+      crate::json::JsonParse::Parsed(d) => {
+        let n: i64 = crate::data::num(d, crate::data::field(d, 0, "pid"), 0);
+        let id: String = crate::data::get(d, 0, "sessionId");
+        if n > 0 && n <= 2147483647 && len(id) > 0 && alive(n) && len(active) < 200 {
+          let added: bool = set_insert::<String>(inout active, id);
+        }
+      }
+      crate::json::JsonParse::Failed(e) => {}
+    }
+  }
+  return move active;
+}
+
+fn list_files(home: str, root: str, dirs: Vec<String>, folder: str, qwen: bool, span: i64, limit: i64, now: i64, open_ms: i64) -> Output ! fs, alloc
+  requires span > 1
+{
+  let files: Vec<File> = candidates(root, dirs);
+  let mut active: HashSet<String> = set_new::<String>();
+  if !qwen && len(files)>0 { active = claude_active(home, root); }
+  let mut out: Output = empty("");
+  let cwd: String = key(folder);
+  for i in 0..len(files)
+    invariant len(out.list) <= i
+  {
+    if cancelled() || len(out.list) >= limit || (!qwen && i >= limit) { break; }
+    let f: ref File = vec_get::<File>(files, i);
+    let Some(b) = read(f.path, f.id, span, span) else { continue; };
+    let Some(head) = crate::file_preview(b, qwen, span - 1) else { continue; };
+    if head.has_cwd && !string_eq(key(head.cwd), cwd) { continue; }
+    let mut updated: String = string_from(head.at);
+    if len(updated) == 0 && f.time >= -62167219200000.0 && f.time <= 253402300799999.0 { updated = crate::data::millis(i64(f.time)); }
+    let row: Listing = Listing {
+      thread: string_from(f.thread), title: string_from(head.title), updated: move updated, path: string_from(f.path),
+      entry: string_from(head.entry), size: f.size, messages: -1.0, open: if qwen { f64(now) - f.time < f64(open_ms) } else { set_contains::<String>(active, f.thread) }
+    };
+    out.list = vec_push::<Listing>(move out.list, move row);
+  }
+  return move out;
+}
+
+fn read_file_thread(root: str, dirs: Vec<String>, folder: str, thread: str, qwen: bool, span: i64, window: i64) -> Output ! fs, alloc
+  requires span > 1
+{
+  if len(thread) > 128 { return empty("not-found"); }
+  let name: String = string_push_str(string_from(thread), ".jsonl");
+  let cwd: String = key(folder);
+  for i in 0..len(dirs) {
+    if cancelled() { break; }
+    let base: ref str = vec_get::<String>(dirs, i);
+    let path: String = join(base, name);
+    let Some(m) = checked(root, path) else { continue; };
+    let Some(b) = read(path, m.id, span, 0) else { return empty("read-failed"); };
+    let head: crate::window::Edge = crate::window::edge(b, qwen, false, span - 1);
+    if head.has_cwd && !string_eq(key(head.cwd), cwd) { continue; }
+    if !transfer(path, m.id, window) { return empty("read-failed"); }
+    let mut out: Output = empty("");
+    if qwen { out.title = string_from(head.title); }
+    return move out;
+  }
+  return empty("not-found");
+}
+
+fn grok_active(home: str, root: str) -> HashSet<String> ! fs, alloc {
+  let mut active: HashSet<String> = set_new::<String>();
+  let path: String = join(home, "active_sessions.json");
+  let Some(b) = small(root, path, SUMMARY_MAX) else { return move active; };
+  match crate::parse::parse_json(b) {
+    crate::json::JsonParse::Failed(e) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      if crate::data::kind(d, 0) != 5 { return move active; }
+      let mut i: i64 = crate::data::first(d, 0);
+      while i >= 0
+        invariant -1 <= i && i < len(d.tape)/6
+        decreases if i < 0 { 0 } else { len(d.tape) - i }
+      {
+        let mut id: i64 = i;
+        if crate::data::kind(d, id) != 4 { id = crate::data::field(d, i, "id"); }
+        if crate::data::kind(d, id) != 4 { id = crate::data::field(d, i, "sessionId"); }
+        if crate::data::kind(d, id) != 4 { id = crate::data::field(d, i, "session_id"); }
+        let name: String = crate::data::text(d, id);
+        if len(name) > 0 && len(active) < 1099511627776 { let added: bool = set_insert::<String>(inout active, name); }
+        i = crate::data::next(d, i);
+      }
+    }
+  }
+  return move active;
+}
+fn pair(s: str, at: i64) -> i64
+  ensures -1<=result && result<=99
+{
+  if at<0 || at>len(s)-2 { return -1; }
+  let a: i64 = s[at];
+  let b: i64 = s[at+1];
+  if a<48 || a>57 || b<48 || b>57 { return -1; }
+  return (a-48)*10+b-48;
+}
+
+// Count from year zero (a leap year). 1970-01-01 is day 719528.
+fn epoch_day(y: i64, m: i64, d: i64) -> i64
+  requires 0<=y && y<=9999 && 1<=m && m<=12 && 1<=d && d<=31
+{
+  let leap: bool = y%4==0 && (y%100!=0 || y%400==0);
+  let mut last: i64 = 31;
+  if m==2 { last = if leap { 29 } else { 28 }; }
+  else if m==4 || m==6 || m==9 || m==11 { last = 30; }
+  if d>last { return -1000000; }
+  let years: i64 = 365*y+(y+3)/4-(y+99)/100+(y+399)/400;
+  let mut months: i64 = (367*m-362)/12;
+  if m>2 {
+    let correction: i64 = if leap { 1 } else { 2 };
+    months = months - correction;
+  }
+  return years+months+d-1-719528;
+}
+
+fn zone_minutes(s: str, at: i64) -> i64 {
+  if at<0 || at>=len(s) { return 1440; }
+  if at+1==len(s) && (s[at]==90 || s[at]==122) { return 0; }
+  if s[at]!=43 && s[at]!=45 { return 1440; }
+  if len(s)-at!=5 && (len(s)-at!=6 || s[at+3]!=58) { return 1440; }
+  let hour: i64 = pair(s,at+1);
+  let minute: i64 = pair(s,len(s)-2);
+  if hour<0 || hour>23 || minute<0 || minute>59 { return 1440; }
+  if s[at]==45 { return 0-hour*60-minute; }
+  return hour*60+minute;
+}
+
+fn zoned_time(s: str) -> String ! alloc {
+  if len(s)<17 || s[4]!=45 || s[7]!=45 || s[10]!=84 || s[13]!=58 { return string_new(); }
+  let century: i64 = pair(s,0);
+  let year: i64 = pair(s,2);
+  let month: i64 = pair(s,5);
+  let day: i64 = pair(s,8);
+  let hour: i64 = pair(s,11);
+  let minute: i64 = pair(s,14);
+  if century<0 || year<0 || month<1 || month>12 || day<1 || day>31 { return string_new(); }
+  if hour<0 || hour>23 || minute<0 || minute>59 { return string_new(); }
+  let days: i64 = epoch_day(century*100+year,month,day);
+  if days < -719528 || days>2932896 { return string_new(); }
+  let mut at: i64 = 16;
+  let mut second: i64 = 0;
+  let mut fraction: i64 = 0;
+  if s[16]==58 {
+    second = pair(s,17);
+    if second<0 || second>59 || len(s)<20 { return string_new(); }
+    at = 19;
+    if s[19]==46 {
+      at = 20;
+      while at<len(s) && s[at]>=48 && s[at]<=57
+        invariant 20<=at && at<=len(s)
+        invariant 0<=fraction && fraction<=999
+        invariant at>21 || fraction<=900
+        invariant at>22 || fraction<=990
+        decreases len(s)-at
+      {
+        let digit: i64 = s[at]-48;
+        if at==20 { fraction = digit*100; }
+        else if at==21 { fraction = fraction+digit*10; }
+        else if at==22 { fraction = fraction+digit; }
+        at = at+1;
+      }
+      if at==20 { return string_new(); }
+    }
+  }
+  let zone: i64 = zone_minutes(s,at);
+  if zone < -1439 || zone>1439 { return string_new(); }
+  let ms: i64 = days*86400000+(hour*60+minute-zone)*60000+second*1000+fraction;
+  if ms < -62167219200000 || ms>253402300799999 { return string_new(); }
+  return crate::data::millis(ms);
+}
+
+pub fn iso_of(value: str) -> String ! alloc {
+  if len(value)>=17 && value[4]==45 && value[7]==45 { return zoned_time(value); }
+  let s: ref str = crate::text::trim(value);
+  let Some(n) = str_parse_f64(s) else { return string_new(); };
+  let ms: f64 = if n<100000000000.0 { n*1000.0 } else { n };
+  if ms >= -62167219200000.0 && ms<=253402300799999.0 { return crate::data::millis(i64(ms)); }
+  return string_new();
+}
+
+fn grok_time(d: crate::json::JsonDocument, id: i64) -> String ! alloc
+  requires crate::json::doc_strings(d)
+{
+  if crate::data::kind(d,id)==4 {
+    let raw: String = crate::data::text(d,id);
+    return iso_of(raw);
+  }
+  return crate::data::iso(d,id);
+}
+
+fn count(d: crate::json::JsonDocument, id: i64) -> f64 ! alloc {
+  let n: crate::access::Number = crate::access::number(d, id);
+  if n.status == 0 {
+    let raw: ref [u8] = subview(d.source, n.start, n.end);
+    if utf8_valid(raw) {
+      let s: ref str = subview(d.source, n.start, n.end);
+      let Some(value) = str_parse_f64(s) else { return -1.0; };
+      return value;
+    }
+  }
+  return -1.0;
+}
+
+fn summary(root: str, base: str, cwd: str, thread: str, inout model: String) -> Option<Listing> ! fs, alloc {
+  let path: String = join(base, thread);
+  if !dir(path) { return None; }
+  let meta: String = join(path, "summary.json");
+  let Some(b) = small(root, meta, SUMMARY_MAX) else { return None; };
+  match crate::parse::parse_json(b) {
+    crate::json::JsonParse::Failed(e) => { return None; }
+    crate::json::JsonParse::Parsed(d) => {
+      let info: i64 = crate::data::field(d, 0, "info");
+      let folder: String = crate::data::get(d, info, "cwd");
+      if crate::data::kind(d, crate::data::field(d, info, "cwd")) != 4 || !crate::data::is(d, info, "id", thread) || !string_eq(key(folder), cwd) { return None; }
+      let mut name: String = crate::data::get(d, 0, "generated_title");
+      if crate::text::is_blank(name) { name = crate::data::get(d, 0, "session_summary"); }
+      let value: String = crate::data::get(d, 0, "current_model_id");
+      model = crate::data::owned(crate::text::trim(value));
+      return Some(Listing {
+        thread: string_from(thread), title: crate::data::line(name), updated: grok_time(d, crate::data::field(d, 0, "updated_at")),
+        path: move path, entry: string_new(), size: -1,
+        messages: count(d, crate::data::field(d, 0, "num_chat_messages")), open: false
+      });
+    }
+  }
+}
+
+// Total order for the sort: newest first, chats without a time last.
+fn updated_first(a: Listing, b: Listing) -> i64 {
+  let ea: bool = len(a.updated) == 0;
+  let eb: bool = len(b.updated) == 0;
+  if ea && eb { return 0; }
+  if ea { return 1; }
+  if eb { return -1; }
+  return str_cmp(b.updated, a.updated);
+}
+
+fn grok(home: str, root: str, base: str, folder: str, thread: str, listing: bool, limit: i64, window: i64) -> Output ! fs, alloc
+  requires limit >= 0
+{
+  let mut model: String = string_new();
+  let mut out: Output = empty("");
+  let cwd: String = key(folder);
+  if !listing {
+    let Some(row) = summary(root, base, cwd, thread, inout model) else { return empty("not-found"); };
+    let path: String = join(row.path, "chat_history.jsonl");
+    let Some(m) = checked(root, path) else { return empty("not-found"); };
+    if !transfer(path, m.id, window) { return empty("read-failed"); }
+    out.title = string_from(row.title);
+    out.model = move model;
+    return move out;
+  }
+  let mut err: i64 = 0;
+  let names: Vec<String> = entries(base, inout err);
+  let active: HashSet<String> = grok_active(home, root);
+  for i in 0..len(names)
+    invariant len(out.list) <= i
+  {
+    if cancelled() { break; }
+    let id: ref str = vec_get::<String>(names, i);
+    if !crate::data::valid(id) { continue; }
+    let Some(row) = summary(root, base, cwd, id, inout model) else { continue; };
+    let mut item: Listing = move row;
+    item.open = set_contains::<String>(active, item.thread);
+    out.list = vec_push::<Listing>(move out.list, move item);
+  }
+  vec_sort_by::<Listing>(inout out.list, updated_first);
+  if len(out.list) > limit { vec_truncate::<Listing>(inout out.list, limit); }
+  return move out;
+}
+
+fn allowed(name: str) -> bool {
+  return string_eq(name, "summary.json") || string_eq(name, "chat_history.jsonl")
+    || string_eq(name, "events.jsonl") || string_eq(name, "updates.jsonl")
+    || string_eq(name, "prompt_context.json") || string_eq(name, "resources_state.json")
+    || string_eq(name, "rewind_points.jsonl") || string_eq(name, "signals.json")
+    || string_eq(name, "usage.json") || string_eq(name, "system_prompt.txt")
+    || string_eq(name, "tool_definitions.json") || string_eq(name, "announcement_state.json")
+    || string_eq(name, "title_refresh_idx");
+}
+
+// Recheck ownership on commit and rollback, including after cancellation.
+fn stage(root: str, from: str, temp: str, target: str, owner: str) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let names: Vec<String> = entries(from, inout err);
+  if err != 0 { return -1; }
+  let mut skipped: i64 = 0;
+  for i in 0..len(names)
+    invariant 0 <= skipped && skipped <= i
+  {
+    if cancelled() { return -1; }
+    let name: ref str = vec_get::<String>(names, i);
+    if !allowed(name) { skipped = skipped + 1; continue; }
+    let src: String = join(from, name);
+    let Some(m) = checked(root, src) else { skipped = skipped + 1; continue; };
+    let dst: String = join(temp, name);
+    if !stream_copy(src, dst, m.id) { return -1; }
+  }
+  let Some(check) = stat(temp) else { return -1; };
+  if cancelled() || check.kind != 2 || !string_eq(check.id, owner) { return -1; }
+  let status: i64 = rename(temp, target);
+  if status == 4 { return -4; }
+  if status != 0 { return -1; }
+  return skipped;
+}
+
+fn copy_session(root: str, base: str, thread: str, dest: str, name: str, suffix: str) -> Output ! fs, alloc {
+  let from: String = join(base, thread);
+  if !dir(from) || !plain(suffix) || len(suffix) != 12 || len(thread) > 128 { return empty("not-found"); }
+  let sessions: String = join(dest, "sessions");
+  let parent: String = join(sessions, name);
+  let target: String = join(parent, thread);
+  let Some(m) = stat(target) else { return empty("read-failed"); };
+  if m.kind > 0 { return empty("grok-exists"); }
+  if m.kind < 0 || cancelled() || !mkdir(sessions, true) || !dir(sessions) || !mkdir(parent, true) || !dir(parent) {
+    return empty("read-failed");
+  }
+  let temp_name: String = string_push_str(string_push_str(string_from(thread), ".lair-import-"), suffix);
+  let temp: String = join(parent, temp_name);
+  if !mkdir(temp, false) { return empty("read-failed"); }
+  let Some(owned) = stat(temp) else { return empty("read-failed"); };
+  if owned.kind != 2 || len(owned.id) == 0 { return empty("read-failed"); }
+  let skipped: i64 = stage(root, from, temp, target, owned.id);
+  if skipped < 0 {
+    let cleaned: bool = remove(temp, owned.id);
+    if skipped == -4 { return empty("grok-exists"); }
+    return empty("read-failed");
+  }
+  let mut out: Output = empty("");
+  out.path = move target;
+  out.identity = string_from(owned.id);
+  out.owned = true;
+  out.skipped = skipped;
+  return move out;
+}
+
+fn undo(home: str, dest: str, name: str, thread: str, owner: str) -> Output ! fs, alloc {
+  let sessions: String = join(dest, "sessions");
+  let parent: String = join(sessions, name);
+  let target: String = join(parent, thread);
+  let Some(m) = stat(target) else { return empty("read-failed"); };
+  if m.kind == 0 { return empty(""); }
+  if m.kind != 2 || !dir(sessions) || !dir(parent) || (len(owner) > 0 && !string_eq(owner, m.id)) { return empty("read-failed"); }
+  let source: String = real(home);
+  let home_path: String = real(dest);
+  let parent_path: String = real(parent);
+  if len(home_path) == 0 || len(parent_path) == 0 || !inside(home_path, parent_path) { return empty("read-failed"); }
+  // Failed verification can only remove the same directory that stage just published.
+  if len(owner) > 0 {
+    if remove(target, owner) { return empty(""); }
+    return empty("read-failed");
+  }
+  if len(source) == 0 {
+    let Some(h) = stat(home) else { return empty("read-failed"); };
+    if h.kind != 0 { return empty("read-failed"); }
+  } else {
+    if string_eq(source, home_path) || string_eq(source, parent_path) || inside(source, home_path) || inside(source, parent_path) { return empty("read-failed"); }
+  }
+  if !remove(target, m.id) { return empty("read-failed"); }
+  return empty("");
+}
+
+// The host owns one read-only database and cursor for the duration of a job.
+trusted rust struct Row { id: String, directory: String, title: String, updated: f64, messages: i64 } = "::pruv_str::io::Row";
+trusted rust fn database(path: str) -> bool ! fs ensures true = "::pruv_str::io::database";
+// Binds the first texts of a and b, then limit at slot when slot is not zero.
+trusted rust fn query(sql: str, a: str, b: str, texts: i64, slot: i64, limit: i64, inout err: i64) -> Vec<Row> ! fs, alloc ensures true = "::pruv_str::io::query";
+trusted rust fn scan(id: str, folder: str, title: str, updated: f64) -> () ! fs ensures true = "::pruv_str::io::scan";
+
+fn column(table: str, name: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let rows: Vec<Row> = query("SELECT name,'','',0 FROM pragma_table_info(?) WHERE name=?", table, name, 2, 0, 0, inout err);
+  return err == 0 && len(rows) > 0;
+}
+
+fn session_query(listing: bool, by_id: bool, win: bool) -> String ! fs, alloc {
+  let mut sql: String = string_new();
+  if listing {
+    sql = string_from("SELECT picked.*,(SELECT COUNT(*) FROM message WHERE session_id=picked.id) FROM (");
+  }
+  sql = string_push_str(move sql, "SELECT s.id,s.directory,s.title,s.time_updated");
+  sql = string_push_str(move sql, " FROM session s WHERE s.parent_id IS NULL");
+  if column("session", "time_archived") { sql = string_push_str(move sql, " AND s.time_archived IS NULL"); }
+  sql = string_push_str(move sql, " AND EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id)");
+  if by_id { sql = string_push_str(move sql, " AND s.id=?"); }
+  if listing {
+    if win { sql = string_push_str(move sql, " AND REPLACE(s.directory,'/',char(92)) COLLATE NOCASE IN (?,?)"); }
+    else { sql = string_push_str(move sql, " AND s.directory IN (?,?)"); }
+    sql = string_push_str(move sql, " ORDER BY s.time_updated DESC LIMIT ?) picked ORDER BY picked.time_updated DESC");
+  }
+  return move sql;
+}
+
+fn default_title(s: str) -> bool { return s.starts_with("New session - ") || s.starts_with("Child session - "); }
+fn opencode(d: crate::json::JsonDocument, op: str, folder: str, thread: str, limit: i64) -> Output ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let listing: bool = string_eq(op, "list");
+  let by_id: bool = string_eq(op, "lookup");
+  if by_id && !crate::data::valid(thread) { return empty("not-found"); }
+  let home_dir: String = crate::data::get(d, 0, "home");
+  let raw: String = crate::data::get(d, 0, "db");
+  let given: ref str = crate::text::trim(raw);
+  if given == ":memory:" {
+    if by_id { return empty("not-found"); }
+    return empty("");
+  }
+  let mut path: String = string_from(given);
+  if len(given)==0 { path = join(home_dir,"opencode.db"); }
+  else if !absolute(given) { path = join(home_dir,given); }
+  let parent: String = dirname(path);
+  let base: String = real(parent);
+  if len(base) == 0 {
+    if by_id { return empty("not-found"); }
+    return empty("");
+  }
+  let Some(m) = checked(base, path) else {
+    if by_id { return empty("not-found"); }
+    return empty("");
+  };
+  if !database(path) { return empty("read-failed"); }
+  if !column("session", "id") || !column("session", "parent_id") || !column("session", "directory")
+    || !column("session", "title") || !column("session", "time_updated") || !column("message", "session_id") { return empty("read-failed"); }
+  let win: bool = crate::data::flag(d, 0, "win");
+  let now: i64 = crate::data::num(d, crate::data::field(d, 0, "now"), 0);
+  let open_ms: i64 = OPEN_MS;
+  let sql: String = session_query(listing, by_id, win);
+  let mut a: String = string_new();
+  let mut b: String = string_new();
+  let mut texts: i64 = 0;
+  let mut slot: i64 = 0;
+  if by_id { a = string_from(thread); texts = 1; }
+  if listing {
+    a = base_path(folder);
+    if len(a) > 1099511627772 { return empty("read-failed"); }
+    b = string_push_char(string_from(a), if win { 92 } else { 47 });
+    texts = 2;
+    slot = 3;
+  }
+  let mut err: i64 = 0;
+  let rows: Vec<Row> = query(sql, a, b, texts, slot, limit, inout err);
+  if err != 0 { return empty("read-failed"); }
+  let mut out: Output = empty("");
+  let cwd: String = key(folder);
+  for i in 0..len(rows)
+    invariant len(out.list) <= i
+  {
+    if cancelled() { return empty("read-failed"); }
+    let row: ref Row = vec_get::<Row>(rows, i);
+    if len(row.directory) == 0 || !crate::data::valid(row.id) { continue; }
+    let mut title: String = string_new();
+    if len(row.title) <= 1099511627772 && !default_title(row.title) {
+      title = crate::data::line(row.title);
+    }
+    if by_id {
+      if !string_eq(key(row.directory), cwd) { return empty("not-found"); }
+      out.title = move title;
+      return move out;
+    }
+    if !listing {
+      let directory: String = normalize(row.directory,win,false);
+      scan(row.id,directory,title,row.updated);
+      continue;
+    }
+    let mut updated: String = string_new();
+    let mut ms: f64 = row.updated;
+    if ms > 0.0 {
+      if ms < 100000000000.0 { ms = ms*1000.0; }
+      if ms >= 0.0 && ms <= 253402300799999.0 { updated = crate::data::millis(i64(ms)); }
+    }
+    let item: Listing = Listing {
+      thread: string_from(row.id), title: move title, updated: move updated, path: string_new(), entry: string_new(),
+      size: -1, messages: f64(row.messages), open: row.updated > 0.0 && f64(now) - row.updated < f64(open_ms)
+    };
+    out.list = vec_push::<Listing>(move out.list, move item);
+  }
+  if by_id { return empty("not-found"); }
+  return move out;
+}
+
+fn decode_sample(b: [u8]) -> String ! alloc { return string_from_utf8_lossy(b); }
+
+// One worker call owns all handles until it publishes its result.
+fn job(d: crate::json::JsonDocument, span: i64, window: i64, export_max: i64) -> Output ! fs, alloc
+  requires crate::json::doc_members(d) && span > 1
+{
+  let op: String = crate::data::get(d, 0, "op");
+  let engine: String = crate::data::get(d, 0, "engine");
+  let home: String = crate::data::get(d, 0, "home");
+  let folder: String = crate::data::get(d, 0, "folder");
+  let thread: String = crate::data::get(d, 0, "thread");
+  let dest: String = crate::data::get(d, 0, "dest");
+  let limit: i64 = crate::data::num(d, crate::data::field(d, 0, "limit"), 0);
+  let listing: bool = string_eq(op, "list");
+  if string_eq(op, "directory") {
+    if !dir(home) { return empty(""); }
+    let mut out: Output = empty("");
+    out.path = string_from(home);
+    return move out;
+  }
+  if string_eq(op, "rollout") {
+    let path: String = crate::data::get(d, 0, "path");
+    let Some(m) = stat(path) else { return empty(""); };
+    if m.kind != 1 || len(m.id)==0 { return empty(""); }
+    let Some(b) = read(path, m.id, 16384, 0) else { return empty(""); };
+    let mut end: i64 = 0;
+    while end < len(b) && b[end] != 10
+      invariant 0 <= end && end <= len(b)
+      decreases len(b)-end
+    { end = end+1; }
+    let mut out: Output = empty("");
+    out.mtime = m.time;
+    out.sample = decode_sample(subview(b,0,end));
+    return move out;
+  }
+  if string_eq(op, "probe") {
+    let path: String = crate::data::get(d, 0, "path");
+    let Some(m) = checked(home, path) else { return empty(""); };
+    let mut out: Output = empty("");
+    out.identity = string_from(m.id);
+    out.size = m.size;
+    return move out;
+  }
+  if string_eq(op, "sample") {
+    let path: String = crate::data::get(d, 0, "path");
+    let mut out: Output = empty("");
+    let Some(b) = small(home, path, SUMMARY_MAX) else { return move out; };
+    out.sample = string_from_utf8_lossy(b);
+    return move out;
+  }
+  if string_eq(op, "head") {
+    let path: String = crate::data::get(d, 0, "path");
+    let owner: String = crate::data::get(d, 0, "identity");
+    if len(owner) == 0 { return empty("read-failed"); }
+    let Some(b) = read(path, owner, span, 0) else { return empty("read-failed"); };
+    let mut out: Output = empty("");
+    out.head = crate::window::edge(b, string_eq(engine, "qwen"), false, span - 1);
+    return move out;
+  }
+  if string_eq(op, "export") {
+    let path: String = crate::data::get(d, 0, "path");
+    let Some(m) = stat(path) else { return empty("read-failed"); };
+    if m.kind != 1 { return empty("read-failed"); }
+    let mut out: Output = empty("");
+    out.title = crate::data::get(d,0,"title");
+    let loaded: i64 = load(path, m.id, export_max, 0, true);
+    if loaded == 0 { return empty("read-failed"); }
+    out.omitted = loaded == 2;
+    return move out;
+  }
+  if string_eq(engine,"agy") { return agy(d,op,home,folder,thread,dest,limit,window,span); }
+  if string_eq(op, "copy") && !string_eq(engine, "grok") { return empty("not-found"); }
+  if string_eq(engine, "opencode") && limit >= 0 { return opencode(d, op, folder, thread, limit); }
+  let mut name: String = string_new();
+  if string_eq(engine,"grok") { name = encode(folder); }
+  else if string_eq(engine,"qwen") {
+    name = qwen_name(folder,crate::data::flag(d,0,"win"));
+  } else {
+    let fixed: String = crate::data::get(d,0,"fixed");
+    name = crate::project_name(folder,fixed);
+  }
+  if limit < 0 || len(home) == 0 || !plain(name) || (!listing && !crate::data::valid(thread)) {
+    if listing { return empty(""); }
+    return empty("not-found");
+  }
+  if string_eq(op, "undo") && string_eq(engine, "grok") && len(dest) > 0 {
+    let owner: String = crate::data::get(d, 0, "identity");
+    return undo(home, dest, name, thread, owner);
+  }
+  let root: String = real(home);
+  if len(root) == 0 {
+    if listing { return empty(""); }
+    return empty("not-found");
+  }
+  if string_eq(engine, "grok") {
+    let sessions: String = join(home, "sessions");
+    let base: String = join(sessions, name);
+    if !dir(sessions) || !dir(base) {
+      if listing { return empty(""); }
+      return empty("not-found");
+    }
+    if string_eq(op, "copy") && len(dest) > 0 {
+      let suffix: String = crate::data::get(d, 0, "suffix");
+      return copy_session(root, base, thread, dest, name, suffix);
+    }
+    if listing || string_eq(op, "read") { return grok(home, root, base, folder, thread, listing, limit, window); }
+    return empty("not-found");
+  }
+  let qwen: bool = string_eq(engine, "qwen");
+  if !qwen && !string_eq(engine, "claude") { return empty("not-found"); }
+  let prefix: i64 = crate::data::num(d, crate::data::field(d, 0, "prefix"), 0);
+  let dirs: Vec<String> = projects(home, name, qwen, prefix);
+  if listing {
+    let now: i64 = crate::data::num(d, crate::data::field(d, 0, "now"), 0);
+    let open_ms: i64 = OPEN_MS;
+    return list_files(home, root, dirs, folder, qwen, span, limit, now, open_ms);
+  }
+  if !string_eq(op, "read") { return empty("not-found"); }
+  return read_file_thread(root, dirs, folder, thread, qwen, span, window);
+}
+
+pub fn run(b: [u8], edge: i64, window: i64, export_max: i64) -> Output ! fs, alloc {
+  if edge <= 0 || edge >= 1000000000 || window <= 0 || window >= 1000000000 { return empty("read-failed"); }
+  match crate::parse::parse_json(b) {
+    crate::json::JsonParse::Failed(e) => { return empty("read-failed"); }
+    crate::json::JsonParse::Parsed(d) => {
+      let mut out: Output = job(d, edge + 1, window + 1, export_max);
+      let op: String = crate::data::get(d, 0, "op");
+      if len(out.error) == 0 && (string_eq(op, "read") || string_eq(op, "export")) {
+        out.engine = crate::data::get(d, 0, "engine");
+      }
+      return move out;
+    }
+  }
+}
+
+// The host supplies platform path operations and the caller's environment.
+// Only these individual settings cross the boundary.
+trusted rust fn absolute(path: str) -> bool ensures true = "::pruv_str::io::absolute";
+trusted rust fn dirname(path: str) -> String ! alloc ensures true = "::pruv_str::io::parent";
+fn normalize(s: str, win: bool, trim_end: bool) -> String ! alloc {
+  let mut end: i64 = len(s);
+  while trim_end && end > 0 && (s[end-1] == 47 || (win && s[end-1] == 92))
+    invariant 0 <= end && end <= len(s) && is_char_boundary(s,end)
+    decreases end
+  { end = end-1; }
+  if end == 0 { end = len(s); }
+  if !win { return string_from(subview(s,0,end)); }
+  let mut path: [u8] = alloc(0,0);
+  arr_append(inout path,str_bytes(s),0,end);
+  for i in 0..end
+    invariant len(path)==end
+  {
+    if path[i] == 47 { path[i] = 92; }
+  }
+  if utf8_valid(path) {
+    let value: ref str = subview(path,0,len(path));
+    return string_from(value);
+  }
+  return string_new();
+}
+
+fn base_path(s: str) -> String ! alloc {
+  return normalize(s,windows(),true);
+}
+
+pub fn folder_key(s: str, win: bool) -> String ! alloc {
+  let path: String = normalize(s,win,true);
+  if win { return lower(path); }
+  return move path;
+}
+
+pub fn key(s: str) -> String ! alloc {
+  return folder_key(s,windows());
+}
+
+pub fn qwen_name(folder: str, win: bool) -> String ! alloc {
+  if win { let folded: String = lower(folder); return crate::project_name(folded,""); }
+  return crate::project_name(folder,"");
+}
+
+fn inside(a: str, b: str) -> bool ! alloc {
+  return len(a)>0 && !string_eq(key(a),key(b)) && under_home(a,b);
+}
+
+fn encode(s: str) -> String ! alloc {
+  // Reserve room for three output bytes per input byte.
+  if len(s)>366503875925 { return string_new(); }
+  let hex: ref [u8] = str_bytes("0123456789ABCDEF");
+  let mut out: [u8] = alloc(0,0);
+  for i in 0..len(s)
+    invariant len(out)<=3*i
+  {
+    let c: i64 = s[i];
+    if (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122)
+      || c==45 || c==95 || c==46 || c==33 || c==126 || c==42 || c==39 || c==40 || c==41 {
+      arr_push(inout out,c);
+    } else {
+      arr_push(inout out,37);
+      arr_push(inout out,hex[c/16]);
+      arr_push(inout out,hex[c%16]);
+    }
+  }
+  return string_from_utf8_lossy(out);
+}
+
+trusted rust fn lower(path: str) -> String ! alloc ensures true = "::pruv_str::io::lower";
+trusted rust fn variable(name: str) -> String ! alloc ensures true = "::pruv_str::io::env";
+
+const OPEN_MS: i64 = 2 * 60 * 1000;
+// The only environment entries the host passes to home() and sources().
+pub fn setting_names() -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  out = vec_push::<String>(move out,string_from("XDG_DATA_HOME"));
+  out = vec_push::<String>(move out,string_from("GROK_HOME"));
+  out = vec_push::<String>(move out,string_from("CLAUDE_CONFIG_DIR"));
+  out = vec_push::<String>(move out,string_from("QWEN_RUNTIME_DIR"));
+  out = vec_push::<String>(move out,string_from("QWEN_HOME"));
+  return move out;
+}
+fn setting(name: str) -> String ! alloc {
+  let value: String = variable(name);
+  return crate::data::owned(crate::text::trim(value));
+}
+
+pub fn home(engine: str, root: str) -> String ! alloc {
+  if engine == "agy" { return join(root,".gemini/antigravity-cli"); }
+  if engine == "opencode" {
+    let xdg: String = setting("XDG_DATA_HOME");
+    if absolute(xdg) { return join(xdg,"opencode"); }
+    return join(root,".local/share/opencode");
+  }
+  if engine == "grok" {
+    let value: String = setting("GROK_HOME");
+    if len(value)>0 { return move value; }
+    return join(root,".grok");
+  }
+  if engine == "claude" {
+    let value: String = setting("CLAUDE_CONFIG_DIR");
+    if len(value)>0 { return move value; }
+    return join(root,".claude");
+  }
+  if engine == "qwen" {
+    let runtime: String = setting("QWEN_RUNTIME_DIR");
+    if len(runtime)>0 { return move runtime; }
+  }
+  let value: String = setting("QWEN_HOME");
+  if len(value)>0 { return move value; }
+  return join(root,".qwen");
+}
+
+pub struct Source { id: String, engine: String, home: String, kind: String, account: String, label: String }
+fn local(engine: str, take path: String) -> Source ! alloc
+  requires len(engine) <= 20
+{
+  return Source { id: string_push_str(string_from(engine),":home"), engine: string_from(engine),
+    home: move path, kind: string_from("home"), account: string_new(), label: string_new() };
+}
+fn accounts(d: crate::json::JsonDocument, engine: str, inout out: Vec<Source>) -> () ! alloc
+  requires crate::json::doc_members(d) && len(engine) <= 20 && len(out) <= 1000000000
+  ensures len(out) <= len(old(out)) + len(d.tape)/6
+{
+  let mut i: i64 = crate::data::first(d,crate::data::field(d,0,engine));
+  while i >= 0
+    invariant -1 <= i && i < len(d.tape)/6
+    invariant i >= 0 ==> len(out) <= len(old(out)) + i
+    invariant len(out) <= len(old(out)) + len(d.tape)/6
+    decreases if i < 0 { 0 } else { len(d.tape) - i }
+  {
+    let id: String = crate::data::get(d,i,"id");
+    let label: String = crate::data::get(d,i,"name");
+    let path: String = crate::data::get(d,i,"home");
+    let source: String = string_push_str(string_push_char(string_from(engine),58),id);
+    let kind: ref str = if len(id) > 0 { "account" } else { "home" };
+    out = vec_push::<Source>(move out,Source { id: move source, engine: string_from(engine),
+      home: move path, kind: string_from(kind), account: move id, label: move label });
+    i = crate::data::next(d,i);
+  }
+}
+pub fn sources(b: [u8]) -> Vec<Source> ! alloc {
+  let mut out: Vec<Source> = vec_new::<Source>();
+  match crate::parse::parse_json(b) {
+    crate::json::JsonParse::Failed(e) => {}
+    crate::json::JsonParse::Parsed(d) => {
+      let base: String = crate::data::get(d,0,"root");
+      out = vec_push::<Source>(move out,local("claude",home("claude",base)));
+      accounts(d,"claude",inout out);
+      out = vec_push::<Source>(move out,local("codex",crate::data::get(d,0,"codexHome")));
+      accounts(d,"codex",inout out);
+      out = vec_push::<Source>(move out,local("grok",home("grok",base)));
+      out = vec_push::<Source>(move out,local("opencode",home("opencode",base)));
+      out = vec_push::<Source>(move out,local("qwen",home("qwen",base)));
+      out = vec_push::<Source>(move out,local("agy",home("agy",base)));
+    }
+  }
+  return move out;
+}
+
+// agy stores one step per line. Only a user step can start a turn.
+fn request_text(s: str) -> String ! alloc {
+  if len(s)<14 || !s.starts_with("<USER_REQUEST>") { return crate::data::owned(crate::text::trim(s)); }
+  for i in 14..len(s) {
+    if s[i] == 60 && i+15<=len(s) && eq_range(str_bytes(s),i,str_bytes("</USER_REQUEST>"),0,15) {
+      return crate::data::owned(crate::text::trim(subview(s,14,i)));
+    }
+  }
+  return string_new();
+}
+
+fn agy_title(b: [u8]) -> String ! alloc {
+  let mut start: i64 = 0;
+  for i in 0..len(b)
+    invariant 0 <= start && start <= i
+  {
+    if b[i] != 10 && i+1 < len(b) { continue; }
+    match crate::parse::parse_json(subview(b,start,i+1)) {
+      crate::json::JsonParse::Failed(e) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        if crate::data::is(d,0,"type","USER_INPUT") {
+          let content: String = crate::data::get(d,0,"content");
+          let prompt: String = request_text(content);
+          if len(prompt) <= 1099511627772 { return crate::data::line(prompt); }
+        }
+      }
+    }
+    start = i+1;
+  }
+  return string_new();
+}
+
+trusted rust fn interrupted() -> bool ensures true = "::pruv_str::interrupted";
+
+// One transcript step. USER_INPUT starts a turn, PLANNER_RESPONSE adds the reply and its tool calls.
+fn agy_step(d: crate::json::JsonDocument, inout c: crate::turns::Collector, inout model: String) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_strings(d)
+  requires crate::turns::ok(c) && c.begun < 1000000000000
+  requires crate::turns::tools_within(c, 1000000000000000 - len(d.tape)/6)
+  requires crate::json::doc_parents(d) && crate::json::doc_ordered(d) && d.tape[4] == -1
+  ensures crate::turns::ok(c)
+  ensures c.begun <= old(c).begun + 1
+  ensures c.active && !old(c).active ==> crate::turns::tools_within(c, len(d.tape)/6)
+  ensures c.active && old(c).active ==> crate::turns::tools_within(c, old(c).drafts[len(old(c).drafts)-1].tools + len(d.tape)/6)
+{
+  let at: String = crate::data::iso(d,crate::data::field(d,0,"created_at"));
+  if crate::data::is(d,0,"type","USER_INPUT") {
+    let content: String = crate::data::get(d,0,"content");
+    let prompt: String = request_text(content);
+    if len(prompt) > 0 && len(prompt) <= 1000000000 { crate::turns::begin(inout c,prompt,crate::data::stamp(at)); }
+  } else if crate::data::is(d,0,"type","PLANNER_RESPONSE") {
+    let name: String = crate::data::get(d,0,"model");
+    if len(name) > 0 { model = move name; }
+    let content: String = crate::data::get(d,0,"content");
+    let body: ref str = crate::text::trim(content);
+    if len(body) <= 1000000000 { crate::turns::answer(inout c,body,crate::data::stamp(at)); }
+    let calls: i64 = crate::data::field(d,0,"tool_calls");
+    if crate::data::kind(d,calls) == 5 {
+      let mut count: i64 = 0;
+      let mut i: i64 = crate::data::first(d,calls);
+      while i >= 0
+        invariant -1 <= i && i < len(d.tape)/6
+        invariant 0 <= count && count <= len(d.tape)/6
+        invariant i >= 0 ==> count <= i
+        decreases if i < 0 { 0 } else { len(d.tape) - i }
+      {
+        count = count + 1;
+        i = crate::data::next(d,i);
+      }
+      crate::turns::tool(inout c,count);
+    }
+  }
+}
+
+fn agy_newline(b: [u8], start: i64, end: i64) -> i64
+  requires 0 <= start && start <= end && end <= len(b)
+  ensures start <= result && result <= end
+{
+  for i in start..end { if b[i] == 10 { return i; } }
+  return end;
+}
+
+// Reads the newest window of transcript.jsonl with the shared turn collector and limits.
+pub fn agy_history(b: [u8], title: str, lim: crate::Limits) -> crate::data::Record ! alloc
+  requires crate::limits::ok(lim)
+{
+  let w: i64 = lim.window;
+  let mut c: crate::turns::Collector = crate::turns::new_collector(lim);
+  let mut model: String = string_new();
+  let mut omitted: bool = len(b)>w;
+  let mut i: i64 = 0;
+  if omitted { i = agy_newline(b,len(b)-w,len(b))+1; }
+  while i < len(b)
+    invariant 0 <= i && i <= len(b)+1
+    invariant len(b) - i <= w && 1 <= w && w <= crate::limits::WINDOW_MAX
+    invariant crate::turns::ok(c) && c.begun <= w - len(b) + i
+    invariant crate::turns::tools_within(c, crate::json::MAX_RECORDS * (w - len(b) + i))
+    decreases len(b)+1-i
+  {
+    if interrupted() { return crate::data::fail("read-failed"); }
+    let lo: i64 = i;
+    let hi: i64 = agy_newline(b,i,len(b));
+    i = hi+1;
+    if hi-lo > lim.line { crate::turns::skip_user(inout c); omitted = true; continue; }
+    if hi == len(b) { break; }
+    let line: ref [u8] = subview(b,lo,hi);
+    let mut repaired: String = string_new();
+    if !utf8_valid(line) { repaired = string_from_utf8_lossy(line); }
+    let fixed: str = string_into_str(move repaired);
+    let bytes: ref [u8] = if len(fixed)>0 { str_bytes(fixed) } else { line };
+    match crate::parse::parse_json(bytes) {
+      crate::json::JsonParse::Failed(e) => {}
+      crate::json::JsonParse::Parsed(d) => {
+        if crate::data::kind(d,0) == 6 { agy_step(d,inout c,inout model); }
+      }
+    }
+  }
+  return crate::data::finish(move c,omitted,string_from(title),move model,crate::data::empty_plan());
+}
+
+fn nibble(c: i64) -> i64 ensures -1 <= result && result <= 15 {
+  if c>=48 && c<=57 { return c-48; }
+  if c>=65 && c<=70 { return c-55; }
+  if c>=97 && c<=102 { return c-87; }
+  return -1;
+}
+
+fn workspace(uri: str, win: bool) -> String ! alloc {
+  let path: String = agy_path(uri,win);
+  if len(path)==0 { return move path; }
+  return key(path);
+}
+
+fn agy_path(uri: str, win: bool) -> String ! alloc {
+  if !uri.starts_with("file://") || len(uri)<8 { return string_new(); }
+  let mut start: i64 = 7;
+  if uri.starts_with("file://localhost/") && len(uri)>=17 { start = 16; }
+  if uri[start]!=47 {
+    if !win { return string_new(); }
+    start = 5;
+  }
+  let mut raw: [u8] = alloc(0,0);
+  let mut skip: i64 = 0;
+  for i in start..len(uri)
+    invariant len(raw)<=i
+  {
+    if i<skip { continue; }
+    if uri[i]!=37 { arr_push(inout raw,uri[i]); continue; }
+    if i+2>=len(uri) { return string_new(); }
+    let a: i64 = nibble(uri[i+1]);
+    let b: i64 = nibble(uri[i+2]);
+    if a<0 || b<0 || a*16+b==0 { return string_new(); }
+    arr_push(inout raw,a*16+b);
+    skip = i+3;
+  }
+  if win && len(raw)>=3 && raw[0]==47 && raw[2]==58 {
+    let drive: String = decode_sample(subview(raw,1,len(raw)));
+    if !absolute(drive) { return string_new(); }
+    return move drive;
+  }
+  let path: String = string_from_utf8_lossy(raw);
+  if !absolute(path) { return string_new(); }
+  return move path;
+}
+
+fn agy(d: crate::json::JsonDocument, op: str, home: str, folder: str, thread: str, dest: str, limit: i64, window: i64, span: i64) -> Output ! fs, alloc
+  requires crate::json::doc_members(d)
+{
+  let listing: bool = string_eq(op,"list");
+  let scanning: bool = string_eq(op,"scan");
+  if len(home)==0 || (!scanning && len(folder)==0) || limit<0 { return empty("not-found"); }
+  if !listing && !scanning && (!crate::data::valid(thread) || !plain(thread) || len(thread)>128) { return empty("not-found"); }
+  if string_eq(op,"undo") { let identity: String = crate::data::get(d,0,"identity"); return agy_undo(dest,thread,identity); }
+  let root: String = real(home);
+  let db: String = join(home,"conversation_summaries.db");
+  let Some(info) = checked(root,db) else {
+    if listing || scanning { return empty(""); }
+    return empty("not-found");
+  };
+  if !database(db) { return empty("read-failed"); }
+  let mut sql: String = string_from("SELECT DISTINCT s.conversation_id,w.value,s.title,(julianday(s.last_modified_time)-2440587.5)*86400000,s.step_count FROM conversation_summaries s,json_each(CASE WHEN json_valid(s.workspace_uris) THEN s.workspace_uris ELSE '[]' END) w WHERE coalesce(s.nesting_depth,0)=0 AND w.type='text'");
+  let mut id: String = string_new();
+  let mut texts: i64 = 0;
+  if !listing && !scanning {
+    texts = 1;
+    sql = string_push_str(move sql," AND s.conversation_id=?");
+    id = string_from(thread);
+  }
+  sql = string_push_str(move sql," ORDER BY 4 DESC");
+  let mut err: i64 = 0;
+  let rows: Vec<Row> = query(sql,id,"",texts,0,0,inout err);
+  if err!=0 { return empty("read-failed"); }
+  let cwd: String = key(folder);
+  let win: bool = crate::data::flag(d,0,"win");
+  let mut out: Output = empty("");
+  let mut seen: HashSet<String> = set_new::<String>();
+  for i in 0..len(rows)
+    invariant len(out.list)<=i
+  {
+    if cancelled() { return empty("read-failed"); }
+    if listing && len(out.list)>=limit { break; }
+    let row: ref Row = vec_get::<Row>(rows,i);
+    if !plain(row.id) || !crate::data::valid(row.id) || len(row.id)>128 || set_contains::<String>(seen,row.id) { continue; }
+    let mut place: String = string_new();
+    if scanning {
+      place = agy_path(row.directory,win);
+      if len(place)==0 { continue; }
+    } else if len(cwd)==0 || !string_eq(workspace(row.directory,win),cwd) { continue; }
+    if len(seen)<1099511627776 { let added: bool = set_insert::<String>(inout seen,row.id); }
+    let brains: String = join(home,"brain");
+    let brain: String = join(brains,row.id);
+    let path: String = join(brain,".system_generated/logs/transcript.jsonl");
+    let Some(m) = checked(root,path) else { continue; };
+    if scanning {
+      let mut name: String = string_new();
+      if len(row.title)<=1099511627772 { name = crate::data::line(row.title); }
+      let mut when: f64 = 0.0;
+      if row.updated>0.0 && row.updated<=253402300799999.0 { when = row.updated; }
+      let directory: String = normalize(place,win,false);
+      scan(row.id,directory,name,when);
+      continue;
+    }
+    if string_eq(op,"copy") { let suffix: String = crate::data::get(d,0,"suffix"); return agy_copy(root,brain,dest,thread,suffix); }
+    let mut title: String = string_new();
+    if len(row.title)<=1099511627772 { title = crate::data::line(row.title); }
+    if len(title)==0 {
+      let Some(head) = read(path,m.id,span,0) else { continue; };
+      title = agy_title(head);
+    }
+    if !listing {
+      if !string_eq(op,"read") || !transfer(path,m.id,window) { return empty("read-failed"); }
+      out.title = move title;
+      return move out;
+    }
+    let mut updated: String = string_new();
+    if row.updated>0.0 && row.updated<=253402300799999.0 { updated = crate::data::millis(i64(row.updated)); }
+    out.list = vec_push::<Listing>(move out.list,Listing { thread: string_from(row.id), title: move title,
+      updated: move updated, path: move path, entry: string_new(), size: m.size, messages: f64(row.messages), open: false });
+  }
+  if !listing && !scanning { return empty("not-found"); }
+  return move out;
+}
+
+struct AgyDir { src: String, dst: String }
+
+fn agy_tree(root: str, src: str, dst: str) -> bool ! fs, alloc {
+  if !dir(src) || !mkdir(dst,false) { return false; }
+  let mut stack: Vec<AgyDir> = vec_new::<AgyDir>();
+  stack = vec_push::<AgyDir>(move stack,AgyDir { src: string_from(src), dst: string_from(dst) });
+  for step in 0..9223372036854775807 {
+    let Some(pair) = vec_pop::<AgyDir>(inout stack) else { return true; };
+    let resolved: String = real(pair.src);
+    if cancelled() || !dir(pair.src) || !inside(root,resolved) { return false; }
+    let mut err: i64 = 0;
+    let names: Vec<String> = entries(pair.src,inout err);
+    if err!=0 { return false; }
+    for i in 0..len(names) {
+      let name: ref str = vec_get::<String>(names,i);
+      if cancelled() || !plain(name) { return false; }
+      let from: String = join(pair.src,name);
+      let to: String = join(pair.dst,name);
+      if dir(from) {
+        if !mkdir(to,false) || len(stack)>=1099511627776 { return false; }
+        stack = vec_push::<AgyDir>(move stack,AgyDir { src: move from, dst: move to });
+      } else {
+        let Some(m) = checked(root,from) else { return false; };
+        if !stream_copy(from,to,m.id) { return false; }
+      }
+    }
+  }
+  return false;
+}
+
+fn agy_root(dest: str, create: bool) -> String ! fs, alloc {
+  if len(dest)==0 || !absolute(dest) { return string_new(); }
+  let gemini: String = join(dest,".gemini");
+  let base: String = join(gemini,"antigravity-cli");
+  let dbs: String = join(base,"conversations");
+  let brains: String = join(base,"brain");
+  if create && !mkdir(dest,true) { return string_new(); }
+  if !dir(dest) || (create && !mkdir(gemini,true)) || !dir(gemini)
+    || (create && !mkdir(base,true)) || !dir(base)
+    || (create && !mkdir(dbs,true)) || !dir(dbs)
+    || (create && !mkdir(brains,true)) || !dir(brains) { return string_new(); }
+  return move base;
+}
+
+fn owned(s: str) -> String ! alloc
+  ensures len(result) == len(s)
+{ return string_from(s); }
+
+// The token contains a random staging suffix and only the identities we published.
+fn agy_undo(dest: str, thread: str, token: str) -> Output ! fs, alloc
+  requires len(thread)<=128
+{
+  if len(token)<13 || len(token)>1024 || !is_char_boundary(token,12) { return empty("read-failed"); }
+  let stamp: String = owned(subview(token,0,12));
+  if !plain(stamp) { return empty("read-failed"); }
+  let base: String = agy_root(dest,false);
+  if len(base)==0 { return empty("read-failed"); }
+  let dbs: String = join(base,"conversations");
+  let dbname: String = string_push_str(string_from(thread),".db");
+  let db: String = join(dbs,dbname);
+  let brains: String = join(base,"brain");
+  let brain: String = join(brains,thread);
+  for i in 12..len(token) {
+    if token[i]!=124 || !is_char_boundary(token,i) || !is_char_boundary(token,i+1) { continue; }
+    let dbid: String = owned(subview(token,12,i));
+    let treeid: String = owned(subview(token,i+1,len(token)));
+    let mut ok: bool = true;
+    if len(treeid)>0 { ok = remove(brain,treeid); }
+    if len(dbid)>0 {
+      let Some(m) = stat(db) else { return empty("read-failed"); };
+      let trashname: String = string_push_str(string_from(".undo-"),stamp);
+      let trash: String = join(base,trashname);
+      if m.kind!=1 || !string_eq(m.id,dbid) || !mkdir(trash,false) { return empty("read-failed"); }
+      let Some(tmp) = stat(trash) else { return empty("read-failed"); };
+      let parked: String = join(trash,"session.db");
+      let status: i64 = rename(db,parked);
+      if !remove(trash,tmp.id) || status!=0 { return empty("read-failed"); }
+    }
+    if ok { return empty(""); }
+    return empty("read-failed");
+  }
+  return empty("read-failed");
+}
+
+fn agy_stage(root: str, src: str, base: str, temp: str, thread: str, suffix: str) -> Output ! fs, alloc
+  requires len(thread)<=128 && len(suffix)==12
+{
+  let name: String = string_push_str(string_from(thread),".db");
+  let dbs: String = join(base,"conversations");
+  let db: String = join(dbs,name);
+  let brains: String = join(base,"brain");
+  let brain: String = join(brains,thread);
+  let Some(a) = stat(db) else { return empty("read-failed"); };
+  let Some(b) = stat(brain) else { return empty("read-failed"); };
+  if (a.kind!=0 && a.kind!=1) || (b.kind!=0 && b.kind!=2) { return empty("read-failed"); }
+  let file: String = join(temp,name);
+  let tree: String = join(temp,"brain");
+  let mut token: String = string_from(suffix);
+  if a.kind==0 {
+    let sources: String = join(root,"conversations");
+    let from: String = join(sources,name);
+    let Some(m) = checked(root,from) else { return empty("not-found"); };
+    if !stream_copy(from,file,m.id) { return empty("read-failed"); }
+    let Some(f) = stat(file) else { return empty("read-failed"); };
+    if f.kind!=1 || len(f.id)==0 || len(f.id)>128 { return empty("read-failed"); }
+    token = string_push_str(move token,f.id);
+  }
+  if len(token)>140 { return empty("read-failed"); }
+  token = string_push_char(move token,124);
+  let mut owner: String = string_new();
+  if b.kind==0 {
+    if !agy_tree(root,src,tree) { return empty("read-failed"); }
+    let Some(t) = stat(tree) else { return empty("read-failed"); };
+    if t.kind!=2 || len(t.id)==0 || len(t.id)>128 { return empty("read-failed"); }
+    owner = string_from(t.id);
+  }
+  if cancelled() || len(owner)>128 || len(token)>141 { return empty("read-failed"); }
+  if b.kind==0 && rename(tree,brain)!=0 { return empty("read-failed"); }
+  if a.kind==0 && (cancelled() || rename(file,db)!=0) {
+    if b.kind==0 { let cleaned: bool = remove(brain,owner); }
+    return empty("read-failed");
+  }
+  let mut out: Output = empty("");
+  out.path = move db;
+  out.identity = string_push_str(move token,owner);
+  out.owned = true;
+  return move out;
+}
+
+fn agy_copy(root: str, src: str, dest: str, thread: str, suffix: str) -> Output ! fs, alloc {
+  if !plain(suffix) || len(suffix)!=12 || len(thread)>128 || cancelled() { return empty("read-failed"); }
+  let destkey: String = key(dest);
+  let rootkey: String = key(root);
+  if string_eq(destkey,rootkey) || inside(root,dest) { return empty("read-failed"); }
+  let base: String = agy_root(dest,true);
+  let realbase: String = real(base);
+  if len(base)==0 || string_eq(realbase,root) || inside(root,realbase) { return empty("read-failed"); }
+  let tempname: String = string_push_str(string_from(".lair-import-"),suffix);
+  let temp: String = join(base,tempname);
+  if !mkdir(temp,false) { return empty("read-failed"); }
+  let Some(m) = stat(temp) else { return empty("read-failed"); };
+  if m.kind!=2 || len(m.id)==0 { return empty("read-failed"); }
+  let out: Output = agy_stage(root,src,base,temp,thread,suffix);
+  let cleaned: bool = remove(temp,m.id);
+  return move out;
+}

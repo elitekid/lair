@@ -1,0 +1,222 @@
+// Each entry point defines its SQL and transaction boundaries. Queries in sw_run return JSON and a status code.
+
+pub fn sc_save_checkpoint(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) > 0 && string_eq(vec_get::<String>(args,0),"1") { out.code = 40; return move out; }
+  let err: i64 = sw_run(db,args,0,3,"INSERT INTO checkpoints(id,key,session_id,turn_id,ref,at,record,repo,added_bytes) VALUES(?2->>'id',?2->>'key',?2->>'sessionId',?2->>'turnId',?2->>'ref',?2->>'at',?2,?3->>0,?3->>1) ON CONFLICT(id) DO UPDATE SET record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_has_checkpoint_key(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT NULL,EXISTS(SELECT 1 FROM checkpoints WHERE key=?1 OR repo=?1)",true,inout out);
+  out.value = out.decision;
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_checkpoint_repos(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_object('repo',repo,'key',key),0 FROM (SELECT DISTINCT repo,key FROM checkpoints WHERE repo IS NOT NULL)",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_read_checkpoint(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_remove(c.record,CASE WHEN json_type(c.record,'$.peers')='array' AND json_array_length(c.record,'$.peers')<=50 AND NOT EXISTS (SELECT 1 FROM json_each(c.record,'$.peers') WHERE type<>'text' OR value NOT GLOB '????????-????-????-????-????????????' OR length(replace(value,'-',''))<>32 OR replace(value,'-','') GLOB '*[^a-fA-F0-9]*') THEN '$[0]' ELSE '$.peers' END,CASE WHEN json_type(c.record,'$.peersOverflow')='true' THEN '$[0]' ELSE '$.peersOverflow' END,CASE WHEN json_type(c.record,'$.interleaved')='true' THEN '$[0]' ELSE '$.interleaved' END,CASE WHEN json_type(c.record,'$.detached')='true' THEN '$[0]' ELSE '$.detached' END),0 FROM checkpoints c WHERE c.id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_last_checkpoint(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_remove(c.record,CASE WHEN json_type(c.record,'$.peers')='array' AND json_array_length(c.record,'$.peers')<=50 AND NOT EXISTS (SELECT 1 FROM json_each(c.record,'$.peers') WHERE type<>'text' OR value NOT GLOB '????????-????-????-????-????????????' OR length(replace(value,'-',''))<>32 OR replace(value,'-','') GLOB '*[^a-fA-F0-9]*') THEN '$[0]' ELSE '$.peers' END,CASE WHEN json_type(c.record,'$.peersOverflow')='true' THEN '$[0]' ELSE '$.peersOverflow' END,CASE WHEN json_type(c.record,'$.interleaved')='true' THEN '$[0]' ELSE '$.interleaved' END,CASE WHEN json_type(c.record,'$.detached')='true' THEN '$[0]' ELSE '$.detached' END),0 FROM checkpoints c WHERE c.key=? AND json_extract(c.record,'$.detached') IS NULL ORDER BY c.seq DESC LIMIT 1",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_touch_checkpoints(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) == 1 && string_eq(vec_get::<String>(args,0),"{}") { return move out; }
+  let err: i64 = sw_run(db,args,0,1,"UPDATE checkpoints SET used_at=seen.value FROM json_each(?) AS seen WHERE checkpoints.id=seen.key",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_list_checkpoint_index(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = 0;
+  if len(args) == 0 {
+    err = sw_run(db,args,0,0,"SELECT json_object('id',id,'key',key,'sessionId',session_id,'turnId',turn_id,'ref',ref,'at',at,'addedBytes',added_bytes,'usedAt',used_at),0 FROM checkpoints ORDER BY seq",true,inout out);
+  } else {
+    err = sw_run(db,args,0,1,"SELECT json_object('id',id,'key',key,'sessionId',session_id,'turnId',turn_id,'ref',ref,'at',at,'addedBytes',added_bytes,'usedAt',used_at),0 FROM checkpoints WHERE key=? ORDER BY seq",true,inout out);
+  }
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_recent_checkpoint_requests(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_quote(id),0 FROM turns WHERE session_id=? ORDER BY position DESC LIMIT ?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_read_checkpoint_delegation(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_object('id',id,'status',record->>'status','write',record->'write'),0 FROM delegations WHERE session_id=? AND id=? AND json_type(record,'$.write')='object'",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_checkpoint_keys(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(key),0 FROM (SELECT key FROM checkpoints UNION SELECT repo FROM checkpoints WHERE repo IS NOT NULL)",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_checkpoint_gap_keys(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(key),0 FROM checkpoint_gaps",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_browser_project_keys(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(k),0 FROM (SELECT project_key k FROM browser_origins UNION SELECT project_key FROM browser_action_grants) WHERE typeof(k)='text' AND k<>''",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_rule_target_keys(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(j.key),0 FROM app_settings a,json_each(CASE WHEN json_valid(a.record) THEN CASE WHEN json_type(a.record,'$.ruleTargets')='object' THEN a.record->'ruleTargets' END END) j WHERE a.id=1 ORDER BY CASE WHEN printf('%d',j.key)=j.key AND CAST(j.key AS INTEGER) BETWEEN 0 AND 4294967294 THEN CAST(j.key AS INTEGER) ELSE 4294967295 END,j.id",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_github_pr_folders(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT json_quote(folder),0 FROM (SELECT record->>'folder' folder FROM github_prs WHERE json_valid(record) UNION ALL SELECT record->>'folder' FROM github_pr_creates) WHERE typeof(folder)='text' AND folder<>''",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_recent_checkpoints(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_remove(c.record,CASE WHEN json_type(c.record,'$.peers')='array' AND json_array_length(c.record,'$.peers')<=50 AND NOT EXISTS (SELECT 1 FROM json_each(c.record,'$.peers') WHERE type<>'text' OR value NOT GLOB '????????-????-????-????-????????????' OR length(replace(value,'-',''))<>32 OR replace(value,'-','') GLOB '*[^a-fA-F0-9]*') THEN '$[0]' ELSE '$.peers' END,CASE WHEN json_type(c.record,'$.peersOverflow')='true' THEN '$[0]' ELSE '$.peersOverflow' END,CASE WHEN json_type(c.record,'$.interleaved')='true' THEN '$[0]' ELSE '$.interleaved' END,CASE WHEN json_type(c.record,'$.detached')='true' THEN '$[0]' ELSE '$.detached' END),0 FROM checkpoints c WHERE c.key=?1  AND json_extract(c.record,'$.detached') IS NULL ORDER BY c.seq DESC LIMIT CASE ?2 WHEN 'Infinity' THEN 10000 WHEN 'NaN' THEN NULL ELSE max(1,min(10000,CAST(CAST(?2 AS REAL) AS INTEGER))) END",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_delete_checkpoints(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started { err = sw_run(db,args,0,1,"DELETE FROM checkpoints WHERE id IN (SELECT value FROM json_each(?))",false,inout out); }
+  if err == 0 { err = sq_exec(db,"COMMIT"); }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sc_mark_checkpoint_gap(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"INSERT INTO checkpoint_gaps(key,at) VALUES(?,?) ON CONFLICT(key) DO NOTHING",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_take_checkpoint_gap(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"DELETE FROM checkpoint_gaps WHERE key=?",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_has_checkpoint_gap(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT NULL,EXISTS(SELECT 1 FROM checkpoint_gaps WHERE key=?)",true,inout out);
+  out.value = out.decision;
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_checkpoints_since(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT json_remove(c.record,CASE WHEN json_type(c.record,'$.peers')='array' AND json_array_length(c.record,'$.peers')<=50 AND NOT EXISTS (SELECT 1 FROM json_each(c.record,'$.peers') WHERE type<>'text' OR value NOT GLOB '????????-????-????-????-????????????' OR length(replace(value,'-',''))<>32 OR replace(value,'-','') GLOB '*[^a-fA-F0-9]*') THEN '$[0]' ELSE '$.peers' END,CASE WHEN json_type(c.record,'$.peersOverflow')='true' THEN '$[0]' ELSE '$.peersOverflow' END,CASE WHEN json_type(c.record,'$.interleaved')='true' THEN '$[0]' ELSE '$.interleaved' END,CASE WHEN json_type(c.record,'$.detached')='true' THEN '$[0]' ELSE '$.detached' END),0 FROM checkpoints c JOIN checkpoints anchor ON anchor.id=? WHERE c.key=anchor.key AND c.seq>anchor.seq AND json_extract(c.record,'$.detached') IS NULL ORDER BY c.seq",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_checkpoints_of_other_keys_since(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,2,"SELECT json_remove(c.record,CASE WHEN json_type(c.record,'$.peers')='array' AND json_array_length(c.record,'$.peers')<=50 AND NOT EXISTS (SELECT 1 FROM json_each(c.record,'$.peers') WHERE type<>'text' OR value NOT GLOB '????????-????-????-????-????????????' OR length(replace(value,'-',''))<>32 OR replace(value,'-','') GLOB '*[^a-fA-F0-9]*') THEN '$[0]' ELSE '$.peers' END,CASE WHEN json_type(c.record,'$.peersOverflow')='true' THEN '$[0]' ELSE '$.peersOverflow' END,CASE WHEN json_type(c.record,'$.interleaved')='true' THEN '$[0]' ELSE '$.interleaved' END,CASE WHEN json_type(c.record,'$.detached')='true' THEN '$[0]' ELSE '$.detached' END),0 FROM checkpoints c WHERE c.key<>? AND c.at>? AND json_extract(c.record,'$.detached') IS NULL ORDER BY c.seq",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_save_restore_op(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  if len(args) > 0 && string_eq(vec_get::<String>(args,0),"1") { out.code = 40; return move out; }
+  let err: i64 = sw_run(db,args,0,2,"INSERT INTO restore_ops(id,request_id,session_id,stage,record) VALUES(?2->>'id',?2->>'requestId',?2->>'sessionId',?2->>'stage',?2) ON CONFLICT(id) DO UPDATE SET stage=excluded.stage,record=excluded.record",false,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_read_restore_op(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM restore_ops WHERE id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_restore_op_by_request(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM restore_ops WHERE request_id=?",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_list_restore_ops(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,1,"SELECT record,0 FROM restore_ops WHERE stage IN (SELECT value FROM json_each(?)) ORDER BY seq",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sc_restore_protected_checkpoints(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,0,"SELECT DISTINCT json_quote(j.value),0 FROM restore_ops r, json_each(json_array(record->>'target',record->>'before',record->>'after',record->>'$.apply.branchAfter',record->>'$.apply.baseline')) j WHERE j.value IS NOT NULL AND j.value<>''",true,inout out);
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}

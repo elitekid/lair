@@ -1,0 +1,192 @@
+pub fn launch(engine: str) -> String ! alloc { return crate::rpc::launch(engine); }
+pub fn home(engine: str, root: str) -> String ! alloc { return crate::files::home(engine,root); }
+pub fn setting_names() -> Vec<String> ! alloc { return crate::files::setting_names(); }
+pub fn sources(b: [u8]) -> Vec<crate::files::Source> ! alloc { return crate::files::sources(b); }
+
+pub fn export_limit() -> i64 { return crate::json::limit_input_bytes(); }
+
+// The caller has opened and checked the file. One extra byte marks a partial first line.
+pub fn read_history(b: [u8], engine: str, title: str, model: str, lim: crate::Limits) -> crate::data::Record ! alloc
+  requires crate::limits::ok(lim)
+{
+  if engine == "agy" { return crate::files::agy_history(b,title,lim); }
+  if engine == "opencode" {
+    match crate::parse::parse_json(b) {
+      crate::json::JsonParse::Parsed(d) => { return crate::exports::opencode(d, title, lim); }
+      crate::json::JsonParse::Failed(e) => { return crate::data::fail("read-failed"); }
+    }
+  }
+  return crate::window::read(b, engine, string_from(title), string_from(model), lim);
+}
+
+// Listing reads carry only the two ends. The extra boundary byte on each
+// side makes edge() ignore the gap just as it ignores a partial line.
+pub fn file_preview(b: [u8], qwen: bool, edge_limit: i64) -> Option<crate::window::Edge> ! alloc
+  requires edge_limit > 0
+{
+  let mut head: crate::window::Edge = crate::window::edge(b,qwen,false,edge_limit);
+  if qwen && len(head.title)==0 && len(b)<=edge_limit { return None::<crate::window::Edge>; }
+  let tail: crate::window::Edge = crate::window::edge(b,qwen,true,edge_limit);
+  if len(tail.title)>0 { head.title = string_from(tail.title); }
+  head.at = string_from(tail.at);
+  return Some(move head);
+}
+
+trusted rust fn take_input() -> Option<[u8]> ! fs, alloc ensures true = "::pruv_str::io::take_input";
+trusted rust fn cancelled() -> bool ! fs ensures true = "::pruv_str::io::cancelled";
+
+pub struct FileResult {
+  output: crate::files::Output, history: Option<crate::data::Record>
+}
+
+pub fn file_job(b: [u8], edge: i64, window: i64, export_max: i64, lim: crate::Limits) -> FileResult ! fs, alloc
+  requires crate::limits::ok(lim)
+{
+  let mut out: crate::files::Output = crate::files::run(b,edge,window,export_max);
+  let title: String = if len(out.title)==0 { string_from(out.head.title) } else { string_from(out.title) };
+  let mut history: Option<crate::data::Record> = None::<crate::data::Record>;
+  if len(out.engine)>0 {
+    let mut record: crate::data::Record = crate::data::fail("read-failed");
+    if out.omitted {
+      record = crate::data::fail("");
+      record.omitted = true;
+    } else if !cancelled() {
+      let taken: Option<[u8]> = take_input();
+      match taken {
+        Some(input) => { record = read_history(input,out.engine,out.title,out.model,lim); }
+        None => {}
+      }
+    }
+    if len(record.error)>0 { out.error = string_from(record.error); }
+    else {
+      if record.omitted && len(record.turns)==0 && len(record.title)==0 {
+        record.title = string_from(title);
+      }
+      history = Some(move record);
+    }
+  }
+  out.title = move title;
+  return FileResult { output: move out, history: move history };
+}
+
+pub fn iso_of(s: str) -> String ! alloc {
+  return crate::files::iso_of(s);
+}
+
+pub fn folder_key(folder: str) -> String ! alloc {
+  return crate::files::key(folder);
+}
+
+// These short, synchronous calls are shared with the existing migration scanner.
+pub fn project_name(folder: str, fixed: str) -> String ! alloc {
+  if len(folder) > 549755813886 || len(fixed) > 1099511627776 { return string_new(); }
+  return crate::claudehead::project_name(folder, crate::text::trim(fixed));
+}
+pub fn qwen_project_name(folder: str, win: bool) -> String ! alloc { return crate::files::qwen_name(folder, win); }
+pub fn valid_thread(thread: str) -> bool { return len(thread) <= 128 && crate::data::valid(thread); }
+pub fn shorten(value: str, units: i64) -> String ! alloc { return crate::data::short(value, units); }
+
+// Node owns the child and timers. Keep the lifetime rules for the two transports together.
+// RPC rejects pending calls before its finally block closes stdin. File export must
+// wait for the child to release its output descriptor even on abort or timeout.
+pub struct ChildAction {
+  error: String, target: String, signal: String, next: String, delay: i64, done: bool
+}
+pub fn child_event(event: str, rpc: bool, group: bool, windows: bool, success: bool) -> ChildAction ! alloc
+  ensures 0 <= result.delay && result.delay <= 5000
+{
+  let mut a: ChildAction = ChildAction {
+    error: string_new(), target: string_new(), signal: string_new(), next: string_new(), delay: 0, done: false
+  };
+  if event == "error" || event == "close" || event == "give-up" {
+    a.done = true;
+    if event == "error" { a.error = string_from("engine-missing"); }
+    else if event == "close" && (rpc || !success) { a.error = string_from("read-failed"); }
+    return move a;
+  }
+  if event == "abort" || event == "timeout" {
+    a.error = string_from(event);
+    if rpc { return move a; }
+  } else if event == "finish" {
+    a.error = string_from("read-failed");
+  } else if event != "kill" { return move a; }
+  if windows && rpc { a.target = string_from("tree"); }
+  else if !windows && group { a.target = string_from("group"); }
+  else { a.target = string_from("child"); }
+  if event == "kill" {
+    a.signal = string_from("SIGKILL");
+    a.next = string_from("give-up");
+    if rpc { a.delay = 3500; }
+    else { a.delay = 1000; }
+  } else {
+    a.signal = string_from("SIGTERM");
+    a.next = string_from("kill");
+    a.delay = 1500;
+  }
+  return move a;
+}
+
+// Node supplies only capability flags and performs the requested IO. Do not
+// start an exporter until the read-only query has verified the thread's cwd.
+pub fn route(engine: str, op: str, thread: str, ready: bool) -> String ! alloc {
+  if engine == "codex" {
+    if op == "read" && !crate::data::valid(thread) { return string_from("not-found"); }
+    if op == "account" || op == "home" {
+      if op == "account" && ready { return string_from("prepare"); }
+      return string_from("default");
+    }
+    if !ready { return string_from("engine-missing"); }
+    if op == "list" || op == "read" || op == "scan" { return string_from("rpc"); }
+  } else if engine == "opencode" {
+    if op == "read" { return string_from("lookup"); }
+    if op == "lookup" {
+      if !ready { return string_from("engine-missing"); }
+      return string_from("export");
+    }
+    if op == "list" || op == "scan" { return string_from(op); }
+  } else if engine == "claude" || engine == "qwen" || engine == "grok" || engine == "agy" {
+    if op == "list" || op == "read" || (engine == "agy" && op == "scan") { return string_from(op); }
+    if engine == "grok" && op == "grok" { return string_from("rpc"); }
+  }
+  return string_from("read-failed");
+}
+
+// An abort can arrive between rename and delivery of its result. Do not
+// discard the identity until the caller has had a chance to undo that copy.
+pub fn copy_next(owned: bool, checked: bool, failed: bool, aborted: bool) -> String ! alloc {
+  if !owned { return string_from("read-failed"); }
+  if aborted { return string_from("abort"); }
+  if failed { return string_from("grok-load-failed"); }
+  if !checked { return string_from("verify"); }
+  return string_from("commit");
+}
+
+pub fn create_dialogue(mode: str, jsonrpc: bool, folder: str, thread: str, limit: i64, windows: bool, lim: crate::Limits) -> crate::rpc::Dialogue ! alloc
+  requires crate::limits::ok(lim)
+  ensures crate::exports::acc_ok(result.acc)
+{
+  return crate::rpc::create(mode,jsonrpc,folder,thread,limit,windows,lim);
+}
+
+pub fn start(inout s: crate::rpc::Dialogue) -> crate::rpc::Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  return crate::rpc::start(inout s);
+}
+
+pub fn feed(inout s: crate::rpc::Dialogue, bytes: [u8]) -> crate::rpc::Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  return crate::rpc::feed(inout s,bytes);
+}
+
+pub fn work(inout s: crate::rpc::Dialogue) -> crate::rpc::Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  return crate::rpc::work(inout s);
+}
+
+pub fn cancel(inout s: crate::rpc::Dialogue) -> () { crate::rpc::cancel(inout s); }

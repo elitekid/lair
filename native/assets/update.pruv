@@ -1,0 +1,1591 @@
+// The host supplies the product's allowed names and the active stages.
+// Decisions are made from observations, without executing an OS command.
+pub fn find_text(values: [String], key: str) -> i64 {
+  for i in 0..len(values) {
+    if string_eq(values[i],key) { return i; }
+  }
+  return -1;
+}
+
+fn has_text(values: [String], key: str) -> bool {
+  return find_text(values,key) >= 0;
+}
+
+fn valid_version_number(n: f64, zero: bool) -> bool {
+  return n >= 0.0 && (zero || n > 0.0) && n <= 9007199254740991.0 && f64_floor(n) == n;
+}
+
+fn build_token(text: str, spaces: bool, limit: i64) -> bool {
+  if len(text) == 0 || len(text) > limit { return false; }
+  for i in 0..len(text) {
+    let c: i64 = text[i];
+    if !(digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      || c == 46 || c == 95 || c == 45 || (spaces && c == 32)) { return false; }
+  }
+  return true;
+}
+
+pub struct BuildFlags { build: bool, release: bool, feed: bool, storage: bool }
+pub fn build_flags(build: str, release: f64, feed: str, storage: str, limit: i64) -> BuildFlags {
+  return BuildFlags {
+    build: build_token(build,false,limit),
+    release: valid_version_number(release,false),
+    feed: len(feed) != 0,
+    storage: build_token(storage,true,limit)
+  };
+}
+
+// 0 none, 1 hold, 2 watch, 3 finish, 4 handoff.
+pub fn update_resume(stage: str, from_build: str, to_build: str, running: str,
+                     result_for_job: bool, steps: [String], failed: bool,
+                     swapped_inode: bool, active: [String]) -> i64 {
+  let old: bool = string_eq(running,from_build);
+  let next: bool = string_eq(running,to_build);
+  if !old && !next { return 0; }
+  if string_eq(stage,"healthy") {
+    if next && !result_for_job { return 3; }
+    return 0;
+  }
+  if string_eq(stage,"held") {
+    if result_for_job { return 0; }
+    return 3;
+  }
+  if string_eq(stage,"rolled-back") {
+    if old && !result_for_job { return 4; }
+    return 0;
+  }
+  if !has_text(active,stage) { return 0; }
+  if failed || has_text(steps,"back:begin") { return 4; }
+  if !next { return 1; }
+  if swapped_inode || string_eq(stage,"swapped") || string_eq(stage,"launched")
+    || has_text(steps,"swap:new-moving") || has_text(steps,"swap:new-moved") { return 2; }
+  return 0;
+}
+
+// The OS case fold is done by the host for Windows only. A change of name
+// must be present in the same product list used when publishing the feed.
+pub fn executable_choice(current: str, target: str, folded_current: str, folded_target: str, allowed: [String]) -> i64 {
+  if string_eq(folded_current,folded_target) { return 0; }
+  if has_text(allowed,current) && has_text(allowed,target) { return 1; }
+  return 2;
+}
+
+pub fn platform_key(platform: str, arch: str, prefix: str, suffix: str, keys: [String]) -> i64 {
+  if len(platform) > 4096 || len(arch) > 4096 || len(prefix) > 4096 || len(suffix) > 4096 { return -1; }
+  let dash: i64 = len(prefix)+len(platform);
+  let end: i64 = dash+1+len(arch);
+  for i in 0..len(keys) {
+    if len(keys[i]) == end+len(suffix) && part_at(keys[i],0,prefix)
+      && part_at(keys[i],len(prefix),platform) && part_at(keys[i],dash,"-")
+      && part_at(keys[i],dash+1,arch) && part_at(keys[i],end,suffix) { return i; }
+  }
+  return -1;
+}
+
+pub fn newer(channel: str, requested: str, release: f64, current: f64) -> bool {
+  return string_eq(channel,requested) && release > current;
+}
+
+pub fn mac_identity(signed: bool, team: str, installed_team: str, bundle: str,
+                    installed_bundle: str, executable: str, current: str,
+                    target: str, allowed: [String], feed_bundle: str) -> i64 {
+  if !signed { return 1; }
+  if !string_eq(team,installed_team) { return 2; }
+  if !string_eq(bundle,installed_bundle) { return 3; }
+  let choice: i64 = executable_choice(current,target,current,target,allowed);
+  if choice == 2 { return 4; }
+  if !string_eq(executable,target) { return 5; }
+  if !string_eq(feed_bundle,bundle) { return 6; }
+  return 0;
+}
+
+pub struct FeedAsset {
+  shape: bool, allowed: bool, sha: String,
+  size: f64, build: bool, bundle: bool, executable: bool
+}
+pub struct FeedNote { kind: String, ko: i64, en: i64 }
+pub struct FeedPlan { code: i64, index: i64, changes: bool }
+
+fn feed_error(code: i64, index: i64) -> FeedPlan {
+  return FeedPlan { code: code, index: index, changes: false };
+}
+
+fn notes_fit(notes: [FeedNote], kinds: [String], count: i64, width: i64) -> bool {
+  if len(notes) < 1 || len(notes) > count { return false; }
+  for i in 0..len(notes) {
+    let note: ref FeedNote = notes[i];
+    if !has_text(kinds,note.kind) || note.ko < 1 || note.ko > width
+      || note.en < 1 || note.en > width { return false; }
+  }
+  return true;
+}
+
+// One decision over all known assets. Server shape errors follow desktop
+// errors in the wire contract. Invalid optional notes never reject a release.
+pub fn feed_plan(format: bool, channel: bool, release: f64, fields: bool,
+                 store: f64, desktop: bool, server: bool, split: i64,
+                 assets: [FeedAsset], notes: [FeedNote],
+                 kinds: [String], count: i64, width: i64) -> FeedPlan {
+  if !format { return feed_error(1,0); }
+  if !channel { return feed_error(2,0); }
+  if !valid_version_number(release,false) { return feed_error(3,0); }
+  if !fields { return feed_error(4,0); }
+  if !valid_version_number(store,true) { return feed_error(5,0); }
+  if !desktop { return feed_error(6,0); }
+  for i in 0..len(assets) {
+    if i == split && !server { return feed_error(7,0); }
+    let asset: ref FeedAsset = assets[i];
+    if !asset.shape { return feed_error(8,i); }
+    if !asset.allowed { return feed_error(9,i); }
+    if !good_hash(asset.sha) { return feed_error(10,i); }
+    if !valid_version_number(asset.size,false) { return feed_error(11,i); }
+    if !asset.build { return feed_error(12,i); }
+    if !asset.bundle { return feed_error(13,i); }
+    if !asset.executable { return feed_error(14,i); }
+  }
+  if !server { return feed_error(7,0); }
+  return FeedPlan { code: 0, index: 0, changes: notes_fit(notes,kinds,count,width) };
+}
+
+// One state per response. Node enforces the byte budget inside the pipeline.
+pub struct TransferState { total: f64, position: f64, restarted: bool, action: i64 }
+
+pub fn start_transfer(total: f64, offset: f64) -> TransferState {
+  if offset > total {
+    return TransferState { total: total, position: 0.0, restarted: false, action: 1 };
+  }
+  return TransferState { total: total, position: offset, restarted: false, action: 0 };
+}
+
+pub fn transfer_space(state: TransferState, free: f64, copies: f64) -> bool {
+  return free >= (state.total-state.position)*copies;
+}
+
+pub fn transfer_response(state: TransferState, status: i64, start: f64, total: f64,
+                         codes: [i64]) -> TransferState {
+  let matched: bool = start == state.position && total == state.total;
+  let action: i64 = receive(status,state.position > 0.0,matched,state.restarted,codes);
+  if action == 1 || action == 5 {
+    return TransferState { total: state.total, position: 0.0, restarted: action == 5, action: action };
+  }
+  return TransferState { total: state.total, position: state.position, restarted: state.restarted, action: action };
+}
+
+pub fn transfer_failure(stalled: bool, aborted: bool, disconnected: bool) -> i64 {
+  if stalled { return 1; }
+  if !aborted && disconnected { return 2; }
+  return 0;
+}
+
+pub fn transfer_done(state: TransferState, size: f64, digest: str, expected: str) -> bool {
+  return size == state.total && string_eq(digest,expected);
+}
+
+pub fn has_suffix(path: str, suffix: str) -> bool {
+  if len(suffix) > len(path) { return false; }
+  return part_at(path,len(path)-len(suffix),suffix);
+}
+
+pub fn stale_parts(names: [String], keep: str, suffix: str) -> Vec<i64> ! alloc {
+  let mut result_ids: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(names)
+    invariant len(result_ids) <= i
+  {
+    if !string_eq(names[i],keep) && has_suffix(names[i],suffix) {
+      result_ids = vec_push::<i64>(move result_ids,i);
+    }
+  }
+  return move result_ids;
+}
+
+// Update addresses use HTTPS, or HTTP only to this computer, never with credentials.
+// The host's WHATWG parser supplies the scheme and the normalized host name.
+pub fn url_allowed(protocol: str, host: str, credentials: bool) -> bool {
+  if credentials { return false; }
+  if string_eq(protocol,"https:") { return true; }
+  return string_eq(protocol,"http:") && (string_eq(host,"127.0.0.1") || string_eq(host,"localhost"));
+}
+
+// 0 body, 1 follow, 2 missing location, 3 too many.
+pub fn redirect(status: i64, location: bool, hop: i64, limit: i64) -> i64 {
+  if status < 300 || status >= 400 { return 0; }
+  if !location { return 2; }
+  if hop >= limit { return 3; }
+  return 1;
+}
+
+// The host decodes JSON and looks up own properties in the public key store.
+pub fn feed_envelope(format: f64, key: bool, payload: bool, signature: bool, known: bool) -> i64 {
+  if format != 1.0 || !key || !payload || !signature { return 1; }
+  if !known { return 2; }
+  return 0;
+}
+
+// OS tools, path resolution and permissions remain host observations.
+pub fn staged_platform(platform: str, executable: bool, publisher: bool, developer: bool) -> i64 {
+  if string_eq(platform,"darwin") {
+    if !developer { return 1; }
+    return 2;
+  }
+  if string_eq(platform,"linux") {
+    if !executable { return 3; }
+    return 4;
+  }
+  if string_eq(platform,"win32") {
+    if !executable || !publisher { return 5; }
+    return 6;
+  }
+  return 0;
+}
+
+pub fn executable_mode(regular: bool, mode: i64, linux: bool) -> i64 {
+  if !regular { return 1; }
+  if linux && (mode & 73) == 0 { return 2; }
+  return 0;
+}
+
+pub fn carry_sandbox(regular: bool, uid: i64, mode: i64) -> bool {
+  return regular && uid == 0 && (mode & 2048) != 0;
+}
+
+pub fn same_identity(found: str, expected: str) -> bool {
+  return string_eq(found,expected);
+}
+
+// Byte ranges into the original codesign output. Keep the first occurrence,
+// including empty values. The host trims just the two selected strings.
+pub struct SigningFields { team: i64, team_end: i64, bundle: i64, bundle_end: i64, authority: bool }
+pub fn signing_fields(text: str, team_prefix: str, bundle_prefix: str, authority_prefix: str) -> SigningFields {
+  let mut team: i64 = -1;
+  let mut bundle: i64 = -1;
+  let mut team_end: i64 = 0;
+  let mut bundle_end: i64 = 0;
+  let mut authority: bool = false;
+  let mut at: i64 = 0;
+  while at < len(text)
+    invariant 0 <= at && at <= len(text)
+    decreases len(text)-at
+  {
+    let start: i64 = at;
+    while at < len(text)
+      invariant start <= at && at <= len(text)
+      decreases len(text)-at
+    {
+      let b: i64 = text[at];
+      if b == 13 || b == 10 { break; }
+      if b == 226 && len(text)-at >= 3 && text[at+1] == 128
+        && (text[at+2] == 168 || text[at+2] == 169) { break; }
+      at = at+1;
+    }
+    if team < 0 && len(team_prefix) <= at-start && part_at(text,start,team_prefix) {
+      team = start+len(team_prefix);
+      team_end = at;
+    }
+    if bundle < 0 && len(bundle_prefix) <= at-start && part_at(text,start,bundle_prefix) {
+      bundle = start+len(bundle_prefix);
+      bundle_end = at;
+    }
+    if !authority && len(authority_prefix) <= at-start && part_at(text,start,authority_prefix) { authority = true; }
+    if team >= 0 && bundle >= 0 && authority { break; }
+    if at == len(text) { break; }
+    if text[at] == 226 && len(text)-at >= 3 { at = at+3; }
+    else { at = at+1; }
+  }
+  return SigningFields { team: team, team_end: team_end, bundle: bundle, bundle_end: bundle_end, authority: authority };
+}
+
+// Pair restart. The host holds the connection subscription and the timer,
+// and drops callbacks for a flow it no longer owns.
+pub fn pair_busy(phase: str) -> bool {
+  return string_eq(phase,"waiting") || string_eq(phase,"applying");
+}
+
+pub fn pair_start(ready: bool, target: str, phase: str, permission: bool, installed: str) -> bool {
+  return ready && len(target) != 0 && string_eq(phase,"connected") && permission && !string_eq(target,installed);
+}
+
+// 0 wait, 1 version mismatch, 2 lost, 3 query last result, 4 apply locally.
+pub fn pair_connection(phase: str, permission: bool, target: str, installed: str, hello: bool) -> i64 {
+  if string_eq(phase,"version-mismatch") { return 1; }
+  if string_eq(phase,"failed") || string_eq(phase,"revoked") { return 2; }
+  if !permission || !string_eq(phase,"connected") { return 0; }
+  if string_eq(target,installed) { return 4; }
+  if hello { return 3; }
+  return 0;
+}
+
+pub fn pair_failed(job: str, previous: str, outcome: str) -> bool {
+  return !string_eq(job,previous) && !string_eq(outcome,"updated");
+}
+
+pub fn pair_pending(phase: str, host: str, requested: str) -> bool {
+  return string_eq(phase,"waiting") && string_eq(host,requested);
+}
+
+// Browser extension host recognition. Never accept a mere filename suffix.
+// For Mac ps, the executable and script are both absolute paths with possible spaces.
+pub fn mac_bridge(args: str, exe: str, directory: str, script: str) -> bool {
+  if !part_at(exe,0,directory) || !part_at(args,0,exe) { return false; }
+  let n: i64 = len(exe);
+  if n >= len(args) || args[n] != 32 { return false; }
+  let start: i64 = n+1;
+  if len(script) > len(args)-start || !part_at(args,start,script) { return false; }
+  let end: i64 = start+len(script);
+  return end == len(args) || args[end] == 32;
+}
+
+// ECMA whitespace in UTF-8. Quoted paths retain these bytes.
+fn arg_space(s: str, i: i64) -> i64
+  requires 0 <= i && i < len(s)
+  ensures 0 <= result && result <= len(s)-i
+{
+  let b: i64 = s[i];
+  if xml_space(b) { return 1; }
+  if b == 194 && len(s)-i >= 2 && s[i+1] == 160 { return 2; }
+  if b < 225 || len(s)-i < 3 { return 0; }
+  let c: i64 = s[i+1];
+  let d: i64 = s[i+2];
+  if b == 225 && c == 154 && d == 128 { return 3; }
+  if b == 226 && c == 128 && ((d >= 128 && d <= 138) || d == 168 || d == 169 || d == 175) { return 3; }
+  if b == 226 && c == 129 && d == 159 { return 3; }
+  if b == 227 && c == 128 && d == 128 { return 3; }
+  if b == 239 && c == 187 && d == 191 { return 3; }
+  return 0;
+}
+
+pub struct Leading { exe: i64, exe_end: i64, script: i64, script_end: i64 }
+fn no_args() -> Leading {
+  return Leading { exe: -1, exe_end: 0, script: -1, script_end: 0 };
+}
+
+pub fn leading_args(line: str) -> Leading {
+  let mut exe: i64 = -1;
+  let mut exe_end: i64 = 0;
+  let mut script: i64 = -1;
+  let mut script_end: i64 = 0;
+  let mut at: i64 = 0;
+  for i in 0..2
+    invariant 0 <= at && at <= len(line)
+  {
+    while at < len(line)
+      invariant 0 <= at && at <= len(line)
+      decreases len(line)-at
+    {
+      let spaces: i64 = arg_space(line,at);
+      if spaces == 0 { break; }
+      at = at+spaces;
+    }
+    if at == len(line) { break; }
+    let quoted: bool = line[at] == 34;
+    if quoted { at = at+1; }
+    let start: i64 = at;
+    while at < len(line)
+      invariant start <= at && at <= len(line)
+      decreases len(line)-at
+    {
+      if line[at] == 34 {
+        if !quoted { return no_args(); }
+        break;
+      }
+      if !quoted && arg_space(line,at) > 0 { break; }
+      at = at+1;
+    }
+    if i == 0 { exe = start; exe_end = at; }
+    else { script = start; script_end = at; }
+    if quoted {
+      if at == len(line) { return no_args(); }
+      at = at+1;
+      if at < len(line) && arg_space(line,at) == 0 { return no_args(); }
+    }
+  }
+  return Leading { exe: exe, exe_end: exe_end, script: script, script_end: script_end };
+}
+
+// Index children by parent once. Neither paths nor command lines enter this table.
+// 0 own tree, 1 check installation, 2 also block unresolved paths with this name.
+pub struct WinRow { pid: i64, parent: i64, start: i64, session: i64 }
+pub fn win_rows(rows: [WinRow], own: i64, personal: bool) -> Option<Vec<i64>> ! alloc {
+  if own < 0 || own >= len(rows) { return None; }
+  let mut heads: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut next: [i64] = alloc(len(rows),-1);
+  for i in 0..len(rows)
+    invariant len(next) == len(rows)
+    invariant len(heads) <= i
+  {
+    let item: ref WinRow = rows[i];
+    let parent: i64 = item.parent;
+    match map_get::<i64,i64>(heads,parent) {
+      Some(idx) => { next[i] = idx; }
+      None => {}
+    }
+    heads = map_insert::<i64,i64>(move heads,parent,i);
+  }
+  let mut seen: [i64] = alloc(len(rows),0);
+  let mut queue: Vec<i64> = vec_new::<i64>();
+  queue = vec_push::<i64>(move queue,own);
+  seen[own] = 1;
+  for i in 0..len(rows)
+    invariant len(seen) == len(rows)
+    invariant len(next) == len(rows)
+  {
+    if i >= len(queue) { break; }
+    let p: i64 = vec_get::<i64>(queue,i);
+    if p < 0 || p >= len(rows) { return None; }
+    let mut child: i64 = -1;
+    let ancestor: ref WinRow = rows[p];
+    match map_get::<i64,i64>(heads,ancestor.pid) {
+      Some(idx) => { child = idx; }
+      None => {}
+    }
+    for step in 0..len(rows)
+      invariant len(seen) == len(rows)
+    {
+      if child < 0 || child >= len(rows) { break; }
+      let item: ref WinRow = rows[child];
+      if seen[child] == 0 && item.start >= ancestor.start {
+        if len(queue) >= len(rows) { return None; }
+        seen[child] = 1;
+        queue = vec_push::<i64>(move queue,child);
+      }
+      let prev: i64 = next[child];
+      if prev >= child { return None; }
+      child = prev;
+    }
+  }
+  let me: ref WinRow = rows[own];
+  let session: i64 = me.session;
+  let mut result: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows)
+    invariant len(result) == i
+  {
+    let item: ref WinRow = rows[i];
+    let other: i64 = item.session;
+    let mut flag: i64 = 2;
+    if seen[i] != 0 { flag = 0; }
+    else if personal && session >= 0 && other >= 0 && session != other { flag = 1; }
+    result = vec_push::<i64>(move result,flag);
+  }
+  return Some(move result);
+}
+
+pub fn win_owner(own: f64, recorded: f64, actual: str, expected: str) -> bool {
+  return own-recorded <= 2.0 && recorded-own <= 2.0 && string_eq(actual,expected);
+}
+
+fn icon_name(s: str) -> bool {
+  return len(s) > 9 && part_at(s,0,"lair-") && has_suffix(s,".ico");
+}
+
+pub fn win_icon(names: [String]) -> i64 {
+  for i in 0..len(names) {
+    if icon_name(names[i]) { return i; }
+  }
+  return -1;
+}
+
+pub fn win_publisher(id: str) -> bool {
+  if len(id) != 40 { return false; }
+  for i in 0..len(id) {
+    if !digit(id[i]) && (id[i] < 65 || id[i] > 70) { return false; }
+  }
+  return true;
+}
+
+pub fn replace_installer(folder: str, same: bool) -> bool {
+  return string_eq(folder,"app") && !same;
+}
+
+// Build the PID index once. Only paths in this installation need an ancestor walk.
+fn descends(parents: HashMap<i64,i64>, pid: i64, own: i64) -> bool {
+  let mut current: i64 = pid;
+  for i in 0..len(parents) {
+    if current == own { return true; }
+    match map_get::<i64,i64>(parents,current) {
+      None => { return false; }
+      Some(parent) => {
+        if parent == current { return false; }
+        current = parent;
+      }
+    }
+  }
+  return current == own;
+}
+
+pub struct ProcessRow { pid: i64, parent: i64, path: String }
+pub fn other_processes(rows: [ProcessRow], own: i64, prefix: str) -> Option<Vec<i64>> ! alloc {
+  let mut parents: HashMap<i64,i64> = map_new::<i64,i64>();
+  for i in 0..len(rows)
+    invariant len(parents) <= i
+  {
+    let row: ref ProcessRow = rows[i];
+    parents = map_insert::<i64,i64>(move parents,row.pid,row.parent);
+    if len(parents) != i+1 { return None; }
+  }
+  let mut others: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(rows)
+    invariant len(others) <= i
+  {
+    let row: ref ProcessRow = rows[i];
+    if part_at(row.path,0,prefix) && !descends(parents,row.pid,own) {
+      others = vec_push::<i64>(move others,i);
+    }
+  }
+  return Some(move others);
+}
+
+pub fn other_mac(args: [String], executables: [String], directory: str, script: str) -> bool {
+  if len(args) != len(executables) { return true; }
+  for i in 0..len(args) {
+    if !mac_bridge(args[i],executables[i],directory,script) { return true; }
+  }
+  return false;
+}
+
+pub fn proc_candidates(paths: [String], prefix: str) -> Vec<i64> ! alloc {
+  let mut matches: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(paths)
+    invariant len(matches) <= i
+  {
+    if part_at(paths[i],0,prefix) { matches = vec_push::<i64>(move matches,i); }
+  }
+  return move matches;
+}
+
+// The filesystem adapter stops at the first live owner, missing parent or depth limit.
+pub fn other_linux(first: bool, live: bool, ancestor: i64, own: i64) -> bool {
+  if !first { return live; }
+  return ancestor <= 1 || ancestor != own;
+}
+
+// Outcomes for the active restart only. The caller owns callback lifetimes.
+// 0 wait, 1 accepted, 2 cancelled, 3 requestFailed, 4 lost, 5 unconfirmed, 6 ownFailed.
+pub fn pair_event(phase: str, event: str, success: bool) -> i64 {
+  if string_eq(phase,"applying") {
+    if string_eq(event,"applied") && !success { return 6; }
+    return 0;
+  }
+  if !string_eq(phase,"waiting") { return 0; }
+  if string_eq(event,"response") {
+    if success { return 1; }
+    return 2;
+  }
+  if string_eq(event,"rejected") { return 3; }
+  if string_eq(event,"disconnect") && !success { return 4; }
+  if string_eq(event,"timeout") { return 5; }
+  return 0;
+}
+
+// Process creation clocks: ps rounds to seconds, /proc reports exact ticks.
+pub fn process_start(ticks: f64, boot: f64) -> f64 {
+  let ms: f64 = boot*1000.0 + ticks*10.0;
+  if valid_version_number(ms,true) { return ms; }
+  return -1.0;
+}
+
+pub fn same_start(actual: f64, saved: f64, exact: bool) -> bool {
+  if exact { return actual == saved; }
+  return actual-saved < 1000.0 && saved-actual < 1000.0;
+}
+
+// 0 unknown, 1 held, 2 free, 3 absent. The OS probe itself stays with the caller.
+pub fn claim_result(probe: str, status: str, actual: f64, saved: f64) -> i64 {
+  if string_eq(probe,"linux") {
+    if string_eq(status,"start") {
+      if actual == saved { return 1; }
+      return 2;
+    }
+    if string_eq(status,"gone") { return 2; }
+  }
+  if string_eq(probe,"mac") {
+    if string_eq(status,"0") { return 2; }
+    if string_eq(status,"2") { return 1; }
+  }
+  if string_eq(status,"ENOENT") { return 3; }
+  if string_eq(probe,"win") && string_eq(status,"EBUSY") { return 1; }
+  return 0;
+}
+
+// 0 gone, 1 running, 2 starting if alive, 3 unverified if alive.
+pub fn helper_probe(claim: str, stage: str) -> i64 {
+  if string_eq(claim,"held") { return 1; }
+  if !string_eq(claim,"free") { return 3; }
+  if string_eq(stage,"helper-started") { return 2; }
+  return 0;
+}
+
+// Avoid the start-time subprocess and job IO unless this specific lock needs them.
+// 0 free, 1 busy, 2 look up creation clock, 3 look up helper claim.
+pub fn lock_probe(alive: bool, own: bool, held: bool, clock: bool, probe: bool) -> i64 {
+  if !alive { return 0; }
+  if own {
+    if held { return 1; }
+    return 0;
+  }
+  if !clock { return 3; }
+  if probe { return 2; }
+  return 1;
+}
+
+pub fn lock_clock(kind: str, actual: f64, saved: f64, exact: bool) -> bool {
+  return string_eq(kind,"unknown") || (string_eq(kind,"start") && same_start(actual,saved,exact));
+}
+
+pub fn release_stale(claim: str, unchanged: bool) -> bool {
+  return !string_eq(claim,"held") && unchanged;
+}
+
+// Empty helper state requests a probe. No file observations for unrelated jobs.
+// 0 ignore, 1 inspect helper, 2 blocked, 3 interrupted swap, 4 record failure.
+pub fn stale_job(stage: str, same: bool, active: [String], helper: str, installed: bool, previous: bool) -> i64 {
+  if same || !has_text(active,stage) { return 0; }
+  if len(helper) == 0 { return 1; }
+  if !string_eq(helper,"gone") { return 2; }
+  if !installed && previous { return 3; }
+  return 4;
+}
+
+pub fn install_place(path: str, mac: bool) -> i64 {
+  for i in 0..len(path) {
+    if part_at(path,i,"/AppTranslocation/") { return 1; }
+  }
+  if mac && part_at(path,0,"/Volumes/") { return 2; }
+  return 0;
+}
+
+pub fn valid_mark(same: bool, numeric: bool) -> bool {
+  return same && numeric;
+}
+
+// Hand-off contract of the staged helper, including older unmanaged builds.
+// 0 Mac, 1 Windows, 2 Linux. Only a managed non-Mac helper waits for the PID.
+pub fn helper_kind(platform: str) -> i64 {
+  if string_eq(platform,"win32-x64") { return 1; }
+  if part_at(platform,0,"linux-") { return 2; }
+  return 0;
+}
+
+pub fn launch_pid(text: str, pid: f64) -> bool {
+  if !valid_version_number(pid,false) { return false; }
+  for i in 0..len(text) {
+    if !digit(text[i]) { return false; }
+  }
+  return len(text) > 0;
+}
+
+// 0 no record, 1 changed job, 2 commit pid.
+pub fn handoff_record(present: bool, same: bool) -> i64 {
+  if !present { return 0; }
+  if !same { return 1; }
+  return 2;
+}
+
+pub fn stop_helper(kind: i64, managed: bool, recorded: bool) -> bool {
+  return kind != 0 && managed && !recorded;
+}
+
+// 0 skip, 1 copy only, 2 copy and observe the version.
+pub fn copy_action(regular: bool, versioned: bool) -> i64 {
+  if !regular { return 0; }
+  if versioned { return 2; }
+  return 1;
+}
+
+// Shared TAR/listing diagnostics. Character errors precede absolute paths,
+// then parent components take precedence over empty or dot components.
+pub fn archive_name(name: str) -> i64 {
+  for i in 0..len(name) {
+    if name[i] < 32 || name[i] > 126 || name[i] == 92 { return 21; }
+  }
+  if len(name) == 0 { return 24; }
+  let drive: i64 = name[0];
+  if drive == 47 || (len(name) >= 2 && name[1] == 58 &&
+      ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122))) { return 22; }
+  let mut start: i64 = 0;
+  let mut code: i64 = 0;
+  for i in 0..len(name)+1
+    invariant 0 <= start && start <= i
+  {
+    if i == len(name) && start == i { break; }
+    if i == len(name) || name[i] == 47 {
+      if i-start == 2 && name[start] == 46 && name[start+1] == 46 { return 23; }
+      if !path_part(name,start,i) { code = 24; }
+      start = i+1;
+    }
+  }
+  return code;
+}
+
+// 1 file, 2 directory, 3 GNU name,
+// 4 damaged, 5 limit, 6 wrong kind, 7 wrong top, 8 collision,
+// 10 outside, 11 parent file, 21..24 unsafe path.
+pub fn tar_action(name: str, flag: i64, size: i64, top: str, count_left: i64, long_limit: i64, pending: bool) -> i64 {
+  if flag == 76 {
+    if pending { return 4; }
+    if size <= 0 || size > long_limit { return 5; }
+    return 3;
+  }
+  if flag != 0 && flag != 48 && flag != 53 { return 6; }
+  if count_left <= 0 { return 5; }
+  let problem: i64 = archive_name(name);
+  if problem != 0 { return problem; }
+  let mut end: i64 = len(name);
+  for i in 0..len(name) {
+    if name[i] == 47 { end = i; break; }
+  }
+  if flag != 53 && has_suffix(name,"/") { return 6; }
+  if flag == 53 && size != 0 { return 4; }
+  if len(top) > 0 && (end != len(top) || !part_at(name,0,top)) { return 7; }
+  if flag != 53 && end == len(name) { return 7; }
+  // The host rejects any relative path beginning with two dots before
+  // checking collisions or remaining bytes, including "..pkg/file".
+  if part_at(name,0,"..") { return 10; }
+  if flag == 53 { return 2; }
+  return 1;
+}
+
+pub fn tar_commit(action: i64, size: i64, room: i64, existing: i64) -> i64 {
+  if existing != 0 && (action == 1 || existing != 3) { return 8; }
+  if size > room { return 5; }
+  return action;
+}
+
+pub fn tar_exec(mode: i64) -> bool {
+  return mode % 2 == 1 || (mode / 8) % 2 == 1 || (mode / 64) % 2 == 1;
+}
+
+pub fn link_root(path: str) -> i64 {
+  let mut start: i64 = 0;
+  for i in 0..len(path) {
+    if path[i] == 47 { start = i+1; }
+    if i > start && i <= len(path)-25 && path[i] == 46 && part_at(path,i,".app/Contents/Frameworks/") { return i+24; }
+  }
+  return -1;
+}
+
+pub fn link_policy(mac: bool, root: i64, target: str) -> i64 {
+  if !mac { return 1; }
+  if root < 0 { return 2; }
+  if len(target) > 0 && target[0] == 47 { return 3; }
+  for i in 0..len(target) {
+    if target[i] < 32 || target[i] > 126 || target[i] == 92 { return 4; }
+  }
+  return 0;
+}
+
+pub fn link_step(swaps: i64, limit: i64, within: bool) -> i64 {
+  if swaps > limit { return 5; }
+  if !within { return 6; }
+  return 0;
+}
+
+// Staged bundle lookup in one synchronous call. The host joins the returned
+// names onto its own staging path. 0 found, 1 none, 2 several, 3 unreadable.
+trusted rust struct Entry { name: String, kind: i64 } = "::pruv_fs::Entry";
+trusted rust fn readdir(path: str, inout err: i64) -> Vec<Entry> ! fs, alloc ensures true = "::pruv_fs::readdir";
+trusted rust fn access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+pub struct Bundle { code: i64, folder: String, app: String }
+
+fn bundle_error(code: i64) -> Bundle ! alloc {
+  return Bundle { code: code, folder: string_new(), app: string_new() };
+}
+
+fn under(dir: str, name: str) -> String ! alloc {
+  if len(dir)+len(name) >= 1099511627776 { return string_new(); }
+  let mut path: String = string_with_capacity(len(dir)+1+len(name));
+  path = string_push_str(move path,dir);
+  path = string_push_str(move path,"/");
+  return string_push_str(move path,name);
+}
+
+fn present(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  return access(path,0,inout err);
+}
+
+fn present_under(dir: str, name: str) -> bool ! fs, alloc {
+  let path: String = under(dir,name);
+  return present(path);
+}
+
+pub fn locate_bundle(staging: str, platform: str, executable: str) -> Bundle ! fs, alloc {
+  let mac: bool = string_eq(platform,"darwin");
+  let mut err: i64 = 0;
+  let folders: Vec<Entry> = readdir(staging,inout err);
+  if err != 0 { return bundle_error(3); }
+  let mut found: Bundle = bundle_error(1);
+  for i in 0..len(folders) {
+    let entry: ref Entry = vec_get::<Entry>(folders,i);
+    if entry.kind == 2 && !string_eq(entry.name,"__MACOSX") {
+      let folder: String = under(staging,entry.name);
+      let manifest: String = under(folder,"package-manifest.json");
+      let mut merr: i64 = 0;
+      let listed: bool = match lstat(manifest,inout merr) { Some(info) => info.kind == 1, None => false };
+      if listed {
+        if mac {
+          let mut derr: i64 = 0;
+          let apps: Vec<Entry> = readdir(folder,inout derr);
+          if derr != 0 { return bundle_error(3); }
+          for j in 0..len(apps) {
+            let app: ref Entry = vec_get::<Entry>(apps,j);
+            if app.kind == 2 && has_suffix(app.name,".app") {
+              let mut ok: bool = len(executable) == 0;
+              if !ok {
+                let place: String = under(folder,app.name);
+                let macos: String = under(place,"Contents/MacOS");
+                let binary: String = under(macos,executable);
+                ok = present(binary);
+              }
+              if ok {
+                if found.code == 0 { return bundle_error(2); }
+                found = Bundle { code: 0, folder: string_from(entry.name), app: string_from(app.name) };
+              }
+            }
+          }
+        } else if present_under(folder,"resources/app/build.json") {
+          if found.code == 0 { return bundle_error(2); }
+          found = Bundle { code: 0, folder: string_from(entry.name), app: string_new() };
+        }
+      }
+    }
+  }
+  return move found;
+}
+
+// TAR batch actions 12 unsupported, 13 zero block, 14 end.
+pub struct TStep { name: String, action: i64, size: i64, executable: bool, create: Vec<String>, offset: i64 }
+
+fn tar_error(action: i64, name: str) -> TStep ! alloc {
+  return TStep { name: string_from(name), action: action, size: 0, executable: false, create: vec_new::<String>(), offset: 0 };
+}
+
+fn tar_field(b: [u8]) -> String ! alloc {
+  let mut s: String = string_new();
+  if len(b) > 4096 { return move s; }
+  for i in 0..len(b)
+    invariant len(s) <= 4*i
+  {
+    if b[i] == 0 { break; }
+    s = string_push_char(move s,b[i]);
+  }
+  return move s;
+}
+
+fn path_kind(paths: HashMap<String,i64>, name: str) -> i64 {
+  return match map_get::<String,i64>(paths,name) { Some(k) => k, None => 0 };
+}
+
+fn tar_item(b: [u8], pending: bool, long: str, limit: i64, inout paths: HashMap<String,i64>,
+            inout top: String, inout left: i64, inout room: i64, inout zeros: i64) -> TStep ! alloc {
+  if len(b) != 512 { return tar_error(4,""); }
+  let mut sum: i64 = 0;
+  let mut zero: bool = true;
+  for i in 0..512
+    invariant 0 <= sum && sum <= i*255
+  {
+    if b[i] != 0 { zero = false; }
+    if i >= 148 && i < 156 { sum = sum+32; }
+    else { sum = sum+b[i]; }
+  }
+  if zero && !pending {
+    if zeros == 0 { zeros = 1; return tar_error(13,""); }
+    zeros = 2;
+    return tar_error(14,"");
+  }
+  if zeros != 0 || zero { return tar_error(4,""); }
+  if b[148] >= 128 { return tar_error(12,""); }
+  if octal(b,148,8) != sum { return tar_error(4,""); }
+  let posix: bool = b[262] == 0 && b[263] == 48 && b[264] == 48;
+  if load_be(b,257,4) != 1970500705 || b[261] != 114 ||
+     (!posix && (b[262] != 32 || b[263] != 32 || b[264] != 0)) || b[124] >= 128 { return tar_error(12,""); }
+  let size: i64 = octal(b,124,12);
+  if size < 0 { return tar_error(4,""); }
+  let mut name: String = string_new();
+  if pending { name = string_from(long); }
+  else if b[156] != 76 {
+    name = tar_field(subview(b,0,100));
+    if posix {
+      let prefix: String = tar_field(subview(b,345,500));
+      if len(prefix) > 0 { name = under(prefix,name); }
+    }
+  }
+  let mut action: i64 = tar_action(name,b[156],size,top,left,limit,pending);
+
+  if action == 3 { return TStep { name: move name, action: 3, size: size, executable: false, create: vec_new::<String>(), offset: 0 }; }
+  if action >= 4 && action != 10 { return tar_error(action,name); }
+  let mut end: i64 = len(name);
+  if end > 0 && name[end-1] == 47 { end = end-1; }
+  if !is_char_boundary(name,end) { return tar_error(4,""); }
+  let clean: ref str = subview(name,0,end);
+  if action == 10 { return tar_error(action,clean); }
+  let existing: i64 = path_kind(paths,clean);
+  action = tar_commit(action,size,room,existing);
+  if action >= 4 { return tar_error(action,name); }
+  let mut create: Vec<String> = vec_new::<String>();
+  let mut first: i64 = end;
+  for i in 0..end
+    invariant len(create) <= i
+    invariant 0 <= first && first <= end
+  {
+    if name[i] == 47 && is_char_boundary(name,i) {
+      if first == end { first = i; }
+      let dir: ref str = subview(name,0,i);
+      let kind: i64 = path_kind(paths,dir);
+      if kind == 1 { return tar_error(11,dir); }
+      if kind == 0 { create = vec_push::<String>(move create,string_from(dir)); }
+    }
+  }
+  let mut executable: bool = false;
+  if action == 1 {
+    if b[100] >= 128 { return tar_error(12,""); }
+    let mode: i64 = octal(b,100,8);
+    if mode < 0 { return tar_error(4,""); }
+    executable = tar_exec(mode);
+  }
+  if left <= 0 || room < size || !is_char_boundary(name,first) { return tar_error(4,""); }
+  if len(top) == 0 { let root: ref str = subview(name,0,first); top = string_from(root); }
+  for i in 0..len(create) {
+    if len(paths) >= 1099511627775 { return tar_error(5,""); }
+    paths = map_insert::<String,i64>(move paths,tar_owned(vec_get::<String>(create,i)),3);
+  }
+  if len(paths) >= 1099511627775 || len(create) >= 1099511627775 { return tar_error(5,""); }
+  paths = map_insert::<String,i64>(move paths,string_from(clean),action);
+  if existing == 0 && action == 2 { create = vec_push::<String>(move create,string_from(clean)); }
+  left = left-1;
+  room = room-size;
+  return TStep { name: string_from(clean), action: action, size: size, executable: executable, create: move create, offset: 0 };
+}
+
+// Input chunks may split a header, GNU name, file or padding. Only a
+// partial header/name is carried by the host. File bytes stay in the chunk.
+// 15 retain suffix, 16 write range, 17 close file, 18 empty archive.
+pub struct TarState {
+  paths: HashMap<String,i64>, top: String, left: i64, room: i64, zeros: i64,
+  body: i64, pad: i64, long_size: i64, pending: bool, long: String
+}
+trusted rust fn interrupted() -> bool ! fs ensures true = "::pruv_fs::interrupted";
+
+fn tar_range(action: i64, start: i64, end: i64) -> TStep ! alloc {
+  return TStep { name: string_new(), action: action, size: end, executable: false, create: vec_new::<String>(), offset: start };
+}
+
+fn tar_long(b: [u8]) -> String ! alloc {
+  let mut last: i64 = 0;
+  let mut s: String = string_new();
+  if len(b) > 4096 { return move s; }
+  for i in 0..len(b)
+    invariant 0 <= last && last <= i
+  { if b[i] != 0 { last = i+1; } }
+  for i in 0..last
+    invariant len(s) <= 4*i
+  { s = string_push_char(move s,b[i]); }
+  return move s;
+}
+
+pub fn tar_batch(inout state: TarState, data: [u8], eof: bool, limit: i64) -> Vec<TStep> ! fs, alloc {
+  let mut steps: Vec<TStep> = vec_new::<TStep>();
+  if eof {
+    if state.zeros != 2 || len(data) != 0 { steps = vec_push::<TStep>(move steps,tar_error(4,"")); }
+    else if len(state.paths) == 0 { steps = vec_push::<TStep>(move steps,tar_error(18,"")); }
+    return move steps;
+  }
+  let mut at: i64 = 0;
+  while at < len(data)
+    invariant 0 <= at && at <= len(data)
+    decreases len(data)-at
+  {
+    if interrupted() { return vec_new::<TStep>(); }
+    if len(steps) > 1099511627772 { return vec_new::<TStep>(); }
+    if state.zeros == 2 {
+      for j in at..len(data) {
+        if data[j] != 0 { return vec_push::<TStep>(move steps,tar_error(4,"")); }
+      }
+      break;
+    }
+    if state.body > 0 {
+      let n: i64 = if state.body < len(data)-at { state.body } else { len(data)-at };
+      steps = vec_push::<TStep>(move steps,tar_range(16,at,at+n));
+      state.body = state.body-n;
+      if state.body == 0 { steps = vec_push::<TStep>(move steps,tar_error(17,"")); }
+      at = at+n;
+    } else if state.long_size > 0 {
+      let n: i64 = state.long_size;
+      if n > len(data)-at { return vec_push::<TStep>(move steps,tar_range(15,at,len(data))); }
+      state.long = tar_long(subview(data,at,at+n));
+      state.pending = true;
+      state.long_size = 0;
+      at = at+n;
+    } else if state.pad > 0 {
+      let skip: i64 = if state.pad < len(data)-at { state.pad } else { len(data)-at };
+      state.pad = state.pad-skip;
+      at = at+skip;
+    } else {
+      if len(data)-at < 512 { return vec_push::<TStep>(move steps,tar_range(15,at,len(data))); }
+      let step: TStep = tar_item(subview(data,at,at+512),state.pending,state.long,limit,inout state.paths,inout state.top,inout state.left,inout state.room,inout state.zeros);
+      at = at+512;
+      state.pending = false;
+      state.long = string_new();
+      let action: i64 = step.action;
+      let size: i64 = step.size;
+      if action == 3 {
+        state.long_size = size;
+        state.pad = (512-size%512)%512;
+      } else if action != 13 && action != 14 {
+        if action == 1 { state.body = size; state.pad = (512-size%512)%512; }
+        steps = vec_push::<TStep>(move steps,move step);
+        if action >= 4 { break; }
+        if action == 1 && size == 0 { steps = vec_push::<TStep>(move steps,tar_error(17,"")); }
+      }
+    }
+  }
+  return move steps;
+}
+fn tar_owned(s: str) -> String ! alloc { return string_from(s); }
+trusted rust type ReadFile = "::std::fs::File";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+
+fn copy_member(m: Member) -> Member { return m; }
+
+// The remaining in-memory caller (themes) retains its canonical layout.
+pub fn memory_plan(r: Stop, b: [u8], d: Directory, theme: bool, limit: i64, unix: i64) -> Option<Vec<Member>> ! fs, alloc {
+  if d.count < 0 || d.count > 65534 { return None; }
+  let mut rows: Vec<Member> = vec_new::<Member>();
+  let mut pos: i64 = 0;
+  let mut local: i64 = 0;
+  for i in 0..d.count
+    invariant len(rows) == i
+  {
+    if cancelled(r) { return None; }
+    let Some(m) = member(b,pos,local,d.start,theme,limit,unix) else { return None; };
+    pos = m.next;
+    local = m.next_local;
+    rows = vec_push::<Member>(move rows,copy_member(m));
+  }
+  if !complete_directory(pos,local,d.size,d.start) { return None; }
+  return Some(move rows);
+}
+
+// Read one bounded record at a time. Only short reads need a scratch buffer.
+fn zip_bytes(inout f: ReadFile, pos: i64, n: i64) -> [u8] ! fs, alloc {
+  if pos < 0 || pos > 10000000000 || n < 0 || n > 131070 { return alloc(0,0); }
+  let mut b: [u8] = alloc(n,0);
+  let mut err: i64 = 0;
+  let mut got: i64 = pread_into(inout f,pos,inout b,n,inout err);
+  if got == 0 || err != 0 { return alloc(0,0); }
+  while got < n
+    invariant 0 <= got && got <= n && len(b) == n
+    decreases n-got
+  {
+    let mut tail: [u8] = alloc(n-got,0);
+    let count: i64 = pread_into(inout f,pos+got,inout tail,n-got,inout err);
+    if count == 0 || err != 0 { return alloc(0,0); }
+    for i in 0..count
+      invariant len(b) == n
+    { b[got+i] = tail[i]; }
+    got = got+count;
+  }
+  return move b;
+}
+
+// TextDecoder with fatal UTF-8 consumes a single leading BOM.
+fn zip_text(b: [u8]) -> Option<String> ! alloc {
+  let Some(s) = str_from_utf8_view(b) else { return None; };
+  if len(s) >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191 && is_char_boundary(s,3) {
+    let rest: ref str = subview(s,3,len(s));
+    return Some(string_from(rest));
+  }
+  return Some(string_from(s));
+}
+
+fn zip_extra(b: [u8], unix: i64) -> i64 {
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    if len(b)-at < 4 { return 1; }
+    let id: i64 = load_le(b,at,2);
+    at = at+4+load_le(b,at+2,2);
+    if at > len(b) { return 1; }
+    if id != unix && id != 21589 && id != 30837 { return 4; }
+  }
+  return 0;
+}
+
+pub struct ZRow { name: String, kind: i64, target: String, key: String }
+// Only the verdict and the offending entry cross to the host, never the entry list.
+pub struct ZResult { compared: bool, checked: bool, link: i64, code: i64, name: String, index: i64 }
+
+// 1 damaged, 2 unsupported, 3 encrypted, 4 extra, 5 kind, 6 mismatch, 7 target.
+fn zip_error(code: i64, index: i64, name: str) -> ZResult ! alloc {
+  return ZResult { compared: false, checked: false, link: 0, code: code, name: string_from(name), index: index };
+}
+
+fn zip_sizes(b: [u8], i: i64, crc: i64, packed: i64, size: i64) -> bool {
+  return i >= 0 && i <= len(b)-12 && load_le(b,i,4) == crc && load_le(b,i+4,4) == packed && load_le(b,i+8,4) == size;
+}
+
+fn zip_walk(r: Stop, inout f: ReadFile, length: i64, limit: i64, unix: i64, names: HashSet<ref str>, repeated: bool, check: bool, mac: bool, swaps: i64) -> ZResult ! fs, alloc {
+  if length < 22 { return zip_error(1,-1,""); }
+  // Only the last 22 bytes can qualify. Any nonempty comment is unreadable.
+  let tail: [u8] = zip_bytes(inout f,length-22,22);
+  if len(tail) != 22 || load_le(tail,0,4) != 101010256 || load_le(tail,20,2) != 0 { return zip_error(1,-1,""); }
+  let count: i64 = load_le(tail,10,2);
+  let bytes: i64 = load_le(tail,12,4);
+  let start: i64 = load_le(tail,16,4);
+  if load_le(tail,4,4) != 0 || load_le(tail,8,2) != count || count == 65535 ||
+     bytes == 4294967295 || start == 4294967295 { return zip_error(2,-1,""); }
+  if start+bytes != length-22 { return zip_error(1,-1,""); }
+  let mut pos: i64 = start;
+  let mut spans: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut rows: Vec<ZRow> = vec_new::<ZRow>();
+  for i in 0..count
+    invariant len(rows) == i && len(spans) <= i
+    invariant start <= pos && pos <= start+bytes
+  {
+    if cancelled(r) || pos+46 > start+bytes { return zip_error(1,i,""); }
+    let c: [u8] = zip_bytes(inout f,pos,46);
+    if len(c) != 46 || load_le(c,0,4) != 33639248 { return zip_error(1,i,""); }
+    let flags: i64 = load_le(c,8,2);
+    let method: i64 = load_le(c,10,2);
+    let crc: i64 = load_le(c,16,4);
+    let packed: i64 = load_le(c,20,4);
+    let size: i64 = load_le(c,24,4);
+    let n: i64 = load_le(c,28,2);
+    let extra: i64 = load_le(c,30,2);
+    let local: i64 = load_le(c,42,4);
+    let next: i64 = pos+46+n+extra+load_le(c,32,2);
+    if next > start+bytes { return zip_error(1,i,""); }
+    if load_le(c,34,2) != 0 || packed == 4294967295 || size == 4294967295 || local == 4294967295 { return zip_error(2,i,""); }
+    let fields: [u8] = zip_bytes(inout f,pos+46,n+extra);
+    if len(fields) != n+extra { return zip_error(1,i,""); }
+    let Some(name) = zip_text(subview(fields,0,n)) else { return zip_error(1,i,""); };
+    if flags%2 == 1 { return zip_error(3,i,name); }
+    let e: i64 = zip_extra(subview(fields,n,n+extra),unix);
+    if e != 0 { return zip_error(e,i,name); }
+    let mode: i64 = load_le(c,40,2);
+    let kind: i64 = mode/4096;
+    let dir: bool = has_suffix(name,"/");
+    if (c[5] != 3 && mode != 0) || (kind != 0 && ((dir && kind != 4) || (!dir && kind != 8 && kind != 10))) { return zip_error(5,i,name); }
+    if local+30 > start { return zip_error(1,i,name); }
+    let h: [u8] = zip_bytes(inout f,local,30);
+    if len(h) != 30 || load_le(h,0,4) != 67324752 { return zip_error(1,i,name); }
+    let m: i64 = load_le(h,26,2);
+    let x: i64 = load_le(h,28,2);
+    let data: i64 = local+30+m+x;
+    if data > start { return zip_error(1,i,name); }
+    if m != n { return zip_error(6,i,name); }
+    let raw: [u8] = zip_bytes(inout f,local+30,n+x);
+    if len(raw) != n+x { return zip_error(1,i,name); }
+    if load_le(h,8,2) != method || load_le(h,6,2) != flags { return zip_error(6,i,name); }
+    for j in 0..n { if raw[j] != fields[j] { return zip_error(6,i,name); } }
+    let problem: i64 = zip_extra(subview(raw,n,n+x),unix);
+    if problem != 0 { return zip_error(problem,i,name); }
+    let mut end: i64 = data+packed;
+    if (flags/8)%2 == 0 {
+      if !zip_sizes(h,14,crc,packed,size) { return zip_error(6,i,name); }
+    } else {
+      if end+12 > start { return zip_error(1,i,name); }
+      let width: i64 = if end+16 <= start { 16 } else { start-end };
+      let desc: [u8] = zip_bytes(inout f,end,width);
+      if len(desc) != width || len(desc) < 12 { return zip_error(1,i,name); }
+      if load_le(desc,0,4) == 134695760 && zip_sizes(desc,4,crc,packed,size) { end = end+16; }
+      else if zip_sizes(desc,0,crc,packed,size) { end = end+12; }
+      else { return zip_error(6,i,name); }
+    }
+    spans = map_insert::<i64,i64>(move spans,local,end);
+    let mut target: String = string_new();
+    if kind == 10 {
+      if size == 0 || size > limit || packed > 2048 || data+packed > start { return zip_error(7,i,name); }
+      let payload: [u8] = zip_bytes(inout f,data,packed);
+      if len(payload) != packed { return zip_error(1,i,name); }
+      let Some(value) = zip_target(payload,method,size) else { return zip_error(7,i,name); };
+      target = move value;
+    }
+    let mut key: String = string_new();
+    if len(names) != 0 { key = folded(name); }
+    let tag: i64 = if kind == 10 { 3 } else { if dir { 2 } else { 1 } };
+    rows = vec_push::<ZRow>(move rows,ZRow { name: move name, kind: tag, target: move target, key: move key });
+    pos = next;
+  }
+  if pos != start+bytes || len(spans) != count { return zip_error(1,-1,""); }
+  // Every interval has positive width. Following count edges from zero
+  // visits each start exactly once, even for a permuted central directory.
+  let mut cursor: i64 = 0;
+  for i in 0..count {
+    if cancelled(r) { return zip_error(1,-1,""); }
+    let Some(end) = map_get::<i64,i64>(spans,cursor) else { return zip_error(1,-1,""); };
+    cursor = end;
+  }
+  if cursor != start { return zip_error(1,-1,""); }
+  if len(names) == 0 {
+    return ZResult { compared: false, checked: false, link: 0, code: 0, name: string_new(), index: -1 };
+  }
+  if repeated || len(names) != count { return zip_error(11,-1,""); }
+  let mut exact: HashSet<ref str> = set_new::<ref str>();
+  let mut seen: HashSet<ref str> = set_new::<ref str>();
+  let mut links: HashSet<ref str> = set_new::<ref str>();
+  let mut duplicate: i64 = -1;
+  for i in 0..len(rows)
+    invariant len(exact) <= i && len(seen) <= i && len(links) <= i
+  {
+    if cancelled(r) { return zip_error(1,-1,""); }
+    let item: ref ZRow = vec_get::<ZRow>(rows,i);
+    if !set_contains::<ref str>(names,item.name) { return zip_error(11,i,item.name); }
+    let unique: bool = set_insert::<ref str>(inout exact,item.name);
+    if !unique { return zip_error(11,i,item.name); }
+    let added: bool = set_insert::<ref str>(inout seen,item.key);
+    if !added && duplicate < 0 { duplicate = i; }
+    if item.kind == 3 { let inserted: bool = set_insert::<ref str>(inout links,item.key); }
+  }
+  if duplicate >= 0 && duplicate < len(rows) {
+    let bad: ref ZRow = vec_get::<ZRow>(rows,duplicate);
+    return zip_error(8,duplicate,bad.name);
+  }
+  if len(links) > 0 {
+    for i in 0..len(rows) {
+      if cancelled(r) { return zip_error(1,-1,""); }
+      let item: ref ZRow = vec_get::<ZRow>(rows,i);
+      if under_link(item.key,links) { return zip_error(9,i,item.name); }
+    }
+  }
+  return zip_links(r,rows,check,mac,swaps);
+}
+
+pub fn zip_scan(r: Stop, path: str, decoded: bool, limit: i64, unix: i64, listing: str, supplied: bool, check: bool, mac: bool, swaps: i64) -> ZResult ! fs, alloc {
+  if !decoded || len(path) == 0 || cancelled(r) { return zip_error(1,-1,""); }
+  for i in 0..len(path) { if path[i] == 0 { return zip_error(1,-1,""); } }
+  let mut err: i64 = 0;
+  let mut names: HashSet<ref str> = set_new::<ref str>();
+  let mut repeated: bool = false;
+  if supplied {
+    if len(listing) >= 1099511627776 { return zip_error(11,-1,""); }
+    let mut first: i64 = 0;
+    for i in 0..len(listing)+1
+      invariant 0 <= first && first <= i
+      invariant len(names) <= i
+    {
+      if i < len(listing) && listing[i] != 10 { continue; }
+      if cancelled(r) { return zip_error(1,-1,""); }
+      let mut end: i64 = i;
+      if i < len(listing) && i > first && listing[i-1] == 13 { end = i-1; }
+      if end > first {
+        if !is_char_boundary(listing,first) || !is_char_boundary(listing,end) { return zip_error(1,-1,""); }
+        let line: ref str = subview(listing,first,end);
+        let code: i64 = archive_name(line);
+        if code != 0 { return zip_error(code,-1,line); }
+        let added: bool = set_insert::<ref str>(inout names,line);
+        if !added { repeated = true; }
+      }
+      first = i+1;
+    }
+    if len(names) == 0 { return zip_error(10,-1,""); }
+  }
+  let Some(file) = open_read(path,inout err) else { return zip_error(1,-1,""); };
+  let mut f: ReadFile = move file;
+  let mut result: ZResult = zip_error(1,-1,"");
+  if let Some(info) = stat(f,inout err) {
+    result = zip_walk(r,inout f,info.size,limit,unix,names,repeated,check,mac,swaps);
+  }
+  close(move f);
+  if cancelled(r) { return zip_error(1,-1,""); }
+  return move result;
+}
+
+fn zip_target(b: [u8], method: i64, size: i64) -> Option<String> ! alloc {
+  if method == 0 && size == len(b) { return zip_text(b); }
+  if method == 8 { return zip_inflate(b,size); }
+  return None;
+}
+
+fn zip_parent(key: str) -> String ! alloc {
+  let mut end: i64 = 0;
+  for i in 0..len(key)
+    invariant 0 <= end && end <= i
+  { if key[i] == 47 { end = i; } }
+  if !is_char_boundary(key,end) { return string_new(); }
+  let p: ref str = subview(key,0,end);
+  return string_from(p);
+}
+
+fn link_chain(r: Stop, rows: [ZRow], links: HashMap<ref str,i64>,
+              index: i64, mac: bool, limit: i64) -> i64 ! fs, alloc {
+  if index < 0 || index >= len(rows) || limit < 0 || limit > 4294967295 { return 4; }
+  let row: ref ZRow = rows[index];
+  let end: i64 = link_root(row.name);
+  let policy: i64 = link_policy(mac,end,row.target);
+  if policy != 0 { return policy; }
+  if end < 0 || end > len(row.key) || !is_char_boundary(row.key,end) { return 2; }
+  let root: ref str = subview(row.key,0,end);
+  let mut current: String = zip_parent(row.key);
+  let mut pending: String = string_from(row.target);
+  // Restart at the substituted link's parent with the unconsumed suffix.
+  for depth in 0..limit+1 {
+    if cancelled(r) { return 4; }
+    let mut next: String = string_new();
+    let mut start: i64 = 0;
+    let mut replaced: bool = false;
+    for i in 0..len(pending)+1
+      invariant 0 <= start && start <= i
+    {
+      if i < len(pending) && pending[i] != 47 { continue; }
+      if start < i {
+        if !is_char_boundary(pending,start) || !is_char_boundary(pending,i) { return 4; }
+        let part: ref str = subview(pending,start,i);
+        if string_eq(part,"..") { current = zip_parent(current); }
+        else if !string_eq(part,".") {
+          let low: String = folded_path(part);
+          current = under(current,low);
+          if let Some(j) = map_get::<ref str,i64>(links,current) {
+            if depth >= limit { return 5; }
+            if j < 0 || j >= len(rows) { return 4; }
+            let child: ref ZRow = rows[j];
+            current = zip_parent(child.key);
+            let tail: ref str = subview(pending,i,len(pending));
+            if len(child.target)+len(tail) >= 1099511627776 { return 4; }
+            next = string_from(child.target);
+            next = string_push_str(move next,tail);
+            replaced = true;
+          }
+        }
+        if !part_at(current,0,root) || len(current) < end || (len(current) > end && current[end] != 47) { return 6; }
+        if replaced { break; }
+      }
+      start = i+1;
+    }
+    if !replaced { return 0; }
+    pending = move next;
+  }
+  return 5;
+}
+
+fn zip_links(r: Stop, rows: [ZRow], check: bool, mac: bool, swaps: i64) -> ZResult ! fs, alloc {
+  if len(rows) > 65534 { return zip_error(1,-1,""); }
+  if !check { return ZResult { compared: true, checked: false, link: 0, code: 0, name: string_new(), index: -1 }; }
+  let mut links: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  for i in 0..len(rows)
+    invariant len(links) <= i
+  {
+    if cancelled(r) { return zip_error(1,-1,""); }
+    let key: ref ZRow = rows[i];
+    if key.kind == 3 {
+      if map_contains::<ref str,i64>(links,key.key) { return zip_error(1,i,key.name); }
+      links = map_insert::<ref str,i64>(move links,key.key,i);
+    }
+  }
+  for i in 0..len(rows) {
+    if cancelled(r) { return zip_error(1,-1,""); }
+    let row: ref ZRow = rows[i];
+    if row.kind != 3 { continue; }
+    let code: i64 = link_chain(r,rows,links,i,mac,swaps);
+    if code != 0 {
+      return ZResult { compared: true, checked: false, link: code, code: 0, name: string_from(row.name), index: i };
+    }
+  }
+  return ZResult { compared: true, checked: true, link: 0, code: 0, name: string_new(), index: -1 };
+}
+
+// Raw DEFLATE for ZIP links only (RFC 1951). The caller bounds the input
+// and the output. An invalid or incomplete code never yields partial text.
+fn zbits(b: [u8], inout at: i64, width: i64) -> i64
+  ensures -1 <= result && result <= 65535
+{
+  if width < 0 || width > 16 || at < 0 || at > len(b)*8-width { return -1; }
+  let mut value: i64 = 0;
+  for i in 0..width
+    invariant 0 <= value && value <= 65535
+  {
+    let pos: i64 = at+width-1-i;
+    if value > 32767 { return -1; }
+    value = value*2+((b[pos/8] >> (pos%8)) & 1);
+  }
+  at = at+width;
+  return value;
+}
+
+// Table layout: counts by bit length, followed by symbols in canonical order.
+fn ztree(widths: [i64], codes: bool) -> [i64] ! alloc {
+  if len(widths) > 288 { return alloc(0,0); }
+  let mut table: [i64] = alloc(16+len(widths),0);
+  let mut next: i64 = 16;
+  let mut free: i64 = 1;
+  let mut longest: i64 = 0;
+  for k in 1..16
+    invariant len(table) == 16+len(widths)
+  {
+    if free < 0 || free > 32768 { return alloc(0,0); }
+    free = free*2;
+    let mut count: i64 = 0;
+    for j in 0..len(widths)
+      invariant len(table) == 16+len(widths)
+      invariant 0 <= count && count <= j
+    {
+      if widths[j] == k {
+        if next < 16 || next >= len(table) { return alloc(0,0); }
+        table[next] = j;
+        next = next+1;
+        count = count+1;
+        longest = k;
+      }
+    }
+    table[k] = count;
+    free = free-count;
+  }
+  if free < 0 || (free != 0 && (codes || longest > 1)) { return alloc(0,0); }
+  return move table;
+}
+
+fn zsymbol(b: [u8], inout at: i64, table: [i64]) -> i64 {
+  if len(table) < 16 { return -1; }
+  let mut code: i64 = 0;
+  let mut first: i64 = 16;
+  for k in 1..16 {
+    let bit: i64 = zbits(b,inout at,1);
+    if bit < 0 || bit > 1 || code < 0 || code > 32767 || first < 16 || first > 304 { return -1; }
+    code = code*2+bit;
+    let count: i64 = table[k];
+    if count < 0 || count > 288 { return -1; }
+    if code < count {
+      if first+code >= len(table) { return -1; }
+      return table[first+code];
+    }
+    first = first+count;
+    code = code-count;
+  }
+  return -1;
+}
+
+fn zlengths(b: [u8], inout at: i64, fixed: bool, inout split: i64) -> [i64] ! alloc {
+  if fixed {
+    split = 288;
+    let mut w: [i64] = alloc(320,5);
+    for i in 0..288
+      invariant len(w) == 320
+    {
+      if i < 144 || i >= 280 { w[i] = 8; }
+      else if i < 256 { w[i] = 9; }
+      else { w[i] = 7; }
+    }
+    return move w;
+  }
+  let lit: i64 = zbits(b,inout at,5)+257;
+  let dist: i64 = zbits(b,inout at,5)+1;
+  let n: i64 = zbits(b,inout at,4)+4;
+  if lit < 257 || lit > 286 || dist < 1 || dist > 30 || n < 4 || n > 19 { return alloc(0,0); }
+  split = lit;
+  let order: [i64; 19] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  let mut lens: [i64] = alloc(19,0);
+  for i in 0..n
+    invariant len(lens) == 19
+  {
+    let j: i64 = order[i];
+    let v: i64 = zbits(b,inout at,3);
+    if j < 0 || j >= 19 || v < 0 { return alloc(0,0); }
+    lens[j] = v;
+  }
+  let tree: [i64] = ztree(lens,true);
+  let mut widths: [i64] = alloc(lit+dist,0);
+  let mut p: i64 = 0;
+  while p < lit+dist
+    invariant 0 <= p && p <= lit+dist && len(widths) == lit+dist
+    decreases lit+dist-p
+  {
+    let sym: i64 = zsymbol(b,inout at,tree);
+    let mut value: i64 = sym;
+    let mut count: i64 = 1;
+    if sym < 0 || sym > 18 { return alloc(0,0); }
+    if sym >= 16 {
+      let bits: i64 = if sym == 16 { 2 } else { if sym == 17 { 3 } else { 7 } };
+      let extra: i64 = zbits(b,inout at,bits);
+      if extra < 0 { return alloc(0,0); }
+      count = 3+extra;
+      value = 0;
+      if sym == 16 {
+        if p == 0 { return alloc(0,0); }
+        value = widths[p-1];
+      }
+      if sym == 18 { count = 11+extra; }
+    }
+    if count > lit+dist-p { return alloc(0,0); }
+    for i in 0..count
+      invariant len(widths) == lit+dist
+    { widths[p+i] = value; }
+    p = p+count;
+  }
+  return move widths;
+}
+
+fn zip_inflate(b: [u8], size: i64) -> Option<String> ! alloc {
+  if size <= 0 || size > 1024 || len(b) > 2048 { return None; }
+  let mut out: [u8] = alloc(size,0);
+  let mut used: i64 = 0;
+  let mut at: i64 = 0;
+  for block in 0..len(b)*8
+    invariant 0 <= used && used <= size && len(out) == size
+  {
+    let last: i64 = zbits(b,inout at,1);
+    let kind: i64 = zbits(b,inout at,2);
+    if last < 0 || kind < 0 || kind >= 3 { return None; }
+    if kind == 0 {
+      if at < 0 || at > 16384 { return None; }
+      at = (at+7)/8*8;
+      let n: i64 = zbits(b,inout at,16);
+      let inverse: i64 = zbits(b,inout at,16);
+      if n < 0 || n+inverse != 65535 || n > size-used { return None; }
+      for i in 0..n
+        invariant len(out) == size
+      {
+        let v: i64 = zbits(b,inout at,8);
+        if v < 0 || v > 255 { return None; }
+        out[used+i] = v;
+      }
+      used = used+n;
+    } else {
+      let mut split: i64 = 0;
+      let widths: [i64] = zlengths(b,inout at,kind == 1,inout split);
+      if split <= 256 || split >= len(widths) || widths[256] == 0 { return None; }
+      let literals: [i64] = ztree(subview(widths,0,split),false);
+      let distances: [i64] = ztree(subview(widths,split,len(widths)),false);
+      if len(literals) == 0 || len(distances) == 0 { return None; }
+      let bases: [i64; 29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+      let back: [i64; 30] = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+      for j in 0..size+1
+        invariant 0 <= used && used <= size && len(out) == size
+      {
+        let sym: i64 = zsymbol(b,inout at,literals);
+        if sym == 256 { break; }
+        if sym < 0 || sym > 285 || used >= size || j == size { return None; }
+        if sym < 256 {
+          out[used] = sym;
+          used = used+1;
+        } else {
+          let k: i64 = sym-257;
+          let a: i64 = if k < 8 || k == 28 { 0 } else { k/4-1 };
+          let x: i64 = zbits(b,inout at,a);
+          let d: i64 = zsymbol(b,inout at,distances);
+          if d < 0 || d >= 30 || x < 0 { return None; }
+          let e: i64 = if d < 4 { 0 } else { d/2-1 };
+          let y: i64 = zbits(b,inout at,e);
+          if y < 0 || bases[k] < 3 || bases[k] > 258 || back[d] < 1 || back[d] > 32768 { return None; }
+          let n: i64 = bases[k]+x;
+          let distance: i64 = back[d]+y;
+          if n > size-used || distance > used { return None; }
+          for i in 0..n
+            invariant len(out) == size
+          { out[used+i] = out[used+i-distance]; }
+          used = used+n;
+        }
+      }
+    }
+    if last == 1 {
+      if used != size { return None; }
+      return zip_text(out);
+    }
+  }
+  return None;
+}

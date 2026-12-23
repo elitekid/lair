@@ -1,0 +1,174 @@
+.hidden {
+  display: none !important;
+}
+
+/* Cost display */
+.message-meta {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  margin-top: 6px;
+  text-align: right;
+}
+
+/* Standardize scrollbars across all current and future scroll containers, including chat,
+   sidebars, panels, modals, the command palette and dropdowns. More specific class rules
+   (0,1,0 over 0,0,0) still hide horizontal scrollbars on .file-tabs and .docs-list. */
+* {
+  scrollbar-width: thin;                        /* Firefox */
+  scrollbar-color: var(--border) transparent;   /* Firefox */
+}
+*::-webkit-scrollbar { width: 6px; height: 6px; }   /* Use a consistent height for horizontal scrollbars. */
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--text-secondary); }
+
+/* Light theme surface and control adjustments
+   scoped to [data-theme=light]. Use the
+   palette in 00-tokens.css and preserve
+   the DOM, spacing and dark theme rules. */
+
+/* Outermost app canvas, distinct from the shell (bg-shell) and white content */
+html[data-theme="light"],
+[data-theme="light"] body,
+[data-theme="light"] #app {
+  background: var(--bg-canvas);
+}
+
+/* Raise the white chat surface against the shell header and composer. */
+[data-theme="light"] #view-container,
+[data-theme="light"] .chat-container,
+[data-theme="light"] .pane-host {
+  background: var(--bg-content);
+}
+
+/* Use only the secondary color for timestamps. Avoid compounding opacity. */
+[data-theme="light"] .msg-time {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+[data-theme="light"] .message-meta {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+/* Keep secondary message actions visible on touchscreens. */
+@media (hover: none) {
+  [data-theme="light"] .message-actions {
+    opacity: 1;
+  }
+}
+
+/* Strengthen essential control borders to lift search and the composer off the previously matching white body. */
+[data-theme="light"] .sidebar-search input {
+  border-color: var(--border-strong);
+  background: var(--bg-inset);
+}
+[data-theme="light"] .input-wrapper {
+  border-color: var(--border-strong);
+  background: var(--bg-inset);
+}
+[data-theme="light"] .btn-ghost {
+  border-color: var(--border-strong);
+}
+[data-theme="light"] .composer-model-trigger {
+  border-color: var(--border-strong);
+  background: var(--bg-inset);
+}
+
+/* Use sunken surfaces to distinguish code, tools and delegations on the white body now that inset surfaces are also white. */
+[data-theme="light"] .message-content pre,
+[data-theme="light"] .code-block-wrapper,
+[data-theme="light"] .message-content th,
+[data-theme="light"] .message-recording .recording-label,
+[data-theme="light"] .lair-preview-text,
+[data-theme="light"] .lair-result-card,
+[data-theme="light"] .lair-delegation,
+[data-theme="light"] .tool-item,
+[data-theme="light"] .tl-chip,
+[data-theme="light"] .tool-log-toggle,
+[data-theme="light"] .deleg-tray-item,
+[data-theme="light"] .work-tray-item {
+  background: var(--bg-sunken);
+  border-color: var(--border);
+}
+[data-theme="light"] .message-content code {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+/* Selected rows and active indicators on white surfaces */
+[data-theme="light"] .cmd-item.active,
+[data-theme="light"] .sp-model-engine:hover,
+[data-theme="light"] .sp-model-engine.active,
+[data-theme="light"] .se-opt.active,
+[data-theme="light"] .skill-row:hover,
+[data-theme="light"] .skill-row[aria-selected="true"],
+[data-theme="light"] .skill-row:focus,
+[data-theme="light"] .skills-engine-tab:hover,
+[data-theme="light"] .skills-account-tab:hover:not(:disabled),
+[data-theme="light"] .skills-engine-tab.active,
+[data-theme="light"] .skills-account-tab.active {
+  background: var(--bg-hover);
+}
+[data-theme="light"] .message-content pre code {
+  background: none;
+  border: none;
+}
+/* Leave the inner pre transparent when the code wrapper already uses the sunken surface. */
+[data-theme="light"] .code-block-wrapper pre {
+  background: transparent;
+}
+
+/* Light-mode keyboard focus takes precedence over component-specific 1px exceptions. */
+[data-theme="light"] :is(a, button, input, textarea, select, [tabindex], [role="button"]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Match selection highlights to the user bubble tone. */
+[data-theme="light"] ::selection {
+  background: var(--user-bubble);
+  color: var(--text-primary);
+}
+
+/* Use border-strong to keep scrollbars visible in light mode. */
+[data-theme="light"] * {
+  scrollbar-color: var(--border-strong) transparent;
+}
+[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+}
+[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}
+
+/* With a white shell and body, tertiary fills lack contrast. Use the
+   hover surface for selected rows, active states and raised shell
+   elements. Use it for file split tracks too, keeping white active panes
+   (--bg-primary) above 1.06:1 contrast. Give search a white surface and
+   border-strong. Retain solid 1px --border lines below #header, right
+   of the sidebar and settings contents list, and above #input-area. */
+[data-theme="light"] .icon-btn:hover,
+[data-theme="light"] .icon-btn.active,
+[data-theme="light"] .sv-toc-item.is-selected,
+[data-theme="light"] .sv-toc-subitem.is-selected,
+[data-theme="light"] .fl-scope-item:hover,
+[data-theme="light"] .fl-scope-item.active,
+[data-theme="light"] .sidebar-header #sidebar-close:hover,
+[data-theme="light"] .sidebar-header .new-folder-btn:hover,
+[data-theme="light"] .folder-header,
+[data-theme="light"] .folder-header-band,
+[data-theme="light"] .session-item:focus-within:not(.active):not(.busy),
+[data-theme="light"] .folder-picker-row:hover,
+[data-theme="light"] .folder-picker-row.current,
+[data-theme="light"] .folder-picker-new:hover,
+[data-theme="light"] .fl-view-toggle,
+[data-theme="light"] .fl-tabs,
+[data-theme="light"] .fl-kinds,
+[data-theme="light"] .fl-layout-toggle {
+  background: var(--bg-hover);
+}
+[data-theme="light"] .fl-search {
+  background: var(--bg-inset);
+  border-color: var(--border-strong);
+}

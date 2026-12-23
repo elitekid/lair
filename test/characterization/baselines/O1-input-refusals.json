@@ -1,0 +1,751 @@
+{
+  "steps": [
+    {
+      "step": "list-folder-empty-valid",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-missing-absolute",
+      "response": {
+        "value": {
+          "root": "<root>/o1-missing",
+          "path": "<root>/o1-missing",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "problem": "missing",
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-outside-absolute",
+      "response": {
+        "value": {
+          "root": "/lair-o1-outside/folder",
+          "path": "/lair-o1-outside/folder",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "problem": "missing",
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-root-relative",
+      "response": {
+        "error": "고른 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.rootInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-root-number",
+      "response": {
+        "error": "고른 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.rootInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-root-missing",
+      "response": {
+        "error": "고른 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.rootInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-path-same-folder",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-path-relative",
+      "response": {
+        "error": "볼 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.pathInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-path-number",
+      "response": {
+        "error": "볼 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.pathInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-query-missing",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-query-empty",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-query-a",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "query": "a",
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-query-200",
+      "response": {
+        "value": {
+          "root": "<root>/o1-empty",
+          "path": "<root>/o1-empty",
+          "parent": null,
+          "entries": [],
+          "truncated": false,
+          "query": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+          "outside": true
+        }
+      }
+    },
+    {
+      "step": "list-folder-query-201",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-query-number",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-query-null",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-folder-query-array",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-200",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.service.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-201",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-empty",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireRequests.service.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-number",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-null",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-query-missing",
+      "response": {
+        "error": "찾을 이름은 200자 안으로 입력해 줘.",
+        "i18n": {
+          "key": "wireWork.request.searchNameLimit",
+          "args": {
+            "limit": 200
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-scope-missing",
+      "response": {
+        "error": "찾을 작업 폴더를 확인해 줘.",
+        "i18n": {
+          "key": "wireRequests.service.folderLookupCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "list-workspace-files-session-not-uuid",
+      "response": {
+        "error": "대화 번호가 올바르지 않아.",
+        "i18n": {
+          "key": "wireRequests.service.sessionIdInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-example",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-number-item",
+      "response": {
+        "error": "사이트는 글이어야 해.",
+        "i18n": {
+          "key": "wireWork.request.site.notText"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-empty-item",
+      "response": {
+        "error": "빈 사이트는 쓸 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.site.empty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-spaces-item",
+      "response": {
+        "error": "빈 사이트는 쓸 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.site.empty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-host-253",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-host-254",
+      "response": {
+        "error": "사이트 이름이 253자를 넘어: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…",
+        "i18n": {
+          "key": "wireWork.request.site.tooLong",
+          "args": {
+            "site": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-scheme",
+      "response": {
+        "error": "사이트는 호스트 이름만 적어 줘(스킴·포트·경로·와일드카드 없이): http://a.com",
+        "i18n": {
+          "key": "wireWork.request.site.notHost",
+          "args": {
+            "site": "http://a.com"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-path",
+      "response": {
+        "error": "사이트는 호스트 이름만 적어 줘(스킴·포트·경로·와일드카드 없이): a.com/x",
+        "i18n": {
+          "key": "wireWork.request.site.notHost",
+          "args": {
+            "site": "a.com/x"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-space-inside",
+      "response": {
+        "error": "사이트는 호스트 이름만 적어 줘(스킴·포트·경로·와일드카드 없이): a b.com",
+        "i18n": {
+          "key": "wireWork.request.site.notHost",
+          "args": {
+            "site": "a b.com"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-wildcard",
+      "response": {
+        "error": "사이트는 호스트 이름만 적어 줘(스킴·포트·경로·와일드카드 없이): *.a.com",
+        "i18n": {
+          "key": "wireWork.request.site.notHost",
+          "args": {
+            "site": "*.a.com"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-double-dot",
+      "response": {
+        "error": "사이트 이름이 올바르지 않아: a..b",
+        "i18n": {
+          "key": "wireWork.request.site.badName",
+          "args": {
+            "site": "a..b"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-leading-dash",
+      "response": {
+        "error": "사이트 이름이 올바르지 않아: -a.com",
+        "i18n": {
+          "key": "wireWork.request.site.badName",
+          "args": {
+            "site": "-a.com"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-ip",
+      "response": {
+        "error": "IP 주소는 사이트 범위로 쓸 수 없어: 1.2.3.4",
+        "i18n": {
+          "key": "wireWork.request.site.ip",
+          "args": {
+            "site": "1.2.3.4"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-not-list",
+      "response": {
+        "error": "사이트 범위는 목록이어야 해.",
+        "i18n": {
+          "key": "wireWork.request.site.notList"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-count-10",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-count-11",
+      "response": {
+        "error": "사이트는 10개까지 쓸 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.site.tooMany",
+          "args": {
+            "max": 10
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-session-web-mixed-case-duplicate",
+      "response": {
+        "error": "대화를 찾을 수 없어.",
+        "i18n": {
+          "key": "wireDoor.refuse.sessionNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "create-session-web-empty-item",
+      "response": {
+        "error": "빈 사이트는 쓸 수 없어.",
+        "i18n": {
+          "key": "wireWork.request.site.empty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "create-session-web-ip",
+      "response": {
+        "error": "IP 주소는 사이트 범위로 쓸 수 없어: 1.2.3.4",
+        "i18n": {
+          "key": "wireWork.request.site.ip",
+          "args": {
+            "site": "1.2.3.4"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "create-session-web-count-11",
+      "response": {
+        "error": "사이트는 10개까지 쓸 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.site.tooMany",
+          "args": {
+            "max": 10
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-null",
+      "response": {
+        "error": "target must be an object {engine?, model?, effort?, account?, speed?}.",
+        "i18n": {
+          "key": "wireWork.request.target.shape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-array",
+      "response": {
+        "error": "target must be an object {engine?, model?, effort?, account?, speed?}.",
+        "i18n": {
+          "key": "wireWork.request.target.shape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-string",
+      "response": {
+        "error": "target must be an object {engine?, model?, effort?, account?, speed?}.",
+        "i18n": {
+          "key": "wireWork.request.target.shape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-empty-object",
+      "response": {
+        "error": "target is empty. Give at least one of engine, model, effort, account and speed, or leave target out.",
+        "i18n": {
+          "key": "wireWork.request.target.empty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-unknown-key",
+      "response": {
+        "error": "target has an unknown field: foo",
+        "i18n": {
+          "key": "wireWork.request.target.unknownKey",
+          "args": {
+            "key": "foo"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-engine-number",
+      "response": {
+        "error": "target.engine must be text of 200 characters or fewer.",
+        "i18n": {
+          "key": "wireWork.request.target.valueText",
+          "args": {
+            "key": "engine"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-model-201",
+      "response": {
+        "error": "target.model must be text of 200 characters or fewer.",
+        "i18n": {
+          "key": "wireWork.request.target.valueText",
+          "args": {
+            "key": "model"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-engine-unknown",
+      "response": {
+        "error": "target.engine is not a known engine: nope",
+        "i18n": {
+          "key": "wireWork.request.target.unknownEngine",
+          "args": {
+            "engine": "nope"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-engine-spaces",
+      "response": {
+        "error": "target is empty. Give at least one of engine, model, effort, account and speed, or leave target out.",
+        "i18n": {
+          "key": "wireWork.request.target.empty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-engine-codex",
+      "response": {
+        "error": "대화를 찾지 못했어.",
+        "i18n": {
+          "key": "wireRequests.service.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-model-effort-account",
+      "response": {
+        "error": "대화를 찾지 못했어.",
+        "i18n": {
+          "key": "wireRequests.service.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delegate-direct-target-missing",
+      "response": {
+        "error": "대화를 찾지 못했어.",
+        "i18n": {
+          "key": "wireRequests.service.sessionMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-kind-unknown",
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-kind-unknown-text-50001",
+      "response": {
+        "error": "요청 내용을 확인해 줘. 입력은 50,000자까지 보낼 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.inputLimit"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-kind-missing",
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-kind-number",
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-send-bad-session-id",
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "common-send-bad-session-id-text-50001",
+      "response": {
+        "error": "요청 내용을 확인해 줘. 입력은 50,000자까지 보낼 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.inputLimit"
+        },
+        "rejectedSend": true
+      }
+    },
+    {
+      "step": "common-queue-edit-bad-item-text-50001",
+      "response": {
+        "error": "요청 내용을 확인해 줘. 입력은 50,000자까지 보낼 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.inputLimit"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "common-branch-create-input-text-50001",
+      "response": {
+        "error": "요청 내용을 확인해 줘. 입력은 50,000자까지 보낼 수 있어.",
+        "i18n": {
+          "key": "wireWork.request.inputLimit"
+        },
+        "rejectedSend": false
+      }
+    }
+  ]
+}

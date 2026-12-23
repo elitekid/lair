@@ -1,0 +1,3979 @@
+mod rating;
+
+pub fn codex_bin_source(custom: bool, local: bool) -> i64 {
+  if custom { return 1; }
+  if local { return 2; }
+  return 0;
+}
+
+pub fn start_account_flags(engine: str, kind: str, state: str) -> i64 {
+  let metered: bool = kind == "api-key" || kind == "bedrock" || (kind == "other" && engine == "claude");
+  let unavailable: bool = state == "missing" || state == "login-required" || state == "unsupported-version";
+  if metered && unavailable { return 3; }
+  if metered { return 1; }
+  if unavailable { return 2; }
+  return 0;
+}
+
+pub fn start_account_flags_batch(engine: str, kinds: [String], states: [String]) -> Vec<f64> ! alloc {
+  if len(kinds) != len(states) { return vec_new::<f64>(); }
+  let mut flags: Vec<f64> = vec_with_capacity::<f64>(usize(len(kinds)));
+  for i in 0..len(kinds)
+    invariant len(flags) == i
+  {
+    let value: i64 = start_account_flags(engine, kinds[i], states[i]);
+    flags = vec_push::<f64>(move flags, f64(value));
+  }
+  return move flags;
+}
+
+fn model_nonnegative_integer(value: f64) -> i64 {
+  if !(value >= 0.0 && value <= 9007199254740991.0) { return -1; }
+  let count: i64 = i64(value);
+  if f64(count) != value { return -1; }
+  return count;
+}
+
+fn empty_model_results() -> [f64] ! alloc {
+  let empty: [f64] = alloc(0, 0.0);
+  return empty;
+}
+
+fn extended_model_mode(mode: i64) -> bool {
+  return mode == 1 || mode == 3;
+}
+
+fn listed_base_end(engine: str, id: str, mode: i64) -> i64 {
+  if (extended_model_mode(mode) || mode == 2) && len(id) >= 4 && crate::rating::has_context(engine, id) {
+    return len(id) - 4;
+  }
+  return len(id);
+}
+
+// Single and batch lookups rank candidates identically by first position.
+fn listed_choice(
+  mode: i64, exact: i64, exact_alias: i64, replacement: i64,
+  base_id: i64, base_alias: i64, base_replacement: i64, family: i64
+) -> i64 {
+  if exact >= 0 { return exact; }
+  if exact_alias >= 0 { return exact_alias; }
+  if mode == 1 && replacement >= 0 { return replacement; }
+  if base_id >= 0 { return base_id; }
+  if base_alias >= 0 { return base_alias; }
+  if !extended_model_mode(mode) { return -1; }
+  if replacement >= 0 { return replacement; }
+  if base_replacement >= 0 { return base_replacement; }
+  return family;
+}
+
+// 0 same model, 1 capability lookup, 2 display, 3 saved selection. The caller supplies fallback IDs.
+pub fn listed_model_index(
+  engine: str, id: str, ids: [String], aliases: [String], fallback: str, base_fallback: str, mode: i64
+) -> i64 {
+  let extended: bool = extended_model_mode(mode);
+  let end: i64 = listed_base_end(engine, id, mode);
+  if end < 0 || end > len(id) || !is_char_boundary(id, 0) || !is_char_boundary(id, end) { return -1; }
+  let base: ref str = subview(id, 0, end);
+  let has_base: bool = end < len(id);
+  let mut exact_alias: i64 = -1;
+  let mut replacement: i64 = -1;
+  let mut base_id: i64 = -1;
+  let mut base_alias: i64 = -1;
+  let mut base_replacement: i64 = -1;
+  // Record only the first position of other candidates because a direct ID may appear later.
+  for i in 0..len(ids) {
+    let item: ref str = ids[i];
+    if item == id { return i; }
+    if exact_alias >= 0 { continue; }
+    if i < len(aliases) {
+      let resolved: ref str = aliases[i];
+      if len(resolved) > 0 {
+        if resolved == id { exact_alias = i; continue; }
+        if has_base && base_alias < 0 && resolved == base { base_alias = i; }
+      }
+    }
+    if has_base && base_id < 0 && item == base { base_id = i; }
+    if extended {
+      if replacement < 0 && len(fallback) > 0 && item == fallback { replacement = i; }
+      if has_base && base_replacement < 0 && len(base_fallback) > 0 && item == base_fallback { base_replacement = i; }
+    }
+  }
+  let choice: i64 = listed_choice(mode, -1, exact_alias, replacement, base_id, base_alias, base_replacement, -1);
+  if choice >= 0 || !extended { return choice; }
+
+  let Some(span) = crate::rating::claude_family(base) else { return -1; };
+  if span.start < 0 || span.start > span.end || span.end > len(base) { return -1; }
+  if !is_char_boundary(base, span.start) || !is_char_boundary(base, span.end) { return -1; }
+  let family: ref str = subview(base, span.start, span.end);
+  for i in 0..len(ids) {
+    if ids[i] == family { return i; }
+  }
+  return -1;
+}
+
+// Index each required string once per call. Borrow model columns for comparison.
+struct ModelCandidates {
+  slots: HashMap<Box<str>, i64, Fx>,
+  direct: Vec<i64>,
+  aliases: Vec<i64>
+}
+
+struct ModelQuery {
+  mode: i64, exact: i64, base: i64, replacement: i64, base_replacement: i64, family: i64
+}
+
+fn model_slot(inout candidates: ModelCandidates, key: str) -> i64 ! alloc {
+  if let Some(slot) = map_get::<Box<str>, i64, Fx>(candidates.slots, key) { return slot; }
+  let slot: i64 = len(candidates.direct);
+  if slot >= 1099511627776 || len(candidates.aliases) >= 1099511627776
+    || len(candidates.slots) >= 1099511627776 { return -1; }
+  candidates.slots = map_insert::<Box<str>, i64, Fx>(move candidates.slots, string_into_boxed_str(string_from(key)), slot);
+  candidates.direct = vec_push::<i64>(move candidates.direct, -1);
+  candidates.aliases = vec_push::<i64>(move candidates.aliases, -1);
+  return slot;
+}
+
+fn model_position(positions: Vec<i64>, slot: i64) -> i64 {
+  if slot < 0 || slot >= len(positions) { return -1; }
+  return vec_get::<i64>(positions, slot);
+}
+
+fn model_query_mode(value: f64) -> i64 {
+  if value == 0.0 { return 0; }
+  if value == 1.0 { return 1; }
+  if value == 2.0 { return 2; }
+  if value == 3.0 { return 3; }
+  return -1;
+}
+
+pub fn listed_model_indices(
+  engine: str, ids: [String], aliases: [String], queries: [String],
+  fallbacks: [String], base_fallbacks: [String], modes: [f64]
+) -> [f64] ! alloc {
+  let count: i64 = len(queries);
+  if count == 0 || len(modes) != count || (len(fallbacks) != 0 && len(fallbacks) != count)
+    || (len(base_fallbacks) != 0 && len(base_fallbacks) != count) { return empty_model_results(); }
+
+  // For identical queries, fill the output from one lookup without indexing candidates.
+  let mut repeated: bool = true;
+  for i in 1..count {
+    if modes[i] != modes[0] || queries[i] != queries[0]
+      || (i < len(fallbacks) && fallbacks[i] != fallbacks[0])
+      || (i < len(base_fallbacks) && base_fallbacks[i] != base_fallbacks[0]) {
+      repeated = false;
+      break;
+    }
+  }
+  if repeated {
+    let mode: i64 = model_query_mode(modes[0]);
+    if mode < 0 { return empty_model_results(); }
+    let id: ref str = queries[0];
+    let mut choice: i64 = -1;
+    if len(fallbacks) > 0 {
+      if len(base_fallbacks) > 0 {
+        choice = listed_model_index(engine, id, ids, aliases, fallbacks[0], base_fallbacks[0], mode);
+      } else {
+        choice = listed_model_index(engine, id, ids, aliases, fallbacks[0], "", mode);
+      }
+    } else if len(base_fallbacks) > 0 {
+      choice = listed_model_index(engine, id, ids, aliases, "", base_fallbacks[0], mode);
+    } else {
+      choice = listed_model_index(engine, id, ids, aliases, "", "", mode);
+    }
+    let results: [f64] = alloc(count, f64(choice));
+    return results;
+  }
+
+  let mut candidates: ModelCandidates = ModelCandidates {
+    slots: map_new::<Box<str>, i64, Fx>(),
+    direct: vec_with_capacity::<i64>(usize(count)), aliases: vec_with_capacity::<i64>(usize(count))
+  };
+  let mut requests: Vec<ModelQuery> = vec_with_capacity::<ModelQuery>(usize(count));
+  for i in 0..count
+    invariant len(requests) == i
+  {
+    let mode: i64 = model_query_mode(modes[i]);
+    if mode < 0 { return empty_model_results(); }
+    let id: ref str = queries[i];
+    let end: i64 = listed_base_end(engine, id, mode);
+    if end < 0 || end > len(id) || !is_char_boundary(id, 0) || !is_char_boundary(id, end) { return empty_model_results(); }
+    let base: ref str = subview(id, 0, end);
+    let exact: i64 = model_slot(inout candidates, id);
+    let mut request: ModelQuery = ModelQuery {
+      mode: mode, exact: exact, base: -1, replacement: -1, base_replacement: -1, family: -1
+    };
+    if end < len(id) {
+      let slot: i64 = model_slot(inout candidates, base);
+      request.base = slot;
+    }
+    if extended_model_mode(mode) {
+      if i < len(fallbacks) {
+        let fallback: ref str = fallbacks[i];
+        if len(fallback) > 0 {
+          let slot: i64 = model_slot(inout candidates, fallback);
+          request.replacement = slot;
+        }
+      }
+      if end < len(id) && i < len(base_fallbacks) {
+        let base_fallback: ref str = base_fallbacks[i];
+        if len(base_fallback) > 0 {
+          let slot: i64 = model_slot(inout candidates, base_fallback);
+          request.base_replacement = slot;
+        }
+      }
+      if let Some(span) = crate::rating::claude_family(base) {
+        if span.start >= 0 && span.start <= span.end && span.end <= len(base)
+          && is_char_boundary(base, span.start) && is_char_boundary(base, span.end) {
+          let slot: i64 = model_slot(inout candidates, subview(base, span.start, span.end));
+          request.family = slot;
+        }
+      }
+    }
+    requests = vec_push::<ModelQuery>(move requests, move request);
+  }
+
+  // Overwrite in reverse order to retain the first list position for duplicate IDs and aliases.
+  for offset in 0..len(ids) {
+    let i: i64 = len(ids) - 1 - offset;
+    let item: ref str = ids[i];
+    if let Some(slot) = map_get::<Box<str>, i64, Fx>(candidates.slots, item) {
+      if slot >= 0 && slot < len(candidates.direct) { candidates.direct[slot] = i; }
+    }
+    if i < len(aliases) {
+      let alias: ref str = aliases[i];
+      if len(alias) == 0 { continue; }
+      if let Some(slot) = map_get::<Box<str>, i64, Fx>(candidates.slots, alias) {
+        if slot >= 0 && slot < len(candidates.aliases) { candidates.aliases[slot] = i; }
+      }
+    }
+  }
+
+  let mut indices: [f64] = alloc(len(requests), 0.0);
+  for i in 0..len(requests)
+    invariant len(indices) == len(requests)
+  {
+    let row: ModelQuery = vec_get::<ModelQuery>(requests, i);
+    let choice: i64 = listed_choice(
+      row.mode, model_position(candidates.direct, row.exact), model_position(candidates.aliases, row.exact),
+      model_position(candidates.direct, row.replacement), model_position(candidates.direct, row.base),
+      model_position(candidates.aliases, row.base), model_position(candidates.direct, row.base_replacement),
+      model_position(candidates.direct, row.family)
+    );
+    indices[i] = f64(choice);
+  }
+  return indices;
+}
+
+fn exclude_folder(append: [String], slots: HashMap<Box<str>, i64, Fx>, inout keep: [u8], folder: str) -> bool {
+  // For small lists, leave the map empty and compare remaining candidates directly against the input.
+  if len(slots) == 0 {
+    for i in 0..len(append) {
+      if i >= len(keep) || keep[i] == 0 { continue; }
+      if append[i] == folder {
+        keep[i] = 0;
+        return true;
+      }
+    }
+    return false;
+  }
+  let Some(i) = map_get::<Box<str>, i64, Fx>(slots, folder) else { return false; };
+  if i < 0 || i >= len(keep) || keep[i] == 0 { return false; }
+  keep[i] = 0;
+  return true;
+}
+
+struct PathRun { start: i64, end: i64 }
+
+fn push_folder(inout out: String, folder: str, delimiter: str, separate: bool) -> bool ! alloc {
+  if len(out) + len(folder) + len(delimiter) > 1099511627776 { return false; }
+  if separate { out = string_push_str(move out, delimiter); }
+  out = string_push_str(move out, folder);
+  return true;
+}
+
+pub fn merge_engine_path(raw: str, delimiter: str, guard: str, prepend: [String], append: [String]) -> Option<String> ! alloc {
+  if len(delimiter) != 1 || (delimiter != ":" && delimiter != ";") { return None; }
+  let separator: i64 = i64(delimiter[0]);
+  if len(guard) == 0 && len(prepend) == 0 && len(append) == 0 { return None; }
+  // Keep only the first item to append. Preserve duplicates in the original and prepended items.
+  let mut slots: HashMap<Box<str>, i64, Fx> = map_new::<Box<str>, i64, Fx>();
+  let mut keep: [u8] = alloc(len(append), 0);
+  let mut remaining: i64 = 0;
+  let mut min_len: i64 = 1099511627776;
+  let mut max_len: i64 = 0;
+  for i in 0..len(append)
+    invariant 0 <= remaining && remaining <= i && len(keep) == len(append)
+  {
+    let folder: ref str = append[i];
+    if len(append) <= 6 {
+      let mut duplicate: bool = false;
+      for j in 0..i {
+        if append[j] == folder {
+          duplicate = true;
+          break;
+        }
+      }
+      if duplicate { continue; }
+    } else {
+      if let Some(first) = map_get::<Box<str>, i64, Fx>(slots, folder) { continue; }
+      if len(slots) >= 1099511627776 { return None; }
+      slots = map_insert::<Box<str>, i64, Fx>(move slots, string_into_boxed_str(string_from(folder)), i);
+    }
+    if len(folder) < min_len { min_len = len(folder); }
+    if len(folder) > max_len { max_len = len(folder); }
+    keep[i] = 1;
+    remaining = remaining + 1;
+  }
+
+  let mut front: i64 = 0;
+  if len(guard) > 0 {
+    front = len(guard) + 1;
+    if remaining > 0 {
+      let removed: bool = exclude_folder(append, slots, inout keep, guard);
+      if removed { remaining = remaining - 1; }
+    }
+  }
+  for i in 0..len(prepend)
+    invariant 0 <= front && front <= 1099511627777
+  {
+    let folder: ref str = prepend[i];
+    if len(folder) == 0 || folder == guard { continue; }
+    if remaining > 0 {
+      let removed: bool = exclude_folder(append, slots, inout keep, folder);
+      if removed { remaining = remaining - 1; }
+    }
+    front = front + len(folder) + 1;
+    if front > 1099511627776 { return None; }
+  }
+  if front == 0 && remaining == 0 { return None; }
+
+  // Record only spans split by consecutive separators. Defer copying until a change is certain.
+  let mut runs: Vec<PathRun> = vec_new::<PathRun>();
+  let mut first: i64 = -1;
+  let mut end: i64 = 0;
+  let mut start: i64 = 0;
+  for i in 0..(len(raw) + 1)
+    invariant 0 <= end && end <= len(raw)
+  {
+    if i < len(raw) && i64(raw[i]) != separator { continue; }
+    if start >= 0 && start < i && i <= len(raw) && is_char_boundary(raw, start) && is_char_boundary(raw, i) {
+      let folder_len: i64 = i - start;
+      if remaining > 0 && folder_len >= min_len && folder_len <= max_len {
+        let removed: bool = exclude_folder(append, slots, inout keep, subview(raw, start, i));
+        if removed { remaining = remaining - 1; }
+        if front == 0 && remaining == 0 { return None; }
+      }
+      if first < 0 { first = start; }
+      else if start > end + 1 {
+        if len(runs) >= 1099511627776 { return None; }
+        runs = vec_push::<PathRun>(move runs, PathRun { start: first, end: end });
+        first = start;
+      }
+      end = i;
+    }
+    start = i + 1;
+  }
+
+  let mut capacity: i64 = front + len(raw);
+  if capacity > 1099511627776 { return None; }
+  for i in 0..len(append)
+    invariant 0 <= capacity && capacity <= 1099511627776
+  {
+    if i >= len(keep) || keep[i] == 0 { continue; }
+    let folder: ref str = append[i];
+    capacity = capacity + len(folder) + 1;
+    if capacity > 1099511627776 { return None; }
+  }
+  let mut out: String = string_with_capacity(usize(capacity));
+  if len(guard) > 0 {
+    let appended: bool = push_folder(inout out, guard, delimiter, false);
+    if !appended { return None; }
+  }
+  for i in 0..len(prepend) {
+    let folder: ref str = prepend[i];
+    if len(folder) == 0 || folder == guard { continue; }
+    let separate: bool = len(out) > 0;
+    let appended: bool = push_folder(inout out, folder, delimiter, separate);
+    if !appended { return None; }
+  }
+  for i in 0..(len(runs) + 1) {
+    let mut lo: i64 = first;
+    let mut hi: i64 = end;
+    if i < len(runs) {
+      let run: ref PathRun = vec_get::<PathRun>(runs, i);
+      lo = run.start;
+      hi = run.end;
+    }
+    if lo < 0 || lo >= hi || hi > len(raw) || !is_char_boundary(raw, lo) || !is_char_boundary(raw, hi) { continue; }
+    let separate: bool = len(out) > 0;
+    let appended: bool = push_folder(inout out, subview(raw, lo, hi), delimiter, separate);
+    if !appended { return None; }
+  }
+
+  // Even an empty first append item requires a separator before the next item.
+  let mut separate: bool = len(out) > 0;
+  for i in 0..len(append) {
+    if i >= len(keep) || keep[i] == 0 { continue; }
+    let folder: ref str = append[i];
+    let appended: bool = push_folder(inout out, folder, delimiter, separate);
+    if !appended { return None; }
+    separate = true;
+  }
+  return Some(move out);
+}
+
+pub fn login_stop_plan(engine: str, windows: bool, has_pid: bool) -> i64 {
+  if engine != "grok" || !has_pid { return 0; }
+  if windows { return 2; }
+  return 1;
+}
+
+// Reread device information if any link target changes, even with unchanged card order.
+fn reuse_amd_hardware(links: [String], previous: [String], expired: bool) -> bool {
+  if expired || len(links) != len(previous) { return false; }
+  for i in 0..len(links) {
+    if links[i] != previous[i] { return false; }
+  }
+  return true;
+}
+
+// Read only =integer or =integer} immediately following an ioreg quote.
+fn gpu_span(text: str, a: i64, b: i64) -> ref str from(text) {
+  if a >= 0 && a <= b && b <= len(text) && is_char_boundary(text,a) && is_char_boundary(text,b) {
+    return subview(text,a,b);
+  }
+  return subview(text,0,0);
+}
+
+fn gpu_hex(c: i64) -> i64 {
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  return -1;
+}
+
+// Compare raw prefixes and leading zeros too. Extract names and IDs by byte range.
+fn apple_store(text: str, inout ids: HashMap<Box<str>,i64,Fx>, inout rows: Vec<f64>, id: i64, tail: i64, lo: i64, busy: f64, used: f64, start: i64, end: i64) -> () ! alloc {
+  if id < 0 || tail <= id || tail > len(text) || lo < 0 || lo > len(text) || (busy < 0.0 && used < 0.0) { return; }
+  let key: ref str = gpu_span(text,id,tail);
+  let percent: f64 = if busy > 100.0 { 100.0 } else { busy };
+  // Compare the first ID by input range. A single device needs no key copy or hash table.
+  if len(rows) >= 6 && resource_part(text,rows,0) == key {
+    rows[2] = percent;
+    rows[3] = used;
+    rows[4] = f64(start);
+    rows[5] = f64(end);
+    return;
+  }
+  if let Some(i) = map_get::<Box<str>,i64,Fx>(ids,key) {
+    if i >= 0 && i < len(rows) && i+5 < len(rows) {
+      rows[i+2] = percent;
+      rows[i+3] = used;
+      rows[i+4] = f64(start);
+      rows[i+5] = f64(end);
+    }
+    return;
+  }
+  if len(ids) >= 1099511627776 { return; }
+  if len(rows) > 0 {
+    ids = map_insert::<Box<str>,i64,Fx>(move ids,string_into_boxed_str(string_from(key)),len(rows));
+  }
+  emit_value(inout rows,f64(lo));
+  emit_value(inout rows,f64(lo+tail-id));
+  emit_value(inout rows,percent);
+  emit_value(inout rows,used);
+  emit_value(inout rows,f64(start));
+  emit_value(inout rows,f64(end));
+}
+
+fn apple_gpu_devices(text: str, cached_ids: [String]) -> Vec<f64> ! alloc {
+  if len(text) == 0 { return vec_new::<f64>(); }
+  let mut rows: Vec<f64> = vec_with_capacity::<f64>(usize(6));
+  let mut ids: HashMap<Box<str>,i64,Fx> = map_new::<Box<str>,i64,Fx>();
+  let mut id: i64 = -1;
+  let mut tail: i64 = 0;
+  let mut lo: i64 = 0;
+  let mut busy: f64 = -1.0;
+  let mut used: f64 = -1.0;
+  let mut start: i64 = -1;
+  let mut end: i64 = -1;
+  let mut prefix: bool = true;
+  let mut header: bool = false;
+  let mut stats: bool = false;
+  let mut seen: bool = false;
+  let mut skip: i64 = 0;
+  let mut key: i64 = 0;
+  let mut equals: bool = false;
+  let mut digits: bool = false;
+  let mut model: i64 = -1;
+  for (index_byte,c) in text.char_indices()
+  {
+    let i: i64 = i64(index_byte);
+    let at: i64 = i;
+    let code: i64 = i64(c);
+    if c == '\n' {
+      prefix = true;
+      header = false;
+      stats = false;
+      key = 0;
+      model = -1;
+      digits = false;
+      continue;
+    }
+    if i < skip { continue; }
+    if model >= 0 {
+      if c == '"' {
+        if at > model { start = model; end = at; }
+        model = -1;
+      }
+      continue;
+    }
+    if digits {
+      if key == 1 {
+        let hex: i64 = gpu_hex(code);
+        if hex >= 0 {
+          if id < 0 { id = i-2; lo = at-2; }
+          tail = i+1;
+          continue;
+        }
+      } else if code >= 48 && code <= 57 {
+        if key == 4 { busy = busy * 10.0 + f64(code - 48); }
+        else { used = used * 10.0 + f64(code - 48); }
+        continue;
+      }
+      digits = false;
+      key = 0;
+    }
+    if !prefix && !header && key == 0 && c != '"' { continue; }
+    if c.is_whitespace() || code == 65279 { continue; }
+    let first: bool = prefix;
+    prefix = false;
+    if first && c == '+' && gpu_span(text,i,i+4) == "+-o " {
+      apple_store(text,inout ids,inout rows,id,tail,lo,busy,used,start,end);
+      header = true;
+      id = -1;
+      busy = -1.0;
+      used = -1.0;
+      start = -1;
+      end = -1;
+      seen = false;
+      continue;
+    }
+    if header && id < 0 && (c == 'i' || c == 'I') && i > 0 && i+5 <= len(text) {
+      let prev: i64 = i64(text[i-1]);
+      if (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122) || prev == 95 { continue; }
+      if (i64(text[i+1]) | 32) == 100 && text[i+2] == 32 && text[i+3] == 48 && (i64(text[i+4]) | 32) == 120 {
+        key = 1;
+        digits = true;
+        skip = i+5;
+      }
+      continue;
+    }
+    if id < 0 { continue; }
+    if key != 0 {
+      if !equals && c == '=' {
+        equals = true;
+        if key == 2 { stats = true; seen = true; key = 0; }
+        continue;
+      }
+      if equals && key == 3 && c == '"' { model = i+1; key = 0; continue; }
+      if equals && key >= 4 && code >= 48 && code <= 57 {
+        if key == 4 { busy = f64(code-48); } else { used = f64(code-48); }
+        digits = true;
+        continue;
+      }
+      key = 0;
+    }
+    if c != '"' { continue; }
+    equals = false;
+    if first && !seen && gpu_span(text,i,i+23) == "\"PerformanceStatistics\"" { key = 2; skip = i+23; }
+    else if start < 0 && gpu_span(text,i,i+7) == "\"model\"" { key = 3; skip = i+7; }
+    else if stats && busy < 0.0 && gpu_span(text,i,i+22) == "\"Device Utilization %\"" { key = 4; skip = i+22; }
+    else if stats && used < 0.0 && gpu_span(text,i,i+22) == "\"In use system memory\"" { key = 5; skip = i+22; }
+  }
+  apple_store(text,inout ids,inout rows,id,tail,lo,busy,used,start,end);
+  // Keep the first ID separately. Reuse name indices instead of strings only if the entire set matches.
+  if len(rows) >= 6 && len(cached_ids) == len(rows)/6 {
+    let first_id: ref str = resource_part(text,rows,0);
+    let mut first_slot: i64 = -1;
+    for i in 0..len(cached_ids) {
+      if cached_ids[i] == first_id { first_slot = i; }
+      else {
+        let Some(at) = map_get::<Box<str>,i64,Fx>(ids,cached_ids[i]) else { return move rows; };
+        if at < 6 || at >= len(rows) { return move rows; }
+      }
+    }
+    if first_slot < 0 { return move rows; }
+    rows[0] = f64(first_slot);
+    rows[1] = -1.0;
+    for i in 0..len(cached_ids) {
+      if i == first_slot { continue; }
+      if let Some(at) = map_get::<Box<str>,i64,Fx>(ids,cached_ids[i]) {
+        if at >= 6 && at < len(rows)-1 {
+          rows[at] = f64(i);
+          rows[at+1] = -1.0;
+        }
+      }
+    }
+  }
+  return move rows;
+}
+
+// Accumulate the BigInt.asUintN(64) remainder 32 bits at a time.
+struct AdapterId { hi: i64, lo: i64 }
+fn adapter_id(s: str) -> AdapterId {
+  if let Some(n) = str_parse_i64(s) {
+    return AdapterId { hi: (n >> 32) & 4294967295, lo: n & 4294967295 };
+  }
+  let bad: AdapterId = AdapterId { hi: -1, lo: -1 };
+  if len(s) == 0 { return bad; }
+  let negative: bool = s[0] == 45;
+  let mut first: i64 = if negative || s[0] == 43 { 1 } else { 0 };
+  let mut base: i64 = 10;
+  if len(s) > 2 && s[0] == 48 {
+    let k: i64 = i64(s[1]) | 32;
+    if k == 120 { base = 16; first = 2; }
+    if k == 111 { base = 8; first = 2; }
+    if k == 98 { base = 2; first = 2; }
+  }
+  if first >= len(s) { return bad; }
+  let mut hi: i64 = 0;
+  let mut lo: i64 = 0;
+  for i in first..len(s) {
+    if i < 0 || i >= len(s) { return bad; }
+    let digit: i64 = gpu_hex(i64(s[i]));
+    if digit < 0 || digit >= base || base > 16 || base < 2 || lo < 0 || lo > 4294967295 || hi < 0 || hi > 4294967295 { return bad; }
+    let v: i64 = lo * base + digit;
+    hi = (hi * base + (v >> 32)) & 4294967295;
+    lo = v & 4294967295;
+  }
+  if negative {
+    if hi < 0 || hi > 4294967295 || lo < 0 || lo > 4294967295 { return bad; }
+    hi = (4294967296 - hi - (if lo == 0 { 0 } else { 1 })) & 4294967295;
+    lo = (4294967296 - lo) & 4294967295;
+  }
+  return AdapterId { hi: hi, lo: lo };
+}
+
+fn win_inventory_store(inout rows: Vec<f64>, luid: AdapterId, vendor: f64, total: f64, start: i64, end: i64) -> () ! alloc {
+  let hi: f64 = f64(luid.hi);
+  let lo: f64 = f64(luid.lo);
+  for i in 0..len(rows) {
+    if i % 7 == 0 && i+6 < len(rows) && vec_get::<f64>(rows,i) == hi && vec_get::<f64>(rows,i+1) == lo {
+      rows[i+2] = vendor;
+      rows[i+6] = if vendor == 4318.0 { 1.0 } else { 0.0 };
+      rows[i+3] = total;
+      rows[i+4] = f64(start);
+      rows[i+5] = f64(end);
+      return;
+    }
+  }
+  if len(rows) > 1099511627769 { return; }
+  rows = vec_push::<f64>(move rows,hi);
+  rows = vec_push::<f64>(move rows,lo);
+  rows = vec_push::<f64>(move rows,vendor);
+  rows = vec_push::<f64>(move rows,total);
+  rows = vec_push::<f64>(move rows,f64(start));
+  rows = vec_push::<f64>(move rows,f64(end));
+  rows = vec_push::<f64>(move rows,if vendor == 4318.0 { 1.0 } else { 0.0 });
+  return;
+}
+
+fn gpu_number(s: str) -> f64 {
+  if len(s) == 0 { return 0.0; }
+  // Accept the 0x, 0b and 0o prefixes supported by Number.
+  if len(s) > 2 && s[0] == 48 {
+    let prefix: i64 = i64(s[1]) | 32;
+    let base: i64 = if prefix == 120 { 16 } else if prefix == 98 { 2 } else if prefix == 111 { 8 } else { 0 };
+    if base > 0 {
+      let mut n: f64 = 0.0;
+      for i in 2..len(s) {
+        let digit: i64 = gpu_hex(i64(s[i]));
+        if digit < 0 || digit >= base { return 0.0 / 0.0; }
+        n = n * f64(base) + f64(digit);
+      }
+      return n;
+    }
+  }
+  let Some(value) = str_parse_f64(s) else { return 0.0 / 0.0; };
+  return value;
+}
+
+// Missing fields use Number(undefined), empty fields between separators use Number('').
+fn finish_adapter(inout rows: Vec<f64>, field: i64, part: str, luid: AdapterId, vendor: f64, total: f64, start: i64, end: i64) -> () ! alloc {
+  let missing: f64 = 0.0 / 0.0;
+  if field == 4 { win_inventory_store(inout rows,luid,vendor,total,start,end); }
+  else if field == 3 { win_inventory_store(inout rows,luid,vendor,gpu_number(part),0,0); }
+  else if field == 2 { win_inventory_store(inout rows,luid,gpu_number(part),missing,0,0); }
+  else if field == 1 {
+    let id: AdapterId = adapter_id(part);
+    if id.hi >= 0 { win_inventory_store(inout rows,id,missing,missing,0,0); }
+  }
+}
+
+// D, signed LUID, vendor, bytes and name (possibly containing semicolons). Name offsets count UTF-8 bytes.
+fn windows_gpu_hardware(text: str) -> Vec<f64> ! alloc {
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let mut field: i64 = 0;
+  let mut a: i64 = -1;
+  let mut b: i64 = 0;
+  let mut luid: AdapterId = AdapterId { hi: -1, lo: -1 };
+  let mut vendor: f64 = 0.0;
+  let mut total: f64 = 0.0;
+  let mut start: i64 = 0;
+  let mut end: i64 = 0;
+  for (offset,c) in text.char_indices()
+  {
+    let i: i64 = i64(offset);
+    let at: i64 = i;
+    let code: i64 = i64(c);
+    if c == '\n' || c == '\r' {
+      finish_adapter(inout rows,field,gpu_span(text,a,b),luid,vendor,total,start,end);
+      field = 0;
+      a = -1;
+      start = 0;
+      end = 0;
+      continue;
+    }
+    if field < 0 { continue; }
+    if c == ';' && field < 4 {
+      let part: ref str = gpu_span(text,a,b);
+      a = -1;
+      if field == 0 { field = if part == "D" && b == i { 1 } else { -1 }; }
+      else if field == 1 {
+        luid = adapter_id(part);
+        if luid.hi < 0 { field = -1; continue; }
+        field = 2;
+      } else if field == 2 { vendor = gpu_number(part); field = 3; }
+      else { total = gpu_number(part); field = 4; }
+      continue;
+    }
+    if code == 65279 || (code != 133 && c.is_whitespace()) { continue; }
+    if field == 4 {
+      if end == 0 { start = at; }
+      end = i+(if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 });
+    } else {
+      if a < 0 { a = i; }
+      b = i + (if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 });
+    }
+  }
+  finish_adapter(inout rows,field,gpu_span(text,a,b),luid,vendor,total,start,end);
+  return move rows;
+}
+
+fn win_gpu_empty() -> Vec<f64> ! alloc {
+  return vec_push::<f64>(vec_new::<f64>(),0.0);
+}
+
+fn win_gpu_round(value: f64) -> f64 {
+  let rounded: f64 = f64_round(value);
+  if value < 0.0 && value - rounded == 0.5 { return rounded + 1.0; }
+  return rounded;
+}
+
+// Store engine strings only for new keys. Include the device in keys for process totals.
+struct WinGpuEngine { adapter: i64, engine: i64, total: f64 }
+struct WinGpuGroup { hi: i64, lo: i64, first: i64, busy: bool, memory: f64, engines: Vec<WinGpuEngine> }
+struct WinGpuTable {
+  pids: HashMap<i64, i64>, keys: HashMap<Box<str>, i64, Fx>, apps: Vec<WinGpuGroup>, adapters: Vec<WinGpuGroup>
+}
+struct WinGpuCounter {
+  pid: i64, hi: i64, lo: i64, pending: i64, high: i64,
+  phys: i64, engine: i64, end: i64, kind: i64, tail: i64
+}
+
+fn win_gpu_counter() -> WinGpuCounter {
+  return WinGpuCounter { pid: -1, hi: -1, lo: -1, pending: 0, high: -1,
+    phys: -1, engine: -1, end: -1, kind: -1, tail: -1 };
+}
+
+fn win_gpu_group(hi: i64, lo: i64, first: i64) -> WinGpuGroup ! alloc {
+  return WinGpuGroup { hi: hi, lo: lo, first: first, busy: false, memory: 0.0 / 0.0, engines: vec_new::<WinGpuEngine>() };
+}
+
+fn win_gpu_luid_part(s: str) -> i64 {
+  if len(s) < 3 || len(s) > 10 || (!s.starts_with("0x") && !s.starts_with("0X")) { return -1; }
+  let mut n: i64 = 0;
+  for i in 2..len(s) {
+    let digit: i64 = gpu_hex(i64(s[i]));
+    if digit < 0 || digit > 15 || n < 0 || n > 268435455 { return -1; }
+    n = n * 16 + digit;
+  }
+  return n;
+}
+
+fn win_gpu_suffix(s: str, key: str) -> bool {
+  if len(s) < len(key) { return false; }
+  for i in 0..len(key) {
+    let at: i64 = len(s)-len(key)+i;
+    if at < 0 || at >= len(s) || (i64(s[at]) | 32) != i64(key[i]) { return false; }
+  }
+  return true;
+}
+
+// Fields ending in underscores determine the next number to read. Keep leading zeros in phys/eng keys.
+fn win_gpu_token(inout row: WinGpuCounter, text: str, a: i64, b: i64, more: bool) -> () {
+  let part: ref str = gpu_span(text,a,b);
+  let pending: i64 = row.pending;
+  row.pending = 0;
+  if pending == 1 && more && len(part) > 0 && part[0] >= 48 && part[0] <= 57 {
+    if let Some(pid) = str_parse_i64(part) {
+      let key: u64 = f64_to_bits(f64(pid));
+      if key <= u64(9223372036854775807) { row.pid = i64(key); }
+      return;
+    }
+    let mut decimal: bool = true;
+    for i in 0..len(part) {
+      if part[i] < 48 || part[i] > 57 { decimal = false; break; }
+    }
+    if decimal {
+      let bits: u64 = f64_to_bits(gpu_number(part));
+      if bits <= u64(9223372036854775807) { row.pid = i64(bits); return; }
+    }
+  }
+  if pending == 2 && more {
+    row.high = win_gpu_luid_part(part);
+    if row.high >= 0 { row.pending = 3; return; }
+  }
+  if pending == 3 {
+    row.lo = win_gpu_luid_part(part);
+    if row.lo >= 0 { row.hi = row.high; return; }
+  }
+  if pending == 4 || pending == 6 {
+    let mut n: i64 = 0;
+    for i in 0..len(part) {
+      if part[i] < 48 || part[i] > 57 { break; }
+      n = i+1;
+    }
+    if pending == 4 && more && n > 0 && n == len(part) { row.pending = 5; return; }
+    if pending == 6 && n > 0 && n <= len(part) && a >= 0 && a <= len(text) {
+      row.engine = row.phys;
+      row.end = a+n;
+    }
+  }
+  if !more || b < 4 || b > len(text) { return; }
+  if pending == 5 && len(part) == 3 && win_gpu_suffix(part,"eng") { row.pending = 6; }
+  else if row.pid < 0 && len(part) == 3 && win_gpu_suffix(part,"pid") { row.pending = 1; }
+  else if row.hi < 0 && win_gpu_suffix(part,"luid") { row.pending = 2; }
+  else if row.engine < 0 && win_gpu_suffix(part,"phys") { row.phys = b-4; row.pending = 4; }
+  else if row.kind < 0 && win_gpu_suffix(part,"engtype") { row.kind = b+1; }
+}
+
+fn win_gpu_key(inout table: WinGpuTable, s: str) -> i64 ! alloc {
+  if let Some(key) = map_get::<Box<str>, i64, Fx>(table.keys,s) { return key; }
+  let lower: String = s.to_lowercase();
+  if let Some(key) = map_get::<Box<str>, i64, Fx>(table.keys,lower) { return key; }
+  let id: i64 = len(table.keys);
+  if id >= 1099511627776 { return -1; }
+  table.keys = map_insert::<Box<str>, i64, Fx>(move table.keys,string_into_boxed_str(move lower),id);
+  return id;
+}
+
+fn win_gpu_add(inout groups: Vec<WinGpuGroup>, id: i64, position: i64, adapter: i64, engine: i64, value: f64) -> () ! alloc {
+  match vec_at_mut::<WinGpuGroup>(inout groups,id) {
+    Some(group) => {
+      if adapter < 0 {
+        if group.memory != group.memory { group.memory = value; }
+        else { group.memory = group.memory + value; }
+        return;
+      }
+      if !group.busy { group.first = position; group.busy = true; }
+      if value == 0.0 { return; }
+      for i in 0..len(group.engines) {
+        match vec_at_mut::<WinGpuEngine>(inout group.engines,i) {
+          Some(item) => {
+            if item.adapter == adapter && item.engine == engine {
+              item.total = item.total + value;
+              return;
+            }
+          }
+          None => { return; }
+        }
+      }
+      if len(group.engines) >= 1099511627776 { return; }
+      group.engines = vec_push::<WinGpuEngine>(move group.engines, WinGpuEngine {
+        adapter: adapter, engine: engine, total: value
+      });
+    }
+    None => { return; }
+  }
+}
+
+fn win_gpu_peak(group: WinGpuGroup) -> f64 {
+  if !group.busy { return -1.0; }
+  let mut peak: f64 = 0.0;
+  for i in 0..len(group.engines) {
+    let item: ref WinGpuEngine = vec_get::<WinGpuEngine>(group.engines,i);
+    if item.total >= 100.0 { return 100.0; }
+    if item.total > peak { peak = item.total; }
+  }
+  return f64_round(peak * 10.0) / 10.0;
+}
+
+fn win_gpu_commit(inout table: WinGpuTable, text: str, row: WinGpuCounter, tag: i64, position: i64, value: f64) -> () ! alloc {
+  if row.hi < 0 || row.hi > 4294967295 || row.lo < 0 || row.lo > 4294967295 || !f64_is_finite(value) { return; }
+  let mut adapter: i64 = -1;
+  let mut engine: i64 = -1;
+  if tag == 69 {
+    if row.kind < 0 || row.kind >= row.tail { return; }
+    let a: i64 = if row.engine >= 0 { row.engine } else { row.kind };
+    let b: i64 = if row.engine >= 0 { row.end } else { row.tail };
+    if value != 0.0 { engine = win_gpu_key(inout table,gpu_span(text,a,b)); }
+  }
+  if tag != 80 {
+    let mut id: i64 = len(table.adapters);
+    for i in 0..len(table.adapters) {
+      let device: ref WinGpuGroup = vec_get::<WinGpuGroup>(table.adapters,i);
+      if device.hi == row.hi && device.lo == row.lo { id = i; break; }
+    }
+    if id == len(table.adapters) {
+      if len(table.adapters) >= 1099511627776 { return; }
+      table.adapters = vec_push::<WinGpuGroup>(move table.adapters,win_gpu_group(row.hi,row.lo,position));
+    }
+    if tag == 69 { adapter = id; }
+    win_gpu_add(inout table.adapters,id,position,adapter,engine,value);
+  }
+  if tag != 77 && row.pid >= 0 {
+    let mut app: i64 = len(table.apps);
+    if let Some(found) = map_get::<i64,i64>(table.pids,row.pid) { app = found; }
+    else {
+      if len(table.apps) >= 1099511627776 || len(table.pids) >= 1099511627776 { return; }
+      table.pids = map_insert::<i64,i64>(move table.pids,row.pid,app);
+      table.apps = vec_push::<WinGpuGroup>(move table.apps,win_gpu_group(-1,row.pid,position));
+    }
+    win_gpu_add(inout table.apps,app,position,adapter,engine,value);
+  }
+}
+
+fn win_gpu_order(a: WinGpuGroup, b: WinGpuGroup) -> i64 {
+  if !a.busy && b.busy { return 1; }
+  if !b.busy && a.busy { return -1; }
+  if a.first < b.first { return -1; }
+  if a.first > b.first { return 1; }
+  return 0;
+}
+
+// Device count, hi/lo/peak/memory per device, PID/peak/memory per app. Unknown usage is -1 and unknown memory is NaN.
+fn parse_windows_gpu_peaks(text: str) -> Vec<f64> ! alloc {
+  let mut table: WinGpuTable = WinGpuTable {
+    pids: map_new::<i64,i64>(), keys: map_new::<Box<str>,i64,Fx>(), apps: vec_new::<WinGpuGroup>(), adapters: vec_new::<WinGpuGroup>()
+  };
+  let mut memory: bool = false;
+  let mut mixed: bool = false;
+  let mut tag: i64 = 0;
+  let mut field: i64 = 0;
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  let mut row: WinGpuCounter = win_gpu_counter();
+  for (offset,c) in text.char_indices() {
+    let i: i64 = i64(offset);
+    let code: i64 = i64(c);
+    let space: bool = code == 65279 || (code != 133 && c.is_whitespace());
+    if c == '\n' || c == '\r' || (field == 3 && c == ';') {
+      if field == 3 { win_gpu_commit(inout table,text,row,tag,i,gpu_number(gpu_span(text,a,b))); }
+      field = if c == ';' { -1 } else { 0 };
+      continue;
+    }
+    if field == 0 {
+      if space { continue; }
+      tag = code;
+      field = if c == 'E' || c == 'M' || c == 'P' { 1 } else { -1 };
+    } else if field == 1 {
+      if c != ';' { field = -1; continue; }
+      if tag == 69 && memory { mixed = true; }
+      if tag != 69 { memory = true; }
+      row = win_gpu_counter();
+      field = 2;
+      a = i+1;
+    } else if field == 2 {
+      if c == '_' || c == ';' {
+        win_gpu_token(inout row,text,a,i,c == '_');
+        a = i+1;
+        if c == ';' {
+          if row.tail < 0 { row.tail = i; }
+          // (.+?) keeps the first character even for whitespace-only types.
+          if row.kind >= 0 && row.tail == row.kind && row.kind < i {
+            for j in row.kind+1..i+1 {
+              if is_char_boundary(text,j) { row.tail = j; break; }
+            }
+          }
+          field = 3;
+          a = -1;
+          b = 0;
+          continue;
+        }
+      }
+      if space {
+        if row.tail < 0 { row.tail = i; }
+      } else { row.tail = -1; }
+    } else if field == 3 && !space {
+      if a < 0 { a = i; }
+      b = i + (if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 });
+    }
+  }
+  if field == 3 { win_gpu_commit(inout table,text,row,tag,len(text),gpu_number(gpu_span(text,a,b))); }
+  // PowerShell sends E first. Restore first-E and memory-only ordering only for interleaved rows.
+  if mixed {
+    vec_sort_by::<WinGpuGroup>(inout table.adapters, win_gpu_order);
+    vec_sort_by::<WinGpuGroup>(inout table.apps, win_gpu_order);
+  }
+  let size: i64 = 1 + 4 * len(table.adapters) + 3 * len(table.apps);
+  if size > 1099511627776 { return win_gpu_empty(); }
+  let mut rows: Vec<f64> = vec_with_capacity::<f64>(usize(size));
+  rows = vec_push::<f64>(move rows, f64(len(table.adapters)));
+  for i in 0..len(table.adapters) {
+    if len(rows) > 1099511627772 { return win_gpu_empty(); }
+    let device: ref WinGpuGroup = vec_get::<WinGpuGroup>(table.adapters, i);
+    rows = vec_push::<f64>(move rows, f64(device.hi));
+    rows = vec_push::<f64>(move rows, f64(device.lo));
+    rows = vec_push::<f64>(move rows, win_gpu_peak(device));
+    rows = vec_push::<f64>(move rows, device.memory);
+  }
+  for i in 0..len(table.apps) {
+    if len(rows) > 1099511627773 { return win_gpu_empty(); }
+    let app: ref WinGpuGroup = vec_get::<WinGpuGroup>(table.apps, i);
+    rows = vec_push::<f64>(move rows, if app.lo >= 0 { f64_from_bits(u64(app.lo)) } else { 0.0 });
+    rows = vec_push::<f64>(move rows, win_gpu_peak(app));
+    rows = vec_push::<f64>(move rows, win_gpu_round(app.memory));
+  }
+  return move rows;
+}
+
+// 0 reread, 1 return unchecked during the wait after failure, 2 reuse a present value if devices match.
+fn hardware_lookup(now: f64, retry_at: f64, sampled_at: f64, ttl: f64) -> i64 {
+  if now < retry_at { return 1; }
+  if now - sampled_at < ttl { return 2; }
+  return 0;
+}
+
+// Return -1 without a time interval. Clamp to 0–100 even if core changes put idle time out of range.
+fn system_cpu_percent(idle: f64, total: f64, before_idle: f64, before_total: f64) -> f64 {
+  if before_total < 0.0 || total <= before_total { return -1.0; }
+  let elapsed: f64 = total - before_total;
+  let resting: f64 = idle - before_idle;
+  if resting <= 0.0 { return 100.0; }
+  if resting >= elapsed { return 0.0; }
+  return 100.0 * (1.0 - resting / elapsed);
+}
+
+// Add ordinary user headroom to actual usage. Preserve nonpositive values in the summary.
+fn disk_total_bytes(blocks: f64, free: f64, available: f64, block_size: f64, detail: bool) -> f64 {
+  let total: f64 = (blocks - free + available) * block_size;
+  if !detail || total > 0.0 { return total; }
+  return 0.0;
+}
+
+pub struct CpuSample { pid: i64, start: f64, ticks: f64, at: f64, cpu: f64 }
+// Accept samples with matching PIDs only. Keep baseline time and ticks unchanged for short intervals.
+fn update_cpu_sample(
+  inout sample: CpuSample, start: f64, ticks: f64, now: f64, interval_ms: f64, ticks_per_second: f64
+) -> () {
+  let mut cpu: f64 = -1.0;
+  if f64_is_finite(start) && sample.start == start {
+    let elapsed: f64 = now - sample.at;
+    if elapsed < interval_ms { return; }
+    if elapsed > 0.0 {
+      let seconds: f64 = (ticks - sample.ticks) / ticks_per_second;
+      cpu = f64_round(f64_max(0.0, seconds / (elapsed / 1000.0) * 100.0) * 10.0) / 10.0;
+    }
+  }
+  sample.start = start;
+  sample.ticks = ticks;
+  sample.at = now;
+  sample.cpu = cpu;
+}
+
+fn cpu_bits(cpu: f64) -> i64 {
+  let bits: u64 = f64_to_bits(cpu);
+  if bits > u64(9223372036854775807) { return -4616189618054758400; }
+  return i64(bits);
+}
+
+// Index only PIDs needed for details and cleanup. Map equal inputs to the same key even for nonintegers.
+// The caller uses the original row PID as the key.
+fn root_pid_key(pid: f64) -> i64 {
+  if pid >= 0.0 && pid <= 2147483647.0 { return i64(pid); }
+  return -1;
+}
+
+fn root_pid_set(ids: [f64]) -> HashSet<i64> ! alloc {
+  let mut wanted: HashSet<i64> = set_new::<i64>();
+  for i in 0..len(ids) {
+    if len(wanted) < 1099511627776 {
+      let added: bool = set_insert::<i64>(inout wanted, root_pid_key(ids[i]));
+    }
+  }
+  return move wanted;
+}
+
+// JS converts both keys to u32. Overwrite only slots already read to preserve duplicates in table order.
+pub fn root_row_indices(inout bytes: [u8], ids: [f64]) -> i64 ! alloc {
+  let count: i64 = len(bytes) / 4;
+  if count * 4 != len(bytes) || count > 4294967296 || len(ids) == 0 { return 0; }
+  let mut wanted: HashSet<i64> = set_new::<i64>();
+  if len(ids) > 8 {
+    for k in 0..len(ids) {
+      let id: f64 = ids[k];
+      if !f64_is_finite(id) || id < 0.0 || id > 4294967295.0 { return 0; }
+      if len(wanted) < 1099511627776 {
+        let added: bool = set_insert::<i64>(inout wanted, i64(id));
+      }
+    }
+  }
+  let mut mask: i64 = 0;
+  if len(ids) > 1 && len(ids) <= 8 {
+    for k in 0..len(ids) {
+      let id: f64 = ids[k];
+      if !f64_is_finite(id) || id < 0.0 || id > 4294967295.0 { return 0; }
+      mask = mask | (1 << (i64(id) & 31));
+    }
+  }
+  let mut matches: i64 = 0;
+  for i in 0..count
+    invariant 0 <= matches && matches <= i
+  {
+    let offset: i64 = i * 4;
+    if offset < 0 || offset + 4 > len(bytes) { return 0; }
+    let pid: i64 = i64(load_le::<u32>(bytes, offset, 4));
+    let mut found: bool = false;
+    if len(ids) == 1 {
+      found = f64(pid) == ids[0];
+    } else if len(ids) <= 8 {
+      if (mask & (1 << (pid & 31))) == 0 { continue; }
+      for k in 0..len(ids) {
+        if f64(pid) == ids[k] {
+          found = true;
+          break;
+        }
+      }
+    } else {
+      found = set_contains::<i64>(wanted, pid);
+    }
+    if found {
+      store_le(inout bytes, matches * 4, i, 4);
+      matches = matches + 1;
+    }
+  }
+  return matches;
+}
+
+// UUID start and end byte offsets, usage and bytes. -1 marks only that field as missing.
+fn parse_nvidia_gpu_rows(text: str) -> Vec<f64> ! alloc {
+  let mut rows: Vec<f64> = vec_with_capacity::<f64>(usize(8));
+  let mut column: i64 = 0;
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  let mut busy: f64 = -1.0;
+  let mut value: f64 = -1.0;
+  let mut trailing: bool = false;
+  let mut invalid: bool = false;
+  for (i,c) in text.char_indices()
+    invariant 0 <= column && column <= 3
+  {
+    let code: i64 = i64(c);
+    let at: i64 = i;
+    if code != 44 && code != 10 {
+      let space: bool = code == 65279 || (code != 133 && c.is_whitespace());
+      if column == 0 {
+        if !space {
+          if start < 0 { start = at; }
+          end = i+(if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 });
+        }
+      } else if column < 3 {
+        if space {
+          trailing = value >= 0.0;
+        } else if trailing || code < 48 || code > 57 {
+          invalid = true;
+        } else {
+          if value < 0.0 { value = 0.0; }
+          value = value * 10.0 + f64(code - 48);
+        }
+      }
+      continue;
+    }
+    if invalid { value = -1.0; }
+    if column == 1 { busy = if value > 100.0 { 100.0 } else { value }; }
+    if start >= 0 && column == 2 {
+      if len(rows) > 1099511627772 { return move rows; }
+      let used: f64 = if value >= 0.0 { value * 1048576.0 } else { -1.0 };
+      rows = vec_push::<f64>(move rows, f64(start));
+      rows = vec_push::<f64>(move rows, f64(end));
+      rows = vec_push::<f64>(move rows, busy);
+      rows = vec_push::<f64>(move rows, used);
+    }
+    if code == 10 {
+      column = 0;
+      start = -1;
+    } else if column < 3 {
+      column = column + 1;
+    }
+    value = -1.0;
+    trailing = false;
+    invalid = false;
+  }
+  if start >= 0 && column == 2 && len(rows) <= 1099511627772 {
+    let used: f64 = if !invalid && value >= 0.0 { value * 1048576.0 } else { -1.0 };
+    rows = vec_push::<f64>(move rows, f64(start));
+    rows = vec_push::<f64>(move rows, f64(end));
+    rows = vec_push::<f64>(move rows, busy);
+    rows = vec_push::<f64>(move rows, used);
+  }
+  return move rows;
+}
+
+// Allow only trailing whitespace after the number in nvidia-smi MiB values.
+fn app_bytes(s: str) -> f64 {
+  if len(s) < 4 || !s.ends_with("MiB") { return -1.0; }
+  let mut p: Scan = scan_begin();
+  let value: ref str = gpu_span(s,0,len(s)-3);
+  let field: Field = take_field(value,inout p,-1);
+  let mib: f64 = field_uint(value,field);
+  if mib < 0.0 { return -1.0; }
+  return mib*1048576.0;
+}
+
+fn app_name(s: str, lo: i64, hi: i64) -> i64 {
+  if lo < 0 || hi <= lo || hi > 1099511627776 { return lo; }
+  let mut start: i64 = lo;
+  for (i,c) in s.char_indices()
+  {
+    if i64(c) == 47 || i64(c) == 92 { start = lo+i+1; }
+  }
+  if start >= hi { return lo; }
+  return start;
+}
+
+// Write only the first name and first valid memory size per device to matching PID rows.
+fn nvidia_app_rows(text: str) -> Vec<f64> ! alloc {
+  let mut ids: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let mut row: i64 = -1;
+  let mut name: bool = false;
+  let mut memory: bool = false;
+  let mut p: Scan = scan_begin();
+  for i in 0..len(text) {
+    if p.pos >= len(text) { break; }
+    let label: Field = take_field(text,inout p,58);
+    if label.sep != 58 { next_line(text,inout p); continue; }
+    let key: ref str = gpu_span(text,label.a,label.b);
+    if key == "Process ID" {
+      row = -1;
+      let f: Field = take_field(text,inout p,-1);
+      let pid: f64 = field_uint(text,f);
+      let bits: u64 = f64_to_bits(pid);
+      if f.sep == 10 && bits <= u64(9223372036854775807) {
+        let id: i64 = i64(bits);
+        memory = true;
+        name = false;
+        if let Some(previous) = map_get::<i64,i64>(ids,id) { row = previous; }
+        else {
+          if len(ids) >= 1099511627776 { break; }
+          row = len(rows);
+          ids = map_insert::<i64,i64>(move ids,id,row);
+          emit_value(inout rows,pid);
+          emit_value(inout rows,0.0);
+          emit_value(inout rows,0.0);
+          emit_value(inout rows,-1.0);
+          name = true;
+        }
+      }
+    } else if row >= 0 && row < len(rows) && row+3 < len(rows) {
+      if name && key == "Name" {
+        let f: Field = take_field(text,inout p,-1);
+        rows[row+1] = f64(app_name(gpu_span(text,f.a,f.b),f.a,f.b));
+        rows[row+2] = f64(f.b);
+        name = false;
+      } else if memory && key == "Used GPU Memory" {
+        let f: Field = take_field(text,inout p,-1);
+        let bytes: f64 = app_bytes(gpu_span(text,f.a,f.b));
+        if bytes >= 0.0 {
+          let old: f64 = vec_get::<f64>(rows,row+3);
+          rows[row+3] = if old < 0.0 { bytes } else { old+bytes };
+          memory = false;
+        }
+      }
+    }
+    next_line(text,inout p);
+  }
+  return move rows;
+}
+
+// Use five standard URL parser fields for protocol, host, port, path and extra information.
+// Only environment variables allow omitted schemes and paths. Sources and download targets must be server roots.
+fn url_part(s: str, inout p: Scan) -> Field {
+  let a: i64 = p.pos;
+  if a >= 0 && a < len(s) {
+    for i in a..len(s) {
+      if s[i] == 9 {
+        p.pos = i+1;
+        return Field { a: a, b: i, sep: 9 };
+      }
+    }
+  }
+  p.pos = len(s);
+  return Field { a: a, b: len(s), sep: -1 };
+}
+
+fn ollama_origin(s: str, inout p: Scan, strict: bool, port: str) -> String ! alloc {
+  let scheme: Field = url_part(s,inout p);
+  let address: Field = url_part(s,inout p);
+  let number: Field = url_part(s,inout p);
+  let path: Field = url_part(s,inout p);
+  let other: Field = url_part(s,inout p);
+  let protocol: ref str = gpu_span(s,scheme.a,scheme.b);
+  if other.sep < 0 || (protocol != "http:" && protocol != "https:") { return string_new(); }
+  if strict && (gpu_span(s,path.a,path.b) != "/" || other.a != other.b) { return string_new(); }
+  let host: ref str = gpu_span(s,address.a,address.b);
+  let explicit: ref str = gpu_span(s,number.a,number.b);
+  let mut out: String = string_from(protocol);
+  if len(out) > 1099511627750 { return string_from(""); }
+  if host == "localhost" { out = string_push_str(move out,"//localhost"); }
+  else if host == "[::1]" { out = string_push_str(move out,"//[::1]"); }
+  else if host == "127.0.0.1" || host == "0.0.0.0" || host == "[::]" {
+    out = string_push_str(move out,"//127.0.0.1");
+  } else { return string_from(""); }
+  if len(explicit) > 0 {
+    let appended: bool = push_folder(inout out,explicit,":",true);
+    if !appended { return string_from(""); }
+  } else if len(port) > 0 {
+    let appended: bool = push_folder(inout out,port,":",true);
+    if !appended { return string_from(""); }
+  }
+  return move out;
+}
+
+fn environment_slot(raw: str) -> i64 ! alloc {
+  if len(raw) == 0 { return -1; }
+  if raw.starts_with(":") { return 2; }
+  let http: String = gpu_span(raw,0,7).to_lowercase();
+  let https: String = gpu_span(raw,0,8).to_lowercase();
+  if http == "http://" || https == "https://" { return 0; }
+  return 1;
+}
+
+fn ollama_key(origin: str) -> String ! alloc {
+  let mut out: String = string_from("");
+  let mut start: i64 = 0;
+  if origin.starts_with("http://localhost") {
+    out = string_from("http://127.0.0.1");
+    start = 16;
+  } else if origin.starts_with("https://localhost") {
+    out = string_from("https://127.0.0.1");
+    start = 17;
+  } else { return string_from(origin); }
+  let suffix: ref str = gpu_span(origin,start,len(origin));
+  if len(out)+len(suffix) <= 1099511627776 { out = string_push_str(move out,suffix); }
+  return move out;
+}
+
+// Put the download target first. Standard URL components contain no tabs after parsing.
+pub fn ollama_servers(raw: str, parts: str, port: str, target: bool) -> String ! alloc {
+  let mut p: Scan = scan_begin();
+  let mut out: String = string_new();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut wanted: String = string_new();
+  if target {
+    let requested: String = ollama_origin(parts,inout p,true,"");
+    wanted = ollama_key(requested);
+    if len(wanted) == 0 { return move out; }
+  }
+  let slot: i64 = environment_slot(raw);
+  for i in 0..len(parts)/5 {
+    if p.pos >= len(parts) { break; }
+    let env: bool = slot >= 0 && i < 3;
+    if env && i != slot {
+      for j in 0..5 { let unused: Field = url_part(parts,inout p); }
+      continue;
+    }
+    let mut origin: String = string_new();
+    if env && slot > 0 { origin = ollama_origin(parts,inout p,!env,port); }
+    else { origin = ollama_origin(parts,inout p,!env,""); }
+    if len(origin) == 0 { continue; }
+    let key: String = ollama_key(origin);
+    if target && key != wanted { continue; }
+    if len(seen) >= 4294967295 { break; }
+    let added: bool = set_insert::<String>(inout seen,key);
+    let separate: bool = len(out) > 0;
+    if added {
+      let pushed: bool = push_folder(inout out,origin,"\n",separate);
+      if !pushed { break; }
+    }
+    if target { break; }
+  }
+  return move out;
+}
+
+fn drm_card(s: str) -> bool {
+  if len(s) <= 4 || !s.starts_with("card") { return false; }
+  for i in 4..len(s) {
+    if s[i] < 48 || s[i] > 57 { return false; }
+  }
+  return true;
+}
+
+// Keep up to 120 UTF-16 units of the first content line. Keep whitespace within the limit if content continues beyond it.
+fn delegation_title(s: str) -> String ! alloc {
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  let mut cut: i64 = 0;
+  let mut units: i64 = 0;
+  for (i,c) in s.char_indices()
+    invariant 0 <= units && units <= 120
+  {
+    let k: i64 = i64(c);
+    if start >= 0 && k == 10 { break; }
+    let space: bool = k == 65279 || (k != 133 && c.is_whitespace());
+    if start < 0 {
+      if space { continue; }
+      start = i;
+    }
+    let size: i64 = if k > 65535 { 2 } else { 1 };
+    if units+size > 120 {
+      if !space { end = cut; break; }
+      continue;
+    }
+    units = units+size;
+    cut = i+(if k < 128 { 1 } else if k < 2048 { 2 } else if k < 65536 { 3 } else { 4 });
+    if !space { end = cut; }
+  }
+  return string_from(gpu_span(s,start,end));
+}
+
+trusted rust fn worker_seconds(parts: [i64]) -> f64 ensures true = "::lair_processes::worker_seconds";
+
+// Pass integer ps date fields to OS time conversion as an integer array. Return an empty array for out-of-range fields.
+fn whole_parts(parts: Vec<f64>) -> [i64] ! alloc {
+  if len(parts) > 16 { return alloc(0,0); }
+  let mut out: [i64] = alloc(len(parts),0);
+  for j in 0..len(parts) {
+    let v: f64 = vec_get::<f64>(parts,j);
+    if !(v >= -4294967295.0 && v <= 4294967295.0) || f64_floor(v) != v { return alloc(0,0); }
+    if j < len(out) { out[j] = i64(v); }
+  }
+  return move out;
+}
+
+// Match start identifiers and generate first-line titles in the same order.
+pub fn worker_titles(tasks: [String], recorded: [String], ticks: [String], starts: [f64], platform: str) -> [u8] ! alloc {
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let mut ends: Vec<f64> = vec_new::<f64>();
+  let mut text: String = string_new();
+  for i in 0..len(tasks) {
+    let mut keep: bool = true;
+    if i < len(recorded) && len(recorded[i]) > 0 {
+      if platform == "win32" { keep = i < len(starts) && windows_start_match(recorded[i],starts[i]) == 1; }
+      else if platform == "darwin" && i < len(ticks) {
+        let parts: Vec<f64> = ps_start(recorded[i],ticks[i],true);
+        let whole: [i64] = whole_parts(parts);
+        keep = len(parts) == 0 || (i < len(starts) && len(whole) == len(parts) && worker_seconds(whole)*1000.0 == starts[i]);
+      }
+      else { keep = i < len(ticks) && ticks[i] == recorded[i]; }
+    }
+    emit_value(inout rows,if keep { 1.0 } else { 0.0 });
+    let title: String = delegation_title(tasks[i]);
+    let pushed: bool = push_folder(inout text,title,"",false);
+    if !pushed { break; }
+    emit_value(inout ends,f64(len(text)));
+  }
+  return pack_columns(rows,ends,text);
+}
+
+// Select only cards and return original directory positions in string order.
+fn ordered_cards(entries: [String]) -> Vec<GpuKey> ! alloc {
+  let mut cards: Vec<GpuKey> = vec_new::<GpuKey>();
+  for i in 0..len(entries)
+    invariant len(cards) <= i
+  {
+    if drm_card(entries[i]) {
+      cards = vec_push::<GpuKey>(move cards,gpu_key_item(entries[i],i));
+    }
+  }
+  vec_sort_by::<GpuKey>(inout cards,gpu_key_order);
+  return move cards;
+}
+
+fn same_cards(entries: [String], cards: [String]) -> bool ! alloc {
+  let order: Vec<GpuKey> = ordered_cards(entries);
+  if len(order) != len(cards) { return false; }
+  for i in 0..len(order) {
+    let index: i64 = vec_get::<GpuKey>(order,i).index;
+    if index < 0 || index >= len(entries) || i >= len(cards) || entries[index] != cards[i] { return false; }
+  }
+  return true;
+}
+
+// The u32 before each file field gives the length read. 4294967295 indicates open or read failure.
+fn sys_size(data: [u8], base: i64, stride: i64) -> i64 {
+  if base < 0 || base > len(data) || base+4 > len(data) { return -1; }
+  let n: i64 = i64(load_le::<u32>(data,base,4));
+  if n == 4294967295 || n+4 > stride || base+4+n > len(data) { return -1; }
+  return n;
+}
+
+fn sys_number(data: [u8], base: i64, stride: i64) -> f64 {
+  let n: i64 = sys_size(data,base,stride);
+  if base < 0 || base > len(data) || n <= 0 || n > 4294967294 || base+4+n > len(data) { return -1.0; }
+  return sys_digits(subview(data,base+4,base+4+n));
+}
+
+fn sys_digits(part: [u8]) -> f64 {
+  let mut value: f64 = -1.0;
+  let mut trailing: bool = false;
+  let mut skip: i64 = 0;
+  for i in 0..len(part) {
+    if i < skip { continue; }
+    let code: i64 = i64(part[i]);
+    if code >= 48 && code <= 57 {
+      if trailing { return -1.0; }
+      if value < 0.0 { value = 0.0; }
+      value = value*10.0 + f64(code-48);
+    } else {
+      let width: i64 = fd_space(part,i);
+      if width <= 0 || width > 3 { return -1.0; }
+      skip = i+width;
+      trailing = value >= 0.0;
+    }
+  }
+  return value;
+}
+
+fn resource_trim(s: str) -> ref str from(s) {
+  let mut a: i64 = 0;
+  let mut b: i64 = 0;
+  for (i,c) in s.char_indices() {
+    let k: i64 = i64(c);
+    if k == 65279 || (k != 133 && c.is_whitespace()) { continue; }
+    if b == 0 { a = i; }
+    b = i + (if k < 128 { 1 } else if k < 2048 { 2 } else if k < 65536 { 3 } else { 4 });
+  }
+  return gpu_span(s,a,b);
+}
+
+fn sys_text(data: [u8], base: i64, stride: i64) -> Option<String> ! alloc {
+  let n: i64 = sys_size(data,base,stride);
+  if base < 0 || base > len(data) || n < 0 || n > 4294967294 || base+4+n > len(data) { return None; }
+  let raw: String = fd_string(subview(data,base+4,base+4+n));
+  return Some(string_from(resource_trim(raw)));
+}
+
+fn amd_name(data: [u8], base: i64, stride: i64, card: str) -> String ! alloc {
+  if base < 0 || base > len(data) || stride < 4 || stride > 4294967298 { return string_from(""); }
+  let Some(product) = sys_text(data,base,stride) else {
+    let mut name: String = string_from("AMD GPU ");
+    let Some(id) = sys_text(data,base+stride,stride) else {
+      if len(name)+len(card) <= 1099511627776 { name = string_push_str(move name,card); }
+      return move name;
+    };
+    if len(name)+len(id) <= 1099511627776 { name = string_push_str(move name,id); }
+    return move name;
+  };
+  return move product;
+}
+
+// Each card supplies vendor, VRAM, GTT, product name and device ID. Write number, GTT flag and total before consumed slots.
+fn amd_inventory_names(inout data: [u8], stride: i64, cards: [String]) -> Vec<String> ! alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  if stride < 16 || stride > 4294967298 || len(data) == 0 { return move names; }
+  let mut retry: i64 = 0;
+  for i in 0..len(cards) {
+    if i > 4294967295 || i > len(data)/stride/5 { break; }
+    let base: i64 = i*5*stride;
+    if base < 0 || base >= len(data) { break; }
+    let Some(vendor) = sys_text(data,base,stride) else { retry = 1; continue; };
+    if vendor != "0x1002" && vendor != "0X1002" { continue; }
+    let vram: f64 = sys_number(data,base+stride,stride);
+    if vram < 0.0 { retry = 1; }
+    let gtt: f64 = if vram >= 0.0 && vram <= 1073741824.0 { sys_number(data,base+2*stride,stride) } else { -1.0 };
+    let name: String = amd_name(data,base+3*stride,stride,cards[i]);
+    if len(names) > i { break; }
+    let offset: i64 = 1+len(names)*13;
+    if offset+13 > len(data) { break; }
+    store_le(inout data,offset,i,4);
+    store_le(inout data,offset+4,if gtt >= 0.0 { 1 } else { 0 },1);
+    store_le(inout data,offset+5,cpu_bits(if gtt >= 0.0 { vram+gtt } else { vram }),8);
+    names = vec_push::<String>(move names,move name);
+  }
+  if len(data) > 0 { store_le(inout data,0,retry,1); }
+  return move names;
+}
+
+fn fd_string(data: [u8]) -> String ! alloc {
+  return string_from_utf8_lossy(data);
+}
+
+fn fd_equal(data: [u8], a: i64, b: i64, word: str) -> bool {
+  if a < 0 || b > len(data) || a > b || b-a != len(word) { return false; }
+  for i in 0..len(word) {
+    if data[a+i] != word[i] { return false; }
+  }
+  return true;
+}
+
+fn fd_space(data: [u8], i: i64) -> i64 {
+  if i < 0 || i >= len(data) { return 0; }
+  let c: i64 = i64(data[i]);
+  if c == 32 || (c >= 9 && c <= 13) { return 1; }
+  if c < 194 || i+1 >= len(data) { return 0; }
+  let b: i64 = i64(data[i+1]);
+  if c == 194 && b == 160 { return 2; }
+  if i+2 >= len(data) { return 0; }
+  let d: i64 = i64(data[i+2]);
+  if c == 226 && b == 128 && ((d >= 128 && d <= 138) || d == 168 || d == 169 || d == 175) { return 3; }
+  if c == 226 && b == 129 && d == 159 { return 3; }
+  if c == 225 && b == 154 && d == 128 { return 3; }
+  if c == 227 && b == 128 && d == 128 { return 3; }
+  if c == 239 && b == 187 && d == 191 { return 3; }
+  return 0;
+}
+
+struct AmdClient { key: String, vram: f64 }
+
+fn amd_fdinfo(text: [u8]) -> Option<AmdClient> ! alloc {
+  let mut amd: bool = false;
+  let mut resident: f64 = -1.0;
+  let mut memory: f64 = -1.0;
+  let mut device: i64 = 0;
+  let mut device_end: i64 = 0;
+  let mut client: i64 = 0;
+  let mut client_end: i64 = 0;
+  let mut skip: i64 = 0;
+  let mut field: i64 = -1;
+  let mut start: i64 = 0;
+  let mut end: i64 = 0;
+  let mut amount: f64 = -1.0;
+  let mut gap: bool = false;
+  let mut unit: i64 = -1;
+  for at in 0..len(text) {
+    let code: i64 = i64(text[at]);
+    if field < 0 && code == 58 {
+      field = 0;
+      if start >= 0 && start < end && end <= at {
+        if fd_equal(text,start,end,"drm-driver") { field = 1; }
+        if fd_equal(text,start,end,"drm-pdev") { field = 2; }
+        if fd_equal(text,start,end,"drm-client-id") { field = 3; }
+        if fd_equal(text,start,end,"drm-resident-vram") || fd_equal(text,start,end,"drm-memory-vram") {
+          field = if fd_equal(text,start,end,"drm-resident-vram") { 4 } else { 5 };
+          amount = -1.0;
+          gap = false;
+          unit = -1;
+        }
+      }
+      start = 0;
+      end = 0;
+    } else if field != 0 && at >= skip {
+      let space: i64 = fd_space(text,at);
+      if space > 0 && space <= 3 {
+        skip = at+space;
+        if field >= 4 && amount >= 0.0 { gap = true; }
+      } else {
+        if end == 0 {
+          start = at;
+        }
+        end = at + 1;
+        if field >= 4 && unit < 0 {
+          if !gap && code >= 48 && code <= 57 {
+            if amount < 0.0 { amount = 0.0; }
+            amount = amount * 10.0 + f64(code - 48);
+          } else {
+            unit = at;
+          }
+        }
+      }
+    }
+    if code != 10 && at + 1 < len(text) { continue; }
+    if field == 1 {
+      amd = false;
+      if 0 <= start && start < end && end <= len(text) {
+        amd = fd_equal(text,start,end,"amdgpu");
+      }
+    } else if field == 2 {
+      device = start;
+      device_end = end;
+    } else if field == 3 {
+      client = start;
+      client_end = end;
+    } else if field >= 4 {
+      if unit >= 0 && unit <= end && end <= len(text) {
+        if fd_equal(text,unit,end,"KiB") { amount = amount * 1024.0; }
+        else if fd_equal(text,unit,end,"MiB") { amount = amount * 1048576.0; }
+        else if fd_equal(text,unit,end,"GiB") { amount = amount * 1073741824.0; }
+        else if !fd_equal(text,unit,end,"B") { amount = -1.0; }
+      }
+      if field == 4 { resident = amount; } else { memory = amount; }
+    }
+    field = -1;
+    start = 0;
+    end = 0;
+  }
+  let used: f64 = if resident >= 0.0 { resident } else { memory };
+  if !amd || used < 0.0 { return None::<AmdClient>; }
+  if device < 0 || device > device_end || device_end > len(text) { return None::<AmdClient>; }
+  if client < 0 || client > client_end || client_end > len(text) { return None::<AmdClient>; }
+  let mut key: String = fd_string(subview(text,device,device_end));
+  if len(key) >= 1099511627776 { return None::<AmdClient>; }
+  key = string_push_str(move key,"|");
+  let id: String = fd_string(subview(text,client,client_end));
+  if len(key) + len(id) > 1099511627776 { return None::<AmdClient>; }
+  key = string_push_str(move key,id);
+  return Some(AmdClient { key: move key, vram: used });
+}
+
+// Take only the position after each PID's last file. Write PID array positions directly to the result.
+fn amd_vram_keys(inout bytes: [u8], ends: [f64], stride: i64, count: i64) -> Vec<String> ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut previous: i64 = -1;
+  let mut group: i64 = 0;
+  if stride < 12 || stride > 65537 || count < 0 || count > 256 || len(ends) > 256 { return move keys; }
+  for i in 0..count {
+    let base: i64 = i*stride;
+    if base < 0 || base+2 > len(bytes) { break; }
+    let size: i64 = i64(load_le::<u16>(bytes,base,2));
+    if size == 0 || size+2 > stride || base+2+size > len(bytes) { continue; }
+    let Some(entry) = amd_fdinfo(subview(bytes,base+2,base+2+size)) else { continue; };
+    while group >= 0 && group < len(ends)
+      decreases len(ends)-group
+    {
+      if ends[group] > f64(i) { break; }
+      group = group+1;
+    }
+    if group < 0 || group >= len(ends) { break; }
+    if group != previous {
+      seen = set_new::<String>();
+      previous = group;
+    }
+    if len(seen) >= 1099511627776 || len(keys) > i { break; }
+    let added: bool = set_insert::<String>(inout seen, entry.key);
+    if !added { continue; }
+    let offset: i64 = len(keys)*12;
+    if offset+12 > len(bytes) { break; }
+    store_le(inout bytes,offset,group,4);
+    store_le(inout bytes,offset+4,cpu_bits(entry.vram),8);
+    keys = vec_push::<String>(move keys,string_from(entry.key));
+  }
+  return move keys;
+}
+
+// Release both install (1) and update (2) locks for the same task.
+// Leave reservations intact until separately released after applying completion results.
+pub fn update_release(owner: i64, update_owner: i64) -> i64 {
+  if owner != 1 && owner != 2 { return 0; }
+  let install: i64 = if owner == 1 { 1 } else { 0 };
+  if owner == update_owner { return install | 2; }
+  return install;
+}
+
+// Discard the candidate at each ')' in comm. Skip one space after the final ')',
+// then pass 19 ASCII spaces to reach field 22. Preserve empty values between consecutive spaces.
+fn linux_owner_start_id(stat: str) -> Option<String> ! alloc {
+  let mut field: i64 = -2;
+  let mut start: i64 = -1;
+  let mut end: i64 = len(stat);
+  for (offset, ch) in stat.char_indices()
+    invariant -2 <= field && field <= 20
+  {
+    let i: i64 = i64(offset);
+    let byte: i64 = i64(ch);
+    if byte == 41 {
+      field = -1;
+      start = -1;
+      end = len(stat);
+    } else if field == -1 {
+      field = 0;
+    } else if byte == 32 && field >= 0 && field < 20 {
+      field = field + 1;
+      if field == 19 { start = i + 1; }
+      if field == 20 { end = i; }
+    }
+  }
+  if start < 0 || start > end || end > len(stat) { return None; }
+  if !is_char_boundary(stat, start) || !is_char_boundary(stat, end) { return None; }
+  let value: String = string_from(subview(stat, start, end));
+  return Some(move value);
+}
+
+// Five bits per input, low bits first. Read results from the top in three-bit groups in input order. -1 indicates device replacement.
+// Process inputs in order to choose the first unused slot even for identical devices.
+pub fn gpu_slots(count: i64, candidates: i64) -> i64 {
+  if count < 0 || count > 5 { return -1; }
+  let mut rows: i64 = candidates;
+  let mut used: i64 = 0;
+  let mut slots: i64 = 0;
+  for i in 0..count {
+    let matches: i64 = rows & 31;
+    let free: i64 = matches - (matches & used);
+    if free == 0 { return -1; }
+    let mut slot: i64 = 0;
+    if (free & 1) != 0 { used = used | 1; }
+    else if (free & 2) != 0 { used = used | 2; slot = 1; }
+    else if (free & 4) != 0 { used = used | 4; slot = 2; }
+    else if (free & 8) != 0 { used = used | 8; slot = 3; }
+    else { used = used | 16; slot = 4; }
+    if slot >= count { return -1; }
+    if slots < 0 || slots > 32767 { return -1; }
+    slots = (slots << 3) | slot;
+    rows = rows >> 5;
+  }
+  return slots;
+}
+
+// For six or more devices, track each group's starting index separately from the next index to consume.
+struct GpuCursor { slot: i64 }
+pub fn gpu_slot_groups(groups: [f64], requested: [f64]) -> Vec<f64> ! alloc {
+  if len(groups) != len(requested) || len(groups) > 4294967295 { return vec_new::<f64>(); }
+  let mut next: Vec<GpuCursor> = vec_with_capacity::<GpuCursor>(usize(len(groups)));
+  let mut slots: Vec<f64> = vec_with_capacity::<f64>(usize(len(groups)));
+  for i in 0..len(groups)
+    invariant len(next) == i
+  { next = vec_push::<GpuCursor>(move next, GpuCursor { slot: i }); }
+  for i in 0..len(requested)
+    invariant len(slots) == i
+  {
+    let value: f64 = requested[i];
+    if !f64_is_finite(value) || value < 0.0 || value >= 4294967295.0 { return vec_new::<f64>(); }
+    let group: i64 = i64(value);
+    match vec_at_mut::<GpuCursor>(inout next, group) {
+      Some(cursor) => {
+        let slot: i64 = cursor.slot;
+        if slot < 0 || slot >= len(groups) || groups[slot] != value { return vec_new::<f64>(); }
+        cursor.slot = slot + 1;
+        slots = vec_push::<f64>(move slots, f64(slot));
+      }
+      None => { return vec_new::<f64>(); }
+    }
+  }
+  return move slots;
+}
+
+struct GpuKey { key: String, index: i64 }
+
+// In JS UTF-16 order, supplementary characters precede U+E000..FFFF (UTF-8 lead bytes EE and EF).
+fn gpu_key_byte(byte: i64) -> i64 {
+  if byte == 238 { return 256; }
+  if byte == 239 { return 257; }
+  return byte;
+}
+
+fn gpu_key_compare(a: str, b: str) -> i64 {
+  for i in 0..len(a) {
+    if i >= len(b) { return 1; }
+    if a[i] == b[i] { continue; }
+    if gpu_key_byte(i64(a[i])) < gpu_key_byte(i64(b[i])) { return -1; }
+    return 1;
+  }
+  if len(a) < len(b) { return -1; }
+  return 0;
+}
+
+fn gpu_key_item(key: str, index: i64) -> GpuKey ! alloc {
+  return GpuKey { key: string_from(key), index: index };
+}
+
+fn gpu_key_order(a: GpuKey, b: GpuKey) -> i64 {
+  let order: i64 = gpu_key_compare(a.key, b.key);
+  if order != 0 { return order; }
+  if a.index < b.index { return -1; }
+  if a.index > b.index { return 1; }
+  return 0;
+}
+
+// Return original input indices in fixed slot order.
+pub fn gpu_order(keys: [String]) -> Vec<f64> ! alloc {
+  let mut items: Vec<GpuKey> = vec_with_capacity::<GpuKey>(usize(len(keys)));
+  for i in 0..len(keys)
+    invariant len(items) == i
+  {
+    items = vec_push::<GpuKey>(move items, gpu_key_item(keys[i], i));
+  }
+  vec_sort_by::<GpuKey>(inout items, gpu_key_order);
+  let mut order: Vec<f64> = vec_with_capacity::<f64>(usize(len(items)));
+  for i in 0..len(items)
+    invariant len(order) == i
+  {
+    order = vec_push::<f64>(move order, f64(vec_get::<GpuKey>(items, i).index));
+  }
+  return move order;
+}
+
+// The two attempt bits indicate running and PID present. 4 indicates a worker or supervisor record.
+// Slots are independent, so emit the selection table for possible inputs just once.
+pub fn delegation_slot_plan() -> [u8] ! alloc {
+  let mut plan: [u8] = alloc(5, 0);
+  plan[3] = 1;
+  plan[4] = 1;
+  return move plan;
+}
+
+// Positive f64 bit patterns sort in numeric order. Mark negatives (including -0), values above 100 and missing values (NaN)
+// with 127 so JS can round the original CPU and GPU values or return null.
+fn phone_sample_percent(value: f64) -> i64 {
+  if f64_to_bits(value) > f64_to_bits(100.0) { return 127; }
+  return i64(f64_round(value));
+}
+
+fn phone_used_percent(used: f64, total: f64) -> i64 {
+  if !(total > 0.0) { return 0; }
+  let percent: f64 = (used / total) * 100.0;
+  if percent <= 0.0 { return 0; }
+  if percent >= 100.0 { return 100; }
+  // Both infinities were clamped above. Distinguish only NaN from unknown (127).
+  if !f64_is_finite(percent) { return 126; }
+  return i64(f64_round(percent));
+}
+
+// From the low seven bits upward, pack CPU, memory, GPU and disk. A zero total indicates unknown disk capacity.
+fn phone_resource_percents(
+  cpu: f64, memory_used: f64, memory_total: f64, gpu: f64, disk_free: f64, disk_total: f64
+) -> i64 {
+  let memory: i64 = phone_used_percent(memory_used, memory_total);
+  let graphics: i64 = phone_sample_percent(gpu);
+  let disk: i64 = if disk_total <= 0.0 { 127 } else { phone_used_percent(disk_total - disk_free, disk_total) };
+  return phone_sample_percent(cpu) | ((memory & 127) << 7) | ((graphics & 127) << 14) | ((disk & 127) << 21);
+}
+
+// Exclude the Windows software renderer whenever a physical device exists.
+struct SummaryGpu { index: i64, total: f64, busy: f64, software: bool }
+
+fn summary_gpu_order(a: SummaryGpu, b: SummaryGpu) -> i64 {
+  if a.total > b.total { return -1; }
+  if a.total < b.total { return 1; }
+  if a.busy > b.busy { return -1; }
+  if a.busy < b.busy { return 1; }
+  if a.index < b.index { return -1; }
+  if a.index > b.index { return 1; }
+  return 0;
+}
+
+fn summary_gpus(inout out: Vec<f64>, names: Vec<String>, values: [f64]) -> f64 ! alloc {
+  if len(values) < 2 { return -1.0; }
+  if len(values) == 2 && len(names) == 0 {
+    emit_value(inout out,0.0);
+    return values[1];
+  }
+  let mut items: Vec<SummaryGpu> = vec_with_capacity::<SummaryGpu>(usize(len(values)/2));
+  let mut real: bool = false;
+  for i in 0..len(values)/2
+    invariant len(items) <= i
+  {
+    if i*2+1 >= len(values) { break; }
+    let mut software: bool = false;
+    if i < len(names) {
+      let name: ref str = vec_get::<String>(names,i);
+      let lower: String = name.to_lowercase();
+      software = lower.contains("microsoft basic render");
+    }
+    if !software { real = true; }
+    items = vec_push::<SummaryGpu>(move items,SummaryGpu {
+      index: i, total: values[i*2], busy: values[i*2+1], software: software
+    });
+  }
+  vec_sort_by::<SummaryGpu>(inout items,summary_gpu_order);
+  let mut primary: f64 = -1.0;
+  for i in 0..len(items) {
+    let item: SummaryGpu = vec_get::<SummaryGpu>(items,i);
+    if real && item.software { continue; }
+    if len(out) == 6 { primary = item.busy; }
+    emit_value(inout out,f64(item.index));
+  }
+  return primary;
+}
+
+// Local samples contain four statfs fields followed by five cumulative counters per core.
+// IPC summaries contain three precomputed values for CPU, free disk space and total disk space.
+// Borrow the Linux meminfo buffer directly.
+fn summary_sample(source: [f64], before_idle: f64, before_total: f64,
+  available: f64, memory: f64, names: Vec<String>, values: [f64], info: [u8], danger: f64) -> Vec<f64> ! alloc {
+  let mut free: f64 = available;
+  if len(info) > 0 {
+    if let Some(text) = str_from_utf8_view(info) {
+      let value: f64 = mem_available(text);
+      if value >= 0.0 { free = value; }
+    }
+  }
+  let used: f64 = memory_used(memory,free);
+  let mut out: Vec<f64> = sample_values(source,before_idle,before_total,used,memory,names,values);
+  emit_value(inout out,used);
+  emit_value(inout out,memory_danger(used,memory,danger));
+  return move out;
+}
+
+pub fn resource_sample(source: [f64], before_idle: f64, before_total: f64,
+  used: f64, memory: f64, names: [String], values: [f64]) -> Vec<f64> ! alloc {
+  return sample_values(source,before_idle,before_total,used,memory,sample_names(names),values);
+}
+
+fn sample_names(names: [String]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(names) { resource_field(inout out,names[i]); }
+  return move out;
+}
+
+fn memory_used(memory: f64, free: f64) -> f64 {
+  return if memory > free { memory-free } else { 0.0 };
+}
+
+fn memory_danger(used: f64, memory: f64, danger: f64) -> f64 {
+  return if memory > 0.0 && used*100.0 >= memory*danger { 1.0 } else { 0.0 };
+}
+
+struct HostSample { idle: f64, total: f64, cpu: f64, remaining: f64, disk: f64 }
+
+// From base in source, read four disk fields and count-4 counters grouped by five per core. The caller validates length.
+fn host_sample(source: [f64], base: i64, count: i64, before_idle: f64, before_total: f64) -> HostSample {
+  let mut idle: f64 = 0.0;
+  let mut total: f64 = 0.0;
+  if base < 0 || count < 4 || base > len(source) || count > len(source)-base {
+    return HostSample { idle: idle, total: total, cpu: -1.0, remaining: 0.0, disk: 0.0 };
+  }
+  let end: i64 = base+count;
+  for i in 0..(count-4)/5 {
+    let j: i64 = base+4+i*5;
+    if j+4 >= end { break; }
+    idle = idle + source[j+3];
+    total = total + (source[j]+source[j+1]+source[j+2]+source[j+3]+source[j+4]);
+  }
+  let value: f64 = system_cpu_percent(idle,total,before_idle,before_total);
+  return HostSample {
+    idle: idle, total: total, cpu: win_gpu_round(value*10.0)/10.0, remaining: source[base+2]*source[base+3],
+    disk: disk_total_bytes(source[base],source[base+1],source[base+2],source[base+3],false)
+  };
+}
+
+fn sample_values(source: [f64], before_idle: f64, before_total: f64,
+  used: f64, memory: f64, names: Vec<String>, values: [f64]) -> Vec<f64> ! alloc {
+  let count: i64 = len(source);
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(10+len(values)/2));
+  if count == 3 && len(values) > 0 {
+    let gpu: f64 = values[0];
+    emit_value(inout out,f64(phone_resource_percents(source[0],used,memory,gpu,source[1],source[2])));
+    return move out;
+  }
+  if count < 4 { return move out; }
+  let host: HostSample = host_sample(source,0,count,before_idle,before_total);
+  emit_value(inout out,0.0);
+  emit_value(inout out,host.idle);
+  emit_value(inout out,host.total);
+  emit_value(inout out,host.cpu);
+  emit_value(inout out,host.remaining);
+  emit_value(inout out,host.disk);
+  let gpu: f64 = summary_gpus(inout out,names,values);
+  if len(out) > 0 { out[0] = f64(phone_resource_percents(host.cpu,used,memory,gpu,host.remaining,host.disk)); }
+  return move out;
+}
+
+// Keep only displayable rows from all volumes read for disk details.
+pub fn disk_volumes(stats: [f64]) -> [f64] ! alloc {
+  let mut count: i64 = 0;
+  for i in 0..len(stats)/4
+    invariant 0 <= count && count <= i
+  {
+    let j: i64 = i*4;
+    if j+3 >= len(stats) { break; }
+    if disk_total_bytes(stats[j],stats[j+1],stats[j+2],stats[j+3],true) > 0.0 { count = count+1; }
+  }
+  let mut out: [f64] = alloc(count*3,0.0);
+  let mut at: i64 = 0;
+  for i in 0..len(stats)/4
+    invariant 0 <= at && at <= len(out)
+  {
+    let j: i64 = i*4;
+    if j+3 >= len(stats) || at+2 >= len(out) { break; }
+    let total: f64 = disk_total_bytes(stats[j],stats[j+1],stats[j+2],stats[j+3],true);
+    if total > 0.0 {
+      out[at] = f64(i);
+      out[at+1] = stats[j+2]*stats[j+3];
+      out[at+2] = total;
+      at = at+3;
+    }
+  }
+  return move out;
+}
+
+// Use UTF-8 byte offsets throughout raw command output. Delimiter 0 marks a word,
+// -2 a word containing a newline, -1 line end, -3 and 58 diskutil value and key. Other positives denote separators.
+struct Scan { pos: i64, done: bool }
+struct Field { a: i64, b: i64, sep: i64 }
+
+fn scan_begin() -> Scan {
+  return Scan { pos: 0, done: false };
+}
+
+fn line_break(k: i64) -> bool {
+  return k == 10 || k == 13 || k == 8232 || k == 8233;
+}
+
+fn has_line_break(s: str) -> bool {
+  for (i,c) in s.char_indices() {
+    if line_break(i64(c)) { return true; }
+  }
+  return false;
+}
+
+fn take_field(s: str, inout p: Scan, delim: i64) -> Field {
+  let base: i64 = p.pos;
+  let mut f: Field = Field { a: base, b: base, sep: -1 };
+  if p.done || base < 0 || base > len(s) { return f; }
+  let tail: ref str = gpu_span(s,base,len(s));
+  for (i,c) in tail.char_indices()
+  {
+    let k: i64 = i64(c);
+    let ws: bool = if k < 128 { k == 32 || (k >= 9 && k <= 13) } else { k == 65279 || (k != 133 && c.is_whitespace()) };
+    let stop: bool = (k == 10 && delim != -2) || ((delim == 58 || delim == -3) && line_break(k));
+    let next: i64 = base+i+(if k < 128 { 1 } else if k < 2048 { 2 } else if k < 65536 { 3 } else { 4 });
+    if stop || (delim > 0 && k == delim) || ((delim == 0 || delim == -2) && ws && f.a != f.b) {
+      p.pos = next;
+      p.done = stop;
+      f.sep = k;
+      return f;
+    }
+    if !ws || delim == 32 {
+      if f.a == f.b { f.a = base+i; }
+      f.b = next;
+    }
+  }
+  p.pos = len(s);
+  p.done = true;
+  return f;
+}
+
+fn next_line(s: str, inout p: Scan) -> () {
+  if !p.done && p.pos >= 0 && p.pos < len(s) {
+    let base: i64 = p.pos;
+    for i in base..len(s)
+    {
+      let c: i64 = i64(s[i]);
+      if c == 10 || i+1 == len(s) { p.pos = i+1; break; }
+    }
+  }
+  p.done = false;
+}
+
+fn emit_value(inout out: Vec<f64>, v: f64) -> () ! alloc {
+  if len(out) < 1099511627776 { out = vec_push::<f64>(move out,v); }
+}
+
+fn emit_span(inout out: Vec<f64>, f: Field) -> () ! alloc {
+  emit_value(inout out,f64(f.a));
+  emit_value(inout out,f64(f.b));
+}
+
+fn unsigned_value(s: str, dot: bool) -> f64 {
+  if len(s) == 0 { return -1.0; }
+  let mut value: f64 = 0.0;
+  for i in 0..len(s) {
+    if s[i] < 48 || s[i] > 57 {
+      if !dot || s[i] != 46 { return -1.0; }
+    } else { value = value*10.0 + f64(i64(s[i])-48); }
+  }
+  if dot || len(s) > 15 { return gpu_number(s); }
+  return value;
+}
+
+// Consume whitespace and digits together for ps and df integer columns without building spans.
+fn column_uint(s: str, inout p: Scan) -> f64 {
+  let base: i64 = p.pos;
+  if p.done || base < 0 || base >= len(s) { return -1.0; }
+  let mut n: f64 = 0.0;
+  let mut first: i64 = -1;
+  for i in base..len(s) {
+    let c: i64 = i64(s[i]);
+    if c >= 48 && c <= 57 {
+      if first < 0 { first = i; }
+      n = n*10.0 + f64(c-48);
+    } else if c == 32 || c == 9 || c == 10 {
+      if first < 0 && c != 10 { continue; }
+      p.pos = i+1;
+      p.done = c == 10;
+      if first < 0 { return -1.0; }
+      if i-first > 15 { return gpu_number(gpu_span(s,first,i)); }
+      return n;
+    } else { break; }
+  }
+  return field_uint(s,take_field(s,inout p,0));
+}
+
+fn field_uint(s: str, f: Field) -> f64 {
+  return unsigned_value(gpu_span(s,f.a,f.b),false);
+}
+
+fn ascii_letter(c: i64) -> bool {
+  let k: i64 = c | 32;
+  return k >= 97 && k <= 122;
+}
+
+fn ps_month(s: str) -> f64 {
+  if s == "Jan" { return 0.0; }
+  if s == "Feb" { return 1.0; }
+  if s == "Mar" { return 2.0; }
+  if s == "Apr" { return 3.0; }
+  if s == "May" { return 4.0; }
+  if s == "Jun" { return 5.0; }
+  if s == "Jul" { return 6.0; }
+  if s == "Aug" { return 7.0; }
+  if s == "Sep" { return 8.0; }
+  if s == "Oct" { return 9.0; }
+  if s == "Nov" { return 10.0; }
+  if s == "Dec" { return 11.0; }
+  return -1.0;
+}
+
+struct PsDate { year: f64, month: f64, day: f64, hour: f64, minute: f64, second: f64 }
+
+fn date_part(inout d: PsDate, n: i64, s: str) -> bool {
+  if n == 0 {
+    return len(s) == 3 && ascii_letter(i64(s[0])) && ascii_letter(i64(s[1])) && ascii_letter(i64(s[2]));
+  }
+  if n == 1 { d.month = ps_month(s); return d.month >= 0.0; }
+  if n == 2 { d.day = unsigned_value(s,false); return len(s) <= 2 && d.day >= 0.0; }
+  if n == 3 {
+    if len(s) != 8 || s[2] != 58 || s[5] != 58 { return false; }
+    d.hour = unsigned_value(gpu_span(s,0,2),false);
+    d.minute = unsigned_value(gpu_span(s,3,5),false);
+    d.second = unsigned_value(gpu_span(s,6,8),false);
+    return d.hour >= 0.0 && d.minute >= 0.0 && d.second >= 0.0;
+  }
+  if n != 4 || len(s) != 4 { return false; }
+  d.year = unsigned_value(s,false);
+  return d.year >= 0.0;
+}
+
+fn stamp_blank(s: str) -> bool {
+  for (i,c) in s.char_indices() {
+    if !line_break(i64(c)) { return true; }
+  }
+  return false;
+}
+
+fn discard_stamp(inout out: Vec<f64>, base: i64, date: bool) -> () ! alloc {
+  if base >= 5 && date && base <= len(out) { vec_truncate::<f64>(inout out,base-5); }
+  if base >= 1 && !date && base <= len(out) { vec_truncate::<f64>(inout out,base-1); }
+}
+
+// Next row offset, six optional local Date arguments (year -1 if unknown) and spans to join with spaces.
+// Merge runs already separated by single spaces to reduce N-API arrays and JS string fragments.
+fn ps_stamp(s: str, inout p: Scan, inout out: Vec<f64>, whole: bool, date: bool) -> () ! alloc {
+  let base: i64 = len(out);
+  emit_value(inout out,0.0);
+  if date {
+    for i in 0..6 { emit_value(inout out,-1.0); }
+  }
+  let mut d: PsDate = PsDate { year: -1.0, month: -1.0, day: -1.0, hour: -1.0, minute: -1.0, second: -1.0 };
+  let mut valid: bool = date;
+  let mut prior: i64 = -1;
+  let mut separator: i64 = -1;
+  let origin: i64 = p.pos;
+  for n in 0..len(s) {
+    if p.done { break; }
+    let f: Field = take_field(s,inout p,if whole { -2 } else { 0 });
+    if f.a == f.b {
+      if !whole && n == 0 && origin >= 0 && origin < len(s) {
+        let blank: ref str = gpu_span(s,origin,if f.sep == 10 && p.pos > 0 { p.pos-1 } else { p.pos });
+        if !stamp_blank(blank) { discard_stamp(inout out,base,date); return; }
+      }
+      break;
+    }
+    if !whole && n > 0 && (line_break(separator) || has_line_break(gpu_span(s,prior,f.a))) {
+      discard_stamp(inout out,base,date);
+      return;
+    }
+    if valid { valid = date_part(inout d,n,gpu_span(s,f.a,f.b)); }
+    let last: i64 = len(out)-1;
+    if separator == 32 && prior >= 0 && prior <= len(s) && prior+1 == f.a && last >= 0 && last < len(out) {
+      out[last] = f64(f.b);
+    } else { emit_span(inout out,f); }
+    prior = f.b;
+    separator = f.sep;
+  }
+  let end: i64 = len(out);
+  if base < len(out) { out[base] = f64(end); }
+  if valid && base+6 < len(out) {
+    out[base+1] = d.year;
+    out[base+2] = d.month;
+    out[base+3] = d.day;
+    out[base+4] = d.hour;
+    out[base+5] = d.minute;
+    out[base+6] = d.second;
+  }
+}
+
+pub fn normalize_start(s: str) -> String ! alloc {
+  let mut p: Scan = scan_begin();
+  let mut out: String = string_new();
+  for i in 0..len(s) {
+    let f: Field = take_field(s,inout p,-2);
+    if f.a == f.b { break; }
+    let word: ref str = gpu_span(s,f.a,f.b);
+    if len(out)+len(word)+1 > 1099511627776 { break; }
+    if len(out) > 0 { out = string_push_str(move out," "); }
+    out = string_push_str(move out,word);
+    if p.done { break; }
+  }
+  return move out;
+}
+
+// Return an empty array on match, otherwise only the six values needed for local time conversion.
+pub fn ps_start(s: str, expected: str, compare: bool) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let mut p: Scan = scan_begin();
+  let mut d: PsDate = PsDate { year: -1.0, month: -1.0, day: -1.0, hour: -1.0, minute: -1.0, second: -1.0 };
+  let mut valid: bool = true;
+  let mut match_text: bool = compare;
+  let mut cursor: i64 = 0;
+  for n in 0..len(s) {
+    let f: Field = take_field(s,inout p,-2);
+    if f.a == f.b { break; }
+    let word: ref str = gpu_span(s,f.a,f.b);
+    if match_text && cursor >= 0 && cursor <= len(expected) {
+      if n > 0 {
+        if cursor >= len(expected) || expected[cursor] != 32 { match_text = false; }
+        cursor = cursor+1;
+      }
+      if gpu_span(expected,cursor,cursor+len(word)) != word { match_text = false; }
+      cursor = cursor+len(word);
+    }
+    if valid { valid = date_part(inout d,n,word); }
+    if p.done || (!valid && !match_text) { break; }
+  }
+  if match_text && cursor == len(expected) { return move out; }
+  emit_value(inout out,if valid { d.year } else { -1.0 });
+  if valid && d.year >= 0.0 {
+    emit_value(inout out,d.month);
+    emit_value(inout out,d.day);
+    emit_value(inout out,d.hour);
+    emit_value(inout out,d.minute);
+    emit_value(inout out,d.second);
+  }
+  return move out;
+}
+
+fn stamp_present(s: str, p: Scan) -> bool {
+  return !p.done && p.pos >= 0 && p.pos < len(s) && s[p.pos] != 10;
+}
+
+struct LastStamp { a: i64, b: i64 }
+
+// Avoid emitting spans and Date arguments repeatedly for identical input.
+fn table_stamp(s: str, inout p: Scan, inout out: Vec<f64>, inout last: LastStamp, date: bool) -> () ! alloc {
+  let a: i64 = p.pos;
+  if a < 0 || a >= len(s) { return; }
+  if last.a >= 0 && last.b > last.a && last.b <= len(s) {
+    let b: i64 = a + (last.b - last.a);
+    if b <= len(s) && gpu_span(s,a,b) == gpu_span(s,last.a,last.b) {
+      p.pos = b;
+      p.done = true;
+      let next: i64 = len(out)+1;
+      emit_value(inout out,if date { f64(next) } else { -f64(next) });
+      return;
+    }
+  }
+  let base: i64 = len(out);
+  ps_stamp(s,inout p,inout out,false,date);
+  if len(out) > base && p.pos > a && p.pos <= len(s) && s[p.pos-1] == 10 {
+    last.a = a;
+    last.b = p.pos;
+  } else { last.a = -1; }
+}
+
+fn ps_row(s: str, inout p: Scan, inout out: Vec<f64>, inout last: LastStamp) -> () ! alloc {
+  let pid: f64 = column_uint(s,inout p);
+  let parent: f64 = column_uint(s,inout p);
+  let group: f64 = column_uint(s,inout p);
+  let cpu: Field = take_field(s,inout p,0);
+  let percent: f64 = unsigned_value(gpu_span(s,cpu.a,cpu.b),true);
+  let rss: f64 = column_uint(s,inout p);
+  if pid < 0.0 || parent < 0.0 || group < 0.0 || percent < 0.0 || rss < 0.0 || !stamp_present(s,p) { return; }
+  emit_value(inout out,pid);
+  emit_value(inout out,parent);
+  emit_value(inout out,group);
+  emit_value(inout out,percent);
+  emit_value(inout out,rss * 1024.0);
+  table_stamp(s,inout p,inout out,inout last,true);
+}
+
+// Move time spans to auxiliary columns before reading the next row to retain only six slots per row.
+fn ps_rows(s: str, inout dates: Vec<f64>, inout text: String) -> Vec<f64> ! alloc {
+  let mut rows: Vec<f64> = vec_with_capacity::<f64>(usize(len(s)/8));
+  let mut last: LastStamp = LastStamp { a: -1, b: 0 };
+  let mut stamp: i64 = -1;
+  let mut p: Scan = scan_begin();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    let at: i64 = len(rows);
+    ps_row(s,inout p,inout rows,inout last);
+    next_line(s,inout p);
+    let end: i64 = len(rows);
+    if at+6 > end { continue; }
+    if end > at+6 {
+      stamp = len(dates);
+      for j in 0..6 { emit_value(inout dates,resource_number(rows,at+6+j)); }
+      emit_value(inout dates,f64(len(text)));
+      for j in 0..(end-at-12)/2 {
+        let appended: bool = push_folder(inout text,resource_part(s,rows,at+12+j*2)," ",j > 0);
+        if !appended { break; }
+      }
+      emit_value(inout dates,f64(len(text)));
+      if at+6 <= len(rows) { vec_truncate::<f64>(inout rows,at+6); }
+    }
+    if at+5 < len(rows) { rows[at+5] = f64(stamp); }
+  }
+  return move rows;
+}
+
+fn cleanup_starts(s: str, ids: [f64]) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let mut last: LastStamp = LastStamp { a: -1, b: 0 };
+  let mut p: Scan = scan_begin();
+  let wanted: HashSet<i64> = root_pid_set(ids);
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    let pid: f64 = column_uint(s,inout p);
+    if pid >= 0.0 && pid <= 2147483647.0 && set_contains::<i64>(wanted,root_pid_key(pid)) && stamp_present(s,p) {
+      emit_value(inout out,pid);
+      table_stamp(s,inout p,inout out,inout last,false);
+    }
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+fn windows_ms(ticks: f64) -> f64 {
+  return (ticks - 621355968000000000.0) / 10000.0;
+}
+
+fn windows_start_match(s: str, start: f64) -> i64 {
+  let ticks: f64 = unsigned_value(s,false);
+  if ticks < 0.0 || !f64_is_finite(ticks) || start < 0.0 { return -1; }
+  if f64_abs(windows_ms(ticks) - start) <= 1000.0 { return 1; }
+  return 0;
+}
+
+pub fn windows_start_matches(recorded: [String], starts: [f64]) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  if len(recorded) != len(starts) { return move out; }
+  for i in 0..len(recorded) {
+    emit_value(inout out,f64(windows_start_match(recorded[i],starts[i])));
+  }
+  return move out;
+}
+
+// Disallow whitespace on either side of commas.
+fn win_process_row(s: str, inout p: Scan, inout out: Vec<f64>) -> () ! alloc {
+  let mut pid: f64 = -1.0;
+  let mut parent: f64 = -1.0;
+  let mut memory: f64 = -1.0;
+  let mut start: f64 = -1.0;
+  let mut cpu: f64 = -1.0;
+  for n in 0..5 {
+    let before: i64 = p.pos;
+    // Read CIM numbers and delimiters together. Round long tick counts from the original text.
+    let mut v: f64 = 0.0;
+    let mut consumed: bool = false;
+    if before >= 0 && before < len(s) {
+      for i in before..len(s) {
+        let c: i64 = i64(s[i]);
+        if c >= 48 && c <= 57 {
+          v = v*10.0 + f64(c-48);
+          continue;
+        }
+        if i > before && (c == 44 || c == 10) {
+          if c == 44 && n == 4 { return; }
+          if i-before > 15 { v = gpu_number(gpu_span(s,before,i)); }
+          p.pos = i+1;
+          p.done = c == 10;
+          consumed = true;
+        } else if i > before && c < 128 {
+          // Reject invalid ASCII after numbers here without decoding the line. Defer line ends after whitespace and non-ASCII to the existing boundary logic.
+          if !(c == 32 || (c >= 9 && c <= 13)) { return; }
+          let mut j: i64 = len(s);
+          for k in i+1..len(s) {
+            let d: i64 = i64(s[k]);
+            if !(d == 32 || (d >= 9 && d <= 13 && d != 10)) { j = k; break; }
+          }
+          if j >= 0 && j < len(s) && i64(s[j]) < 128 && i64(s[j]) != 10 { return; }
+        }
+        break;
+      }
+    }
+    // Preserve field boundaries for whitespace, empty CPU values and the last line.
+    if !consumed {
+      let f: Field = take_field(s,inout p,44);
+      if n > 0 && f.a != before { return; }
+      if f.sep == 44 && (n == 4 || p.pos <= 0 || f.b != p.pos-1) { return; }
+      v = field_uint(s,f);
+      if v < 0.0 && (n != 4 || f.a != f.b) { return; }
+    }
+    if n == 0 { pid = v; }
+    if n == 1 { parent = v; }
+    if n == 2 { memory = v; }
+    if n == 3 && v > 621355968000000000.0 { start = f64_round(windows_ms(v)); }
+    if n == 4 { cpu = v; }
+    if p.done {
+      if n < 3 { return; }
+      break;
+    }
+  }
+  emit_value(inout out,pid);
+  emit_value(inout out,parent);
+  emit_value(inout out,memory);
+  emit_value(inout out,start);
+  emit_value(inout out,cpu);
+}
+
+fn windows_process_rows(s: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(len(s)/8));
+  let mut p: Scan = scan_begin();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    win_process_row(s,inout p,inout out);
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+// Align on the last byte of "MemAvailable:" to skip to the next candidate.
+fn mem_shift(c: i64) -> i64 {
+  if c == 101 { return 1; }
+  if c == 108 { return 2; }
+  if c == 98 { return 3; }
+  if c == 97 { return 4; }
+  if c == 105 { return 6; }
+  if c == 118 { return 8; }
+  if c == 65 { return 9; }
+  if c == 109 { return 10; }
+  if c == 77 { return 12; }
+  return 13;
+}
+
+fn mem_available(s: str) -> f64 {
+  let mut at: i64 = 12;
+  while at >= 12 && at < len(s)
+    decreases len(s)-at
+  {
+    let i: i64 = at-12;
+    let c: i64 = i64(s[at]);
+    let shift: i64 = mem_shift(c);
+    if shift < 1 || shift > 13 { break; }
+    at = at+shift;
+    if c != 58 || s[i] != 77 { continue; }
+    if i > 0 && s[i-1] != 10 && s[i-1] != 13 {
+      // U+2028, U+2029
+      if i < 3 || s[i-3] != 226 || s[i-2] != 128 || (s[i-1] != 168 && s[i-1] != 169) { continue; }
+    }
+    if gpu_span(s,i,i+13) != "MemAvailable:" { continue; }
+    let mut p: Scan = scan_begin();
+    p.pos = i+13;
+    let f: Field = take_field(s,inout p,-2);
+    if f.a <= i+13 || f.a < 0 || f.b > len(s) || f.a >= f.b { continue; }
+    let mut end: i64 = f.a;
+    for j in f.a..f.b {
+      if j < 0 || j >= len(s) || s[j] < 48 || s[j] > 57 { break; }
+      end = j+1;
+    }
+    if end > f.a {
+      let bytes: f64 = gpu_number(gpu_span(s,f.a,end)) * 1024.0;
+      if f64_is_finite(bytes) { return bytes; }
+      return -1.0;
+    }
+  }
+  return -1.0;
+}
+
+fn df_row(s: str, inout p: Scan, inout out: Vec<f64>) -> () ! alloc {
+  let start: i64 = p.pos;
+  let dev: Field = take_field(s,inout p,0);
+  if dev.a != start || len(gpu_span(s,dev.a,dev.b)) <= 9 || !gpu_span(s,dev.a,dev.b).starts_with("/dev/disk") { return; }
+  for j in 0..3 {
+    let number: f64 = column_uint(s,inout p);
+    if number < 0.0 { return; }
+  }
+  let pct: Field = take_field(s,inout p,0);
+  let value: ref str = gpu_span(s,pct.a,pct.b);
+  if len(value) < 2 || value[len(value)-1] != 37 || unsigned_value(gpu_span(value,0,len(value)-1),false) < 0.0 { return; }
+  let mount: Field = take_field(s,inout p,-1);
+  if p.pos <= 0 { return; }
+  let end: i64 = if mount.sep == 10 { p.pos-1 } else { p.pos };
+  let path: ref str = gpu_span(s,mount.a,end);
+  if has_line_break(path) { return; }
+  let system: bool = path == "/System/Volumes/Data";
+  if system || path.starts_with("/Volumes/") {
+    emit_value(inout out,f64(mount.a));
+    emit_value(inout out,f64(end));
+    emit_value(inout out,if system { 1.0 } else { 0.0 });
+  }
+}
+
+fn mac_mounts(s: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(len(s)/20));
+  let mut p: Scan = scan_begin();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    df_row(s,inout p,inout out);
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+// Skip other diskutil properties to line end without building keys or values.
+fn disk_key(s: str, base: i64) -> bool {
+  if base < 0 || base >= len(s) { return false; }
+  for i in base..len(s) {
+    if s[i] == 32 || s[i] == 9 { continue; }
+    if s[i] == 86 { return gpu_span(s,i,i+12) == "Volume Name:"; }
+    if s[i] == 80 { return gpu_span(s,i,i+9) == "Protocol:"; }
+    return false;
+  }
+  return false;
+}
+
+fn disk_indent(s: str) -> bool {
+  for i in 0..len(s) {
+    if s[i] != 32 && s[i] != 9 { return false; }
+  }
+  return true;
+}
+
+// Track diskutil name spans and acceptance. Internal volumes may omit the protocol.
+fn mac_disk_info(s: str, system: bool) -> Vec<f64> ! alloc {
+  let mut p: Scan = scan_begin();
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let mut lo: i64 = -1;
+  let mut hi: i64 = -1;
+  let mut protocol: bool = false;
+  let mut keep: bool = system;
+  for i in 0..len(s) {
+    if p.pos >= len(s) || (protocol && lo >= 0) { break; }
+    if !disk_key(s,p.pos) { next_line(s,inout p); continue; }
+    let origin: i64 = p.pos;
+    let key: Field = take_field(s,inout p,58);
+    if key.sep == 58 {
+      let start: i64 = p.pos;
+      let f: Field = take_field(s,inout p,-3);
+      let label: ref str = gpu_span(s,key.a,key.b);
+      if start > 0 && key.b == start-1 && disk_indent(gpu_span(s,origin,key.a)) && (f.a != f.b || (start < len(s) && (s[start] == 32 || s[start] == 9))) {
+        if label == "Volume Name" && lo < 0 { lo = f.a; hi = f.b; }
+        if label == "Protocol" && !protocol {
+          let lower: String = gpu_span(s,f.a,f.b).to_lowercase();
+          keep = (system || f.a != f.b) && !lower.contains("disk image") && !lower.contains("virtual");
+          protocol = true;
+        }
+      }
+    }
+    next_line(s,inout p);
+  }
+  emit_value(inout out,if keep { 1.0 } else { 0.0 });
+  emit_value(inout out,if lo < 0 { 0.0 } else { f64(lo) });
+  emit_value(inout out,if hi < 0 { 0.0 } else { f64(hi) });
+  return move out;
+}
+
+fn windows_drives(s: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(len(s)/8));
+  let mut p: Scan = scan_begin();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    let f: Field = take_field(s,inout p,-1);
+    let line: ref str = gpu_span(s,f.a,f.b);
+    if len(line) >= 3 && ascii_letter(i64(line[0])) && line[1] == 58 && line[2] == 59 && !has_line_break(line) {
+      emit_value(inout out,f64(f.a));
+      emit_value(inout out,f64(f.b));
+    }
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+fn escaped_code(s: str, i: i64, hex: bool) -> i64 {
+  if i < 0 || i > len(s) || i+3 >= len(s) || s[i] != 92 { return -1; }
+  let a: i64 = i64(s[i+1]);
+  let b: i64 = gpu_hex(i64(s[i+2]));
+  let c: i64 = gpu_hex(i64(s[i+3]));
+  if b < 0 || c < 0 { return -1; }
+  if hex {
+    if a != 120 && a != 88 { return -1; }
+    return b*16+c;
+  }
+  if a < 48 || a > 55 || b > 7 || c > 7 { return -1; }
+  return (a-48)*64+b*8+c;
+}
+
+fn disk_label(s: str, inout out: Vec<String>) -> () ! alloc {
+  let mut label: String = string_new();
+  let mut start: i64 = 0;
+  for (i,c) in s.char_indices() {
+    if i64(c) != 92 { continue; }
+    let code: i64 = escaped_code(s,i,true);
+    if code < 0 || code > 255 { continue; }
+    let part: ref str = gpu_span(s,start,i);
+    if len(label)+len(part)+4 > 1099511627776 { break; }
+    label = string_push_str(move label,part);
+    label = string_push_char(move label,code);
+    start = i+4;
+  }
+  let last: ref str = gpu_span(s,start,len(s));
+  if len(label)+len(last) <= 1099511627776 { label = string_push_str(move label,last); }
+  if len(out) < 1099511627776 { out = vec_push::<String>(move out,move label); }
+}
+
+fn under_mount(s: str, path: str) -> bool {
+  return s == path || (len(s) > len(path) && s[len(path)] == 47 && s.starts_with(path));
+}
+
+fn hidden_mount(s: str) -> bool {
+  return under_mount(s,"/boot") || under_mount(s,"/snap") || under_mount(s,"/var/snap") ||
+    under_mount(s,"/var/lib/docker") || under_mount(s,"/var/lib/snapd") ||
+    under_mount(s,"/var/lib/kubelet") || under_mount(s,"/var/lib/containers") ||
+    under_mount(s,"/sys") || under_mount(s,"/proc") || under_mount(s,"/dev") ||
+    (under_mount(s,"/run") && !under_mount(s,"/run/media"));
+}
+
+fn hidden_fs(s: str) -> bool {
+  return s == "squashfs" || s == "tmpfs" || s == "devtmpfs" || s == "overlay" ||
+    s == "iso9660" || s == "udf" || s == "efivarfs" || s == "ramfs";
+}
+
+fn mount_path(s: str, inout p: Scan, inout decoded: String) -> Field ! alloc {
+  let base: i64 = p.pos;
+  let mut path: Field = Field { a: base, b: base, sep: -1 };
+  if p.done || base < 0 || base > len(s) { return path; }
+  let tail: ref str = gpu_span(s,base,len(s));
+  let mut start: i64 = base;
+  let mut end: i64 = len(s);
+  for (i,c) in tail.char_indices()
+  {
+    let code: i64 = i64(c);
+    if code == 32 || code == 10 {
+      end = base+i;
+      path.sep = code;
+      break;
+    }
+    if code == 92 {
+      let oct: i64 = escaped_code(tail,i,false);
+      if oct >= 0 && oct <= 511 {
+        let raw: ref str = gpu_span(s,start,base+i);
+        if len(decoded)+len(raw)+4 > 1099511627776 { return path; }
+        decoded = string_push_str(move decoded,raw);
+        decoded = string_push_char(move decoded,oct);
+        start = base+i+4;
+      }
+    }
+  }
+  if start != base {
+    let last: ref str = gpu_span(s,start,end);
+    if len(decoded)+len(last) > 1099511627776 { return path; }
+    decoded = string_push_str(move decoded,last);
+  }
+  path.b = end;
+  p.done = path.sep != 32;
+  if end >= 0 && end <= len(s) {
+    p.pos = if end == len(s) { end } else { end+1 };
+  }
+  return path;
+}
+
+fn mount_row(s: str, inout p: Scan, inout seen: HashMap<Box<str>,i64,Fx>, inout out: Vec<String>) -> () ! alloc {
+  let dev: Field = take_field(s,inout p,32);
+  let device: ref str = gpu_span(s,dev.a,dev.b);
+  if !device.starts_with("/dev/") || device.starts_with("/dev/loop") || device.starts_with("/dev/ram") || device.starts_with("/dev/zram") { return; }
+  if let Some(old) = map_get::<Box<str>,i64,Fx>(seen,device) { return; }
+  let mut decoded: String = string_new();
+  let path: Field = mount_path(s,inout p,inout decoded);
+  let fs: Field = take_field(s,inout p,32);
+  if path.a == path.b || hidden_fs(gpu_span(s,fs.a,fs.b)) { return; }
+  if len(decoded) > 0 {
+    if hidden_mount(decoded) { return; }
+  } else if hidden_mount(gpu_span(s,path.a,path.b)) { return; }
+  if len(seen) >= 1099511627776 { return; }
+  seen = map_insert::<Box<str>,i64,Fx>(move seen,string_into_boxed_str(string_from(device)),0);
+  resource_field(inout out,device);
+  if len(decoded) == 0 { resource_field(inout out,gpu_span(s,path.a,path.b)); }
+  else if len(out) < 1099511627776 { out = vec_push::<String>(move out,move decoded); }
+}
+
+fn linux_mount_fields(bytes: [u8], labels: [String]) -> Vec<String> ! alloc {
+  if let Some(text) = str_from_utf8_view(bytes) { return mount_entries(text,labels); }
+  let text: String = string_from_utf8_lossy(bytes);
+  return mount_entries(text,labels);
+}
+
+fn mount_entries(s: str, labels: [String]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(labels) { disk_label(labels[i],inout out); }
+  let mut p: Scan = scan_begin();
+  let mut seen: HashMap<Box<str>,i64,Fx> = map_new::<Box<str>,i64,Fx>();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    mount_row(s,inout p,inout seen,inout out);
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+// UUID span, total bytes, next row offset and model name fragments to join with commas.
+fn inventory_row(s: str, inout p: Scan, inout out: Vec<f64>) -> () ! alloc {
+  let id: Field = take_field(s,inout p,44);
+  if id.a == id.b || id.sep != 44 { return; }
+  let model: Field = take_field(s,inout p,44);
+  if model.sep != 44 { return; }
+  emit_span(inout out,id);
+  let base: i64 = len(out);
+  emit_value(inout out,-1.0);
+  emit_value(inout out,0.0);
+  let mut previous: i64 = model.b;
+  emit_span(inout out,model);
+  for i in 0..len(s) {
+    let f: Field = take_field(s,inout p,44);
+    if f.sep != 44 {
+      let mib: f64 = field_uint(s,f);
+      if mib >= 0.0 && base < len(out) { out[base] = mib*1048576.0; }
+      break;
+    }
+    let last: i64 = len(out)-1;
+    if previous >= 0 && previous <= len(s) && previous+2 == f.a && gpu_span(s,previous,f.a) == ", " && last >= 0 && last < len(out) {
+      out[last] = f64(f.b);
+    } else { emit_span(inout out,f); }
+    previous = f.b;
+  }
+  let end: i64 = len(out);
+  if base+1 < len(out) { out[base+1] = f64(end); }
+}
+
+fn nvidia_inventory(s: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(len(s)/8));
+  let mut p: Scan = scan_begin();
+  for i in 0..len(s) {
+    if p.pos >= len(s) { break; }
+    inventory_row(s,inout p,inout out);
+    next_line(s,inout p);
+  }
+  return move out;
+}
+
+// Borrow command output only in native code. Own strings only for fields retained in results.
+struct ResourceOutput { rows: Vec<f64>, ends: Vec<f64>, text: String }
+
+fn resource_number(rows: Vec<f64>, i: i64) -> f64 {
+  if i < 0 || i >= len(rows) { return -1.0; }
+  return vec_get::<f64>(rows,i);
+}
+
+fn resource_offset(value: f64) -> i64 {
+  if value >= -1099511627776.0 && value <= 1099511627776.0 { return i64(value); }
+  return -1;
+}
+
+fn resource_part(s: str, rows: Vec<f64>, i: i64) -> ref str from(s) {
+  if i < 0 || i >= len(rows) || i+1 >= len(rows) { return gpu_span(s,0,0); }
+  return gpu_span(s,resource_offset(vec_get::<f64>(rows,i)),resource_offset(vec_get::<f64>(rows,i+1)));
+}
+
+fn owned_text(value: str) -> String ! alloc {
+  return string_from(value);
+}
+
+fn resource_field(inout fields: Vec<String>, value: str) -> () ! alloc {
+  if len(fields) < 1099511627776 { fields = vec_push::<String>(move fields,string_from(value)); }
+}
+
+// Combine start time or model name into one string for variable-width rows.
+fn variable_rows(s: str, raw: Vec<f64>, kind: str) -> ResourceOutput ! alloc {
+  let mut ends: Vec<f64> = vec_new::<f64>();
+  let mut text: String = string_new();
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  let inventory: bool = kind == "inventory";
+  let width: i64 = if inventory { 3 } else { 1 };
+  let mut at: i64 = 0;
+  for k in 0..len(raw) {
+    if at < 0 || at >= len(raw) || at+width >= len(raw) { break; }
+    let next: i64 = resource_offset(resource_number(raw,at+width));
+    let end: i64 = if next < 0 && next >= -1099511627776 { -next } else { next };
+    if end <= at || end > len(raw) { break; }
+    if inventory {
+      let appended: bool = push_folder(inout text,resource_part(s,raw,at),"",false);
+      if !appended { break; }
+      emit_value(inout ends,f64(len(text)));
+      emit_value(inout rows,resource_number(raw,at+2));
+    } else {
+      emit_value(inout rows,resource_number(raw,at));
+    }
+    let first: i64 = at+width+1;
+    let reuse: bool = next < 0;
+    if !inventory { emit_value(inout rows,if reuse { 1.0 } else { 0.0 }); }
+    if !reuse {
+      for j in 0..(end-first)/2 {
+        let part: ref str = resource_part(s,raw,first+j*2);
+        let mut appended: bool = false;
+        if inventory { appended = push_folder(inout text,part,", ",j > 0); }
+        else { appended = push_folder(inout text,part," ",j > 0); }
+        if !appended { break; }
+      }
+      emit_value(inout ends,f64(len(text)));
+    }
+    at = end;
+  }
+  return ResourceOutput { rows: move rows, ends: move ends, text: move text };
+}
+
+fn resource_output(kind: str, s: str, ids: [f64], expected: str) -> ResourceOutput ! alloc {
+  let mut ends: Vec<f64> = vec_new::<f64>();
+  let mut text: String = string_new();
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  if kind == "starts" { return variable_rows(s,cleanup_starts(s,ids),kind); }
+  if kind == "inventory" { return variable_rows(s,nvidia_inventory(s),kind); }
+  if kind == "state" {
+    let stamp: String = normalize_start(s);
+    emit_value(inout rows,if stamp == expected { 0.0 } else if len(stamp) == 0 { 2.0 } else { 1.0 });
+  } else if kind == "hardware" {
+    let raw: Vec<f64> = windows_gpu_hardware(s);
+    for j in 0..len(raw)/7 {
+      let i: i64 = j*7;
+      let appended: bool = push_folder(inout text,resource_part(s,raw,i+4),"",false);
+      if !appended { break; }
+      emit_value(inout ends,f64(len(text)));
+      emit_value(inout rows,resource_number(raw,i));
+      emit_value(inout rows,resource_number(raw,i+1));
+      emit_value(inout rows,resource_number(raw,i+3));
+      emit_value(inout rows,resource_number(raw,i+6));
+    }
+  } else if kind == "peaks" { rows = parse_windows_gpu_peaks(s); }
+  else if kind == "usage" {
+    let raw: Vec<f64> = parse_nvidia_gpu_rows(s);
+    for j in 0..len(raw)/4 {
+      let i: i64 = j*4;
+      let appended: bool = push_folder(inout text,resource_part(s,raw,i),"",false);
+      if !appended { break; }
+      emit_value(inout ends,f64(len(text)));
+      emit_value(inout rows,resource_number(raw,i+2));
+      emit_value(inout rows,resource_number(raw,i+3));
+    }
+  }
+  return ResourceOutput { rows: move rows, ends: move ends, text: move text };
+}
+
+trusted rust type SampleInstant = "::std::time::Instant" drop ! fs;
+trusted rust type SampleDuration = "::std::time::Duration" drop ! fs;
+trusted rust fn sample_now() -> SampleInstant ! fs ensures true = "::std::time::Instant::now";
+trusted rust fn sample_elapsed(start: SampleInstant) -> SampleDuration ! fs ensures true = "::std::time::Instant::elapsed";
+trusted rust fn sample_seconds(duration: SampleDuration) -> f64 ensures true = "::std::time::Duration::as_secs_f64";
+
+pub fn resource_command(kind: str, file: str, args: Vec<String>, timeout: i64, cap: i64,
+  ids: [f64], expected: str) -> Option<[u8]> ! proc, fs, alloc {
+  if kind == "state" {
+    if len(ids) != 1 || !f64_is_finite(ids[0]) || ids[0] < 1.0 || ids[0] > 2147483647.0 { return None; }
+    let pid: i64 = i64(ids[0]);
+    if f64(pid) != ids[0] { return None; }
+    let alive: i64 = proc_signal_raw(pid,false,0);
+    if alive == 1 { return Some(pack_columns(vec_push::<f64>(vec_new::<f64>(),1.0),vec_new::<f64>(),"")); }
+    if alive != 0 { return None; }
+  }
+  let start: SampleInstant = sample_now();
+  let Some(text) = system_capture(file,args,timeout,cap) else { return None; };
+  let mut output: ResourceOutput = resource_output(kind,text,ids,expected);
+  if (kind == "peaks" || kind == "usage") && len(ids) == 5 {
+    let elapsed: SampleDuration = sample_elapsed(start);
+    let now: f64 = ids[0]+sample_seconds(elapsed)*1000.0;
+    emit_value(inout output.rows,ids[4]);
+    emit_value(inout output.rows,f64(hardware_lookup(now,ids[1],ids[2],ids[3])));
+  }
+  return Some(pack_columns(output.rows,output.ends,output.text));
+}
+
+// Limit each command separately. Commands within one operation skip requeuing.
+fn system_capture(file: str, args: Vec<String>, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  return system_command(file,args,timeout,cap,false);
+}
+
+// On Windows, skip conhost.exe for nvidia-smi because it needs no console. Preserve consoles for other commands.
+fn system_command(file: str, args: Vec<String>, timeout: i64, cap: i64, no_console: bool) -> Option<String> ! proc, alloc {
+  let names: ProcessArgs = proc_args_push(proc_args_new(),"LC_ALL");
+  let values: ProcessArgs = proc_args_push(proc_args_new(),"C");
+  match proc_run(file,args,"",names,values,timeout,cap,true,no_console) {
+    Ok(text) => { return Some::<String>(move text); }
+    Err(code) => { return None::<String>; }
+  }
+}
+
+trusted rust fn ps_unix_millis() -> f64 ! fs ensures true = "::lair_processes::resource_io::unix_millis";
+
+trusted rust type PsStop = "::pruv_fs::Cancel";
+trusted rust fn ps_stop() -> PsStop ! fs, alloc ensures true = "::lair_processes::resource_io::ps_stop";
+trusted rust fn ps_stop_end(take flag: PsStop) -> bool ! fs ensures true = "::lair_processes::resource_io::ps_stop_end";
+trusted rust fn ps_env(name: str, inout present: bool) -> String ! fs, alloc ensures true = "::lair_processes::resource_io::ps_env";
+
+const PS_TRACK_KILL_AFTER_MS: i64 = 1000;
+const PS_EOF_GRACE_MS: i64 = 2000;
+
+fn ps_env_name(i: i64) -> str {
+  if i == 0 { return "LANG"; }
+  if i == 1 { return "LC_ALL"; }
+  if i == 2 { return "LC_COLLATE"; }
+  if i == 3 { return "LC_CTYPE"; }
+  if i == 4 { return "LC_MESSAGES"; }
+  if i == 5 { return "LC_MONETARY"; }
+  if i == 6 { return "LC_NUMERIC"; }
+  if i == 7 { return "LC_TIME"; }
+  if i == 8 { return "PATH_LOCALE"; }
+  if i == 9 { return "TZ"; }
+  if i == 10 { return "TZDIR"; }
+  if i == 11 { return "COLUMNS"; }
+  if i == 12 { return "COMMAND_MODE"; }
+  return "POSIXLY_CORRECT";
+}
+
+// Include async queue time in the limit.
+pub fn read_ps_table(args: Vec<String>, deadline: f64, budget: f64, cap: i64, platform: str, tracking: bool) -> Option<[u8]> ! proc, fs, alloc {
+  let left: f64 = deadline - ps_unix_millis();
+  if !(left > 0.0 && budget > 0.0) || !f64_is_finite(budget) { return None; }
+  let remaining: f64 = if left < budget { left } else { budget };
+  if !(remaining > 0.0 && remaining <= 2147483647.0) { return None; }
+  let whole: i64 = i64(remaining);
+  if whole < 0 || whole > 2147483647 || cap <= 0 || cap > 16777216 { return None; }
+  let timeout: i64 = if f64(whole) < remaining { whole + 1 } else { whole };
+  let inherit_env: bool = platform != "darwin";
+  let mut names: ProcessArgs = proc_args_new();
+  let mut values: ProcessArgs = proc_args_new();
+  if !inherit_env {
+    for i in 0..14 {
+      let name: str = ps_env_name(i);
+      let mut present: bool = false;
+      let value: String = ps_env(name,inout present);
+      // With only 14 keys the bound is unreachable. The length check proves this.
+      if present && proc_args_len(names) < 14 && proc_args_len(values) < 14 {
+        names = proc_args_push(move names,name);
+        values = proc_args_push(move values,string_to_str(value));
+      }
+    }
+  }
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) {
+    if len(argv) >= 4096 { return None; }
+    vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i)));
+  }
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  // Start with an empty array because proc_exec appends to its argument.
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let kill_after: i64 = if tracking { PS_TRACK_KILL_AFTER_MS } else { 0 };
+  let stop: PsStop = ps_stop();
+  let status: ExecStatus = proc_exec("/bin/ps",argv,"",names,values,inherit_env,input,0,
+    inout out,cap,inout err,4096,false,timeout,PS_EOF_GRACE_MS,kill_after,stop);
+  let stopped: bool = ps_stop_end(move stop);
+  if !status.spawned || !status.exited || status.timed_out || status.cancelled ||
+    status.overflow || status.error != 0 || status.code != 0 || !stopped { return None; }
+  if !(ps_unix_millis() < deadline) { return None; }
+  if status.out_len != len(out) { return None; }
+  return Some(move out);
+}
+
+pub fn read_mac_owner_start_id(args: Vec<String>, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  let Some(output) = system_capture("ps",args,timeout,cap) else { return None::<String>; };
+  let value: ref str = resource_trim(output);
+  if len(value) == 0 { return None::<String>; }
+  return Some(string_from(value));
+}
+
+fn volume_pair(inout out: String, path: str, label: str) -> bool ! alloc {
+  if len(out)+len(path)+len(label)+8 > 1099511627776 { return false; }
+  out = string_push_str(move out,path);
+  out = string_push_char(move out,0);
+  out = string_push_str(move out,label);
+  out = string_push_char(move out,0);
+  return true;
+}
+
+fn disk_info(path: str, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  let mut args: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from("info"));
+  args = vec_push::<String>(move args,string_from(path));
+  return system_capture("/usr/sbin/diskutil",args,timeout,cap);
+}
+
+fn system_label(timeout: i64, cap: i64) -> String ! proc, alloc {
+  if let Some(info) = disk_info("/",timeout,cap) {
+    let parts: Vec<f64> = mac_disk_info(info,true);
+    let label: ref str = resource_part(info,parts,1);
+    if len(label) > 0 { return string_from(label); }
+  }
+  return string_from("Macintosh HD");
+}
+
+pub fn discover_mac_volumes(timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  let args: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from("-kPl"));
+  let Some(df) = system_capture("/bin/df",args,timeout,cap) else { return None::<String>; };
+  let mounts: Vec<f64> = mac_mounts(df);
+  let mut out: String = string_new();
+  for i in 0..len(mounts)/3 {
+    let path: ref str = resource_part(df,mounts,i*3);
+    let system: bool = resource_number(mounts,i*3+2) == 1.0;
+    if let Some(info) = disk_info(path,timeout,cap) {
+      let parts: Vec<f64> = mac_disk_info(info,system);
+      if resource_number(parts,0) != 1.0 { continue; }
+      if !system {
+        let appended: bool = volume_pair(inout out,path,resource_part(info,parts,1));
+        if !appended { return None::<String>; }
+        continue;
+      }
+    }
+    if system {
+      let label: String = system_label(timeout,cap);
+      let appended: bool = volume_pair(inout out,path,label);
+      if !appended { return None::<String>; }
+    }
+  }
+  return Some(move out);
+}
+
+pub fn discover_windows_volumes(file: str, args: Vec<String>, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  let Some(text) = system_capture(file,args,timeout,cap) else { return None::<String>; };
+  let drives: Vec<f64> = windows_drives(text);
+  let mut out: String = string_new();
+  for i in 0..len(drives)/2 {
+    let line: ref str = resource_part(text,drives,i*2);
+    let appended: bool = volume_pair(inout out,gpu_span(line,0,2),gpu_span(line,3,len(line)));
+    if !appended { return None::<String>; }
+  }
+  return Some(move out);
+}
+
+// Two little-endian u32 counts (row and auxiliary numbers), two f64 ranges and UTF-8 text.
+// Preserve sign and NaN bits.
+fn column_bits(value: f64) -> i64 {
+  let bits: u64 = f64_to_bits(value);
+  if bits <= u64(9223372036854775807) { return i64(bits); }
+  let low: u64 = f64_to_bits(-value);
+  if low > u64(9223372036854775807) { return 0; }
+  return i64(low)-9223372036854775807-1;
+}
+
+fn pack_columns(rows: Vec<f64>, extra: Vec<f64>, text: str) -> [u8] ! alloc {
+  let size: i64 = 8+8*(len(rows)+len(extra));
+  if len(rows) > 4294967295 || len(extra) > 4294967295 || size+len(text) > 1099511627776 {
+    let empty: [u8] = alloc(0,0);
+    return move empty;
+  }
+  let mut bytes: [u8] = alloc(size+len(text),0);
+  if len(bytes) >= 8 {
+    store_le(inout bytes,0,len(rows),4);
+    store_le(inout bytes,4,len(extra),4);
+  }
+  for i in 0..len(rows) {
+    let at: i64 = 8+i*8;
+    if at+8 <= len(bytes) { store_le(inout bytes,at,column_bits(vec_get::<f64>(rows,i)),8); }
+  }
+  for i in 0..len(extra) {
+    let at: i64 = 8+(len(rows)+i)*8;
+    if at+8 <= len(bytes) { store_le(inout bytes,at,column_bits(vec_get::<f64>(extra,i)),8); }
+  }
+  let utf8: ref [u8] = str_bytes(text);
+  for i in 0..len(utf8) {
+    if size+i >= 0 && size+i < len(bytes) { bytes[size+i] = utf8[i]; }
+  }
+  return move bytes;
+}
+
+// Update only ranges of the original numeric vector. Avoid sending all ioreg properties to JS.
+fn gpu_columns(s: str, inout raw: Vec<f64>, apple: bool, extra: Vec<f64>) -> [u8] ! alloc {
+  let mut text: String = string_new();
+  if apple && len(raw) >= 6 && vec_get::<f64>(raw,1) == -1.0 { return pack_columns(raw,extra,text); }
+  let width: i64 = if apple { 6 } else { 4 };
+  for i in 0..len(raw)/width {
+    for j in 0..(if apple { 2 } else { 1 }) {
+      let at: i64 = i*width+(if apple { j*4 } else { 1 });
+      if at < 0 || at >= len(raw) || at+1 >= len(raw) { break; }
+      let part: ref str = resource_part(s,raw,at);
+      let start: i64 = len(text);
+      let appended: bool = push_folder(inout text,part,"",false);
+      if !appended { break; }
+      raw[at] = f64(start);
+      raw[at+1] = f64(len(text));
+    }
+  }
+  return pack_columns(raw,extra,text);
+}
+
+pub fn read_apple_gpu_sample(args: Vec<String>, timeout: i64, cap: i64, cached_ids: [String]) -> Option<[u8]> ! proc, alloc {
+  let Some(s) = system_capture("/usr/sbin/ioreg",args,timeout,cap) else { return None; };
+  let mut raw: Vec<f64> = apple_gpu_devices(s,cached_ids);
+  return Some(gpu_columns(s,inout raw,true,vec_new::<f64>()));
+}
+
+pub fn read_nvidia_app_columns(args: Vec<String>, timeout: i64, cap: i64) -> Option<[u8]> ! proc, alloc {
+  let Some(s) = system_command("nvidia-smi",args,timeout,cap,true) else { return None; };
+  let mut raw: Vec<f64> = nvidia_app_rows(s);
+  return Some(gpu_columns(s,inout raw,false,vec_new::<f64>()));
+}
+
+// Index every PID because running roots may change even after the table returns.
+// Search matching keys from the last row back. JS compares original PIDs on collision.
+fn detail_index(rows: Vec<f64>, width: i64, inout extra: Vec<f64>) -> () ! alloc {
+  if width < 5 || width > 6 || len(rows) < width { return; }
+  let count: i64 = len(rows)/width;
+  if count <= 0 || count > 4294967295 { return; }
+  let base: i64 = len(extra);
+  for i in 0..count { emit_value(inout extra,-1.0); }
+  for i in 0..count {
+    let key: i64 = root_pid_key(resource_number(rows,i*width));
+    let slot: i64 = base+(if key < 0 { 0 } else { key%count });
+    let prior: f64 = resource_number(extra,slot);
+    if slot >= 0 && slot < len(extra) { extra[slot] = f64(i); }
+    emit_value(inout extra,prior);
+  }
+  // Link parent PIDs in reverse to preserve sibling order. Store next row indices in reverse too.
+  let parents: i64 = len(extra);
+  for i in 0..count { emit_value(inout extra,-1.0); }
+  for i in 0..count {
+    let row: i64 = count-1-i;
+    let parent: f64 = resource_number(rows,row*width+1);
+    let key: i64 = root_pid_key(parent);
+    let slot: i64 = parents+(if key < 0 { 0 } else { key%count });
+    let prior: f64 = resource_number(extra,slot);
+    if slot >= 0 && slot < len(extra) && parent != resource_number(rows,row*width) { extra[slot] = f64(row); }
+    emit_value(inout extra,prior);
+  }
+}
+
+fn process_columns(s: str, windows: bool, detail: bool) -> [u8] ! alloc {
+  let mut extra: Vec<f64> = vec_new::<f64>();
+  let mut text: String = string_new();
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  if windows { rows = windows_process_rows(s); }
+  else { rows = ps_rows(s,inout extra,inout text); }
+  if detail { detail_index(rows,if windows { 5 } else { 6 },inout extra); }
+  return pack_columns(rows,extra,text);
+}
+
+pub fn read_process_columns(file: str, args: Vec<String>, timeout: i64, cap: i64, windows: bool) -> Option<[u8]> ! proc, alloc {
+  let Some(s) = system_capture(file,args,timeout,cap) else { return None; };
+  return Some(process_columns(s,windows,false));
+}
+
+pub fn read_detail_process_columns(file: str, args: Vec<String>, timeout: i64, cap: i64, windows: bool) -> Option<[u8]> ! proc, alloc {
+  let Some(s) = system_capture(file,args,timeout,cap) else { return None; };
+  return Some(process_columns(s,windows,true));
+}
+
+// Run the same calculation in one call for samples with externally cached devices.
+pub fn summary_sample_rows(inout out: [f64], source: [f64], before_idle: f64, before_total: f64,
+  available: f64, memory: f64, names: [String], values: [f64], info: [u8], danger: f64) -> i64 ! alloc {
+  let sample: Vec<f64> = summary_sample(source,before_idle,before_total,available,memory,
+    sample_names(names),values,info,danger);
+  return sample_into(inout out,sample);
+}
+
+// Write samples to the caller's reusable Float64Array and return total length. If it exceeds out, the caller grows it and retries.
+fn sample_into(inout out: [f64], sample: Vec<f64>) -> i64 {
+  if len(sample) > 1048576 { return 0; }
+  // Write nothing if space is insufficient.
+  if len(sample) > len(out) { return len(sample); }
+  for i in 0..len(sample) {
+    if i >= len(out) { break; }
+    out[i] = vec_get::<f64>(sample,i);
+  }
+  return len(sample);
+}
+
+fn mac_available_percent(cap: i64) -> f64 ! proc, alloc {
+  let mut args: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from("-n"));
+  args = vec_push::<String>(move args,string_from("kern.memorystatus_level"));
+  let Some(s) = system_capture("/usr/sbin/sysctl",args,500,cap) else { return -1.0; };
+  let value: ref str = resource_trim(s);
+  let percent: f64 = gpu_number(value);
+  if len(value) > 0 && percent >= 0.0 && percent <= 100.0 && f64_round(percent) == percent { return percent; }
+  return -1.0;
+}
+
+fn mac_free(available: f64, memory: f64, percent: f64) -> f64 {
+  if percent >= 0.0 { return f64_floor(memory*percent/100.0); }
+  return available;
+}
+
+// On a cache hit, skip commands and write eight results from io[9..9+io[0]] to the front of io without allocating (summary_sample without GPU).
+// The first six io slots hold input length, previous idle and total, available and total memory and risk ratio. Slots 6–8 vary by caller.
+// Return 0 for invalid input length to run the command path and avoid treating an empty sample as a hit.
+fn hit_sample(inout io: [f64], free: f64, gpu: f64) -> i64 {
+  if len(io) < 9 { return 0; }
+  let count: i64 = resource_offset(io[0]);
+  if count < 4 || count > len(io)-9 { return 0; }
+  let memory: f64 = io[4];
+  let used: f64 = memory_used(memory,free);
+  let danger: f64 = memory_danger(used,memory,io[5]);
+  let host: HostSample = host_sample(io,9,count,io[1],io[2]);
+  io[0] = f64(phone_resource_percents(host.cpu,used,memory,gpu,host.remaining,host.disk));
+  io[1] = host.idle;
+  io[2] = host.total;
+  io[3] = host.cpu;
+  io[4] = host.remaining;
+  io[5] = host.disk;
+  io[6] = used;
+  io[7] = danger;
+  return 8;
+}
+
+// Slots 6–8 hold refresh (1), cached free ratio and Apple GPU (1). Return 0 if a command is required.
+pub fn cached_system_sample(inout io: [f64]) -> i64 {
+  if len(io) < 9 || io[6] != 0.0 || io[8] != 0.0 { return 0; }
+  let free: f64 = mac_free(io[3],io[4],io[7]);
+  return hit_sample(inout io,free,-1.0);
+}
+
+// Run macOS memory and IOAccelerator queries sequentially in one queue entry.
+// Other samples remain valid if a command fails. Append the free ratio and GPU query duration to the auxiliary column.
+pub fn collect_system_sample(source: [f64], before_idle: f64, before_total: f64, available: f64,
+  memory: f64, danger: f64, refresh: bool, cached: f64, apple: bool, args: Vec<String>, cached_ids: [String],
+  timeout: i64, cap: i64) -> [u8] ! proc, fs, alloc {
+  let percent: f64 = if refresh { mac_available_percent(cap) } else { cached };
+  let free: f64 = mac_free(available,memory,percent);
+  let start: SampleInstant = sample_now();
+  let mut text: String = string_new();
+  if apple {
+    if let Some(s) = system_capture("/usr/sbin/ioreg",args,timeout,cap) { text = move s; }
+  }
+  let mut raw: Vec<f64> = apple_gpu_devices(text,cached_ids);
+  let mut values: [f64] = alloc(len(raw)/6*2,-1.0);
+  for i in 0..len(raw)/6 {
+    if i*2+1 >= len(values) { break; }
+    values[i*2+1] = resource_number(raw,i*6+2);
+  }
+  let info: [u8] = alloc(0,0);
+  let mut sample: Vec<f64> = summary_sample(source,before_idle,before_total,free,memory,
+    vec_new::<String>(),values,info,danger);
+  let elapsed: SampleDuration = sample_elapsed(start);
+  emit_value(inout sample,percent);
+  emit_value(inout sample,sample_seconds(elapsed)*1000.0);
+  return gpu_columns(text,inout raw,true,sample);
+}
+
+fn pack_fields(rows: Vec<f64>, fields: Vec<String>) -> [u8] ! alloc {
+  let mut ends: Vec<f64> = vec_with_capacity::<f64>(usize(len(fields)));
+  let mut text: String = string_new();
+  for i in 0..len(fields) {
+    let pushed: bool = push_folder(inout text,vec_get::<String>(fields,i),"",false);
+    if !pushed { break; }
+    emit_value(inout ends,f64(len(text)));
+  }
+  return pack_columns(rows,ends,text);
+}
+
+fn linux_mounts(bytes: [u8], labels: [String]) -> [u8] ! alloc {
+  let fields: Vec<String> = linux_mount_fields(bytes,labels);
+  return pack_fields(vec_new::<f64>(),fields);
+}
+
+// Read only the raw table. parse_process_rows parses into the caller's buffer without allocating a result buffer.
+pub fn read_process_output(file: str, args: Vec<String>, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  return system_capture(file,args,timeout,cap);
+}
+
+// Write to reusable buffers. The first three nums slots count row values, auxiliary values and text bytes, followed by row and auxiliary columns.
+// On insufficient space write only the header and return -1. The caller resizes from the header and retries. 0 means limit exceeded.
+pub fn parse_process_rows(s: str, windows: bool, inout nums: [f64], inout text: [u8]) -> i64 ! alloc {
+  let mut extra: Vec<f64> = vec_with_capacity::<f64>(usize(if windows { 0 } else { len(s)/8 }));
+  let mut words: String = string_with_capacity(usize(if windows { 0 } else { len(s)/2 }));
+  let mut rows: Vec<f64> = vec_new::<f64>();
+  if windows { rows = windows_process_rows(s); }
+  else { rows = ps_rows(s,inout extra,inout words); }
+  if len(nums) < 3 || len(rows)+len(extra) > 4294967295 || len(words) > 1099511627776 { return 0; }
+  nums[0] = f64(len(rows));
+  nums[1] = f64(len(extra));
+  nums[2] = f64(len(words));
+  if 3+len(rows)+len(extra) > len(nums) || len(words) > len(text) { return -1; }
+  for i in 0..len(rows) { nums[3+i] = vec_get::<f64>(rows,i); }
+  let base: i64 = 3+len(rows);
+  for i in 0..len(extra) { nums[base+i] = vec_get::<f64>(extra,i); }
+  copy_text(words,inout text);
+  return 1;
+}
+
+fn copy_text(s: str, inout out: [u8]) -> () {
+  let utf8: ref [u8] = str_bytes(s);
+  for i in 0..len(utf8) { if i < len(out) { out[i] = utf8[i]; } }
+}
+
+pub fn parse_nvidia_app_columns(s: str) -> [u8] ! alloc {
+  let mut raw: Vec<f64> = nvidia_app_rows(s);
+  return gpu_columns(s,inout raw,false,vec_new::<f64>());
+}
+
+trusted rust fn sample_bytes(path: str, inout error: i64) -> [u8] ! fs, alloc ensures true = "::lair_processes::resource_io::bytes";
+trusted rust fn sample_head(path: str, inout buffer: [u8]) -> i64 ! fs ensures true = "::lair_processes::resource_io::head";
+trusted rust fn sample_entries(path: str) -> Vec<String> ! fs, alloc ensures true = "::lair_processes::resource_io::entries";
+trusted rust fn sample_link(path: str) -> String ! fs, alloc ensures true = "::lair_processes::resource_io::link";
+
+fn sample_path(root: str, leaf: str) -> String ! alloc {
+  let mut path: String = string_from(root);
+  let ok: bool = push_folder(inout path,leaf,"/",true);
+  if !ok { return string_new(); }
+  return move path;
+}
+
+// Restart after ')' in comm. Numeric /proc fields are ASCII, so skip decoding the name.
+fn linux_stat_bytes(data: [u8], inout sample: CpuSample) -> () {
+  let mut field: i64 = 0;
+  let mut value: f64 = 0.0;
+  let mut ticks: f64 = 0.0;
+  let mut digits: bool = false;
+  let mut inside: bool = false;
+  for i in 0..len(data) {
+    let c: i64 = i64(data[i]);
+    if c == 41 {
+      field = 3;
+      ticks = 0.0;
+      inside = false;
+      digits = false;
+      value = 0.0;
+      continue;
+    }
+    if field == 0 { continue; }
+    if c == 32 || c == 10 {
+      if !inside { continue; }
+      if field == 14 || field == 15 || field == 22 {
+        if !digits || !f64_is_finite(value) { field = 0; continue; }
+        if field == 22 {
+          if f64_is_finite(ticks) {
+            sample.start = value;
+            sample.ticks = ticks;
+          }
+          return;
+        }
+        ticks = ticks + value;
+      }
+      if field >= 22 { return; }
+      field = field + 1;
+      inside = false;
+      digits = false;
+      value = 0.0;
+    } else {
+      inside = true;
+      if field == 14 || field == 15 || field == 22 {
+        if c < 48 || c > 57 { field = 0; continue; }
+        digits = true;
+        value = value * 10.0 + f64(c - 48);
+      }
+    }
+  }
+}
+
+fn linux_previous(previous: [f64], at: i64, pid: i64, inout slots: HashMap<i64,i64>, inout built: bool) -> i64 ! alloc {
+  if at >= 0 && at < len(previous)-1 && previous[at] == f64(pid) && previous[at+1] >= 0.0 { return at; }
+  if len(previous) <= 96 {
+    for i in 0..len(previous)/6 {
+      let j: i64 = i*6;
+      if j >= 0 && j+1 < len(previous) && previous[j] == f64(pid) && previous[j+1] >= 0.0 { return j; }
+    }
+    return -1;
+  }
+  // Index only large reordered tables, once each.
+  if !built {
+    built = true;
+    for i in 0..len(previous)/6 {
+      let j: i64 = i*6;
+      if j >= 0 && j+1 < len(previous) && previous[j+1] >= 0.0 && len(slots) < 1099511627776 {
+        slots = map_insert::<i64,i64>(move slots,root_pid_key(previous[j]),j);
+      }
+    }
+  }
+  match map_get::<i64,i64>(slots,pid) {
+    Some(index) => { return index; }
+    None => { return -1; }
+  }
+}
+
+// Return previously read roots and new PIDs together. The final two slots hold baseline ticks and time for the next delta.
+pub fn read_linux_stat_columns(pids: [f64], roots: [f64], previous: [f64]) -> [u8] ! fs, alloc {
+  let count: i64 = len(roots)/6 + len(pids);
+  if count > 715827882 { return alloc(0,0); }
+  let mut out: [u8] = alloc(8 + count*48,0);
+  if len(out) >= 8 { store_le(inout out,0,count*6,4); }
+  let mut slots: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut built: bool = false;
+  let now: f64 = f64_floor(ps_unix_millis());
+  for i in 0..count {
+    let j: i64 = i*6;
+    let k: i64 = i - len(roots)/6;
+    let mut sample: CpuSample = CpuSample { pid: -1, start: -1.0, ticks: 0.0, at: now, cpu: -1.0 };
+    let mut gone: f64 = 0.0;
+    if k < 0 && j >= 0 && j+5 < len(roots) {
+      sample.pid = root_pid_key(roots[j]);
+      sample.start = roots[j+1];
+      sample.ticks = roots[j+4];
+      gone = roots[j+3];
+    } else if k >= 0 && k < len(pids) {
+      sample.pid = root_pid_key(pids[k]);
+      if sample.pid >= 0 && f64(sample.pid) == pids[k] {
+        let mut path: String = string_push_int(string_from("/proc/"),sample.pid);
+        if len(path) <= 1099511627771 { path = string_push_str(move path,"/stat"); }
+        let mut error: i64 = 0;
+        let data: [u8] = sample_bytes(path,inout error);
+        if error == 2 || error == 3 { gone = 1.0; }
+        else if error == 0 { linux_stat_bytes(data,inout sample); }
+      }
+    }
+    if sample.start >= 0.0 && len(previous) > 0 {
+      let old: i64 = linux_previous(previous,j,sample.pid,inout slots,inout built);
+      if old >= 0 && old < len(previous)-5 && previous[old+1] == sample.start {
+        let ticks: f64 = sample.ticks;
+        let start: f64 = sample.start;
+        sample.cpu = previous[old+2];
+        sample.ticks = previous[old+4];
+        sample.at = previous[old+5];
+        update_cpu_sample(inout sample,start,ticks,now,500.0,100.0);
+      }
+    }
+    let pos: i64 = 8 + i*48;
+    if pos >= 0 && pos+48 <= len(out) {
+      store_le(inout out,pos,column_bits(f64(sample.pid)),8);
+      store_le(inout out,pos+8,column_bits(sample.start),8);
+      store_le(inout out,pos+16,column_bits(sample.cpu),8);
+      store_le(inout out,pos+24,column_bits(gone),8);
+      store_le(inout out,pos+32,column_bits(sample.ticks),8);
+      store_le(inout out,pos+40,column_bits(sample.at),8);
+    }
+  }
+  return move out;
+}
+
+pub fn read_linux_owner_start_id(path: str) -> Option<String> ! fs, alloc {
+  let mut error: i64 = 0;
+  let bytes: [u8] = sample_bytes(path,inout error);
+  let text: String = fd_string(bytes);
+  return linux_owner_start_id(text);
+}
+
+pub fn read_linux_mounts(labels: [String]) -> Option<[u8]> ! fs, alloc {
+  let mut error: i64 = 0;
+  let bytes: [u8] = sample_bytes("/proc/self/mounts",inout error);
+  if error != 0 { return None; }
+  return Some(linux_mounts(bytes,labels));
+}
+
+fn empty_resource() -> ResourceOutput ! alloc {
+  return ResourceOutput { rows: vec_new::<f64>(), ends: vec_new::<f64>(), text: string_new() };
+}
+
+fn sample_field(inout out: ResourceOutput, value: str) -> () ! alloc {
+  let ok: bool = push_folder(inout out.text,value,"",false);
+  if !ok { return; }
+  emit_value(inout out.ends,f64(len(out.text)));
+}
+
+fn sorted_entries(path: str, cards: bool) -> Vec<GpuKey> ! fs, alloc {
+  let names: Vec<String> = sample_entries(path);
+  let mut order: Vec<GpuKey> = vec_new::<GpuKey>();
+  for i in 0..len(names)
+    invariant len(order) <= i
+  {
+    if cards && !drm_card(vec_get::<String>(names,i)) { continue; }
+    order = vec_push::<GpuKey>(move order,gpu_key_item(vec_get::<String>(names,i),i));
+  }
+  vec_sort_by::<GpuKey>(inout order,gpu_key_order);
+  return move order;
+}
+
+// Count only the first DRM client per PID for individual queries or per display row for details.
+fn read_clients(dir: str, index: i64, grouped: bool, inout head: [u8],
+  inout seen: HashSet<String>, inout out: ResourceOutput) -> () ! fs, alloc {
+  let files: Vec<GpuKey> = sorted_entries(dir,false);
+  for j in 0..len(files) {
+    if j >= 256 { break; }
+    let path: String = sample_path(dir,vec_get::<GpuKey>(files,j).key);
+    let size: i64 = sample_head(path,inout head);
+    if size <= 0 || size > len(head) { continue; }
+    let Some(entry) = amd_fdinfo(subview(head,0,size)) else { continue; };
+    if len(seen) >= 1099511627776 { break; }
+    let added: bool = set_insert::<String>(inout seen,entry.key);
+    if !added { continue; }
+    if grouped {
+      if index < 0 || index >= len(out.rows) { break; }
+      let before: f64 = vec_get::<f64>(out.rows,index);
+      out.rows[index] = if before < 0.0 { entry.vram } else { before+entry.vram };
+    } else {
+      sample_field(inout out,entry.key);
+      emit_value(inout out.rows,f64(index));
+      emit_value(inout out.rows,entry.vram);
+    }
+  }
+}
+
+fn collect_fdinfo(inout out: ResourceOutput, dirs: [String]) -> () ! fs, alloc {
+  let mut head: [u8] = alloc(8192,0);
+  for i in 0..len(dirs) {
+    let mut seen: HashSet<String> = set_new::<String>();
+    read_clients(dirs[i],i,false,inout head,inout seen,inout out);
+  }
+}
+
+// List paths in group order. PIDs with unreadable stat have group number -1.
+// Start with NVIDIA totals to preserve floating-point addition order. Leave unmeasured values at -1.
+pub fn read_amd_group_columns(dirs: [String], groups: [f64], initial: [f64]) -> [u8] ! fs, alloc {
+  let mut head: [u8] = alloc(8192,0);
+  let mut out: ResourceOutput = empty_resource();
+  for i in 0..len(initial) { emit_value(inout out.rows,initial[i]); }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut previous: i64 = -1;
+  let mut count: i64 = 0;
+  for i in 0..len(dirs)
+    invariant 0 <= count && count <= 64
+  {
+    if i >= len(groups) || count >= 64 { break; }
+    let group: i64 = resource_offset(groups[i]);
+    if group < 0 || group >= len(initial) { continue; }
+    if group != previous {
+      seen = set_new::<String>();
+      previous = group;
+    }
+    read_clients(dirs[i],group,true,inout head,inout seen,inout out);
+    count = count+1;
+  }
+  return pack_columns(out.rows,vec_new::<f64>(),"");
+}
+
+fn sys_value(dir: str, leaf: str) -> f64 ! fs, alloc {
+  let mut error: i64 = 0;
+  let file: String = sample_path(dir,leaf);
+  let data: [u8] = sample_bytes(file,inout error);
+  return sys_digits(data);
+}
+
+fn sys_label(dir: str, leaf: str) -> Option<String> ! fs, alloc {
+  let mut error: i64 = 0;
+  let file: String = sample_path(dir,leaf);
+  let data: [u8] = sample_bytes(file,inout error);
+  if error != 0 { return None; }
+  let text: String = fd_string(data);
+  return Some(string_from(resource_trim(text)));
+}
+
+fn card_name(dir: str, card: str) -> String ! fs, alloc {
+  if let Some(name) = sys_label(dir,"product_name") { return move name; }
+  let mut name: String = string_from("AMD GPU ");
+  if let Some(id) = sys_label(dir,"device") {
+    let appended: bool = push_folder(inout name,id,"",false);
+    if !appended { return string_from("AMD GPU"); }
+  } else {
+    let appended: bool = push_folder(inout name,card,"",false);
+    if !appended { return string_from("AMD GPU"); }
+  }
+  return move name;
+}
+
+// The first five cache slots hold NVIDIA retry time, Windows sample expiry and per-vendor device info expiries.
+// Store type, usage, amount used, total, flags, high and low LUID halves, name, key and link per device.
+// Type 0 denotes other DRM cards and 4 denotes Windows devices duplicated by nvidia-smi.
+fn device_record(inout devices: ResourceOutput, kind: f64, busy: f64, used: f64, total: f64,
+  flag: f64, hi: f64, lo: f64, name: str, key: str, link: str) -> () ! alloc {
+  emit_value(inout devices.rows,kind);
+  emit_value(inout devices.rows,busy);
+  emit_value(inout devices.rows,used);
+  emit_value(inout devices.rows,total);
+  emit_value(inout devices.rows,flag);
+  emit_value(inout devices.rows,hi);
+  emit_value(inout devices.rows,lo);
+  sample_field(inout devices,name);
+  sample_field(inout devices,key);
+  sample_field(inout devices,link);
+}
+
+fn cache_time(cache: [f64], i: i64) -> f64 {
+  if i >= 0 && i < len(cache) { return cache[i]; }
+  return 0.0;
+}
+
+fn collect_cards(inout devices: ResourceOutput, root: str, now: f64, cache: [f64], fields: [String]) -> f64 ! fs, alloc {
+  let drm: String = sample_path(root,"class/drm");
+  let cards: Vec<GpuKey> = sorted_entries(drm,true);
+  let mut expires: f64 = cache_time(cache,4);
+  let mut retry: bool = false;
+  let mut links: Vec<String> = vec_new::<String>();
+  let mut offset: i64 = 0;
+  for i in 0..len(fields)/3 {
+    let at: i64 = 5+i*7;
+    if at >= len(cache) || cache[at] != 1.0 { break; }
+    offset = i+1;
+  }
+  if offset < 0 || offset > len(fields)/3 || len(cards) != len(fields)/3-offset { expires = 0.0; }
+  for i in 0..len(cards) {
+    let base: String = sample_path(drm,vec_get::<GpuKey>(cards,i).key);
+    let dir: String = sample_path(base,"device");
+    let link: String = sample_link(dir);
+    if offset >= 0 && offset <= len(fields)/3 && offset <= 1099511627776 {
+      if i > 1099511627776 { break; }
+      let k: i64 = (offset+i)*3;
+      if k+2 >= len(fields) || fields[k+1] != vec_get::<GpuKey>(cards,i).key || fields[k+2] != link { expires = 0.0; }
+    }
+    resource_field(inout links,link);
+  }
+  for i in 0..len(cards) {
+    if i >= len(links) || i > 1099511627776 || offset < 0 || offset > 1099511627776 || offset > len(fields)/3 { break; }
+    let card: String = string_from(vec_get::<GpuKey>(cards,i).key);
+    let base: String = sample_path(drm,card);
+    let dir: String = sample_path(base,"device");
+    let at: i64 = 5+(offset+i)*7;
+    let k: i64 = (offset+i)*3;
+    let mut amd: bool = false;
+    let mut total: f64 = -1.0;
+    let mut gtt: bool = false;
+    let mut name: String = string_new();
+    if now < expires && at+6 < len(cache) && k < len(fields) {
+      amd = cache[at] == 2.0;
+      total = cache[at+3];
+      gtt = cache[at+4] == 1.0;
+      name = owned_text(fields[k]);
+    } else {
+      if let Some(vendor) = sys_label(dir,"vendor") {
+        amd = vendor == "0x1002" || vendor == "0X1002";
+      } else { retry = true; }
+      if amd {
+        total = sys_value(dir,"mem_info_vram_total");
+        if total < 0.0 { retry = true; }
+        if total >= 0.0 && total <= 1073741824.0 {
+          let shared: f64 = sys_value(dir,"mem_info_gtt_total");
+          if shared >= 0.0 { total = total+shared; gtt = true; }
+        }
+        name = card_name(dir,card);
+      }
+    }
+    let mut busy: f64 = -1.0;
+    let mut used: f64 = -1.0;
+    if amd {
+      busy = sys_value(dir,"gpu_busy_percent");
+      if busy > 100.0 { busy = 100.0; }
+      used = sys_value(dir,"mem_info_vram_used");
+      if gtt && used >= 0.0 {
+        let shared: f64 = sys_value(dir,"mem_info_gtt_used");
+        if shared >= 0.0 { used = used+shared; }
+      }
+    }
+    device_record(inout devices,if amd { 2.0 } else { 0.0 },busy,used,total,if gtt { 1.0 } else { 0.0 },
+      0.0,0.0,name,card,vec_get::<String>(links,i));
+  }
+  if now < expires { return expires; }
+  return now+(if retry { 30000.0 } else { 86400000.0 });
+}
+
+fn output_field(output: ResourceOutput, i: i64) -> ref str from(output) {
+  if i < 0 || i >= len(output.ends) { return gpu_span(output.text,0,0); }
+  let start: i64 = if i == 0 { 0 } else { resource_offset(resource_number(output.ends,i-1)) };
+  return gpu_span(output.text,start,resource_offset(resource_number(output.ends,i)));
+}
+
+fn old_device(cache: [f64], fields: [String], windows: bool, key: str, hi: f64, lo: f64) -> i64 {
+  for i in 0..len(fields)/3 {
+    let at: i64 = 5+i*7;
+    if at+6 >= len(cache) || i*3+2 >= len(fields) { break; }
+    if windows {
+      if (cache[at] == 3.0 || cache[at] == 4.0) && cache[at+5] == hi && cache[at+6] == lo { return i; }
+    } else if cache[at] == 1.0 && fields[i*3+1] == key { return i; }
+  }
+  return -1;
+}
+
+fn inventory_index(data: ResourceOutput, windows: bool, key: str, hi: f64, lo: f64) -> i64 {
+  for i in 0..len(data.ends) {
+    if windows {
+      if resource_number(data.rows,i*4) == hi && resource_number(data.rows,i*4+1) == lo { return i; }
+    } else if i < len(data.ends)/2 && output_field(data,i*2) == key { return i; }
+  }
+  return -1;
+}
+
+fn query_gpu(file: str, script: str, windows: bool, timeout: i64, cap: i64) -> Option<String> ! proc, alloc {
+  let mut args: Vec<String> = vec_new::<String>();
+  if windows {
+    resource_field(inout args,"-NoProfile");
+    resource_field(inout args,"-NonInteractive");
+    resource_field(inout args,"-Command");
+  }
+  resource_field(inout args,script);
+  if !windows { resource_field(inout args,"--format=csv,noheader,nounits"); }
+  return system_command(file,args,timeout,cap,!windows);
+}
+
+fn device_fresh(cache: [f64], slot: i64, now: f64) -> bool {
+  return now < cache_time(cache,slot);
+}
+
+// Slots 6–8 hold current time, NVIDIA expiry and Windows GPU expiry (NaN if unread). The last slot holds first visible GPU usage (-1 unknown). Stable display order lets the caller reuse the previous sample.
+pub fn cached_windows_sample(inout io: [f64]) -> i64 {
+  if len(io) < 10 || !(io[6] < io[7]) || !(io[6] < io[8]) { return 0; }
+  let gpu: f64 = io[len(io)-1];
+  let free: f64 = io[3];
+  return hit_sample(inout io,free,gpu);
+}
+
+fn command_devices(inout devices: ResourceOutput, windows: bool, file: str, usage: str, inventory: str,
+  timeout: i64, cap: i64, now: f64, cache: [f64], fields: [String]) -> () ! proc, fs, alloc {
+  let timer: SampleInstant = sample_now();
+  let slot: i64 = if windows { 1 } else { 0 };
+  if len(devices.rows) < 5 { return; }
+  let skip: bool = windows && len(devices.rows) > 5;
+  if device_fresh(cache,slot,now) {
+    if !windows { return; }
+    for i in 0..len(fields)/3 {
+      let at: i64 = 5+i*7;
+      if at+6 >= len(cache) || i*3+2 >= len(fields) { break; }
+      if cache[at] != 3.0 && cache[at] != 4.0 { continue; }
+      let kind: f64 = if skip && cache[at+4] == 1.0 { 4.0 } else { 3.0 };
+      device_record(inout devices,kind,cache[at+1],cache[at+2],cache[at+3],cache[at+4],
+        cache[at+5],cache[at+6],fields[i*3],"","");
+    }
+    return;
+  }
+  let Some(text) = query_gpu(file,usage,windows,timeout,cap) else {
+    let elapsed: SampleDuration = sample_elapsed(timer);
+    if slot >= 0 && slot < len(devices.rows) {
+      devices.rows[slot] = now+sample_seconds(elapsed)*1000.0+(if windows { 30000.0 } else { 60000.0 });
+    }
+    return;
+  };
+  let ids: [f64] = alloc(0,0.0);
+  let mut live: ResourceOutput = empty_resource();
+  if windows { live = resource_output("peaks",text,ids,""); }
+  else { live = resource_output("usage",text,ids,""); }
+  let count: i64 = if windows { resource_offset(resource_number(live.rows,0)) } else { len(live.ends) };
+  if count < 0 || count > 1048576 { return; }
+  let mut prior: i64 = 0;
+  for i in 0..len(fields)/3
+    invariant 0 <= prior && prior <= i
+  {
+    let at: i64 = 5+i*7;
+    if at >= len(cache) { break; }
+    if (windows && (cache[at] == 3.0 || cache[at] == 4.0)) || (!windows && cache[at] == 1.0) { prior = prior+1; }
+  }
+  let mut refresh: bool = prior != count || now >= cache_time(cache,slot+2);
+  for i in 0..count {
+    if refresh { break; }
+    let old: i64 = old_device(cache,fields,windows,output_field(live,i),resource_number(live.rows,i*4+1),resource_number(live.rows,i*4+2));
+    if old < 0 { refresh = true; break; }
+  }
+  let mut data: ResourceOutput = empty_resource();
+  let mut complete: bool = false;
+  if refresh && count > 0 {
+    if let Some(raw) = query_gpu(file,inventory,windows,timeout,cap) {
+      if windows { data = resource_output("hardware",raw,ids,""); }
+      else { data = resource_output("inventory",raw,ids,""); }
+      complete = true;
+    }
+  }
+  let mut retry: bool = !complete;
+  for i in 0..count {
+    let key: ref str = output_field(live,i);
+    let hi: f64 = if windows { resource_number(live.rows,i*4+1) } else { 0.0 };
+    let lo: f64 = if windows { resource_number(live.rows,i*4+2) } else { 0.0 };
+    let pos: i64 = if windows { i*4+3 } else { i*2 };
+    let old: i64 = old_device(cache,fields,windows,key,hi,lo);
+    let index: i64 = inventory_index(data,windows,key,hi,lo);
+    let mut name: String = string_new();
+    let mut total: f64 = -1.0;
+    let mut flag: f64 = 0.0;
+    if index >= 0 && index < len(data.ends) {
+      if windows {
+        name = string_from(output_field(data,index));
+        total = resource_number(data.rows,index*4+2);
+        flag = resource_number(data.rows,index*4+3);
+        if total <= 0.0 { total = -1.0; }
+      } else {
+        name = string_from(output_field(data,index*2+1));
+        total = resource_number(data.rows,index);
+      }
+    } else if !complete && old >= 0 && old < len(fields)/3 && old*3 < len(fields) && old*7+9 < len(cache) {
+      name = owned_text(fields[old*3]);
+      total = cache[old*7+8];
+      flag = cache[old*7+9];
+    } else {
+      retry = true;
+      if !windows { name = string_from("NVIDIA GPU"); }
+    }
+    if windows && len(name) == 0 { name = string_from("GPU"); }
+    let kind: f64 = if !windows { 1.0 } else if skip && flag == 1.0 { 4.0 } else { 3.0 };
+    device_record(inout devices,kind,resource_number(live.rows,pos),resource_number(live.rows,pos+1),
+      total,flag,hi,lo,name,key,"");
+  }
+  let elapsed: SampleDuration = sample_elapsed(timer);
+  let end: f64 = now+sample_seconds(elapsed)*1000.0;
+  if len(devices.rows) >= 5 && slot >= 0 && slot <= 1 {
+    if windows { devices.rows[1] = end+(if count == 0 { 30000.0 } else { 4000.0 }); }
+    if refresh { devices.rows[slot+2] = end+(if retry { 30000.0 } else { 86400000.0 }); }
+  }
+}
+
+fn sample_devices(cache: [f64]) -> ResourceOutput ! alloc {
+  let mut devices: ResourceOutput = empty_resource();
+  for i in 0..5 { emit_value(inout devices.rows,cache_time(cache,i)); }
+  return move devices;
+}
+
+// The first two slots hold cache number count and summary length. fdinfo keys follow device strings.
+fn finish_devices(devices: ResourceOutput, sample: Vec<f64>, size: i64) -> [u8] ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  emit_value(inout out,f64(size));
+  emit_value(inout out,f64(len(sample)));
+  for i in 0..len(sample) { emit_value(inout out,vec_get::<f64>(sample,i)); }
+  for i in 0..len(devices.rows) {
+    let value: f64 = vec_get::<f64>(devices.rows,i);
+    emit_value(inout out,value);
+  }
+  return pack_columns(out,devices.ends,devices.text);
+}
+
+pub fn read_amd_sample(root: str, dirs: [String], now: f64, cache: [f64], fields: [String]) -> [u8] ! fs, alloc {
+  let mut devices: ResourceOutput = sample_devices(cache);
+  if len(root) > 0 {
+    let expires: f64 = collect_cards(inout devices,root,now,cache,fields);
+    if len(devices.rows) >= 5 { devices.rows[4] = expires; }
+  }
+  let mut visible: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(devices.ends)/3 {
+    if resource_number(devices.rows,5+i*7) == 2.0 { emit_value(inout visible,f64(i)); }
+  }
+  let size: i64 = len(devices.rows);
+  if (len(root) == 0 || len(visible) > 0) && len(dirs) > 0 { collect_fdinfo(inout devices,dirs); }
+  return finish_devices(devices,visible,size);
+}
+
+fn display_device(kind: f64) -> bool {
+  return kind == 1.0 || kind == 2.0 || kind == 3.0;
+}
+
+pub fn collect_pc_sample(source: [f64], before_idle: f64, before_total: f64, available: f64,
+  memory: f64, danger: f64, now: f64, cache: [f64], fields: [String], shell: str, scripts: [String],
+  timeout: i64, shell_timeout: i64, cap: i64) -> [u8] ! proc, fs, alloc {
+  let mut devices: ResourceOutput = sample_devices(cache);
+  let timer: SampleInstant = sample_now();
+  let mut info: [u8] = alloc(0,0);
+  if len(shell) == 0 {
+    let mut error: i64 = 0;
+    info = sample_bytes("/proc/meminfo",inout error);
+  }
+  command_devices(inout devices,false,"nvidia-smi","--query-gpu=uuid,utilization.gpu,memory.used",
+    "--query-gpu=uuid,name,memory.total",timeout,cap,now,cache,fields);
+  let elapsed: SampleDuration = sample_elapsed(timer);
+  let current: f64 = now+sample_seconds(elapsed)*1000.0;
+  if len(shell) == 0 {
+    let expires: f64 = collect_cards(inout devices,"/sys",current,cache,fields);
+    if len(devices.rows) >= 5 { devices.rows[4] = expires; }
+  } else if len(scripts) >= 2 {
+    command_devices(inout devices,true,shell,scripts[0],scripts[1],shell_timeout,cap,current,cache,fields);
+  }
+  let count: i64 = len(devices.ends)/3;
+  let mut visible: Vec<f64> = vec_new::<f64>();
+  let mut names: Vec<String> = vec_new::<String>();
+  for i in 0..count {
+    if !display_device(resource_number(devices.rows,5+i*7)) { continue; }
+    emit_value(inout visible,f64(i));
+    if len(shell) > 0 { resource_field(inout names,output_field(devices,i*3)); }
+  }
+  if len(visible) > 549755813888 { return alloc(0,0); }
+  let mut values: [f64] = alloc(len(visible)*2,-1.0);
+  for i in 0..len(visible) {
+    let index: i64 = resource_offset(vec_get::<f64>(visible,i));
+    if index < 0 || index >= count || i*2+1 >= len(values) { break; }
+    values[i*2] = resource_number(devices.rows,8+index*7);
+    values[i*2+1] = resource_number(devices.rows,6+index*7);
+  }
+  let mut sample: Vec<f64> = summary_sample(source,before_idle,before_total,available,memory,
+    names,values,info,danger);
+  for i in 0..len(sample) {
+    if i < 6 || i+2 >= len(sample) { continue; }
+    let index: i64 = resource_offset(vec_get::<f64>(sample,i));
+    if index >= 0 && index < len(visible) { sample[i] = vec_get::<f64>(visible,index); }
+  }
+  return finish_devices(devices,sample,len(devices.rows));
+}

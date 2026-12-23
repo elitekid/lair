@@ -1,0 +1,14 @@
+// Configure Chromium once before app readiness.
+import { app } from 'electron';
+import { DESKTOP_FILE } from './capture-overlay';
+
+export function applyChromiumStartup(): void {
+  // Cap each preview browser partition's HTTP cache at 256 MB to prevent growth to 1 GB.
+  app.commandLine.appendSwitch('disk-cache-size', String(256 * 1024 * 1024));
+  // On Windows, Chromium lowers renderers without visible surfaces to Idle priority. Normal-priority work such as builds can starve them,
+  // causing initial load timeouts for hidden new tabs and capture pickers. Keep renderers at foreground priority.
+  // This also disables background memory cleanup. backgroundThrottling: false cannot protect tabs that have never been visible.
+  if (process.platform === 'win32') app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  // Before app readiness set the reverse-domain ID matching the installed .desktop filename for GNOME's Wayland global shortcut portal.
+  if (process.platform === 'linux') app.setDesktopName(DESKTOP_FILE);
+}

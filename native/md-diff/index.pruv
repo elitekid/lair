@@ -1,0 +1,522 @@
+// Block identity values, not character codes. The old index is stored one-based.
+struct Span { x: i64, y: i64, size: i64 }
+struct BoxRange { i: i64, end: i64, j: i64, stop: i64 }
+
+fn missing() -> Span ensures result.size == -1 {
+  return Span { x: 0, y: 0, size: -1 };
+}
+
+// One scratch table per align call; epoch marks the ids of the current box.
+fn disjoint(a: ref [u16], b: ref [u16], r: BoxRange, inout seen: [u16], inout epoch: i64) -> bool
+  requires 0 <= r.i && r.i <= r.end && r.end <= len(a) && len(a) <= 40000
+  requires 0 <= r.j && r.j <= r.stop && r.stop <= len(b) && len(b) <= 40000
+  requires len(seen) <= 40001 && 0 <= epoch && epoch <= 65535
+  ensures len(seen) == len(old(seen)) && 0 <= epoch && epoch <= 65535
+{
+  if epoch == 65535 {
+    for k in 0..len(seen) { seen[k] = 0; }
+    epoch = 0;
+  }
+  epoch = epoch + 1;
+  for p in r.i..r.end {
+    let id: i64 = a[p];
+    if id >= len(seen) { return false; }
+    seen[id] = epoch;
+  }
+  for q in r.j..r.stop {
+    let id: i64 = b[q];
+    if id >= len(seen) || seen[id] == epoch { return false; }
+  }
+  return true;
+}
+
+// A positive budget belongs to one word pair, shared across recursive cuts.
+// Zero cancels that pair. Block and line alignment use -1 (unlimited).
+fn anchor(a: ref [u16], b: ref [u16], r: BoxRange, inout budget: i64) -> Span
+  requires 0 <= r.i && r.i < r.end && r.end <= len(a) && len(a) <= 40000
+  requires 0 <= r.j && r.j < r.stop && r.stop <= len(b) && len(b) <= 40000
+  requires r.end - r.i >= r.stop - r.j
+{
+  let m: i64 = r.end - r.i;
+  let n: i64 = r.stop - r.j;
+  if m > n {
+    for pos in r.i..(r.end - n + 1) {
+      if budget > 0 && n > 16 && eq_range(a,pos,b,r.j,16) {
+        if budget <= n { budget = 0; return missing(); }
+        budget = budget-n;
+      }
+      if eq_range(a, pos, b, r.j, n) {
+        return Span { x: pos, y: r.j, size: n };
+      }
+    }
+  }
+  if m < 4 || 2*n < m { return missing(); }
+  let step: i64 = m / 4;
+  let mut i: i64 = r.i + step;
+  let mut best: Span = missing();
+  while i + step < r.end
+    invariant r.i <= i && i <= r.end
+    decreases r.end - i
+  {
+    for j in r.j..(r.stop - step + 1) {
+      // Charge the entire possible match, including both extensions, before
+      // expanding a repeated seed. Short prefix misses cost at most 16 checks.
+      if budget > 0 && step > 16 && eq_range(a,i,b,j,16) {
+        if budget <= m { budget = 0; return missing(); }
+        budget = budget-m;
+      }
+      if eq_range(a, i, b, j, step) {
+        let mut l: i64 = 0;
+        while l < i - r.i && l < j - r.j && a[i-l-1] == b[j-l-1]
+          invariant 0 <= l && l <= i - r.i && l <= j - r.j
+          decreases i - l
+        { l = l + 1; }
+        let mut h: i64 = step;
+        if i + step != r.stop {
+          while i + h < r.end && j + h < r.stop && a[i+h] == b[j+h]
+            invariant step <= h && i + h <= r.end && j + h <= r.stop
+            decreases r.end - i - h
+          { h = h + 1; }
+        }
+        if l + h > best.size { best = Span { x: i-l, y: j-l, size: l+h }; }
+      }
+    }
+    i = i + step;
+  }
+  return best;
+}
+
+// One Myers depth. A zero frontier slot is unvisited, others store x+1.
+fn advance(a: ref [u16], b: ref [u16], r: BoxRange, inout v: [u16], other: ref [u16],
+           inout lo: i64, inout hi: i64, d: i64, h: i64, rev: bool, test: bool) -> Span
+  requires 0 <= r.i && r.i < r.end && r.end <= len(a) && len(a) <= 40000
+  requires 0 <= r.j && r.j < r.stop && r.stop <= len(b) && len(b) <= 40000
+  requires 0 <= d && d < h && h <= 20000
+  requires len(v) >= 2*h+1 && len(other) >= 2*h+1
+  requires 0 <= lo && lo <= 40002 && 0 <= hi && hi <= 40002
+  ensures 0 <= lo && lo <= 40002 && 0 <= hi && hi <= 40002
+  ensures len(v) == len(old(v))
+{
+  let m: i64 = r.end - r.i;
+  let n: i64 = r.stop - r.j;
+  let mut k: i64 = lo-d;
+  while k <= d-hi
+    invariant 0 <= lo && lo <= 40002 && 0 <= hi && hi <= 40002
+    invariant -d <= k && k <= 40002
+    decreases d-k+1
+  {
+    let p: i64 = h+k;
+    let mut x: i64 = if k == -d || (k != d && v[p-1] < v[p+1]) { v[p+1]-1 } else { v[p-1] };
+    let mut y: i64 = x-k;
+    if x < 0 || y < 0 || x >= 65535 { return missing(); }
+    while x < m && y < n
+      invariant 0 <= x && x < 65535 && 0 <= y && y <= 90000
+      invariant y == x-k
+      decreases m-x
+    {
+      let ix: i64 = if rev { r.end-1-x } else { r.i+x };
+      let iy: i64 = if rev { r.stop-1-y } else { r.j+y };
+      if a[ix] != b[iy] { break; }
+      x = x+1;
+      y = y+1;
+    }
+    v[p] = x+1;
+    if x > m {
+      if hi > 40000 { return missing(); }
+      hi = hi+2;
+    } else if y > n {
+      if lo > 40000 { return missing(); }
+      lo = lo+2;
+    } else if test {
+      let q: i64 = h+m-n-k;
+      if 0 <= q && q < 2*h {
+        let z: i64 = other[q]-1;
+        if z >= 0 && x+z >= m {
+          if rev { return Span { x: r.i+z, y: r.j+h+z-q, size: 0 }; }
+          return Span { x: r.i+x, y: r.j+y, size: 0 };
+        }
+      }
+    }
+    k = k+2;
+  }
+  return missing();
+}
+
+fn cut(a: ref [u16], b: ref [u16], r: BoxRange, inout f: [u16], inout g: [u16], inout budget: i64, ready: bool) -> Span
+  requires 0 <= r.i && r.i < r.end && r.end <= len(a) && len(a) <= 40000
+  requires 0 <= r.j && r.j < r.stop && r.stop <= len(b) && len(b) <= 40000
+  requires len(a)+len(b) <= 40000
+  requires (len(f) == 0 && len(g) == 0) || (len(f) >= len(a)+len(b)+2 && len(g) >= len(a)+len(b)+2)
+  ensures len(f) == len(old(f)) && len(g) == len(old(g))
+{
+  let m: i64 = r.end-r.i;
+  let n: i64 = r.stop-r.j;
+  if !ready {
+    if m >= n {
+      let s: Span = anchor(a,b,r,inout budget);
+      if s.size > 0 { return s; }
+    } else {
+      let t: Span = anchor(b,a,BoxRange { i: r.j, end: r.stop, j: r.i, stop: r.end },inout budget);
+      if t.size > 0 { return Span { x: t.y, y: t.x, size: t.size }; }
+    }
+    if budget == 0 || m == 1 || n == 1 { return missing(); }
+  }
+  // Only Myers needs frontiers. Ask the caller for scratch after all fast exits.
+  if len(f) == 0 { return Span { x: 0, y: 0, size: -2 }; }
+  let h: i64 = (m+n+1)/2;
+  for k in 0..(2*h+1) {
+    f[k] = 0;
+    g[k] = 0;
+  }
+  f[h+1] = 1;
+  g[h+1] = 1;
+  let mut fl: i64 = 0;
+  let mut fh: i64 = 0;
+  let mut gl: i64 = 0;
+  let mut gh: i64 = 0;
+  for d in 0..h
+    invariant 0 <= fl && fl <= 40002 && 0 <= fh && fh <= 40002
+    invariant 0 <= gl && gl <= 40002 && 0 <= gh && gh <= 40002
+  {
+    let front: Span = advance(a,b,r,inout f,g,inout fl,inout fh,d,h,false,(m+n)%2 == 1);
+    if front.size == 0 { return front; }
+    let back: Span = advance(a,b,r,inout g,f,inout gl,inout gh,d,h,true,(m+n)%2 == 0);
+    if back.size == 0 { return back; }
+  }
+  return missing();
+}
+
+fn visit(a: ref [u16], b: ref [u16], r: BoxRange, inout f: [u16], inout g: [u16], inout out: [u16], inout boundary: [u16],
+         inout seen: [u16], inout epoch: i64, inout budget: i64, ready: bool) -> () ! alloc
+  requires 0 <= r.i && r.i < r.end && r.end <= len(a) && len(a) <= 40000
+  requires 0 <= r.j && r.j < r.stop && r.stop <= len(b) && len(b) <= 40000
+  requires len(a)+len(b) <= 40000 && len(out) == len(b)
+  requires (len(f) == 0 && len(g) == 0) || (len(f) >= len(a)+len(b)+2 && len(g) >= len(a)+len(b)+2)
+  requires len(seen) <= 40001 && 0 <= epoch && epoch <= 65535
+  ensures len(f) == len(old(f)) && len(g) == len(old(g)) && len(out) == len(old(out))
+  ensures len(seen) == len(old(seen)) && 0 <= epoch && epoch <= 65535
+  ensures len(boundary) == len(old(boundary))
+  decreases 2*(r.end - r.i + r.stop - r.j) + (if len(f) == 0 { 1 } else { 0 })
+{
+  let mut i: i64 = r.i;
+  let mut j: i64 = r.j;
+  let mut end: i64 = r.end;
+  let mut stop: i64 = r.stop;
+  if i != stop {
+    while i < end && j < stop && a[i] == b[j]
+      invariant r.i <= i && i <= end && r.j <= j && j <= stop
+      decreases end-i
+    {
+      out[j] = i+1;
+      i = i+1;
+      j = j+1;
+    }
+  }
+  while i < end && j < stop && a[end-1] == b[stop-1]
+    invariant i <= end && end <= r.end && j <= stop && stop <= r.stop
+    decreases end-i
+  {
+    out[stop-1] = end;
+    end = end-1;
+    stop = stop-1;
+  }
+  if i == end || j == stop {
+    if i == end && j == stop && j < len(boundary) { boundary[j] = 1; }
+    return;
+  }
+  let work: BoxRange = BoxRange { i: i, end: end, j: j, stop: stop };
+  if !ready && end-i+stop-j > 32 {
+    let none: bool = disjoint(a,b,work,inout seen,inout epoch);
+    if none { return; }
+  }
+  let s: Span = cut(a,b,work,inout f,inout g,inout budget,ready);
+  if s.size == -2 && len(f) == 0 {
+    let mut front: [u16] = alloc(len(a)+len(b)+2, 0);
+    let mut back: [u16] = alloc(len(a)+len(b)+2, 0);
+    visit(a,b,work,inout front,inout back,inout out,inout boundary,inout seen,inout epoch,inout budget,true);
+    return;
+  }
+  if s.size < 0 || s.size > 40000 || s.x < i || s.x > end || s.y < j || s.y > stop { return; }
+  let u: i64 = s.x+s.size;
+  let v: i64 = s.y+s.size;
+  if u > end || v > stop { return; }
+  // CodeMirror records an empty edit before a contained substring at offset
+  // zero. It separates the neighbours while insertions/deletions are shifted.
+  if s.x == i && s.y == j && (s.size == end-i || s.size == stop-j) && j < len(boundary) { boundary[j] = 1; }
+  for k in 0..s.size { out[s.y+k] = s.x+k+1; }
+  if i < s.x && j < s.y && (s.x < end || s.y < stop) {
+    visit(a,b,BoxRange { i: i, end: s.x, j: j, stop: s.y },inout f,inout g,inout out,inout boundary,inout seen,inout epoch,inout budget,false);
+  }
+  if budget != 0 && u < end && v < stop && (u > i || v > j) {
+    visit(a,b,BoxRange { i: u, end: end, j: v, stop: stop },inout f,inout g,inout out,inout boundary,inout seen,inout epoch,inout budget,false);
+  }
+}
+
+fn matches(a: ref [u16], b: ref [u16], inout boundary: [u16], inout budget: i64) -> [u16] ! alloc
+  requires len(a)+len(b) <= 40000
+  ensures len(result) == len(b) && len(boundary) == len(old(boundary))
+{
+  let mut out: [u16] = alloc(len(b), 0);
+  if len(a) == 0 || len(b) == 0 { return out; }
+  let mut seen: [u16] = alloc(0, 0);
+  let mut epoch: i64 = 0;
+  let r: BoxRange = BoxRange { i: 0, end: len(a), j: 0, stop: len(b) };
+  if len(a)+len(b) > 32 {
+    // Pair-local IDs are dense. Avoid a 40001-slot table per modified line.
+    seen = alloc(len(a)+len(b)+1, 0);
+    if disjoint(a,b,r,inout seen,inout epoch) { return out; }
+  }
+  let mut f: [u16] = alloc(0, 0);
+  let mut g: [u16] = alloc(0, 0);
+  visit(a,b,r,inout f,inout g,inout out,inout boundary,inout seen,inout epoch,inout budget,false);
+  return out;
+}
+
+fn push_end(inout out: Vec<i64>, i: i64) -> () ! alloc
+  requires 0 <= i && i <= 2400000
+{
+  if len(out) >= 2400000 { return; }
+  let k: i64 = i;
+  out = vec_push::<i64>(move out, k);
+}
+
+pub fn line_ends(s: str, inout out: Vec<i64>) -> () ! alloc
+  requires len(s) <= 2400000
+{
+  vec_clear::<i64>(inout out);
+  for i in 0..len(s) {
+    if s[i] == 10 { push_end(inout out,i+1); }
+  }
+  if len(s) > 0 && s[len(s)-1] != 10 { push_end(inout out,len(s)); }
+}
+
+pub fn align(a: [u16], b: [u16]) -> [u16] ! alloc
+  requires len(a)+len(b) <= 40000
+  ensures len(result) == len(b)
+{
+  let mut boundary: [u16] = alloc(0,0);
+  let mut budget: i64 = -1;
+  return matches(a,b,inout boundary,inout budget);
+}
+
+// Each edit is [previous start, previous end, current start, current end].
+fn normalize(a: ref [u16], b: ref [u16], inout edits: [u16], size: i64) -> i64
+  requires len(a)+len(b) <= 40000 && 0 <= size && size <= len(edits) && len(edits) <= 160004
+  ensures len(edits) == len(old(edits)) && 0 <= result && result <= size
+{
+  let mut n: i64 = size;
+  // Every shift joins at least two neighbours on the next pass.
+  for pass in 0..(size/4+1)
+    invariant 0 <= n && n <= size
+  {
+    let mut w: i64 = 0;
+    for k in 0..(n/4)
+      invariant 0 <= w && w <= 4*k && w <= n
+    {
+      let p: i64 = 4*k;
+      if w >= 4 && edits[w-3] == edits[p] && edits[w-1] == edits[p+2] {
+        edits[w-3] = edits[p+1];
+        edits[w-1] = edits[p+3];
+      } else {
+        for t in 0..4 { edits[w+t] = edits[p+t]; }
+        w = w+4;
+      }
+    }
+    n = w;
+    let mut moved: bool = false;
+    for k in 0..(n/4) {
+      let p: i64 = 4*k;
+      let mut i: i64 = edits[p];
+      let mut u: i64 = edits[p+1];
+      let mut j: i64 = edits[p+2];
+      let mut v: i64 = edits[p+3];
+      if i > u || u > len(a) || j > v || v > len(b) { return 0; }
+      if i != v {
+        while i < u && j < v && a[i] == b[j]
+          invariant 0 <= i && i <= u && 0 <= j && j <= v
+          decreases u-i
+        { i = i+1; j = j+1; }
+      }
+      while i < u && j < v && a[u-1] == b[v-1]
+        invariant i <= u && u <= len(a) && j <= v && v <= len(b)
+        decreases u-i
+      { u = u-1; v = v-1; }
+      let left: i64 = if p >= 4 { edits[p-3] } else { 0 };
+      let right: i64 = if p+4 < n { edits[p+4] } else { len(a) };
+      let pre: i64 = i-left;
+      let post: i64 = right-u;
+      let mut shift: i64 = 0;
+      if pre > 0 && post > 0 && right <= len(a) && (i == u || j == v) {
+        if (pre <= u-i && eq_range(a,left,a,u-pre,pre)) || (pre <= v-j && eq_range(a,left,b,v-pre,pre)) {
+          shift = 0-pre;
+        } else if (post <= u-i && eq_range(a,u,a,i,post)) || (post <= v-j && eq_range(a,u,b,j,post)) {
+          shift = post;
+        }
+      }
+      if i+shift < 0 || j+shift < 0 || u+shift > len(a) || v+shift > len(b) { return 0; }
+      if shift != 0 { moved = true; }
+      edits[p] = i+shift;
+      edits[p+1] = u+shift;
+      edits[p+2] = j+shift;
+      edits[p+3] = v+shift;
+    }
+    if !moved { return n; }
+  }
+  return n;
+}
+
+pub fn changes(a: [u16], b: [u16], inout edits: [u16]) -> i64 ! alloc
+  requires len(a)+len(b) <= 40000 && len(edits) == 4*(len(b)+1)
+  ensures len(edits) == len(old(edits)) && 0 <= result && result <= len(edits)
+{
+  let size: i64 = collect_changes(a,b,inout edits,-1);
+  if size < 0 { return 0; }
+  return size;
+}
+
+fn collect_changes(a: ref [u16], b: ref [u16], inout edits: [u16], limit: i64) -> i64 ! alloc
+  requires len(a)+len(b) <= 40000 && len(edits) == 4*(len(b)+1)
+  ensures len(edits) == len(old(edits)) && -1 <= result && result <= len(edits)
+{
+  let mut budget: i64 = limit;
+  let mut boundary: [u16] = alloc(len(b)+1,0);
+  let found: [u16] = matches(a,b,inout boundary,inout budget);
+  if budget == 0 { return -1; }
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  let mut j: i64 = 0;
+  for k in 0..(len(b)+1)
+    invariant 0 <= i && i <= 40001 && 0 <= j && j <= 40001 && 0 <= n && n <= 4*k
+  {
+    let id: i64 = if k == len(b) { len(a)+1 } else { found[k] };
+    if id > 0 && id <= len(a)+1 {
+      if i != id-1 || j != k || boundary[k] != 0 {
+        edits[n] = i;
+        edits[n+1] = id-1;
+        edits[n+2] = j;
+        edits[n+3] = k;
+        n = n+4;
+      }
+      i = id;
+      j = k+1;
+    }
+  }
+  return normalize(a,b,inout edits,n);
+}
+
+pub fn origins(prior: [u16], edits: [u16], count: i64, version: i64) -> [u16] ! alloc
+  requires len(prior)+count <= 40000 && 0 <= count && 0 <= version && version <= 65535
+  requires len(edits) <= 160004
+  ensures len(result) == count
+{
+  let mut next: [u16] = alloc(count,version);
+  let mut i: i64 = 0;
+  let mut j: i64 = 0;
+  for k in 0..(len(edits)/4+1)
+    invariant len(next) == count && 0 <= i && i <= 65535 && 0 <= j && j <= 65535
+  {
+    let p: i64 = 4*k;
+    let end: i64 = if p+3 < len(edits) { edits[p+2] } else { count };
+    if end >= j && end <= count && i+end-j <= len(prior) {
+      for t in 0..(end-j) invariant len(next) == count { next[j+t] = prior[i+t]; }
+    }
+    if p+3 < len(edits) { i = edits[p+1]; j = edits[p+3]; }
+  }
+  return next;
+}
+
+fn ws(c: char) -> bool {
+  let v: i64 = i64(c);
+  return v == 65279 || (v != 133 && c.is_whitespace());
+}
+
+fn chunk(s: str, whole: bool, inout out: Vec<ref str>) -> () from(s) ! alloc
+  requires len(s) <= 2400000
+{
+  if len(s) == 0 { return; }
+  let mut pos: i64 = 0;
+  if !whole {
+    let mut word: bool = false;
+    for (i,c) in s.char_indices()
+      invariant 0 <= pos && pos <= index(c) && is_char_boundary(s,pos)
+    {
+      let cp: i64 = i64(c);
+      let joined: bool = cp == 95 || c.is_letter() || c.is_numeric();
+      if i > 0 && (!joined || !word) { if len(out) >= 2400000 { return; } vec_push::<ref str>(inout out, subview(s,pos,i)); pos = i; }
+      word = joined;
+    }
+  }
+  if len(out) >= 2400000 { return; }
+  vec_push::<ref str>(inout out, subview(s,pos,len(s)));
+}
+
+pub fn token_ends(s: str, inout out: Vec<ref str>) -> () from(s) ! alloc
+  requires len(s) <= 2400000
+{
+  vec_clear::<ref str>(inout out);
+  let mut start: i64 = 0;
+  let mut gap: bool = false;
+  let mut korean: bool = false;
+  for (i,c) in s.char_indices()
+    invariant 0 <= start && start <= index(c) && is_char_boundary(s,start)
+  {
+    let white: bool = ws(c);
+    if white != gap {
+      chunk(subview(s,start,i), gap || korean, inout out);
+      start = i;
+      gap = white;
+      korean = false;
+    }
+    let v: i64 = i64(c);
+    if (12593 <= v && v <= 12686) || (44032 <= v && v <= 55203) { korean = true; }
+  }
+  chunk(subview(s,start,len(s)),gap || korean,inout out);
+}
+
+// Code lines commonly differ by just one value. Match the renderer shortcut.
+pub fn word_changes(a: [u16], b: [u16], inout edits: [u16]) -> i64 ! alloc
+  requires len(a)+len(b) <= 40000 && len(edits) == 4*(len(b)+1)
+  ensures len(edits) == len(old(edits)) && -1 <= result && result <= len(edits)
+{
+  if len(a) == len(b) {
+    let mut start: i64 = 0;
+    let mut end: i64 = len(a);
+    while start < end && a[start] == b[start]
+      invariant 0 <= start && start <= end
+      decreases end-start
+    { start = start+1; }
+    while end > start && a[end-1] == b[end-1]
+      invariant start <= end && end <= len(a)
+      decreases end-start
+    { end = end-1; }
+    if end == start+1 {
+      edits[0] = start;
+      edits[1] = end;
+      edits[2] = start;
+      edits[3] = end;
+      return 4;
+    }
+  }
+  // Pair equal positions, charging two edits per replacement and one per
+  // unmatched token. Bound Myers depth before searching. Leave larger
+  // estimates to the renderer's timed diff, without discarding other pairs.
+  if len(a)+len(b) > 1024 {
+    let common: i64 = if len(a) < len(b) { len(a) } else { len(b) };
+    let mut distance: i64 = len(a)+len(b)-2*common;
+    if distance > 1024 { return -1; }
+    for i in 0..common
+      invariant 0 <= distance && distance <= 1024
+    {
+      if a[i] != b[i] {
+        distance = distance+2;
+        if distance > 1024 { return -1; }
+      }
+    }
+  }
+  return collect_changes(a,b,inout edits,1048576);
+}
+
+pub fn is_word(s: str) -> bool {
+  for (i,c) in s.char_indices() { return !ws(c); }
+  return false;
+}

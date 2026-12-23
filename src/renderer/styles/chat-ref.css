@@ -1,0 +1,12 @@
+/* Conversation references match .lair-file-chip for attachments and results without the signature orange. */
+.chat-ref-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 10px; margin: 0 1px; cursor: pointer; vertical-align: middle;
+  border: 1px solid var(--border); border-radius: var(--ux-r-control); background: var(--bg-tertiary); color: var(--text-primary);
+  font: inherit; font-size: 0.8rem; line-height: 1.3; text-align: left;
+}
+.chat-ref-chip:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.chat-ref-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.chat-ref-chip-icon { display: inline-flex; color: var(--text-secondary); flex-shrink: 0; }
+.chat-ref-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ev-chat-refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ev-chat-refs .ev-note { margin: 0; }

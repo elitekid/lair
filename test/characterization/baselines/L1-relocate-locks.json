@@ -1,0 +1,215 @@
+[
+  {
+    "step": "rows-initial",
+    "value": {
+      "projects": [
+        "<root>/work/proj"
+      ],
+      "sessions": [
+        "<root>/work/proj"
+      ],
+      "favorites": [
+        "<root>/work/proj/a.txt"
+      ]
+    }
+  },
+  {
+    "step": "read-held-plan",
+    "value": {
+      "from": "<root>/work/proj",
+      "to": "<root>/work/proj2",
+      "oldExists": false,
+      "counts": {
+        "sessions": 1,
+        "sessionFolders": 0,
+        "worktrees": 0,
+        "schedules": 0,
+        "sources": 0,
+        "browserKeys": 0,
+        "checkpoints": 0,
+        "delegations": 0,
+        "githubPrs": 0,
+        "ruleTargets": 0,
+        "extraFolders": 0
+      },
+      "blocks": [],
+      "sessions": 1
+    }
+  },
+  {
+    "step": "read-held-confirm",
+    "value": {
+      "rejected": false
+    }
+  },
+  {
+    "step": "read-held-reader",
+    "value": {
+      "before": "<root>/work/proj",
+      "during": "<root>/work/proj",
+      "after": "<root>/work/proj2"
+    }
+  },
+  {
+    "step": "rows-after-read-held",
+    "value": {
+      "projects": [
+        "<root>/work/proj2"
+      ],
+      "sessions": [
+        "<root>/work/proj2"
+      ],
+      "favorites": [
+        "<root>/work/proj2/a.txt"
+      ]
+    }
+  },
+  {
+    "step": "write-held-plan",
+    "value": {
+      "from": "<root>/work/proj2",
+      "to": "<root>/work/proj3",
+      "oldExists": false,
+      "counts": {
+        "sessions": 1,
+        "sessionFolders": 0,
+        "worktrees": 0,
+        "schedules": 0,
+        "sources": 0,
+        "browserKeys": 0,
+        "checkpoints": 0,
+        "delegations": 0,
+        "githubPrs": 0,
+        "ruleTargets": 0,
+        "extraFolders": 0
+      },
+      "blocks": [],
+      "sessions": 1
+    }
+  },
+  {
+    "step": "write-held-confirm",
+    "value": {
+      "rejected": true
+    }
+  },
+  {
+    "step": "rows-after-write-held",
+    "value": {
+      "projects": [
+        "<root>/work/proj2"
+      ],
+      "sessions": [
+        "<root>/work/proj2"
+      ],
+      "favorites": [
+        "<root>/work/proj2/a.txt"
+      ]
+    }
+  },
+  {
+    "step": "retry-plan",
+    "value": {
+      "from": "<root>/work/proj2",
+      "to": "<root>/work/proj3",
+      "oldExists": false,
+      "counts": {
+        "sessions": 1,
+        "sessionFolders": 0,
+        "worktrees": 0,
+        "schedules": 0,
+        "sources": 0,
+        "browserKeys": 0,
+        "checkpoints": 0,
+        "delegations": 0,
+        "githubPrs": 0,
+        "ruleTargets": 0,
+        "extraFolders": 0
+      },
+      "blocks": [],
+      "sessions": 1
+    }
+  },
+  {
+    "step": "retry-confirm",
+    "value": {
+      "rejected": false
+    }
+  },
+  {
+    "step": "rows-after-retry",
+    "value": {
+      "projects": [
+        "<root>/work/proj3"
+      ],
+      "sessions": [
+        "<root>/work/proj3"
+      ],
+      "favorites": [
+        "<root>/work/proj3/a.txt"
+      ]
+    }
+  },
+  {
+    "step": "snapshot-after-retry",
+    "value": {
+      "path": "<root>/work/proj3",
+      "session": "<root>/work/proj3"
+    }
+  },
+  {
+    "step": "favorites-listed",
+    "value": [
+      "<root>/work/proj3/a.txt",
+      "<root>/work/proj3/b.txt"
+    ]
+  },
+  {
+    "step": "favorites-after-rename",
+    "value": [
+      "<root>/work/proj3/b.txt",
+      "<root>/work/proj3/c.txt"
+    ]
+  },
+  {
+    "step": "rename-write-held",
+    "value": {
+      "rejected": false
+    }
+  },
+  {
+    "step": "favorites-after-held-rename",
+    "value": [
+      "<root>/work/proj3/b.txt",
+      "<root>/work/proj3/c.txt"
+    ]
+  },
+  {
+    "step": "integrity",
+    "value": {
+      "integrity_check": "ok"
+    }
+  },
+  {
+    "step": "restart-project",
+    "value": {
+      "path": "<root>/work/proj3",
+      "session": "<root>/work/proj3"
+    }
+  },
+  {
+    "step": "rows-after-restart",
+    "value": {
+      "projects": [
+        "<root>/work/proj3"
+      ],
+      "sessions": [
+        "<root>/work/proj3"
+      ],
+      "favorites": [
+        "<root>/work/proj3/b.txt",
+        "<root>/work/proj3/c.txt"
+      ]
+    }
+  }
+]

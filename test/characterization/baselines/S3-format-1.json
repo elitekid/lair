@@ -1,0 +1,312 @@
+{
+  "boot": {
+    "version": 68,
+    "view": {
+      "current": {
+        "id": "<id-1>",
+        "projectPath": "<root>/old",
+        "engine": "codex",
+        "model": "char-model",
+        "title": "옛 대화",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "pendingAttachments": [],
+        "projectId": "<id-2>",
+        "turns": [
+          {
+            "id": "<id-3>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "approvals": []
+          }
+        ],
+        "seenAt": "<t>",
+        "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
+        "effectiveAutoCompactTokens": 150000
+      },
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "title": "옛 대화",
+          "pinned": false,
+          "projectId": "<id-2>",
+          "projectPath": "<root>/old",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "status": "completed",
+          "approval": "full",
+          "lockedReason": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘. 기록은 그대로 남아 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.noWorkspace"
+          },
+          "effectiveAutoCompactTokens": 150000
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "name": "old",
+          "path": "<root>/old",
+          "createdAt": "<t>",
+          "rolePolicyRevision": "428fb9d9b240a6b566e8d9c222299f6c"
+        }
+      ],
+      "tags": [],
+      "notifications": {
+        "os": true
+      },
+      "firstRun": {
+        "step": 3,
+        "finished": true,
+        "later": false
+      }
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "record": {
+            "id": "<id-1>",
+            "projectPath": "<root>/old",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 대화",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "projectId": "<id-2>"
+          }
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "record": {
+            "id": "<id-2>",
+            "name": "old",
+            "path": "<root>/old",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-3>",
+          "record": {
+            "id": "<id-3>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": []
+          }
+        }
+      ],
+      "turn_details": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-3>",
+          "record": {
+            "activity": [],
+            "approvals": []
+          }
+        }
+      ],
+      "delegations": [],
+      "session_compactions": [],
+      "first_run": [
+        {
+          "id": 1,
+          "record": {
+            "step": 3,
+            "finishedAt": "<t>",
+            "finishedWith": "existing"
+          }
+        }
+      ],
+      "app_settings": [
+        {
+          "id": 1,
+          "record": {
+            "localProviders": null,
+            "osNotifications": true,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
+            ]
+          }
+        }
+      ],
+      "migrate_runs": [],
+      "migrate_items": []
+    }
+  },
+  "reopened": {
+    "version": 68,
+    "view": {
+      "current": {
+        "id": "<id-1>",
+        "projectPath": "<root>/old",
+        "engine": "codex",
+        "model": "char-model",
+        "title": "옛 대화",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "pendingAttachments": [],
+        "projectId": "<id-2>",
+        "turns": [
+          {
+            "id": "<id-3>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "approvals": []
+          }
+        ],
+        "seenAt": "<t>",
+        "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
+        "effectiveAutoCompactTokens": 150000
+      },
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "title": "옛 대화",
+          "pinned": false,
+          "projectId": "<id-2>",
+          "projectPath": "<root>/old",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "status": "completed",
+          "approval": "full",
+          "lockedReason": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘. 기록은 그대로 남아 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.noWorkspace"
+          },
+          "effectiveAutoCompactTokens": 150000
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "name": "old",
+          "path": "<root>/old",
+          "createdAt": "<t>",
+          "rolePolicyRevision": "428fb9d9b240a6b566e8d9c222299f6c"
+        }
+      ],
+      "tags": [],
+      "notifications": {
+        "os": true
+      },
+      "firstRun": {
+        "step": 3,
+        "finished": true,
+        "later": false
+      }
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "record": {
+            "id": "<id-1>",
+            "projectPath": "<root>/old",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 대화",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "projectId": "<id-2>"
+          }
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "record": {
+            "id": "<id-2>",
+            "name": "old",
+            "path": "<root>/old",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-3>",
+          "record": {
+            "id": "<id-3>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": []
+          }
+        }
+      ],
+      "turn_details": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-3>",
+          "record": {
+            "activity": [],
+            "approvals": []
+          }
+        }
+      ],
+      "delegations": [],
+      "session_compactions": [],
+      "first_run": [
+        {
+          "id": 1,
+          "record": {
+            "step": 3,
+            "finishedAt": "<t>",
+            "finishedWith": "existing"
+          }
+        }
+      ],
+      "app_settings": [
+        {
+          "id": 1,
+          "record": {
+            "localProviders": null,
+            "osNotifications": true,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
+            ]
+          }
+        }
+      ],
+      "migrate_runs": [],
+      "migrate_items": []
+    }
+  }
+}

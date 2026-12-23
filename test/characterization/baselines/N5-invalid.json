@@ -1,0 +1,159 @@
+{
+  "steps": [
+    {
+      "step": "save-body-number",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": 123,
+        "expectedRevision": 0
+      },
+      "response": {
+        "error": "저장할 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.saveInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-revision-string",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "글",
+        "expectedRevision": "0"
+      },
+      "response": {
+        "error": "저장할 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.saveInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-revision-negative",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "글",
+        "expectedRevision": -1
+      },
+      "response": {
+        "error": "저장할 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.saveInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-new-with-revision",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "글",
+        "expectedRevision": 3
+      },
+      "response": {
+        "error": "새 메모의 저장 버전은 0이어야 해.",
+        "i18n": {
+          "key": "wireWork.note.newRevisionZero"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-missing-id",
+      "request": {
+        "kind": "note-save",
+        "id": "<id-1>",
+        "body": "글",
+        "expectedRevision": 1
+      },
+      "response": {
+        "error": "LAIR_NOTE_MISSING:메모를 찾을 수 없어. 다른 곳에서 지웠을 수 있어.",
+        "i18n": {
+          "key": "wireWork.note.missing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "read-missing-id",
+      "request": {
+        "kind": "note-read",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": null
+      }
+    },
+    {
+      "step": "read-empty-id",
+      "request": {
+        "kind": "note-read",
+        "id": ""
+      },
+      "response": {
+        "error": "읽을 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.readInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "read-number-id",
+      "request": {
+        "kind": "note-read",
+        "id": 7
+      },
+      "response": {
+        "error": "읽을 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.readInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-missing-id",
+      "request": {
+        "kind": "note-delete",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": null
+      }
+    },
+    {
+      "step": "delete-empty-id",
+      "request": {
+        "kind": "note-delete",
+        "id": ""
+      },
+      "response": {
+        "error": "지울 메모를 확인하세요.",
+        "i18n": {
+          "key": "wireWork.note.deleteInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "search-number-query",
+      "request": {
+        "kind": "notes-search",
+        "query": 5
+      },
+      "response": {
+        "value": []
+      }
+    }
+  ],
+  "rows": {
+    "notes": []
+  }
+}

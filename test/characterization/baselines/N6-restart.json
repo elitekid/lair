@@ -1,0 +1,196 @@
+{
+  "before": [
+    {
+      "step": "save-A",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "남길 메모 A\n본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "남길 메모 A",
+          "body": "남길 메모 A\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 10
+        }
+      }
+    },
+    {
+      "step": "save-B",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "남길 메모 B\n본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "title": "남길 메모 B",
+          "body": "남길 메모 B\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 10
+        }
+      }
+    },
+    {
+      "step": "update-A",
+      "request": {
+        "kind": "note-save",
+        "id": "<id-1>",
+        "body": "남길 메모 A 고침\n본문",
+        "expectedRevision": 1
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "남길 메모 A 고침",
+          "body": "남길 메모 A 고침\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 13
+        }
+      }
+    },
+    {
+      "step": "list-before-restart",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "title": "남길 메모 A 고침",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 2,
+            "size": 13
+          },
+          {
+            "id": "<id-2>",
+            "title": "남길 메모 B",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "read-before-restart",
+      "request": {
+        "kind": "note-read",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "남길 메모 A 고침",
+          "body": "남길 메모 A 고침\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 13
+        }
+      }
+    }
+  ],
+  "after": [
+    {
+      "step": "list-after-restart",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "title": "남길 메모 A 고침",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 2,
+            "size": 13
+          },
+          {
+            "id": "<id-2>",
+            "title": "남길 메모 B",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "read-after-restart",
+      "request": {
+        "kind": "note-read",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "남길 메모 A 고침",
+          "body": "남길 메모 A 고침\n본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 13
+        }
+      }
+    }
+  ],
+  "rows": {
+    "before": {
+      "notes": [
+        {
+          "id": "<id-1>",
+          "title": "남길 메모 A 고침",
+          "body": "남길 메모 A 고침\n본문",
+          "created_at": "<t>",
+          "updated_at": "<t>",
+          "revision": 2
+        },
+        {
+          "id": "<id-2>",
+          "title": "남길 메모 B",
+          "body": "남길 메모 B\n본문",
+          "created_at": "<t>",
+          "updated_at": "<t>",
+          "revision": 1
+        }
+      ]
+    },
+    "after": {
+      "notes": [
+        {
+          "id": "<id-1>",
+          "title": "남길 메모 A 고침",
+          "body": "남길 메모 A 고침\n본문",
+          "created_at": "<t>",
+          "updated_at": "<t>",
+          "revision": 2
+        },
+        {
+          "id": "<id-2>",
+          "title": "남길 메모 B",
+          "body": "남길 메모 B\n본문",
+          "created_at": "<t>",
+          "updated_at": "<t>",
+          "revision": 1
+        }
+      ]
+    }
+  }
+}

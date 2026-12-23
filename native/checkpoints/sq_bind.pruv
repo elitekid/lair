@@ -1,0 +1,13 @@
+// Additional SQLite bindings for sq.pruv cover parameter binding, column reads and change counts across store_*.pruv entry points.
+trusted rust fn sq_bind_int(inout q: SqStmt, i: i64, v: i64) -> bool ! fs ensures true = "::pruv_sqlite::bind_int";
+trusted rust fn sq_bind_real(inout q: SqStmt, i: i64, v: f64) -> bool ! fs ensures true = "::pruv_sqlite::bind_real";
+trusted rust fn sq_bind_blob(inout q: SqStmt, i: i64, v: [u8]) -> bool ! fs ensures true = "::pruv_sqlite::bind_blob";
+trusted rust fn sq_bind_null(inout q: SqStmt, i: i64) -> bool ! fs ensures true = "::pruv_sqlite::bind_null";
+// Return 0 for NULL, 1 for integer, 2 for real, 3 for text, 4 for blob and -1 for an invalid column.
+trusted rust fn sq_kind(row: SqRow, col: i64) -> i64 ensures -1 <= result && result <= 4 = "::pruv_sqlite::kind";
+trusted rust fn sq_real(row: SqRow, col: i64) -> f64 ensures true = "::pruv_sqlite::real";
+// pruvc does not yet support zero-copy blob reads (Option<ref [u8]> from(row)) in foreign_signature. Modules that need this report the gap to Pruv.
+trusted rust fn sq_changes(db: SqConn) -> i64 ! fs ensures true = "::pruv_sqlite::changes";
+trusted rust fn sq_last_rowid(db: SqConn) -> i64 ! fs ensures true = "::pruv_sqlite::last_insert_rowid";
+trusted rust fn sq_in_tx(db: SqConn) -> bool ! fs ensures true = "::pruv_sqlite::in_transaction";
+trusted rust fn sq_statement_cache(db: SqConn, n: i64) -> bool ! fs ensures true = "::pruv_sqlite::statement_cache";

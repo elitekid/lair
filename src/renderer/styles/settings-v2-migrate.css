@@ -1,0 +1,314 @@
+/* Migration settings page. Shared --sv2-* variables live in settings-v2-shell.css. */
+.sv-page[data-page="migrate"] .mg-page { display: flex; flex-direction: column; gap: 12px; max-width: 980px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-tabs { padding: 0; }
+.sv-page[data-page="migrate"] .mg-tabs .lair-sheet-tab { padding: 6px 14px; }
+.sv-page[data-page="migrate"] .mg-notes:empty,
+.sv-page[data-page="migrate"] .mg-fails:empty { display: none; }
+.sv-page[data-page="migrate"] .mg-notes,
+.sv-page[data-page="migrate"] .mg-fails { display: flex; flex-direction: column; gap: 6px; }
+.sv-page[data-page="migrate"] .mg-line { margin: 0; font-size: 12px; line-height: 1.55; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-line.is-fail { color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-status-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-status.is-error .mg-status-text { color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .eng-spin[hidden] { display: none; }
+
+/* Columns show folder, last activity, conversations, branch and status. Truncate folders to keep narrow tables aligned. */
+.sv-page[data-page="migrate"] .mg-table { min-width: 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); overflow: hidden; background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-table[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-head,
+.sv-page[data-page="migrate"] .mg-row,
+.sv-page[data-page="migrate"] .mg-group-head { display: grid; grid-template-columns: 18px minmax(0, 2.2fr) 84px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.3fr); column-gap: 12px; align-items: center; padding: 9px 14px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-head { font-size: 11px; color: var(--sv2-muted); background: var(--sv2-tile-bg); border-bottom: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-row,
+.sv-page[data-page="migrate"] .mg-group-head { border-top: 1px solid var(--sv2-line); font-size: 12px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-body > :first-child { border-top: 0; }
+.sv-page[data-page="migrate"] .mg-row:focus-visible,
+.sv-page[data-page="migrate"] .mg-group-head:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: -2px; }
+.sv-page[data-page="migrate"] .mg-group-head { appearance: none; width: 100%; margin: 0; background: transparent; border-left: 0; border-right: 0; border-bottom: 0; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-group-head:hover { background: var(--sv2-tile-bg); }
+.sv-page[data-page="migrate"] .mg-row.is-child .mg-main { padding-left: 18px; }
+.sv-page[data-page="migrate"] .mg-row.is-dim { opacity: .55; }
+.sv-page[data-page="migrate"] .mg-main { min-width: 0; display: flex; align-items: flex-start; gap: 6px; }
+.sv-page[data-page="migrate"] .mg-main-text { min-width: 0; flex: 1 1 auto; }
+.sv-page[data-page="migrate"] .mg-arrow { flex: none; width: 12px; color: var(--sv2-muted); font-size: 12px; line-height: 1.4; }
+.sv-page[data-page="migrate"] .mg-name { font-weight: 600; font-size: 13px; }
+.sv-page[data-page="migrate"] .mg-path { margin-top: 1px; font-size: 11px; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-name,
+.sv-page[data-page="migrate"] .mg-path,
+.sv-page[data-page="migrate"] .mg-branch { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-last { font-size: 11px; color: var(--sv2-muted); white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-branch { font-size: 11px; color: var(--sv2-muted); font-family: var(--font-mono, ui-monospace, monospace); }
+.sv-page[data-page="migrate"] .mg-chips,
+.sv-page[data-page="migrate"] .mg-tags { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
+/* Use engine color only for the dot alongside plain body text without a pill. */
+.sv-page[data-page="migrate"] .mg-chip { --mg-chip: var(--sv2-muted); display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 1.5; color: var(--sv2-ink); white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-chip::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--mg-chip); }
+.sv-page[data-page="migrate"] .mg-chip[data-engine="claude"] { --mg-chip: var(--engine-claude, var(--sv2-muted)); }
+.sv-page[data-page="migrate"] .mg-chip[data-engine="codex"] { --mg-chip: var(--engine-codex, var(--sv2-muted)); }
+.sv-page[data-page="migrate"] .mg-chip[data-engine="grok"] { --mg-chip: var(--engine-grok, var(--sv2-muted)); }
+.sv-page[data-page="migrate"] .mg-tag { display: inline-block; font-size: 12px; line-height: 1.5; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-tag.is-ok { color: var(--sv2-green); }
+.sv-page[data-page="migrate"] .mg-tag.is-need { color: var(--sv2-warn-fg); }
+/* Apply the same text style to migration .sp-ap-badge elements for rule line counts, MCP sources and transports. Preserve other settings pages. */
+.sv-page[data-page="migrate"] .sp-ap-badge { padding: 0; border: 0; border-radius: 0; background: none; font-size: 12px; font-weight: 400; color: var(--sv2-muted); }
+
+.sv-page[data-page="migrate"] .mg-more { align-self: flex-start; }
+.sv-page[data-page="migrate"] .mg-fold { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 2px; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--sv2-muted); text-align: left; cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-fold:hover { color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-fold:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: 1px; }
+.sv-page[data-page="migrate"] .mg-other[hidden] { display: none; }
+
+/* Place checkboxes first and disclosure arrows left of names. */
+.sv-page[data-page="migrate"] .mg-pick { appearance: auto; width: 15px; height: 15px; margin: 0; accent-color: var(--sv2-soft-fg); cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-pick:disabled { cursor: not-allowed; opacity: .5; }
+.sv-page[data-page="migrate"] .mg-pick:focus-visible,
+.sv-page[data-page="migrate"] .mg-thread-pick:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: 2px; }
+.sv-page[data-page="migrate"] .mg-open { appearance: none; flex: none; width: 22px; height: 22px; font-size: 13px; padding: 0; margin: 0; border: 0; border-radius: var(--ux-r-row); background: transparent; font: inherit; font-size: 11px; line-height: 1; color: var(--sv2-muted); cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-open:hover { color: var(--sv2-ink); background: var(--sv2-tile-bg); }
+.sv-page[data-page="migrate"] .mg-open:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: 1px; }
+
+/* Insert expanded conversation panels directly below their rows. */
+.sv-page[data-page="migrate"] .mg-conv-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); border-top: 1px solid var(--sv2-line); background: var(--sv2-tile-bg); min-width: 0; }
+.sv-page[data-page="migrate"] .mg-split-col { min-width: 0; padding: 10px 14px; }
+.sv-page[data-page="migrate"] .mg-split-col:first-child { padding-left: 44px; }
+.sv-page[data-page="migrate"] .mg-split-col + .mg-split-col { border-left: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-col-title { margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--sv2-muted); }
+@media (max-width: 720px) {
+  .sv-page[data-page="migrate"] .mg-conv-panel { grid-template-columns: minmax(0, 1fr); }
+  .sv-page[data-page="migrate"] .mg-split-col + .mg-split-col { border-left: 0; border-top: 1px solid var(--sv2-line); }
+}
+.sv-page[data-page="migrate"] .mg-conv { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; min-width: 0; font-size: 12px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-conv + .mg-conv { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-thread-pick { appearance: auto; flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--sv2-soft-fg); cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-thread-pick:disabled { cursor: not-allowed; opacity: .5; }
+.sv-page[data-page="migrate"] .mg-conv-text { min-width: 0; flex: 1 1 auto; }
+.sv-page[data-page="migrate"] .mg-conv-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-conv-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 3px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-conv-note { margin-top: 6px; padding: 8px 10px; border-radius: var(--ux-r-float); background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-split-body > .mg-line + .mg-conv,
+.sv-page[data-page="migrate"] .mg-split-body > .mg-conv + .mg-line { margin-top: 4px; }
+
+/* Related items show type, content with description, then tags and buttons. */
+.sv-page[data-page="migrate"] .mg-att { display: grid; grid-template-columns: 82px minmax(0, 1fr) minmax(0, max-content); gap: 10px; align-items: center; padding: 9px 0; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-att ~ .mg-att { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-att-kind { min-width: 0; font-size: 12px; font-weight: 600; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-att-what { min-width: 0; font-size: 12.5px; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-att-what .mg-chip { margin-left: 6px; }
+.sv-page[data-page="migrate"] .mg-att-desc { display: block; margin-top: 2px; font-size: 11px; line-height: 1.45; font-weight: 400; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-att-right { max-width: 150px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.sv-page[data-page="migrate"] .mg-rule-box { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 0 10px; min-width: 0; }
+/* Group paired buttons below tags without shrinking description width. */
+.sv-page[data-page="migrate"] .mg-att-btns { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+/* Match .mg-rule-box spacing for MCP imports. Candidate rows fill the cell. */
+.sv-page[data-page="migrate"] .mg-mcp-box { align-items: stretch; }
+.mg-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Shared settings candidate rows wrap long commands without truncation. */
+.mcp-import-row { min-width: 0; overflow-wrap: anywhere; }
+.mcp-import-row .sp-ap-meta { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.mcp-import-row .sp-ap-sub { display: block; word-break: normal; overflow-wrap: anywhere; }
+.mcp-import-row .mcp-import-cmd { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; white-space: pre-wrap; }
+.sv-page[data-page="migrate"] .mg-mcp-box .mcp-import-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-mcp-box .sp-ap-title { font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-mcp-box .sp-ap-sub { font-size: 12px; line-height: 1.5; }
+.sv-page[data-page="migrate"] .mg-mcp-box .sp-ap-sub:not(.lair-setup-error) { color: var(--sv2-muted); }
+/* Rule import rows place diff buttons on the right and expanded diffs across the full row. */
+.sv-page[data-page="migrate"] .mg-rule-cand { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-rule-cand .mcp-import-row { border-top: 0; }
+.sv-page[data-page="migrate"] .mg-rule-cand > .mg-mcp-actions { align-self: start; padding-top: 6px; }
+.sv-page[data-page="migrate"] .mg-rule-cand > .mg-rule-diff { grid-column: 1 / -1; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-rule-body { align-self: stretch; box-sizing: border-box; max-height: 320px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-card); font: inherit; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; line-height: 1.5; color: var(--sv2-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-rule-body[hidden] { display: none; }
+@media (max-width: 720px) {
+  .sv-page[data-page="migrate"] .mg-att { grid-template-columns: 64px minmax(0, 1fr); }
+  .sv-page[data-page="migrate"] .mg-att-right { grid-column: 2; max-width: none; justify-content: flex-start; }
+  .sv-page[data-page="migrate"] .mg-att-btns { justify-content: flex-start; }
+}
+
+/* Memory candidates reuse .mg-rule-cand colors and spacing with additions below. Use only --ux-r-* radius tokens. */
+.sv-page[data-page="migrate"] .mg-mem-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-group { display: flex; flex-direction: column; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-summary { cursor: pointer; padding: 6px 2px; font-size: 13px; font-weight: 600; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-summary:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: 1px; }
+.sv-page[data-page="migrate"] .mg-mem-cand { min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-cand .mg-mem-text { display: block; font-size: 13px; font-weight: 400; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-cand .mg-mem-text[hidden],
+.sv-page[data-page="migrate"] .mg-mem-editbox[hidden],
+.sv-page[data-page="migrate"] .mg-mem-warn[hidden],
+.sv-page[data-page="migrate"] .mg-mem-cand .mg-mem-state[hidden],
+.sv-page[data-page="migrate"] .mg-mem-cand .mg-tag[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-mem-more { appearance: none; align-self: flex-start; padding: 0; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--sv2-soft-fg); text-decoration: underline; cursor: pointer; }
+.sv-page[data-page="migrate"] .mg-mem-more:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: 1px; }
+.sv-page[data-page="migrate"] .mg-mem-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-source { overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-editbox { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-area,
+.sv-page[data-page="migrate"] .mg-mem-paste-area { box-sizing: border-box; width: 100%; min-width: 0; resize: vertical; font: inherit; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-editbar,
+.sv-page[data-page="migrate"] .mg-mem-pastebar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-pastebar { justify-content: space-between; }
+.sv-page[data-page="migrate"] .mg-mem-counter { font-size: 11.5px; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-mem-counter.is-over,
+.sv-page[data-page="migrate"] .mg-mem-warn { font-size: 11.5px; color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-mem-actions { flex-direction: column; align-items: stretch; min-width: 0; max-width: 12rem; }
+.sv-page[data-page="migrate"] .mg-mem-scope,
+.sv-page[data-page="migrate"] .mg-mem-appselect { box-sizing: border-box; max-width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-control); background: var(--sv2-card); font: inherit; font-size: var(--ux-fs-sm); color: var(--sv2-ink); text-overflow: ellipsis; }
+.sv-page[data-page="migrate"] .mg-mem-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-card); min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-bar-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.sv-page[data-page="migrate"] .mg-mem-count { font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-mem-usage { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-usage-line { font-size: 12px; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-usage-line.is-over { color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-mem-why[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-mem-result .mg-qt { overflow-wrap: anywhere; }
+/* App memory tab */
+.sv-page[data-page="migrate"] .mg-mem-paste { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-mem-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-mem-app { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-mem-area { min-height: 72px; }
+.sv-page[data-page="migrate"] .mg-mem-paste > .btn { align-self: flex-start; }
+.sv-page[data-page="migrate"] .mg-mem-paste :is(.mg-line, .mg-mem-pastebar)[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-mem-slot { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+@media (max-width: 720px) {
+  .sv-page[data-page="migrate"] .mg-rule-cand.mg-mem-cand { grid-template-columns: minmax(0, 1fr); }
+  .sv-page[data-page="migrate"] .mg-mem-actions { flex-direction: row; flex-wrap: wrap; align-items: center; max-width: none; padding-bottom: 6px; }
+}
+
+/* Archive files and conversations reuse the mg-hist-list history structure. Add only inner row styles. */
+.sv-page[data-page="migrate"] .mg-archive,
+.sv-page[data-page="migrate"] .mg-ar-main,
+.sv-page[data-page="migrate"] .mg-ar-reader { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-archive-host { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] :is(.mg-archive-host, .mg-ar-main, .mg-ar-reader, .mg-ar-progress, .mg-archive .mg-line)[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-ar-top,
+.sv-page[data-page="migrate"] .mg-ar-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-ar-progress-text { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-ar-sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-ar-reader > button { align-self: flex-start; }
+.sv-page[data-page="migrate"] .mg-ar-read-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-ar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 9px 14px; font-size: 12px; color: var(--sv2-ink); min-width: 0; }
+.sv-page[data-page="migrate"] .mg-ar-row + .mg-ar-row,
+.sv-page[data-page="migrate"] .mg-ar-conv + .mg-ar-conv { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-ar-rowmain { min-width: 0; }
+.sv-page[data-page="migrate"] .mg-ar-name { font-weight: 600; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-ar-meta { color: var(--sv2-muted); font-size: 12px; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-ar-meta.is-fail { color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-ar-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.sv-page[data-page="migrate"] .mg-ar-conv { appearance: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 12px; align-items: center; width: 100%; margin: 0; padding: 9px 14px; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--sv2-ink); text-align: left; cursor: pointer; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-ar-conv:hover { background: var(--sv2-tile-bg); }
+.sv-page[data-page="migrate"] .mg-ar-conv:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: -2px; }
+.sv-page[data-page="migrate"] .mg-ar-title { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-ar-msgs { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-ar-msg { min-width: 0; padding: 10px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-ar-msghead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.sv-page[data-page="migrate"] .mg-ar-md { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .sv-page[data-page="migrate"] .mg-ar-conv { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
+/* Stick the migration bar below the table only when folders are selected. */
+.sv-page[data-page="migrate"] .mg-pick-box { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-work,
+.sv-page[data-page="migrate"] .mg-history-host,
+.sv-page[data-page="migrate"] .mg-memory-host,
+.sv-page[data-page="migrate"] .mg-run-host { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] :is(.mg-work, .mg-pick-box, .mg-run-host, .mg-history-host, .mg-memory-host)[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-actionbar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-actionbar[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-bar-count { font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-bar-why { flex: 1 1 100%; order: 3; font-size: 12px; color: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-bar-why[hidden] { display: none; }
+
+/* Progress row and results header */
+.sv-page[data-page="migrate"] .mg-run,
+.sv-page[data-page="migrate"] .mg-history { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-run-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--sv2-ink); min-width: 0; }
+.sv-page[data-page="migrate"] :is(.mg-run, .mg-run-progress, .mg-run-result, .mg-hist, .mg-history)[hidden],
+.sv-page[data-page="migrate"] .mg-run-progress .btn[hidden] { display: none; }
+.sv-page[data-page="migrate"] .mg-run-result { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-result-head h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-result-head .btn { flex: none; }
+/* Undo confirmation list and results span the full width below the four-cell grid. */
+.mg-undo-list { max-height: 280px; overflow-y: auto; margin-top: 10px; min-width: 0; }
+.mg-undo-list .mg-undo-group { margin: 8px 0 2px; font-size: 12px; font-weight: 600; color: var(--sv2-ink); }
+.mg-undo-list .mg-qrow { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; min-width: 0; font-size: 12px; }
+.mg-undo-list .mg-qrow + .mg-qrow { border-top: 1px solid var(--sv2-line); }
+.mg-undo-list .mg-qt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.mg-undo-list .mg-qname { font-weight: 600; }
+.mg-undo-list .mg-sub { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-qcard[data-mg-card="undo"] { grid-column: 1 / -1; }
+.sv-page[data-page="migrate"] .mg-result-foot { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+
+/* Arrange four result cells in two columns or one on narrow screens. */
+.sv-page[data-page="migrate"] .mg-quad { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-qcard { min-width: 0; padding: 12px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-qhead { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-qn { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-dot.d-ok { background: var(--sv2-green); }
+.sv-page[data-page="migrate"] .mg-dot.d-have { background: var(--sv2-faint); }
+.sv-page[data-page="migrate"] .mg-dot.d-need { background: var(--sv2-warn-fg); }
+.sv-page[data-page="migrate"] .mg-dot.d-no { background: var(--sv2-danger); }
+.sv-page[data-page="migrate"] .mg-qrow { display: flex; align-items: center; gap: 8px; padding: 7px 0; min-width: 0; font-size: 12px; color: var(--sv2-ink); }
+.sv-page[data-page="migrate"] .mg-qrow + .mg-qrow { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-qrow.is-block { align-items: flex-start; }
+.sv-page[data-page="migrate"] .mg-qt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.sv-page[data-page="migrate"] .mg-qt.mg-ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.sv-page[data-page="migrate"] .mg-qname { font-weight: 600; }
+.sv-page[data-page="migrate"] .mg-sub { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--sv2-muted); }
+.sv-page[data-page="migrate"] .mg-qrow .btn { flex: none; }
+.sv-page[data-page="migrate"] .mg-qcard > .mg-more { margin-top: 6px; }
+
+/* History rows */
+.sv-page[data-page="migrate"] .mg-hist { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-hist-list { min-width: 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); overflow: hidden; background: var(--sv2-card); }
+.sv-page[data-page="migrate"] .mg-hist-list:empty { display: none; }
+.sv-page[data-page="migrate"] .mg-hist-row { appearance: none; display: grid; grid-template-columns: 110px 90px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; width: 100%; margin: 0; padding: 9px 14px; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--sv2-ink); text-align: left; cursor: pointer; min-width: 0; }
+.sv-page[data-page="migrate"] .mg-hist-row + .mg-hist-row { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="migrate"] .mg-hist-row:hover { background: var(--sv2-tile-bg); }
+.sv-page[data-page="migrate"] .mg-hist-row:focus-visible { outline: 2px solid var(--focus-ring, var(--sv2-soft-fg)); outline-offset: -2px; }
+.sv-page[data-page="migrate"] .mg-hist-when { color: var(--sv2-muted); white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-hist-folders { font-weight: 600; white-space: nowrap; }
+.sv-page[data-page="migrate"] .mg-hist-counts { min-width: 0; color: var(--sv2-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Continuation card at the end of imported sessions (src/renderer/import-card.ts). Match the 48rem answer width outside settings selectors within chat. */
+.lair-import-card { box-sizing: border-box; width: 100%; max-width: 48rem; margin: 8px 0; padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.82rem; line-height: 1.6; }
+.lair-import-card h4 { margin: 0 0 6px; font-size: 0.82rem; font-weight: 600; }
+.lair-import-card .lic-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; padding: 6px 0; }
+.lair-import-card .lic-row + .lic-row { border-top: 1px solid var(--border); }
+.lair-import-card .lic-row[hidden] { display: none; }
+.lair-import-card .lic-k { color: var(--text-secondary); font-size: 0.76rem; }
+.lair-import-card .lic-v { min-width: 0; overflow-wrap: anywhere; }
+.lair-import-card .lic-sub { display: block; margin-top: 2px; color: var(--text-secondary); font-size: 0.72rem; }
+.lair-import-card .lic-plan { margin: 0 0 4px; padding: 0; list-style: none; }
+.lair-import-card .lic-plan li { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
+.lair-import-card .lic-box { flex: none; box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--text-tertiary); border-radius: var(--ux-r-row); }
+.lair-import-card .lic-box.is-completed { background: var(--text-tertiary); }
+.lair-import-card .lic-dot { flex: none; box-sizing: border-box; width: 12px; height: 12px; position: relative; }
+.lair-import-card .lic-dot::after { content: ''; position: absolute; top: 4px; left: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--text-tertiary); }
+.lair-import-card .lic-box.is-in_progress { background: linear-gradient(90deg, var(--text-tertiary) 50%, transparent 50%); }
+.lair-import-card .lic-tag { display: inline-block; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text-secondary); font-size: 0.72rem; line-height: 18px; }
+.lair-import-card .lic-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.lair-import-card .lic-acts .lair-note-action { flex: none; }
+.lair-import-card .lic-acts .lic-hint { color: var(--text-secondary); font-size: 0.72rem; }
+/* Summary review body uses textContent. Limit only height. */
+.lair-import-review { max-height: 50vh; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); font: inherit; font-size: 0.82rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lair-import-review-lead { margin: 0; color: var(--text-secondary); font-size: 0.82rem; }
+@media (max-width: 520px) {
+  .lair-import-card .lic-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+/* Hide last activity and branch on narrow screens, retaining folder, conversations and status. */
+@media (max-width: 720px) {
+  .sv-page[data-page="migrate"] .mg-head,
+  .sv-page[data-page="migrate"] .mg-row,
+  .sv-page[data-page="migrate"] .mg-group-head { grid-template-columns: 18px minmax(0, 1.6fr) minmax(0, 1.2fr) minmax(0, 1fr); }
+  .sv-page[data-page="migrate"] .mg-hist-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .sv-page[data-page="migrate"] .mg-hist-counts { grid-column: 1 / -1; }
+  .sv-page[data-page="migrate"] .mg-quad { grid-template-columns: minmax(0, 1fr); }
+  .sv-page[data-page="migrate"] .mg-last,
+  .sv-page[data-page="migrate"] .mg-branch,
+  .sv-page[data-page="migrate"] .mg-head [data-col="last"],
+  .sv-page[data-page="migrate"] .mg-head [data-col="branch"] { display: none; }
+}

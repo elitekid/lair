@@ -1,0 +1,3410 @@
+// JPEG 2000 Part 1. Packet headers are bit stuffed after 0xff. Codeblock
+// bodies are borrowed separately and use the same MQ core as JBIG2.
+struct PdfJpxBits { p: i64, left: i64, ff: bool }
+struct PdfJpxBand {
+  kind: i64, x0: i64, y0: i64, x1: i64, y1: i64, bx: i64, by: i64,
+  dx: i64, dy: i64, origin: i64, planes: i64, scale: i64, lossless: bool, style: i64, roi: i64
+}
+
+struct PdfJpxGrid {
+  first: i64, bands: i64, cols: i64, count: i64, style: i64,
+  px: i64, py: i64, pw: i64, ph: i64, sx: i64, sy: i64
+}
+
+struct PdfJpxRegion {
+  band: i64, base: i64, cols: i64, rows: i64, x: i64, y: i64, end_x: i64, end_y: i64
+}
+
+fn pdf_jpx_bits(b: [u8], inout r: PdfJpxBits, n: i64) -> i64 {
+  if n < 0 || n > 30 { return -1; }
+  let mut value: i64 = 0;
+  for i in 0..n
+    invariant 0 <= value && value <= 1073741823
+  {
+    if r.left == 0 {
+      if r.p < 0 || r.p >= len(b) || (r.ff && b[r.p] >= 128) { return -1; }
+      r.left = if r.ff { 7 } else { 8 };
+      r.ff = b[r.p] == 255;
+      r.p = r.p+1;
+    }
+    if r.left < 1 || r.left > 8 || r.p < 1 || r.p > len(b) { return -1; }
+    r.left = r.left-1;
+    value = (2*value+((b[r.p-1] >> r.left) & 1)) & 1073741823;
+  }
+  return value;
+}
+
+// Both trees survive empty packets and layer boundaries. Each node holds
+// twice its lower bound, plus one if its exact value has been signalled.
+// A w by h tree uses at most 3*w*h nodes, including one-dimensional trees.
+fn pdf_jpx_tag(b: [u8], inout r: PdfJpxBits, inout nodes: [i64], base: i64,
+               cols: i64, rows: i64, index: i64, threshold: i64, inout path: [i64]) -> i64
+  ensures len(nodes) == len(old(nodes)) && len(path) == len(old(path))
+{
+  if cols < 1 || cols > 32768 || rows < 1 || rows > 32768 || index < 0 ||
+     index >= cols*rows || len(path) != 16 || base < 0 || base > len(nodes)-3*cols*rows ||
+     threshold < 1 || threshold > 65535 { return -1; }
+  let mut x: i64 = index%cols;
+  let mut y: i64 = index/cols;
+  let mut w: i64 = cols;
+  let mut h: i64 = rows;
+  let mut offset: i64 = base;
+  let mut depth: i64 = 0;
+  for level in 0..16
+    invariant len(path) == 16 && 0 <= depth && depth <= 16
+    invariant 1 <= w && w <= 32768 && 1 <= h && h <= 32768
+    invariant 0 <= x && x <= 32768 && 0 <= y && y <= 32768
+    invariant base <= offset && offset <= len(nodes)
+  {
+    if w*h > len(nodes)-offset || x >= w || y >= h { return -1; }
+    path[level] = offset+y*w+x;
+    depth = level+1;
+    if w == 1 && h == 1 { break; }
+    offset = offset+w*h;
+    w = (w+1)/2;
+    h = (h+1)/2;
+    x = x/2;
+    y = y/2;
+  }
+  let mut value: i64 = 0;
+  for i in 0..depth
+    invariant 0 <= value && value <= 65535
+  {
+    let pos: i64 = path[depth-1-i];
+    if pos < base || pos >= len(nodes) || pos >= base+3*cols*rows { return -1; }
+    let node: i64 = nodes[pos];
+    if node < 0 || node > 131071 { return -1; }
+    if node/2 > value { value = node/2; }
+    if value >= threshold { return threshold; }
+    if node%2 == 0 {
+      while value < threshold
+        invariant 0 <= value && value <= threshold
+        decreases threshold-value
+      {
+        if value%256 == 255 && stopped() { return -1; }
+        let bit: i64 = pdf_jpx_bits(b,inout r,1);
+        if bit < 0 { return -1; }
+        if bit == 1 { break; }
+        value = value+1;
+      }
+      nodes[pos] = if value < threshold { 2*value+1 } else { 2*value };
+    }
+    if value >= threshold { return threshold; }
+  }
+  return value;
+}
+
+fn pdf_jpx_passes(b: [u8], inout r: PdfJpxBits) -> i64 {
+  let a: i64 = pdf_jpx_bits(b,inout r,1);
+  if a < 0 { return -1; }
+  if a == 0 { return 1; }
+  let c: i64 = pdf_jpx_bits(b,inout r,1);
+  if c < 0 { return -1; }
+  if c == 0 { return 2; }
+  let d: i64 = pdf_jpx_bits(b,inout r,2);
+  if d < 0 { return -1; }
+  if d < 3 { return 3+d; }
+  let e: i64 = pdf_jpx_bits(b,inout r,5);
+  if e < 0 { return -1; }
+  if e < 31 { return 6+e; }
+  let f: i64 = pdf_jpx_bits(b,inout r,7);
+  if f < 0 || f > 127 { return -1; }
+  return 37+f;
+}
+
+// TERMALL ends every pass. LAZY terminates the first ten MQ passes,
+// then alternates pairs of raw passes with individual MQ cleanups.
+fn pdf_jpx_segment(style: i64, pass: i64, end: i64) -> i64 {
+  if pass < 0 || pass >= end || end > 835 { return -1; }
+  if (style & 4) != 0 { return pass+1; }
+  if (style & 1) == 0 { return end; }
+  let stop: i64 = if pass < 10 { 10 } else { if pass%3 == 1 { pass+2 } else { pass+1 } };
+  return if stop < end { stop } else { end };
+}
+
+// Each link holds the body offset, length with exclusive pass end, and
+// next link for this block. Packet order supplies offsets after alignment.
+fn pdf_jpx_header(b: [u8], inout r: PdfJpxBits, cols: i64, rows: i64, inout meta: [i64],
+                  base: i64, layer: i64, inout trees: [i64], inout path: [i64],
+                  style: i64, inout links: [i64], room: i64) -> bool ! alloc {
+  if room < 0 || room > PDF_ARRAY_MAX || cols < 1 || cols > 32768 || rows < 1 || rows > 32768 || cols*rows > 1048576 ||
+     base < 0 || base > len(meta)/6-cols*rows || base > len(trees)/6-cols*rows ||
+     layer < 0 || layer >= 65535 { return false; }
+  let count: i64 = cols*rows;
+  for i in 0..count
+    invariant base+count <= len(meta)/6 && base+count <= len(trees)/6
+  {
+    if i%256 == 0 && stopped() { return false; }
+    let at: i64 = (base+i)*6;
+    if at < 0 || at > len(meta)-6 { return false; }
+    let prior: i64 = meta[at+1];
+    if prior < 0 || prior > 835 { return false; }
+    if prior == 0 {
+      let include: i64 = pdf_jpx_tag(b,inout r,inout trees,6*base,cols,rows,i,layer+1,inout path);
+      if include < 0 { return false; }
+      if include > layer { continue; }
+      let z: i64 = pdf_jpx_tag(b,inout r,inout trees,6*base+3*count,cols,rows,i,279,inout path);
+      if z < 0 || z >= 279 { return false; }
+      meta[at+2] = z;
+      meta[at+3] = 3;
+    } else {
+      let more: i64 = pdf_jpx_bits(b,inout r,1);
+      if more < 0 { return false; }
+      if more == 0 { continue; }
+    }
+    let passes: i64 = pdf_jpx_passes(b,inout r);
+    if passes < 1 || passes > 835-prior { return false; }
+    let mut bits: i64 = meta[at+3];
+    if bits < 3 || bits > 30 { return false; }
+    for j in 0..28
+      invariant 3 <= bits && bits <= 30
+    {
+      let more: i64 = pdf_jpx_bits(b,inout r,1);
+      if more < 0 { return false; }
+      if more == 0 { break; }
+      if bits == 30 { return false; }
+      bits = bits+1;
+    }
+    meta[at+3] = bits;
+    let mut pass: i64 = prior;
+    while pass < prior+passes
+      invariant base+count <= len(meta)/6
+      invariant prior <= pass && pass <= prior+passes && at >= 0 && at <= len(meta)-6
+      decreases prior+passes-pass
+    {
+      let stop: i64 = pdf_jpx_segment(style,pass,prior+passes);
+      if stop <= pass || stop > prior+passes { return false; }
+      let mut width: i64 = bits;
+      for j in 1..8
+        invariant 3 <= width && width <= 37
+      {
+        if stop-pass >= (1 << j) && width < 37 { width = width+1; }
+      }
+      let size: i64 = pdf_jpx_bits(b,inout r,width);
+      let last: i64 = meta[at+5];
+      let link: i64 = len(links);
+      if size < 0 || size > 1073741823 || link < 3 || link > room/16-3 || last < 0 || last > link-3 { return false; }
+      if last == 0 { meta[at+4] = link; }
+      else { links[last+2] = link; }
+      meta[at+5] = link;
+      arr_push(inout links,0);
+      arr_push(inout links,size*1024+stop);
+      arr_push(inout links,0);
+      pass = stop;
+    }
+    meta[at+1] = pass;
+  }
+  return true;
+}
+
+// Halo flags: significant, negative, visited, refined, Maxshift ROI.
+// The halo removes border cases in the significance and sign contexts.
+fn pdf_jpx_context(s: [u8], p: i64, step: i64, band: i64, causal: bool) -> i64
+  ensures -1 <= result && result <= 8
+{
+  if step < 1 || step > 1026 || p <= step || p >= len(s)-step-1 { return -1; }
+  let hor: i64 = s[p-1]%2+s[p+1]%2;
+  let below: i64 = if causal { 0 } else { s[p+step]%2 };
+  let corners: i64 = if causal { 0 } else { s[p+step-1]%2+s[p+step+1]%2 };
+  let ver: i64 = s[p-step]%2+below;
+  let d: i64 = s[p-step-1]%2+s[p-step+1]%2+corners;
+  if band == 3 {
+    let n: i64 = hor+ver;
+    if d >= 3 { return 8; }
+    if d == 2 { return if n == 0 { 6 } else { 7 }; }
+    let base: i64 = if d == 0 { 0 } else { 3 };
+    if n == 0 { return base; }
+    if n == 1 { return base+1; }
+    return base+2;
+  }
+  let h: i64 = if band == 1 { ver } else { hor };
+  let v: i64 = if band == 1 { hor } else { ver };
+  if h >= 2 { return 8; }
+  if h == 1 {
+    if v > 0 { return 7; }
+    return if d > 0 { 6 } else { 5 };
+  }
+  if v >= 2 { return 4; }
+  if v == 1 { return 3; }
+  if d >= 2 { return 2; }
+  return if d == 1 { 1 } else { 0 };
+}
+
+fn pdf_jpx_sign(a: i64, b: i64) -> i64
+  ensures -1 <= result && result <= 1
+{
+  let x: i64 = if (a & 3) == 1 { 1 } else { if (a & 3) == 3 { -1 } else { 0 } };
+  let y: i64 = if (b & 3) == 1 { 1 } else { if (b & 3) == 3 { -1 } else { 0 } };
+  if x+y > 0 { return 1; }
+  if x+y < 0 { return -1; }
+  return 0;
+}
+
+fn pdf_jpx_decision(b: [u8], raw: bool, inout bits: PdfJpxBits, inout mq: PdfMq,
+                    states: [i64], inout ctx: [u8], label: i64) -> i64
+  ensures -1 <= result && result <= 1
+{
+  if !raw { return pdf_mq_bit(b,inout mq,states,inout ctx,label); }
+  // A terminated bypass segment can discard trailing FF or FF 7F.
+  // The omitted suffix consists entirely of one bits after unstuffing.
+  if bits.p >= len(b) && (bits.left == 0 || bits.p > len(b)) {
+    if bits.left == 0 {
+      if bits.p >= len(b)+2 { return -1; }
+      bits.p = bits.p+1;
+      bits.left = 8;
+    }
+    if bits.left < 1 || bits.left > 8 { return -1; }
+    bits.left = bits.left-1;
+    return 1;
+  }
+  let bit: i64 = pdf_jpx_bits(b,inout bits,1);
+  if bit < 0 || bit > 1 { return -1; }
+  return bit;
+}
+
+fn pdf_jpx_block(b: [u8], states: [i64], w: i64, h: i64, kind: i64, planes: i64,
+                 start: i64, end: i64, style: i64, roi: i64, inout s: [u8], inout ctx: [u8], inout mag: [i64]) -> bool {
+  if w < 1 || w > 1024 || h < 1 || h > 1024 || w*h > 4096 || planes < 1 || planes > 279 || roi < 0 || roi > 255 ||
+     start < 0 || start >= end || end > 3*planes-2 || len(mag) < w*h || len(ctx) != 19 { return false; }
+  let raw: bool = (style & 1) != 0 && start >= 10 && start%3 != 0;
+  let mut bits: PdfJpxBits = PdfJpxBits { p: 0, left: 0, ff: false };
+  // A terminated segment may have no physical bytes. Its virtual tail
+  // starts at FF FF, as for an MQ stream exhausted during INITDEC.
+  let mut mq: PdfMq = PdfMq { a: 32768, c: 2147450880, ct: 1, p: 0, pad: 1 };
+  if !raw && len(b) > 0 {
+    let Some(init) = pdf_mq_start(b) else { return false; };
+    mq = init;
+  }
+  let step: i64 = w+2;
+  let size: i64 = step*(h+2);
+  if len(s) != size { return false; }
+  for round in start..end
+    invariant len(mag) >= w*h && len(s) == size
+  {
+    if stopped() || len(ctx) != 19 { return false; }
+    if round == 0 || (style & 2) != 0 {
+      for j in 0..19 { ctx[j] = 0; }
+      ctx[0] = 8;
+      ctx[17] = 6;
+      ctx[18] = 92;
+    }
+    let vertical: bool = (style & 8) != 0;
+    let plane: i64 = planes-1-(round+2)/3;
+    if plane < 0 || plane > 278 { return false; }
+    // With Maxshift, the first significant plane identifies ROI samples.
+    // Restore their original bit positions as they arrive. Even a shift
+    // of 255 needs only the normal 24-bit coefficient accumulator.
+    let raised: bool = roi > 0 && plane >= roi;
+    let bitplane: i64 = if raised { plane-roi } else { plane };
+    if bitplane < 0 { return false; }
+    let weight: i64 = if bitplane > 23 { 0 } else { 1 << bitplane };
+    if weight < 0 || weight > 8388608 { return false; }
+    let cleanup: bool = round%3 == 0;
+    for stripe in 0..((h+3)/4)
+      invariant len(mag) >= w*h && len(s) == size
+    {
+      let y: i64 = stripe*4;
+      let count: i64 = if h-y >= 4 { 4 } else { h-y };
+      if count < 1 || count > 4 || y < 0 || y > h-count { return false; }
+      for x in 0..w
+        invariant len(mag) >= w*h && len(s) == size
+      {
+        let top: i64 = (y+1)*step+x+1;
+        if top <= step || top > size-1 { return false; }
+        let mut run: bool = cleanup && count == 4;
+        let mut first: i64 = 0;
+        if run {
+          for k in 0..4 {
+            let pos: i64 = top+k*step;
+            if pos < 0 || pos >= len(s) { return false; }
+            if s[pos] != 0 || pdf_jpx_context(s,pos,step,kind,vertical && k == 3) != 0 { run = false; break; }
+          }
+          if run {
+            let any: i64 = pdf_mq_bit(b,inout mq,states,inout ctx,17);
+            if any < 0 { return false; }
+            if any == 0 { continue; }
+            let high: i64 = pdf_mq_bit(b,inout mq,states,inout ctx,18);
+            let low: i64 = pdf_mq_bit(b,inout mq,states,inout ctx,18);
+            if high < 0 || low < 0 { return false; }
+            first = high*2+low;
+          }
+        }
+        if first < 0 || first >= count { return false; }
+        for k in first..count
+          invariant len(mag) >= w*h && len(s) == size
+        {
+          let p: i64 = top+k*step;
+          let dst: i64 = (y+k)*w+x;
+          if dst < 0 || dst >= len(mag) || p <= step || p >= len(s)-step-1 { return false; }
+          let old: i64 = s[p];
+          let causal: bool = vertical && k == 3;
+          if cleanup && (old & 4) != 0 {
+            s[p] = old & 251;
+            continue;
+          }
+          if round%3 == 2 {
+            if (old & 5) != 1 { continue; }
+            let mut context: i64 = 16;
+            if (old & 8) == 0 { context = if pdf_jpx_context(s,p,step,kind,causal) == 0 { 14 } else { 15 }; }
+            let v: i64 = pdf_jpx_decision(b,raw,inout bits,inout mq,states,inout ctx,context);
+            let a: i64 = mag[dst];
+            if v < 0 || a < -33554432 || a > 33554432 { return false; }
+            s[p] = (old | 8) & 255;
+            if (old & 16) != 0 && !raised {
+              // Consume the padding through the entropy coder. Only its
+              // first bit can affect the half-unit reconstruction.
+              if plane == roi-1 && v == 0 { mag[dst] = if a > 0 { a-1 } else { a+1 }; }
+              continue;
+            }
+            if weight == 0 { return false; }
+            mag[dst] = if (v == 1) == (a > 0) { a+weight } else { a-weight };
+            continue;
+          }
+          if old%2 == 1 { continue; }
+          let label: i64 = pdf_jpx_context(s,p,step,kind,causal);
+          if label < 0 { return false; }
+          if !cleanup {
+            if label == 0 { continue; }
+            s[p] = 4;
+          }
+          if !run || k != first {
+            let v: i64 = pdf_jpx_decision(b,raw,inout bits,inout mq,states,inout ctx,label);
+            if v < 0 { return false; }
+            if v == 0 { continue; }
+          }
+          let hor: i64 = pdf_jpx_sign(s[p-1],s[p+1]);
+          let below: i64 = if causal { 0 } else { s[p+step] };
+          let ver: i64 = pdf_jpx_sign(s[p-step],below);
+          let flip: bool = hor < 0 || (hor == 0 && ver < 0);
+          let mut sign: i64 = if ver == 0 { 9 } else { 10 };
+          if hor != 0 { sign = 12+hor*ver; }
+          let bit: i64 = pdf_jpx_decision(b,raw,inout bits,inout mq,states,inout ctx,sign);
+          if bit < 0 { return false; }
+          let neg: bool = (bit == 1) != (!raw && flip);
+          if weight == 0 { return false; }
+          let flag: i64 = if raised { 16 } else { 0 };
+          let mark: i64 = if neg { flag+3 } else { flag+1 };
+          s[p] = if cleanup { mark } else { mark+4 };
+          mag[dst] = if neg { 0-3*weight } else { 3*weight };
+        }
+      }
+    }
+    if cleanup && (style & 32) != 0 {
+      for j in 0..4 {
+        let symbol: i64 = pdf_mq_bit(b,inout mq,states,inout ctx,18);
+        if symbol != 1-j%2 { return false; }
+      }
+    }
+  }
+  // Predictable termination (ERTERM) uses the normal decoder, with
+  // at most two trailing bytes left after the final renormalization.
+  if (style & 16) != 0 && !raw && mq.p < len(b)-3 { return false; }
+  return true;
+}
+
+// Coefficients are placed directly at their even/odd synthesis positions.
+// Lossy coefficients retain 16 fractional bits up to 10 bpc, then 12.
+// Reversible 8-bit scans use signed 16-bit coefficients. Keep 32 bits
+// when irreversible transforms need another 12 fractional bits, or
+// the source itself has a higher bit depth.
+fn pdf_jpx_read(compact: bool, plane: [u8], i: i64) -> i64
+  ensures -2147483648 <= result && result <= 2147483647
+{
+  if compact {
+    if i < 0 || i >= len(plane)/2 { return 0; }
+    let short: i64 = load_le(plane,2*i,2) & 65535;
+    return if short >= 32768 { short-65536 } else { short };
+  }
+  if i < 0 || i >= len(plane)/4 { return 0; }
+  let v: i64 = load_le(plane,4*i,4) & 4294967295;
+  return if v >= 2147483648 { v-4294967296 } else { v };
+}
+
+fn pdf_jpx_write(compact: bool, inout plane: [u8], i: i64, v: i64) -> bool
+  ensures len(plane) == len(old(plane))
+{
+  if compact {
+    if i < 0 || i >= len(plane)/2 || v < -32768 || v > 32767 { return false; }
+    store_le(inout plane,2*i,v & 65535,2);
+    return true;
+  }
+  if i < 0 || i >= len(plane)/4 || v < -2147483648 || v > 2147483647 { return false; }
+  store_le(inout plane,4*i,v & 4294967295,4);
+  return true;
+}
+
+fn pdf_jpx_scatter(compact: bool, inout plane: [u8], mag: [i64], base: i64, dx: i64, dy: i64,
+                   w: i64, h: i64, band: PdfJpxBand) -> bool {
+  let byte_count: i64 = len(plane);
+  let n: i64 = if compact { byte_count/2 } else { byte_count/4 };
+  if base < 0 || base >= n || dx < 1 || dx > PDF_ARRAY_MAX || dy < 1 || dy > PDF_ARRAY_MAX ||
+     w < 1 || w > 1024 || h < 1 || h > 1024 || w*h > 4096 || w*h > len(mag) ||
+     band.scale < 1 || band.scale > 34359738368 { return false; }
+  for y in 0..h
+    invariant len(plane) == byte_count
+  {
+    for x in 0..w
+      invariant len(plane) == byte_count
+    {
+      let pos: i64 = base+y*dy+x*dx;
+      let i: i64 = y*w+x;
+      if pos < 0 || pos >= n || i < 0 || i >= len(mag) { return false; }
+      let v: i64 = mag[i];
+      if v < -33554432 || v > 33554432 { return false; }
+      if !pdf_jpx_write(compact,inout plane,pos,if band.lossless { v/2 } else { v*band.scale/2 }) { return false; }
+    }
+  }
+  return true;
+}
+
+struct PdfJpxSpec {
+  w: i64, h: i64, x: i64, y: i64, colors: i64, bits: i64, levels: i64,
+  lossless: bool, mct: bool, order: i64, markers: i64, layers: i64,
+  space: i64, channels: i64, alpha: i64, reversible: i64
+}
+
+struct PdfJpxCoding {
+  levels: i64, bx: i64, by: i64, lossless: bool, precinct: i64, style: i64, roi: i64, quant: i64
+}
+
+// Tile defaults override component defaults in the main header.
+// Keep the quantization segment boundary until the effective COC is known.
+fn pdf_jpx_coding(b: [u8], settings: [i64], base: i64, c: i64) -> Option<PdfJpxCoding> {
+  if base < 18 || base > len(settings)-18 || c < 0 || c > 3 { return None; }
+  let mut cod: i64 = settings[base+1+c];
+  if cod < 0 { cod = settings[base]; }
+  if cod < 0 { cod = settings[1+c]; }
+  if cod < 0 { cod = settings[0]; }
+  if cod < 0 || cod > len(b)-10 { return None; }
+  let coc: bool = cod == settings[base+1+c] || cod == settings[1+c];
+  let p: i64 = if coc { cod+1 } else { cod+5 };
+  if p < 0 || p > len(b)-5 || b[p] > 16 || b[p+1]+b[p+2] > 8 || b[p+3] > 63 || b[p+4] > 1 { return None; }
+  let mut q: i64 = settings[base+6+c];
+  if q < 0 { q = settings[base+5]; }
+  if q < 0 { q = settings[6+c]; }
+  if q < 0 { q = settings[5]; }
+  let qcc: bool = q == settings[base+6+c] || q == settings[6+c];
+  let back: i64 = if qcc { 3 } else { 2 };
+  if q < back || q >= len(b) { return None; }
+  let size: i64 = load_be(b,q-back,2);
+  let mode: i64 = b[q]%32;
+  let bands: i64 = 3*b[p]+1;
+  let bytes: i64 = if mode == 0 { bands } else { if mode == 1 { 2 } else { 2*bands } };
+  if mode > 2 || size < back+1+bytes || (qcc && size != back+1+bytes) || q > len(b)-1-bytes { return None; }
+  let mut roi: i64 = settings[base+10+c];
+  if roi < 0 { roi = settings[10+c]; }
+  if roi < 0 { roi = 0; }
+  let precinct: i64 = if b[cod]%2 == 1 { p+5 } else { -1 };
+  return Some(PdfJpxCoding { levels: b[p], bx: 4 << b[p+1], by: 4 << b[p+2], lossless: b[p+4] == 1,
+                            precinct: precinct, style: b[p+3], roi: roi, quant: q });
+}
+
+// A component rectangle is measured on its sampling lattice. All subband
+// and codeblock boundaries remain anchored at the reference grid origin.
+struct PdfJpxComponent { x: i64, y: i64, end_x: i64, end_y: i64, sx: i64, sy: i64 }
+
+fn pdf_jpx_component(b: [u8], spec: PdfJpxSpec, c: i64) -> Option<PdfJpxComponent> {
+  if c < 0 || c > 3 || len(b) < 45+3*c || spec.x < 0 || spec.x > 32768 ||
+     spec.y < 0 || spec.y > 32768 || spec.w < 1 || spec.w > 32768-spec.x ||
+     spec.h < 1 || spec.h > 32768-spec.y { return None; }
+  let sx: i64 = b[43+3*c];
+  let sy: i64 = b[44+3*c];
+  if sx == 0 || sy == 0 { return None; }
+  return Some(PdfJpxComponent {
+    x: (spec.x+sx-1)/sx, y: (spec.y+sy-1)/sy,
+    end_x: (spec.x+spec.w+sx-1)/sx, end_y: (spec.y+spec.h+sy-1)/sy, sx: sx, sy: sy
+  });
+}
+
+fn pdf_jpx_grid(b: [u8], spec: PdfJpxCoding, comp: PdfJpxComponent, r: i64, first: i64) -> Option<PdfJpxGrid> {
+  if r < 0 || r > spec.levels || spec.levels > 16 || comp.x < 0 || comp.x > comp.end_x ||
+     comp.y < 0 || comp.y > comp.end_y || comp.end_x > 32768 || comp.end_y > 32768 ||
+     comp.sx < 1 || comp.sx > 255 || comp.sy < 1 || comp.sy > 255 { return None; }
+  let stride: i64 = 1 << (spec.levels-r);
+  if stride < 1 || stride > 65536 { return None; }
+  let mut pp: i64 = 255;
+  if spec.precinct >= 0 {
+    if spec.precinct >= len(b)-r { return None; }
+    pp = b[spec.precinct+r];
+  }
+  let pw: i64 = 1 << (pp%16);
+  let ph: i64 = 1 << (pp/16);
+  if pw < 1 || ph < 1 || pw > 32768 || ph > 32768 || (r > 0 && (pw == 1 || ph == 1)) { return None; }
+  let x: i64 = (comp.x+stride-1)/stride;
+  let y: i64 = (comp.y+stride-1)/stride;
+  let end_x: i64 = (comp.end_x+stride-1)/stride;
+  let end_y: i64 = (comp.end_y+stride-1)/stride;
+  let cols: i64 = if x == end_x { 0 } else { (end_x+pw-1)/pw-x/pw };
+  let rows: i64 = if y == end_y { 0 } else { (end_y+ph-1)/ph-y/ph };
+  if cols < 0 || cols > 32768 || rows < 0 || rows > 32768 { return None; }
+  let bands: i64 = if r == 0 { 1 } else { 3 };
+  return Some(PdfJpxGrid { first: first, bands: bands, cols: cols,
+    count: cols*rows, style: spec.style, px: x/pw, py: y/ph, pw: pw, ph: ph, sx: stride*comp.sx, sy: stride*comp.sy });
+}
+
+// Plane offset of a subband's first sample. The products of component
+// sizes stay here, apart from the long quantization path of the band.
+fn pdf_jpx_band_origin(channel: i64, w: i64, h: i64, hx: i64, hy: i64, x: i64, y: i64) -> i64 {
+  if channel < 0 || channel > 3 || w < 1 || w > 32768 || h < 1 || h > 32768 || hx < 0 || hx > 65536 ||
+     hy < 0 || hy > 65536 || x < 0 || x > 32768 || y < 0 || y > 32768 { return 0; }
+  return channel*w*h+(hy-y)*w+hx-x;
+}
+
+fn pdf_jpx_band(b: [u8], spec: PdfJpxSpec, comp: PdfJpxComponent, grid: PdfJpxGrid,
+                r: i64, kind: i64, coding: PdfJpxCoding, channel: i64) -> Option<PdfJpxBand> {
+  let quant: i64 = coding.quant;
+  let levels: i64 = coding.levels;
+  if levels < 0 || levels > 16 || r < 0 || r > levels || kind < 0 || kind > 3 ||
+     spec.w < 1 || spec.w > 32768 || spec.h < 1 || spec.h > 32768 || spec.bits < 1 || spec.bits > 16 ||
+     coding.bx < 4 || coding.bx > 1024 || coding.by < 4 || coding.by > 1024 || quant < 0 || quant > len(b)-2 ||
+     channel < 0 || channel > 3 || comp.x < 0 || comp.x > comp.end_x || comp.end_x > 32768 ||
+     comp.y < 0 || comp.y > comp.end_y || comp.end_y > 32768 { return None; }
+  let stride: i64 = 1 << (levels-r);
+  if stride < 1 || stride > 65536 { return None; }
+  // Select instead of multiplying by the level divisor and the band's
+  // high-pass bits, so every offset below stays linear in stride.
+  let step: i64 = if r == 0 { stride } else { 2*stride };
+  let hx: i64 = if kind == 1 || kind == 3 { stride } else { 0 };
+  let hy: i64 = if kind >= 2 { stride } else { 0 };
+  let pw: i64 = if r == 0 { grid.pw } else { grid.pw/2 };
+  let ph: i64 = if r == 0 { grid.ph } else { grid.ph/2 };
+  let bx: i64 = if pw < coding.bx { pw } else { coding.bx };
+  let by: i64 = if ph < coding.by { ph } else { coding.by };
+  let index: i64 = if r == 0 { 0 } else { 3*(r-1)+kind };
+  let mode: i64 = b[quant]%32;
+  let guard: i64 = b[quant]/32;
+  if mode > 2 || (coding.lossless && mode != 0) || index < 0 || index > 48 { return None; }
+  let mut at: i64 = quant+1;
+  if mode == 0 { at = at+index; }
+  if mode == 2 { at = at+2*index; }
+  if at >= len(b) || (mode != 0 && at >= len(b)-1) { return None; }
+  let mut exponent: i64 = b[at]/8;
+  let mut scale: i64 = 1;
+  if !coding.lossless {
+    if mode == 1 && r > 0 { exponent = exponent-r+1; }
+    let gain: i64 = kind%2+kind/2;
+    let shift: i64 = spec.bits+gain-exponent;
+    if shift < -16 || shift > 18 { return None; }
+    let mantissa: i64 = if mode == 0 { 0 } else { load_be(b,at,2)%2048 };
+    if mantissa < 0 || mantissa > 2047 { return None; }
+    scale = if spec.bits <= 10 { 65536+32*mantissa } else { 4096+2*mantissa };
+    if shift >= 0 { scale = scale << shift; }
+    else { scale = scale >> (0-shift); }
+  }
+  let planes: i64 = guard+exponent-1;
+  if planes < 0 || planes > 24 || scale < 1 || scale > 34359738368 { return None; }
+  if coding.roi < 0 || coding.roi > 255 { return None; }
+  return Some(PdfJpxBand {
+    kind: kind,
+    x0: (comp.x+step-1-hx)/step, y0: (comp.y+step-1-hy)/step,
+    x1: (comp.end_x+step-1-hx)/step, y1: (comp.end_y+step-1-hy)/step,
+    bx: bx, by: by, dx: step, dy: step*spec.w,
+    origin: pdf_jpx_band_origin(channel,spec.w,spec.h,hx,hy,comp.x,comp.y),
+    planes: planes+coding.roi, scale: scale, lossless: coding.lossless, style: coding.style, roi: coding.roi
+  });
+}
+
+// Clip the precinct against the subband before enumerating its blocks.
+// The first block on a tile edge can start in the middle of a block cell.
+fn pdf_jpx_region(grid: PdfJpxGrid, band: PdfJpxBand, id: i64, p: i64, base: i64) -> Option<PdfJpxRegion> {
+  if grid.cols < 1 || grid.cols > 32768 || p < 0 || p >= grid.count || p > 1048576 ||
+     grid.px < 0 || grid.px > 32768 || grid.py < 0 || grid.py > 32768 ||
+     grid.pw < 1 || grid.pw > 32768 || grid.ph < 1 || grid.ph > 32768 ||
+     band.bx < 1 || band.bx > 1024 || band.by < 1 || band.by > 1024 ||
+     band.x0 < 0 || band.x0 > band.x1 || band.x1 > 32768 ||
+     band.y0 < 0 || band.y0 > band.y1 || band.y1 > 32768 { return None; }
+  let divisor: i64 = if grid.bands == 1 { 1 } else { 2 };
+  let pw: i64 = grid.pw/divisor;
+  let ph: i64 = grid.ph/divisor;
+  let px: i64 = (grid.px+p%grid.cols)*pw;
+  let py: i64 = (grid.py+p/grid.cols)*ph;
+  let x: i64 = if px > band.x0 { px } else { band.x0 };
+  let y: i64 = if py > band.y0 { py } else { band.y0 };
+  let end_x: i64 = if px+pw < band.x1 { px+pw } else { band.x1 };
+  let end_y: i64 = if py+ph < band.y1 { py+ph } else { band.y1 };
+  let cols: i64 = if x >= end_x { 0 } else { (end_x+band.bx-1)/band.bx-x/band.bx };
+  let rows: i64 = if y >= end_y { 0 } else { (end_y+band.by-1)/band.by-y/band.by };
+  return Some(PdfJpxRegion { band: id, base: base, cols: cols, rows: rows,
+    x: x, y: y, end_x: end_x, end_y: end_y });
+}
+
+// Position progressions merge the component/resolution grids in reference
+// coordinates. Each grid's first row and column start at the tile edge.
+fn pdf_jpx_key(grid: PdfJpxGrid, order: i64, colors: i64, id: i64, p: i64) -> i64 {
+  if id < 0 || id >= 68 || colors < 1 || colors > 4 || grid.cols < 1 || grid.cols > 32768 ||
+     p < 0 || p > 1048576 || grid.px < 0 || grid.px > 32768 || grid.py < 0 || grid.py > 32768 ||
+     grid.pw < 1 || grid.pw > 32768 || grid.ph < 1 || grid.ph > 32768 ||
+     grid.sx < 1 || grid.sx > 16777216 || grid.sy < 1 || grid.sy > 16777216 { return -1; }
+  let col: i64 = p%grid.cols;
+  let row: i64 = p/grid.cols;
+  if row > 32768 { return -1; }
+  let x: i64 = if col == 0 { 0 } else { (grid.px+col)*grid.pw*grid.sx };
+  let y: i64 = if row == 0 { 0 } else { (grid.py+row)*grid.ph*grid.sy };
+  if x < 0 || x > 32768 || y < 0 || y > 32768 { return -1; }
+  let pos: i64 = y*32769+x;
+  let res: i64 = id/colors;
+  let c: i64 = id%colors;
+  if order == 2 { return (res*1073807361+pos)*4+c; }
+  if order == 3 { return (pos*4+c)*68+res; }
+  return (c*1073807361+pos)*68+res;
+}
+
+// Part records link SOTs of one tile in codestream order. The two
+// cursors advance independently when PPM or PPT supplies the headers.
+struct PdfJpxCursor { part: i64, body: i64, head: i64, change: bool, left: i64 }
+struct PdfJpxRange { r0: i64, c0: i64, layers: i64, r1: i64, c1: i64, order: i64 }
+
+fn pdf_jpx_advance(parts: [i64], inout cur: PdfJpxCursor) -> bool {
+  for j in 0..257 {
+    let i: i64 = cur.part;
+    if i < 0 || i > len(parts)-7 || cur.body > parts[i+2] || cur.head > parts[i+4] { return false; }
+    if cur.head >= 0 && cur.head < parts[i+4] { return true; }
+    if cur.head < 0 && cur.body < parts[i+2] { return true; }
+    if cur.body != parts[i+2] { return false; }
+    let next: i64 = parts[i];
+    cur.part = next;
+    if next == -1 { return true; }
+    if next <= i || next > len(parts)-7 { return false; }
+    cur.body = parts[next+1];
+    cur.head = parts[next+3];
+    if parts[next+5] < parts[next+6] { cur.change = true; }
+  }
+  return false;
+}
+
+fn pdf_jpx_unpack(headers: [u8], at: i64, end: i64, markers: i64, layer: i64, regions: Vec<PdfJpxRegion>,
+                  first: i64, count: i64, style: i64, inout meta: [i64], inout trees: [i64], inout path: [i64],
+                  inout links: [i64], room: i64) -> i64 ! alloc {
+  if at < 0 || at >= end || end > len(headers) || count < 1 || count > 3 ||
+     first < 0 || first > len(regions)-count { return -1; }
+  let b: ref [u8] = subview(headers,at,end);
+  let mut r: PdfJpxBits = PdfJpxBits { p: 0, left: 0, ff: false };
+  let present: i64 = pdf_jpx_bits(b,inout r,1);
+  if present < 0 { return -1; }
+  if present == 1 {
+    for j in 0..count {
+      let part: ref PdfJpxRegion = vec_get::<PdfJpxRegion>(regions,first+j);
+      if part.cols == 0 || part.rows == 0 { continue; }
+      if !pdf_jpx_header(b,inout r,part.cols,part.rows,inout meta,part.base,layer,inout trees,inout path,
+                         style,inout links,room) { return -1; }
+    }
+  }
+  let mut p: i64 = r.p;
+  if p <= 0 || p > len(b) { return -1; }
+  if r.ff && r.left == 0 {
+    if p >= len(b) || b[p] != 0 { return -1; }
+    p = p+1;
+  }
+  if (markers & 4) != 0 {
+    if p > len(b)-2 || load_be(b,p,2) != 65426 { return -1; }
+    p = p+2;
+  }
+  if p > end-at { return -1; }
+  return at+p;
+}
+
+fn pdf_jpx_packet(b: [u8], packed: [u8], parts: [i64], inout cur: PdfJpxCursor,
+                  markers: i64, layer: i64, regions: Vec<PdfJpxRegion>, grid: PdfJpxGrid, pos: i64,
+                  inout done: [i64], inout meta: [i64], inout trees: [i64], inout path: [i64],
+                  inout links: [i64], room: i64) -> bool ! alloc {
+  if grid.first < 0 || grid.first > len(regions) || grid.bands < 1 || grid.bands > 3 ||
+     pos < 0 || pos >= grid.count || pos >= 1048576 || layer < 0 || layer >= 65535 || stopped() { return false; }
+  let first: i64 = grid.first+pos*grid.bands;
+  if first < 0 || first >= len(done) { return false; }
+  if done[first] > layer { return true; }
+  if done[first] != layer || cur.left < 1 || cur.left > PDF_ARRAY_MAX { return false; }
+  let i: i64 = cur.part;
+  if i < 0 || i > len(parts)-7 { return false; }
+  let end: i64 = parts[i+2];
+  let mut p: i64 = cur.body;
+  if p < 0 || p > end || end > len(b) { return false; }
+  if (markers & 2) != 0 {
+    if p > end-6 || load_be(b,p,2) != 65425 || load_be(b,p+2,2) != 4 { return false; }
+    p = p+6;
+  }
+  let start: i64 = len(links);
+  if cur.head >= 0 {
+    let head: i64 = pdf_jpx_unpack(packed,cur.head,parts[i+4],markers,layer,regions,first,grid.bands,grid.style,
+                                   inout meta,inout trees,inout path,inout links,room);
+    if head < 0 { return false; }
+    cur.head = head;
+  } else {
+    let body: i64 = pdf_jpx_unpack(b,p,end,markers,layer,regions,first,grid.bands,grid.style,
+                                   inout meta,inout trees,inout path,inout links,room);
+    if body < p || body > end { return false; }
+    p = body;
+  }
+  let mut link: i64 = start;
+  if link > len(links) { return false; }
+  while link < len(links)
+    invariant 0 <= link && link <= len(links) && 0 <= p && p <= end
+    decreases len(links)-link
+  {
+    if link > len(links)-3 || (link%768 == 0 && stopped()) { return false; }
+    let size: i64 = links[link+1]/1024;
+    if size < 0 || size > end-p { return false; }
+    links[link] = p;
+    p = p+size;
+    link = link+3;
+  }
+  done[first] = layer+1;
+  cur.body = p;
+  cur.left = cur.left-1;
+  return pdf_jpx_advance(parts,inout cur);
+}
+
+// Every progression traverses the precincts of a single grid in raster
+// order. Even when a part cuts a layer short, the last precinct gives
+// the number of layers already received by the entire grid.
+fn pdf_jpx_completed(grid: PdfJpxGrid, done: [i64]) -> i64 {
+  if grid.count < 1 || grid.count > 1048576 || grid.first < 0 || grid.first >= len(done) ||
+     grid.bands < 1 || grid.bands > 3 { return -1; }
+  let last: i64 = grid.first+(grid.count-1)*grid.bands;
+  if last < 0 || last >= len(done) { return -1; }
+  return done[last];
+}
+
+fn pdf_jpx_progress(b: [u8], packed: [u8], parts: [i64], inout cur: PdfJpxCursor,
+                    spec: PdfJpxSpec, span: PdfJpxRange, grids: Vec<PdfJpxGrid>, regions: Vec<PdfJpxRegion>,
+                    inout done: [i64], inout meta: [i64], inout trees: [i64], inout path: [i64],
+                    inout links: [i64], room: i64) -> bool ! alloc {
+  let colors: i64 = spec.colors;
+  let n: i64 = len(grids);
+  if colors < 1 || colors > 4 || n < 1 || n > 68 || n%colors != 0 || span.order < 0 || span.order > 4 ||
+     span.r0 < 0 || span.r0 >= span.r1 || span.r1 > 33 || span.c0 < 0 || span.c0 >= span.c1 ||
+     span.c1 > colors || span.layers < 1 || span.layers > spec.layers || span.layers > 65535 { return false; }
+  if span.order <= 1 {
+    let width: i64 = if span.order == 0 { n } else { colors };
+    for group in 0..(n/width) {
+      let mut begin: i64 = span.layers;
+      for j in 0..width
+        invariant 0 <= begin && begin <= span.layers
+      {
+        let id: i64 = group*width+j;
+        if id < 0 || id >= n { return false; }
+        if id/colors < span.r0 || id/colors >= span.r1 || id%colors < span.c0 || id%colors >= span.c1 { continue; }
+        let grid: ref PdfJpxGrid = vec_get::<PdfJpxGrid>(grids,id);
+        if grid.count == 0 { continue; }
+        let completed: i64 = pdf_jpx_completed(grid,done);
+        if completed < 0 { return false; }
+        if completed < begin { begin = completed; }
+      }
+      for layer in begin..span.layers {
+        if stopped() { return false; }
+        for j in 0..width {
+          let id: i64 = group*width+j;
+          if id < 0 || id >= n { return false; }
+          if id/colors < span.r0 || id/colors >= span.r1 || id%colors < span.c0 || id%colors >= span.c1 { continue; }
+          let grid: ref PdfJpxGrid = vec_get::<PdfJpxGrid>(grids,id);
+          if grid.count < 0 || grid.count > 1048576 { return false; }
+          if grid.count == 0 || pdf_jpx_completed(grid,done) > layer { continue; }
+          for k in 0..grid.count {
+            if !pdf_jpx_packet(b,packed,parts,inout cur,spec.markers,layer,regions,grid,k,
+                               inout done,inout meta,inout trees,inout path,inout links,room) { return false; }
+            if cur.change { return true; }
+          }
+        }
+      }
+    }
+    return true;
+  }
+  let mut cursor: [i64] = alloc(n,0);
+  let mut keys: [i64] = alloc(n,-1);
+  let mut total: i64 = 0;
+  for j in 0..n
+    invariant len(keys) == n && 0 <= total && total <= 1048576
+  {
+    if j/colors < span.r0 || j/colors >= span.r1 || j%colors < span.c0 || j%colors >= span.c1 { continue; }
+    let grid: ref PdfJpxGrid = vec_get::<PdfJpxGrid>(grids,j);
+    if grid.count < 0 || grid.count > 1048576-total { return false; }
+    if grid.count == 0 || pdf_jpx_completed(grid,done) >= span.layers { continue; }
+    total = total+grid.count;
+    if grid.count > 0 { keys[j] = pdf_jpx_key(grid,span.order,colors,j,0); }
+  }
+  for k in 0..total
+    invariant len(keys) == n && len(cursor) == n
+  {
+    if k%256 == 0 && stopped() { return false; }
+    let mut id: i64 = -1;
+    for j in 0..n
+      invariant -1 <= id && id < n
+    {
+      if keys[j] >= 0 && (id < 0 || keys[j] < keys[id]) { id = j; }
+    }
+    if id < 0 || id >= n { return false; }
+    let grid: ref PdfJpxGrid = vec_get::<PdfJpxGrid>(grids,id);
+    let pos: i64 = cursor[id];
+    if pos < 0 || pos >= grid.count || pos >= total || grid.first < 0 || grid.first >= len(done) ||
+       grid.bands < 1 || grid.bands > 3 { return false; }
+    let first: i64 = grid.first+pos*grid.bands;
+    if first < 0 || first >= len(done) || done[first] < 0 || done[first] > 65535 { return false; }
+    let begin: i64 = if done[first] < span.layers { done[first] } else { span.layers };
+    for layer in begin..span.layers {
+      if !pdf_jpx_packet(b,packed,parts,inout cur,spec.markers,layer,regions,grid,pos,
+                         inout done,inout meta,inout trees,inout path,inout links,room) { return false; }
+      if cur.change { return true; }
+    }
+    cursor[id] = pos+1;
+    keys[id] = if pos+1 == grid.count { -1 } else { pdf_jpx_key(grid,span.order,colors,id,pos+1) };
+  }
+  return true;
+}
+
+fn pdf_jpx_packets(b: [u8], at: i64, spec: PdfJpxSpec, parts: [i64], packed: [u8], poc: [i64],
+                   grids: Vec<PdfJpxGrid>, regions: Vec<PdfJpxRegion>, total: i64,
+                   inout meta: [i64], inout links: [i64], room: i64) -> bool ! alloc {
+  if at < 0 || at > len(parts)-7 || spec.layers < 1 || spec.layers > 65535 ||
+     spec.levels < 0 || spec.levels > 16 || total < 1 || total > 1048576 ||
+     total*spec.layers > len(b) || len(meta) > 6291456 || len(regions) > 3145728 { return false; }
+  let mut trees: [i64] = alloc(len(meta),0);
+  let mut path: [i64] = alloc(16,0);
+  let mut done: [i64] = alloc(len(regions),0);
+  let mut cur: PdfJpxCursor = PdfJpxCursor { part: at, body: parts[at+1], head: parts[at+3],
+                                            change: false, left: total*spec.layers };
+  if !pdf_jpx_advance(parts,inout cur) { return false; }
+  for j in 0..256 {
+    let i: i64 = cur.part;
+    if i < 0 || i > len(parts)-7 { return false; }
+    cur.change = false;
+    let start: i64 = parts[i+5];
+    let end: i64 = parts[i+6];
+    if start < 0 || start > end || end > len(poc) { return false; }
+    let count: i64 = if start == end { 1 } else { end-start };
+    for k in 0..count {
+      if stopped() { return false; }
+      let mut span: PdfJpxRange = PdfJpxRange { r0: 0, c0: 0, layers: spec.layers,
+                                                r1: spec.levels+1, c1: spec.colors, order: spec.order };
+      if start < end {
+        if start+k >= len(poc) { return false; }
+        let p: i64 = poc[start+k];
+        if p < 0 || p > len(b)-7 { return false; }
+        // LYEpoc, REpoc and CEpoc may exceed the coded extent, and CEpoc 0
+        // means 256. Clip them to the tile and skip ranges left empty.
+        let layers: i64 = load_be(b,p+2,2);
+        let r1: i64 = b[p+4];
+        let c1: i64 = if b[p+5] == 0 { 256 } else { b[p+5] };
+        span.r0 = b[p];
+        span.c0 = b[p+1];
+        span.layers = if layers < spec.layers { layers } else { spec.layers };
+        span.r1 = if r1 < spec.levels+1 { r1 } else { spec.levels+1 };
+        span.c1 = if c1 < spec.colors { c1 } else { spec.colors };
+        span.order = b[p+6];
+        if span.layers < 1 || span.r0 >= span.r1 || span.c0 >= span.c1 { continue; }
+      }
+      if !pdf_jpx_progress(b,packed,parts,inout cur,spec,span,grids,regions,inout done,
+                           inout meta,inout trees,inout path,inout links,room) { return false; }
+      if cur.left == 0 { return cur.part == -1; }
+      if cur.change { break; }
+    }
+    if !cur.change { return cur.part == -1 && cur.left == 0; }
+  }
+  return false;
+}
+
+fn pdf_jpx_contributions(b: [u8], links: [i64], first: i64, room: i64, states: [i64],
+                         w: i64, h: i64, band: PdfJpxBand, planes: i64, passes: i64, inout mag: [i64]) -> bool ! alloc {
+  if first < 3 || first > len(links)-3 || room < 0 || room > PDF_ARRAY_MAX ||
+     w < 1 || w > 1024 || h < 1 || h > 1024 || w*h > 4096 || len(mag) < w*h ||
+     passes < 1 || passes > 835 { return false; }
+  let mut ctx: [u8] = alloc(19,0);
+  let size: i64 = (w+2)*(h+2);
+  let mut s: [u8] = alloc(size,0);
+  for j in 0..(w*h) { mag[j] = 0; }
+  let mut link: i64 = first;
+  let mut pass: i64 = 0;
+  while pass < passes
+    invariant 0 <= pass && pass <= passes
+    decreases passes-pass
+  {
+    let stop: i64 = pdf_jpx_segment(band.style,pass,passes);
+    if stop <= pass || stop > passes || link < 3 || link > len(links)-3 || stopped() { return false; }
+    let at: i64 = links[link];
+    let n: i64 = links[link+1]/1024;
+    if at < 0 || at > len(b) || n < 0 || n > len(b)-at { return false; }
+    if links[link+1]%1024 == stop {
+      let data: ref [u8] = subview(b,at,at+n);
+      if !pdf_jpx_block(data,states,w,h,band.kind,planes,pass,stop,band.style,band.roi,inout s,inout ctx,inout mag) { return false; }
+      link = links[link+2];
+    } else {
+      // Only a segment crossing layer boundaries requires assembly.
+      let mut joined: [u8] = alloc(0,0);
+      let mut prior: i64 = pass;
+      while prior < stop
+        invariant pass <= prior && prior <= stop && len(joined) <= room/2
+        decreases stop-prior
+      {
+        if link < 3 || link > len(links)-3 { return false; }
+        let start: i64 = links[link];
+        let count: i64 = links[link+1]/1024;
+        let end: i64 = links[link+1]%1024;
+        if end <= prior || end > stop || start < 0 || start > len(b) || count < 0 ||
+           count > len(b)-start || count > room/2-len(joined) { return false; }
+        let mut p: i64 = start;
+        while p < start+count
+          invariant start <= p && p <= start+count && len(joined) <= room/2-(start+count-p)
+          decreases start+count-p
+        {
+          if stopped() { return false; }
+          let amount: i64 = if start+count-p > 65536 { 65536 } else { start+count-p };
+          let chunk: ref [u8] = subview(b,p,p+amount);
+          if len(chunk) != amount { return false; }
+          arr_append(inout joined,chunk,0,amount);
+          p = p+amount;
+        }
+        link = links[link+2];
+        prior = end;
+      }
+      if !pdf_jpx_block(joined,states,w,h,band.kind,planes,pass,stop,band.style,band.roi,inout s,inout ctx,inout mag) { return false; }
+    }
+    pass = stop;
+  }
+  return link == 0;
+}
+
+fn pdf_jpx_decode_region(b: [u8], part: PdfJpxRegion, band: PdfJpxBand, meta: [i64], links: [i64],
+                         room: i64, states: [i64], compact: bool, inout plane: [u8], inout mag: [i64]) -> bool ! alloc {
+  let bx: i64 = band.bx;
+  let by: i64 = band.by;
+  if part.cols == 0 || part.rows == 0 { return true; }
+  if part.cols < 1 || part.cols > 32768 || part.rows < 1 || part.rows > 32768 ||
+     part.x < 0 || part.x >= part.end_x || part.end_x > 32768 ||
+     part.y < 0 || part.y >= part.end_y || part.end_y > 32768 ||
+     part.base < 0 || part.base > len(meta)/6-part.cols*part.rows ||
+     bx < 1 || bx > 1024 || by < 1 || by > 1024 || band.dx < 1 || band.dx > 131072 ||
+     band.dy < 1 || band.dy > 4294967296 || band.planes < 0 || band.planes > 279 ||
+     band.origin < -1099511627776 || band.origin > 1099511627776 { return false; }
+  let count: i64 = part.cols*part.rows;
+  if count > 1048576 { return false; }
+  for i in 0..count
+    invariant part.base+count <= len(meta)/6
+  {
+    let m: i64 = 6*(part.base+i);
+    if m < 0 || m > len(meta)-6 || (i%256 == 0 && stopped()) { return false; }
+    if meta[m+1] == 0 { continue; }
+    let zero: i64 = meta[m+2];
+    if zero < 0 || zero >= band.planes { return false; }
+    let x0: i64 = (part.x/bx+i%part.cols)*bx;
+    let y0: i64 = (part.y/by+i/part.cols)*by;
+    let x: i64 = if x0 < part.x { part.x } else { x0 };
+    let y: i64 = if y0 < part.y { part.y } else { y0 };
+    if x < 0 || x >= part.end_x || y < 0 || y >= part.end_y { return false; }
+    let w: i64 = if x0+bx < part.end_x { x0+bx-x } else { part.end_x-x };
+    let h: i64 = if y0+by < part.end_y { y0+by-y } else { part.end_y-y };
+    if !pdf_jpx_contributions(b,links,meta[m+4],room,states,w,h,band,band.planes-zero,
+                              meta[m+1],inout mag) { return false; }
+    let base: i64 = band.origin+y*band.dy+x*band.dx;
+    if !pdf_jpx_scatter(compact,inout plane,mag,base,band.dx,band.dy,w,h,band) { return false; }
+  }
+  return true;
+}
+
+// Inverse 5/3 and 9/7 lifting with symmetric extension. A positive bias
+// makes the reversible divisions floor correctly for negative coefficients.
+fn pdf_jpx_lift(v: i64, factor: i64) -> i64
+  requires -4294967296 <= v && v <= 4294967296 && -1600000000 <= factor && factor <= 1600000000
+  ensures -7000000000 <= result && result <= 7000000000
+{
+  let product: i64 = v*factor;
+  if product < 0 { return 0-((500000000-product)/1000000000); }
+  return (product+500000000)/1000000000;
+}
+
+fn pdf_jpx_line(compact: bool, inout plane: [u8], base: i64, step: i64, count: i64,
+                reversible: bool, phase: i64) -> bool {
+  let byte_count: i64 = len(plane);
+  let n: i64 = if compact { byte_count/2 } else { byte_count/4 };
+  if count < 1 || count > 32768 || base < 0 || base >= n || step < 1 || phase < 0 || phase > 1 ||
+     step > 4294967296 || base+(count-1)*step >= n { return false; }
+  if count == 1 {
+    if phase == 0 { return true; }
+    let v: i64 = pdf_jpx_read(compact,plane,base);
+    return pdf_jpx_write(compact,inout plane,base,v/2);
+  }
+  if !reversible {
+    for i in 0..count
+      invariant len(plane) == byte_count
+    {
+      let p: i64 = base+i*step;
+      if p < 0 || p >= n || (i%4096 == 4095 && stopped()) { return false; }
+      let v: i64 = pdf_jpx_read(compact,plane,p);
+      let factor: i64 = if i%2 == phase { 1230174105 } else { 812893066 };
+      if !pdf_jpx_write(compact,inout plane,p,pdf_jpx_lift(v,factor)) { return false; }
+    }
+  }
+  let rounds: i64 = if reversible { 2 } else { 4 };
+  for j in 0..rounds
+    invariant len(plane) == byte_count
+  {
+    let mut factor: i64 = -443506852;
+    if j == 1 { factor = -882911076; }
+    if j == 2 { factor = 52980119; }
+    if j == 3 { factor = 1586134342; }
+    let parity: i64 = (j+phase)%2;
+    for k in 0..((count+1-parity)/2)
+      invariant len(plane) == byte_count
+    {
+      if k%4096 == 4095 && stopped() { return false; }
+      let i: i64 = 2*k+parity;
+      let p: i64 = base+i*step;
+      let left: i64 = if i == 0 { p+step } else { p-step };
+      let right: i64 = if i+1 == count { p-step } else { p+step };
+      if p < 0 || p >= n || left < 0 || left >= n || right < 0 || right >= n { return false; }
+      let v: i64 = pdf_jpx_read(compact,plane,p);
+      let a: i64 = pdf_jpx_read(compact,plane,left);
+      let b: i64 = pdf_jpx_read(compact,plane,right);
+      if reversible {
+        if j == 0 { if !pdf_jpx_write(compact,inout plane,p,v-((a+b+4294967298)/4-1073741824)) { return false; } }
+        else { if !pdf_jpx_write(compact,inout plane,p,v+(a+b+4294967296)/2-2147483648) { return false; } }
+      } else {
+        if !pdf_jpx_write(compact,inout plane,p,v+pdf_jpx_lift(a+b,factor)) { return false; }
+      }
+    }
+  }
+  return true;
+}
+
+fn pdf_jpx_synthesis(b: [u8], inout plane: [u8], spec: PdfJpxSpec, styles: Vec<PdfJpxCoding>) -> bool {
+  let w: i64 = spec.w;
+  let h: i64 = spec.h;
+  if len(styles) != spec.colors || w < 1 || w > 32768 || h < 1 || h > 32768 || spec.colors < 1 || spec.colors > 4 ||
+     spec.levels < 0 || spec.levels > 16 { return false; }
+  let compact: bool = spec.lossless && spec.bits <= 8;
+  for c in 0..spec.colors {
+    let Some(comp) = pdf_jpx_component(b,spec,c) else { return false; };
+    if comp.x < 0 || comp.x > comp.end_x || comp.end_x > 32768 ||
+       comp.y < 0 || comp.y > comp.end_y || comp.end_y > 32768 { return false; }
+    let coding: ref PdfJpxCoding = vec_get::<PdfJpxCoding>(styles,c);
+    if coding.levels < 0 || coding.levels > 16 { return false; }
+    for r in 0..coding.levels {
+      let step: i64 = 1 << (coding.levels-r-1);
+      if step < 1 || step > 32768 { return false; }
+      let x: i64 = (comp.x+step-1)/step;
+      let y: i64 = (comp.y+step-1)/step;
+      let cols: i64 = (comp.end_x+step-1)/step-x;
+      let rows: i64 = (comp.end_y+step-1)/step-y;
+      if cols == 0 || rows == 0 { continue; }
+      if cols < 1 || cols > w || rows < 1 || rows > h || x < 0 || x > 32768 || y < 0 || y > 32768 { return false; }
+      let base: i64 = c*w*h+(y*step-comp.y)*w+x*step-comp.x;
+      for j in 0..rows {
+        if stopped() { return false; }
+        if !pdf_jpx_line(compact,inout plane,base+j*w*step,step,cols,coding.lossless,x%2) { return false; }
+      }
+      for i in 0..cols {
+        if stopped() { return false; }
+        if !pdf_jpx_line(compact,inout plane,base+i*step,w*step,rows,coding.lossless,y%2) { return false; }
+      }
+    }
+    if coding.lossless && !spec.lossless {
+      // Mixed reversible and irreversible components share a fixed-point
+      // plane only after finishing the integer inverse wavelet transform.
+      let unit: i64 = if spec.bits <= 10 { 65536 } else { 4096 };
+      for i in 0..(w*h) {
+        if i%4096 == 0 && stopped() { return false; }
+        let pos: i64 = c*w*h+i;
+        let v: i64 = pdf_jpx_read(false,plane,pos);
+        if !pdf_jpx_write(false,inout plane,pos,v*unit) { return false; }
+      }
+    }
+  }
+  return true;
+}
+
+fn pdf_jpx_sample(v: i64, unit: i64, half: i64) -> i64
+  requires 1 <= unit && unit <= 1048576 && 1 <= half && half <= 134217728
+  ensures 0 <= result && result <= 255
+{
+  if v <= 0-half { return 0; }
+  if v >= half { return 255; }
+  if half < 128*unit && half >= unit {
+    let maximum: i64 = 2*half-unit;
+    let scaled: i64 = ((v+half)*255+maximum/2)/maximum;
+    if scaled >= 255 { return 255; }
+    if scaled <= 0 { return 0; }
+    return scaled;
+  }
+  let value: i64 = ((v+half)*128+half/2)/half;
+  if value < 0 { return 0; }
+  if value > 255 { return 255; }
+  return value;
+}
+
+fn pdf_jpx_channel(b: [u8], plane: [u8], compact: bool, spec: PdfJpxSpec,
+                   c: i64, i: i64, n: i64) -> i64
+  ensures -2147483648 <= result && result <= 2147483647
+{
+  if c < 0 || c > 3 || c >= spec.colors || len(b) < 45+3*c || spec.w < 1 || spec.w > 32768 ||
+     spec.x < 0 || spec.x > 32768 || spec.y < 0 || spec.y > 32768 ||
+     i < 0 || i >= n || n > 104857600 { return 0; }
+  let sx: i64 = b[43+3*c];
+  let sy: i64 = b[44+3*c];
+  if sx == 1 && sy == 1 { return pdf_jpx_read(compact,plane,n*c+i); }
+  if sx < 1 || sy < 1 { return 0; }
+  let x: i64 = (spec.x+i%spec.w)/sx-(spec.x+sx-1)/sx;
+  let y: i64 = (spec.y+i/spec.w)/sy-(spec.y+sy-1)/sy;
+  if x < 0 || y < 0 || x > 32768 || y > 32768 { return 0; }
+  return pdf_jpx_read(compact,plane,n*c+y*spec.w+x);
+}
+
+fn pdf_jpx_pick(c: i64, a: i64, b: i64, d: i64, e: i64) -> i64
+  ensures result == a || result == b || result == d || result == e
+{
+  if c == 0 { return a; }
+  if c == 1 { return b; }
+  if c == 2 { return d; }
+  return e;
+}
+
+struct PdfJpxRgb { red: i64, green: i64, blue: i64 }
+
+fn pdf_jpx_ict(y: i64, u: i64, v: i64, scale: i64) -> PdfJpxRgb
+  requires -2147483648 <= y && y <= 2147483647 && -2147483648 <= u && u <= 2147483647
+  requires -2147483648 <= v && v <= 2147483647 && 1 <= scale && scale <= 65536
+{
+  return PdfJpxRgb {
+    red: (y+v*1402000/1000000)*scale,
+    green: (y-(u*344136+v*714136)/1000000)*scale,
+    blue: (y+u*1772000/1000000)*scale
+  };
+}
+
+// Inverse reversible component transform, kept out of the long render
+// loop so its sums are proved with only the operand ranges in scope.
+fn pdf_jpx_rct(y: i64, u: i64, v: i64, unit: i64) -> PdfJpxRgb
+  requires -2147483648 <= y && y <= 2147483647 && -2147483648 <= u && u <= 2147483647
+  requires -2147483648 <= v && v <= 2147483647 && 1 <= unit && unit <= 65536
+{
+  let green: i64 = y-((u/unit+v/unit+4294967296)/4-1073741824)*unit;
+  return PdfJpxRgb { red: green+v, green: green, blue: green+u };
+}
+
+fn pdf_jpx_lab_code(v: i64, unit: i64, half: i64) -> i64 {
+  if half < 1 || half > 134217728 || unit < 1 || unit > half { return 0; }
+  if v <= 0-half { return 0; }
+  if v >= half-unit { return 2*half/unit-1; }
+  return (v+half+unit/2)/unit;
+}
+
+// The first nine entries are D50 PCS colorants or Lab ranges and
+// offsets. Three 256-entry tone curves follow, then the 255 linear-light
+// thresholds for rounding to the nearest sRGB code.
+fn pdf_jpx_fixed(b: [u8], p: i64) -> f64 {
+  if p < 0 || p > len(b)-4 { return 0.0; }
+  let v: i64 = load_be(b,p,4);
+  if v >= 2147483648 { return (f64(v)-4294967296.0)/65536.0; }
+  return f64(v)/65536.0;
+}
+
+// ICC gamma is an unsigned 8.8 or signed 16.16 exponent. Evaluate its
+// binary digits once per table entry, never in the pixel loop.
+fn pdf_jpx_gamma(x: f64, g: i64) -> f64 {
+  if x <= 0.0 || g <= 0 || g > 16777215 { return 0.0; }
+  if x == 1.0 || g == 65536 { return x; }
+  let mut v: f64 = 1.0;
+  let mut power: f64 = x;
+  for j in 0..8 {
+    if ((g >> (16+j)) & 1) == 1 { v = v*power; }
+    power = power*power;
+  }
+  let mut root: f64 = x;
+  for j in 0..16 {
+    let mut next: f64 = 1.0;
+    for k in 0..24 {
+      let mean: f64 = (next+root/next)*0.5;
+      if mean == next { break; }
+      next = mean;
+    }
+    root = next;
+    if ((g >> (15-j)) & 1) == 1 { v = v*root; }
+  }
+  return v;
+}
+
+fn pdf_jpx_curve(b: [u8], slot: i64, inout table: [f64]) -> bool
+  ensures len(table) == len(old(table))
+{
+  if len(b) < 12 || slot < 0 || slot > len(table)-256 { return false; }
+  let mut g: i64 = 65536;
+  let mut a: f64 = 1.0;
+  let mut bias: f64 = 0.0;
+  let mut c: f64 = 0.0;
+  let mut d: f64 = 0.0;
+  let mut e: f64 = 0.0;
+  let mut f: f64 = 0.0;
+  if pdf_xref_word(b,0,"curv") {
+    let count: i64 = load_be(b,8,4);
+    if count < 0 || count > 4294967295 || count > (len(b)-12)/2 { return false; }
+    if count > 1 {
+      // Sample i sits at i*(count-1)/255 entries. The quotient and
+      // remainder advance by additions so no proof sees the product.
+      let dq: i64 = (count-1)/255;
+      let dr: i64 = (count-1)%255;
+      let mut q: i64 = 0;
+      let mut r: i64 = 0;
+      for i in 0..256
+        invariant 0 <= r && r < 255 && 0 <= q && q <= 16843010*i
+      {
+        let p: i64 = 12+2*q;
+        if p < 12 || p > len(b)-2 { return false; }
+        let low: f64 = f64(load_be(b,p,2));
+        let mut v: f64 = low;
+        if r != 0 {
+          if p > len(b)-4 { return false; }
+          v = low+(f64(load_be(b,p+2,2))-low)*f64(r)/255.0;
+        }
+        table[slot+i] = v/65535.0;
+        q = q+dq;
+        r = r+dr;
+        if r >= 255 {
+          r = r-255;
+          q = q+1;
+        }
+      }
+      return true;
+    }
+    if count == 1 {
+      if len(b) < 14 { return false; }
+      g = load_be(b,12,2)*256;
+    }
+  } else if pdf_xref_word(b,0,"para") {
+    let kind: i64 = load_be(b,8,2);
+    if kind < 0 || kind > 4 || len(b) < 16 { return false; }
+    g = load_be(b,12,4);
+    if kind > 0 {
+      if len(b) < 24 { return false; }
+      a = pdf_jpx_fixed(b,16);
+      bias = pdf_jpx_fixed(b,20);
+      if a <= 0.0 { return false; }
+      d = (0.0-bias)/a;
+    }
+    if kind == 2 {
+      if len(b) < 28 { return false; }
+      e = pdf_jpx_fixed(b,24);
+      f = e;
+    }
+    if kind >= 3 {
+      if len(b) < 32 { return false; }
+      c = pdf_jpx_fixed(b,24);
+      d = pdf_jpx_fixed(b,28);
+    }
+    if kind == 4 {
+      if len(b) < 40 { return false; }
+      e = pdf_jpx_fixed(b,32);
+      f = pdf_jpx_fixed(b,36);
+    }
+  } else { return false; }
+  if g <= 0 || g > 16777215 { return false; }
+  for i in 0..256 {
+    if i%32 == 0 && stopped() { return false; }
+    let x: f64 = f64(i)/255.0;
+    let v: f64 = if x < d { c*x+f } else { pdf_jpx_gamma(a*x+bias,g)+e };
+    if !f64_is_finite(v) { return false; }
+    table[slot+i] = v;
+  }
+  return true;
+}
+
+// ICC lut8Type and lut16Type. Offsets address the borrowed colr payload,
+// so the multidimensional table never becomes a second image allocation.
+struct PdfJpxLut {
+  input: i64, cube: i64, output: i64, width: i64, channels: i64, grid: i64,
+  before: i64, after: i64, lab: bool, mab: bool, matrix: bool, gy: i64, gz: i64, gk: i64, stages: i64
+}
+
+// A rejected optional transform must not leave half-parsed fields.
+fn pdf_jpx_lut_clear(inout lut: PdfJpxLut) -> bool {
+  lut.input = 0;
+  lut.cube = 0;
+  lut.output = 0;
+  lut.width = 0;
+  lut.channels = 0;
+  lut.grid = 0;
+  lut.before = 0;
+  lut.after = 0;
+  lut.lab = false;
+  lut.mab = false;
+  lut.matrix = false;
+  lut.gy = 0;
+  lut.gz = 0;
+  lut.gk = 0;
+  lut.stages = 0;
+  return true;
+}
+
+// Grid node counts multiply byte-sized extents pairwise so that each
+// product keeps a linear bound.
+fn pdf_jpx_pair(a: i64, b: i64) -> i64
+  requires 0 <= a && a <= 255 && 0 <= b && b <= 255
+  ensures 0 <= result && result <= 65025
+{
+  return a*b;
+}
+
+fn pdf_jpx_span(a: i64, b: i64) -> i64
+  requires 0 <= a && a <= 65025 && 0 <= b && b <= 65025
+  ensures 0 <= result && result <= 4228250625
+{
+  return a*b;
+}
+
+// v4 lutAToBType stores three independently aligned sets of curves.
+// Retain one interpolated 8-bit transfer table per curve.
+fn pdf_jpx_curves(b: [u8], start: i64, end: i64, count: i64, slot: i64, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if start < 0 || start >= end || end > len(b) || count < 1 || count > 4 ||
+     slot < 0 || slot > len(t)-256*count { return false; }
+  let length: i64 = len(t);
+  let mut p: i64 = start;
+  for j in 0..count
+    invariant len(t) == length && start <= p && p <= end+3 && slot <= len(t)-256*count
+  {
+    if p > end-12 { return false; }
+    let mut size: i64 = 0;
+    if pdf_xref_word(b,p,"curv") {
+      let entries: i64 = load_be(b,p+8,4);
+      if entries < 0 || entries > (end-p-12)/2 { return false; }
+      size = 12+2*entries;
+    } else if pdf_xref_word(b,p,"para") {
+      let kind: i64 = load_be(b,p+8,2);
+      if kind < 0 || kind > 4 { return false; }
+      size = if kind == 0 { 16 } else { if kind < 4 { 20+4*kind } else { 40 } };
+    } else { return false; }
+    if size < 12 || size > end-p { return false; }
+    let data: ref [u8] = subview(b,p,p+size);
+    let curve_ok: bool = pdf_jpx_curve(data,slot+256*j,inout t);
+    if !curve_ok { return false; }
+    p = p+4*((size+3)/4);
+  }
+  return true;
+}
+
+fn pdf_jpx_mab(b: [u8], at: i64, size: i64, n: i64, inout lut: PdfJpxLut, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if at < 0 || at > len(b)-32 || size < 32 || size > len(b)-at || len(t) != 3604 ||
+     (n != 1 && n != 3 && n != 4) { return false; }
+  let end: i64 = at+size;
+  let last: i64 = load_be(b,at+12,4);
+  let matrix: i64 = load_be(b,at+16,4);
+  let middle: i64 = load_be(b,at+20,4);
+  let cube: i64 = load_be(b,at+24,4);
+  let first: i64 = load_be(b,at+28,4);
+  if last < 32 || last >= size || matrix < 0 || matrix >= size || middle < 0 || middle >= size ||
+     cube < 0 || cube >= size || first < 0 || first >= size ||
+     (matrix == 0) != (middle == 0) || (cube == 0) != (first == 0) { return false; }
+  let last_ok: bool = pdf_jpx_curves(b,at+last,end,3,2824,inout t);
+  if !last_ok { return false; }
+  if matrix != 0 {
+    if matrix < 32 || matrix > size-48 || middle < 32 { return false; }
+    let middle_ok: bool = pdf_jpx_curves(b,at+middle,end,3,2056,inout t);
+    if !middle_ok { return false; }
+    for j in 0..12 { t[3592+j] = pdf_jpx_fixed(b,at+matrix+4*j); }
+    lut.matrix = true;
+  }
+  if cube > 0 {
+    if cube < 32 || cube > size-20 || first < 32 { return false; }
+    let first_ok: bool = pdf_jpx_curves(b,at+first,end,n,1032,inout t);
+    if !first_ok { return false; }
+    let pos: i64 = at+cube;
+    let width: i64 = b[pos+16];
+    let gx: i64 = b[pos];
+    let gy: i64 = if n >= 3 { b[pos+1] } else { 1 };
+    let gz: i64 = if n >= 3 { b[pos+2] } else { 1 };
+    let gk: i64 = if n == 4 { b[pos+3] } else { 1 };
+    if width < 1 || width > 2 || gx < 2 || (n >= 3 && (gy < 2 || gz < 2)) ||
+       (n == 4 && gk < 2) { return false; }
+    let nodes: i64 = pdf_jpx_span(pdf_jpx_pair(gx,gy),pdf_jpx_pair(gz,gk));
+    let bytes: i64 = if width == 1 { 3*nodes } else { 6*nodes };
+    if bytes > end-pos-20 { return false; }
+    lut.cube = pos+20;
+    lut.width = width;
+    lut.grid = gx;
+    lut.gy = gy;
+    lut.gz = gz;
+    lut.gk = gk;
+  } else if n != 3 { return false; }
+  lut.channels = n;
+  lut.mab = true;
+  lut.lab = pdf_xref_word(b,20,"Lab ");
+  return true;
+}
+
+fn pdf_jpx_transfer(t: [f64], slot: i64, value: f64) -> f64 {
+  if slot < 0 || slot > len(t)-256 { return 0.0; }
+  if !(value > 0.0) { return t[slot]; }
+  if !(value < 1.0) { return t[slot+255]; }
+  let x: f64 = value*255.0;
+  let i: i64 = i64(x);
+  if i < 0 || i >= 255 { return t[slot+255]; }
+  return t[slot+i]+(x-f64(i))*(t[slot+i+1]-t[slot+i]);
+}
+
+fn pdf_jpx_lut(b: [u8], at: i64, size: i64, inout lut: PdfJpxLut) -> i64 {
+  if len(b) < 132 || at < 132 || at > len(b)-48 || size < 48 || size > len(b)-at { return -1; }
+  let n: i64 = b[at+8];
+  let grid: i64 = b[at+10];
+  if (n != 1 && n != 3 && n != 4) || b[at+9] != 3 || grid < 2 { return -1; }
+  if (n == 1 && !pdf_xref_word(b,16,"GRAY")) || (n == 3 && !pdf_xref_word(b,16,"RGB ")) ||
+     (n == 4 && !pdf_xref_word(b,16,"CMYK")) { return -1; }
+  let mut width: i64 = 1;
+  let mut before: i64 = 256;
+  let mut after: i64 = 256;
+  let mut input: i64 = at+48;
+  if pdf_xref_word(b,at,"mft2") {
+    if size < 52 { return -1; }
+    width = 2;
+    input = at+52;
+    before = load_be(b,at+48,2);
+    after = load_be(b,at+50,2);
+  } else if !pdf_xref_word(b,at,"mft1") { return -1; }
+  if before < 2 || before > 4096 || after < 2 || after > 4096 { return -1; }
+  let cube: i64 = input+width*n*before;
+  let nodes: i64 = if n == 1 { grid } else { if n == 3 { grid*grid*grid } else { grid*grid*grid*grid } };
+  let output: i64 = cube+3*width*nodes;
+  if output+3*width*after > at+size { return -1; }
+  lut.input = input;
+  lut.cube = cube;
+  lut.output = output;
+  lut.width = width;
+  lut.channels = n;
+  lut.grid = grid;
+  lut.gy = grid;
+  lut.gz = grid;
+  lut.gk = grid;
+  lut.before = before;
+  lut.after = after;
+  lut.lab = pdf_xref_word(b,20,"Lab ");
+  if n == 1 { return 17; }
+  return if n == 4 { 12 } else { 16 };
+}
+
+fn pdf_jpx_lut_read(b: [u8], index: i64, width: i64) -> f64 {
+  if index < 0 || index >= len(b) { return 0.0; }
+  if width == 1 { return f64(b[index])/255.0; }
+  if index >= len(b)-1 { return 0.0; }
+  return f64(load_be(b,index,2))/65535.0;
+}
+
+fn pdf_jpx_lut_curve(b: [u8], base: i64, width: i64, count: i64, x: f64) -> f64 {
+  if base < 0 || base > len(b) || count < 2 || count > 4096 || width < 1 || width > 2 { return 0.0; }
+  let u: f64 = x*f64(count-1);
+  // u >= count-1 exactly when its integer part reaches count-1.
+  if !(u > 0.0) { return pdf_jpx_lut_read(b,base,width); }
+  if !(u < 4096.0) { return pdf_jpx_lut_read(b,base+width*(count-1),width); }
+  let i: i64 = i64(u);
+  if i < 0 || i >= count-1 { return pdf_jpx_lut_read(b,base+width*(count-1),width); }
+  let low: f64 = pdf_jpx_lut_read(b,base+width*i,width);
+  let high: f64 = pdf_jpx_lut_read(b,base+width*(i+1),width);
+  return low+(u-f64(i))*(high-low);
+}
+
+// The same piecewise linear evaluation over a curve already decoded into t.
+fn pdf_jpx_table_curve(t: [f64], base: i64, count: i64, x: f64) -> f64 {
+  if base < 0 || count < 2 || count > 4096 || base > len(t)-count { return 0.0; }
+  let u: f64 = x*f64(count-1);
+  if !(u > 0.0) { return t[base]; }
+  if !(u < 4096.0) { return t[base+count-1]; }
+  let i: i64 = i64(u);
+  if i < 0 || i >= count-1 { return t[base+count-1]; }
+  let low: f64 = t[base+i];
+  return low+(u-f64(i))*(t[base+i+1]-low);
+}
+
+struct PdfJpxAxis { index: i64, mix: f64 }
+
+// Grid cell and weight for a coordinate already scaled to 0..grid-1.
+fn pdf_jpx_cell(u: f64, grid: i64) -> PdfJpxAxis {
+  if grid < 2 || grid > 255 || !(u > 0.0) { return PdfJpxAxis { index: 0, mix: 0.0 }; }
+  if !(u < 255.0) || !(u < f64(grid-1)) { return PdfJpxAxis { index: grid-2, mix: 1.0 }; }
+  let index: i64 = i64(u);
+  return PdfJpxAxis { index: index, mix: u-f64(index) };
+}
+
+// Input curves of lut8, lut16 and mAB see only 8-bit codes. Their grid
+// cells are tabulated once per image at 3604 + 512*channel + 2*code.
+fn pdf_jpx_axis(t: [f64], channel: i64, code: i64) -> PdfJpxAxis {
+  if channel < 0 || channel > 3 || code < 0 || code > 255 || len(t) < 5652 {
+    return PdfJpxAxis { index: 0, mix: 0.0 };
+  }
+  let p: i64 = 3604+512*channel+2*code;
+  let x: f64 = t[p];
+  if !(x > 0.0) || !(x < 255.0) { return PdfJpxAxis { index: 0, mix: t[p+1] }; }
+  return PdfJpxAxis { index: i64(x), mix: t[p+1] };
+}
+
+// Fill the axis table and, for lut8/lut16, decode the three output
+// curves to 5652.. so pixels never read curve bytes again.
+fn pdf_jpx_lut_fill(b: [u8], lut: PdfJpxLut, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if len(t) < 5652 || lut.channels < 1 || lut.channels > 4 { return false; }
+  let length: i64 = len(t);
+  for channel in 0..4
+    invariant len(t) == length
+  {
+    let grid: i64 = pdf_jpx_pick(channel,lut.grid,lut.gy,lut.gz,lut.gk);
+    for code in 0..256
+      invariant len(t) == length
+    {
+      if code%64 == 0 && stopped() { return false; }
+      let p: i64 = 3604+512*channel+2*code;
+      let mut index: i64 = 0;
+      let mut mix: f64 = 0.0;
+      if channel < lut.channels && grid >= 2 && grid <= 255 && lut.input >= 0 && lut.input <= len(b) &&
+         lut.width >= 1 && lut.width <= 2 && lut.before >= 0 && lut.before <= 4096 {
+        let mut v: f64 = 0.0;
+        if lut.mab { v = t[1032+256*channel+code]; }
+        else {
+          let step: i64 = if lut.width == 2 { 2*lut.before } else { lut.before };
+          v = pdf_jpx_lut_curve(b,lut.input+channel*step,lut.width,lut.before,f64(code)/255.0);
+        }
+        let cell: PdfJpxAxis = pdf_jpx_cell(v*f64(grid-1),grid);
+        index = cell.index;
+        mix = cell.mix;
+      }
+      t[p] = f64(index);
+      t[p+1] = mix;
+    }
+  }
+  if lut.mab { return true; }
+  let after: i64 = lut.after;
+  let width: i64 = lut.width;
+  if after < 2 || after > 4096 || width < 1 || width > 2 || lut.output < 0 || lut.output > len(b) ||
+     length != 5652+3*after { return false; }
+  for i in 0..(3*after)
+    invariant len(t) == length
+  {
+    if i%4096 == 0 && stopped() { return false; }
+    let value: f64 = pdf_jpx_lut_read(b,lut.output+width*i,width);
+    t[5652+i] = value;
+  }
+  return true;
+}
+
+struct PdfJpxPcs { x: f64, y: f64, z: f64 }
+
+fn pdf_jpx_cube(b: [u8], lut: PdfJpxLut, t: [f64], a: i64, c: i64, d: i64, k: i64) -> PdfJpxPcs {
+  if lut.mab && lut.cube == 0 { return PdfJpxPcs { x: f64(a)/255.0, y: f64(c)/255.0, z: f64(d)/255.0 }; }
+  let u: PdfJpxAxis = pdf_jpx_axis(t,0,a);
+  let v: PdfJpxAxis = pdf_jpx_axis(t,1,c);
+  let w: PdfJpxAxis = pdf_jpx_axis(t,2,d);
+  let q: PdfJpxAxis = pdf_jpx_axis(t,3,k);
+  let n: i64 = lut.channels;
+  let grid: i64 = lut.grid;
+  let width: i64 = lut.width;
+  if (n != 1 && n != 3 && n != 4) || grid < 2 || grid > 255 || width < 1 || width > 2 ||
+     lut.cube < 0 || lut.cube > len(b) || lut.output < 0 || lut.output > len(b) || lut.after < 0 || lut.after > 4096 ||
+     lut.gy < 1 || lut.gy > 255 || lut.gz < 1 || lut.gz > 255 || lut.gk < 1 || lut.gk > 255 ||
+     u.index < 0 || u.index >= grid || v.index < 0 || v.index >= lut.gy ||
+     w.index < 0 || w.index >= lut.gz || q.index < 0 || q.index >= lut.gk { return PdfJpxPcs { x: 0.0, y: 0.0, z: 0.0 }; }
+  let mut x: f64 = 0.0;
+  let mut y: f64 = 0.0;
+  let mut z: f64 = 0.0;
+  let corners: i64 = if n == 1 { 2 } else { if n == 3 { 8 } else { 16 } };
+  for j in 0..corners {
+    let mut index: i64 = u.index+j%2;
+    let mut weight: f64 = if j%2 == 0 { 1.0-u.mix } else { u.mix };
+    if n > 1 {
+      index = (index*lut.gy+v.index+j/2%2)*lut.gz+w.index+j/4%2;
+      let f: f64 = if j/2%2 == 0 { 1.0-v.mix } else { v.mix };
+      let g: f64 = if j/4%2 == 0 { 1.0-w.mix } else { w.mix };
+      weight = weight*f*g;
+    }
+    if n == 4 {
+      index = index*lut.gk+q.index+j/8%2;
+      let h: f64 = if j/8%2 == 0 { 1.0-q.mix } else { q.mix };
+      weight = weight*h;
+    }
+    let p: i64 = lut.cube+3*width*index;
+    x = x+weight*pdf_jpx_lut_read(b,p,width);
+    y = y+weight*pdf_jpx_lut_read(b,p+width,width);
+    z = z+weight*pdf_jpx_lut_read(b,p+2*width,width);
+  }
+  if lut.mab { return PdfJpxPcs { x: x, y: y, z: z }; }
+  let after: i64 = lut.after;
+  if after < 2 { return PdfJpxPcs { x: 0.0, y: 0.0, z: 0.0 }; }
+  x = pdf_jpx_table_curve(t,5652,after,x);
+  y = pdf_jpx_table_curve(t,5652+after,after,y);
+  z = pdf_jpx_table_curve(t,5652+2*after,after,z);
+  return PdfJpxPcs { x: x, y: y, z: z };
+}
+
+fn pdf_jpx_interpolate(b: [u8], lut: PdfJpxLut, t: [f64], a: i64, c: i64, d: i64, k: i64) -> PdfJpxPcs {
+  let pcs: PdfJpxPcs = pdf_jpx_cube(b,lut,t,a,c,d,k);
+  let mut x: f64 = pcs.x;
+  let mut y: f64 = pcs.y;
+  let mut z: f64 = pcs.z;
+  if lut.mab && len(t) >= 3604 {
+    if lut.matrix {
+      let u: f64 = pdf_jpx_transfer(t,2056,x);
+      let v: f64 = pdf_jpx_transfer(t,2312,y);
+      let w: f64 = pdf_jpx_transfer(t,2568,z);
+      x = t[3592]*u+t[3593]*v+t[3594]*w+t[3601];
+      y = t[3595]*u+t[3596]*v+t[3597]*w+t[3602];
+      z = t[3598]*u+t[3599]*v+t[3600]*w+t[3603];
+    }
+    x = pdf_jpx_transfer(t,2824,x);
+    y = pdf_jpx_transfer(t,3080,y);
+    z = pdf_jpx_transfer(t,3336,z);
+  }
+  if lut.lab {
+    let scale: f64 = if lut.mab || lut.width == 1 { 1.0 } else { 65535.0/65280.0 };
+    let fy: f64 = (100.0*x*scale+16.0)/116.0;
+    return PdfJpxPcs { x: 0.96422*pdf_jpx_light(fy+(255.0*y*scale-128.0)/500.0),
+                       y: pdf_jpx_light(fy), z: 0.82521*pdf_jpx_light(fy-(255.0*z*scale-128.0)/200.0) };
+  }
+  let scale: f64 = if !lut.mab && lut.width == 1 { 255.0/128.0 } else { 65535.0/32768.0 };
+  return PdfJpxPcs { x: x*scale, y: y*scale, z: z*scale };
+}
+
+// DToB uses float32 device values and real PCS coordinates. Keep the
+// integer AToB paths separate, including their Lab/XYZ encodings.
+struct PdfJpxDToB { offset: i64, size: i64 }
+
+fn pdf_jpx_d2b(b: [u8], unrestricted: bool) -> PdfJpxDToB {
+  let mut chosen: PdfJpxDToB = PdfJpxDToB { offset: 0, size: 0 };
+  if !unrestricted || len(b) < 132 { return move chosen; }
+  let count: i64 = load_be(b,128,4);
+  let intent: i64 = load_be(b,64,4);
+  if count < 1 || count > (len(b)-132)/12 || intent < 0 || intent > 3 { return move chosen; }
+  let mut best: i64 = 0;
+  for i in 0..count
+    invariant 0 <= best && best <= 2
+  {
+    let p: i64 = 132+12*i;
+    if p < 0 || p > len(b)-12 || (i%256 == 0 && stopped()) { return PdfJpxDToB { offset: -1, size: 0 }; }
+    let off: i64 = load_be(b,p+4,4);
+    let size: i64 = load_be(b,p+8,4);
+    if off < 132+12*count || off > len(b) || size < 8 || size > len(b)-off {
+      return PdfJpxDToB { offset: -1, size: 0 };
+    }
+    // Match the header intent first, then the perceptual default.
+    let perceptual: bool = pdf_xref_word(b,p,"D2B0");
+    let exact: bool = (intent == 0 && perceptual) || (intent == 1 && pdf_xref_word(b,p,"D2B1")) ||
+                      (intent == 2 && pdf_xref_word(b,p,"D2B2")) || (intent == 3 && pdf_xref_word(b,p,"D2B3"));
+    if (!exact && !perceptual) || !pdf_xref_word(b,off,"mpet") { continue; }
+    let rank: i64 = if exact { 2 } else { 1 };
+    if rank > best {
+      best = rank;
+      chosen.offset = off;
+      chosen.size = size;
+    }
+  }
+  return move chosen;
+}
+
+// The shared table holds binary32 scales at 1032..1288, then 24 slots
+// per stage and eight per curve segment. CLUT and sampled curve payloads
+// stay in the original profile. Only their validated data offsets survive.
+fn pdf_jpx_float(b: [u8], p: i64, t: [f64]) -> f64 {
+  if p < 0 || p > len(b)-4 || len(t) < 1288 { return 0.0; }
+  let bits: i64 = load_be(b,p,4);
+  let exponent: i64 = (bits >> 23) & 255;
+  if exponent < 0 || exponent >= 255 { return 0.0; }
+  let hidden: i64 = if exponent == 0 { 0 } else { 8388608 };
+  let v: f64 = f64(hidden+(bits & 8388607))*t[1032+exponent];
+  return if bits >= 2147483648 { 0.0-v } else { v };
+}
+
+fn pdf_jpx_floats(b: [u8], at: i64, count: i64) -> bool {
+  if at < 0 || at > len(b) || count < 0 || count > (len(b)-at)/4 { return false; }
+  for i in 0..count {
+    if i%4096 == 0 && stopped() { return false; }
+    let p: i64 = at+4*i;
+    if p < 0 || p > len(b)-4 || (load_be(b,p,4) & 2139095040) == 2139095040 { return false; }
+  }
+  return true;
+}
+
+// Range reduction for the three ICC formula curve segments. Evaluate
+// log near one and the exponential over a single binary octave.
+fn pdf_jpx_log2(v: f64) -> f64 {
+  if v <= 0.0 || !f64_is_finite(v) { return 0.0; }
+  let mut x: f64 = v;
+  let mut offset: f64 = 0.0;
+  for i in 0..16 {
+    if x >= 65536.0 { x = x/65536.0; offset = offset+16.0; }
+    else if x < 1.0 { x = x*65536.0; offset = offset-16.0; }
+    else { break; }
+  }
+  for j in 0..16 {
+    if x < 2.0 { break; }
+    x = x*0.5;
+    offset = offset+1.0;
+  }
+  let u: f64 = (x-1.0)/(x+1.0);
+  let mut sum: f64 = 0.0;
+  for k in 0..10 { sum = 1.0/f64(19-2*k)+u*u*sum; }
+  return offset+2.885390081777927*u*sum;
+}
+
+fn pdf_jpx_power(x: f64, g: f64, t: [f64]) -> f64 {
+  if g == 1.0 { return x; }
+  if g == 0.0 || x == 1.0 { return 1.0; }
+  if x <= 0.0 || len(t) < 1288 { return 0.0; }
+  let y: f64 = g*pdf_jpx_log2(x);
+  if !f64_is_finite(y) || y < -149.0 { return 0.0; }
+  if y >= 128.0 { return 0.0; }
+  let n: i64 = i64(y);
+  if n < -149 || n > 127 { return 0.0; }
+  let r: f64 = (y-f64(n))*0.6931471805599453;
+  let mut value: f64 = 1.0;
+  for i in 0..12 { value = 1.0+r*value/f64(12-i); }
+  // t[1159+e] is 2^(e-23), so t[1331+n] is exactly the former 1 << (n+149).
+  if n < -126 { return value*t[1032]*t[1331+n]; }
+  return value*t[1159+n]*8388608.0;
+}
+
+fn pdf_jpx_formula(t: [f64], p: i64, x: f64) -> f64 {
+  if p < 0 || p > len(t)-8 { return 0.0; }
+  let g: f64 = t[p+2];
+  let a: f64 = t[p+3];
+  let b: f64 = t[p+4];
+  let c: f64 = t[p+5];
+  if t[p+1] == 0.0 { return pdf_jpx_power(a*x+b,g,t)+c; }
+  if t[p+1] == 1.0 { return a*pdf_jpx_log2(b*pdf_jpx_power(x,g,t)+c)*0.3010299956639812+t[p+6]; }
+  return g*pdf_jpx_power(a,b*x+c,t)+t[p+6];
+}
+
+fn pdf_jpx_segmented(b: [u8], at: i64, size: i64, slot: i64, inout t: [f64]) -> i64
+  ensures len(t) == len(old(t))
+{
+  if at < 0 || at > len(b)-12 || size < 12 || size > len(b)-at || slot < 1288 || slot >= len(t) ||
+     !pdf_xref_word(b,at,"curf") { return -1; }
+  let count: i64 = load_be(b,at+8,2);
+  if count < 1 || count > 256 || count > (len(t)-slot-1)/8 || size < 8+4*count ||
+     !pdf_jpx_floats(b,at+12,count-1) { return -1; }
+  let end: i64 = at+size;
+  let capacity: i64 = len(t);
+  t[slot] = f64(count);
+  let mut p: i64 = at+8+4*count;
+  let mut low: f64 = 0.0;
+  let mut previous: f64 = 0.0;
+  for i in 0..count
+    invariant len(t) == capacity && at <= p && p <= end
+  {
+    let pos: i64 = slot+1+8*i;
+    if pos < 0 || pos > len(t)-8 || p > end-12 || (i%32 == 0 && stopped()) { return -1; }
+    let high: f64 = if i+1 < count { pdf_jpx_float(b,at+12+4*i,t) } else { 0.0 };
+    if i > 0 && i+1 < count && high <= low { return -1; }
+    t[pos] = high;
+    if pdf_xref_word(b,p,"parf") {
+      let kind: i64 = load_be(b,p+8,2);
+      let args: i64 = if kind == 0 { 4 } else { 5 };
+      if kind < 0 || kind > 2 || p > end-12-4*args || !pdf_jpx_floats(b,p+12,args) { return -1; }
+      t[pos+1] = f64(kind);
+      for j in 0..args
+        invariant len(t) == capacity && pos <= len(t)-8
+      {
+        let param: f64 = pdf_jpx_float(b,p+12+4*j,t);
+        t[pos+2+j] = param;
+      }
+      previous = pdf_jpx_formula(t,pos,high);
+      p = p+12+4*args;
+    } else if pdf_xref_word(b,p,"samf") {
+      let samples: i64 = load_be(b,p+8,4);
+      if i == 0 || i+1 == count || samples < 1 || samples > (end-p-12)/4 ||
+         !pdf_jpx_floats(b,p+12,samples) || !f64_is_finite(previous) { return -1; }
+      t[pos+1] = 3.0;
+      t[pos+2] = f64(p+12);
+      t[pos+3] = f64(samples);
+      t[pos+4] = previous;
+      t[pos+5] = low;
+      p = p+12+4*samples;
+      previous = pdf_jpx_float(b,p-4,t);
+    } else { return -1; }
+    low = high;
+  }
+  if p != end { return -1; }
+  return slot+1+8*count;
+}
+
+fn pdf_jpx_coefficients(n: i64, m: i64) -> i64
+  requires 1 <= n && n <= 4 && 1 <= m && m <= 4
+  ensures 2 <= result && result <= 20
+{
+  return (n+1)*m;
+}
+
+// Integer metadata stored in the f64 table. NaN, fractions beyond the
+// range and other damage all read as -1 before any conversion.
+fn pdf_jpx_slot(t: [f64], p: i64, low: i64, high: i64) -> i64
+  ensures result == -1 || (low <= result && result < high)
+{
+  if p < 0 || p >= len(t) || low < 0 || low >= high || high > 4294967296 { return -1; }
+  let v: f64 = t[p];
+  if !(v >= 0.0) { return -1; }
+  if !(v < 4294967296.0) { return -1; }
+  let i: i64 = i64(v);
+  if i < low || i >= high { return -1; }
+  return i;
+}
+
+fn pdf_jpx_mpet(b: [u8], tag: PdfJpxDToB, channels: i64, inout t: [f64]) -> i64
+  ensures len(t) == len(old(t))
+{
+  let at: i64 = tag.offset;
+  let size: i64 = tag.size;
+  if len(t) != 3604 || at < 132 || at%4 != 0 || at > len(b)-16 || size < 16 || size > len(b)-at ||
+     (channels != 1 && channels != 3 && channels != 4) || load_be(b,at+8,2) != channels ||
+     load_be(b,at+10,2) != 3 { return -1; }
+  let count: i64 = load_be(b,at+12,4);
+  if count < 1 || count > 64 || count > (size-16)/8 { return -1; }
+  let mut scale: f64 = 1.0/8388608.0;
+  for k in 0..127 {
+    t[1159-k] = scale;
+    scale = scale*0.5;
+  }
+  t[1032] = t[1033];
+  scale = 1.0/8388608.0;
+  for e in 0..128 {
+    t[1159+e] = scale;
+    scale = scale*2.0;
+  }
+  let mut next: i64 = 1288+24*count;
+  let mut n: i64 = channels;
+  let mut room: i64 = 4*size;
+  for i in 0..count
+    invariant len(t) == 3604 && 1 <= n && n <= 4 && 1288 <= next && next <= 3604
+    invariant 0 <= room && room <= 4*size
+  {
+    let entry: i64 = at+16+8*i;
+    let stage: i64 = 1288+24*i;
+    if stopped() || entry < 0 || entry > len(b)-8 || stage < 1288 || stage > len(t)-24 { return -1; }
+    let off: i64 = load_be(b,entry,4);
+    let length: i64 = load_be(b,entry+4,4);
+    if off < 16+8*count || off%4 != 0 || off > size || length < 12 || length > size-off || length > room { return -1; }
+    room = room-length;
+    let p: i64 = at+off;
+    if p < 0 || p > len(b)-12 || load_be(b,p+8,2) != n { return -1; }
+    let m: i64 = load_be(b,p+10,2);
+    if m < 1 || m > 4 { return -1; }
+    t[stage+1] = f64(n);
+    t[stage+2] = f64(m);
+    if pdf_xref_word(b,p,"matf") {
+      let coefficients: i64 = pdf_jpx_coefficients(n,m);
+      if coefficients < 1 || coefficients > 20 || length != 12+4*coefficients ||
+         !pdf_jpx_floats(b,p+12,coefficients) { return -1; }
+      t[stage] = 1.0;
+      for j in 0..coefficients
+        invariant len(t) == 3604
+      {
+        let coefficient: f64 = pdf_jpx_float(b,p+12+4*j,t);
+        t[stage+4+j] = coefficient;
+      }
+    } else if pdf_xref_word(b,p,"clut") {
+      if length < 28 || p > len(b)-28 { return -1; }
+      t[stage] = 2.0;
+      t[stage+3] = f64(p+28);
+      let mut values: i64 = m;
+      for axis in 0..n
+        invariant len(t) == 3604 && 1 <= values && values <= 4294967295
+      {
+        let grid: i64 = b[p+12+axis];
+        if grid < 2 { return -1; }
+        t[stage+4+axis] = f64(grid);
+        values = values*grid;
+        if values < 1 || values > 4294967295 { return -1; }
+      }
+      if length != 28+4*values || !pdf_jpx_floats(b,p+28,values) { return -1; }
+    } else if pdf_xref_word(b,p,"cvst") {
+      if n != m || length < 12+8*n { return -1; }
+      t[stage] = 3.0;
+      for channel in 0..n
+        invariant len(t) == 3604 && 1288 <= next && next <= 3604
+      {
+        let pair: i64 = p+12+8*channel;
+        if pair < 0 || pair > len(b)-8 { return -1; }
+        let relative: i64 = load_be(b,pair,4);
+        let bytes: i64 = load_be(b,pair+4,4);
+        if relative < 12+8*n || relative%4 != 0 || relative > length || bytes < 12 || bytes > length-relative { return -1; }
+        t[stage+4+channel] = f64(next);
+        let limit: i64 = pdf_jpx_segmented(b,p+relative,bytes,next,inout t);
+        if limit <= next || limit > 3604 { return -1; }
+        next = limit;
+      }
+    } else if pdf_xref_word(b,p,"bACS") || pdf_xref_word(b,p,"eACS") {
+      if n != m || length < 16 { return -1; }
+      t[stage] = 0.0;
+    } else { return -1; }
+    n = m;
+  }
+  if n != 3 { return -1; }
+  return count;
+}
+
+fn pdf_jpx_segment_value(b: [u8], t: [f64], slot: i64, x: f64) -> f64 {
+  if slot < 1288 || slot >= len(t) { return 0.0; }
+  let count: i64 = pdf_jpx_slot(t,slot,1,257);
+  if count < 1 { return 0.0; }
+  for i in 0..count {
+    let p: i64 = slot+1+8*i;
+    if p < 0 || p > len(t)-8 { return 0.0; }
+    if i+1 < count && x > t[p] { continue; }
+    if t[p+1] != 3.0 { return pdf_jpx_formula(t,p,x); }
+    let base: i64 = pdf_jpx_slot(t,p+2,0,4294967296);
+    let samples: i64 = pdf_jpx_slot(t,p+3,1,4294967296);
+    if base < 0 || base > len(b) || samples < 1 || samples > (len(b)-base)/4 || t[p] <= t[p+5] { return 0.0; }
+    let u: f64 = (x-t[p+5])/(t[p]-t[p+5])*f64(samples);
+    if !(u > 0.0) { return t[p+4]; }
+    if !(u < f64(samples)) || !(u < 4294967296.0) { return pdf_jpx_float(b,base+4*samples-4,t); }
+    let j: i64 = i64(u);
+    if j < 0 || j >= samples { return 0.0; }
+    let lo: f64 = if j == 0 { t[p+4] } else { pdf_jpx_float(b,base+4*j-4,t) };
+    return lo+(u-f64(j))*(pdf_jpx_float(b,base+4*j,t)-lo);
+  }
+  return 0.0;
+}
+
+struct PdfJpxValues { a: f64, b: f64, c: f64, k: f64 }
+
+fn pdf_jpx_value(v: PdfJpxValues, i: i64) -> f64 {
+  if i == 0 { return v.a; }
+  if i == 1 { return v.b; }
+  if i == 2 { return v.c; }
+  return v.k;
+}
+
+// Same cell rule as the former per-corner code: clamp to the grid,
+// then split into the lower node and its weight.
+fn pdf_jpx_node(x: f64, grid: i64) -> PdfJpxAxis {
+  if grid < 2 || grid > 255 { return PdfJpxAxis { index: 0, mix: 0.0 }; }
+  let top: f64 = f64(grid-1);
+  let u: f64 = if x <= 0.0 { 0.0 } else { if x >= 1.0 { top } else { x*top } };
+  return pdf_jpx_cell(u,grid);
+}
+
+// Multilinear CLUT over the binary32 nodes decoded once to t[stage+8]..
+// Each axis is located once per pixel instead of once per corner.
+fn pdf_jpx_float_cube(t: [f64], stage: i64, n: i64, m: i64, v: PdfJpxValues) -> PdfJpxValues {
+  let mut out: PdfJpxValues = PdfJpxValues { a: 0.0, b: 0.0, c: 0.0, k: 0.0 };
+  if stage < 1288 || stage > 3580 || len(t) < 3604 || n < 1 || n > 4 || m < 1 || m > 4 { return move out; }
+  let base: i64 = pdf_jpx_slot(t,stage+8,3604,4294967296);
+  let g0: i64 = pdf_jpx_slot(t,stage+4,2,256);
+  let g1: i64 = if n >= 2 { pdf_jpx_slot(t,stage+5,2,256) } else { 2 };
+  let g2: i64 = if n >= 3 { pdf_jpx_slot(t,stage+6,2,256) } else { 2 };
+  let g3: i64 = if n == 4 { pdf_jpx_slot(t,stage+7,2,256) } else { 2 };
+  if base < 3604 || g0 < 2 || g1 < 2 || g2 < 2 || g3 < 2 { return move out; }
+  let c0: PdfJpxAxis = pdf_jpx_node(v.a,g0);
+  let c1: PdfJpxAxis = pdf_jpx_node(v.b,g1);
+  let c2: PdfJpxAxis = pdf_jpx_node(v.c,g2);
+  let c3: PdfJpxAxis = pdf_jpx_node(v.k,g3);
+  let mix: PdfJpxValues = PdfJpxValues { a: c0.mix, b: c1.mix, c: c2.mix, k: c3.mix };
+  let corners: i64 = pdf_jpx_pick(n-1,2,4,8,16);
+  for i in 0..corners {
+    let mut index: i64 = 0;
+    let mut weight: f64 = 1.0;
+    for j in 0..n
+      invariant 0 <= index && index <= 4294967295
+    {
+      let grid: i64 = pdf_jpx_pick(j,g0,g1,g2,g3);
+      let low: i64 = pdf_jpx_pick(j,c0.index,c1.index,c2.index,c3.index);
+      if low < 0 || low > grid-2 { return move out; }
+      let bit: i64 = (i >> j) & 1;
+      index = index*grid+low+bit;
+      if index < 0 || index > 4294967295 { return move out; }
+      let f: f64 = pdf_jpx_value(mix,j);
+      if bit == 0 { weight = weight*(1.0-f); } else { weight = weight*f; }
+    }
+    let p: i64 = base+m*index;
+    if p < base || p > len(t)-m { return move out; }
+    out.a = out.a+weight*t[p];
+    if m >= 2 { out.b = out.b+weight*t[p+1]; }
+    if m >= 3 { out.c = out.c+weight*t[p+2]; }
+    if m == 4 { out.k = out.k+weight*t[p+3]; }
+  }
+  return move out;
+}
+
+// Lossless samples of at most 12 bits reach the first curve stage as
+// exact codes. levels is 0 when the codes must not be used.
+struct PdfJpxCodes { a: i64, b: i64, c: i64, k: i64, levels: i64 }
+
+fn pdf_jpx_code(v: i64, half: i64) -> i64
+  ensures 0 <= result && result <= 4095
+{
+  if half < 1 || half > 2048 || v <= 0-half { return 0; }
+  if v >= half-1 { return 2*half-1; }
+  return v+half;
+}
+
+// One cvst channel. The code table is exact. The 4097-point table is used
+// only when the build-time midpoint check passed; otherwise, and outside
+// 0..1, the segments are evaluated exactly.
+fn pdf_jpx_curve_value(b: [u8], t: [f64], stage: i64, row: i64, x: f64, code: i64, levels: i64) -> f64 {
+  if stage < 1288 || stage > 3580 || row < 0 || row > 3 || len(t) < 3604 { return 0.0; }
+  if levels >= 2 && levels <= 4096 && code >= 0 && code < levels && t[stage+20] == f64(levels) {
+    let coded: i64 = pdf_jpx_slot(t,stage+16+row,3604,4294967296);
+    if coded >= 3604 && coded <= len(t)-levels { return t[coded+code]; }
+  }
+  if t[stage+12+row] == 1.0 && x >= 0.0 && x <= 1.0 {
+    let sampled: i64 = pdf_jpx_slot(t,stage+8+row,3604,4294967296);
+    if sampled >= 3604 && sampled <= len(t)-4097 {
+      let u: f64 = x*4096.0;
+      if !(u >= 0.0) || !(u < 4096.0) { return t[sampled+4096]; }
+      let i: i64 = i64(u);
+      if i < 0 || i > 4095 { return t[sampled+4096]; }
+      let low: f64 = t[sampled+i];
+      return low+(u-f64(i))*(t[sampled+i+1]-low);
+    }
+  }
+  let slot: i64 = pdf_jpx_slot(t,stage+4+row,1288,3604);
+  return pdf_jpx_segment_value(b,t,slot,x);
+}
+
+fn pdf_jpx_pipeline(b: [u8], t: [f64], lut: PdfJpxLut, input: PdfJpxValues) -> i64
+  ensures 0 <= result && result <= 16777215
+{
+  let codes: PdfJpxCodes = PdfJpxCodes { a: 0, b: 0, c: 0, k: 0, levels: 0 };
+  return pdf_jpx_staged(b,t,lut,input,codes);
+}
+
+fn pdf_jpx_staged(b: [u8], t: [f64], lut: PdfJpxLut, input: PdfJpxValues, codes: PdfJpxCodes) -> i64
+  ensures 0 <= result && result <= 16777215
+{
+  if lut.stages < 1 || lut.stages > 64 || len(t) < 3604 { return 0; }
+  let mut v: PdfJpxValues = PdfJpxValues { a: input.a, b: input.b, c: input.c, k: input.k };
+  let mut levels: i64 = codes.levels;
+  for i in 0..lut.stages {
+    let stage: i64 = 1288+24*i;
+    if stage < 1288 || stage > 3580 || (i%16 == 15 && stopped()) { return 0; }
+    let n: i64 = pdf_jpx_slot(t,stage+1,1,5);
+    let m: i64 = pdf_jpx_slot(t,stage+2,1,5);
+    if n < 1 || m < 1 { return 0; }
+    let kind: f64 = t[stage];
+    if kind == 0.0 { continue; }
+    if kind == 2.0 {
+      let interpolated: PdfJpxValues = pdf_jpx_float_cube(t,stage,n,m,v);
+      v = move interpolated;
+      levels = 0;
+      continue;
+    }
+    let mut next: PdfJpxValues = PdfJpxValues { a: 0.0, b: 0.0, c: 0.0, k: 0.0 };
+    for row in 0..m {
+      let mut value: f64 = 0.0;
+      if kind == 1.0 {
+        let offset: i64 = stage+4+n*m+row;
+        if offset < 0 || offset >= len(t) { return 0; }
+        value = t[offset];
+        for col in 0..n {
+          let pos: i64 = stage+4+row*n+col;
+          if pos < 0 || pos >= len(t) { return 0; }
+          value = value+t[pos]*pdf_jpx_value(v,col);
+        }
+      } else {
+        let code: i64 = pdf_jpx_pick(row,codes.a,codes.b,codes.c,codes.k);
+        value = pdf_jpx_curve_value(b,t,stage,row,pdf_jpx_value(v,row),code,levels);
+      }
+      if !f64_is_finite(value) { return 0; }
+      if row == 0 { next.a = value; }
+      else if row == 1 { next.b = value; }
+      else if row == 2 { next.c = value; }
+      else { next.k = value; }
+    }
+    levels = 0;
+    v = move next;
+  }
+  if lut.lab {
+    let fy: f64 = (v.a+16.0)/116.0;
+    return pdf_jpx_d50(t,0.96422*pdf_jpx_light(fy+v.b/500.0),pdf_jpx_light(fy),
+                       0.82521*pdf_jpx_light(fy-v.c/200.0));
+  }
+  return pdf_jpx_d50(t,v.a,v.b,v.c);
+}
+
+// Number of float nodes in a validated clut stage.
+fn pdf_jpx_clut_values(t: [f64], stage: i64, n: i64, m: i64) -> i64
+  ensures -1 <= result && result <= 4294967295
+{
+  if stage < 1288 || stage > len(t)-24 || n < 1 || n > 4 || m < 1 || m > 4 { return -1; }
+  let mut values: i64 = m;
+  for axis in 0..n
+    invariant 1 <= values && values <= 4294967295
+  {
+    let grid: i64 = pdf_jpx_slot(t,stage+4+axis,2,256);
+    if grid < 2 { return -1; }
+    values = values*grid;
+    if values > 4294967295 { return -1; }
+  }
+  return values;
+}
+
+fn pdf_jpx_levels(precision: i64) -> i64
+  ensures 0 <= result && result <= 4096
+{
+  if precision < 1 || precision > 12 { return 0; }
+  let mut levels: i64 = 1;
+  for j in 0..precision
+    invariant 1 <= levels && levels <= 4096
+  {
+    if levels > 2048 { return 0; }
+    levels = 2*levels;
+  }
+  return levels;
+}
+
+fn pdf_jpx_decode(b: [u8], base: i64, values: i64, at: i64, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if base < 0 || values < 1 || values > 4294967295 || base > len(b)-4*values ||
+     len(t) < 3604 || at < 3604 || at > len(t)-values { return false; }
+  let length: i64 = len(t);
+  for j in 0..values
+    invariant len(t) == length
+  {
+    if j%4096 == 0 && stopped() { return false; }
+    let value: f64 = pdf_jpx_float(b,base+4*j,t);
+    t[at+j] = value;
+  }
+  return true;
+}
+
+// Exact curve values for every lossless code, using the same division
+// as pdf_jpx_device so a code lookup equals the former evaluation.
+fn pdf_jpx_code_fill(b: [u8], slot: i64, at: i64, levels: i64, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if levels < 2 || levels > 4096 || slot < 1288 || slot >= 3604 || len(t) < 3604 ||
+     at < 3604 || at > len(t)-levels { return false; }
+  let length: i64 = len(t);
+  for c in 0..levels
+    invariant len(t) == length
+  {
+    if c%512 == 0 && stopped() { return false; }
+    let x: f64 = if c == 0 { 0.0 } else { if c == levels-1 { 1.0 } else { f64(c)/f64(levels-1) } };
+    let value: f64 = pdf_jpx_segment_value(b,t,slot,x);
+    t[at+c] = value;
+  }
+  return true;
+}
+
+// 4097 samples over 0..1. Accept linear interpolation only when every
+// interval midpoint is within 2^-16 of the curve's largest magnitude.
+fn pdf_jpx_sampled_fill(b: [u8], slot: i64, at: i64, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if slot < 1288 || slot >= 3604 || len(t) < 3604 || at < 3604 || at > len(t)-4097 { return false; }
+  let length: i64 = len(t);
+  let mut largest: f64 = 1.0;
+  let mut finite: bool = true;
+  for i in 0..4097
+    invariant len(t) == length
+  {
+    if i%512 == 0 && stopped() { return false; }
+    let value: f64 = pdf_jpx_segment_value(b,t,slot,f64(i)/4096.0);
+    t[at+i] = value;
+    if !f64_is_finite(value) { finite = false; }
+    else if value > largest { largest = value; }
+    else if 0.0-value > largest { largest = 0.0-value; }
+  }
+  if !finite { return false; }
+  let tolerance: f64 = largest/65536.0;
+  for i in 0..4096
+    invariant len(t) == length
+  {
+    if i%512 == 0 && stopped() { return false; }
+    let exact: f64 = pdf_jpx_segment_value(b,t,slot,(f64(i)+0.5)/4096.0);
+    let low: f64 = t[at+i];
+    let gap: f64 = exact-(low+0.5*(t[at+i+1]-low));
+    if !(gap <= tolerance) || !(gap >= 0.0-tolerance) { return false; }
+  }
+  return true;
+}
+
+// Table entries the mpet preparation appends after the 3604 parse slots.
+fn pdf_jpx_mpet_size(t: [f64], lut: PdfJpxLut, levels: i64) -> i64
+  ensures -1 <= result && result <= 134217728
+{
+  if len(t) != 3604 || lut.stages < 1 || lut.stages > 64 || levels < 0 || levels > 4096 { return -1; }
+  let mut total: i64 = 3604;
+  let mut first: bool = true;
+  for i in 0..lut.stages
+    invariant 3604 <= total && total <= 134217728
+  {
+    let stage: i64 = 1288+24*i;
+    if stage < 1288 || stage > 3580 { return -1; }
+    let n: i64 = pdf_jpx_slot(t,stage+1,1,5);
+    let m: i64 = pdf_jpx_slot(t,stage+2,1,5);
+    if n < 1 || m < 1 { return -1; }
+    let kind: f64 = t[stage];
+    let mut need: i64 = 0;
+    if kind == 2.0 {
+      need = pdf_jpx_clut_values(t,stage,n,m);
+      if need < 1 { return -1; }
+    } else if kind == 3.0 {
+      need = if first { n*(4097+levels) } else { n*4097 };
+    }
+    if need > 134217728-total { return -1; }
+    total = total+need;
+    if kind != 0.0 { first = false; }
+  }
+  return total;
+}
+
+// Stage slots 8.. of the 24-slot record keep the appended offsets:
+// clut nodes at +8; per cvst channel the sampled table at +8+row, its
+// acceptance at +12+row, the code table at +16+row and its size at +20.
+fn pdf_jpx_mpet_fill(b: [u8], lut: PdfJpxLut, levels: i64, inout t: [f64]) -> bool
+  ensures len(t) == len(old(t))
+{
+  if len(t) < 3604 || lut.stages < 1 || lut.stages > 64 || levels < 0 || levels > 4096 { return false; }
+  let length: i64 = len(t);
+  let mut next: i64 = 3604;
+  let mut first: bool = true;
+  for i in 0..lut.stages
+    invariant len(t) == length && 3604 <= next && next <= length
+  {
+    let stage: i64 = 1288+24*i;
+    if stage < 1288 || stage > 3580 || stopped() { return false; }
+    let n: i64 = pdf_jpx_slot(t,stage+1,1,5);
+    let m: i64 = pdf_jpx_slot(t,stage+2,1,5);
+    if n < 1 || m < 1 { return false; }
+    let kind: f64 = t[stage];
+    if kind == 2.0 {
+      let values: i64 = pdf_jpx_clut_values(t,stage,n,m);
+      let base: i64 = pdf_jpx_slot(t,stage+3,0,4294967296);
+      if values < 1 || values > length-next || base < 0 || base > len(b)-4*values { return false; }
+      t[stage+8] = f64(next);
+      let decoded: bool = pdf_jpx_decode(b,base,values,next,inout t);
+      if !decoded { return false; }
+      next = next+values;
+    } else if kind == 3.0 {
+      let coded: bool = first && levels >= 2;
+      for row in 0..n
+        invariant len(t) == length && 3604 <= next && next <= length
+      {
+        let slot: i64 = pdf_jpx_slot(t,stage+4+row,1288,3604);
+        if slot < 1288 || next > length-4097 { return false; }
+        t[stage+8+row] = f64(next);
+        let accepted: bool = pdf_jpx_sampled_fill(b,slot,next,inout t);
+        if stopped() { return false; }
+        t[stage+12+row] = if accepted { 1.0 } else { 0.0 };
+        next = next+4097;
+        if coded {
+          if next > length-levels { return false; }
+          t[stage+16+row] = f64(next);
+          let filled: bool = pdf_jpx_code_fill(b,slot,next,levels,inout t);
+          if !filled { return false; }
+          next = next+levels;
+        }
+      }
+      t[stage+20] = if coded { f64(levels) } else { 0.0 };
+    }
+    if kind != 0.0 { first = false; }
+  }
+  return true;
+}
+
+// Per-image preparation for lut8, lut16, mAB and mpet. The returned
+// table starts with the 3604 parse slots and appends the tabulated data.
+fn pdf_jpx_extend(b: [u8], lut: PdfJpxLut, precision: i64, cap: i64, t: [f64]) -> Option<[f64]> ! alloc {
+  if len(t) != 3604 || lut.channels < 1 || lut.channels > 4 || cap < 0 || cap > PDF_ARRAY_MAX { return None; }
+  let levels: i64 = pdf_jpx_levels(precision);
+  let mut total: i64 = 5652;
+  if lut.stages > 0 {
+    total = pdf_jpx_mpet_size(t,lut,levels);
+  } else if !lut.mab {
+    if lut.after < 2 || lut.after > 4096 { return None; }
+    total = 5652+3*lut.after;
+  }
+  if total < 3604 || total > 134217728 || 8*total > cap || stopped() { return None; }
+  let mut out: [f64] = alloc(total,0.0);
+  for i in 0..3604
+    invariant len(out) == total
+  {
+    out[i] = t[i];
+  }
+  if lut.stages > 0 {
+    let staged: bool = pdf_jpx_mpet_fill(b,lut,levels,inout out);
+    if !staged { return None; }
+  } else {
+    let tabled: bool = pdf_jpx_lut_fill(b,lut,inout out);
+    if !tabled { return None; }
+  }
+  return Some(move out);
+}
+
+// restricted is colr method 2, which allows only matrix/TRC transforms.
+// -2 asks the caller to decode without a profile.
+fn pdf_jpx_icc(b: [u8], tag: PdfJpxDToB, restricted: bool, inout table: [f64], inout lut: PdfJpxLut) -> i64
+  ensures len(table) == len(old(table))
+{
+  if len(b) < 132 || len(table) < 1032 || load_be(b,0,4) != len(b) ||
+     !pdf_xref_word(b,36,"acsp") || (!pdf_xref_word(b,20,"XYZ ") && !pdf_xref_word(b,20,"Lab ")) { return -1; }
+  let capacity: i64 = len(table);
+  let gray: bool = pdf_xref_word(b,16,"GRAY");
+  let rgb: bool = pdf_xref_word(b,16,"RGB ");
+  let n: i64 = if gray { 1 } else { if rgb { 3 } else { 4 } };
+  if tag.offset < 0 || (n == 4 && !pdf_xref_word(b,16,"CMYK")) { return -1; }
+  // JP2 colr method 2 permits only matrix/TRC or monochrome, so ignore even a valid D2B0 mpet.
+  if !restricted && tag.offset > 0 {
+    let stages: i64 = pdf_jpx_mpet(b,tag,n,inout table);
+    if stopped() { return -1; }
+    if stages > 0 {
+      lut.stages = stages;
+      lut.channels = n;
+      lut.lab = pdf_xref_word(b,20,"Lab ");
+      if gray { return 17; }
+      return if rgb { 16 } else { 12 };
+    }
+    // An unsupported optional DToB must not mask the legacy transform.
+    // Its scratch starts after the TRCs and all active mAB slots are rewritten.
+  }
+  let mut transform: i64 = -1;
+  let mut length: i64 = 0;
+  let count: i64 = load_be(b,128,4);
+  if count == 0 { return -2; }
+  if count > (len(b)-132)/12 { return -1; }
+  let mut found: i64 = 0;
+  for j in 0..count
+    invariant len(table) == capacity && len(table) >= 1032
+  {
+    if j%256 == 0 && stopped() { return -1; }
+    let at: i64 = 132+12*j;
+    if at < 0 || at > len(b)-12 { return -1; }
+    let off: i64 = load_be(b,at+4,4);
+    let size: i64 = load_be(b,at+8,4);
+    if off < 132+12*count || off > len(b) || size < 8 || size > len(b)-off { return -1; }
+    if pdf_xref_word(b,at,"A2B0") {
+      // mpet belongs to DToB. Do not let a misplaced one hide valid TRCs.
+      if restricted || pdf_xref_word(b,off,"mpet") { continue; }
+      if transform >= 0 { return -1; }
+      transform = off;
+      length = size;
+      continue;
+    }
+    let mut slot: i64 = -1;
+    if gray {
+      if pdf_xref_word(b,at,"kTRC") { slot = 3; }
+    } else {
+      if pdf_xref_word(b,at,"rXYZ") { slot = 0; }
+      if pdf_xref_word(b,at,"gXYZ") { slot = 1; }
+      if pdf_xref_word(b,at,"bXYZ") { slot = 2; }
+      if pdf_xref_word(b,at,"rTRC") { slot = 3; }
+      if pdf_xref_word(b,at,"gTRC") { slot = 4; }
+      if pdf_xref_word(b,at,"bTRC") { slot = 5; }
+    }
+    if slot < 0 { continue; }
+    if slot > 5 || (found & (1 << slot)) != 0 { return -1; }
+    found = found | (1 << slot);
+    if slot < 3 {
+      if size < 20 || !pdf_xref_word(b,off,"XYZ ") { return -1; }
+      table[slot] = pdf_jpx_fixed(b,off+8);
+      table[slot+3] = pdf_jpx_fixed(b,off+12);
+      table[slot+6] = pdf_jpx_fixed(b,off+16);
+    } else {
+      let curve: ref [u8] = subview(b,off,off+size);
+      let valid: bool = pdf_jpx_curve(curve,9+256*(slot-3),inout table);
+      if !valid { return -1; }
+    }
+  }
+  // A transform that cannot be read falls back to complete matrix/TRC
+  // tags, or else to decoding without the profile.
+  let complete: bool = pdf_xref_word(b,20,"XYZ ") && ((gray && found == 8) || (rgb && found == 63));
+  let fallback: i64 = if !complete { -2 } else { if gray { 17 } else { 16 } };
+  if transform >= 0 && pdf_xref_word(b,transform,"mAB ") {
+    let mut valid_mab: bool = false;
+    if transform <= len(b)-32 && length >= 32 && b[transform+8] == n && b[transform+9] == 3 {
+      valid_mab = pdf_jpx_mab(b,transform,length,n,inout lut,inout table);
+    }
+    if stopped() { return -1; }
+    if !valid_mab {
+      let cleared: bool = pdf_jpx_lut_clear(inout lut);
+      if !cleared { return -1; }
+      return fallback;
+    }
+    if gray { return 17; }
+    return if rgb { 16 } else { 12 };
+  }
+  if transform >= 0 {
+    let legacy: i64 = pdf_jpx_lut(b,transform,length,inout lut);
+    if legacy < 0 {
+      let cleared: bool = pdf_jpx_lut_clear(inout lut);
+      if !cleared { return -1; }
+      return fallback;
+    }
+    return legacy;
+  }
+  return fallback;
+}
+
+fn pdf_jpx_lab(b: [u8], bits: i64, inout table: [f64]) -> bool
+  ensures len(table) == len(old(table))
+{
+  if len(table) != 1032 || bits < 1 || bits > 16 { return false; }
+  let levels: i64 = 1 << bits;
+  if levels < 2 || levels > 65536 { return false; }
+  // ISO 15444-2 default CIELab ranges and zero codes, D50.
+  table[0] = 100.0;
+  table[1] = 0.0;
+  table[2] = 170.0;
+  table[3] = f64(levels/2);
+  table[4] = 200.0;
+  table[5] = f64(3*levels/8);
+  table[6] = f64(levels-1);
+  table[7] = 0.0;
+  if len(b) == 0 { return true; }
+  if len(b) != 28 { return false; }
+  for j in 0..3 {
+    let range: i64 = load_be(b,8*j,4);
+    let zero: i64 = load_be(b,8*j+4,4);
+    if range <= 0 || zero < 0 || zero >= levels { return false; }
+    table[2*j] = f64(range);
+    table[2*j+1] = f64(zero);
+  }
+  let white: i64 = load_be(b,24,4);
+  if white == 4470064 || pdf_xref_word(b,24,"D50 ") { return true; }
+  let mut x: f64 = 0.0;
+  let mut z: f64 = 0.0;
+  if white == 4470325 || pdf_xref_word(b,24,"D65 ") {
+    x = 0.95047;
+    z = 1.08883;
+  } else if white == 4470069 || pdf_xref_word(b,24,"D55 ") {
+    x = 0.95682;
+    z = 0.92149;
+  } else if white == 4470581 || pdf_xref_word(b,24,"D75 ") {
+    x = 0.94972;
+    z = 1.22638;
+  } else if white == 65 || pdf_xref_word(b,24,"A   ") {
+    x = 1.09850;
+    z = 0.35585;
+  } else if white == 67 || pdf_xref_word(b,24,"C   ") {
+    x = 0.98074;
+    z = 1.18232;
+  } else if white == 17970 || pdf_xref_word(b,24,"F2  ") {
+    x = 0.99186;
+    z = 0.67393;
+  } else if white == 17975 || pdf_xref_word(b,24,"F7  ") {
+    x = 0.95041;
+    z = 1.08747;
+  } else if white == 4600113 || pdf_xref_word(b,24,"F11 ") {
+    x = 1.00962;
+    z = 0.64350;
+  } else { return false; }
+  // Bradford response ratios from the declared white to D65.
+  table[7] = x;
+  table[8] = z;
+  table[9] = (0.8951*0.95047+0.2664-0.1614*1.08883)/(0.8951*x+0.2664-0.1614*z);
+  table[10] = (1.7135-0.7502*0.95047+0.0367*1.08883)/(1.7135-0.7502*x+0.0367*z);
+  table[11] = (0.0389*0.95047-0.0685+1.0296*1.08883)/(0.0389*x-0.0685+1.0296*z);
+  return true;
+}
+
+fn pdf_jpx_light(t: f64) -> f64 {
+  if t > 0.206896551724138 { return t*t*t; }
+  return (116.0*t-16.0)/903.2962962962963;
+}
+
+fn pdf_jpx_srgb(t: [f64], v: f64) -> i64
+  ensures 0 <= result && result <= 255
+{
+  if len(t) < 1032 { return 0; }
+  let mut code: i64 = 0;
+  for i in 0..8
+    invariant 0 <= code && code <= 255
+  {
+    let probe: i64 = code | (128 >> i);
+    if probe < 1 || probe > 255 { return 0; }
+    if v >= t[776+probe] { code = probe; }
+  }
+  return code;
+}
+
+fn pdf_jpx_convert(t: [f64], data: [u8], lut: PdfJpxLut, space: i64, a: i64, b: i64, c: i64, k: i64) -> i64
+  ensures 0 <= result && result <= 16777215
+{
+  if len(t) < 1032 || a < 0 || b < 0 || c < 0 { return 0; }
+  if space != 14 && (a > 255 || b > 255 || c > 255) { return 0; }
+  if lut.channels == 0 && space == 17 { return 65793*pdf_jpx_srgb(t,t[9+a]); }
+  let mut x: f64 = 0.0;
+  let mut y: f64 = 0.0;
+  let mut z: f64 = 0.0;
+  if lut.channels > 0 {
+    let pcs: PdfJpxPcs = pdf_jpx_interpolate(data,lut,t,a,b,c,k);
+    x = pcs.x;
+    y = pcs.y;
+    z = pcs.z;
+  } else if space == 14 {
+    let l: f64 = (f64(a)-t[1])*t[0]/t[6];
+    let u: f64 = (f64(b)-t[3])*t[2]/t[6];
+    let v: f64 = (f64(c)-t[5])*t[4]/t[6];
+    let fy: f64 = (l+16.0)/116.0;
+    y = pdf_jpx_light(fy);
+    x = pdf_jpx_light(fy+u/500.0);
+    z = pdf_jpx_light(fy-v/200.0);
+    if t[7] > 0.0 {
+      x = x*t[7];
+      z = z*t[8];
+      let long: f64 = (0.8951*x+0.2664*y-0.1614*z)*t[9];
+      let medium: f64 = (1.7135*y-0.7502*x+0.0367*z)*t[10];
+      let short: f64 = (0.0389*x-0.0685*y+1.0296*z)*t[11];
+      x = 0.9869929*long-0.1470543*medium+0.1599627*short;
+      y = 0.4323053*long+0.5183603*medium+0.0492912*short;
+      z = 0.9684867*short-0.0085287*long+0.0400428*medium;
+      let r: i64 = pdf_jpx_srgb(t,3.2404542*x-1.5371385*y-0.4985314*z);
+      let g: i64 = pdf_jpx_srgb(t,1.8760108*y-0.9692660*x+0.0415560*z);
+      let blue: i64 = pdf_jpx_srgb(t,0.0556434*x-0.2040259*y+1.0572252*z);
+      return r*65536+g*256+blue;
+    }
+    x = x*0.96422;
+    z = z*0.82521;
+  } else {
+    let u: f64 = t[9+a];
+    let v: f64 = t[265+b];
+    let w: f64 = t[521+c];
+    x = t[0]*u+t[1]*v+t[2]*w;
+    y = t[3]*u+t[4]*v+t[5]*w;
+    z = t[6]*u+t[7]*v+t[8]*w;
+  }
+  return pdf_jpx_d50(t,x,y,z);
+}
+
+// Bradford-adapted D50 XYZ to linear sRGB.
+fn pdf_jpx_d50(t: [f64], x: f64, y: f64, z: f64) -> i64
+  ensures 0 <= result && result <= 16777215
+{
+  let red: i64 = pdf_jpx_srgb(t,3.1338561*x-1.6168667*y-0.4906146*z);
+  let green: i64 = pdf_jpx_srgb(t,1.9161415*y-0.9787684*x+0.0334540*z);
+  let blue: i64 = pdf_jpx_srgb(t,0.0719453*x-0.2289914*y+1.4052427*z);
+  return red*65536+green*256+blue;
+}
+
+fn pdf_jpx_device(v: i64, unit: i64, half: i64) -> f64 {
+  if unit < 1 || half < unit || half > 134217728 || v <= 0-half { return 0.0; }
+  if v >= half-unit { return 1.0; }
+  return f64(v+half)/f64(2*half-unit);
+}
+
+// Every operand is an 8-bit code here; the explicit range keeps the
+// arithmetic linear for the prover.
+fn pdf_jpx_blend(value: i64, weight: i64, opacity: i64) -> i64
+  ensures 0 <= result && result <= 255
+{
+  if value < 0 || value > 255 || weight < 0 || weight > 255 || opacity < 0 || opacity > 255 { return 0; }
+  return pdf_dct_clip((value*weight+127)/255+255-opacity);
+}
+
+fn pdf_jpx_render(stream: [u8], plane: [u8], spec: PdfJpxSpec, origin: i64, width: i64,
+                  palette: [u8], profile: [f64], data: [u8], lut: PdfJpxLut, inout out: [u8]) -> bool {
+  if origin < 0 || origin >= len(out)/3 || width < 1 || width > 32768 { return false; }
+  if spec.w < 1 || spec.w > 32768 || spec.h < 1 || spec.h > 32768 ||
+     spec.bits < 1 || spec.bits > 16 || spec.colors < 1 || spec.colors > 4 ||
+     spec.channels < 0 || spec.channels > 255 { return false; }
+  let n: i64 = spec.w*spec.h;
+  let unit: i64 = if spec.lossless { 1 } else { if spec.bits <= 10 { 65536 } else { 4096 } };
+  let half: i64 = unit << (spec.bits-1);
+  let compact: bool = spec.lossless && spec.bits <= 8;
+  let samples: i64 = if compact { len(plane)/2 } else { len(plane)/4 };
+  if half < 1 || half > 134217728 || samples != n*spec.colors || n > 104857600 { return false; }
+  let length: i64 = len(out);
+  if len(stream) < 42+3*spec.colors { return false; }
+  let full_b: bool = spec.colors >= 2 && stream[46] == 1 && stream[47] == 1;
+  let full_c: bool = spec.colors >= 3 && stream[49] == 1 && stream[50] == 1;
+  let full_k: bool = spec.colors == 4 && stream[52] == 1 && stream[53] == 1;
+  let cr: i64 = spec.channels%4;
+  let cg: i64 = spec.channels/4%4;
+  let cb: i64 = spec.channels/16%4;
+  let ck: i64 = spec.channels/64;
+  let levels: i64 = if unit == 1 && half <= 2048 { 2*half } else { 0 };
+  for i in 0..n
+    invariant len(out) == length
+  {
+    if i%4096 == 0 && stopped() { return false; }
+    let pos: i64 = 3*(origin+(i/spec.w)*width+i%spec.w);
+    if pos < 0 || pos > length-3 { return false; }
+    let a: i64 = pdf_jpx_read(compact,plane,i);
+    if len(palette) > 0 {
+      let idx: i64 = (a+half+unit/2)/unit;
+      if idx < 0 || idx >= len(palette)/3 { return false; }
+      out[pos] = palette[3*idx];
+      out[pos+1] = palette[3*idx+1];
+      out[pos+2] = palette[3*idx+2];
+      continue;
+    }
+    if spec.colors == 1 && len(profile) == 0 {
+      let gray: i64 = pdf_jpx_sample(a,unit,half);
+      out[pos] = gray;
+      out[pos+1] = gray;
+      out[pos+2] = gray;
+      continue;
+    }
+    let b: i64 = if full_b { pdf_jpx_read(compact,plane,n+i) } else { pdf_jpx_channel(stream,plane,compact,spec,1,i,n) };
+    let c: i64 = if full_c { pdf_jpx_read(compact,plane,2*n+i) } else { pdf_jpx_channel(stream,plane,compact,spec,2,i,n) };
+    let mut black: i64 = 0;
+    if spec.colors == 4 {
+      black = if full_k { pdf_jpx_read(compact,plane,3*n+i) } else { pdf_jpx_channel(stream,plane,compact,spec,3,i,n) };
+    }
+    let sycc: bool = !spec.mct && spec.space == 18;
+    let mut red: i64 = a;
+    let mut green: i64 = b;
+    let mut blue: i64 = c;
+    if spec.mct && (spec.reversible & 7) == 7 {
+      let rgb: PdfJpxRgb = pdf_jpx_rct(a,b,c,unit);
+      red = rgb.red;
+      green = rgb.green;
+      blue = rgb.blue;
+    } else if spec.mct || sycc {
+      // cdef/cmap associate decoded components with Y, Cb and Cr.
+      // Inverse codestream MCT, in contrast, precedes channel mapping.
+      let scale: i64 = if sycc { unit } else { 1 };
+      let y: i64 = if sycc { pdf_jpx_pick(cr,a,b,c,black)/scale } else { a };
+      let u: i64 = if sycc { pdf_jpx_pick(cg,a,b,c,black)/scale } else { b };
+      let v: i64 = if sycc { pdf_jpx_pick(cb,a,b,c,black)/scale } else { c };
+      if sycc { black = pdf_jpx_pick(ck,a,b,c,black); }
+      let rgb: PdfJpxRgb = pdf_jpx_ict(y,u,v,scale);
+      red = rgb.red;
+      green = rgb.green;
+      blue = rgb.blue;
+    }
+    let r: i64 = pdf_jpx_sample(red,unit,half);
+    let g: i64 = pdf_jpx_sample(green,unit,half);
+    let v: i64 = pdf_jpx_sample(blue,unit,half);
+    if len(profile) == 0 && spec.channels == 228 && spec.space == 16 && spec.alpha == 0 {
+      out[pos] = r;
+      out[pos+1] = g;
+      out[pos+2] = v;
+      continue;
+    }
+    let k: i64 = pdf_jpx_sample(black,unit,half);
+    let mut first: i64 = if sycc { r } else { pdf_jpx_pick(cr,r,g,v,k) };
+    let mut second: i64 = if sycc { g } else { if spec.space == 17 { first } else { pdf_jpx_pick(cg,r,g,v,k) } };
+    let mut third: i64 = if sycc { v } else { if spec.space == 17 { first } else { pdf_jpx_pick(cb,r,g,v,k) } };
+    let fourth: i64 = if sycc { k } else { pdf_jpx_pick(ck,r,g,v,k) };
+    if len(profile) != 0 {
+      let mut pixel: i64 = 0;
+      if lut.stages > 0 {
+        // Feed the mapped, level-shifted components before 8-bit rounding
+        // or CMYK conversion. Opacity still uses the original mapped code.
+        let device: PdfJpxValues = PdfJpxValues {
+          a: pdf_jpx_device(pdf_jpx_pick(cr,red,green,blue,black),unit,half),
+          b: pdf_jpx_device(pdf_jpx_pick(cg,red,green,blue,black),unit,half),
+          c: pdf_jpx_device(pdf_jpx_pick(cb,red,green,blue,black),unit,half),
+          k: pdf_jpx_device(pdf_jpx_pick(ck,red,green,blue,black),unit,half)
+        };
+        // Lossless codes index the exact first-curve tables directly.
+        let codes: PdfJpxCodes = PdfJpxCodes {
+          a: pdf_jpx_code(pdf_jpx_pick(cr,red,green,blue,black),half),
+          b: pdf_jpx_code(pdf_jpx_pick(cg,red,green,blue,black),half),
+          c: pdf_jpx_code(pdf_jpx_pick(cb,red,green,blue,black),half),
+          k: pdf_jpx_code(pdf_jpx_pick(ck,red,green,blue,black),half),
+          levels: levels
+        };
+        pixel = pdf_jpx_staged(data,profile,lut,device,codes);
+      } else if spec.space == 14 {
+        // Lab zero codes refer to the original component precision.
+        let l: i64 = pdf_jpx_lab_code(pdf_jpx_pick(cr,red,green,blue,black),unit,half);
+        let u: i64 = pdf_jpx_lab_code(pdf_jpx_pick(cg,red,green,blue,black),unit,half);
+        let chroma: i64 = pdf_jpx_lab_code(pdf_jpx_pick(cb,red,green,blue,black),unit,half);
+        pixel = pdf_jpx_convert(profile,data,lut,14,l,u,chroma,fourth);
+      } else {
+        pixel = pdf_jpx_convert(profile,data,lut,spec.space,first,second,third,fourth);
+      }
+      first = pixel/65536;
+      second = pixel/256%256;
+      third = pixel%256;
+    }
+    if spec.space == 12 && len(profile) == 0 {
+      out[pos] = pdf_dct_ink(first,second,third,fourth,0);
+      out[pos+1] = pdf_dct_ink(first,second,third,fourth,1);
+      out[pos+2] = pdf_dct_ink(first,second,third,fourth,2);
+    } else if spec.alpha == 1 || spec.alpha == 2 {
+      // PdfPixels is RGB. Composite explicit JP2 opacity onto paper white.
+      let opacity: i64 = if spec.space == 17 { pdf_jpx_pick(cg,r,g,v,k) } else { fourth };
+      let weight: i64 = if spec.alpha == 2 { 255 } else { opacity };
+      out[pos] = pdf_jpx_blend(first,weight,opacity);
+      out[pos+1] = pdf_jpx_blend(second,weight,opacity);
+      out[pos+2] = pdf_jpx_blend(third,weight,opacity);
+    } else {
+      out[pos] = first;
+      out[pos+1] = second;
+      out[pos+2] = third;
+    }
+  }
+  return !stopped();
+}
+
+fn pdf_jpx_tile(b: [u8], at: i64, spec: PdfJpxSpec, parts: [i64], packed: [u8], poc: [i64],
+                styles: Vec<PdfJpxCoding>, palette: [u8], profile: [f64], data: [u8], lut: PdfJpxLut, origin: i64,
+                width: i64, scratch: i64, states: [i64], inout mag: [i64], inout out: [u8]) -> bool ! alloc {
+  let w: i64 = spec.w;
+  let h: i64 = spec.h;
+  let colors: i64 = spec.colors;
+  if w < 1 || w > 32768 || h < 1 || h > 32768 || colors < 1 || colors > 4 ||
+     spec.levels < 0 || spec.levels > 16 || len(styles) != colors || at < 0 || at > len(parts)-7 ||
+     spec.layers < 1 || spec.layers > 65535 || scratch < 0 || scratch > PDF_ARRAY_MAX || stopped() { return false; }
+  let compact: bool = spec.lossless && spec.bits <= 8;
+  let sample_bytes: i64 = if compact { 2 } else { 4 };
+  let bytes: i64 = sample_bytes*w*h*colors;
+  // The fixed workspace covers 68 grids, 196 bands, MQ and one block.
+  // Allow double capacity for growing region and contribution vectors.
+  if bytes < 1 || bytes > scratch-131072 { return false; }
+  let budget: i64 = scratch-bytes-131072;
+  let mut grids: Vec<PdfJpxGrid> = vec_new::<PdfJpxGrid>();
+  let mut bands: Vec<PdfJpxBand> = vec_new::<PdfJpxBand>();
+  let mut regions: Vec<PdfJpxRegion> = vec_new::<PdfJpxRegion>();
+  let mut total: i64 = 0;
+  let mut blocks: i64 = 0;
+  let n: i64 = (spec.levels+1)*colors;
+  for id in 0..n
+    invariant len(grids) == id && len(bands) <= 204 && len(regions) <= 3145728
+    invariant 0 <= total && total <= 1048576 && 0 <= blocks && blocks <= 1048576
+  {
+    if stopped() { return false; }
+    let channel: i64 = id%colors;
+    let res: i64 = id/colors;
+    if channel < 0 || channel >= colors { return false; }
+    let coding: ref PdfJpxCoding = vec_get::<PdfJpxCoding>(styles,channel);
+    if res > coding.levels {
+      grids = vec_push::<PdfJpxGrid>(move grids, PdfJpxGrid {
+        first: len(regions), bands: 1, cols: 0, count: 0, style: 0, px: 0, py: 0, pw: 1, ph: 1, sx: 1, sy: 1
+      });
+      continue;
+    }
+    let Some(comp) = pdf_jpx_component(b,spec,channel) else { return false; };
+    let Some(grid) = pdf_jpx_grid(b,coding,comp,res,len(regions)) else { return false; };
+    if grid.count < 0 || grid.count > 1048576-total || grid.bands < 1 || grid.bands > 3 ||
+       (total+grid.count)*spec.layers > len(b) ||
+       (len(regions)+grid.count*grid.bands)*136 > budget { return false; }
+    total = total+grid.count;
+    let first: i64 = len(bands);
+    for j in 0..grid.bands
+      invariant len(bands) <= 204
+    {
+      if len(bands) >= 204 { return false; }
+      let kind: i64 = if res == 0 { 0 } else { j+1 };
+      let Some(band) = pdf_jpx_band(b,spec,comp,grid,res,kind,coding,channel) else { return false; };
+      bands = vec_push::<PdfJpxBand>(move bands, PdfJpxBand {
+        kind: band.kind, x0: band.x0, y0: band.y0, x1: band.x1,
+        y1: band.y1, bx: band.bx, by: band.by, dx: band.dx,
+        dy: band.dy, origin: band.origin, planes: band.planes, scale: band.scale,
+        lossless: band.lossless, style: band.style, roi: band.roi
+      });
+    }
+    for p in 0..grid.count
+      invariant len(regions) <= 3145728 && 0 <= blocks && blocks <= 1048576
+    {
+      if p%256 == 0 && stopped() { return false; }
+      for j in 0..grid.bands
+        invariant len(regions) <= 3145728 && 0 <= blocks && blocks <= 1048576
+      {
+        if first+j >= len(bands) || len(regions) >= 3145728 { return false; }
+        let band: ref PdfJpxBand = vec_get::<PdfJpxBand>(bands,first+j);
+        let Some(part) = pdf_jpx_region(grid,band,first+j,p,blocks) else { return false; };
+        if part.cols < 0 || part.cols > 32768 || part.rows < 0 || part.rows > 32768 ||
+           part.cols*part.rows > 1048576-blocks { return false; }
+        blocks = blocks+part.cols*part.rows;
+        regions = vec_push::<PdfJpxRegion>(move regions, PdfJpxRegion {
+          band: part.band, base: part.base, cols: part.cols, rows: part.rows,
+          x: part.x, y: part.y, end_x: part.end_x, end_y: part.end_y
+        });
+      }
+    }
+    grids = vec_push::<PdfJpxGrid>(move grids, PdfJpxGrid {
+      first: grid.first, bands: grid.bands, cols: grid.cols, count: grid.count, style: grid.style,
+      px: grid.px, py: grid.py, pw: grid.pw, ph: grid.ph,
+      sx: grid.sx, sy: grid.sy
+    });
+  }
+  let room: i64 = budget-136*len(regions)-96*blocks;
+  if room < 48 || blocks < 1 || stopped() { return false; }
+  let mut meta: [i64] = alloc(6*blocks,0);
+  let mut links: [i64] = alloc(3,0);
+  if !pdf_jpx_packets(b,at,spec,parts,packed,poc,grids,regions,total,inout meta,inout links,room) { return false; }
+  if len(links) > room/16 || stopped() { return false; }
+  let available: i64 = room-16*len(links);
+  let mut plane: [u8] = alloc(bytes,0);
+  for j in 0..len(regions)
+    invariant len(links) <= room/16
+  {
+    if j%256 == 0 && stopped() { return false; }
+    let part: ref PdfJpxRegion = vec_get::<PdfJpxRegion>(regions,j);
+    if part.band < 0 || part.band >= len(bands) { return false; }
+    let band: ref PdfJpxBand = vec_get::<PdfJpxBand>(bands,part.band);
+    if !pdf_jpx_decode_region(b,part,band,meta,links,available,states,compact,inout plane,inout mag) { return false; }
+  }
+  if !pdf_jpx_synthesis(b,inout plane,spec,styles) { return false; }
+  return pdf_jpx_render(b,plane,spec,origin,width,palette,profile,data,lut,inout out);
+}
+
+fn pdf_jpx_offset(y: i64, w: i64, x: i64) -> i64 {
+  if x < 0 || x > 32768 { return -1; }
+  return pdf_jpx_area(y,w)+x;
+}
+
+fn pdf_jpx_area(w: i64, h: i64) -> i64
+  ensures 0 <= result && result <= 1073741824
+{
+  if w < 0 || w > 32768 || h < 0 || h > 32768 { return 0; }
+  return w*h;
+}
+
+fn pdf_jpx_origin(index: i64, size: i64) -> i64
+  ensures -1 <= result && result <= 32768
+{
+  if index < 0 || index > 65535 || size < 1 || size > 4294967295 { return -1; }
+  let v: i64 = index*size;
+  if v > 32768 { return -1; }
+  return v;
+}
+
+struct PdfJpxColor { space: i64, channels: i64, alpha: i64, count: i64 }
+
+// The first 14 slots in each directory entry store COD, COC[4], QCD,
+// QCC[4] and RGN[4]. The last four track first/last part, TPsot and TNsot.
+fn pdf_jpx_markers(b: [u8], start: i64, limit: i64, base: i64, colors: i64, first: bool,
+                   inout settings: [i64], inout poc: [i64], inout packed: [u8], room: i64) -> i64 ! alloc {
+  if start < 0 || start > limit || limit > len(b) || base < 0 || base > len(settings)-18 ||
+     colors < 1 || colors > 4 || room < 0 || room > PDF_ARRAY_MAX { return -1; }
+  let mut seq: i64 = 0;
+  let mut p: i64 = start;
+  while p < limit
+    invariant start <= p && p <= limit && base <= len(settings)-18 && 0 <= seq && seq <= 256
+    decreases limit-p
+  {
+    if stopped() || p > limit-2 || b[p] != 255 { return -1; }
+    let code: i64 = b[p+1];
+    if base == 0 && code == 144 { return p; }
+    if base != 0 && code == 147 { return p+2; }
+    if p > limit-4 { return -1; }
+    let size: i64 = load_be(b,p+2,2);
+    if size < 2 || size > limit-p-2 { return -1; }
+    let at: i64 = p+4;
+    let end: i64 = p+2+size;
+    if code == 82 || code == 83 {
+      if !first || size < 9 { return -1; }
+      let mut slot: i64 = base;
+      let mut flags: i64 = at;
+      let mut levels: i64 = at+5;
+      if code == 82 {
+        if size < 12 || b[at] > 7 || b[at+1] > 4 || b[at+4] > 1 ||
+           (b[at+4] == 1 && (colors < 3 || len(b) < 51 || b[46] != 1 || b[47] != 1 || b[49] != 1 || b[50] != 1)) {
+          return -1;
+        }
+      } else {
+        if b[at] >= colors || b[at+1] > 1 { return -1; }
+        slot = base+1+b[at];
+        flags = at+1;
+        levels = at+2;
+      }
+      if slot < 0 || slot >= len(settings) || settings[slot] >= 0 || levels < 0 || levels > end-5 ||
+         flags < 0 || flags >= end || b[levels] > 16 || b[levels+1]+b[levels+2] > 8 ||
+         b[levels+3] > 63 || b[levels+4] > 1 || end-levels-5 != (b[flags]%2)*(1+b[levels]) { return -1; }
+      settings[slot] = flags;
+    } else if code == 92 || code == 93 {
+      if !first || size < 4 { return -1; }
+      let mut slot: i64 = base+5;
+      let mut q: i64 = at;
+      if code == 93 {
+        if size < 5 || b[at] >= colors { return -1; }
+        slot = base+6+b[at];
+        q = at+1;
+      }
+      if slot < 0 || slot >= len(settings) || settings[slot] >= 0 || q < 0 || q >= end { return -1; }
+      let mode: i64 = b[q]%32;
+      let bytes: i64 = end-q-1;
+      if mode > 2 || (mode == 0 && bytes%3 != 1) || (mode == 1 && bytes != 2) ||
+         (mode == 2 && bytes%6 != 2) { return -1; }
+      settings[slot] = q;
+    } else if code == 94 {
+      if !first || size != 5 || b[at] >= colors || b[at+1] != 0 { return -1; }
+      let slot: i64 = base+10+b[at];
+      if slot < 0 || slot >= len(settings) || settings[slot] >= 0 { return -1; }
+      settings[slot] = b[at+2];
+    } else if code == 95 {
+      if size <= 2 || (size-2)%7 != 0 || len(poc)+(size-2)/7 > (room-2*len(packed))/16 { return -1; }
+      let initial: i64 = len(poc);
+      for j in 0..((size-2)/7)
+        invariant len(poc) == initial+j
+      {
+        if j%256 == 0 && stopped() { return -1; }
+        arr_push(inout poc,at+7*j);
+      }
+    } else if code == 96 || code == 97 {
+      if (code == 96) != (base == 0) || size < 4 || b[at] != seq || seq >= 256 ||
+         2*(len(packed)+size-3)+16*len(poc) > room { return -1; }
+      let chunk: ref [u8] = subview(b,at+1,end);
+      if len(chunk) != size-3 { return -1; }
+      arr_append(inout packed,chunk,0,size-3);
+      seq = seq+1;
+    } else if code != 100 && code != 85 && code != 87 && code != 88 { return -1; }
+    p = end;
+  }
+  return -1;
+}
+
+// Index each tile-part once. PPM lengths refer to codestream order,
+// including when consecutive SOTs belong to different tiles.
+fn pdf_jpx_parts(b: [u8], colors: i64, tiles: i64, room: i64, inout settings: [i64],
+                 inout parts: [i64], inout poc: [i64], inout packed: [u8]) -> bool ! alloc {
+  if colors < 1 || colors > 4 || tiles < 1 || tiles > 65535 || len(settings) != 18*(tiles+1) ||
+     len(b) < 47 || room < 0 || room > PDF_ARRAY_MAX { return false; }
+  let mut p: i64 = pdf_jpx_markers(b,42+3*colors,len(b)-2,0,colors,true,inout settings,inout poc,inout packed,room);
+  if p < 0 || p > len(b)-2 || len(settings) != 18*(tiles+1) || settings[0] < 0 || settings[5] < 0 { return false; }
+  let main_poc: i64 = len(poc);
+  let ppm: i64 = len(packed);
+  let mut pos: i64 = 0;
+  while p < len(b)-2
+    invariant 0 <= p && p <= len(b)-2 && len(settings) == 18*(tiles+1)
+    invariant 0 <= pos && pos <= ppm
+    decreases len(b)-p
+  {
+    if stopped() || p > len(b)-16 || load_be(b,p,2) != 65424 || load_be(b,p+2,2) != 10 { return false; }
+    let index: i64 = load_be(b,p+4,2);
+    let span: i64 = load_be(b,p+6,4);
+    if index < 0 || index >= tiles || span < 0 || span > len(b)-2-p { return false; }
+    let end: i64 = if span == 0 { len(b)-2 } else { p+span };
+    if end < p+14 || end > len(b)-2 { return false; }
+    let base: i64 = 18*(index+1);
+    if base < 18 || base > len(settings)-18 { return false; }
+    let number: i64 = b[p+10];
+    let declared: i64 = b[p+11];
+    let expected: i64 = settings[base+17];
+    if settings[base+16] != number-1 || (declared > 0 && declared <= number) ||
+       (expected > 0 && (expected <= number || (declared > 0 && expected != declared))) { return false; }
+    if declared > 0 { settings[base+17] = declared; }
+    settings[base+16] = number;
+    let link: i64 = len(parts);
+    let last: i64 = settings[base+15];
+    if last < 0 { settings[base+14] = link; }
+    else {
+      if last > link-7 { return false; }
+      parts[last] = link;
+    }
+    settings[base+15] = link;
+    let mut change: i64 = len(poc);
+    let mut head: i64 = len(packed);
+    let budget: i64 = room-16*(link+7);
+    if budget < 16*len(poc)+2*len(packed) { return false; }
+    let body: i64 = pdf_jpx_markers(b,p+12,end,base,colors,number == 0,inout settings,inout poc,inout packed,budget);
+    if body < p+14 || body > end || len(settings) != 18*(tiles+1) { return false; }
+    let mut stop: i64 = len(packed);
+    if ppm > 0 {
+      if stop != ppm || pos > ppm-4 { return false; }
+      let n: i64 = load_be(packed,pos,4);
+      if n < 0 || n > ppm-pos-4 { return false; }
+      head = pos+4;
+      pos = head+n;
+      stop = pos;
+    } else if head == stop {
+      head = -1;
+      stop = -1;
+    }
+    let mut poc_end: i64 = len(poc);
+    if number == 0 && change == poc_end {
+      change = 0;
+      poc_end = main_poc;
+    }
+    arr_push(inout parts,-1);
+    arr_push(inout parts,body);
+    arr_push(inout parts,end);
+    arr_push(inout parts,head);
+    arr_push(inout parts,stop);
+    arr_push(inout parts,change);
+    arr_push(inout parts,poc_end);
+    p = end;
+  }
+  return p == len(b)-2 && pos == ppm;
+}
+
+fn pdf_jpx_stream(b: [u8], w: i64, h: i64, cs: i64, precision: i64, cap: i64,
+                  color: PdfJpxColor, palette: [u8], profile: [f64], data: [u8], lut: PdfJpxLut) -> Option<PdfPixels> ! alloc {
+  let output_size: i64 = 3*pdf_jpx_area(w,h);
+  if output_size < 1 || output_size > cap || cap > PDF_ARRAY_MAX || w < 1 || w > 32768 ||
+     h < 1 || h > 32768 || stopped() { return None; }
+  if len(b) < 47 || load_be(b,0,4) != 4283432785 || load_be(b,len(b)-2,2) != 65497 { return None; }
+  let x0: i64 = load_be(b,16,4);
+  let y0: i64 = load_be(b,20,4);
+  let tx: i64 = load_be(b,32,4);
+  let ty: i64 = load_be(b,36,4);
+  if x0 < 0 || x0 > 32768-w || y0 < 0 || y0 > 32768-h || tx < 0 || tx > x0 || ty < 0 || ty > y0 ||
+     load_be(b,8,4) != w+x0 || load_be(b,12,4) != h+y0 { return None; }
+  let colors: i64 = load_be(b,40,2);
+  let bits: i64 = b[42]%128+1;
+  if colors < 1 || colors > 4 || (color.count != -1 && color.count != colors) ||
+     bits > 16 || (precision != -1 && precision != bits) ||
+     load_be(b,4,2) != 38+3*colors || len(b) < 42+3*colors { return None; }
+  // Mask with every component reversible, selected without a shift.
+  let every: i64 = if colors == 1 { 1 } else { if colors == 2 { 3 } else { if colors == 3 { 7 } else { 15 } } };
+  let mut space: i64 = color.space;
+  if cs == 1 { space = 17; }
+  else if cs == 3 { space = 16; }
+  else if cs == 4 { space = 12; }
+  else if cs != -1 { return None; }
+  if space == -1 {
+    space = if colors <= 2 { 17 } else { if colors == 4 && color.alpha == 0 { 12 } else { 16 } };
+  }
+  let channels: i64 = if space == 17 { 1 } else { if space == 12 { 4 } else { 3 } };
+  if len(palette) > 0 {
+    if colors != 1 || (space != 16 && space != 17 && space != 14 && space != 18 &&
+       !(space == 12 && lut.stages > 0 && lut.channels == 4)) || color.alpha != 0 { return None; }
+  } else if colors < channels || colors > channels+1 || (color.alpha != 0 && colors != channels+1) {
+    return None;
+  }
+  for i in 0..colors {
+    if b[42+3*i]%128+1 != bits || b[43+3*i] == 0 || b[44+3*i] == 0 { return None; }
+  }
+  if b[43] != 1 || b[44] != 1 { return None; }
+  let tw: i64 = load_be(b,24,4);
+  let th: i64 = load_be(b,28,4);
+  if tw < 1 || th < 1 || tw > 4294967295 || th > 4294967295 || tx+tw <= x0 || ty+th <= y0 { return None; }
+  let across: i64 = (x0+w-tx+tw-1)/tw;
+  let down: i64 = (y0+h-ty+th-1)/th;
+  if across < 1 || across > w || down < 1 || down > h { return None; }
+  let tiles: i64 = pdf_jpx_area(across,down);
+  if tiles < 1 || tiles > 65535 { return None; }
+  let scratch: i64 = cap-output_size-len(palette)-8*len(profile);
+  if scratch < 131072 { return None; }
+  let directory: i64 = 18*(tiles+1);
+  if scratch < 131072+8*directory { return None; }
+  let room: i64 = scratch-8*directory;
+  let mut settings: [i64] = alloc(directory,-1);
+  let mut parts: [i64] = alloc(0,0);
+  let mut poc: [i64] = alloc(0,0);
+  let mut packed: [u8] = alloc(0,0);
+  if !pdf_jpx_parts(b,colors,tiles,room-131072,inout settings,inout parts,inout poc,inout packed) { return None; }
+  let available: i64 = room-16*(len(parts)+len(poc))-2*len(packed);
+  if len(settings) != directory || available < 131072 || stopped() { return None; }
+  let states: [i64] = pdf_mq_states();
+  let mut mag: [i64] = alloc(4096,0);
+  let mut out: [u8] = alloc(output_size,0);
+  for index in 0..tiles {
+    let base: i64 = 18*(index+1);
+    if stopped() || base < 18 || base > len(settings)-18 { return None; }
+    let at: i64 = settings[base+14];
+    let declared: i64 = settings[base+17];
+    if at < 0 || at > len(parts)-7 || (declared > 0 && settings[base+16] != declared-1) { return None; }
+    let cod: i64 = if settings[base] >= 0 { settings[base] } else { settings[0] };
+    if cod < 0 || cod > len(b)-10 { return None; }
+    let col: i64 = pdf_jpx_origin(index%across,tw);
+    let row: i64 = pdf_jpx_origin(index/across,th);
+    if col < 0 || row < 0 { return None; }
+    let x: i64 = if tx+col < x0 { x0 } else { tx+col };
+    let y: i64 = if ty+row < y0 { y0 } else { ty+row };
+    if x < x0 || x >= x0+w || y < y0 || y >= y0+h { return None; }
+    let width: i64 = if tx+col+tw < x0+w { tx+col+tw-x } else { x0+w-x };
+    let height: i64 = if ty+row+th < y0+h { ty+row+th-y } else { y0+h-y };
+    let mut styles: Vec<PdfJpxCoding> = vec_new::<PdfJpxCoding>();
+    let mut levels: i64 = 0;
+    let mut mask: i64 = 0;
+    for c in 0..colors
+      invariant len(styles) == c
+    {
+      let Some(style) = pdf_jpx_coding(b,settings,base,c) else { return None; };
+      if style.levels > levels { levels = style.levels; }
+      if style.lossless { mask = mask | (1 << c); }
+      styles = vec_push::<PdfJpxCoding>(move styles, PdfJpxCoding {
+        levels: style.levels, bx: style.bx, by: style.by, lossless: style.lossless, precinct: style.precinct,
+        style: style.style, roi: style.roi, quant: style.quant
+      });
+    }
+    if b[cod+4] == 1 && (mask & 7) != 0 && (mask & 7) != 7 { return None; }
+    let spec: PdfJpxSpec = PdfJpxSpec { w: width, h: height, x: x, y: y, colors: colors, bits: bits, levels: levels,
+      lossless: mask == every, mct: b[cod+4] == 1, order: b[cod+1], markers: b[cod], layers: load_be(b,cod+2,2),
+      space: space, channels: color.channels, alpha: color.alpha, reversible: mask };
+    if !pdf_jpx_tile(b,at,spec,parts,packed,poc,styles,palette,profile,data,lut,pdf_jpx_offset(y-y0,w,x-x0),w,
+                     available,states,inout mag,inout out) { return None; }
+  }
+  if len(out) != output_size || stopped() { return None; }
+  return Some::<PdfPixels>(PdfPixels { width: w, height: h, kind: 2, bytes: move out });
+}
+
+// Resolve channel associations once. The packed map has two bits per
+// destination channel, with opacity following the colour components.
+fn pdf_jpx_channels(b: [u8], def: i64, map: i64, count: i64, indexed: bool,
+                    inout color: PdfJpxColor) -> bool ! alloc {
+  if count < 1 || count > 4 || (map >= 0 && map > len(b)-4*count) ||
+     (def >= 0 && def > len(b)-2-6*count) { return false; }
+  let mut order: [i64] = alloc(4,0);
+  let mut seen: i64 = 0;
+  let mut assigned: i64 = 0;
+  for i in 0..count
+    invariant len(order) == 4
+  {
+    let mut channel: i64 = i;
+    let mut slot: i64 = i;
+    if def >= 0 {
+      let at: i64 = def+2+6*i;
+      if at < 0 || at > len(b)-6 { return false; }
+      channel = load_be(b,at,2);
+      let kind: i64 = load_be(b,at+2,2);
+      let association: i64 = load_be(b,at+4,2);
+      if kind == 0 {
+        if association < 0 || association > count { return false; }
+        slot = if association == 0 { channel } else { association-1 };
+      } else if kind == 1 || kind == 2 {
+        if color.alpha != 0 || indexed || (count != 2 && count != 4) { return false; }
+        color.alpha = kind;
+        slot = count-1;
+      } else { return false; }
+    }
+    if channel < 0 || channel >= count || slot < 0 || slot >= count ||
+       (seen & (1 << channel)) != 0 || (assigned & (1 << slot)) != 0 { return false; }
+    seen = seen | (1 << channel);
+    assigned = assigned | (1 << slot);
+    let mut source: i64 = channel;
+    if map >= 0 {
+      let at: i64 = map+4*channel;
+      if at < 0 || at > len(b)-4 { return false; }
+      let component: i64 = load_be(b,at,2);
+      if indexed {
+        if component != 0 || b[at+2] != 1 { return false; }
+        source = b[at+3];
+      } else {
+        if b[at+2] != 0 || b[at+3] != 0 { return false; }
+        source = component;
+      }
+    }
+    if source < 0 || source >= count { return false; }
+    order[slot] = source;
+  }
+  let mut packed: i64 = 0;
+  for i in 0..4
+    invariant 0 <= packed && packed <= 255
+  {
+    let source: i64 = if i < count { order[i] } else { i };
+    if source < 0 || source > 3 { return false; }
+    packed = (packed | (source << (2*i))) & 255;
+  }
+  color.channels = packed;
+  return true;
+}
+
+fn pdf_jpx_palette(b: [u8], at: i64, end: i64, columns: i64, channels: i64, cap: i64,
+                   profile: [f64], data: [u8], lut: PdfJpxLut) -> Option<[u8]> ! alloc {
+  if lut.stages > 0 && columns != lut.channels { return None; }
+  if at < 0 || end < 0 || end > len(b) || (columns != 1 && columns != 3 && !(columns == 4 && lut.stages > 0)) || at > end-3-columns ||
+     channels < 0 || channels > 255 { return None; }
+  let entries: i64 = load_be(b,at,2);
+  if entries < 1 || entries > 65535 || entries*3 > cap { return None; }
+  let mut offsets: [i64] = alloc(4,0);
+  let mut stride: i64 = 0;
+  for i in 0..columns
+    invariant 0 <= stride && stride <= 8 && len(offsets) == 4
+  {
+    let bits: i64 = b[at+3+i]+1;
+    if bits > 16 || stride > 6 { return None; }
+    offsets[i] = stride;
+    stride = stride+(bits+7)/8;
+  }
+  let start: i64 = at+3+columns;
+  if end-start != entries*stride { return None; }
+  let components: i64 = if lut.stages > 0 { columns } else { 3 };
+  let mut table: [u8] = alloc(entries*3,0);
+  for i in 0..entries
+    invariant len(table) == entries*3
+  {
+    if i%256 == 0 && stopped() { return None; }
+    let mut device: PdfJpxValues = PdfJpxValues { a: 0.0, b: 0.0, c: 0.0, k: 0.0 };
+    for j in 0..components
+      invariant len(table) == entries*3
+    {
+      let col: i64 = if columns == 1 { 0 } else { (channels >> (2*j)) & 3 };
+      if col < 0 || col >= columns || col >= len(offsets) || offsets[col] < 0 || offsets[col] > 6 { return None; }
+      let pos: i64 = start+i*stride+offsets[col];
+      let bits: i64 = b[at+3+col]+1;
+      if bits < 1 || bits > 16 || pos < 0 || pos >= end || (bits > 8 && pos >= end-1) { return None; }
+      let maximum: i64 = (1 << bits)-1;
+      let v: i64 = if bits <= 8 { b[pos] } else { load_be(b,pos,2) };
+      if maximum < 1 || maximum > 65535 || v < 0 || v > maximum { return None; }
+      if lut.stages > 0 {
+        let value: f64 = f64(v)/f64(maximum);
+        if j == 0 { device.a = value; }
+        else if j == 1 { device.b = value; }
+        else if j == 2 { device.c = value; }
+        else { device.k = value; }
+      } else {
+        if j >= 3 { return None; }
+        table[3*i+j] = pdf_dct_clip((v*255+maximum/2)/maximum);
+      }
+    }
+    if lut.stages > 0 {
+      let pixel: i64 = pdf_jpx_pipeline(data,profile,lut,device);
+      table[3*i] = pixel/65536;
+      table[3*i+1] = pixel/256%256;
+      table[3*i+2] = pixel%256;
+    }
+  }
+  return Some(move table);
+}
+
+// Box lengths, including extended lengths, stay within their parent.
+fn pdf_jpx(b: [u8], w: i64, h: i64, cs: i64, bits: i64, cap: i64) -> Option<PdfPixels> ! alloc {
+  if len(b) < 12 || w < 1 || h < 1 || w > 32768 || h > 32768 || stopped() { return None; }
+  let mut color: PdfJpxColor = PdfJpxColor { space: -1, channels: 228, alpha: 0, count: -1 };
+  let mut palette: [u8] = alloc(0,0);
+  let mut profile: [f64] = alloc(0,0.0);
+  let mut lut: PdfJpxLut = PdfJpxLut { input: 0, cube: 0, output: 0, width: 0, channels: 0, grid: 0,
+                                     before: 0, after: 0, lab: false, mab: false, matrix: false, gy: 0, gz: 0, gk: 0, stages: 0 };
+  let mut color_at: i64 = -1;
+  let mut color_end: i64 = -1;
+  if load_be(b,0,2) == 65359 { return pdf_jpx_stream(b,w,h,cs,bits,cap,color,palette,profile,b,lut); }
+  if load_be(b,0,4) != 12 || !pdf_xref_word(b,4,"jP  ") || load_be(b,8,4) != 218793738 { return None; }
+  let mut p: i64 = 12;
+  let mut end: i64 = len(b);
+  let mut nested: bool = false;
+  let mut header: bool = false;
+  let mut def: i64 = -1;
+  let mut map: i64 = -1;
+  let mut mapped: i64 = -1;
+  let mut pal: i64 = -1;
+  let mut pal_end: i64 = -1;
+  let mut defined: i64 = -1;
+  let mut start: i64 = -1;
+  let mut stop: i64 = -1;
+  while p < len(b)
+    invariant 12 <= p && p <= end && end <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() || p > end-8 { return None; }
+    let mut size: i64 = load_be(b,p,4);
+    let mut data: i64 = p+8;
+    if size == 1 {
+      if p > end-16 || load_be(b,p+8,4) != 0 { return None; }
+      size = load_be(b,p+12,4);
+      data = p+16;
+    } else if size == 0 { size = end-p; }
+    if size < data-p || size > end-p { return None; }
+    let next: i64 = p+size;
+    if !nested && pdf_xref_word(b,p+4,"jp2h") {
+      if header || data >= next { return None; }
+      nested = true;
+      header = true;
+      end = next;
+      p = data;
+      continue;
+    }
+    if nested {
+      if pdf_xref_word(b,p+4,"ihdr") {
+        if color.count >= 0 || next-data != 14 || load_be(b,data,4) != h || load_be(b,data+4,4) != w { return None; }
+        color.count = load_be(b,data+8,2);
+        if color.count < 1 || color.count > 4 { return None; }
+      } else if pdf_xref_word(b,p+4,"colr") && cs == -1 && color.space == -1 && color_at < 0 {
+        if next-data < 7 { return None; }
+        if b[data] == 1 {
+          let space: i64 = load_be(b,data+3,4);
+          if space == 14 {
+            if next-data != 7 && next-data != 35 { return None; }
+            color_at = data+7;
+            color_end = next;
+          } else if next-data != 7 || (space != 12 && space != 16 && space != 17 && space != 18) {
+            return None;
+          }
+          color.space = space;
+        } else if b[data] == 2 || b[data] == 3 {
+          color_at = data+3;
+          color_end = next;
+        } else { return None; }
+      } else if pdf_xref_word(b,p+4,"cdef") {
+        if def >= 0 || next-data < 2 { return None; }
+        defined = load_be(b,data,2);
+        if defined < 1 || defined > 4 || next-data != 2+6*defined { return None; }
+        def = data;
+      } else if pdf_xref_word(b,p+4,"cmap") {
+        if map >= 0 || (next-data)%4 != 0 { return None; }
+        mapped = (next-data)/4;
+        map = data;
+      } else if pdf_xref_word(b,p+4,"pclr") {
+        if pal >= 0 || next-data < 4 { return None; }
+        pal = data;
+        pal_end = next;
+      }
+    } else if pdf_xref_word(b,p+4,"jp2c") {
+      if start >= 0 || data >= next { return None; }
+      start = data;
+      stop = next;
+    }
+    p = next;
+    if p == end && nested {
+      nested = false;
+      end = len(b);
+    }
+  }
+  if !header || start < 0 || stop <= start || stop > len(b) { return None; }
+  let mut count: i64 = color.count;
+  if pal >= 0 {
+    if pal > len(b)-3 || count != 1 || map < 0 { return None; }
+    count = b[pal+2];
+    if count != 1 && count != 3 && count != 4 { return None; }
+  }
+  if (map >= 0 && mapped != count) || (def >= 0 && defined != count) { return None; }
+  let mapped_ok: bool = pdf_jpx_channels(b,def,map,count,pal >= 0,inout color);
+  if !mapped_ok { return None; }
+  if color_at >= 0 {
+    if color_end < color_at || color_end > len(b) || cap < 8256 || stop-start < 43 { return None; }
+    let details: ref [u8] = subview(b,color_at,color_end);
+    let unrestricted: bool = color.space != 14 && color_at >= 3 && b[color_at-3] == 3;
+    let tag: PdfJpxDToB = pdf_jpx_d2b(details,unrestricted);
+    let entries: i64 = if unrestricted { 3604 } else { 1032 };
+    if entries*8 > cap { return None; }
+    let transfer: [f64] = alloc(entries,0.0);
+    profile = move transfer;
+    if color.space == 14 {
+      let precision: i64 = if pal >= 0 { 8 } else { b[start+42]%128+1 };
+      let lab_ok: bool = pdf_jpx_lab(details,precision,inout profile);
+      if !lab_ok { return None; }
+    } else {
+      let restricted: bool = color_at >= 3 && b[color_at-3] == 2;
+      let space: i64 = pdf_jpx_icc(details,tag,restricted,inout profile,inout lut);
+      if stopped() { return None; }
+      if space < 0 {
+        // Damaged profile, or no usable transform or complete matrix/TRC.
+        // Use the channel-count default.
+        let cleared: bool = pdf_jpx_lut_clear(inout lut);
+        if !cleared { return None; }
+        let empty: [f64] = alloc(0,0.0);
+        profile = move empty;
+      } else {
+        color.space = space;
+      }
+    }
+    if len(profile) > 0 {
+      if len(profile) < 1032 { return None; }
+      for i in 0..255
+        invariant len(profile) >= 1032
+      {
+        if i%32 == 0 && stopped() { return None; }
+        let code: f64 = (f64(i)+0.5)/255.0;
+        profile[777+i] = if code <= 0.04045 { code/12.92 } else { pdf_jpx_gamma((code+0.055)/1.055,157286) };
+      }
+      if lut.channels > 0 {
+        // Tabulate the transform once per image; pixels only index it.
+        let precision: i64 = if pal >= 0 { 0 } else { b[start+42]%128+1 };
+        let Some(prepared) = pdf_jpx_extend(details,lut,precision,cap,profile) else { return None; };
+        profile = move prepared;
+      }
+    }
+  }
+  let lookup: i64 = if color_at < 0 { 0 } else { color_at };
+  let lookup_end: i64 = if color_end < 0 { 0 } else { color_end };
+  if lookup < 0 || lookup > lookup_end || lookup_end > len(b) { return None; }
+  let data: ref [u8] = subview(b,lookup,lookup_end);
+  if pal >= 0 {
+    if (cs != -1 && cs != count) || (color.space == 17 && count != 1) ||
+       ((color.space == 16 || color.space == 14 || color.space == 18) && count != 3) { return None; }
+    if color.space == -1 { color.space = if count == 1 { 17 } else { 16 }; }
+    let Some(table) = pdf_jpx_palette(b,pal,pal_end,count,color.channels,cap-8*len(profile),profile,data,lut) else { return None; };
+    palette = move table;
+    if (len(profile) > 0 && lut.stages == 0) || color.space == 18 {
+      for i in 0..(len(palette)/3) {
+        let base_pixel: i64 = 3*i;
+        if base_pixel < 0 || base_pixel > len(palette)-3 || (i%256 == 0 && stopped()) { return None; }
+        if color.space == 18 {
+          let y: i64 = palette[base_pixel];
+          let u: i64 = palette[base_pixel+1]-128;
+          let v: i64 = palette[base_pixel+2]-128;
+          let rgb: PdfJpxRgb = pdf_jpx_ict(y,u,v,1);
+          palette[base_pixel] = pdf_dct_clip(rgb.red);
+          palette[base_pixel+1] = pdf_dct_clip(rgb.green);
+          palette[base_pixel+2] = pdf_dct_clip(rgb.blue);
+          continue;
+        }
+        let pixel: i64 = pdf_jpx_convert(profile,data,lut,color.space,palette[base_pixel],palette[base_pixel+1],palette[base_pixel+2],0);
+        palette[base_pixel] = pixel/65536;
+        palette[base_pixel+1] = pixel/256%256;
+        palette[base_pixel+2] = pixel%256;
+      }
+    }
+  }
+  let stream: ref [u8] = subview(b,start,stop);
+  return pdf_jpx_stream(stream,w,h,cs,bits,cap,color,palette,profile,data,lut);
+}

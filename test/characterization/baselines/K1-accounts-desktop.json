@@ -1,0 +1,853 @@
+{
+  "steps": [
+    {
+      "step": "events-after-start",
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": []
+        }
+      ]
+    },
+    {
+      "step": "post-provider-keys-empty",
+      "note": {
+        "posted": "provider-keys",
+        "keys": 0
+      }
+    },
+    {
+      "step": "snapshot-initial",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {},
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "create-claude-provider-account",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "연결 계정",
+        "provider": {
+          "kind": "custom",
+          "baseUrl": "http://127.0.0.1:9/v1",
+          "models": [
+            "char-model"
+          ],
+          "needsKey": true
+        }
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-1>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "create-claude-plain-account",
+      "request": {
+        "kind": "account-create",
+        "engine": "claude",
+        "name": "일반 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "update-provider-models",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-1>",
+        "models": [
+          "char-model",
+          "second-model"
+        ]
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-plain-account",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-2>",
+        "models": [
+          "char-model"
+        ]
+      },
+      "response": {
+        "error": "연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireEngine.account.notProvider"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-missing-account",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-3>",
+        "models": [
+          "char-model"
+        ]
+      },
+      "response": {
+        "error": "계정을 찾을 수 없어. 목록을 다시 확인해 줘.",
+        "i18n": {
+          "key": "wireEngine.account.notFound"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-update-models-duplicate",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-1>",
+        "models": [
+          "char-model",
+          "char-model"
+        ]
+      },
+      "response": {
+        "error": "모델 이름이 겹쳐: char-model",
+        "i18n": {
+          "key": "wireEngine.provider.modelDuplicate",
+          "args": {
+            "name": "char-model"
+          }
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-needs-key",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "<acc-1>"
+      },
+      "response": {
+        "error": "키를 넣어 줘.",
+        "i18n": {
+          "key": "wireEngine.provider.needsKey"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-models-plain-account",
+      "request": {
+        "kind": "account-provider-models",
+        "accountId": "<acc-2>"
+      },
+      "response": {
+        "error": "연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireEngine.account.notProvider"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "update-provider-needs-key-false",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-1>",
+        "needsKey": false
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": false,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "update-provider-needs-key-true",
+      "request": {
+        "kind": "account-provider-update",
+        "accountId": "<acc-1>",
+        "needsKey": true
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "rename-provider-account",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "바뀐 연결 계정"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-1>",
+            "<acc-2>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "reject-rename-provider-account-conflict",
+      "request": {
+        "kind": "account-rename",
+        "engine": "claude",
+        "account": "<acc-1>",
+        "name": "일반 계정"
+      },
+      "response": {
+        "error": "같은 엔진에 같은 이름의 계정이 있습니다.",
+        "i18n": {
+          "key": "wireEngine.account.nameDuplicate"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "secret-store-provider-ok",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": [
+        {
+          "kind": "provider-key-store",
+          "id": "<id-1>",
+          "accountId": "<acc-1>",
+          "value": {
+            "present": true,
+            "length": 22
+          }
+        }
+      ]
+    },
+    {
+      "step": "secret-store-provider-ok-posted",
+      "note": {
+        "posted": "provider-key-stored",
+        "id": "<id-1>",
+        "ok": true
+      }
+    },
+    {
+      "step": "state-after-key-stored-ok",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "post-provider-keys-with-key",
+      "note": {
+        "posted": "provider-keys",
+        "accounts": [
+          "<acc-1>"
+        ],
+        "keyLength": 22
+      }
+    },
+    {
+      "step": "state-after-provider-keys-with-key",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": true,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "secret-store-provider-failed",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "키를 저장하지 못했어: 시험 실패",
+        "i18n": {
+          "key": "wireEngine.account.keySaveFailedReason",
+          "args": {
+            "reason": "시험 실패"
+          }
+        },
+        "rejectedSend": false
+      },
+      "events": [
+        {
+          "kind": "provider-key-store",
+          "id": "<id-2>",
+          "accountId": "<acc-1>",
+          "value": {
+            "present": true,
+            "length": 22
+          }
+        }
+      ]
+    },
+    {
+      "step": "secret-store-provider-failed-posted",
+      "note": {
+        "posted": "provider-key-stored",
+        "id": "<id-2>",
+        "ok": false,
+        "error": "시험 실패"
+      }
+    },
+    {
+      "step": "post-provider-keys-cleared",
+      "note": {
+        "posted": "provider-keys",
+        "keys": 0
+      }
+    },
+    {
+      "step": "state-after-provider-keys-cleared",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-plain-account",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-2>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "키를 넣을 수 있는 연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireWork.secret.notProviderAccount"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-missing-account",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-3>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "키를 넣을 수 있는 연결 계정이 아니야.",
+        "i18n": {
+          "key": "wireWork.secret.notProviderAccount"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-not-string",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "type": "number"
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "reject-secret-store-value-blank",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "present": true,
+          "length": 3
+        }
+      },
+      "response": {
+        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "i18n": {
+          "key": "wireWork.request.inputShape"
+        },
+        "rejectedSend": false
+      },
+      "events": []
+    },
+    {
+      "step": "state-before-close",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    },
+    {
+      "step": "secret-store-provider-pending-at-close",
+      "request": {
+        "kind": "secret-store",
+        "target": "provider",
+        "accountId": "<acc-1>",
+        "value": {
+          "present": true,
+          "length": 22
+        }
+      },
+      "response": {
+        "error": "키를 저장하지 못했어: 앱을 끝내는 중이야.",
+        "i18n": {
+          "key": "wireEngine.account.keySaveClosing"
+        },
+        "rejectedSend": false
+      },
+      "events": [
+        {
+          "kind": "provider-key-store",
+          "id": "<id-3>",
+          "accountId": "<acc-1>",
+          "value": {
+            "present": true,
+            "length": 22
+          }
+        }
+      ]
+    },
+    {
+      "step": "events-after-restart",
+      "events": [
+        {
+          "kind": "provider-accounts",
+          "ids": [
+            "<acc-1>",
+            "<acc-2>"
+          ]
+        }
+      ]
+    },
+    {
+      "step": "state-after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "accounts": {
+            "claude": [
+              {
+                "id": "<acc-1>",
+                "name": "바뀐 연결 계정",
+                "provider": {
+                  "kind": "custom",
+                  "baseUrl": "http://127.0.0.1:9/v1",
+                  "models": [
+                    "char-model",
+                    "second-model"
+                  ],
+                  "needsKey": true,
+                  "auth": "bearer"
+                },
+                "hasKey": false,
+                "providerInvalid": null
+              },
+              {
+                "id": "<acc-2>",
+                "name": "일반 계정",
+                "provider": null,
+                "hasKey": null,
+                "providerInvalid": null
+              }
+            ]
+          },
+          "newChatAccounts": {},
+          "engineLogins": null
+        }
+      },
+      "events": []
+    }
+  ]
+}

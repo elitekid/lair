@@ -1,0 +1,119 @@
+fn path_separator(delimiter: str) -> i64 {
+  if delimiter == ":" { return 58; }
+  if delimiter == ";" { return 59; }
+  return -1;
+}
+
+// Pack typical PATH start and end UTF-16 offsets into one safe integer. Use two slots for long inputs.
+pub fn path_entries(raw: str, delimiter: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let separator: i64 = path_separator(delimiter);
+  let mut start: i64 = 0;
+  let mut units: i64 = 0;
+  let wide: bool = len(raw) >= 67108864;
+  out = vec_push::<f64>(move out, if wide { 2.0 } else { 1.0 });
+  if separator < 0 { return move out; }
+  for (offset, c) in raw.char_indices()
+    invariant 0 <= units && units <= 2 * index(c)
+  {
+    let code: i64 = i64(c);
+    if code == separator {
+      if start >= 0 && start < units {
+        if len(out) > 1099511627774 { return vec_new::<f64>(); }
+        if wide {
+          out = vec_push::<f64>(move out, f64(start));
+          out = vec_push::<f64>(move out, f64(units));
+        } else {
+          out = vec_push::<f64>(move out, f64(start) * 67108864.0 + f64(units));
+        }
+      }
+      start = units + 1;
+    }
+    units = units + (if code > 65535 { 2 } else { 1 });
+  }
+  if start >= 0 && start < units {
+    if len(out) > 1099511627774 { return vec_new::<f64>(); }
+    if wide {
+      out = vec_push::<f64>(move out, f64(start));
+      out = vec_push::<f64>(move out, f64(units));
+    } else {
+      out = vec_push::<f64>(move out, f64(start) * 67108864.0 + f64(units));
+    }
+  }
+  return move out;
+}
+
+struct CursorVersion { date: i64, name: String, slot: i64 }
+
+fn cursor_date(s: str) -> i64 {
+  let mut field: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut value: i64 = 0;
+  let mut date: i64 = 0;
+  let mut tail: i64 = -1;
+  for i in 0..len(s)
+    invariant 0 <= digits && digits <= 4
+    invariant 0 <= value && value <= 9999
+    invariant 0 <= date && date <= 99999999
+  {
+    let c: i64 = s[i];
+    if field == 3 { tail = i; break; }
+    if c >= 48 && c <= 57 {
+      if digits >= 4 || value > 999 { return -1; }
+      digits = digits+1;
+      value = value*10+(c-48);
+    } else {
+      if field < 0 || field > 2 || date > 999999 { return -1; }
+      if field == 0 && digits != 4 { return -1; }
+      if field > 0 && (digits < 1 || digits > 2 || value > 99) { return -1; }
+      if (field < 2 && c != 46) || (field == 2 && c != 45) { return -1; }
+      date = if field == 0 { value } else { date*100+value };
+      field = field+1;
+      digits = 0;
+      value = 0;
+    }
+  }
+  if tail < 0 || tail >= len(s) { return -1; }
+  let timed: bool = tail+9 < len(s) && s[tail+2] == 45;
+  for i in tail..len(s) {
+    let c: i64 = s[i];
+    let k: i64 = i-tail;
+    if timed && k < 9 {
+      if k == 2 || k == 5 || k == 8 {
+        if c != 45 { return -1; }
+      } else if c < 48 || c > 57 { return -1; }
+    } else if (c < 48 || c > 57) && (c < 97 || c > 102) { return -1; }
+  }
+  return date;
+}
+
+fn cursor_compare(a: CursorVersion, b: CursorVersion) -> i64 {
+  if a.date != b.date { return if a.date > b.date { -1 } else { 1 }; }
+  let x: ref str = a.name;
+  let y: ref str = b.name;
+  for i in 0..len(x) {
+    if i >= len(y) { return -1; }
+    if x[i] != y[i] { return if x[i] > y[i] { -1 } else { 1 }; }
+  }
+  return if len(x) == len(y) { 0 } else { 1 };
+}
+
+pub fn cursor_versions(names: [String]) -> Vec<f64> ! alloc {
+  let mut items: Vec<CursorVersion> = vec_new::<CursorVersion>();
+  for i in 0..len(names) {
+    let name: ref str = names[i];
+    let date: i64 = cursor_date(name);
+    if date >= 0 && len(items) < 1099511627776 {
+      items = vec_push::<CursorVersion>(move items, CursorVersion { date: date, name: string_from(name), slot: i });
+    }
+  }
+  vec_sort_by::<CursorVersion>(inout items,cursor_compare);
+  let mut out: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(items)
+    invariant len(out) == i
+  {
+    let item: ref CursorVersion = vec_get::<CursorVersion>(items,i);
+    out = vec_push::<f64>(move out,f64(item.slot));
+  }
+  return move out;
+}

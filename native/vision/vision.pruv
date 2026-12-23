@@ -1,0 +1,75 @@
+// Decision logic for the macOS OCR helper (src/documents/vision.mm). The helper calls this static library and handles only OS calls.
+
+// Input kind 0 is a compressed file decoded by ImageIO, 1 is raw LRAW pixels, 2 is LRAW with an invalid header.
+// Raw data starts with 'LRAW', width, height and channel count (1 or 3) in four-byte little-endian fields. Each row has a filter byte
+// followed by pixels (src/documents/png.ts rawPixels). offset and size select the CGImage pixel range after the first filter byte.
+pub struct Layout { kind: i64, width: i64, height: i64, gray: bool, bits: i64, stride: i64, offset: i64, size: i64 }
+
+fn le32(data: [u8], i: i64) -> i64
+  requires len(data) >= 16 && 4 <= i && i <= 12
+  ensures 0 <= result && result <= 4294967295
+{
+  return i64(data[i]) + 256 * i64(data[i+1]) + 65536 * i64(data[i+2]) + 16777216 * i64(data[i+3]);
+}
+
+fn layout(kind: i64) -> Layout {
+  return Layout { kind: kind, width: 0, height: 0, gray: false, bits: 0, stride: 0, offset: 0, size: 0 };
+}
+
+pub fn image_layout(data: [u8]) -> Layout {
+  if len(data) < 16 || data[0] != 76 || data[1] != 82 || data[2] != 65 || data[3] != 87 { return layout(0); }
+  let width: i64 = le32(data, 4);
+  let height: i64 = le32(data, 8);
+  let channels: i64 = le32(data, 12);
+  if width == 0 || height == 0 || (channels != 1 && channels != 3) { return layout(2); }
+  let stride: i64 = 1 + width * channels;
+  let body: i64 = len(data) - 16;
+  // Check by division first to prevent stride*height overflow.
+  if body / height < stride || body != stride * height { return layout(2); }
+  return Layout { kind: 1, width: width, height: height, gray: channels == 1, bits: 8 * channels,
+                  stride: stride, offset: 17, size: body - 1 };
+}
+
+// Default to upright (1) for values outside the EXIF orientation range (1–8).
+pub fn image_orientation(value: i64) -> i64 {
+  if value < 1 || value > 8 { return 1; }
+  return value;
+}
+
+// Use Vision revision 3 in accurate mode for Korean and English with language correction and automatic language detection disabled.
+// Setup.languages, vision_language and vision_missing share this recognition language count.
+pub const LANGUAGES: i64 = 2;
+
+pub struct Setup { revision: i64, accurate: bool, correction: bool, detect: bool, languages: i64 }
+
+pub fn vision_setup() -> Setup {
+  return Setup { revision: 3, accurate: true, correction: false, detect: false, languages: LANGUAGES };
+}
+
+pub fn vision_language(i: i64) -> str
+  requires 0 <= i && i < LANGUAGES
+{
+  if i == 0 { return "ko-KR"; }
+  return "en-US";
+}
+
+// supported lists Vision languages separated by newlines. Return the first missing language index or -1 if all are present.
+pub fn vision_missing(supported: str) -> i64 {
+  for i in 0..LANGUAGES {
+    let want: str = vision_language(i);
+    let mut found: bool = false;
+    let mut start: i64 = 0;
+    while start <= len(supported) && !found
+      invariant 0 <= start && start <= len(supported) + 1
+      decreases len(supported) + 1 - start
+    {
+      let mut end: i64 = find_byte(supported, 10, start, len(supported));
+      if end < start || end > len(supported) { end = len(supported); }
+      if end - start == len(want) && is_char_boundary(supported, start) && is_char_boundary(supported, end)
+         && subview(supported, start, end) == want { found = true; }
+      start = end + 1;
+    }
+    if !found { return i; }
+  }
+  return -1;
+}

@@ -1,0 +1,93 @@
+fn rel_drive_path(path: str) -> bool {
+  return len(path) >= 3 && drive_letter(path[0]) && path[1] == 58 && path_sep(path[2],true);
+}
+
+fn relocation_absolute(win: bool, path: str) -> bool {
+  return (len(path) > 0 && path_sep(path[0],win))
+    || (win && rel_drive_path(path));
+}
+
+struct Relocation { platform: i64, root: String, raw: String, target: String }
+
+// Keep comparison keys separate from original spellings. Lowercasing on Windows may change the byte count,
+// so skip the same number of components in the original path.
+fn relocation_tail(root: str, path: str, win: bool) -> ref str from(path) {
+  if !win {
+    let n: i64 = len(root);
+    if n < len(path) && path[n] == 47 { return path_view(path,n+1,len(path)); }
+    return path_view(path,n,len(path));
+  }
+  let mut at: i64 = 0;
+  for i in 0..len(root) invariant 0 <= at && at <= len(path) {
+    if path_sep(root[i],win) {
+      while at < len(path) && !path_sep(path[at],win)
+        invariant 0 <= at && at <= len(path)
+        decreases len(path)-at { at = at+1; }
+      if at < len(path) { at = at+1; }
+    }
+  }
+  if len(root) > 0 && !path_sep(root[len(root)-1],win) {
+    while at < len(path) && !path_sep(path[at],win)
+      invariant 0 <= at && at <= len(path)
+      decreases len(path)-at { at = at+1; }
+    if at < len(path) { at = at+1; }
+  }
+  return path_view(path,at,len(path));
+}
+
+fn relocation(platform: i64, old: str, target: str) -> Option<Relocation> ! fs, alloc {
+  let win: bool = platform == 2;
+  let Some(root) = inside_key(old,platform) else { return None; };
+  let mut err: i64 = 0;
+  let mut raw: String = resolve_path(win,"",old,inout err);
+  if err != 0 { return None; }
+  if win { raw = raw.to_lowercase(); }
+  let r: Relocation = Relocation { platform: platform, root: move root, raw: move raw, target: string_from(target) };
+  return Some::<Relocation>(move r);
+}
+
+// Preserve input order. An empty string keeps the original path (out of scope, unsupported or unchanged).
+pub fn relocate_paths(platform: i64, old: str, target: str, paths: Vec<String>) -> Vec<String> ! fs, alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let Some(r) = relocation(platform,old,target) else { return move out; };
+  for i in 0..len(paths) {
+    if len(out) >= MAX_LEN { return move out; }
+    let path: ref str = vec_get::<String>(paths,i);
+    let Some(next) = relocated(r,path) else {
+      out = vec_push::<String>(move out,string_new());
+      continue;
+    };
+    out = vec_push::<String>(move out,move next);
+  }
+  return move out;
+}
+
+fn relocated(r: Relocation, path: str) -> Option<String> ! fs, alloc {
+  let win: bool = r.platform == 2;
+  if !relocation_absolute(win,path) { return None; }
+  let mut err: i64 = 0;
+  let mut full: String = resolve_path(win,"",path,inout err);
+  if err != 0 { return None; }
+  let mut normalized: bool = false;
+  if win {
+    let lower: String = full.to_lowercase();
+    if !within_key(r.raw,lower,true,2) { return None; }
+    // For absolute drive paths, resolution and lowercasing already normalize separators and drive letters.
+    if rel_drive_path(path) {
+      if !within_key(r.root,lower,true,2) { return None; }
+    } else {
+      let Some(key) = inside_key(path,2) else { return None; };
+      if !within_key(r.root,key,true,2) { return None; }
+    }
+  } else if !within_key(r.raw,full,true,0) {
+    if r.platform != 1 { return None; }
+    full = full.nfc();
+    normalized = true;
+    if !within_key(r.root,full,true,1) { return None; }
+  }
+  let part: ref str = if normalized { relocation_tail(r.root,full,false) } else { relocation_tail(r.raw,full,win) };
+  if part.starts_with("..\\") || relocation_absolute(win,part) { return None; }
+  let next: String = if len(part) == 0 { string_from(r.target) } else { join(win,r.target,part) };
+  if string_eq(next,path) { return None; }
+  return Some::<String>(move next);
+}

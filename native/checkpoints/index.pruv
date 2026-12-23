@@ -1,0 +1,3756 @@
+trusted rust type ZInflate = "::pruv_host::ZInflate" drop ! fs;
+trusted rust fn zlib_inflate_begin(max_out: i64, inout err: i64) -> Option<ZInflate>
+  ensures true = "::pruv_host::zlib_inflate_begin";
+trusted rust fn zlib_inflate(inout z: ZInflate, input: [u8], inout out: [u8], inout consumed: i64, inout produced: i64) -> i64
+  ensures 0 <= consumed && consumed <= len(input) && 0 <= produced && produced <= len(out)
+    && -5 <= result && result <= 1
+  = "::pruv_host::zlib_inflate";
+trusted rust fn zlib_inflate_end(take z: ZInflate) -> () ensures true = "::pruv_host::zlib_inflate_end";
+trusted rust type Sha1 = "::pruv_crypto::Sha1";
+trusted rust fn sha1_begin() -> Sha1 ensures true = "::pruv_crypto::sha1_begin";
+trusted rust fn sha1_update(inout h: Sha1, chunk: [u8]) -> () ensures true = "::pruv_crypto::sha1_update";
+trusted rust fn sha1_finish(take h: Sha1) -> [u8] ! alloc
+  ensures len(result) == 20 = "::pruv_crypto::sha1_finish";
+trusted rust fn sha1_finish_into(take h: Sha1, inout out: [u8]) -> ()
+  requires len(out) >= 20 ensures true = "::pruv_crypto::sha1_finish_into";
+
+// Git object id: SHA-1 over "<kind> <size>\0" and the content.
+fn git_object_id(header: [u8], content: [u8], inout id: [u8]) -> bool ! fs
+  requires len(id) == 20
+{
+  let mut h: Sha1 = sha1_begin();
+  sha1_update(inout h, header);
+  let mut at: i64 = 0;
+  while at < len(content)
+    invariant 0 <= at && at <= len(content)
+    decreases len(content)-at {
+    if stopped() { break; }
+    let next: i64 = if len(content)-at > 262144 { at+262144 } else { len(content) };
+    let part: ref [u8] = subview(content,at,next);
+    sha1_update(inout h,part);
+    at = next;
+  }
+  sha1_finish_into(move h, inout id);
+  return at == len(content);
+}
+
+trusted rust fn interrupted() -> bool ensures true = "::pruv_fs::interrupted";
+
+fn stopped() -> bool ! fs {
+  return interrupted();
+}
+
+
+// A delta instruction either inserts literal bytes or copies a base range.
+// Offset and length fields omit zero bytes according to the opcode mask.
+fn patch(d: [u8], start: i64, base: [u8], inout out: [u8], offset: i64, end: i64) -> bool ! fs {
+  if offset < 0 || offset > end || end > len(out) { return false; }
+  if start < 0 || start > len(d) { return false; }
+  let mut i: i64 = start;
+  let mut pos: i64 = offset;
+  let mut steps: i64 = 0;
+  while i < len(d)
+    invariant 0 <= i && i <= len(d) && offset <= pos && pos <= end && end <= len(out) && 0 <= steps && steps <= i
+    decreases len(d)-i {
+    // Check cancellation once per 1024 instructions; each instruction is a short copy.
+    if (steps & 1023) == 0 && stopped() { return false; }
+    let op: i64 = d[i];
+    i = i + 1;
+    steps = steps + 1;
+    if op < 128 {
+      if op == 0 || op > len(d)-i || op > end-pos { return false; }
+      copy_range(inout out,pos,d,i,op);
+      pos = pos + op;
+      i = i + op;
+    } else {
+      let mut off: i64 = 0;
+      let mut n: i64 = 0;
+      let mut j: i64 = 0;
+      let saved: i64 = i;
+      while j < 7
+        invariant 0 <= j && j <= 7 && saved <= i && i <= len(d)
+        decreases 7-j {
+        if (op & (1 << j)) != 0 {
+          if i >= len(d) { return false; }
+          if j < 4 { off = off | (d[i] << (8*j)); }
+          else { n = n | (d[i] << (8*(j-4))); }
+          i = i + 1;
+        }
+        j = j + 1;
+      }
+      if n == 0 { n = 65536; }
+      if off < 0 || n < 0 || n > len(base)-off || n > end-pos { return false; }
+      copy_range(inout out,pos,base,off,n);
+      pos = pos + n;
+    }
+  }
+  return pos == end;
+}
+
+struct Entry { kind: i64, name: i64, nul: i64 }
+
+fn entry(b: [u8], start: i64) -> Option<Entry> {
+  if start < 0 || start >= len(b) { return None; }
+  let mut i: i64 = start;
+  let mut mode: i64 = 0;
+  while i < len(b) && b[i] != 32
+    invariant start <= i && i <= len(b) && 0 <= mode && mode <= 262143
+    decreases len(b)-i {
+    if b[i] < 48 || b[i] > 55 || mode > 32767 { return None; }
+    mode = mode*8 + b[i]-48;
+    i = i + 1;
+  }
+  if i >= len(b) { return None; }
+  let name: i64 = i+1;
+  i = name;
+  while i < len(b) && b[i] != 0
+    invariant name <= i && i <= len(b)
+    decreases len(b)-i {
+    if b[i] == 47 { return None; }
+    i = i+1;
+  }
+  if i == name || len(b)-i < 21 { return None; }
+  let kind: i64 = if mode == 33188 { 1 } else { if mode == 33261 { 2 } else {
+    if mode == 40960 { 3 } else { if mode == 16384 { 4 } else { if mode == 57344 { 5 } else { 0 } } }
+  } };
+  if kind == 0 { return None; }
+  return Some(Entry { kind: kind, name: name, nul: i });
+}
+
+// Inflate a stream the caller read once. For size queries stop at the bounded
+// prefix and answer -3 when the window ran out first. For full reads require
+// stream completion, exact output and (for loose objects) the end of the input.
+fn inflate(input: [u8], header: [u8], prefix: bool, inout out: [u8], offset: i64, end: i64) -> i64 ! fs, alloc {
+  if offset < 0 || offset > end || end > len(out) { return -1; }
+  let capacity: i64 = end-offset;
+  if capacity > 536870912 || len(header) > 64 { return -1; }
+  let mut err: i64 = 0;
+  let cap: i64 = len(header)+capacity;
+  let Some(z) = zlib_inflate_begin(cap,inout err) else { return -1; };
+  let chunk: i64 = if prefix { 256 } else { if cap < 4096 { 4096 } else { 65536 } };
+  let mut buf: [u8] = alloc(chunk,0);
+  let mut a: i64 = 0;
+  let mut pos: i64 = 0;
+  let mut answer: i64 = -1;
+  while a <= len(input)
+    invariant 0 <= a && a <= len(input) && 0 <= pos && pos <= cap && len(buf) == chunk
+    decreases (len(input)-a)+(cap-pos) {
+    if stopped() { break; }
+    let mut used: i64 = 0;
+    let mut made: i64 = 0;
+    let data: ref [u8] = subview(input,a,len(input));
+    let code: i64 = zlib_inflate(inout z,data,inout buf,inout used,inout made);
+    if code < 0 || made > cap-pos { break; }
+    a = a+used;
+    let mut skip: i64 = 0;
+    if pos < len(header) {
+      skip = if made < len(header)-pos { made } else { len(header)-pos };
+      if !eq_range(header,pos,buf,0,skip) { break; }
+    }
+    if made > skip {
+      copy_range(inout out,offset+pos+skip-len(header),buf,skip,made-skip);
+    }
+    pos = pos+made;
+    if prefix && (pos == cap || code == 1) { answer = pos; break; }
+    if code == 1 {
+      if pos == cap && (len(header) == 0 || a == len(input)) { answer = capacity; }
+      break;
+    }
+    if used == 0 && made == 0 {
+      // -3: the window ended before the stream did; the caller may widen it.
+      if a == len(input) { answer = -3; }
+      break;
+    }
+  }
+  zlib_inflate_end(move z);
+  return answer;
+}
+
+// Search the fanout bucket directly in an immutable v2 index. Zero means
+// absent, negative means malformed. Large offsets follow the 32-bit table.
+fn pack_offset(b: [u8], id: [u8]) -> i64 {
+  if len(b) < 1072 || len(id) != 20 { return -1; }
+  let count: i64 = load_be(b,1028,4);
+  if count < 0 || count > (len(b)-1072)/28 { return -1; }
+  let fan: i64 = 8+id[0]*4;
+  let mut lo: i64 = if fan == 8 { 0 } else { load_be(b,fan-4,4) };
+  let mut hi: i64 = load_be(b,fan,4);
+  if lo < 0 || lo > hi || hi > count { return -1; }
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= count
+    decreases hi-lo {
+    let mid: i64 = lo+(hi-lo)/2;
+    let at: i64 = 1032+20*mid;
+    let mut j: i64 = 0;
+    while j < 20 && b[at+j] == id[j]
+      invariant 0 <= j && j <= 20
+      decreases 20-j { j = j+1; }
+    if j == 20 {
+      let raw: i64 = load_be(b,1032+24*count+4*mid,4);
+      if raw < 2147483648 { return raw; }
+      let pos: i64 = 1032+28*count+8*(raw-2147483648);
+      if pos < 0 || pos > len(b)-48 { return -1; }
+      let top: i64 = load_be(b,pos,4);
+      if top >= 2147483648 { return -1; }
+      return top*4294967296+load_be(b,pos+4,4);
+    }
+    if b[at+j] < id[j] { lo = mid+1; } else { hi = mid; }
+  }
+  return 0;
+}
+
+// Every object offset in index order, so a sorted copy gives each entry's
+// end (Git's reverse index). False when malformed or stopped.
+fn pack_offsets(b: [u8], inout out: [i64]) -> bool ! fs {
+  if len(b) < 1072 { return false; }
+  let count: i64 = load_be(b,1028,4);
+  if count < 0 || count > (len(b)-1072)/28 || len(out) != count { return false; }
+  let mut i: i64 = 0;
+  while i < count
+    invariant 0 <= i && i <= count && len(out) == count
+    decreases count-i {
+    if (i & 65535) == 0 && stopped() { return false; }
+    let raw: i64 = load_be(b,1032+24*count+4*i,4);
+    if raw < 2147483648 {
+      out[i] = raw;
+    } else {
+      let pos: i64 = 1032+28*count+8*(raw-2147483648);
+      if pos < 0 || pos > len(b)-48 { return false; }
+      let top: i64 = load_be(b,pos,4);
+      if top >= 2147483648 { return false; }
+      out[i] = top*4294967296+load_be(b,pos+4,4);
+    }
+    i = i+1;
+  }
+  return true;
+}
+
+// JSON.stringify writes non-ASCII path bytes literally. Only ASCII control
+// characters use four hex digits. Decode into the consumed prefix of the row.
+fn nibble(c: i64) -> i64 ensures -1 <= result && result <= 15 {
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return -1;
+}
+
+struct Stamp { stop: i64, size: i64, ns: i64, next: i64 }
+
+fn stamp(inout b: [u8], start: i64) -> Option<Stamp> {
+  if start < 0 || start >= len(b) || b[start] != 34 { return None; }
+  let mut i: i64 = start+1;
+  let mut w: i64 = start;
+  while i < len(b) && b[i] != 34
+    invariant start <= w && w < i && i <= len(b)
+    decreases len(b)-i {
+    let mut c: i64 = b[i];
+    i = i+1;
+    if c < 32 { return None; }
+    if c == 92 {
+      if i >= len(b) { return None; }
+      let esc: i64 = b[i];
+      i = i+1;
+      if esc == 117 {
+        if len(b)-i < 4 || b[i] != 48 || b[i+1] != 48 { return None; }
+        let hi: i64 = nibble(b[i+2]);
+        let lo: i64 = nibble(b[i+3]);
+        if hi < 0 || lo < 0 { return None; }
+        c = hi*16+lo;
+        i = i+4;
+      } else {
+        c = if esc == 110 { 10 } else { if esc == 116 { 9 } else { if esc == 114 { 13 } else {
+          if esc == 98 { 8 } else { if esc == 102 { 12 } else {
+            if esc == 34 || esc == 92 || esc == 47 { esc } else { 0 }
+          } }
+        } } };
+      }
+      if c <= 0 || c > 127 { return None; }
+    }
+    b[w] = c;
+    w = w+1;
+  }
+  if len(b)-i < 3 || b[i+1] != 9 { return None; }
+  i = i+2;
+  let mut size: i64 = 0;
+  if b[i] == 9 { return None; }
+  while i < len(b) && b[i] != 9
+    invariant 0 <= i && i <= len(b) && 0 <= size && size <= 9007199254740999
+    decreases len(b)-i {
+    if b[i] < 48 || b[i] > 57 || size > 900719925474099 { return None; }
+    size = size*10+b[i]-48;
+    i = i+1;
+  }
+  if i >= len(b) { return None; }
+  let ns: i64 = i+1;
+  i = ns;
+  while i < len(b) && b[i] != 10
+    invariant ns <= i && i <= len(b)
+    decreases len(b)-i { i = i+1; }
+  return Some(Stamp { stop: w, size: size, ns: ns, next: i });
+}
+
+struct Header { kind: i64, size: i64, next: i64, distance: i64 }
+
+fn loose_header(b: [u8]) -> Option<Header> {
+  if len(b) < 7 { return None; }
+  let tag: i64 = load_be(b,0,4);
+  let mut kind: i64 = 0;
+  let mut i: i64 = 4;
+  if tag == 1651273570 { kind = 3; }
+  if tag == 1953654117 { kind = 2; }
+  if tag == 1668246893 && len(b) >= 9 && b[4] == 105 && b[5] == 116 {
+    kind = 1;
+    i = 6;
+  }
+  if kind == 0 || b[i] != 32 { return None; }
+  i = i+1;
+  if i+1 >= len(b) || b[i] == 0 || (b[i] == 48 && b[i+1] != 0) { return None; }
+  let mut size: i64 = 0;
+  while i < len(b) && b[i] != 0
+    invariant 0 <= i && i <= len(b) && 0 <= size && size <= 9007199254740999
+    decreases len(b)-i {
+    if b[i] < 48 || b[i] > 57 || size > 900719925474099 { return None; }
+    size = size*10+b[i]-48;
+    i = i+1;
+  }
+  if i >= len(b) { return None; }
+  return Some(Header { kind: kind, size: size, next: i+1, distance: 0 });
+}
+
+struct Number { value: i64, next: i64 }
+fn number(b: [u8], start: i64, packed: bool) -> Option<Number> {
+  if start < 0 || start >= len(b) { return None; }
+  let mut c: i64 = b[start];
+  let mut value: i64 = if packed { c & 15 } else { c & 127 };
+  let mut shift: i64 = if packed { 4 } else { 7 };
+  let mut i: i64 = start+1;
+  while c >= 128
+    invariant 0 <= i && i <= len(b) && 0 <= shift && shift <= 63
+    decreases len(b)-i {
+    if i >= len(b) || shift > 56 { return None; }
+    c = b[i];
+    value = value | ((c & 127) << shift);
+    shift = shift+7;
+    i = i+1;
+  }
+  if value < 0 { return None; }
+  return Some(Number { value: value, next: i });
+}
+
+fn packed_header(b: [u8]) -> Option<Header> {
+  if len(b) == 0 { return None; }
+  let kind: i64 = (b[0] >> 4) & 7;
+  let Some(size) = number(b,0,true) else { return None; };
+  let mut i: i64 = size.next;
+  if i < 1 || i > len(b) { return None; }
+  let mut distance: i64 = 0;
+  if kind == 6 {
+    if i >= len(b) { return None; }
+    distance = b[i] & 127;
+    i = i+1;
+    while b[i-1] >= 128
+      invariant 1 <= i && i <= len(b) && 0 <= distance
+      decreases len(b)-i {
+      if i >= len(b) || distance > 72057594037927934 { return None; }
+      distance = (distance+1)*128+(b[i] & 127);
+      i = i+1;
+    }
+    if distance == 0 { return None; }
+  } else {
+    if kind == 7 {
+      if len(b)-i < 20 { return None; }
+      i = i+20;
+    } else { if kind < 1 || kind > 3 { return None; } }
+  }
+  return Some(Header { kind: kind, size: size.value, next: i, distance: distance });
+}
+
+struct Delta { base: i64, size: i64, next: i64 }
+fn delta_sizes(b: [u8]) -> Option<Delta> {
+  let Some(base) = number(b,0,false) else { return None; };
+  let Some(size) = number(b,base.next,false) else { return None; };
+  return Some(Delta { base: base.value, size: size.value, next: size.next });
+}
+
+// Git tree merge. Directory names end in '/', files in NUL.
+// 0 skips identical pairs and 1 descends into changed directories.
+fn change(a: [u8], ak: i64, ai: [u8], b: [u8], bk: i64, bi: [u8]) -> i64 {
+  if ak == 0 { return 65; }
+  if bk == 0 { return 68; }
+  let mut i: i64 = 0;
+  while i < len(a) && i < len(b) && a[i] == b[i]
+    invariant 0 <= i && i <= len(a) && i <= len(b)
+    decreases len(a)-i { i = i+1; }
+  let x: i64 = if i < len(a) { a[i] } else { if ak == 4 { 47 } else { 0 } };
+  let y: i64 = if i < len(b) { b[i] } else { if bk == 4 { 47 } else { 0 } };
+  if x < y { return 68; }
+  if x > y { return 65; }
+  if ak == bk && len(ai) == 20 && len(bi) == 20 && eq_range(ai,0,bi,0,20) { return 0; }
+  if ak == 4 { return 1; }
+  if ak != bk && (ak > 2 || bk > 2) { return 84; }
+  return 77;
+}
+
+fn binary(data: [u8]) -> bool {
+  if len(data) > 536870912 { return true; }
+  let n: i64 = if len(data) < 8000 { len(data) } else { 8000 };
+  return find_byte(data,0,0,n) < n;
+}
+
+struct Line { start: i64, size: i64, hash: i64 }
+
+// Split [from, to) after the lines already in `lines`; data[to-1] is LF
+// unless to is the end.
+// A line's hash only spreads lines over classify's table; equal ids come from
+// same_line's byte comparison, so the value need not match Git's. memchr
+// finds each line end and the bytes are mixed eight at a time.
+fn line_hash(data: [u8], s: i64, e: i64) -> i64 ! fs
+  requires 0 <= s && s <= e && e <= len(data) {
+  let k: i64 = -7046029254386353131;
+  let mut h: i64 = k;
+  let mut j: i64 = s;
+  while e-j >= 8
+    invariant s <= j && j <= e
+    decreases e-j {
+    if ((j-s) & 1048575) == 0 && j > s && stopped() { return h; }
+    h = wrapping_mul(h ^ load_le(data,j,8), k);
+    j = j+8;
+  }
+  if j < e {
+    let mut w: i64 = 0;
+    if len(data)-j >= 8 {
+      w = load_le(data,j,8) & ((1 << (8*(e-j))) - 1);
+    } else {
+      let mut t: i64 = e-j;
+      while t > 0
+        invariant 0 <= t && t <= e-j
+        decreases t {
+        t = t-1;
+        w = wrapping_shl(w,8) | data[j+t];
+      }
+    }
+    h = wrapping_mul(h ^ w, k);
+  }
+  return h ^ ushr(h,29);
+}
+
+fn records(data: [u8], from: i64, to: i64, take lines0: Vec<Line>) -> Vec<Line> ! alloc, fs
+  requires len(data) <= 536870912 && 0 <= from && from <= to && to <= len(data) && len(lines0) <= from
+  ensures len(result) <= to {
+  let mut lines: Vec<Line> = move lines0;
+  let mut start: i64 = from;
+  let mut mark: i64 = from;
+  while start < to
+    invariant from <= start && start <= to && len(lines) <= start
+    decreases to-start {
+    if start >= mark {
+      if stopped() { break; }
+      mark = start+65536;
+    }
+    let nl: i64 = find_byte(data,10,start,to);
+    let e: i64 = if nl < to { nl+1 } else { to };
+    lines = vec_push::<Line>(move lines, Line { start: start, size: e-start, hash: line_hash(data,start,e) });
+    start = e;
+  }
+  return move lines;
+}
+
+fn common_prefix(a: [u8], b: [u8]) -> i64 ! fs
+  ensures 0 <= result && result <= len(a) && result <= len(b) {
+  let mut p: i64 = 0;
+  while len(a)-p >= 1024 && len(b)-p >= 1024
+    invariant 0 <= p && p <= len(a) && p <= len(b)
+    decreases len(a)-p {
+    if (p & 65535) == 0 && stopped() { return 0; }
+    if !eq_range(a,p,b,p,1024) { break; }
+    p = p+1024;
+  }
+  while p < len(a) && p < len(b) && a[p] == b[p]
+    invariant 0 <= p && p <= len(a) && p <= len(b)
+    decreases len(a)-p {
+    p = p+1;
+  }
+  return p;
+}
+
+fn common_suffix(a: [u8], b: [u8]) -> i64 ! fs
+  ensures 0 <= result && result <= len(a) && result <= len(b) {
+  let mut s: i64 = 0;
+  while len(a)-s >= 1024 && len(b)-s >= 1024
+    invariant 0 <= s && s <= len(a) && s <= len(b)
+    decreases len(a)-s {
+    if (s & 65535) == 0 && stopped() { return 0; }
+    if !eq_range(a,len(a)-s-1024,b,len(b)-s-1024,1024) { break; }
+    s = s+1024;
+  }
+  while s < len(a) && s < len(b) && a[len(a)-s-1] == b[len(b)-s-1]
+    invariant 0 <= s && s <= len(a) && s <= len(b)
+    decreases len(a)-s {
+    s = s+1;
+  }
+  return s;
+}
+
+fn same_line(a: [u8], x: Line, b: [u8], y: Line) -> bool {
+  return x.hash == y.hash && x.size == y.size && x.size >= 0 &&
+    x.start >= 0 && x.start <= len(a) && x.size <= len(a)-x.start &&
+    y.start >= 0 && y.start <= len(b) && y.size <= len(b)-y.start &&
+    eq_range(a,x.start,b,y.start,x.size);
+}
+
+// Open addressing. A slot holds a one-based representative record number.
+fn classify(a: [u8], la: Vec<Line>, b: [u8], lb: Vec<Line>, inout ids: [i64],
+    inout counts: [i64]) -> bool ! alloc, fs
+  requires len(ids) == len(la)+len(lb) && len(ids) <= 1073741824 && len(counts) == len(ids) {
+  let n: i64 = len(ids);
+  let m: i64 = len(la);
+  let cap: i64 = n*2+1;
+  let mut table: [i64] = alloc(cap,0);
+  let mut i: i64 = 0;
+  while i < n invariant 0 <= i && i <= n && len(table) == cap
+    decreases n-i {
+    if (i & 1023) == 0 && stopped() { return false; }
+    let x: Line = if i < m { vec_get::<Line>(la,i) } else { vec_get::<Line>(lb,i-m) };
+    let mut slot: i64 = (x.hash & 9223372036854775807) % cap;
+    let mut steps: i64 = 0;
+    while steps < cap
+      invariant 0 <= steps && steps <= cap && 0 <= slot && slot < cap && len(table) == cap
+      decreases cap-steps {
+      let v: i64 = table[slot];
+      if v < 0 || v > i { return false; }
+      let mut equal: bool = v == 0;
+      if v > 0 {
+        if v <= m {
+          let y: Line = vec_get::<Line>(la,v-1);
+          equal = if i < m { same_line(a,x,a,y) } else { same_line(b,x,a,y) };
+        } else {
+          equal = same_line(b,x,b,vec_get::<Line>(lb,v-1-m));
+        }
+      }
+      if equal {
+        let k: i64 = if v == 0 { i } else { v-1 };
+        table[slot] = k+1;
+        ids[i] = k;
+        let old: i64 = counts[k];
+        if old < 0 || old > 2000000000000000000 { return false; }
+        counts[k] = old + (if i < m { 1 } else { 1073741824 });
+        break;
+      }
+      steps = steps+1;
+      if (steps & 1023) == 0 && stopped() { return false; }
+      slot = if slot+1 == cap { 0 } else { slot+1 };
+    }
+    i = i+1;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Begin LGPL-2.1-or-later section: root_cost, discard, clean, Cut, diagonal,
+// snake, split and matches.
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Ported from Git's xdiff library (xdiff/xdiffi.c, xdiff/xprepare.c and
+// xdiff/xutils.c).
+// LibXDiff by Davide Libenzi (File Differential Library)
+// Copyright (C) 2003 Davide Libenzi
+// Modified 2026-12-20 by Lair contributors: rewritten from C in Pruv, working
+// on record ids and added/removed counts only.
+//
+// This section is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License as published by the Free
+// Software Foundation; either version 2.1 of the License, or (at your option)
+// any later version. It is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See licenses/LGPL-2.1.txt.
+// ---------------------------------------------------------------------------
+
+fn root_cost(n: i64) -> i64 requires 0 <= n && n <= 2147483648
+  ensures 1 <= result && result <= 131072 {
+  let mut k: i64 = n;
+  let mut v: i64 = 1;
+  while k > 0 && v < 131072
+    invariant 0 <= k && 1 <= v && v <= 131072
+    decreases k {
+    k = k/4;
+    v = if v > 65536 { 131072 } else { v*2 };
+  }
+  return v;
+}
+
+// xdl_clean_mmatch: keep common lines unless surrounded by unmatched runs.
+fn discard(flags: [u8], i: i64) -> bool requires 0 <= i && i < len(flags) {
+  let mut j: i64 = i;
+  let mut left: i64 = 0;
+  let mut common: i64 = 2;
+  while j > 0 && i-j < 100 && flags[j-1] != 1
+    invariant 0 <= j && j <= i && i-j <= 100 && 0 <= left && left <= i-j && 2 <= common && common <= 2+i-j
+    decreases j {
+    j = j-1;
+    if flags[j] == 0 { left = left+1; } else { common = common+1; }
+  }
+  if left == 0 { return false; }
+  let mut right: i64 = 0;
+  j = i+1;
+  while j < len(flags) && j-i <= 100 && flags[j] != 1
+    invariant i < j && j <= len(flags) && j-i <= 101 && 0 <= right && right <= j-i && 2 <= common && common <= 102+j-i
+    decreases len(flags)-j {
+    if flags[j] == 0 { right = right+1; } else { common = common+1; }
+    j = j+1;
+  }
+  return right > 0 && common*3 < left+right;
+}
+
+fn clean(ids: [i64], counts: [i64], start: i64, n: i64, total: i64, first: bool,
+    inout out: [i64]) -> i64 ! alloc, fs
+  requires 0 <= start && 0 <= n && start+n <= len(ids) && n <= len(out) && n <= total && total <= 536870912
+  ensures -1 <= result && result <= n {
+  let limit: i64 = root_cost(total);
+  let mut flags: [u8] = alloc(n,0);
+  let mut i: i64 = 0;
+  while i < n invariant 0 <= i && i <= n && len(flags) == n decreases n-i {
+    if (i & 1023) == 0 && stopped() { return -1; }
+    let k: i64 = ids[start+i];
+    if k < 0 || k >= len(counts) { return -1; }
+    let c: i64 = if first { counts[k]/1073741824 } else { counts[k]%1073741824 };
+    if c > 0 { flags[i] = if c >= limit || c >= 1024 { 2 } else { 1 }; }
+    i = i+1;
+  }
+  i = 0;
+  let mut w: i64 = 0;
+  while i < n invariant 0 <= w && w <= i && i <= n decreases n-i {
+    if (i & 1023) == 0 && stopped() { return -1; }
+    if flags[i] == 1 || (flags[i] == 2 && !discard(flags,i)) {
+      out[w] = ids[start+i];
+      w = w+1;
+    }
+    i = i+1;
+  }
+  return w;
+}
+
+struct Cut { x: i64, y: i64, left: bool, right: bool }
+
+fn diagonal(v: [i64], k: i64) -> i64 ensures -2000000000 <= result && result <= 2000000000 {
+  if k < 0 || k >= len(v) { return 0; }
+  let x: i64 = v[k];
+  if x < -2000000000 || x > 2000000000 { return 0; }
+  return x;
+}
+
+fn snake(a: [i64], b: [i64], x: i64, y: i64) -> bool {
+  return x >= 0 && y >= 0 && x <= len(a)-20 && y <= len(b)-20 && eq_range(a,x,b,y,20);
+}
+
+// Bidirectional Myers search (xdl_split).
+fn split(a: [i64], b: [i64], l: i64, r: i64, u: i64, v: i64,
+    inout f: [i64], inout g: [i64], minimal: bool, cap: i64) -> Cut ! fs
+  requires 0 <= l && l < r && r <= len(a) && len(a) <= 536870912 &&
+    0 <= u && u < v && v <= len(b) && len(b) <= 536870912 &&
+    len(f) == len(a)+len(b)+3 && len(g) == len(f) {
+  let fail: Cut = Cut { x: -1, y: -1, left: false, right: false };
+  let z: i64 = len(b)+1;
+  let low: i64 = l-v;
+  let high: i64 = r-u;
+  let fm: i64 = l-u;
+  let gm: i64 = r-v;
+  let odd: bool = (fm-gm)%2 != 0;
+  let mut fl: i64 = fm;
+  let mut fh: i64 = fm;
+  let mut gl: i64 = gm;
+  let mut gh: i64 = gm;
+  f[z+fm] = l;
+  g[z+gm] = r;
+  let mut depth: i64 = 1;
+  while depth <= high-low
+    invariant 1 <= depth && depth <= high-low+1 &&
+      low <= fl && fl <= high && low <= fh && fh <= high &&
+      low <= gl && gl <= high && low <= gh && gh <= high
+    decreases high-low+1-depth {
+    if stopped() { return fail; }
+    let mut long_run: bool = false;
+    if fl > low { fl = fl-1; f[z+fl-1] = -1; } else { fl = fl+1; }
+    if fh < high { fh = fh+1; f[z+fh+1] = -1; } else { fh = fh-1; }
+    let mut df: i64 = fh;
+    while df >= fl
+      invariant low-2 <= df && df <= fh
+      decreases df-fl+1 {
+      let d: i64 = df;
+      if (d & 1023) <= 1 && stopped() { return fail; }
+      let p: i64 = diagonal(f,z+d-1);
+      let q: i64 = diagonal(f,z+d+1);
+      let start: i64 = if p >= q { p+1 } else { q };
+      let mut x: i64 = start;
+      while x >= l && x-d >= u && x < r && x-d < v && a[x] == b[x-d]
+        invariant -2000000001 <= x && x <= 2000000001
+        decreases r-x {
+        if (x & 1023) == 0 && stopped() { return fail; }
+        x = x+1;
+      }
+      if x-start > 20 { long_run = true; }
+      f[z+d] = x;
+      if odd && gl <= d && d <= gh && x >= g[z+d] {
+        return Cut { x: x, y: x-d, left: true, right: true };
+      }
+      df = df-2;
+    }
+    if gl > low { gl = gl-1; g[z+gl-1] = 2000000000; } else { gl = gl+1; }
+    if gh < high { gh = gh+1; g[z+gh+1] = 2000000000; } else { gh = gh-1; }
+    let mut dg: i64 = gh;
+    while dg >= gl
+      invariant low-2 <= dg && dg <= gh
+      decreases dg-gl+1 {
+      let d: i64 = dg;
+      if (d & 1023) <= 1 && stopped() { return fail; }
+      let p: i64 = diagonal(g,z+d-1);
+      let q: i64 = diagonal(g,z+d+1);
+      let start: i64 = if p < q { p } else { q-1 };
+      let mut x: i64 = start;
+      while x > l && x-d > u && x <= r && x-d <= v && a[x-1] == b[x-d-1]
+        invariant -2000000001 <= x && x <= 2000000001
+        decreases x {
+        if (x & 1023) == 0 && stopped() { return fail; }
+        x = x-1;
+      }
+      if start-x > 20 { long_run = true; }
+      g[z+d] = x;
+      if !odd && fl <= d && d <= fh && x <= f[z+d] {
+        return Cut { x: x, y: x-d, left: true, right: true };
+      }
+      dg = dg-2;
+    }
+    if !minimal && long_run && depth > 256 {
+      let mut bestf: i64 = 0;
+      let mut pickf: Cut = fail;
+      df = fh;
+      while df >= fl invariant low-2 <= df && df <= fh decreases df-fl+1 {
+        let d: i64 = df;
+        if (d & 1023) <= 1 && stopped() { return fail; }
+        let x: i64 = diagonal(f,z+d);
+        let y: i64 = x-d;
+        let delta: i64 = if d > fm { d-fm } else { fm-d };
+        let score: i64 = x-l+y-u-delta;
+        if score > 4*depth && score > bestf &&
+            x >= l+20 && y >= u+20 && x < r && y < v && snake(a,b,x-20,y-20) {
+          bestf = score;
+          pickf = Cut { x: x, y: y, left: true, right: false };
+        }
+        df = df-2;
+      }
+      if bestf > 0 { return pickf; }
+      let mut bestg: i64 = 0;
+      let mut pickg: Cut = fail;
+      dg = gh;
+      while dg >= gl invariant low-2 <= dg && dg <= gh decreases dg-gl+1 {
+        let d: i64 = dg;
+        if (d & 1023) <= 1 && stopped() { return fail; }
+        let x: i64 = diagonal(g,z+d);
+        let y: i64 = x-d;
+        let delta: i64 = if d > gm { d-gm } else { gm-d };
+        let score: i64 = r-x+v-y-delta;
+        if score > 4*depth && score > bestg &&
+            x > l && y > u && x <= r-20 && y <= v-20 && snake(a,b,x,y) {
+          bestg = score;
+          pickg = Cut { x: x, y: y, left: false, right: true };
+        }
+        dg = dg-2;
+      }
+      if bestg > 0 { return pickg; }
+    }
+    if !minimal && depth >= cap {
+      let mut far: i64 = -1;
+      let mut near: i64 = 2000000000;
+      let mut front: Cut = fail;
+      let mut back: Cut = fail;
+      df = fh;
+      while df >= fl invariant low-2 <= df && df <= fh && -6000000000 <= far && far <= 6000000000 decreases df-fl+1 {
+        if (df & 1023) <= 1 && stopped() { return fail; }
+        let raw: i64 = diagonal(f,z+df);
+        let x: i64 = if raw > r { r } else { raw };
+        let y: i64 = if x-df > v { v } else { x-df };
+        if y+df+y > far {
+          far = y+df+y;
+          front = Cut { x: y+df, y: y, left: true, right: false };
+        }
+        df = df-2;
+      }
+      dg = gh;
+      while dg >= gl invariant low-2 <= dg && dg <= gh && -6000000000 <= near && near <= 6000000000 decreases dg-gl+1 {
+        if (dg & 1023) <= 1 && stopped() { return fail; }
+        let raw: i64 = diagonal(g,z+dg);
+        let x: i64 = if raw < l { l } else { raw };
+        let y: i64 = if x-dg < u { u } else { x-dg };
+        if y+dg+y < near {
+          near = y+dg+y;
+          back = Cut { x: y+dg, y: y, left: false, right: true };
+        }
+        dg = dg-2;
+      }
+      if far-l-u > r+v-near { return front; }
+      return back;
+    }
+    depth = depth+1;
+  }
+  return fail;
+}
+
+fn matches(a: [i64], b: [i64], lo: i64, hi: i64, top: i64, bottom: i64,
+    inout f: [i64], inout g: [i64], minimal: bool, cap: i64) -> i64 ! fs
+  requires 0 <= lo && lo <= hi && hi <= len(a) && len(a) <= 536870912 &&
+    0 <= top && top <= bottom && bottom <= len(b) && len(b) <= 536870912 &&
+    len(f) == len(a)+len(b)+3 && len(g) == len(f)
+  ensures -1 <= result && result <= hi-lo
+  decreases hi-lo+bottom-top {
+  if stopped() { return -1; }
+  let mut l: i64 = lo;
+  let mut u: i64 = top;
+  let mut r: i64 = hi;
+  let mut v: i64 = bottom;
+  while l < r && u < v && a[l] == b[u]
+    invariant lo <= l && l <= r && top <= u && u <= v
+    decreases r-l {
+    if (l & 1023) == 0 && stopped() { return -1; }
+    l = l+1;
+    u = u+1;
+  }
+  while l < r && u < v && a[r-1] == b[v-1]
+    invariant l <= r && r <= hi && u <= v && v <= bottom
+    decreases r-l {
+    if (r & 1023) == 0 && stopped() { return -1; }
+    r = r-1;
+    v = v-1;
+  }
+  let saved: i64 = l-lo+hi-r;
+  if l == r || u == v { return saved; }
+  let c: Cut = split(a,b,l,r,u,v,inout f,inout g,minimal,cap);
+  if c.x < l || c.x > r || c.y < u || c.y > v ||
+      (c.x == l && c.y == u) || (c.x == r && c.y == v) { return -1; }
+  let left: i64 = matches(a,b,l,c.x,u,c.y,inout f,inout g,c.left,cap);
+  if left < 0 { return -1; }
+  let right: i64 = matches(a,b,c.x,r,c.y,v,inout f,inout g,c.right,cap);
+  if right < 0 { return -1; }
+  return saved+left+right;
+}
+
+// ------------------------- End LGPL-2.1-or-later section --------------------
+
+struct Stat { added: i64, removed: i64 }
+
+// Whole-file changes need no classification table.
+fn line_count(data: [u8]) -> i64 ! fs
+  requires len(data) <= 536870912 {
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  let mut mark: i64 = 0;
+  while i < len(data)
+    invariant 0 <= n && n <= i && i <= len(data)
+    decreases len(data)-i {
+    if i >= mark {
+      if stopped() { return -2; }
+      mark = i+65536;
+    }
+    let nl: i64 = find_byte(data,10,i,len(data));
+    n = n+1;
+    i = if nl < len(data) { nl+1 } else { len(data) };
+  }
+  return n;
+}
+
+fn numstat(a: [u8], b: [u8]) -> Stat ! alloc, fs {
+  let fail: Stat = Stat { added: -2, removed: -2 };
+  if len(a) > 536870912 || len(b) > 536870912 || binary(a) || binary(b) {
+    return Stat { added: -1, removed: -1 };
+  }
+  if len(a) == 0 || len(b) == 0 {
+    return Stat { added: line_count(b), removed: line_count(a) };
+  }
+  // Git's diffstat keeps ctxlen 3, so xdi_diff never trims the common tail:
+  // every line counts toward xdl_cleanup_records. Lines that lie wholly in the
+  // common byte prefix or suffix are the same records in b, so copy them
+  // instead of hashing those bytes twice.
+  let la: Vec<Line> = records(a,0,len(a),vec_with_capacity::<Line>(usize(len(a)/24 + 1)));
+  let p: i64 = common_prefix(a,b);
+  let mut copied: Vec<Line> = vec_with_capacity::<Line>(usize(len(b)/24 + 1));
+  let mut from: i64 = 0;
+  let mut k: i64 = 0;
+  while k < len(la)
+    invariant 0 <= k && k <= len(la) && 0 <= from && from <= p && p <= len(b) && len(copied) <= from
+    decreases len(la)-k {
+    let x: Line = vec_get::<Line>(la,k);
+    if x.start != from || x.size < 1 || x.size > p-from { break; }
+    if x.start+x.size > len(a) || a[x.start+x.size-1] != 10 { break; }
+    copied = vec_push::<Line>(move copied, Line { start: x.start, size: x.size, hash: x.hash });
+    from = from+x.size;
+    k = k+1;
+  }
+  // A line starting after a common LF inside the common suffix is the same
+  // record in b, shifted by the length difference.
+  let sfx: i64 = common_suffix(a,b);
+  let d: i64 = len(b)-len(a);
+  let mut t: i64 = len(la);
+  while t > k
+    invariant k <= t && t <= len(la)
+    decreases t {
+    let x: Line = vec_get::<Line>(la,t-1);
+    if x.start <= len(a)-sfx || x.start > len(a) || x.start+d < from { break; }
+    t = t-1;
+  }
+  let mut stop: i64 = len(b);
+  if t < len(la) {
+    let first: i64 = vec_get::<Line>(la,t).start;
+    if 0 <= first && first <= len(a) { stop = first+d; } else { t = len(la); }
+  }
+  if stop < from || stop > len(b) { stop = len(b); t = len(la); }
+  let mut lb: Vec<Line> = records(b,from,stop,move copied);
+  let mut q: i64 = t;
+  while q < len(la)
+    invariant 0 <= q && q <= len(la)
+    decreases len(la)-q {
+    let x: Line = vec_get::<Line>(la,q);
+    if x.start < 0 || x.start > len(a) || len(lb) >= len(b) { return fail; }
+    lb = vec_push::<Line>(move lb, Line { start: x.start+d, size: x.size, hash: x.hash });
+    q = q+1;
+  }
+  if len(lb) > len(b) { return fail; }
+  if stopped() { return fail; }
+  let m: i64 = len(la);
+  let n: i64 = len(lb);
+  let mut ids: [i64] = alloc(m+n,0);
+  let mut counts: [i64] = alloc(m+n,0);
+  if !classify(a,la,b,lb,inout ids,inout counts) { return fail; }
+  // The record end trimming and the cost cap below follow xdl_trim_ends and
+  // xdl_do_diff; they are under the same LGPL-2.1-or-later terms as the section
+  // above.
+  let mut l: i64 = 0;
+  let mut r: i64 = 0;
+  while l < m && l < n && ids[l] == ids[m+l]
+    invariant 0 <= l && l <= m && l <= n decreases m-l {
+    if (l & 1023) == 0 && stopped() { return fail; }
+    l = l+1;
+  }
+  while r < m-l && r < n-l && ids[m-r-1] == ids[m+n-r-1]
+    invariant 0 <= r && r <= m-l && r <= n-l decreases m-r {
+    if (r & 1023) == 0 && stopped() { return fail; }
+    r = r+1;
+  }
+  let mut x: [i64] = alloc(m-l-r,0);
+  let mut y: [i64] = alloc(n-l-r,0);
+  let nx: i64 = clean(ids,counts,l,m-l-r,m,true,inout x);
+  let ny: i64 = clean(ids,counts,m+l,n-l-r,n,false,inout y);
+  if nx < 0 || ny < 0 { return fail; }
+  let size: i64 = len(x)+len(y)+3;
+  let mut f: [i64] = alloc(size,0);
+  let mut g: [i64] = alloc(size,0);
+  let rc: i64 = root_cost(nx+ny+3);
+  let cap: i64 = if rc < 256 { 256 } else { rc };
+  let saved: i64 = matches(x,y,0,nx,0,ny,inout f,inout g,false,cap);
+  if saved < 0 { return fail; }
+  return Stat { added: n-l-r-saved, removed: m-l-r-saved };
+}
+
+// Only immutable pack indexes survive a worker call.
+const MAX_LEN: i64 = 1099511627776;
+const LIMIT: i64 = 67108864;
+const BIG_FILE: i64 = 536870912;
+const BLOCK: i64 = 65536;
+const BAD: i64 = 1;
+const BODY: i64 = 2;
+const MISSING: i64 = 3;
+const STOP: i64 = 4;
+const WRONG_KIND: i64 = 5;
+const OUTPUT_LIMIT: i64 = 6;
+
+pub trusted rust type Stop = "::pruv_fs::Cancel";
+trusted rust type CancelScope = "::pruv_fs::CancelScope";
+trusted rust fn enter_cancel(flag: Stop) -> CancelScope ! fs ensures true = "::pruv_fs::enter_cancel";
+trusted rust fn leave_cancel(take scope: CancelScope) -> () ! fs ensures true = "::pruv_fs::leave_cancel";
+trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
+  atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust struct DirItem { name: String, kind: i64 } = "::pruv_fs::Entry";
+trusted rust fn readdir_cancel(path: str, flag: Stop, inout err: i64) -> Vec<DirItem> ! fs, alloc
+  ensures true = "::pruv_fs::readdir_cancel" check_each;
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+trusted rust fn pread(inout f: ReadFile, offset: i64, count: i64, inout err: i64) -> Option<[u8]> ! fs, alloc
+  requires offset >= 0 && count >= 0
+  ensures is_some(result) ==> len(some_val(result)) <= count = "::pruv_fs::pread";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+
+pub struct Query {
+  op: String, ids: String, path: String, filtered: bool, paths: Vec<String>, selected: bool,
+  with_sizes: bool, sizes: Vec<i64>, limit: i64
+}
+pub struct Reply { code: i64, held: i64, used: i64, kinds: [u8], names: [u8], data: [u8], values: Vec<f64> }
+pub struct Index { name: String, file: String, data: [u8], ends: [i64] }
+pub struct CheckpointStore { root: String, packs: Vec<Index>, held: i64 }
+struct PackFile { file: ReadFile, last: i64 }
+// Integer keys: a packed object by pack and offset, a loose one by its id prefix.
+// A loose entry keeps its id so a prefix collision reads as a miss.
+struct Blob { kind: i64, data: [u8], id: [u8] }
+struct Size { n: i64, id: [u8] }
+struct Store {
+  idx: CheckpointStore, limit: i64, code: i64,
+  files: Vec<Option<PackFile>>, opened: i64,
+  bases: HashMap<i64, Blob>, cached: i64, sizes: HashMap<i64, Size>,
+  block: [u8], pack: i64, start: i64, input: [u8],
+  // Reused per call: an inflated delta and a spare result buffer for the next chain step.
+  scratch: [u8], spare: [u8]
+}
+
+pub fn open_store(repo: str) -> CheckpointStore ! alloc {
+  return CheckpointStore { root: join(is_windows(),repo,"objects"), packs: vec_new::<Index>(), held: 0 };
+}
+
+fn minimum(a: i64, b: i64) -> i64 ensures (result == a || result == b) && result <= a && result <= b {
+  return if a < b { a } else { b };
+}
+fn maximum(a: i64, b: i64) -> i64 ensures (result == a || result == b) && result >= a && result >= b {
+  return if a > b { a } else { b };
+}
+fn failure() -> i64 ! fs { return if stopped() { STOP } else { BAD }; }
+fn io_error(err: i64, opening: bool) -> i64 ! fs {
+  if err == 5 || stopped() { return STOP; }
+  if opening && err == 1 { return MISSING; }
+  return BAD;
+}
+
+// The first read goes straight to the destination. Only a short read or a
+// multi-chunk request needs a scratch buffer for the remaining bytes.
+fn read_exact(inout f: ReadFile, at: i64, inout buf: [u8], n: i64) -> i64 ! fs, alloc {
+  if at < 0 || n < 0 || n > len(buf) || at > 9223372036854775807-n { return BAD; }
+  if n == 0 { return 0; }
+  if stopped() { return STOP; }
+  let mut err: i64 = 0;
+  let mut pos: i64 = pread_into(inout f,at,inout buf,minimum(n,262144),inout err);
+  if pos == 0 { return io_error(err,false); }
+  if pos == n { return 0; }
+  let mut tmp: [u8] = alloc(minimum(n-pos,262144),0);
+  while pos < n
+    invariant 0 <= pos && pos <= n && n <= len(buf)
+    decreases n-pos {
+    if stopped() { return STOP; }
+    let count: i64 = minimum(n-pos,len(tmp));
+    let got: i64 = pread_into(inout f,at+pos,inout tmp,count,inout err);
+    if got == 0 { return io_error(err,false); }
+    copy_range(inout buf,pos,tmp,0,got);
+    pos = pos+got;
+  }
+  return 0;
+}
+
+fn name_order(a: String, b: String) -> i64 { return str_cmp(a,b); }
+
+fn load_index(dir: str, name: str, inout code: i64) -> Option<Index> ! fs, alloc {
+  code = BAD;
+  let mut err: i64 = 0;
+  let path: String = join(is_windows(),dir,name);
+  let Some(f) = open_read(path,inout err) else { code = io_error(err,true); return None; };
+  let Some(info) = stat(f,inout err) else { code = io_error(err,false); return None; };
+  let n: i64 = info.size;
+  if n < 1072 || n > MAX_LEN || len(name) < 5 { return None; }
+  let mut head: [u8] = alloc(1032,0);
+  let rc: i64 = read_exact(inout f,0,inout head,1032);
+  if rc != 0 { code = rc; return None; }
+  if load_be(head,0,4) != 4285812579 || load_be(head,4,4) != 2 { return None; }
+  let count: i64 = load_be(head,1028,4);
+  if count < 0 || count > 4294967295 || n < 1072+28*count || n > 1072+36*count || (n-1072-28*count)%8 != 0 { return None; }
+  arr_reserve(inout head,n-1032);
+  let mut chunk: [u8] = alloc(minimum(262144,n-1032),0);
+  while len(head) < n
+    invariant 1032 <= len(head) && len(head) <= n
+    decreases n-len(head) {
+    let amount: i64 = minimum(n-len(head),262144);
+    let status: i64 = read_exact(inout f,len(head),inout chunk,amount);
+    if status != 0 { code = status; return None; }
+    if amount > len(chunk) { return None; }
+    arr_append(inout head,chunk,0,amount);
+  }
+  let bytes: ref [u8] = str_bytes(name);
+  if len(bytes) < 5 { return None; }
+  let mut stem: String = lossy(subview(bytes,0,len(bytes)-4));
+  if len(stem) > MAX_LEN-5 { return None; }
+  stem = string_push_str(move stem,".pack");
+  code = 0;
+  return Some::<Index>(Index { name: string_from(name), file: join(is_windows(),dir,stem), data: move head, ends: alloc(0,0) });
+}
+
+fn indexes(inout idx: CheckpointStore, flag: Stop) -> i64 ! fs, alloc {
+  let dir: String = join(is_windows(),idx.root,"pack");
+  let mut err: i64 = 0;
+  let items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+  if err != 0 && err != 1 { return io_error(err,false); }
+  let mut names: Vec<String> = vec_new::<String>();
+  for i in 0..len(items) {
+    if cancelled(flag) || stopped() { return STOP; }
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    let filename: ref str = item.name;
+    let b: ref [u8] = str_bytes(filename);
+    if len(b) > 4 && eq_range(b,len(b)-4,str_bytes(".idx"),0,4) {
+      if len(names) >= MAX_LEN { return BAD; }
+      names = vec_push::<String>(move names,string_from(item.name));
+    }
+  }
+  vec_sort_unstable_by::<String>(inout names,name_order);
+  let mut same: bool = len(names) == len(idx.packs);
+  for i in 0..len(names) {
+    if i >= len(idx.packs) || !string_eq(vec_get::<String>(names,i),vec_get::<Index>(idx.packs,i).name) {
+      same = false;
+      break;
+    }
+  }
+  if same { return 0; }
+  let mut fresh: Vec<Index> = vec_new::<Index>();
+  let mut held: i64 = 0;
+  for i in 0..len(names) {
+    let mut code: i64 = 0;
+    let Some(pack) = load_index(dir,vec_get::<String>(names,i),inout code) else { return code; };
+    if len(pack.data) < 1032 || len(fresh) >= MAX_LEN { return BAD; }
+    let count: i64 = load_be(pack.data,1028,4);
+    if count < 0 || count > 4294967295 || held < 0 || held > 9007199254740991-len(pack.data)-8*count { return BAD; }
+    held = held+len(pack.data)+8*count;
+    fresh = vec_push::<Index>(move fresh,move pack);
+  }
+  idx.packs = move fresh;
+  idx.held = held;
+  return 0;
+}
+
+fn reset(inout s: Store, flag: Stop) -> i64 ! fs, alloc {
+  let rc: i64 = indexes(inout s.idx,flag);
+  if rc != 0 { return rc; }
+  vec_clear::<Option<PackFile>>(inout s.files);
+  s.opened = 0;
+  s.pack = -1;
+  s.bases = map_new::<i64,Blob>();
+  s.cached = 0;
+  for i in 0..len(s.idx.packs) {
+    if len(s.files) >= MAX_LEN { return BAD; }
+    s.files = vec_push::<Option<PackFile>>(move s.files,None::<PackFile>);
+  }
+  return 0;
+}
+
+fn end_after(inout idx: Index, at: i64, last: i64) -> i64 ! fs, alloc {
+  if len(idx.ends) == 0 {
+    if len(idx.data) < 1032 { return -1; }
+    let count: i64 = load_be(idx.data,1028,4);
+    if count < 0 || count > 4294967295 { return -1; }
+    let mut offsets: [i64] = alloc(count,0);
+    if !pack_offsets(idx.data,inout offsets) { return -1; }
+    arr_sort(inout offsets);
+    idx.ends = move offsets;
+  }
+  let mut lo: i64 = 0;
+  let mut hi: i64 = len(idx.ends);
+  while lo < hi
+    invariant 0 <= lo && lo <= hi && hi <= len(idx.ends)
+    decreases hi-lo {
+    let mid: i64 = lo+(hi-lo)/2;
+    if idx.ends[mid] <= at { lo = mid+1; } else { hi = mid; }
+  }
+  if lo < len(idx.ends) { return minimum(idx.ends[lo],last); }
+  return last;
+}
+
+fn oid(raw: [u8]) -> [u8] ! alloc {
+  if len(raw) != 40 { return alloc(0,0); }
+  let mut id: [u8] = alloc(20,0);
+  for i in 0..20 invariant len(id) == 20 {
+    let a: i64 = nibble(raw[i*2]);
+    let b: i64 = nibble(raw[i*2+1]);
+    if a < 0 || b < 0 { return alloc(0,0); }
+    id[i] = a*16+b;
+  }
+  return move id;
+}
+
+fn hex(id: [u8]) -> [u8] ! alloc {
+  let alphabet: ref [u8] = str_bytes("0123456789abcdef");
+  if len(id) != 20 { return alloc(0,0); }
+  let mut dst: [u8] = alloc(40,0);
+  for i in 0..20 invariant len(dst) == 40 {
+    dst[2*i] = alphabet[id[i]/16];
+    dst[2*i+1] = alphabet[id[i]%16];
+  }
+  return move dst;
+}
+
+struct Location { pack: i64, at: i64 }
+fn location(inout s: Store, id: [u8]) -> Location ! fs {
+  let loose: Location = Location { pack: -1, at: 0 };
+  if stopped() { s.code = STOP; return loose; }
+  if len(id) != 20 { s.code = BAD; return loose; }
+  for i in 0..len(s.idx.packs) {
+    if stopped() { s.code = STOP; return loose; }
+    if i >= len(s.idx.packs) { break; }
+    let at: i64 = pack_offset(vec_get::<Index>(s.idx.packs,i).data,id);
+    if at >= 12 { return Location { pack: i, at: at }; }
+    if at != 0 { s.code = BAD; return loose; }
+  }
+  return loose;
+}
+const REFUSED: i64 = -9223372036854775807;
+// The first seven id bytes, so the value stays below 2^56.
+fn prefix_key(id: [u8]) -> i64 ensures 0 <= result && result < 72057594037927936 {
+  if len(id) != 20 { return 0; }
+  let mut k: i64 = 0;
+  for i in 0..7 invariant 0 <= k && k < 72057594037927936 {
+    if k >= 281474976710656 { return 0; }
+    k = k*256+id[i];
+  }
+  return k;
+}
+// Packed keys are non-negative, loose ones negative. Offsets past 2^40 are refused.
+fn cache_key(loc: Location, id: [u8]) -> i64 {
+  if loc.pack < 0 { return -1-prefix_key(id); }
+  if loc.pack >= 4194304 || loc.at < 0 || loc.at >= 1099511627776 { return REFUSED; }
+  return loc.pack*1099511627776+loc.at;
+}
+fn loose_id(key: i64, id: [u8]) -> [u8] ! alloc {
+  if key < 0 { return copy(id); }
+  return alloc(0,0);
+}
+// A loose hit must carry the same id; a packed key is exact.
+fn same_key(key: i64, kept: [u8], id: [u8]) -> bool {
+  return key >= 0 || (len(kept) == 20 && len(id) == 20 && eq_range(kept,0,id,0,20));
+}
+
+fn hex_into(inout dst: [u8], id: [u8]) -> bool ! alloc {
+  let alphabet: ref [u8] = str_bytes("0123456789abcdef");
+  if len(id) != 20 || len(dst) > MAX_LEN-40 { return false; }
+  // resize reserves exactly; push keeps the amortized growth of a long reply.
+  let start: i64 = len(dst);
+  for i in 0..20 invariant len(dst) == start+2*i {
+    arr_push(inout dst,alphabet[id[i]/16]);
+    arr_push(inout dst,alphabet[id[i]%16]);
+  }
+  return true;
+}
+
+fn pack_file(inout s: Store, i: i64) -> i64 ! fs, alloc {
+  if i < 0 || i >= len(s.files) || i >= len(s.idx.packs) { s.code = BAD; return -1; }
+  if let Some(p) = inout s.files[i] { return p.last; }
+  if s.opened >= 64 {
+    for j in 0..len(s.files) {
+      if j < len(s.files) {
+        let old: Option<PackFile> = replace(inout s.files[j],None::<PackFile>);
+      }
+    }
+    s.opened = 0;
+  }
+  let mut err: i64 = 0;
+  if i >= len(s.idx.packs) { s.code = BAD; return -1; }
+  let filename: ref str = vec_get::<Index>(s.idx.packs,i).file;
+  let Some(f) = open_read(filename,inout err) else {
+    s.code = io_error(err,true); return -1;
+  };
+  let Some(info) = stat(f,inout err) else { s.code = io_error(err,false); return -1; };
+  if info.size < 20 || i >= len(s.files) || s.opened < 0 || s.opened >= 64 { s.code = BAD; return -1; }
+  let last: i64 = info.size-20;
+  let slot: PackFile = PackFile { file: move f, last: last };
+  let prior: Option<PackFile> = replace(inout s.files[i],Some::<PackFile>(move slot));
+  s.opened = s.opened+1;
+  return last;
+}
+
+// Small spans share the aligned block. Large ones use the reusable input buffer.
+fn span(inout s: Store, i: i64, at: i64, n: i64) -> i64 ! fs, alloc {
+  let last: i64 = pack_file(inout s,i);
+  if s.code != 0 { return -1; }
+  if i < 0 || i >= len(s.files) || at < 0 || at > last || n < 0 || n > last-at || n > MAX_LEN {
+    s.code = BAD; return -1;
+  }
+  let Some(p) = inout s.files[i] else { s.code = BAD; return -1; };
+  if n > BLOCK {
+    if len(s.input) < n { s.input = resize(s.input,n,0); }
+    let large_rc: i64 = read_exact(inout p.file,at,inout s.input,n);
+    s.code = large_rc;
+    return 0;
+  }
+  if s.pack != i || s.start < 0 || at < s.start || at-s.start > len(s.block)-n {
+    s.pack = -1;
+    s.start = at-at%BLOCK;
+    let count: i64 = minimum(last-s.start,maximum(BLOCK,at-s.start+n));
+    if count < 0 || count > 2*BLOCK { s.code = BAD; return -1; }
+    if len(s.block) < count { s.block = resize(s.block,count,0); }
+    if len(s.block) > count { s.block = truncate(s.block,count); }
+    let block_rc: i64 = read_exact(inout p.file,s.start,inout s.block,count);
+    s.code = block_rc;
+    if s.code != 0 { return -1; }
+    s.pack = i;
+  }
+  if s.start < 0 || s.start > at { s.code = BAD; return -1; }
+  return at-s.start;
+}
+
+struct Source {
+  key: i64, id: [u8], file: Option<ReadFile>, pack: i64, origin: i64, at: i64, last: i64,
+  header: [u8], kind: i64, size: i64, parent: [u8], offset: i64
+}
+
+fn expand(inout s: Store, inout src: Source, inout dst: [u8], offset: i64, end: i64, prefix: bool) -> i64 ! fs, alloc {
+  let i: i64 = src.pack;
+  let at: i64 = src.at;
+  if at < 0 || at > src.last || src.size < 0 || src.size > 9007199254740999 { s.code = BAD; return -1; }
+  let mut full: i64 = src.last-at;
+  let size: i64 = src.size+len(src.header);
+  let bound: i64 = size+size/1024+64;
+  if i >= 0 {
+    if !prefix {
+      let mut next: i64 = -1;
+      match vec_at_mut::<Index>(inout s.idx.packs,i) {
+        Some(idx) => { next = end_after(inout idx,at,src.last); }
+        None => { s.code = BAD; return -1; }
+      }
+      if next < at { s.code = failure(); return -1; }
+      full = next-at;
+    }
+    full = minimum(full,bound);
+  } else {
+    if !prefix && full > bound { s.code = BAD; return -1; }
+  }
+  let mut want: i64 = full;
+  if prefix { want = minimum(full,512); }
+  for attempt in 0..3 {
+    if stopped() { s.code = STOP; return -1; }
+    if want < 0 || want > MAX_LEN { s.code = BAD; return -1; }
+    let mut start: i64 = 0;
+    if i >= 0 {
+      start = span(inout s,i,at,want);
+    } else {
+      let Some(f) = inout src.file else { s.code = BAD; return -1; };
+      if len(s.input) < want { s.input = resize(s.input,want,0); }
+      let loose_rc: i64 = read_exact(inout f,at,inout s.input,want);
+      s.code = loose_rc;
+    }
+    if s.code != 0 { return -1; }
+    let mut n: i64 = -1;
+    if i >= 0 && want <= BLOCK {
+      if start < 0 || start > len(s.block)-want { s.code = BAD; return -1; }
+      n = inflate(subview(s.block,start,start+want),src.header,prefix,inout dst,offset,end);
+    } else {
+      if want > len(s.input) { s.code = BAD; return -1; }
+      n = inflate(subview(s.input,0,want),src.header,prefix,inout dst,offset,end);
+    }
+    if len(s.input) > 8388608 { s.input = no_bytes(); }
+    if n >= 0 { return n; }
+    if n != -3 || want >= full { break; }
+    want = if prefix { full } else { minimum(full,want*4) };
+  }
+  s.code = failure();
+  return -1;
+}
+
+// root is already joined and ends in "objects", so the loose path is root/xx/rest.
+fn loose_path(root: str, id: [u8]) -> String ! alloc {
+  let base: ref [u8] = str_bytes(root);
+  if len(base) > MAX_LEN-42 { return string_new(); }
+  if len(id) != 20 { return string_new(); }
+  let alphabet: ref [u8] = str_bytes("0123456789abcdef");
+  let sep: i64 = if is_windows() { 92 } else { 47 };
+  let p: i64 = len(base);
+  let mut bytes: [u8] = alloc(p+42,0);
+  copy_range(inout bytes,0,base,0,p);
+  bytes[p] = sep;
+  bytes[p+1] = alphabet[id[0]/16];
+  bytes[p+2] = alphabet[id[0]%16];
+  bytes[p+3] = sep;
+  for i in 1..20 invariant len(bytes) == p+42 {
+    bytes[p+2+2*i] = alphabet[id[i]/16];
+    bytes[p+3+2*i] = alphabet[id[i]%16];
+  }
+  return string_from_utf8_lossy(bytes);
+}
+
+fn source(inout s: Store, loc: Location, id: [u8], key: i64) -> Option<Source> ! fs, alloc {
+  let mut src: Source = Source { key: key, id: loose_id(key,id), file: None::<ReadFile>, pack: loc.pack,
+    origin: loc.at, at: 0, last: 0, header: no_bytes(), kind: 0, size: 0, parent: no_bytes(), offset: 0 };
+  if loc.pack < 0 {
+    if len(id) != 20 { s.code = BAD; return None; }
+    let path: String = loose_path(s.idx.root,id);
+    if len(path) == 0 { s.code = BAD; return None; }
+    let mut err: i64 = 0;
+    let Some(file) = open_read(path,inout err) else { s.code = io_error(err,true); return None; };
+    let Some(info) = stat(file,inout err) else { s.code = io_error(err,false); return None; };
+    src.last = info.size;
+    src.file = Some::<ReadFile>(move file);
+    let mut head: [u8] = alloc(40,0);
+    let head_end: i64 = len(head);
+    let n: i64 = expand(inout s,inout src,inout head,0,head_end,true);
+    if s.code != 0 { return None; }
+    if n < 0 || n > len(head) { s.code = BAD; return None; }
+    let Some(h) = loose_header(subview(head,0,n)) else { s.code = BAD; return None; };
+    if h.next < 0 || h.next > n { s.code = BAD; return None; }
+    src.header = owned(subview(head,0,h.next));
+    src.kind = h.kind;
+    src.size = h.size;
+  } else {
+    let last: i64 = pack_file(inout s,loc.pack);
+    if s.code != 0 { return None; }
+    if loc.at < 12 || loc.at >= last { s.code = BAD; return None; }
+    let count: i64 = minimum(40,last-loc.at);
+    let start: i64 = span(inout s,loc.pack,loc.at,count);
+    if s.code != 0 { return None; }
+    if start < 0 || start > len(s.block)-count { s.code = BAD; return None; }
+    let bytes: ref [u8] = subview(s.block,start,start+count);
+    let Some(header) = packed_header(bytes) else { s.code = BAD; return None; };
+    if header.next < 0 || header.next > count { s.code = BAD; return None; }
+    src.at = loc.at+header.next;
+    src.last = last;
+    src.kind = header.kind;
+    src.size = header.size;
+    if header.kind == 6 {
+      if header.distance <= 0 || header.distance > loc.at-12 { s.code = BAD; return None; }
+      src.offset = loc.at-header.distance;
+    }
+    if header.kind == 7 {
+      if header.next < 20 || header.next > len(bytes) { s.code = BAD; return None; }
+      src.parent = owned(subview(bytes,header.next-20,header.next));
+    }
+  }
+  return Some::<Source>(move src);
+}
+
+fn blob_size(inout s: Store, inout src: Source) -> i64 ! fs, alloc {
+  if src.kind == 3 { return src.size; }
+  if src.kind != 6 && src.kind != 7 { s.code = BAD; return 0; }
+  let mut prefix: [u8] = alloc(20,0);
+  let prefix_end: i64 = len(prefix);
+    let n: i64 = expand(inout s,inout src,inout prefix,0,prefix_end,true);
+  if s.code != 0 { return 0; }
+  if n < 0 || n > len(prefix) { s.code = BAD; return 0; }
+  let Some(d) = delta_sizes(subview(prefix,0,n)) else { s.code = BAD; return 0; };
+  return d.size;
+}
+
+fn retry(inout s: Store, flag: Stop, attempt: i64) -> bool ! fs, alloc {
+  if s.code != MISSING || attempt != 0 { return false; }
+  let rc: i64 = reset(inout s,flag);
+  s.code = rc;
+  return rc == 0;
+}
+
+// A kind probe returns zero for deltas, whose kind is inherited from the base.
+fn probe(inout s: Store, flag: Stop, id: [u8], size_only: bool) -> i64 ! fs, alloc {
+  for attempt in 0..2 {
+    let loc: Location = location(inout s,id);
+    if s.code != 0 { return 0; }
+    let mut value: i64 = 0;
+    let mut slot: Option<Source> = source(inout s,loc,id,cache_key(loc,id));
+    if let Some(src) = inout slot {
+      if size_only { value = blob_size(inout s,inout src); }
+      else { if src.kind != 6 && src.kind != 7 { value = src.kind; } }
+    }
+    if !retry(inout s,flag,attempt) { return value; }
+  }
+  return 0;
+}
+
+fn object_size(inout s: Store, flag: Stop, id: [u8]) -> i64 ! fs, alloc {
+  let key: i64 = prefix_key(id);
+  if let Some(hit) = map_get::<i64,Size>(s.sizes,key) {
+    if same_key(-1,hit.id,id) { return hit.n; }
+  }
+  let size: i64 = probe(inout s,flag,id,true);
+  if s.code == 0 && len(s.sizes) < MAX_LEN {
+    s.sizes = map_insert::<i64,Size>(move s.sizes,key,Size { n: size, id: copy(id) });
+  }
+  return size;
+}
+
+fn cache(inout s: Store, key: i64, take id: [u8], kind: i64, take data: [u8]) -> () ! alloc {
+  if len(data) > LIMIT || key == REFUSED { return; }
+  if s.cached < 0 || s.cached > LIMIT-len(data) || len(s.bases) >= MAX_LEN {
+    s.bases = map_new::<i64,Blob>();
+    s.cached = 0;
+  }
+  s.cached = s.cached+len(data);
+  s.bases = map_insert::<i64,Blob>(move s.bases,key,Blob { kind: kind, data: move data, id: move id });
+}
+// The cached base for key, if any, that really belongs to id.
+fn has_base(s: Store, key: i64, id: [u8]) -> bool {
+  if let Some(hit) = map_get::<i64,Blob>(s.bases,key) { return same_key(key,hit.id,id); }
+  return false;
+}
+
+// Descend with compressed locations only. Unwind one delta at a time, using
+// its full instruction stream for both the sizes and the patch.
+// Reuse a buffer at exactly n bytes; only a grown tail is filled.
+fn fit(take a: [u8], n: i64) -> [u8] ! alloc requires 0 <= n && n <= BIG_FILE {
+  let mut b: [u8] = move a;
+  if len(b) > n { b = truncate(b,n); } else { b = resize(b,n,0); }
+  return move b;
+}
+
+// With offset >= 0 the object fills exactly target[offset, end).
+fn resolve(inout s: Store, id: [u8], expected: i64, take prepared: Option<Source>,
+    inout target: [u8], offset: i64, end: i64, inout result_key: i64) -> [u8] ! fs, alloc {
+  let mut pending: Option<Source> = move prepared;
+  let mut stack: Vec<Option<Source>> = vec_new::<Option<Source>>();
+  let mut seen: HashSet<i64> = set_new::<i64>();
+  let mut requested: [u8] = copy(id);
+  let mut loc: Location = Location { pack: -1, at: 0 };
+  if let Some(first) = inout pending {
+    loc = Location { pack: first.pack, at: first.origin };
+  }
+  let mut base: [u8] = alloc(0,0);
+  // The base key taken out of the cache (or the chain base's key), with its loose id.
+  let mut held: i64 = REFUSED;
+  let mut held_id: [u8] = no_bytes();
+  let mut kind: i64 = 0;
+  for depth in 0..4098 {
+    if depth > 4096 || len(stack) >= MAX_LEN || len(seen) >= MAX_LEN { s.code = BAD; return alloc(0,0); }
+    if stopped() { s.code = STOP; return alloc(0,0); }
+    let mut ready: bool = false;
+    if let Some(saved) = inout pending { ready = true; }
+    if !ready && loc.pack < 0 { loc = location(inout s,requested); }
+    if s.code != 0 { return alloc(0,0); }
+    let key: i64 = cache_key(loc,requested);
+    if key != REFUSED {
+      if !set_insert::<i64>(inout seen,key) { s.code = BAD; return alloc(0,0); }
+    }
+    let mut borrow: bool = false;
+    let mut fail: i64 = 0;
+    let mut done: bool = false;
+    match map_get::<i64,Blob>(s.bases,key) {
+      Some(hit) => {
+        if !same_key(key,hit.id,requested) {}
+        else if hit.kind != expected { fail = WRONG_KIND; }
+        else if offset >= 0 && len(stack) == 0 {
+          if offset > end || end > len(target) || len(hit.data) != end-offset { fail = BAD; }
+          else {
+            copy_range(inout target,offset,hit.data,0,end-offset);
+            done = true;
+          }
+        } else {
+          // Delta bases return after patching, numstat bodies after comparison.
+          kind = hit.kind;
+          borrow = true;
+        }
+      }
+      None => {}
+    }
+    if fail != 0 { s.code = fail; return alloc(0,0); }
+    if done { return alloc(0,0); }
+    if borrow {
+      match map_take::<i64,Blob>(inout s.bases,key) {
+        Some(hit) => {
+          let n: i64 = len(hit.data);
+          s.cached = if s.cached >= n { s.cached-n } else { 0 };
+          base = replace(inout hit.data,no_bytes());
+          held_id = replace(inout hit.id,no_bytes());
+        }
+        None => { s.code = BAD; return alloc(0,0); }
+      }
+      if len(stack) == 0 { result_key = key; }
+      held = key;
+      break;
+    }
+    if !ready { pending = source(inout s,loc,requested,key); }
+    let slot: Option<Source> = replace(inout pending,None::<Source>);
+    let Some(src) = slot else { return alloc(0,0); };
+    if src.size < 0 || src.size > s.limit { s.code = BAD; return alloc(0,0); }
+    let delta: bool = src.kind == 6 || src.kind == 7;
+    if src.kind == 6 { loc = Location { pack: src.pack, at: src.offset }; }
+    if src.kind == 7 {
+      requested = copy(src.parent);
+      loc = Location { pack: -1, at: 0 };
+    }
+    stack = vec_push::<Option<Source>>(move stack,Some::<Source>(move src));
+    if !delta { break; }
+  }
+  let mut top: i64 = len(stack);
+  while top > 0
+    invariant 0 <= top && top <= len(stack)
+    decreases top {
+    top = top-1;
+    if stopped() { s.code = STOP; return alloc(0,0); }
+    let slot: Option<Source> = replace(inout stack[top],None::<Source>);
+    let Some(item) = slot else { s.code = BAD; return alloc(0,0); };
+    let mut current: Source = move item;
+    if current.size < 0 || current.size > BIG_FILE { s.code = BAD; return alloc(0,0); }
+    // For batch reads the last step owns the newly grown tail of Reply.data.
+    let direct: bool = offset >= 0 && top == 0;
+    if direct && current.kind != 6 && current.kind != 7 {
+      if offset > end || end > len(target) || current.size != end-offset { s.code = BAD; return alloc(0,0); }
+      let actual_kind: i64 = current.kind;
+      let written: i64 = expand(inout s,inout current,inout target,offset,end,false);
+      if s.code == 0 && actual_kind != expected { s.code = WRONG_KIND; }
+      return alloc(0,0);
+    }
+    let delta_step: bool = current.kind == 6 || current.kind == 7;
+    let mut data: [u8] = no_bytes();
+    if delta_step { data = replace(inout s.scratch,no_bytes()); }
+    data = fit(move data,current.size);
+    let data_end: i64 = len(data);
+    let made: i64 = expand(inout s,inout current,inout data,0,data_end,false);
+    if s.code != 0 { return alloc(0,0); }
+    if current.kind == 6 || current.kind == 7 {
+      let Some(d) = delta_sizes(data) else { s.code = BAD; return alloc(0,0); };
+      if d.size < 0 || d.size > s.limit || d.size > BIG_FILE || d.base != len(base) {
+        s.code = failure(); return alloc(0,0);
+      }
+      if direct {
+        if offset > end || end > len(target) || d.size != end-offset { s.code = BAD; return alloc(0,0); }
+        if !patch(data,d.next,base,inout target,offset,end) { s.code = failure(); }
+        else { if kind != expected { s.code = WRONG_KIND; } }
+        s.scratch = move data;
+        if held != REFUSED {
+          let kept: [u8] = replace(inout held_id,no_bytes());
+          cache(inout s,held,move kept,kind,move base);
+        }
+        return alloc(0,0);
+      }
+      // patch writes every byte of dst, so the spare buffer only grows.
+      let mut dst: [u8] = replace(inout s.spare,no_bytes());
+      dst = fit(move dst,d.size);
+      let dst_end: i64 = len(dst);
+      if !patch(data,d.next,base,inout dst,0,dst_end) { s.code = failure(); return alloc(0,0); }
+      s.scratch = move data;
+      let last: i64 = held;
+      held = REFUSED;
+      let used: [u8] = replace(inout base,move dst);
+      if last != REFUSED {
+        let kept: [u8] = replace(inout held_id,no_bytes());
+        cache(inout s,last,move kept,kind,move used);
+      }
+      else { s.spare = move used; }
+    } else {
+      kind = current.kind;
+      base = move data;
+    }
+    if kind != expected { s.code = WRONG_KIND; return alloc(0,0); }
+    if top > 0 {
+      held = current.key;
+      held_id = replace(inout current.id,no_bytes());
+    }
+    else if s.limit == BIG_FILE && kind == 3 { result_key = current.key; }
+  }
+  return move base;
+}
+
+fn verify(id: [u8], data: [u8]) -> i64 ! fs, alloc {
+  let mut header: String = string_push_int(string_from("commit "),len(data));
+  if len(header) > MAX_LEN-4 { return BAD; }
+  header = string_push_char(move header,0);
+  let text: ref str = header;
+  let mut actual: [u8] = alloc(20,0);
+  if !git_object_id(str_bytes(text),data,inout actual) { return STOP; }
+  if len(id) != 20 || !eq_range(id,0,actual,0,20) { return BAD; }
+  return 0;
+}
+
+fn object(inout s: Store, flag: Stop, id: [u8], kind: i64) -> [u8] ! fs, alloc {
+  if s.code != 0 { return alloc(0,0); }
+  for attempt in 0..2 {
+    let mut unused: [u8] = alloc(0,0);
+    let mut unused_key: i64 = REFUSED;
+    let data: [u8] = resolve(inout s,id,kind,None::<Source>,inout unused,-1,-1,inout unused_key);
+    if !retry(inout s,flag,attempt) {
+      if kind == 1 && s.code == 0 { s.code = verify(id,data); }
+      // resolve lent a cached body out; keep it cached for later deltas.
+      if s.code == 0 && unused_key != REFUSED {
+        let kept_id: [u8] = loose_id(unused_key,id);
+        let kept: [u8] = copy(data);
+        cache(inout s,unused_key,move kept_id,kind,move kept);
+      }
+      return move data;
+    }
+  }
+  return alloc(0,0);
+}
+
+fn tree(inout s: Store, flag: Stop, id: [u8]) -> [u8] ! fs, alloc {
+  let commit: [u8] = object(inout s,flag,id,1);
+  if s.code != 0 { return alloc(0,0); }
+  if len(commit) < 46 || commit[45] != 10 || !eq_range(commit,0,str_bytes("tree "),0,5) {
+    s.code = BAD; return alloc(0,0);
+  }
+  let root_id: [u8] = oid(subview(commit,5,45));
+  if len(root_id) != 20 { s.code = BAD; }
+  return move root_id;
+}
+
+fn root(inout s: Store, flag: Stop, id: [u8]) -> [u8] ! fs, alloc {
+  let kind: i64 = probe(inout s,flag,id,false);
+  if s.code != 0 { return alloc(0,0); }
+  if kind == 2 { return copy(id); }
+  let value: [u8] = tree(inout s,flag,id);
+  if s.code == WRONG_KIND {
+    s.code = 0;
+    let checked: [u8] = object(inout s,flag,id,2);
+    return copy(id);
+  }
+  return move value;
+}
+
+struct Hit { kind: i64, id: [u8] }
+fn no_bytes() -> [u8] ! alloc { return alloc(0,0); }
+fn owned(b: [u8]) -> [u8] ! alloc { return copy(b); }
+fn lossy(b: [u8]) -> String ! alloc { return string_from_utf8_lossy(b); }
+fn absent() -> Hit ! alloc { return Hit { kind: 0, id: no_bytes() }; }
+
+fn lookup(inout s: Store, flag: Stop, top: [u8], path: [u8]) -> Hit ! fs, alloc {
+  let mut dir: [u8] = copy(top);
+  let mut start: i64 = 0;
+  while start <= len(path)
+    invariant 0 <= start && start <= len(path)+1
+    decreases len(path)+1-start {
+    let stop: i64 = find_byte(path,47,start,len(path));
+    let data: [u8] = object(inout s,flag,dir,2);
+    if s.code != 0 { return absent(); }
+    let mut pos: i64 = 0;
+    let mut found: bool = false;
+    while pos < len(data)
+      invariant 0 <= pos && pos <= len(data)
+      decreases len(data)-pos {
+      if stopped() { s.code = STOP; return absent(); }
+      let Some(e) = entry(data,pos) else { s.code = BAD; return absent(); };
+      if e.name < pos || e.nul < e.name || e.nul > len(data)-21 { s.code = BAD; return absent(); }
+      pos = e.nul+21;
+      if e.nul-e.name == stop-start && eq_range(data,e.name,path,start,stop-start) {
+        if stop == len(path) {
+          if e.kind > 3 { return absent(); }
+          return Hit { kind: e.kind, id: owned(subview(data,e.nul+1,pos)) };
+        }
+        if e.kind != 4 { return absent(); }
+        dir = owned(subview(data,e.nul+1,pos));
+        found = true;
+        break;
+      }
+    }
+    if !found { return absent(); }
+    start = stop+1;
+  }
+  return absent();
+}
+
+fn same_id(a: [u8], b: [u8]) -> bool {
+  return len(a) == len(b) && eq_range(a,0,b,0,len(a));
+}
+
+fn prepare(inout s: Store, side: Hit, inout big: bool) -> Option<Source> ! fs, alloc {
+  if side.kind == 0 || side.kind == 5 { return None; }
+  let loc: Location = location(inout s,side.id);
+  if s.code != 0 { return None; }
+  let key: i64 = cache_key(loc,side.id);
+  if has_base(s,key,side.id) { return None; }
+  let mut slot: Option<Source> = source(inout s,loc,side.id,key);
+  if let Some(src) = inout slot {
+    if blob_size(inout s,inout src) > BIG_FILE { big = true; }
+  }
+  return move slot;
+}
+
+fn content(inout s: Store, side: Hit, take slot: Option<Source>, inout key: i64) -> [u8] ! fs, alloc {
+  if side.kind == 0 { return alloc(0,0); }
+  if side.kind == 5 {
+    let raw: [u8] = hex(side.id);
+    if len(raw) != 40 { s.code = BAD; return alloc(0,0); }
+    let mut line: [u8] = alloc(0,0);
+    arr_append(inout line,"Subproject commit ",0,18);
+    arr_append(inout line,raw,0,40);
+    arr_push(inout line,10);
+    return move line;
+  }
+  let mut unused: [u8] = alloc(0,0);
+  return resolve(inout s,side.id,3,move slot,inout unused,-1,-1,inout key);
+}
+
+// The other side may already have restored this body as a delta base.
+fn can_keep(s: Store, key: i64, id: [u8], n: i64) -> bool {
+  if key == REFUSED || n < 0 || n > LIMIT || s.cached < 0 || s.cached > LIMIT-n { return false; }
+  return len(s.bases) < MAX_LEN && !has_base(s,key,id);
+}
+fn keep_body(inout s: Store, key: i64, id: [u8], take data: [u8]) -> () ! alloc {
+  if !can_keep(s,key,id,len(data)) { return; }
+  let kept: [u8] = loose_id(key,id);
+  cache(inout s,key,move kept,3,move data);
+}
+
+// The body lent to the cache while another side resolved; resolves again if evicted.
+fn take_body(inout s: Store, key: i64, side: Hit) -> [u8] ! fs, alloc {
+  if has_base(s,key,side.id) {
+    match map_take::<i64,Blob>(inout s.bases,key) {
+      Some(hit) => {
+        let n: i64 = len(hit.data);
+        s.cached = if s.cached >= n { s.cached-n } else { 0 };
+        return replace(inout hit.data,no_bytes());
+      }
+      None => {}
+    }
+  }
+  let mut again: i64 = REFUSED;
+  return content(inout s,side,None::<Source>,inout again);
+}
+
+fn stat_pair(inout s: Store, a: Hit, b: Hit) -> Stat ! fs, alloc {
+  let binary_pair: Stat = Stat { added: -1, removed: -1 };
+  let same: bool = (a.kind == b.kind || (a.kind != 5 && b.kind != 5)) && same_id(a.id,b.id);
+  let mut big: bool = false;
+  let left: Option<Source> = prepare(inout s,a,inout big);
+  if big || s.code != 0 { return binary_pair; }
+  let mut right: Option<Source> = None::<Source>;
+  if !same { right = prepare(inout s,b,inout big); }
+  if big || s.code != 0 { return binary_pair; }
+  let mut left_key: i64 = REFUSED;
+  let mut right_key: i64 = REFUSED;
+  let mut before: [u8] = content(inout s,a,move left,inout left_key);
+  if s.code != 0 { return binary_pair; }
+  if same {
+    let is_binary: bool = binary(before);
+    keep_body(inout s,left_key,a.id,move before);
+    if is_binary { return binary_pair; }
+    return Stat { added: 0, removed: 0 };
+  }
+  // after is often a delta of before, so before waits in the cache meanwhile.
+  let lent: bool = can_keep(s,left_key,a.id,len(before));
+  if lent {
+    let parked: [u8] = replace(inout before,no_bytes());
+    keep_body(inout s,left_key,a.id,move parked);
+  }
+  let after: [u8] = content(inout s,b,move right,inout right_key);
+  if s.code != 0 { return binary_pair; }
+  if lent {
+    before = take_body(inout s,left_key,a);
+    if s.code != 0 { return binary_pair; }
+  }
+  let counts: Stat = numstat(before,after);
+  keep_body(inout s,left_key,a.id,move before);
+  keep_body(inout s,right_key,b.id,move after);
+  if stopped() { s.code = STOP; }
+  else { if counts.added < -1 { s.code = BAD; } }
+  return counts;
+}
+
+fn digits(n: i64) -> i64 ensures 1 <= result && result <= 19 {
+  let mut x: i64 = n;
+  let mut count: i64 = 1;
+  for i in 0..18 invariant 1 <= count && count <= i+1 {
+    if x < 10 { break; }
+    x = x/10;
+    count = count+1;
+  }
+  return count;
+}
+
+fn under(path: [u8], dir: [u8]) -> bool {
+  return len(path) >= len(dir) && eq_range(path,0,dir,0,len(dir))
+    && (len(path) == len(dir) || path[len(dir)] == 47);
+}
+
+fn value(inout out: Reply, n: i64) -> bool ! alloc {
+  if len(out.values) >= MAX_LEN { return false; }
+  out.values = vec_push::<f64>(move out.values,f64(n));
+  return true;
+}
+fn pair(inout out: Reply, a: i64, b: i64) -> bool ! alloc {
+  if !value(inout out,a) { return false; }
+  return value(inout out,b);
+}
+fn tag(inout out: Reply, k: i64) -> bool ! alloc {
+  if len(out.kinds) >= MAX_LEN || k < 0 || k > 255 { return false; }
+  arr_push(inout out.kinds,k);
+  return true;
+}
+fn append(inout dst: [u8], bytes: [u8], nul: bool) -> bool ! alloc {
+  if len(dst) > MAX_LEN-len(bytes) { return false; }
+  arr_append(inout dst,bytes,0,len(bytes));
+  if nul {
+    if len(dst) >= MAX_LEN { return false; }
+    arr_push(inout dst,0);
+  }
+  return true;
+}
+
+struct Cursor { bytes: [u8], pos: i64, item: Entry }
+struct Frame { prefix: i64, left: Cursor, right: Cursor }
+fn empty_entry() -> Entry { return Entry { kind: 0, name: 0, nul: 0 }; }
+fn cursor(inout s: Store, flag: Stop, id: [u8]) -> Cursor ! fs, alloc {
+  let mut data: [u8] = alloc(0,0);
+  if len(id) != 0 { data = object(inout s,flag,id,2); }
+  return Cursor { bytes: move data, pos: 0, item: empty_entry() };
+}
+fn peek(inout c: Cursor) -> Entry {
+  if c.pos == len(c.bytes) { return empty_entry(); }
+  if c.item.kind == 0 {
+    let Some(e) = entry(c.bytes,c.pos) else { return Entry { kind: -1, name: 0, nul: 0 }; };
+    c.item = e;
+  }
+  return c.item;
+}
+fn advance(inout c: Cursor) -> () {
+  if c.item.nul >= 0 && c.item.nul <= len(c.bytes)-21 { c.pos = c.item.nul+21; }
+  c.item = empty_entry();
+}
+
+struct Filter { dirs: HashSet<String>, wanted: HashSet<String> }
+fn select_paths(inout filter: Filter, paths: Vec<String>) -> i64 ! fs, alloc {
+  for i in 0..len(paths) {
+    if stopped() { return STOP; }
+    let path: ref str = vec_get::<String>(paths,i);
+    if len(filter.wanted) >= MAX_LEN { return BAD; }
+    let inserted: bool = set_insert::<String>(inout filter.wanted,path);
+    let bytes: ref [u8] = str_bytes(path);
+    for j in 0..len(bytes) {
+      if bytes[j] == 47 {
+        if len(filter.dirs) >= MAX_LEN { return BAD; }
+        let added: bool = set_insert::<String>(inout filter.dirs,lossy(subview(bytes,0,j)));
+      }
+    }
+  }
+  return 0;
+}
+
+fn selected(filter: Filter, path: [u8], dir: bool) -> bool {
+  let Some(text) = str_from_utf8_view(path) else { return false; };
+  if dir { return set_contains::<String>(filter.dirs,text); }
+  return set_contains::<String>(filter.wanted,text);
+}
+
+struct Budget { room: i64, added: i64, removed: i64 }
+fn list_item(inout s: Store, flag: Stop, path: [u8], item: Hit, sizes: bool,
+    inout budget: Budget, inout out: Reply) -> i64 ! fs, alloc {
+  if item.kind > 3 { return 0; }
+  let mut byte_count: i64 = 54+len(path);
+  if sizes {
+    let n: i64 = object_size(inout s,flag,item.id);
+    if s.code != 0 { return s.code; }
+    byte_count = byte_count+1+maximum(7,digits(n));
+    if !value(inout out,n) { return BAD; }
+  }
+  if byte_count > budget.room { return BAD; }
+  budget.room = budget.room-byte_count;
+  if !append(inout out.names,path,true) { return BAD; }
+  if !tag(inout out,item.kind) { return BAD; }
+  if !hex_into(inout out.data,item.id) { return BAD; }
+  return 0;
+}
+
+fn difference(inout s: Store, flag: Stop, path: [u8], a: Hit, b: Hit, status: i64,
+    counts: bool, batch: bool, inout budget: Budget, inout out: Reply) -> i64 ! fs, alloc {
+  if budget.room < len(path)+3 { return OUTPUT_LIMIT; }
+  budget.room = budget.room-len(path)-3;
+  if counts {
+    let mut stats: Stat = stat_pair(inout s,a,b);
+    if retry(inout s,flag,0) { stats = stat_pair(inout s,a,b); }
+    if s.code != 0 { return s.code; }
+    let byte_count: i64 = digits(stats.added)+digits(stats.removed);
+    if byte_count > budget.room { return OUTPUT_LIMIT; }
+    budget.room = budget.room-byte_count;
+    if batch {
+      if budget.added < 0 && stats.added >= 0 {
+        budget.added = stats.added;
+        budget.removed = stats.removed;
+      }
+      return 0;
+    }
+    if !pair(inout out,stats.added,stats.removed) { return BAD; }
+  } else {
+    if !tag(inout out,status) { return BAD; }
+  }
+  if !append(inout out.names,path,true) { return BAD; }
+  return 0;
+}
+
+// A listing is the merge against an empty left tree. Keep the unconsumed
+// entry in its cursor so a run of additions never reparses the opposite side.
+fn walk(inout s: Store, flag: Stop, q: Query, from_id: [u8], to_id: [u8], listing: bool,
+    inout budget: Budget, inout out: Reply) -> i64 ! fs, alloc {
+  let counts: bool = !string_eq(q.op,"changes");
+  let batch: bool = string_eq(q.op,"numstatPairs");
+  let rel: ref str = q.path;
+  let mut filter: Filter = Filter { dirs: set_new::<String>(), wanted: set_new::<String>() };
+  if listing && q.selected {
+    let code: i64 = select_paths(inout filter,q.paths);
+    if code != 0 { return code; }
+  }
+  let left: Cursor = cursor(inout s,flag,from_id);
+  let right: Cursor = cursor(inout s,flag,to_id);
+  if s.code != 0 { return s.code; }
+  let mut stack: Vec<Frame> = vec_new::<Frame>();
+  stack = vec_push::<Frame>(move stack,Frame { prefix: 0, left: move left, right: move right });
+  let mut path: [u8] = alloc(0,0);
+  // Both sides reuse their id buffers; an absent side has kind 0 and an empty id.
+  let mut a: Hit = absent();
+  let mut b: Hit = absent();
+  // A corrupt graph may revisit directories. Time bounds work independently of output.
+  for step in 0..9223372036854775807 {
+    let Some(frame) = vec_pop::<Frame>(inout stack) else { return 0; };
+    if cancelled(flag) || stopped() { return STOP; }
+    let mut row: Frame = move frame;
+    let x: Entry = peek(inout row.left);
+    let y: Entry = peek(inout row.right);
+    if x.kind == 0 && y.kind == 0 { continue; }
+    if x.kind < 0 || y.kind < 0 || x.name < 0 || x.nul < x.name || x.nul > len(row.left.bytes)
+      || y.name < 0 || y.nul < y.name || y.nul > len(row.right.bytes) { return BAD; }
+    let mut status: i64 = 65;
+    if x.kind != 0 {
+      status = 68;
+      if y.kind != 0 {
+        if x.nul > len(row.left.bytes)-21 || y.nul > len(row.right.bytes)-21 { return BAD; }
+        status = change(subview(row.left.bytes,x.name,x.nul),x.kind,subview(row.left.bytes,x.nul+1,x.nul+21),
+          subview(row.right.bytes,y.name,y.nul),y.kind,subview(row.right.bytes,y.nul+1,y.nul+21));
+      }
+    }
+    if row.prefix < 0 || row.prefix > len(path) { return BAD; }
+    path = truncate(path,row.prefix);
+    a.kind = 0;
+    a.id = truncate(a.id,0);
+    b.kind = 0;
+    b.id = truncate(b.id,0);
+    if status != 65 {
+      if status != 0 {
+        if x.nul > len(row.left.bytes)-21 || x.nul-x.name > MAX_LEN-len(path) { return BAD; }
+        arr_append(inout path,row.left.bytes,x.name,x.nul-x.name);
+        a.kind = x.kind;
+        a.id = resize(a.id,20,0);
+        copy_range(inout a.id,0,row.left.bytes,x.nul+1,20);
+      }
+      advance(inout row.left);
+    }
+    if status != 68 {
+      if status != 0 {
+        if y.nul > len(row.right.bytes)-21 { return BAD; }
+        if status == 65 {
+          if y.nul-y.name > MAX_LEN-len(path) { return BAD; }
+          arr_append(inout path,row.right.bytes,y.name,y.nul-y.name);
+        }
+        b.kind = y.kind;
+        b.id = resize(b.id,20,0);
+        copy_range(inout b.id,0,row.right.bytes,y.nul+1,20);
+      }
+      advance(inout row.right);
+    }
+    if len(stack) >= MAX_LEN { return BAD; }
+    stack = vec_push::<Frame>(move stack,move row);
+    if status == 0 { continue; }
+    let dir: bool = if status == 65 { y.kind == 4 } else { x.kind == 4 };
+    if listing {
+      if q.selected && !selected(filter,path,dir) { continue; }
+    } else {
+      if q.filtered && !under(path,str_bytes(rel)) && !(dir && under(str_bytes(rel),path)) { continue; }
+    }
+    if dir {
+      if len(path) >= MAX_LEN || len(stack) >= MAX_LEN { return BAD; }
+      arr_push(inout path,47);
+      let l: Cursor = cursor(inout s,flag,a.id);
+      let r: Cursor = cursor(inout s,flag,b.id);
+      if s.code != 0 { return s.code; }
+      stack = vec_push::<Frame>(move stack,Frame { prefix: len(path), left: move l, right: move r });
+      continue;
+    }
+    let mut rc: i64 = 0;
+    if listing { rc = list_item(inout s,flag,path,b,q.with_sizes,inout budget,inout out); }
+    else { rc = difference(inout s,flag,path,a,b,status,counts,batch,inout budget,inout out); }
+    if rc != 0 { return rc; }
+  }
+  return BAD;
+}
+
+fn compare(inout s: Store, flag: Stop, q: Query, ids: [u8], inout out: Reply) -> i64 ! fs, alloc {
+  let batch: bool = string_eq(q.op,"numstatPairs");
+  if q.limit < 0 || len(ids)%80 != 0 || (!batch && len(ids) != 80) { return BAD; }
+  if !string_eq(q.op,"changes") { s.limit = BIG_FILE; }
+  let mut budget: Budget = Budget { room: q.limit, added: -1, removed: -1 };
+  for i in 0..len(ids)/80 {
+    if cancelled(flag) || stopped() { return STOP; }
+    let start: i64 = i*80;
+    if start > len(ids)-80 { return BAD; }
+    let a: [u8] = oid(subview(ids,start,start+40));
+    let before: [u8] = root(inout s,flag,a);
+    if s.code != 0 { return s.code; }
+    let b: [u8] = oid(subview(ids,start+40,start+80));
+    let after: [u8] = root(inout s,flag,b);
+    if s.code != 0 { return s.code; }
+    if batch {
+      if budget.room < 41 { return OUTPUT_LIMIT; }
+      budget.room = budget.room-41;
+      budget.added = -1;
+      budget.removed = -1;
+    }
+    if !same_id(before,after) {
+      let rc: i64 = walk(inout s,flag,q,before,after,false,inout budget,inout out);
+      if rc != 0 { return rc; }
+    }
+    if batch {
+      if !pair(inout out,budget.added,budget.removed) { return BAD; }
+    }
+  }
+  return 0;
+}
+
+fn stamps(inout body: [u8], inout out: Reply) -> i64 ! fs, alloc {
+  let mut at: i64 = 0;
+  while at < len(body)
+    invariant 0 <= at && at <= len(body)+1
+    decreases len(body)-at {
+    if stopped() { return STOP; }
+    if body[at] == 10 { at = at+1; continue; }
+    let Some(row) = stamp(inout body,at) else { return BAD; };
+    if row.stop < at || row.ns < row.stop || row.next < row.ns || row.next > len(body) { return BAD; }
+    if !append(inout out.names,subview(body,at,row.stop),true) { return BAD; }
+    if !append(inout out.data,subview(body,row.ns,row.next),true) { return BAD; }
+    if !value(inout out,row.size) { return BAD; }
+    at = row.next+1;
+  }
+  return 0;
+}
+
+// Fill dst[start, start+n) with one blob in place.
+fn fill_blob(inout s: Store, flag: Stop, id: [u8], inout dst: [u8], start: i64, n: i64) -> i64 ! fs, alloc {
+  if n < 0 || n > LIMIT || start < 0 || start > len(dst)-n { return BAD; }
+  for attempt in 0..2 {
+    let mut unused_key: i64 = REFUSED;
+    let unused: [u8] = resolve(inout s,id,3,None::<Source>,inout dst,start,start+n,inout unused_key);
+    if !retry(inout s,flag,attempt) { return s.code; }
+  }
+  return BAD;
+}
+
+fn append_blob(inout s: Store, flag: Stop, id: [u8], n: i64, inout out: Reply) -> i64 ! fs, alloc {
+  let start: i64 = len(out.data);
+  if n < 0 || n > LIMIT || n > MAX_LEN-start { return BAD; }
+  out.data = resize(out.data,start+n,0);
+  return fill_blob(inout s,flag,id,inout out.data,start,n);
+}
+
+fn reserve_data(inout data: [u8], total: i64) -> () ! alloc
+  requires 0 <= total && total <= MAX_LEN {
+  arr_reserve(inout data,total);
+}
+
+// Blobs go back to back into the caller's buffer; values hold each end.
+fn read_blobs(inout s: Store, flag: Stop, ids: [u8], sizes: Vec<i64>, inout buf: [u8], inout out: Reply) -> i64 ! fs, alloc {
+  if len(ids) != len(sizes)*40 { return BAD; }
+  let mut total: i64 = 0;
+  for j in 0..len(sizes) invariant 0 <= total && total <= MAX_LEN {
+    if stopped() { return STOP; }
+    let amount: i64 = vec_get::<i64>(sizes,j);
+    if amount < 0 || amount > LIMIT || amount > MAX_LEN-total { return BAD; }
+    total = total+amount;
+  }
+  if total > len(buf) { return BAD; }
+  let mut at: i64 = 0;
+  for i in 0..len(sizes) invariant 0 <= at && at <= len(buf) {
+    if cancelled(flag) || stopped() { return STOP; }
+    let start: i64 = i*40;
+    if start > len(ids)-40 { return BAD; }
+    let id: [u8] = oid(subview(ids,start,start+40));
+    let n: i64 = vec_get::<i64>(sizes,i);
+    if n < 0 || n > len(buf)-at { return BAD; }
+    let rc: i64 = fill_blob(inout s,flag,id,inout buf,at,n);
+    if rc != 0 { return rc; }
+    at = at+n;
+    if !value(inout out,at) { return BAD; }
+  }
+  out.used = at;
+  return 0;
+}
+
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+trusted rust fn create_new(path: str, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new";
+trusted rust fn write_all(inout f: WriteFile, data: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+fn put(inout f: WriteFile, data: [u8], inout err: i64) -> () ! fs { write_all(inout f,data,inout err); }
+
+// Each blob goes into a new file at its path (never replacing one) through one
+// body buffer reused across the batch, so no JS buffer holds the bytes.
+// values hold 0 per written file and 1 per file that could not be written.
+fn write_blobs(inout s: Store, flag: Stop, ids: [u8], sizes: Vec<i64>, paths: Vec<String>, inout out: Reply) -> i64 ! fs, alloc {
+  if len(ids) != len(sizes)*40 || len(paths) != len(sizes) { return BAD; }
+  let mut most: i64 = 0;
+  for j in 0..len(sizes) invariant 0 <= most && most <= LIMIT {
+    let amount: i64 = vec_get::<i64>(sizes,j);
+    if amount < 0 || amount > LIMIT { return BAD; }
+    most = maximum(most,amount);
+  }
+  let mut body: [u8] = alloc(most,0);
+  for i in 0..len(sizes) {
+    if cancelled(flag) || stopped() { return STOP; }
+    let start: i64 = i*40;
+    if start > len(ids)-40 { return BAD; }
+    let id: [u8] = oid(subview(ids,start,start+40));
+    let n: i64 = vec_get::<i64>(sizes,i);
+    if n < 0 || n > len(body) { return BAD; }
+    let rc: i64 = fill_blob(inout s,flag,id,inout body,0,n);
+    if rc != 0 { return rc; }
+    let path: ref str = vec_get::<String>(paths,i);
+    let mut err: i64 = 0;
+    let mut status: i64 = 1;
+    if let Some(file) = create_new(path,inout err) {
+      let mut f: WriteFile = move file;
+      put(inout f,subview(body,0,n),inout err);
+      let mut closed: i64 = 0;
+      close_write(move f,inout closed);
+      if err == 0 && closed == 0 { status = 0; }
+    }
+    if !value(inout out,status) { return BAD; }
+  }
+  return 0;
+}
+
+fn missing_row(inout out: Reply, kind: i64) -> bool ! alloc {
+  if !tag(inout out,kind) { return false; }
+  return pair(inout out,0,0);
+}
+
+fn across_item(inout s: Store, flag: Stop, hit: Hit, inout ranges: HashMap<i64,Size>, inout reserved: i64,
+    inout out: Reply) -> i64 ! fs, alloc {
+  if hit.kind == 0 {
+    if !missing_row(inout out,5) { return BAD; }
+    return 0;
+  }
+  let size: i64 = object_size(inout s,flag,hit.id);
+  if s.code != 0 { return s.code; }
+  if size > LIMIT {
+    if !missing_row(inout out,0) { return BAD; }
+    return 0;
+  }
+  // Probe past prefix collisions so repeated blobs keep their original offsets.
+  let prefix: i64 = prefix_key(hit.id);
+  if len(ranges) > MAX_LEN { return BAD; }
+  let mut start: i64 = -1;
+  let mut key: i64 = prefix;
+  let last: i64 = prefix+len(ranges);
+  while key <= last
+    invariant prefix <= key && key <= last+1
+    decreases last+1-key {
+    if stopped() { return STOP; }
+    if let Some(entry) = map_get::<i64,Size>(ranges,key) {
+      if same_key(-1,entry.id,hit.id) { start = entry.n; break; }
+    } else { break; }
+    key = key+1;
+  }
+  if key > last { return BAD; }
+  if start < 0 {
+    start = len(out.data);
+    if size < 0 || size > MAX_LEN-start || len(ranges) >= MAX_LEN { return BAD; }
+    if start+size > reserved {
+      // arr_reserve takes the additional length. Grow only at capacity boundaries.
+      let capacity: i64 = minimum(MAX_LEN,maximum(start*2,start+size));
+      if capacity < start || capacity > MAX_LEN { return BAD; }
+      reserve_data(inout out.data,capacity-start);
+      reserved = capacity;
+    }
+    let rc: i64 = append_blob(inout s,flag,hit.id,size,inout out);
+    if rc != 0 { return rc; }
+    ranges = map_insert::<i64,Size>(move ranges,key,Size { n: start, id: copy(hit.id) });
+  }
+  if start < 0 || start > MAX_LEN || size < 0 { return BAD; }
+  if !tag(inout out,hit.kind) { return BAD; }
+  if !pair(inout out,start,start+size) { return BAD; }
+  return 0;
+}
+
+struct TreeHit { id: [u8], item: Hit }
+
+fn across(inout s: Store, flag: Stop, ids: [u8], path: [u8], inout out: Reply) -> i64 ! fs, alloc {
+  let mut hits: HashMap<i64,TreeHit> = map_new::<i64,TreeHit>();
+  let mut ranges: HashMap<i64,Size> = map_new::<i64,Size>();
+  let mut reserved: i64 = 0;
+  for i in 0..(len(ids)+39)/40 {
+    if cancelled(flag) || stopped() { return STOP; }
+    let at: i64 = i*40;
+    if at > len(ids)-40 { return BAD; }
+    let id: [u8] = oid(subview(ids,at,at+40));
+    let top: [u8] = tree(inout s,flag,id);
+    if s.code == MISSING || s.code == WRONG_KIND {
+      s.code = 0;
+      if !missing_row(inout out,4) { return BAD; }
+      continue;
+    }
+    if s.code != 0 { return s.code; }
+    let key: i64 = prefix_key(top);
+    let mut found: bool = false;
+    if let Some(entry) = map_get::<i64,TreeHit>(hits,key) {
+      found = same_key(-1,entry.id,top);
+    }
+    if !found {
+      let mut item: Hit = lookup(inout s,flag,top,path);
+      if s.code == MISSING || s.code == WRONG_KIND { s.code = 0; item = absent(); }
+      if s.code != 0 { return s.code; }
+      if len(hits) >= MAX_LEN { return BAD; }
+      hits = map_insert::<i64,TreeHit>(move hits,key,TreeHit { id: move top, item: move item });
+    }
+    match map_get::<i64,TreeHit>(hits,key) {
+      Some(hit) => {
+        let rc: i64 = across_item(inout s,flag,hit.item,inout ranges,inout reserved,inout out);
+        if rc != 0 { return rc; }
+      }
+      None => { return BAD; }
+    }
+  }
+  return 0;
+}
+
+fn run(inout s: Store, flag: Stop, q: Query, inout buf: [u8], inout out: Reply) -> i64 ! fs, alloc {
+  if cancelled(flag) || stopped() { return STOP; }
+  let mut rc: i64 = reset(inout s,flag);
+  if rc == MISSING { rc = reset(inout s,flag); }
+  if rc != 0 { return rc; }
+  let text: ref str = q.ids;
+  let ids: ref [u8] = str_bytes(text);
+  let path: ref str = q.path;
+  if string_eq(q.op,"changes") || string_eq(q.op,"numstat") || string_eq(q.op,"numstatPairs") {
+    return compare(inout s,flag,q,ids,inout out);
+  }
+  if string_eq(q.op,"readBlobs") { return read_blobs(inout s,flag,ids,q.sizes,inout buf,inout out); }
+  if string_eq(q.op,"writeBlobs") { return write_blobs(inout s,flag,ids,q.sizes,q.paths,inout out); }
+  if string_eq(q.op,"readPathAcross") { return across(inout s,flag,ids,str_bytes(path),inout out); }
+  let id: [u8] = oid(ids);
+  if len(id) != 20 { return BAD; }
+  if string_eq(q.op,"hasCommit") {
+    let commit: [u8] = object(inout s,flag,id,1);
+    return s.code;
+  }
+  if string_eq(q.op,"fileStamps") {
+    let mut body: [u8] = object(inout s,flag,id,3);
+    if s.code != 0 { return s.code; }
+    return stamps(inout body,inout out);
+  }
+  if !string_eq(q.op,"readFile") && !string_eq(q.op,"listTree") { return BAD; }
+  let top: [u8] = tree(inout s,flag,id);
+  if s.code != 0 { return s.code; }
+  if string_eq(q.op,"listTree") {
+    let mut budget: Budget = Budget { room: LIMIT, added: -1, removed: -1 };
+    return walk(inout s,flag,q,no_bytes(),top,true,inout budget,inout out);
+  }
+  let hit: Hit = lookup(inout s,flag,top,str_bytes(path));
+  if s.code != 0 || hit.kind == 0 { return s.code; }
+  let file_data: [u8] = object(inout s,flag,hit.id,3);
+  out.data = move file_data;
+  if s.code == STOP { return STOP; }
+  if s.code != 0 { return BODY; }
+  if !tag(inout out,hit.kind) { return BAD; }
+  return 0;
+}
+
+fn columns(code: i64, held: i64) -> Reply ! alloc ensures result.used == 0 {
+  return Reply { code: code, held: held, used: 0, kinds: no_bytes(), names: no_bytes(),
+    data: no_bytes(), values: vec_new::<f64>() };
+}
+
+fn finish(take reply: Reply, code: i64, held: i64, cap: i64) -> Reply ! alloc
+  requires cap >= 0 ensures 0 <= result.used && result.used <= cap {
+  if code != 0 || reply.used < 0 || reply.used > cap {
+    return columns(if code != 0 { code } else { BAD },held);
+  }
+  let mut done: Reply = move reply;
+  done.held = held;
+  return move done;
+}
+
+// readBlobs fills out in place; other operations leave it unused.
+pub fn read(inout state: CheckpointStore, flag: Stop, q: Query, inout out: [u8]) -> Reply ! fs, alloc
+  ensures 0 <= result.used && result.used <= len(out) {
+  let scope: CancelScope = enter_cancel(flag);
+  let empty: CheckpointStore = CheckpointStore { root: string_new(), packs: vec_new::<Index>(), held: 0 };
+  let idx: CheckpointStore = replace(inout state,move empty);
+  let mut s: Store = Store { idx: move idx, limit: LIMIT, code: 0,
+    files: vec_new::<Option<PackFile>>(), opened: 0, bases: map_new::<i64,Blob>(),
+    cached: 0, sizes: map_new::<i64,Size>(), block: no_bytes(), pack: -1, start: 0, input: no_bytes(),
+    scratch: no_bytes(), spare: no_bytes() };
+  let mut reply: Reply = columns(0,0);
+  let mut code: i64 = run(inout s,flag,q,inout out,inout reply);
+  if code == 0 && (cancelled(flag) || stopped()) { code = STOP; }
+  vec_clear::<Option<PackFile>>(inout s.files);
+  leave_cancel(move scope);
+  let saved: CheckpointStore = move s.idx;
+  state = move saved;
+  let cap: i64 = len(out);
+  return finish(move reply,code,state.held,cap);
+}
+
+// ---- Workspace scan (workspace-scan.ts). Collect regular files breadth-first under one folder.
+// Use the limits and skip list from TS. The caller has already checked the starting folder (from).
+// Before reading a subfolder that readdir identified as a non-link directory, recheck it with lstat. Skip it if descend is false.
+// Sort names within each folder by byte, matching Node readdir on Unix (libuv scandir, strcmp) and giving Windows a deterministic order.
+trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
+trusted rust fn monotonic_ns() -> i64 ! fs ensures 0 <= result = "::pruv_host::monotonic_ns";
+trusted rust fn lstat_many(paths: [u8], workers: i64, flag: Stop, inout err: i64) -> Vec<Info> ! fs, alloc
+  ensures true = "::pruv_fs::lstat_many";
+trusted rust fn readdir_many(paths: [u8], workers: i64, flag: Stop, inout ends: Vec<i64>, inout err: i64) -> Vec<DirItem> ! fs, alloc
+  ensures true = "::pruv_fs::readdir_many" check_each;
+trusted rust fn readdir_bounded(path: str, max: i64, time_ms: i64, flag: Stop, inout limited: i64, inout err: i64) -> Vec<DirItem> ! fs, alloc
+  ensures true = "::pruv_fs::readdir_bounded" check_each;
+
+pub struct ScanAsk {
+  from: String, rel: String, depth: i64, descend: bool, stats: bool,
+  max_depth: i64, max_entries: i64, scan_ms: i64, stat_ms: i64, batch: i64, skip: Vec<String>
+}
+// names holds each root-relative path followed by NUL. With stats, values holds size and mtime_ms per file.
+// Size is -1 for unreadable or non-regular files. If late, values covers only the first len(values)/2 files.
+pub struct Scan { code: i64, visited: i64, truncated: bool, late: bool, names: [u8], values: Vec<f64> }
+struct Folder { path: String, rel: String, depth: i64 }
+struct Found { folder: i64, name: String }
+
+fn item_order(a: DirItem, b: DirItem) -> i64 { return str_cmp(a.name,b.name); }
+
+fn skip_name(skip: Vec<String>, name: str) -> bool {
+  for i in 0..len(skip) {
+    if string_eq(vec_get::<String>(skip,i),name) { return true; }
+  }
+  return false;
+}
+
+// Match TS prefix + name by adding a separator if absent, even for an empty prefix.
+fn child_path(base: str, win: bool, name: str) -> Option<String> ! alloc {
+  let b: ref [u8] = str_bytes(base);
+  if len(b) > MAX_LEN-len(name)-2 { return None; }
+  let mut s: String = string_from(base);
+  let sep: i64 = if win { 92 } else { 47 };
+  if len(b) == 0 || b[len(b)-1] != sep {
+    if win { s = string_push_str(move s,"\\"); } else { s = string_push_str(move s,"/"); }
+  }
+  s = string_push_str(move s,name);
+  return Some::<String>(move s);
+}
+
+// For TS relativePrefix + name, use just the name if the relative path is empty.
+fn rel_path(rel: str, win: bool, name: str) -> Option<String> ! alloc {
+  if len(rel) > MAX_LEN-len(name)-2 { return None; }
+  if len(rel) == 0 { return Some::<String>(string_from(name)); }
+  let mut s: String = string_from(rel);
+  if win { s = string_push_str(move s,"\\"); } else { s = string_push_str(move s,"/"); }
+  s = string_push_str(move s,name);
+  return Some::<String>(move s);
+}
+
+// Read up to READ_AHEAD folders at a time across READ_WORKERS workers. TS read 8 ahead.
+// Run lstat for size and time in batches of ask.batch across STAT_WORKERS workers. TS used 64 files and 4 libuv threads.
+const READ_WORKERS: i64 = 8;
+const READ_AHEAD: i64 = 32;
+const STAT_WORKERS: i64 = 16;
+
+// Append entries from the first READ_AHEAD folders of folders[at..] to pool. Each slot indexes ends for one folder in the window
+// or holds -1 if unreadable. Each entry in ends holds [end offset in pool, readdir error].
+fn read_window(folders: Vec<Folder>, at: i64, descend: bool, flag: Stop, inout slot: Vec<i64>, inout ends: Vec<i64>, inout pool: Vec<DirItem>) -> i64 ! fs, alloc {
+  if at < 0 || at >= len(folders) { return BAD; }
+  let mut stop: i64 = len(folders);
+  if stop-at > READ_AHEAD { stop = at+READ_AHEAD; }
+  vec_clear::<i64>(inout slot);
+  let mut err: i64 = 0;
+  // Read folder 0 directly. For others, require descend and use lstat to confirm a non-link directory first.
+  let mut checks: Vec<Info> = vec_new::<Info>();
+  if descend {
+    let mut asked: [u8] = no_bytes();
+    for k in at..stop {
+      if k > 0 {
+        let p: ref str = vec_get::<Folder>(folders,k).path;
+        if !append(inout asked,str_bytes(p),true) { return BAD; }
+      }
+    }
+    if len(asked) > 0 {
+      checks = lstat_many(asked,READ_WORKERS,flag,inout err);
+      if err != 0 { if cancelled(flag) { return STOP; } return BAD; }
+    }
+  }
+  let mut paths: [u8] = no_bytes();
+  let mut c: i64 = 0;
+  let mut n: i64 = 0;
+  for k in at..stop {
+    if len(slot) >= MAX_LEN { return BAD; }
+    let mut readable: bool = k == 0;
+    if k > 0 && descend {
+      if c < 0 || c >= len(checks) { return BAD; }
+      readable = vec_get::<Info>(checks,c).kind == 2;
+      c = c+1;
+    }
+    if readable {
+      let p: ref str = vec_get::<Folder>(folders,k).path;
+      if !append(inout paths,str_bytes(p),true) { return BAD; }
+      if n >= READ_AHEAD { return BAD; }
+      slot = vec_push::<i64>(move slot,n);
+      n = n+1;
+    } else { slot = vec_push::<i64>(move slot,-1); }
+  }
+  vec_clear::<i64>(inout ends);
+  pool = vec_new::<DirItem>();
+  if n == 0 { return 0; }
+  pool = readdir_many(paths,READ_WORKERS,flag,inout ends,inout err);
+  if err != 0 { if cancelled(flag) { return STOP; } return BAD; }
+  if n < 0 || n > READ_AHEAD || len(ends) != 2*n { return BAD; }
+  return 0;
+}
+
+// Scan pool[first..last] in name order, adding subfolders and files. At the entry limit, just set truncated.
+fn take_items(pool: Vec<DirItem>, first: i64, last: i64, i: i64, depth: i64, ask: ScanAsk, win: bool, inout folders: Vec<Folder>, inout found: Vec<Found>, inout out: Scan) -> i64 ! alloc {
+  if first < 0 || first > last || last > len(pool) { return BAD; }
+  let mut items: Vec<ref DirItem> = vec_new::<ref DirItem>();
+  for j in first..last {
+    if len(items) >= MAX_LEN { return BAD; }
+    vec_push::<ref DirItem>(inout items,vec_get::<DirItem>(pool,j));
+  }
+  vec_sort_by::<ref DirItem>(inout items,item_order);
+  for j in 0..len(items) {
+    if out.visited >= MAX_LEN { return BAD; }
+    out.visited = out.visited+1;
+    if out.visited > ask.max_entries { out.truncated = true; return 0; }
+    let item: ref DirItem = vec_get::<ref DirItem>(items,j);
+    let label: ref str = item.name;
+    let name: ref [u8] = str_bytes(label);
+    if (len(name) > 0 && name[0] == 46) || item.kind == 3 { continue; }
+    if item.kind == 2 {
+      if skip_name(ask.skip,item.name) { continue; }
+      if depth < ask.max_depth {
+        if i < 0 || i >= len(folders) { return BAD; }
+        let Some(sub) = child_path(vec_get::<Folder>(folders,i).path,win,item.name) else { return BAD; };
+        let Some(sub_rel) = rel_path(vec_get::<Folder>(folders,i).rel,win,item.name) else { return BAD; };
+        if len(folders) >= MAX_LEN || depth >= MAX_LEN { return BAD; }
+        folders = vec_push::<Folder>(move folders,Folder { path: move sub, rel: move sub_rel, depth: depth+1 });
+      } else { out.truncated = true; }
+    } else if item.kind == 1 {
+      if len(found) >= MAX_LEN { return BAD; }
+      found = vec_push::<Found>(move found,Found { folder: i, name: string_from(item.name) });
+    }
+  }
+  return 0;
+}
+
+fn scan_walk(ask: ScanAsk, flag: Stop, inout out: Scan) -> i64 ! fs, alloc {
+  if ask.max_entries < 0 || ask.max_entries > 1000000000 || ask.scan_ms < 0 || ask.scan_ms > 86400000
+    || ask.stat_ms < 0 || ask.stat_ms > 86400000 || ask.batch < 1 || ask.batch > 1000000
+    || ask.depth < 0 || ask.depth > 1000000 || ask.max_depth > 1000000 { return BAD; }
+  let win: bool = is_windows();
+  let begin: i64 = monotonic_ns();
+  let mut folders: Vec<Folder> = vec_new::<Folder>();
+  folders = vec_push::<Folder>(move folders,Folder { path: string_from(ask.from), rel: string_from(ask.rel), depth: ask.depth });
+  let mut found: Vec<Found> = vec_new::<Found>();
+  let mut err: i64 = 0;
+  let mut pool: Vec<DirItem> = vec_new::<DirItem>();
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut slot: Vec<i64> = vec_new::<i64>();
+  let mut lo: i64 = 0;
+  // Each folder costs at least one entry, so there are at most max_entries+1 folders.
+  for i in 0..ask.max_entries+2 {
+    if i >= len(folders) { break; }
+    if out.visited >= ask.max_entries || monotonic_ns()-begin > ask.scan_ms*1000000 { out.truncated = true; break; }
+    if cancelled(flag) { return STOP; }
+    // When the window runs out, refill from the current folder. Processing order and limit checks match sequential reads.
+    if lo < 0 || lo > i { return BAD; }
+    if i-lo >= len(slot) {
+      lo = i;
+      let code: i64 = read_window(folders,i,ask.descend,flag,inout slot,inout ends,inout pool);
+      if code != 0 { return code; }
+    }
+    let w: i64 = i-lo;
+    if w < 0 || w >= len(slot) { return BAD; }
+    let r: i64 = vec_get::<i64>(slot,w);
+    if r < 0 { continue; }
+    if r > MAX_LEN { return BAD; }
+    if 2*r+1 >= len(ends) { return BAD; }
+    let mut first: i64 = 0;
+    if r > 0 { first = vec_get::<i64>(ends,2*r-2); }
+    let last: i64 = vec_get::<i64>(ends,2*r);
+    // pruv_fs read_entries reports cancellation as READ_FAILED, so check the flag immediately after an error.
+    if vec_get::<i64>(ends,2*r+1) != 0 {
+      if cancelled(flag) { return STOP; }
+      continue;
+    }
+    let depth: i64 = vec_get::<Folder>(folders,i).depth;
+    let code: i64 = take_items(pool,first,last,i,depth,ask,win,inout folders,inout found,inout out);
+    if code != 0 { return code; }
+  }
+  let sep: i64 = if win { 92 } else { 47 };
+  for k in 0..len(found) {
+    let it: ref Found = vec_get::<Found>(found,k);
+    if it.folder < 0 || it.folder >= len(folders) { return BAD; }
+    let dir: ref Folder = vec_get::<Folder>(folders,it.folder);
+    let rel_text: ref str = dir.rel;
+    let rb: ref [u8] = str_bytes(rel_text);
+    if len(rb) > 0 {
+      if !append(inout out.names,rb,false) { return BAD; }
+      if len(out.names) >= MAX_LEN { return BAD; }
+      arr_push(inout out.names,sep);
+    }
+    let file_name: ref str = it.name;
+    if !append(inout out.names,str_bytes(file_name),true) { return BAD; }
+  }
+  // Truncated scans cannot feed the index, so skip size and time lookups as the TS build skips statFiles.
+  if !ask.stats || out.truncated { return 0; }
+  let t: i64 = monotonic_ns();
+  let mut k: i64 = 0;
+  // Join paths with NUL for one lstat call per batch. Check the time limit between batches.
+  for b in 0..len(found)+1 {
+    if k < 0 || k > len(found) { return BAD; }
+    if k >= len(found) { break; }
+    if monotonic_ns()-t > ask.stat_ms*1000000 { out.late = true; break; }
+    if cancelled(flag) { return STOP; }
+    let mut stop: i64 = len(found);
+    if stop-k > ask.batch { stop = k+ask.batch; }
+    let mut paths: [u8] = no_bytes();
+    for q in k..stop {
+      let it: ref Found = vec_get::<Found>(found,q);
+      if it.folder < 0 || it.folder >= len(folders) { return BAD; }
+      let base: ref str = vec_get::<Folder>(folders,it.folder).path;
+      let bb: ref [u8] = str_bytes(base);
+      if !append(inout paths,bb,false) { return BAD; }
+      if len(bb) == 0 || bb[len(bb)-1] != sep {
+        if len(paths) >= MAX_LEN { return BAD; }
+        arr_push(inout paths,sep);
+      }
+      let name_text: ref str = it.name;
+      if !append(inout paths,str_bytes(name_text),true) { return BAD; }
+    }
+    err = 0;
+    let infos: Vec<Info> = lstat_many(paths,STAT_WORKERS,flag,inout err);
+    if err != 0 { if cancelled(flag) { return STOP; } return BAD; }
+    if len(infos) != stop-k { return BAD; }
+    for q in 0..len(infos) {
+      let info: ref Info = vec_get::<Info>(infos,q);
+      let mut size: f64 = f64(-1);
+      let mut ms: f64 = f64(0);
+      if info.kind == 1 { size = f64(info.size); ms = info.mtime_ms; }
+      if len(out.values) >= MAX_LEN-1 { return BAD; }
+      out.values = vec_push::<f64>(move out.values,size);
+      out.values = vec_push::<f64>(move out.values,ms);
+    }
+    k = stop;
+  }
+  return 0;
+}
+
+pub fn scan_files(flag: Stop, ask: ScanAsk) -> Scan ! fs, alloc {
+  let mut out: Scan = Scan { code: 0, visited: 0, truncated: false, late: false, names: no_bytes(), values: vec_new::<f64>() };
+  let code: i64 = scan_walk(ask,flag,inout out);
+  out.code = code;
+  return move out;
+}
+
+// ---- Isolated copy scan (isolated-copy.ts scanFolder). Walk depth-first and decide whether to include each entry.
+// Match TS by reading names in UTF-16 code unit order, emitting files and exclusions first, then visiting subfolders in name order.
+// At a limit, stop immediately and return entries in emission order as TS does. Sort paths by UTF-16 only after a full scan.
+pub struct CopyAsk { root: String, files: i64, bytes: i64, visit_limit: i64, path_limit: i64, max_file: i64, skip: Vec<String> }
+// code is 0 on success, 1 for format or limit errors, 2 for a directory read failure (failed holds its relative path so TS can rethrow).
+// over is 0 for none, 1 for visits, 2 for file count, 3 for total size. names holds NUL-terminated relative paths with '/' separators.
+// values holds kind, size and mtime_ms. Kinds are 0 included, 1 excluded folder by rule, 2 link, 3 oversized, 4 non-regular, 5 long folder path, 6 long file path.
+pub struct CopyScan { code: i64, over: i64, files: i64, bytes: i64, excluded: i64, names: [u8], values: Vec<f64>, failed: String }
+struct CopyDir { abs: String, rel: String }
+struct CopyItem { path: String, kind: i64, size: i64, ms: f64 }
+
+// Match JS string order (UTF-16 code units). UTF-8 byte order differs only when comparing U+E000–U+FFFF (leading EE or EF)
+// with U+10000 and above (leading F0–F4, encoded as surrogate pairs in D800–DFFF in UTF-16).
+fn u16_cmp(x: [u8], y: [u8]) -> i64 {
+  let mut n: i64 = len(x);
+  if len(y) < n { n = len(y); }
+  for i in 0..n {
+    let p: i64 = x[i];
+    let q: i64 = y[i];
+    if p != q {
+      if p >= 240 && q >= 238 && q < 240 { return -1; }
+      if q >= 240 && p >= 238 && p < 240 { return 1; }
+      if p < q { return -1; }
+      return 1;
+    }
+  }
+  if len(x) < len(y) { return -1; }
+  if len(x) > len(y) { return 1; }
+  return 0;
+}
+fn entry_u16_order(a: DirItem, b: DirItem) -> i64 {
+  let x: ref str = a.name;
+  let y: ref str = b.name;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+fn copy_item_order(a: CopyItem, b: CopyItem) -> i64 {
+  let x: ref str = a.path;
+  let y: ref str = b.path;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+
+// JS string length in UTF-16 code units.
+fn u16_len(b: [u8]) -> i64 {
+  let mut n: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if n >= MAX_LEN { return n; }
+    if c >= 240 { n = n+2; } else if c < 128 || c >= 192 { n = n+1; }
+  }
+  return n;
+}
+
+fn too_long(p: str, limit: i64) -> bool { return u16_len(str_bytes(p)) > limit; }
+
+fn copy_walk(ask: CopyAsk, flag: Stop, inout out: CopyScan, inout items: Vec<CopyItem>) -> i64 ! fs, alloc {
+  if ask.visit_limit < 0 || ask.visit_limit > 1000000000 || ask.path_limit < 0 || ask.path_limit > 1000000
+    || ask.max_file < 0 || ask.files > 1000000000 || ask.bytes > MAX_LEN { return BAD; }
+  let win: bool = is_windows();
+  let sep: i64 = if win { 92 } else { 47 };
+  let mut dirs: Vec<CopyDir> = vec_new::<CopyDir>();
+  dirs = vec_push::<CopyDir>(move dirs,CopyDir { abs: string_from(ask.root), rel: string_new() });
+  let mut stack: Vec<i64> = vec_new::<i64>();
+  stack = vec_push::<i64>(move stack,0);
+  let mut subs: Vec<i64> = vec_new::<i64>();
+  let mut file: String = string_with_capacity(256);
+  let mut visited: i64 = 0;
+  let mut err: i64 = 0;
+  // Each visit increments visited and scanning stops above visit_limit, bounding the folder count at visit_limit+1.
+  for step in 0..ask.visit_limit+2 {
+    if len(stack) == 0 { break; }
+    let top: i64 = len(stack)-1;
+    let at: i64 = vec_get::<i64>(stack,top);
+    vec_truncate::<i64>(inout stack,top);
+    if at < 0 || at >= len(dirs) { return BAD; }
+    err = 0;
+    let here: ref str = vec_get::<CopyDir>(dirs,at).abs;
+    let mut names: Vec<DirItem> = readdir_cancel(here,flag,inout err);
+    if err != 0 {
+      if cancelled(flag) { return STOP; }
+      out.failed = string_from(vec_get::<CopyDir>(dirs,at).rel);
+      return 2;
+    }
+    vec_sort_unstable_by::<DirItem>(inout names,entry_u16_order);
+    vec_truncate::<i64>(inout subs,0);
+    for j in 0..len(names) {
+      if visited >= MAX_LEN { return BAD; }
+      visited = visited+1;
+      if visited > ask.visit_limit { out.over = 1; return 0; }
+      if at >= len(dirs) { return BAD; }
+      let item: ref DirItem = vec_get::<DirItem>(names,j);
+      let name_text: ref str = item.name;
+      let base: ref str = vec_get::<CopyDir>(dirs,at).abs;
+      let bb: ref [u8] = str_bytes(base);
+      if len(bb) > MAX_LEN-len(name_text)-2 { return BAD; }
+      file = string_truncate(move file,0);
+      file = string_push_str(move file,base);
+      if len(bb) == 0 || bb[len(bb)-1] != sep {
+        if win { file = string_push_str(move file,"\\"); } else { file = string_push_str(move file,"/"); }
+      }
+      file = string_push_str(move file,name_text);
+      err = 0;
+      let Some(info) = lstat(file,inout err) else { continue; };
+      let Some(path) = rel_path(vec_get::<CopyDir>(dirs,at).rel,false,name_text) else { return BAD; };
+      let long: bool = too_long(path,ask.path_limit);
+      let mut kind: i64 = 0;
+      if info.kind == 3 { kind = 2; }
+      else if info.kind == 2 {
+        if skip_name(ask.skip,name_text) { kind = 1; }
+        else if long { kind = 5; }
+        else {
+          let Some(sub) = child_path(base,win,name_text) else { return BAD; };
+          if len(dirs) >= MAX_LEN || len(subs) >= MAX_LEN { return BAD; }
+          subs = vec_push::<i64>(move subs,len(dirs));
+          dirs = vec_push::<CopyDir>(move dirs,CopyDir { abs: move sub, rel: move path });
+          continue;
+        }
+      }
+      else if info.kind != 1 { kind = 4; }
+      else if long { kind = 6; }
+      else if info.size > ask.max_file { kind = 3; }
+      if len(items) >= MAX_LEN { return BAD; }
+      if kind != 0 {
+        if out.excluded >= MAX_LEN { return BAD; }
+        out.excluded = out.excluded+1;
+        items = vec_push::<CopyItem>(move items,CopyItem { path: move path, kind: kind, size: 0, ms: info.mtime_ms });
+        continue;
+      }
+      if out.files >= MAX_LEN || info.size < 0 || out.bytes > MAX_LEN-info.size { return BAD; }
+      out.files = out.files+1;
+      out.bytes = out.bytes+info.size;
+      items = vec_push::<CopyItem>(move items,CopyItem { path: move path, kind: 0, size: info.size, ms: info.mtime_ms });
+      if ask.files >= 0 && out.files > ask.files { out.over = 2; return 0; }
+      if ask.bytes >= 0 && out.bytes > ask.bytes { out.over = 3; return 0; }
+    }
+    // Push in reverse so popping the stack visits folders in name order.
+    for r in 0..len(subs) {
+      let k: i64 = len(subs)-1-r;
+      if len(stack) >= MAX_LEN { return BAD; }
+      stack = vec_push::<i64>(move stack,vec_get::<i64>(subs,k));
+    }
+  }
+  if len(stack) != 0 { return BAD; }
+  vec_sort_unstable_by::<CopyItem>(inout items,copy_item_order);
+  return 0;
+}
+
+pub fn scan_copy(flag: Stop, ask: CopyAsk) -> CopyScan ! fs, alloc {
+  let mut out: CopyScan = CopyScan { code: 0, over: 0, files: 0, bytes: 0, excluded: 0, names: no_bytes(), values: vec_new::<f64>(), failed: string_new() };
+  let mut items: Vec<CopyItem> = vec_new::<CopyItem>();
+  let code: i64 = copy_walk(ask,flag,inout out,inout items);
+  out.code = code;
+  if code != 0 { return move out; }
+  for k in 0..len(items) {
+    let it: ref CopyItem = vec_get::<CopyItem>(items,k);
+    let path_text: ref str = it.path;
+    if !append(inout out.names,str_bytes(path_text),true) || len(out.values) >= MAX_LEN-3 { out.code = BAD; return move out; }
+    out.values = vec_push::<f64>(move out.values,f64(it.kind));
+    out.values = vec_push::<f64>(move out.values,f64(it.size));
+    out.values = vec_push::<f64>(move out.values,it.ms);
+  }
+  return move out;
+}
+
+// ---- Path status and output directories. Platform 0 is POSIX, 1 Darwin, 2 Windows.
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+// Use Node's default mkdir mode of 0777 masked by umask, matching the original TS output directory permissions.
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+
+// The caller distinguishes missing paths from permission errors using 3 ENOENT, 4 ENOTDIR, 5 EACCES, 6 EPERM, 7 unknown number, or 1000+errno.
+// Map Windows ERROR_ACCESS_DENIED (5) to EPERM as libuv does.
+// Codes 3–6 represent ENOENT, ENOTDIR, EACCES and EPERM. Add 1000 to other OS codes (POSIX errno or Windows GetLastError).
+// The UI calls osErrorName, using libuv's uv-errors.pruv table on Windows. Code 7 means no number is available.
+// Choose the table with is_windows() because the host OS supplies the number regardless of the requested platform.
+fn fail_code(err: i64) -> i64 ! fs {
+  if err == 1 { return 3; }
+  let os: i64 = last_os_error();
+  if is_windows() {
+    let name: str = windows_error_name(os);
+    if string_eq(name,"ENOENT") { return 3; }
+    if string_eq(name,"ENOTDIR") { return 4; }
+    if string_eq(name,"EACCES") { return 5; }
+    if string_eq(name,"EPERM") { return 6; }
+  } else {
+    if os == 2 { return 3; }
+    if os == 20 { return 4; }
+    if os == 13 { return 5; }
+    if os == 1 { return 6; }
+  }
+  if os > 0 && os < PIECE-1000 { return 1000+os; }
+  return 7;
+}
+
+pub struct PathAsk { path: String, below: String, platform: i64, links_only: bool }
+
+fn path_sep(c: i64, win: bool) -> bool { return c == 47 || (win && c == 92); }
+fn drive_letter(c: i64) -> bool { return (65 <= c && c <= 90) || (97 <= c && c <= 122); }
+
+fn long_unc(p: [u8]) -> bool {
+  return len(p) >= 8 && path_sep(p[0],true) && path_sep(p[1],true) && p[2] == 63 && path_sep(p[3],true)
+    && (p[4] == 85 || p[4] == 117) && (p[5] == 78 || p[5] == 110)
+    && (p[6] == 67 || p[6] == 99) && path_sep(p[7],true);
+}
+
+fn windows_form(path: str) -> Option<String> ! alloc {
+  let mut p: [u8] = owned(str_bytes(path));
+  let mut j: i64 = 0;
+  while j < len(p)
+    invariant 0 <= j && j <= len(p)
+    decreases len(p)-j {
+    if p[j] == 47 { p[j] = 92; }
+    j = j+1;
+  }
+  let mut start: i64 = 0;
+  if len(p) >= 4 && p[0] == 92 && p[1] == 92 && p[3] == 92 {
+    if p[2] == 46 { return None; }
+    if p[2] == 63 {
+      if long_unc(p) && len(p) >= 8 {
+        p[6] = 92;
+        return Some::<String>(lossy(subview(p,6,len(p))));
+      }
+      if len(p) < 7 || !drive_letter(p[4]) || p[5] != 58 || p[6] != 92 { return None; }
+      start = 4;
+    }
+  }
+  if len(p) >= start+2 && drive_letter(p[start]) && p[start+1] == 58 {
+    if len(p) == start+2 || p[start+2] != 92 { return None; }
+    if p[start] >= 97 { p[start] = p[start]-32; }
+  }
+  return Some::<String>(lossy(subview(p,start,len(p))));
+}
+
+fn path_form(path: str, platform: i64) -> Option<String> ! alloc {
+  if platform == 2 { return windows_form(path); }
+  if platform == 1 { return Some::<String>(path.nfc()); }
+  return Some::<String>(string_from(path));
+}
+
+fn compare_paths(a: str, b: str, platform: i64) -> i64 ! alloc {
+  let Some(left) = path_form(a,platform) else { return 2; };
+  let Some(right) = path_form(b,platform) else { return 2; };
+  if string_eq(left,right) { return 0; }
+  if string_eq(left.to_lowercase(),right.to_lowercase()) { return 1; }
+  return 2;
+}
+
+fn share_end(p: [u8], start: i64) -> i64
+  requires 0 <= start && start <= len(p)
+  ensures 0 <= result && result <= len(p)
+{
+  let mut i: i64 = start;
+  while i < len(p) && !path_sep(p[i],true)
+    invariant start <= i && i <= len(p)
+    decreases len(p)-i { i = i+1; }
+  if i == start || i == len(p) { return 0; }
+  i = i+1;
+  if start == 2 {
+    while i < len(p) && path_sep(p[i],true)
+      invariant 0 <= i && i <= len(p)
+      decreases len(p)-i { i = i+1; }
+  }
+  let share: i64 = i;
+  while i < len(p) && !path_sep(p[i],true)
+    invariant share <= i && i <= len(p)
+    decreases len(p)-i { i = i+1; }
+  if i == share { return 0; }
+  if i < len(p) { return i+1; }
+  return i;
+}
+
+fn path_root(p: [u8], win: bool) -> i64
+  ensures 0 <= result && result <= len(p)
+{
+  if win && len(p) >= 2 {
+    if drive_letter(p[0]) && p[1] == 58 {
+      if len(p) >= 3 && path_sep(p[2],true) { return 3; }
+      return 2;
+    }
+    if path_sep(p[0],true) && path_sep(p[1],true) {
+      if len(p) >= 8 && long_unc(p) {
+        let end: i64 = share_end(p,8);
+        if end > 0 { return end; }
+      }
+      let unc: i64 = share_end(p,2);
+      if unc > 0 { return unc; }
+    }
+  }
+  if len(p) > 0 && path_sep(p[0],win) { return 1; }
+  return 0;
+}
+
+// Keep cumulative paths in one buffer and store only their end offsets.
+// links caches link status per component (the caller's PathMemo). Leave failures uncached.
+fn path_pieces(path: str, below: str, platform: i64, inout links: HashMap<String, bool>) -> i64 ! fs, alloc {
+  let win: bool = platform == 2;
+  let p: ref [u8] = str_bytes(path);
+  let root: i64 = path_root(p,win);
+  let mut buf: [u8] = owned(subview(p,0,root));
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut first: i64 = 0;
+  for i in root..len(p) {
+    if path_sep(p[i],win) { continue; }
+    if len(buf) >= MAX_LEN-1 { return 7; }
+    if (i == root || path_sep(p[i-1],win)) && len(buf) > 0 && !path_sep(buf[len(buf)-1],win) {
+      if win { arr_push(inout buf,92); } else { arr_push(inout buf,47); }
+    }
+    arr_push(inout buf,p[i]);
+    if i+1 == len(p) || path_sep(p[i+1],win) {
+      if len(ends) >= MAX_LEN { return 7; }
+      ends = vec_push::<i64>(move ends,len(buf));
+      if first == 0 && len(below) > 0 {
+        let candidate: String = lossy(buf);
+        if compare_paths(candidate,below,platform) == 0 { first = len(ends); }
+      }
+    }
+  }
+  if first < 0 || first > len(ends) { return 7; }
+  for k in first..len(ends) {
+    let end: i64 = vec_get::<i64>(ends,k);
+    if end < 0 || end > len(buf) { return 7; }
+    let mut err: i64 = 0;
+    let piece: String = lossy(subview(buf,0,end));
+    match map_get::<String, bool>(links, piece) {
+      Some(hit) => { if hit { return 1; } }
+      None => {
+        let Some(info) = lstat(piece,inout err) else {
+          let code: i64 = fail_code(err);
+          let at: i64 = k-first+1;
+          if code < 0 || code >= PIECE || at < 1 || at > PIECE_AT_MAX { return 7; }
+          return code + PIECE*at;
+        };
+        let linked: bool = info.kind == 3;
+        if len(links) < MEMO_MAX { links = map_insert::<String, bool>(move links, move piece, linked); }
+        if linked { return 1; }
+      }
+    }
+  }
+  return 0;
+}
+
+fn check_path(path: str, below: str, platform: i64, links_only: bool, inout links: HashMap<String, bool>) -> i64 ! fs, alloc {
+  let state: i64 = path_pieces(path,below,platform,inout links);
+  if links_only || state >= 3 { return state; }
+  let mut err: i64 = 0;
+  let actual: String = realpath(path,inout err);
+  if err != 0 { return fail_code(err); }
+  if state == 1 { return 1; }
+  let comparison: i64 = compare_paths(actual,path,platform);
+  if comparison == 1 { return 2; }
+  if comparison == 2 { return 1; }
+  return 0;
+}
+
+pub fn path_state_sync(ask: PathAsk) -> i64 ! fs, alloc {
+  let mut links: HashMap<String, bool> = map_new::<String, bool>();
+  return check_path(ask.path,ask.below,ask.platform,ask.links_only,inout links);
+}
+
+// Cache component link status for one batch of snapshot or conversation file checks. Only synchronous calls can safely share this state.
+const MEMO_MAX: i64 = 65536;
+// Encode lstat failures as error kind + PIECE times the 1-based component index under below. Index 0 indicates realpath failure.
+// Use 2^20 to fit Windows codes (WSA 10000s and ERROR_* 4000s). Cap the index at 2^32 to stay within JS integer precision (2^53).
+const PIECE: i64 = 1048576;
+const PIECE_AT_MAX: i64 = 4294967296;
+pub struct PathMemo { links: HashMap<String, bool> }
+
+pub fn path_memo() -> PathMemo ! alloc {
+  return PathMemo { links: map_new::<String, bool>() };
+}
+
+pub fn path_state_memo(inout memo: PathMemo, ask: PathAsk) -> i64 ! fs, alloc {
+  return check_path(ask.path,ask.below,ask.platform,ask.links_only,inout memo.links);
+}
+
+pub fn path_state(flag: Stop, ask: PathAsk) -> i64 ! fs, alloc {
+  if cancelled(flag) { return 7; }
+  return path_state_sync(ask);
+}
+
+// Check a conversation file list in one async call. Keeping the component link cache local to this call
+// avoids disk reads on the JS thread. Return path_state results in paths order, filling remaining slots with 7 on cancellation.
+pub struct PathsAsk { paths: Vec<String>, below: String, platform: i64, links_only: bool }
+pub struct PathStates { codes: Vec<f64> }
+
+pub fn path_states(flag: Stop, ask: PathsAsk) -> PathStates ! fs, alloc {
+  let mut links: HashMap<String, bool> = map_new::<String, bool>();
+  let mut codes: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(ask.paths) {
+    let mut code: i64 = 7;
+    if !cancelled(flag) {
+      code = check_path(vec_get::<String>(ask.paths,i),ask.below,ask.platform,ask.links_only,inout links);
+    }
+    if len(codes) >= MAX_LEN { break; }
+    codes = vec_push::<f64>(move codes,f64(code));
+  }
+  return PathStates { codes: move codes };
+}
+
+fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc {
+  let Some(form) = path_form(path,platform) else { return None; };
+  let mut err: i64 = 0;
+  let key: String = resolve_path(platform == 2,"",form,inout err);
+  if err != 0 { return None; }
+  if platform == 2 { return Some::<String>(key.to_lowercase()); }
+  return Some::<String>(move key);
+}
+
+fn within_key(root: str, path: str, allow_same: bool, platform: i64) -> bool {
+  if string_eq(root,path) { return allow_same; }
+  if len(root) == 0 || len(path) <= len(root) || !path.starts_with(root) { return false; }
+  return path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2);
+}
+
+fn within_path(root: str, path: str, allow_same: bool, platform: i64) -> bool ! fs, alloc {
+  let Some(a) = inside_key(root,platform) else { return false; };
+  let Some(b) = inside_key(path,platform) else { return false; };
+  return within_key(a,b,allow_same,platform);
+}
+
+pub struct OutputAsk {
+  platform: i64, off: bool, workspace_path: String, engine: String, folder_engines: [u8],
+  temporary: bool, terminal: bool, settings_assistant: bool, project_path: String, project_origin: String,
+  extra_folders: [u8], data_directory: String, output_root: String, has_output_root: bool,
+  output_parent: String, chat_parent: String, legacy_chat_parent: String, session_id: String, created_at: String,
+  previous: String, preview: bool, chat_root_checked: bool, chat_root: bool
+}
+pub struct OutputReply { code: i64, path: String }
+
+fn output_code(code: i64) -> OutputReply ! alloc {
+  return OutputReply { code: code, path: string_new() };
+}
+
+fn folder_engine(names: [u8], engine: str) -> bool ! alloc {
+  let mut start: i64 = 0;
+  for i in 0..len(names) {
+    if names[i] != 0 { continue; }
+    if start < 0 || start > i { return false; }
+    let name: String = lossy(subview(names,start,i));
+    if string_eq(name,engine) { return true; }
+    start = i+1;
+  }
+  return false;
+}
+
+fn output_real(path: str, win: bool) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let actual: String = realpath(path,inout err);
+  if err == 0 { return move actual; }
+  return resolve_path(win,"",path,inout err);
+}
+
+fn output_sound(path: str, below: str, platform: i64) -> bool ! fs, alloc {
+  let mut links: HashMap<String, bool> = map_new::<String, bool>();
+  if check_path(path,below,platform,false,inout links) != 0 { return false; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  return info.kind == 2;
+}
+
+fn make_output(path: str, base: str, platform: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(path,false,511,inout err);
+  if err != 0 && err != 4 { return false; }
+  return output_sound(path,base,platform);
+}
+
+// Slice in UTF-16 units like JS slice(0,n).
+fn output_prefix(s: str, n: i64) -> String ! alloc
+  requires 0 <= n && n <= 10
+{
+  let b: ref [u8] = str_bytes(s);
+  let mut units: i64 = 0;
+  for i in 0..len(b) {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if units >= n { return lossy(subview(b,0,i)); }
+    if b[i] >= 240 { units = units+2; } else { units = units+1; }
+    if units > n { return lossy(subview(b,0,i+1)); }
+  }
+  return string_from(s);
+}
+
+fn output_path(base: str, ask: OutputAsk) -> String ! alloc {
+  let win: bool = ask.platform == 2;
+  let parent: String = join(win,base,ask.output_parent);
+  let date: String = output_prefix(ask.created_at,10);
+  let id: String = output_prefix(ask.session_id,8);
+  if len(date) >= MAX_LEN-len(id) { return string_new(); }
+  let label: String = string_push_str(move date," ");
+  let name: String = string_push_str(move label,id);
+  return join(win,parent,name);
+}
+
+fn overlaps(expected: str, other: str, platform: i64) -> bool ! fs, alloc {
+  let actual: String = output_real(other,platform == 2);
+  return within_path(expected,actual,true,platform) || within_path(actual,expected,true,platform);
+}
+
+fn prepare_base(ask: OutputAsk, base: str) -> OutputReply ! fs, alloc {
+  let platform: i64 = ask.platform;
+  let win: bool = platform == 2;
+  let expected: String = output_path(base,ask);
+  let mut keep: bool = false;
+  if len(ask.previous) > 0 {
+    let before: String = basename(win,ask.previous);
+    let after: String = basename(win,expected);
+    keep = string_eq(before,after) && output_sound(ask.previous,"",platform);
+  }
+  let mut target: String = string_new();
+  if keep {
+    target = output_real(ask.previous,win);
+  } else {
+    if !output_sound(base,"",platform) {
+      if len(ask.output_root) > 0 { return output_code(3); }
+      return output_code(2);
+    }
+    let actual: String = output_real(base,win);
+    target = output_path(actual,ask);
+  }
+  if overlaps(target,ask.data_directory,platform) { return output_code(2); }
+  if overlaps(target,ask.project_path,platform) { return output_code(1); }
+  if len(ask.project_origin) > 0 && overlaps(target,ask.project_origin,platform) { return output_code(1); }
+  let extras: ref [u8] = ask.extra_folders;
+  let mut start: i64 = 0;
+  for i in 0..len(extras) {
+    if extras[i] != 0 { continue; }
+    if start < 0 || start > i { return output_code(2); }
+    let other: String = lossy(subview(extras,start,i));
+    if overlaps(target,other,platform) { return output_code(1); }
+    start = i+1;
+  }
+  if start != len(extras) { return output_code(2); }
+  if keep { return OutputReply { code: 0, path: string_from(ask.previous) }; }
+  if !ask.preview {
+    let parent: String = join(win,base,ask.output_parent);
+    if !make_output(parent,base,platform) { return output_code(2); }
+    if !make_output(expected,base,platform) { return output_code(2); }
+  }
+  return OutputReply { code: 0, path: move expected };
+}
+
+pub fn prepare_output(flag: Stop, ask: OutputAsk) -> OutputReply ! fs, alloc {
+  if ask.off || len(ask.workspace_path) == 0
+    || !folder_engine(ask.folder_engines,ask.engine) || ask.temporary || ask.terminal || ask.settings_assistant {
+    return output_code(1);
+  }
+  if cancelled(flag) { return output_code(2); }
+  let win: bool = ask.platform == 2;
+  let root: String = output_real(ask.workspace_path,win);
+  let project: String = output_real(ask.project_path,win);
+  let chats: String = join(win,root,ask.chat_parent);
+  let legacy: String = join(win,root,ask.legacy_chat_parent);
+  if within_path(chats,project,true,ask.platform) || within_path(legacy,project,true,ask.platform) {
+    return output_code(1);
+  }
+  if string_eq(project,root) || compare_paths(project,root,ask.platform) == 0 {
+    if !ask.chat_root_checked { return output_code(4); }
+    if ask.chat_root { return output_code(1); }
+  }
+  if ask.has_output_root { return prepare_base(ask,ask.output_root); }
+  return prepare_base(ask,ask.workspace_path);
+}
+
+// ---- Diff. Parse the last JSON notification of a turn and scan its UTF-8 body once.
+// Status 0 means success, 1 another notification, 2 a format or limit error.
+const CHANGE_LIMIT: i64 = 100;
+// Return one string because creating multiple N-API values or an external Buffer costs more than summarizing a small diff.
+// On success, append " kind additions deletions nameLengthInUTF16", a newline and the name per entry after the truncated count. Otherwise return just the status digits.
+struct Change { path: String, old: String, has_old: bool, kind: i64, added: i64, removed: i64 }
+struct Span { start: i64, end: i64, null: bool }
+
+fn unit(b: [u8], p: i64) -> i64 ensures -1 <= result && result <= 255 {
+  if p < 0 || p >= len(b) { return -1; }
+  return b[p];
+}
+
+// Byte length of UTF-8 whitespace recognized by JS trim and regular expressions.
+fn space_size(b: [u8], p: i64) -> i64 ensures 0 <= result && result <= 3 {
+  if p < 0 || p >= len(b) { return 0; }
+  let a: i64 = b[p];
+  if (a >= 9 && a <= 13) || a == 32 { return 1; }
+  if a < 194 { return 0; }
+  let x: i64 = unit(b,p+1);
+  if a == 194 && x == 160 { return 2; }
+  let y: i64 = unit(b,p+2);
+  if (a == 225 && x == 154 && y == 128)
+    || (a == 226 && x == 128 && ((128 <= y && y <= 138) || y == 168 || y == 169 || y == 175))
+    || (a == 226 && x == 129 && y == 159) || (a == 227 && x == 128 && y == 128)
+    || (a == 239 && x == 187 && y == 191) { return 3; }
+  return 0;
+}
+
+fn starts(b: [u8], at: i64, end: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || end > len(b) || at > end || len(w) > end-at { return false; }
+  for k in 0..len(w) {
+    if b[at+k] != w[k] { return false; }
+  }
+  return true;
+}
+
+fn is_dev_null(b: [u8], s: i64, e: i64) -> bool {
+  return s >= 0 && e >= s && e <= len(b) && e-s == 9 && starts(b,s,e,"/dev/null");
+}
+
+// Match line.slice(k).trim() by removing JS whitespace from both ends.
+fn trimmed(b: [u8], start: i64, stop: i64) -> Span ensures 0 <= result.start && result.start <= result.end && result.end <= len(b) {
+  let to: i64 = if stop < 0 { 0 } else if stop > len(b) { len(b) } else { stop };
+  let from: i64 = if start < 0 { 0 } else if start > to { to } else { start };
+  let mut s: i64 = from;
+  while s < to invariant from <= s && s <= to decreases to-s {
+    let n: i64 = space_size(b,s);
+    if n == 0 || n > to-s { break; }
+    s = s+n;
+  }
+  let mut e: i64 = to;
+  while e > s invariant s <= e && e <= to decreases e-s {
+    if space_size(b,e-1) == 1 { e = e-1; }
+    else if e-s >= 2 && space_size(b,e-2) == 2 { e = e-2; }
+    else if e-s >= 3 && space_size(b,e-3) == 3 { e = e-3; }
+    else { break; }
+  }
+  return Span { start: s, end: e, null: false };
+}
+
+// stripPrefix trims, cuts at the first tab with no later line break (\r, U+2028, U+2029), preserves /dev/null and removes a/ or b/.
+fn strip(b: [u8], start: i64, stop: i64) -> Span ensures 0 <= result.start && result.start <= result.end && result.end <= len(b) {
+  let t: Span = trimmed(b,start,stop);
+  let s0: i64 = t.start;
+  let mut e: i64 = t.end;
+  let mut after: i64 = s0;
+  let mut i: i64 = s0;
+  while i+1 <= e invariant s0 <= after && after <= e && s0 <= i && i <= e decreases e-i {
+    let c: i64 = unit(b,i);
+    i = i+1;
+    if c == 13 || (c == 226 && unit(b,i) == 128 && (unit(b,i+1) == 168 || unit(b,i+1) == 169)) { after = i; }
+  }
+  let mut j: i64 = after;
+  while j < e invariant after <= j && j <= e decreases e-j {
+    if unit(b,j) == 9 { e = j; break; }
+    j = j+1;
+  }
+  if e < s0 || e > len(b) || s0 < 0 { return Span { start: 0, end: 0, null: false }; }
+  if is_dev_null(b,s0,e) { return Span { start: s0, end: e, null: true }; }
+  let mut s: i64 = s0;
+  let c0: i64 = unit(b,s0);
+  if e-s0 >= 2 && (c0 == 97 || c0 == 98) && unit(b,s0+1) == 47 { s = s0+2; }
+  // Match TS by recognizing /dev/null even when it appears only after stripping a prefix, as in "a//dev/null".
+  return Span { start: s, end: e, null: is_dev_null(b,s,e) };
+}
+
+// Range of the second name in "diff --git (\S+) (\S+)$", or None on mismatch.
+fn git_target(b: [u8], start: i64, stop: i64) -> Option<Span> {
+  let to: i64 = if stop < 0 { 0 } else if stop > len(b) { len(b) } else { stop };
+  let from: i64 = if start < 0 { 0 } else if start > to { to } else { start };
+  let mut i: i64 = from;
+  while i+1 <= to && space_size(b,i) == 0 invariant from <= i && i <= to decreases to-i { i = i+1; }
+  if i == from || i+1 > to || unit(b,i) != 32 { return None; }
+  let second: i64 = i+1;
+  let mut j: i64 = second;
+  while j+1 <= to && space_size(b,j) == 0 invariant second <= j && j <= to decreases to-j { j = j+1; }
+  if j+1 <= to || second+1 > to { return None; }
+  return Some::<Span>(Span { start: second, end: j, null: false });
+}
+
+// Decimal value and end offset. Stop at 2^53, always greater than the diff line count.
+struct Count { value: i64, next: i64 }
+fn count(b: [u8], start: i64, stop: i64) -> Count ensures 0 <= result.next && result.next <= len(b) && 0 <= result.value {
+  let to: i64 = if stop < 0 { 0 } else if stop > len(b) { len(b) } else { stop };
+  let from: i64 = if start < 0 { 0 } else if start > to { to } else { start };
+  let mut v: i64 = 0;
+  let mut i: i64 = from;
+  while i+1 <= to invariant from <= i && i <= to && 0 <= v && v <= 9007199254740992 decreases to-i {
+    let c: i64 = unit(b,i);
+    if c < 48 || c > 57 { break; }
+    if v < 900719925474099 || (v == 900719925474099 && c <= 50) { v = v*10+(c-48); }
+    else { v = 9007199254740992; }
+    i = i+1;
+  }
+  return Count { value: v, next: i };
+}
+
+struct Hunk { old: i64, new: i64 }
+// ^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ . Omitted counts default to 1.
+fn hunk(b: [u8], at: i64, end: i64) -> Option<Hunk> {
+  if at < 0 || end > len(b) || at > end || !starts(b,at,end,"@@ -") { return None; }
+  let a: Count = count(b,at+4,end);
+  if a.next == at+4 { return None; }
+  let mut old: i64 = 1;
+  let mut i: i64 = a.next;
+  if unit(b,i) == 44 && i < end-1 {
+    let c: Count = count(b,i+1,end);
+    if c.next == i+1 { return None; }
+    old = c.value;
+    i = c.next;
+  }
+  if !starts(b,i,end," +") { return None; }
+  let d: Count = count(b,i+2,end);
+  if d.next == i+2 { return None; }
+  let mut new: i64 = 1;
+  i = d.next;
+  if unit(b,i) == 44 && i < end-1 {
+    let c: Count = count(b,i+1,end);
+    if c.next == i+1 { return None; }
+    new = c.value;
+    i = c.next;
+  }
+  if !starts(b,i,end," @@") { return None; }
+  return Some::<Hunk>(Hunk { old: old, new: new });
+}
+
+fn fresh_change() -> Change ! alloc {
+  return Change { path: string_new(), old: string_new(), has_old: false, kind: 0, added: 0, removed: 0 };
+}
+
+// Compare the first few paths sequentially and index only later paths in the lookup table.
+const FEW_PATHS: i64 = 8;
+fn seen_at(m: Changes, path: str) -> i64 {
+  let few: i64 = if len(m.paths) < FEW_PATHS { len(m.paths) } else { FEW_PATHS };
+  for i in 0..few invariant few <= len(m.paths) { if string_eq(vec_get::<String>(m.paths,i),path) { return i; } }
+  if len(m.paths) <= FEW_PATHS { return -1; }
+  if let Some(at) = map_get::<String,i64>(m.seen,path) { return at; }
+  return -1;
+}
+
+// Merge completed entries by path. Skip empty paths and /dev/null. Kinds other than modification take precedence.
+fn flush(inout m: Changes, take c: Change) -> bool ! alloc {
+  if len(c.path) == 0 || string_eq(c.path,"/dev/null") { return true; }
+  if c.added < 0 || c.removed < 0 || c.added > MAX_LEN || c.removed > MAX_LEN || c.kind < 0 || c.kind > 3 { return false; }
+  let i: i64 = seen_at(m,c.path);
+  if i >= 0 {
+    if i > MAX_LEN || 3*i+2 >= len(m.nums) { return false; }
+    if m.nums[3*i+1] > MAX_LEN-c.added || m.nums[3*i+2] > MAX_LEN-c.removed { return false; }
+    m.nums[3*i+1] = m.nums[3*i+1]+c.added;
+    m.nums[3*i+2] = m.nums[3*i+2]+c.removed;
+    if c.kind != 0 { m.nums[3*i] = c.kind; }
+    return true;
+  }
+  let index: i64 = len(m.paths);
+  if index >= MAX_LEN || len(m.nums) > MAX_LEN-3 || len(m.seen) >= MAX_LEN { return false; }
+  if index >= FEW_PATHS { m.seen = map_insert::<String,i64>(move m.seen,string_from(c.path),index); }
+  arr_push(inout m.nums,c.kind);
+  arr_push(inout m.nums,c.added);
+  arr_push(inout m.nums,c.removed);
+  m.paths = vec_push::<String>(move m.paths,string_from(c.path));
+  return true;
+}
+
+// Hold the decoded "--- " line until the next line starts with "+++ ".
+struct Changes {
+  paths: Vec<String>, seen: HashMap<String,i64>, nums: [i64], // nums holds kind, lines added and lines removed per file.
+  cur: Change, open: bool, awaiting: bool, old_left: i64, new_left: i64, ok: bool,
+  minus: bool, minus_text: String
+}
+
+fn new_changes() -> Changes ! alloc {
+  let mut nums: [i64] = alloc(0,0);
+  arr_reserve(inout nums,3*FEW_PATHS);
+  return Changes { paths: vec_new::<String>(), seen: map_new::<String,i64>(), nums: move nums,
+    cur: fresh_change(), open: false, awaiting: false, old_left: 0, new_left: 0, ok: true, minus: false, minus_text: string_new() };
+}
+
+fn close_change(inout f: Changes) -> () ! alloc {
+  let done: Change = replace(inout f.cur,fresh_change());
+  if !flush(inout f,move done) { f.ok = false; }
+}
+
+// Split only at ASCII boundaries or around complete UTF-8 whitespace characters.
+fn path_view(text: str, start: i64, end: i64) -> ref str from(text) {
+  if start < 0 || end < start || end > len(text)
+    || !is_char_boundary(text,start) || !is_char_boundary(text,end) { return subview(text,0,0); }
+  return subview(text,start,end);
+}
+
+// Pair the saved "--- " line with the current "+++ " line (text).
+fn file_pair(inout f: Changes, text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let minus: str = string_to_str(replace(inout f.minus_text,string_new()));
+  let m: ref [u8] = str_bytes(minus);
+  let from: Span = strip(m,4,len(m));
+  let to: Span = strip(b,4,len(b));
+  // Compare views and copy only the selected side.
+  let to_text: ref str = if to.null { path_view(text,0,0) } else { path_view(text,to.start,to.end) };
+  let from_text: ref str = if from.null { path_view(minus,0,0) } else { path_view(minus,from.start,from.end) };
+  let mut same: bool = false;
+  if f.awaiting {
+    let p: ref str = f.cur.path;
+    let o: ref str = f.cur.old;
+    same = (!to.null && (string_eq(to_text,p) || (f.cur.has_old && string_eq(to_text,o))))
+      || (!from.null && (string_eq(from_text,p) || (f.cur.has_old && string_eq(from_text,o))));
+  }
+  if !same {
+    if f.open { close_change(inout f); } else { f.cur = fresh_change(); }
+    f.open = true;
+  }
+  f.awaiting = false;
+  if from.null { f.cur.kind = 1; }
+  if to.null { f.cur.kind = 2; }
+  f.cur.path = if !to.null { string_from(to_text) } else if from.null { string_from("/dev/null") } else { string_from(from_text) };
+}
+
+// Inside a hunk, inspect only the first character (c, or -1 for an empty line).
+fn count_line(inout f: Changes, c: i64) -> () {
+  if f.old_left < -MAX_LEN || f.new_left < -MAX_LEN || f.cur.added >= MAX_LEN || f.cur.removed >= MAX_LEN { f.ok = false; return; }
+  if c == 43 { f.cur.added = f.cur.added+1; f.new_left = f.new_left-1; }
+  else if c == 45 { f.cur.removed = f.cur.removed+1; f.old_left = f.old_left-1; }
+  else if c != 92 { f.old_left = f.old_left-1; f.new_left = f.new_left-1; }
+}
+
+// One decoded line outside a hunk, excluding its terminator.
+fn header_line(inout f: Changes, text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let e: i64 = len(b);
+  if f.minus {
+    f.minus = false;
+    if starts(b,0,e,"+++ ") { file_pair(inout f,text); return; }
+  }
+  if starts(b,0,e,"diff --git ") {
+    if f.open { close_change(inout f); }
+    f.open = true;
+    if let Some(t) = git_target(b,11,e) {
+      let p: Span = strip(b,t.start,t.end);
+      f.cur.path = string_from(path_view(text,p.start,p.end));
+    }
+    f.awaiting = true;
+    return;
+  }
+  if f.open && starts(b,0,e,"new file mode") { f.cur.kind = 1; return; }
+  if f.open && starts(b,0,e,"deleted file mode") { f.cur.kind = 2; return; }
+  if f.open && starts(b,0,e,"rename from ") {
+    f.cur.kind = 3;
+    let p: Span = trimmed(b,12,e);
+    f.cur.old = string_from(path_view(text,p.start,p.end));
+    f.cur.has_old = true;
+    return;
+  }
+  if f.open && starts(b,0,e,"rename to ") {
+    let p: Span = trimmed(b,10,e);
+    f.cur.path = string_from(path_view(text,p.start,p.end));
+    return;
+  }
+  if starts(b,0,e,"--- ") {
+    f.minus = true;
+    f.minus_text = string_from(text);
+    return;
+  }
+  if let Some(h) = hunk(b,0,e) {
+    if !f.open { f.cur = fresh_change(); f.open = true; }
+    f.awaiting = false;
+    f.old_left = h.old;
+    f.new_left = h.new;
+  }
+}
+
+// Scan raw JSON string src[at..stop) to the next line break (escaped \n or \u000a). The parser has already validated the escapes.
+struct RawLine { end: i64, next: i64 }
+fn raw_line(src: [u8], at: i64, stop: i64) -> RawLine
+  requires 0 <= at && at < stop && stop <= len(src)
+  ensures at <= result.end && result.end <= stop && at < result.next && result.next <= stop
+{
+  let mut p: i64 = at;
+  while p < stop invariant at <= p && p <= stop decreases stop-p {
+    let q: i64 = find_byte(src,92,p,stop);
+    if q < p || q+1 >= stop { break; }
+    let e: i64 = src[q+1];
+    if e == 110 { return RawLine { end: q, next: q+2 }; }
+    if e == 117 {
+      if stop-q < 6 { break; }
+      if src[q+2] == 48 && src[q+3] == 48 && src[q+4] == 48 && (src[q+5] == 97 || src[q+5] == 65) {
+        return RawLine { end: q, next: q+6 };
+      }
+      p = q+6;
+    } else { p = q+2; }
+  }
+  return RawLine { end: stop, next: stop };
+}
+
+// Value equivalent to the decoded first byte for classification. Use the escaped value or -1 for an empty line.
+fn first_unit(src: [u8], at: i64, stop: i64) -> i64
+  requires stop <= len(src) && len(src) <= crate::json::MAX_INPUT
+{
+  if at < 0 || at >= stop { return -1; }
+  if src[at] != 92 { return src[at]; }
+  let s: crate::jstr::Step = crate::jstr::step(src,at,stop);
+  return s.value;
+}
+
+fn json_text(doc: crate::json::JsonDocument, id: i64) -> Option<String> ! alloc
+  requires 0 <= id && id < len(doc.tape)/6
+{
+  let start: i64 = doc.tape[6*id+1];
+  let end: i64 = doc.tape[6*id+2];
+  let text: crate::jstr::Text = if doc.tape[6*id+5] == 1 {
+    crate::jstr::string_text_plain_owned(doc.source,start,end)
+  } else {
+    crate::jstr::string_text_scanned_owned(doc.source,start,end)
+  };
+  match text {
+    crate::jstr::Text::Decoded(v) => { return Some::<String>(str_into_string(move v)); }
+    crate::jstr::Text::InternalInvariant(e) => { return None; }
+  }
+}
+
+// The changed file list is NUL-delimited. Collect end offsets without copying paths.
+fn patch_ends(patched: str) -> [i64] ! alloc {
+  let b: ref [u8] = str_bytes(patched);
+  let mut ends: [i64] = alloc(0,0);
+  if len(b) == 0 || len(b) > MAX_LEN { return move ends; }
+  let mut p: i64 = 0;
+  while p < len(b) invariant 0 <= p && p <= len(b) && len(b) <= MAX_LEN && len(ends) <= p decreases len(b)-p {
+    let q: i64 = find_byte(b,0,p,len(b));
+    if q < p || q >= len(b) { break; }
+    arr_push(inout ends,q);
+    p = q+1;
+  }
+  arr_push(inout ends,len(b));
+  return move ends;
+}
+
+fn patch_at(patched: str, ends: [i64], i: i64) -> ref str from(patched) {
+  if i < 0 || i >= len(ends) { return path_view(patched,0,0); }
+  let end: i64 = ends[i];
+  if i == 0 { return path_view(patched,0,end); }
+  let before: i64 = ends[i-1];
+  if before >= end { return path_view(patched,0,0); }
+  return path_view(patched,before+1,end);
+}
+
+// Treat the two separators as equal only during comparison. Preserve original paths in the root and results.
+fn patch_suffix(path: [u8], name: [u8]) -> bool {
+  if len(path) <= len(name) { return false; }
+  let start: i64 = len(path)-len(name);
+  if !path_sep(path[start-1],true) { return false; }
+  for j in 0..len(name) {
+    let a: i64 = path[start+j];
+    let b: i64 = name[j];
+    if a != b && !(path_sep(a,true) && path_sep(b,true)) { return false; }
+  }
+  return true;
+}
+
+trusted rust fn path_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+fn repo_marker(path: str, size: i64) -> bool ! fs, alloc {
+  let b: ref [u8] = str_bytes(path);
+  if size < 0 || size >= len(b) { return false; }
+  let root: ref str = path_view(path,0,len(b)-size-1);
+  let marker: String = join(is_windows(),root,".git");
+  let mut err: i64 = 0;
+  // Use a single F_OK check like TS existsSync, following links.
+  let found: bool = path_access(marker,0,inout err);
+  return found && err == 0;
+}
+
+// Repeated edits can duplicate a path. Count each candidate only once.
+fn choose_patch(patched: str, ends: [i64], used: [u8], name: [u8]) -> i64 ! fs, alloc {
+  let mut first: i64 = -1;
+  let mut checked: bool = false;
+  for i in 0..len(ends) {
+    if i >= len(used) || used[i] != 0 { continue; }
+    let path: ref str = patch_at(patched,ends,i);
+    if !patch_suffix(str_bytes(path),name) { continue; }
+    if first < 0 { first = i; continue; }
+    if string_eq(path,patch_at(patched,ends,first)) { continue; }
+    if !checked && repo_marker(patch_at(patched,ends,first),len(name)) { return first; }
+    checked = true;
+    if repo_marker(path,len(name)) { return i; }
+  }
+  return first;
+}
+
+// Scan up to 100 names from the front for the longest unprocessed name to preserve tie order.
+// Return 0 for the original name or the candidate index plus one.
+fn assign_paths(names: Vec<String>, patched: str, ends: [i64], n: i64) -> [i64] ! fs, alloc
+  requires 0 <= n && n <= CHANGE_LIMIT && n <= len(names)
+  ensures len(result) == n
+{
+  let mut picks: [i64] = alloc(n,0);
+  if len(ends) == 0 { return move picks; }
+  let mut used: [u8] = alloc(len(ends),0);
+  let mut sizes: [i64] = alloc(n,0);
+  for i in 0..n invariant len(sizes) == n && n <= len(names) { sizes[i] = u16_len(str_bytes(vec_get::<String>(names,i))); }
+  for pass in 0..n invariant len(sizes) == n && len(picks) == n && len(used) == len(ends) && n <= len(names) {
+    let mut best: i64 = -1;
+    let mut longest: i64 = -1;
+    for i in 0..n invariant len(sizes) == n && best < n {
+      if sizes[i] > longest { best = i; longest = sizes[i]; }
+    }
+    if best < 0 || best >= n { break; }
+    sizes[best] = -1;
+    let name: ref str = vec_get::<String>(names,best);
+    let at: i64 = choose_patch(patched,ends,used,str_bytes(name));
+    if at >= 0 && at < len(used) {
+      let taken: ref str = patch_at(patched,ends,at);
+      for j in 0..len(used) invariant len(used) == len(ends) { if string_eq(patch_at(patched,ends,j),taken) { used[j] = 1; } }
+      picks[best] = at+1;
+    }
+  }
+  return move picks;
+}
+
+fn empty_changes(status: i64) -> String ! alloc { return string_push_int(string_new(),status); }
+
+fn put_u32(inout dst: [u8], v: i64) -> bool ! alloc {
+  if v < 0 || v > 4294967295 || len(dst) > MAX_LEN-4 { return false; }
+  arr_push(inout dst,v%256);
+  arr_push(inout dst,(v/256)%256);
+  arr_push(inout dst,(v/65536)%256);
+  arr_push(inout dst,(v/16777216)%256);
+  return true;
+}
+
+fn picked_name(names: Vec<String>, patched: str, ends: [i64], i: i64, pick: i64) -> ref str from(names,patched)
+  requires 0 <= i && i < len(names)
+{
+  if pick > 0 && pick <= len(ends) { return patch_at(patched,ends,pick-1); }
+  return vec_get::<String>(names,i);
+}
+
+// Text from a single line should never reach MAX_LEN. Skip appending if it would exceed the limit.
+fn add_text(take out: String, text: str) -> String ! alloc {
+  if len(text) > MAX_LEN || len(out) > MAX_LEN-len(text) { return move out; }
+  return string_push_str(move out,text);
+}
+
+fn add_number(take out: String, v: i64) -> String ! alloc {
+  let next: String = add_text(move out," ");
+  if len(next) > MAX_LEN-32 { return move next; }
+  return string_push_int(move next,v);
+}
+
+fn changes_text(s: Changes, patched: str, ends: [i64], picks: [i64], n: i64) -> String ! alloc
+  requires 0 <= n && n <= CHANGE_LIMIT && n <= len(s.paths) && n <= len(picks)
+{
+  let mut out: String = string_push_int(string_with_capacity(256),len(s.paths)-n);
+  for i in 0..n {
+    if 3*i+2 >= len(s.nums) { return empty_changes(2); }
+    out = add_number(move out,s.nums[3*i]);
+    out = add_number(move out,s.nums[3*i+1]);
+    out = add_number(move out,s.nums[3*i+2]);
+    out = add_number(move out,u16_len(str_bytes(picked_name(s.paths,patched,ends,i,picks[i]))));
+  }
+  out = add_text(move out,"\n");
+  for i in 0..n { out = add_text(move out,picked_name(s.paths,patched,ends,i,picks[i])); }
+  return move out;
+}
+
+// Scan the raw diff string (src[start..end) including quotes) once per line. Inside hunks inspect only the first character without decoding the line.
+fn summarize_raw(src: [u8], start: i64, end: i64, patched: str) -> String ! alloc, fs
+  requires 0 <= start && start < end && end <= len(src) && len(src) <= crate::json::MAX_INPUT
+{
+  if end-start < 2 { return empty_changes(2); }
+  let mut s: Changes = new_changes();
+  let cs: i64 = start+1;
+  let ce: i64 = end-1;
+  let mut at: i64 = cs;
+  // Allocate the header decoding buffer once and clear it for each line.
+  let mut buf: [u8] = alloc(0,0);
+  while at < ce && s.ok invariant cs <= at && at <= ce decreases ce-at {
+    let r: RawLine = raw_line(src,at,ce);
+    if s.old_left > 0 || s.new_left > 0 {
+      count_line(inout s,first_unit(src,at,r.end));
+    } else {
+      let escape: i64 = find_byte(src,92,at,r.end);
+      if escape >= at && escape < r.end {
+        buf = truncate(buf,0);
+        crate::jstr::decode_append(inout buf,src,at-1,r.end+1,true);
+        if !utf8_valid(buf) { return empty_changes(2); }
+        header_line(inout s,str_from_utf8(buf));
+      } else {
+        // Without escapes the source already contains the text, so avoid copying.
+        let Some(plain) = str_from_utf8_view(subview(src,at,r.end)) else { return empty_changes(2); };
+        header_line(inout s,plain);
+      }
+    }
+    at = r.next;
+  }
+  if s.ok && s.open { close_change(inout s); }
+  if !s.ok { return empty_changes(2); }
+  let ends: [i64] = patch_ends(patched);
+  let n: i64 = if len(s.paths) > CHANGE_LIMIT { CHANGE_LIMIT } else { len(s.paths) };
+  let picks: [i64] = assign_paths(s.paths,patched,ends,n);
+  return changes_text(s,patched,ends,picks,n);
+}
+
+// Compare identifiers as original UTF-16 units before replacing surrogates.
+fn json_equals(doc: crate::json::JsonDocument, id: i64, wanted: str) -> bool
+  requires crate::json::doc_strings(doc)
+{
+  let span: crate::access::Span = crate::access::raw_span(doc,id);
+  if crate::access::kind(doc,id) != 4 || span.status != 0 || span.end > crate::json::MAX_INPUT
+    || len(wanted) > crate::json::MAX_INPUT { return false; }
+  // If lengths match and all bytes are ASCII with no backslash, compare bytes directly as UTF-16 units.
+  let w: ref [u8] = str_bytes(wanted);
+  if span.end-span.start != len(w)+2 { return crate::jstr::text_equal(doc.source,span.start,span.end,wanted); }
+  let stop: i64 = span.end-1;
+  let mut i: i64 = span.start+1;
+  while i < stop invariant span.start+1 <= i && i <= stop decreases stop-i {
+    let c: i64 = doc.source[i];
+    if c == 92 || c >= 128 { return crate::jstr::text_equal(doc.source,span.start,span.end,wanted); }
+    i = i+1;
+  }
+  return eq_range(doc.source,span.start+1,w,0,len(w));
+}
+
+pub fn turn_changes(line: [u8], thread: str, turn: str, patched: str) -> String ! alloc, fs {
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(line);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return empty_changes(2); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if crate::access::kind(doc,0) != 6
+        || !json_equals(doc,crate::access::field(doc,0,"method"),"turn/diff/updated")
+        || crate::access::field(doc,0,"id") >= 0 { return empty_changes(1); }
+      let params: i64 = crate::access::field(doc,0,"params");
+      if crate::access::kind(doc,params) != 6
+        || !json_equals(doc,crate::access::field(doc,params,"threadId"),thread)
+        || !json_equals(doc,crate::access::field(doc,params,"turnId"),turn) { return empty_changes(1); }
+      let id: i64 = crate::access::field(doc,params,"diff");
+      if crate::access::kind(doc,id) != 4 { return empty_changes(1); }
+      if id < 0 || id >= len(doc.tape)/6 { return empty_changes(2); }
+      let start: i64 = doc.tape[6*id+1];
+      let end: i64 = doc.tape[6*id+2];
+      if start < 0 || start >= end || end > len(doc.source) { return empty_changes(2); }
+      // As in TS, emit no event for an empty diff ("") so earlier changes remain visible.
+      if end - start == 2 { return empty_changes(1); }
+      return summarize_raw(doc.source,start,end,patched);
+    }
+  }
+}

@@ -1,0 +1,506 @@
+{
+  "steps": [
+    {
+      "step": "reject-local-missing",
+      "request": {
+        "kind": "set-local-providers"
+      },
+      "response": {
+        "error": "로컬 모델 공급처 목록을 확인하세요.",
+        "i18n": {
+          "key": "wireWork.request.providersMissing"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-not-array",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": "ollama"
+      },
+      "response": {
+        "error": "로컬 모델 공급처 설정은 목록으로 입력해야 합니다.",
+        "i18n": {
+          "key": "wireEngine.local.settingsList"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-over-8",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-0",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-1",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-2",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-3",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-4",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-5",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-6",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-7",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-8",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "로컬 모델 공급처는 최대 8개까지 등록할 수 있습니다.",
+        "i18n": {
+          "key": "wireEngine.local.max8"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-id-upper",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "Char",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 ID는 중복 없는 영문 소문자·숫자·하이픈 1~24자로 입력하세요.",
+        "i18n": {
+          "key": "wireEngine.local.idRule"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-id-duplicate",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-closed",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-closed",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 ID는 중복 없는 영문 소문자·숫자·하이픈 1~24자로 입력하세요.",
+        "i18n": {
+          "key": "wireEngine.local.idRule"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-kind",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-kind",
+            "kind": "nope",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 종류와 사용 여부를 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.local.kindEnabled"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-enabled",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-closed",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": "yes"
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 종류와 사용 여부를 확인하세요.",
+        "i18n": {
+          "key": "wireEngine.local.kindEnabled"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-address-shape",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-addr",
+            "kind": "ollama",
+            "baseUrl": "not a url",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 주소를 올바른 HTTP 또는 HTTPS 주소로 입력하세요.",
+        "i18n": {
+          "key": "wireEngine.local.addressHttp"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-address-scheme",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-addr",
+            "kind": "ollama",
+            "baseUrl": "ftp://127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 주소에는 사용자 정보·경로·쿼리·조각을 넣을 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.local.addressParts"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-address-path",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-addr",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9/api",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 주소에는 사용자 정보·경로·쿼리·조각을 넣을 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.local.addressParts"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "reject-local-address-user",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-addr",
+            "kind": "ollama",
+            "baseUrl": "http://user@127.0.0.1:9",
+            "enabled": true
+          }
+        ]
+      },
+      "response": {
+        "error": "공급처 주소에는 사용자 정보·경로·쿼리·조각을 넣을 수 없습니다.",
+        "i18n": {
+          "key": "wireEngine.local.addressParts"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "state-after-local-rejections",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "localProviders": {
+            "custom": false,
+            "providers": [
+              {
+                "id": "ollama",
+                "kind": "ollama",
+                "baseUrl": "http://127.0.0.1:11434",
+                "enabled": true
+              },
+              {
+                "id": "lmstudio",
+                "kind": "lmstudio",
+                "baseUrl": "http://127.0.0.1:1234",
+                "enabled": true
+              },
+              {
+                "id": "llamacpp",
+                "kind": "llamacpp",
+                "baseUrl": "http://127.0.0.1:8080",
+                "enabled": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "set-local-closed",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": [
+          {
+            "id": "char-closed",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": true
+          },
+          {
+            "id": "char-off",
+            "kind": "ollama",
+            "baseUrl": "http://127.0.0.1:9",
+            "enabled": false
+          }
+        ]
+      },
+      "response": {
+        "error": "로컬 모델 연결은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.localHidden"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-local-empty",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": []
+      },
+      "response": {
+        "error": "로컬 모델 연결은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.localHidden"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-local-null",
+      "request": {
+        "kind": "set-local-providers",
+        "providers": null
+      },
+      "response": {
+        "error": "로컬 모델 연결은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.localHidden"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "check-local",
+      "request": {
+        "kind": "check-local-providers"
+      },
+      "response": {
+        "error": "로컬 모델 연결은 이번 판에서 쓸 수 없어.",
+        "code": "engine-hidden",
+        "i18n": {
+          "key": "wireEngine.switch.localHidden"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "state-after-local-closed",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "localProviders": {
+            "custom": false,
+            "providers": [
+              {
+                "id": "ollama",
+                "kind": "ollama",
+                "baseUrl": "http://127.0.0.1:11434",
+                "enabled": true
+              },
+              {
+                "id": "lmstudio",
+                "kind": "lmstudio",
+                "baseUrl": "http://127.0.0.1:1234",
+                "enabled": true
+              },
+              {
+                "id": "llamacpp",
+                "kind": "llamacpp",
+                "baseUrl": "http://127.0.0.1:8080",
+                "enabled": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "state-before-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "localProviders": {
+            "custom": false,
+            "providers": [
+              {
+                "id": "ollama",
+                "kind": "ollama",
+                "baseUrl": "http://127.0.0.1:11434",
+                "enabled": true
+              },
+              {
+                "id": "lmstudio",
+                "kind": "lmstudio",
+                "baseUrl": "http://127.0.0.1:1234",
+                "enabled": true
+              },
+              {
+                "id": "llamacpp",
+                "kind": "llamacpp",
+                "baseUrl": "http://127.0.0.1:8080",
+                "enabled": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "state-after-restart-settled",
+      "state": {
+        "localProviders": {
+          "custom": false,
+          "providers": [
+            {
+              "id": "ollama",
+              "kind": "ollama",
+              "baseUrl": "http://127.0.0.1:11434",
+              "enabled": true
+            },
+            {
+              "id": "lmstudio",
+              "kind": "lmstudio",
+              "baseUrl": "http://127.0.0.1:1234",
+              "enabled": true
+            },
+            {
+              "id": "llamacpp",
+              "kind": "llamacpp",
+              "baseUrl": "http://127.0.0.1:8080",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "state-after-restart",
+      "request": {
+        "kind": "snapshot"
+      },
+      "response": {
+        "value": {
+          "localProviders": {
+            "custom": false,
+            "providers": [
+              {
+                "id": "ollama",
+                "kind": "ollama",
+                "baseUrl": "http://127.0.0.1:11434",
+                "enabled": true
+              },
+              {
+                "id": "lmstudio",
+                "kind": "lmstudio",
+                "baseUrl": "http://127.0.0.1:1234",
+                "enabled": true
+              },
+              {
+                "id": "llamacpp",
+                "kind": "llamacpp",
+                "baseUrl": "http://127.0.0.1:8080",
+                "enabled": true
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

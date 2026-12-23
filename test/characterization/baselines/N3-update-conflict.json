@@ -1,0 +1,107 @@
+{
+  "steps": [
+    {
+      "step": "create",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "원래 제목\n원래 본문",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "원래 제목",
+          "body": "원래 제목\n원래 본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 11
+        }
+      }
+    },
+    {
+      "step": "update-right-revision",
+      "request": {
+        "kind": "note-save",
+        "id": "<id-1>",
+        "body": "고친 제목\n고친 본문",
+        "expectedRevision": 1
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "고친 제목",
+          "body": "고친 제목\n고친 본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 11
+        }
+      }
+    },
+    {
+      "step": "update-stale-revision",
+      "request": {
+        "kind": "note-save",
+        "id": "<id-1>",
+        "body": "늦게 온 글",
+        "expectedRevision": 1
+      },
+      "response": {
+        "error": "LAIR_NOTE_CONFLICT:{\"id\":\"<id-1>\",\"title\":\"고친 제목\",\"body\":\"고친 제목\\n고친 본문\",\"createdAt\":\"<t>\",\"updatedAt\":\"<t>\",\"revision\":2,\"size\":11}",
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "replay-same-body",
+      "request": {
+        "kind": "note-save",
+        "id": "<id-1>",
+        "body": "고친 제목\n고친 본문",
+        "expectedRevision": 1
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "고친 제목",
+          "body": "고친 제목\n고친 본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 11
+        }
+      }
+    },
+    {
+      "step": "read",
+      "request": {
+        "kind": "note-read",
+        "id": "<id-1>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "고친 제목",
+          "body": "고친 제목\n고친 본문",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 2,
+          "size": 11
+        }
+      }
+    }
+  ],
+  "rows": {
+    "notes": [
+      {
+        "id": "<id-1>",
+        "title": "고친 제목",
+        "body": "고친 제목\n고친 본문",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 2
+      }
+    ]
+  }
+}

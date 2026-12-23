@@ -1,0 +1,1408 @@
+{
+  "steps": [
+    {
+      "step": "boot-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-78>"
+      },
+      "response": {
+        "count": 58,
+        "delegations": [
+          {
+            "id": "<id-11>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-12>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-13>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-14>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-15>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-16>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-17>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": "<id-16>"
+          },
+          {
+            "id": "<id-18>",
+            "status": "unknown",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-24>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-25>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-26>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-27>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-28>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-29>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-30>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-31>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-32>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-33>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-34>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-35>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-36>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-37>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-38>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-39>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-40>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-41>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-42>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-43>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-44>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-45>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-46>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-47>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-48>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-49>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-50>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-51>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-52>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-53>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-54>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-55>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-56>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-57>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-58>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-59>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-60>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-61>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-62>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-63>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-64>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-65>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-66>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-67>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-68>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-69>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-70>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-71>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-72>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-73>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-79>"
+      },
+      "response": {
+        "count": 4,
+        "delegations": [
+          {
+            "id": "<id-74>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-75>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-76>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-77>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-78>",
+        "delegationIds": [
+          "<id-49>",
+          "<id-11>",
+          "<id-15>",
+          "<id-17>",
+          "<id-19>"
+        ]
+      },
+      "response": {
+        "long": {
+          "task": "일반 위임 30",
+          "result": {
+            "length": 12000,
+            "sha256": "0ef0ea28807f8f09",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          },
+          "nextOffset": null
+        },
+        "aiFirst": {
+          "offset": 0,
+          "end": 1946,
+          "total": 12000,
+          "nextOffset": 1946,
+          "resultLength": 12000,
+          "text": {
+            "length": 1946,
+            "sha256": "1ed9ab70bc1221e9",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          }
+        },
+        "aiNext": {
+          "offset": 1946,
+          "end": 3888,
+          "total": 12000,
+          "nextOffset": 3888,
+          "resultLength": 12000,
+          "text": {
+            "length": 1942,
+            "sha256": "56b8806041df847f",
+            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+          }
+        },
+        "queued": {
+          "task": "대기가 가리키는 조사",
+          "result": "대기 결과",
+          "nextOffset": null
+        },
+        "writeApplied": {
+          "task": "쓰기 위임",
+          "result": "쓰기 위임 결과",
+          "nextOffset": null
+        },
+        "followChild": {
+          "task": "이어 맡긴 조사",
+          "result": "이어 맡긴 결과",
+          "nextOffset": null
+        },
+        "pruned": {
+          "error": "위임 기록을 찾을 수 없습니다."
+        },
+        "otherSession": {
+          "task": "둘째 대화 위임 0",
+          "result": "둘째 결과 0",
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "step": "reopen-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-78>"
+      },
+      "response": {
+        "count": 58,
+        "delegations": [
+          {
+            "id": "<id-11>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-12>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-13>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-14>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-15>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-16>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-17>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": "<id-16>"
+          },
+          {
+            "id": "<id-18>",
+            "status": "unknown",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-24>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-25>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-26>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-27>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-28>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-29>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-30>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-31>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-32>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-33>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-34>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-35>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-36>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-37>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-38>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-39>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-40>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-41>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-42>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-43>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-44>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-45>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-46>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-47>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-48>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-49>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-50>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-51>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-52>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-53>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-54>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-55>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-56>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-57>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-58>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-59>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-60>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-61>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-62>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-63>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-64>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-65>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-66>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-67>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-68>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-69>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-70>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-71>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-72>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-73>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-79>"
+      },
+      "response": {
+        "count": 4,
+        "delegations": [
+          {
+            "id": "<id-74>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-75>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-76>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-77>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-78>",
+        "delegationIds": [
+          "<id-49>",
+          "<id-11>",
+          "<id-15>",
+          "<id-17>",
+          "<id-19>"
+        ]
+      },
+      "response": {
+        "long": {
+          "task": "일반 위임 30",
+          "result": {
+            "length": 12000,
+            "sha256": "0ef0ea28807f8f09",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          },
+          "nextOffset": null
+        },
+        "aiFirst": {
+          "offset": 0,
+          "end": 1946,
+          "total": 12000,
+          "nextOffset": 1946,
+          "resultLength": 12000,
+          "text": {
+            "length": 1946,
+            "sha256": "1ed9ab70bc1221e9",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          }
+        },
+        "aiNext": {
+          "offset": 1946,
+          "end": 3888,
+          "total": 12000,
+          "nextOffset": 3888,
+          "resultLength": 12000,
+          "text": {
+            "length": 1942,
+            "sha256": "56b8806041df847f",
+            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+          }
+        },
+        "queued": {
+          "task": "대기가 가리키는 조사",
+          "result": "대기 결과",
+          "nextOffset": null
+        },
+        "writeApplied": {
+          "task": "쓰기 위임",
+          "result": "쓰기 위임 결과",
+          "nextOffset": null
+        },
+        "followChild": {
+          "task": "이어 맡긴 조사",
+          "result": "이어 맡긴 결과",
+          "nextOffset": null
+        },
+        "pruned": {
+          "error": "위임 기록을 찾을 수 없습니다."
+        },
+        "otherSession": {
+          "task": "둘째 대화 위임 0",
+          "result": "둘째 결과 0",
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "step": "undo-view-A",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-78>"
+      },
+      "response": {
+        "count": 58,
+        "delegations": [
+          {
+            "id": "<id-11>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-12>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-13>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-14>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-15>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-16>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-17>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": "<id-16>"
+          },
+          {
+            "id": "<id-18>",
+            "status": "unknown",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-24>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-25>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-26>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-27>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-28>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-29>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-30>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-31>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-32>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-33>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-34>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-35>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-36>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-37>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-38>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-39>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-40>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-41>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-42>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-43>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-44>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-45>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-46>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-47>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-48>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-49>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-50>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-51>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-52>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-53>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-54>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-55>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-56>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-57>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-58>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-59>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-60>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-61>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-62>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-63>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-64>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-65>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-66>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-67>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-68>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-69>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-70>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-71>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-72>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-73>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "undo-view-B",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-79>"
+      },
+      "response": {
+        "count": 4,
+        "delegations": [
+          {
+            "id": "<id-74>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-75>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-76>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          },
+          {
+            "id": "<id-77>",
+            "status": "completed",
+            "deliveryWait": null,
+            "followupOf": null
+          }
+        ]
+      }
+    },
+    {
+      "step": "undo-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-78>",
+        "delegationIds": [
+          "<id-49>",
+          "<id-11>",
+          "<id-15>",
+          "<id-17>",
+          "<id-19>"
+        ]
+      },
+      "response": {
+        "long": {
+          "task": "일반 위임 30",
+          "result": {
+            "length": 12000,
+            "sha256": "0ef0ea28807f8f09",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          },
+          "nextOffset": null
+        },
+        "aiFirst": {
+          "offset": 0,
+          "end": 1946,
+          "total": 12000,
+          "nextOffset": 1946,
+          "resultLength": 12000,
+          "text": {
+            "length": 1946,
+            "sha256": "1ed9ab70bc1221e9",
+            "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
+          }
+        },
+        "aiNext": {
+          "offset": 1946,
+          "end": 3888,
+          "total": 12000,
+          "nextOffset": 3888,
+          "resultLength": 12000,
+          "text": {
+            "length": 1942,
+            "sha256": "56b8806041df847f",
+            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+          }
+        },
+        "queued": {
+          "task": "대기가 가리키는 조사",
+          "result": "대기 결과",
+          "nextOffset": null
+        },
+        "writeApplied": {
+          "task": "쓰기 위임",
+          "result": "쓰기 위임 결과",
+          "nextOffset": null
+        },
+        "followChild": {
+          "task": "이어 맡긴 조사",
+          "result": "이어 맡긴 결과",
+          "nextOffset": null
+        },
+        "pruned": {
+          "error": "위임 기록을 찾을 수 없습니다."
+        },
+        "otherSession": {
+          "task": "둘째 대화 위임 0",
+          "result": "둘째 결과 0",
+          "nextOffset": null
+        }
+      }
+    }
+  ]
+}

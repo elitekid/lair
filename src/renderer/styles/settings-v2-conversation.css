@@ -1,0 +1,651 @@
+/* Layouts for chat defaults, general settings, workspace folders and rules, terminal, speech, notifications, remote access, pairing, devices, routes, screen control, staying awake, remote connections, local device settings, backup, restore, diagnostics and device information.
+   Shared rules use the .sv-page:is(...) data-page list below. Scope general, workspace and terminal overrides individually. Use settings-v2-shell.css --sv2-* colors for light and dark themes.
+   Confirmation dialogs attach to body outside settings. Scope only .cv-dialog-* under .modal. */
+
+/* Header with title and description on the left and AI setup on the right */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-main { flex: 1 1 auto; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside { flex: 0 1 260px; max-width: 260px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding-top: 4px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside > .btn { margin: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside .cv-more { text-align: right; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside .cv-more p { margin: 6px 0 0; font-size: 11px; line-height: 1.6; color: var(--sv2-muted); text-align: left; overflow-wrap: anywhere; }
+
+/* Lock banner */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-lock { margin: 0; background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); border-color: transparent; overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-lock[hidden] { display: none; }
+
+/* Sections */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"], [data-page="ai-instructions"], [data-page="git"]) .cv-section + .cv-section { margin-top: 26px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"], [data-page="ai-instructions"], [data-page="browser"], [data-page="git"], [data-page="keyboard"]) .cv-section-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 10px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"], [data-page="ai-instructions"], [data-page="browser"], [data-page="git"], [data-page="keyboard"]) .cv-section-head h3 { margin: 0; font-size: 15px; line-height: 1.4; font-weight: 650; color: var(--sv2-ink); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-scope { font-size: 11px; color: var(--sv2-muted); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card { box-sizing: border-box; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); overflow: hidden; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 18px 20px; border: 0; border-radius: 0; background: transparent; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row.sp-stack { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row + .sp-row,
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row + #recovery-settings:not([hidden]),
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > #recovery-settings:not([hidden]) + .sp-row { border-top: 1px solid var(--sv2-line); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row[hidden] { display: none; }
+/* Rows provide card padding so separators reach both edges. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .sp-card.cv-card { padding: 0; }
+
+/* Row labels, chips, save indicators and descriptions */
+/* Flow label, chips and save state left to right with a full-width description below. Use content height in sp-stack since a 260px basis would become height. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card .sp-label:not(summary) { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; align-content: flex-start; justify-content: flex-start; gap: 4px 8px; flex: 1 1 260px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card .sp-row.sp-stack > .sp-label { flex: none; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card summary.sp-label { display: list-item; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-name { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: var(--ux-fs-md); font-weight: 600; color: var(--sv2-ink); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"], [data-page="keyboard"]) .cv-chip { display: inline-block; padding: 3px 7px; border-radius: var(--ux-r-row); background: var(--sv2-neutral-bg); color: var(--sv2-neutral-fg); font-size: 10px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-chip.is-warn { background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-fb { font-size: 11px; color: var(--sv2-muted); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-fb:empty { display: none; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-fb.is-saved { color: var(--sv2-green); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card .sp-label > .sp-desc,
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-desc { flex: 1 0 100%; display: block; font-size: var(--ux-fs-sm); line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-desc .sp-desc { display: inline; font-size: inherit; line-height: inherit; color: inherit; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-desc:empty { display: none; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-more > summary { display: inline-block; font-size: 11px; line-height: 1.6; color: var(--sv2-green); cursor: pointer; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-desc .cv-more { margin-top: 2px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-desc .cv-more > .sp-desc { display: block; margin-top: 4px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-side { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Trailing row errors */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-err { flex: 1 0 100%; box-sizing: border-box; padding: 9px 12px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-danger); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-err[hidden] { display: none; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-err-reason { display: block; font-size: 11px; color: var(--sv2-muted); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-err .btn { margin-top: 6px; border: 1px solid var(--sv2-danger); color: var(--sv2-danger); background: transparent; }
+
+/* Three-button group */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-seg3 { display: inline-flex; flex-wrap: wrap; }
+
+/* Recovery subheading for shared use */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-subh { margin: 0; padding: 12px 20px 10px; border-top: 1px solid var(--sv2-line); border-bottom: 1px solid var(--sv2-line); background: var(--sv2-bg); font-size: 12px; font-weight: 650; color: var(--sv2-muted); }
+
+/* Shared components */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary .cv-logo { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: var(--ux-r-float); border: 1px solid var(--sv2-tile-line); background: var(--sv2-tile-bg); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary .cv-model-title { font-size: 14px; font-weight: 650; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary .cv-model-account { font-size: 12px; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-warn-line { box-sizing: border-box; padding: 8px 12px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-picker { box-sizing: border-box; flex: 1 0 100%; width: 100%; margin-top: 4px; padding: 14px 16px; border-radius: var(--ux-r-float); background: var(--sv2-bg); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-appr-list { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-appr-list li { padding: 9px 12px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-appr-list li.is-current { border-color: var(--sv2-green); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-pstate { font-size: 12px; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-chg { font-size: 11px; font-weight: 600; color: var(--sv2-green); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 11px 14px; border-radius: var(--ux-r-float); background: var(--sv2-notice-bg); color: var(--sv2-notice-fg); font-size: 11px; line-height: 1.6; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar > .btn { margin-left: auto; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar-err { flex: 1 0 100%; padding: 8px 10px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-danger); overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar.is-ok { background: var(--sv2-green-bg); color: var(--sv2-green); }
+
+/* Confirmation dialog attached to body */
+.modal .cv-dialog-eyebrow { margin: 0 0 4px; font-size: 11px; font-weight: 700; color: var(--sv2-green); }
+.modal .modal-body:empty { display: none; }
+.modal .cv-dialog-swap { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0; }
+.modal .cv-dialog-swap .cv-chip { display: inline-block; padding: 3px 7px; border-radius: var(--ux-r-row); background: var(--sv2-neutral-bg); color: var(--sv2-neutral-fg); font-size: 11px; overflow-wrap: anywhere; }
+.modal .cv-dialog-items { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.modal .cv-dialog-items li { padding: 10px 12px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.modal .cv-dialog-items li b { display: block; margin-bottom: 2px; font-size: 12px; color: var(--sv2-ink); }
+.modal .cv-dialog-list { margin: 10px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.modal .cv-dialog-warn { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Default model summary for new chats (model-picker.ts) */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary .cv-model-text { flex: 1 1 auto; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary .cv-model-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #new-chat-default > .cv-warn-line { margin: 10px 0 0; }
+/* Stack the three approval options, engine chips and description list vertically. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #new-chat-approval { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #new-chat-approval .cv-appr-list { align-self: stretch; margin: 0; }
+/* Role delegation policy header with name and description left and scope selector right. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #role-policy-editor .role-policy-head { flex-wrap: wrap; align-items: flex-start; padding: 0; min-height: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #role-policy-editor .role-policy-head > select { flex: 0 1 auto; width: auto; max-width: min(280px, 100%); margin-left: auto; }
+
+/* Role and rule editor with three groups and three role columns */
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-pol { margin-top: 12px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); overflow: hidden; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-pol > summary { padding: 12px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-polin { display: flex; flex-direction: column; gap: 14px; padding: 0 14px 14px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle { box-sizing: border-box; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); padding: 14px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-title { margin: 0 0 10px; font-size: 12px; font-weight: 650; color: var(--sv2-ink); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles { border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); overflow: hidden; background: var(--sv2-card); min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 200px) minmax(0, 1.25fr); gap: 8px 12px; align-items: start; padding: 11px 14px; border-bottom: 1px solid var(--sv2-line); min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row:last-child { border-bottom: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h { font-size: 11px; font-weight: 650; color: var(--sv2-muted); background: var(--sv2-bg); padding: 8px 14px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-col,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-use-cell,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell { min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-col-label { display: none; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-use-cell > select,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell > .role-policy-target,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell > .role-policy-target-na { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target > select,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-controls { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-controls { display: block; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); padding: 8px 10px; background: var(--sv2-bg); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; margin-bottom: 6px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 1 auto; max-width: 100%; margin-left: auto; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-actions .btn { white-space: nowrap; }
+/* For narrow targets on phones or compact three-column desktops, wrap header buttons below and use one selector column. Allow two when wider. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(120px, calc(50% - 4px))), 1fr)); gap: 6px 8px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-fields select { width: 100%; min-width: 0; max-width: 100%; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-fields > .role-policy-field-wide { grid-column: 1 / -1; }
+/* Show full account values directly below only when truncated. role-policy-view.ts fitAccountValues controls hidden. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-account-full { margin: -2px 0 0; font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-account-full[hidden] { display: none; }
+/* Global inputs change only border color, making keyboard focus faint in dense light-theme role controls. Add rings only to editor selects at 70% since 45% button rings fall below 3:1 on light surfaces. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor select:focus-visible { outline: 2px solid var(--ux-focus-ring); outline-offset: 1px; }
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor select:focus-visible { outline-color: color-mix(in srgb, var(--text-primary) 70%, transparent); }
+}
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor :is(.sp-desc, .cv-desc, .role-policy-roles-h, .role-policy-col-label, .role-policy-target-n):not(.role-policy-warning) { color: var(--text-secondary); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-n.sp-desc { font-size: 12px; font-weight: 600; color: var(--sv2-ink); white-space: nowrap; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-inherited-targets { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-rules .role-policy-rule-row { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px 12px; padding: 8px 0; border: 0; min-height: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-rules .role-policy-rule-row .sp-label { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-rules .role-policy-rule-row > select { flex: 1 1 200px; width: auto; max-width: 100%; min-width: 0; margin-left: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-main-applies-desc { margin: 0 0 4px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-allowed-section { margin-top: 8px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-allowed-section .role-policy-target { margin-top: 6px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-notes-inner { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-notes-inner > select,
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-notes { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+@media (max-width: 760px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h { display: none; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-col-label { display: block; font-size: 11px; font-weight: 650; color: var(--sv2-muted); margin-bottom: 4px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-use-cell > select,
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-rules .role-policy-rule-row > select,
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-notes-inner > select { width: 100%; max-width: 100%; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle-rules .role-policy-rule-row .sp-label { flex: 0 0 100%; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-bundle { border: 0; background: transparent; padding: 0; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-polin { padding: 0 10px 10px; }
+}
+/* Collapse by actual role grid width. A settings sidebar in 861–1099px windows could shrink targets to 150–270px. Keep the 760px media fallback for browsers without container queries. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles { container: rp-roles / inline-size; }
+@container rp-roles (width >= 700px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h { display: grid; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row { grid-template-columns: minmax(0, .9fr) minmax(0, 200px) minmax(0, 1.25fr); gap: 8px 12px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-col-label { display: none; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell { grid-column: auto; }
+}
+@container rp-roles (480px <= width < 700px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h { display: none; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row { grid-template-columns: minmax(0, 1fr) minmax(0, 200px); gap: 10px 12px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell { grid-column: 1 / -1; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-col-label { display: block; font-size: 11px; font-weight: 650; margin-bottom: 4px; }
+}
+@container rp-roles (width < 480px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-roles-h { display: none; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-role-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-target-cell { grid-column: auto; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"]) #role-policy-editor .role-policy-col-label { display: block; font-size: 11px; font-weight: 650; margin-bottom: 4px; }
+}
+
+/* Narrow widths */
+@media (max-width: 600px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head { flex-direction: column; gap: 4px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside { flex: 0 0 auto; max-width: none; width: 100%; align-items: flex-start; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-head-aside .cv-more { text-align: left; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; padding: 16px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card .sp-label:not(summary) { flex: 0 0 auto; width: 100%; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row > :not(.sp-label):not(.cv-err) { align-self: flex-start; max-width: 100%; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-side { justify-content: flex-start; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-seg3 { flex-wrap: wrap; max-width: 100%; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar > .btn { margin-left: 0; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-subh { padding: 12px 16px 10px; }
+  .modal:has(.cv-dialog-items, .cv-dialog-swap, .cv-dialog-list) { width: calc(100% - 30px); max-width: calc(100% - 30px); box-sizing: border-box; }
+}
+
+/* Four recovery rows inside #recovery-settings and custom delegation policies */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings > .sp-row { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 18px 20px; border: 0; border-radius: 0; background: transparent; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings > .sp-row.sp-stack { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings > .sp-row + .sp-row { border-top: 1px solid var(--sv2-line); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings .cv-desc .cv-more { margin-top: 2px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-presets .btn[aria-pressed="true"] { border-color: var(--sv2-green); color: var(--sv2-green); background: var(--sv2-green-bg); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-pstate { margin: 8px 0; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-savebar { margin: 10px 0; }
+@media (max-width: 600px) {
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings > .sp-row { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; padding: 16px; }
+  .sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #recovery-settings > .sp-row > :not(.sp-label) { align-self: flex-start; max-width: 100%; }
+}
+
+/* Layout refinements */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #role-policy-editor .cv-presets { margin-top: 10px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models input.lair-input { box-sizing: border-box; width: min(420px, 100%); }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models .cv-more { margin-top: 10px; }
+/* The disclosure heading names the shell delegation script. Keep its linked inner label for screen readers only. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models [data-cv-scripts] .sp-label > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models [data-cv-scripts] > .sp-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models .cv-model-summary + .cv-picker { margin-top: 12px; }
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-model-summary > .btn { flex: none; white-space: nowrap; }
+/* Use content height for stacked script labels to prevent the 260px basis becoming height. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="workspace"], [data-page="terminal"], [data-page="speech"], [data-page="notify"], [data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) #delegation-models [data-cv-scripts] .sp-label { flex: none; }
+
+/* General settings */
+.sv-page:is([data-page="general"], [data-page="terminal"]) .cv-scope-chip { margin-top: 10px; }
+/* Place full-width help, disclosure and links below the language selector. */
+.sv-page[data-page="general"] .cv-lang-note { flex: 1 0 100%; box-sizing: border-box; margin: 0; padding: 9px 12px; border-radius: var(--ux-r-float); background: var(--sv2-notice-bg); color: var(--sv2-notice-fg); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.sv-page[data-page="general"] .cv-lang-note[hidden] { display: none; }
+.sv-page[data-page="general"] .cv-lang-fold { flex: 1 0 100%; box-sizing: border-box; padding: 10px 14px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); }
+.sv-page[data-page="general"] .cv-lang-fold > summary { font-size: 12px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="general"] .cv-lang-fold p { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="general"] .cv-lang-fold h4 { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="general"] .cv-lang-fold ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="general"] .cv-lang-link { flex: 0 0 auto; margin-top: 4px; font-size: 12px; text-align: left; }
+.sv-page[data-page="general"] .cv-lang-link[hidden] { display: none; }
+/* Add a green border and CSS check at top right to selected theme and style tiles while preserving existing rules. */
+.sv-page[data-page="general"] .sv-theme-tile { position: relative; }
+.sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"] { border-color: var(--sv2-green); box-shadow: 0 0 0 1px var(--sv2-green); }
+.sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::after { content: ""; position: absolute; top: 6px; right: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--sv2-green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23fff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat; }
+@media (max-width: 600px) {
+  .sv-page[data-page="general"] .sv-theme-tiles { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+  .sv-page[data-page="general"] .cv-card > .sp-row > :is(.cv-lang-note, .cv-lang-fold) { flex: 0 0 auto; align-self: stretch; }
+}
+
+/* General layout refinements */
+/* Place the device chip directly under the description and transfer its bottom margin to match chat defaults spacing before the first section. */
+.sv-page:is([data-page="general"], [data-page="terminal"], [data-page="keyboard"]) .sv-page-head .sv-page-desc { margin-bottom: 0; }
+.sv-page:is([data-page="general"], [data-page="terminal"], [data-page="keyboard"]) .sv-page-head .cv-scope-chip { display: block; width: fit-content; margin: 10px 0 28px; }
+/* Language row with label, description, guidance, disclosure and links left, selector top right and errors spanning both columns. */
+.sv-page[data-page="general"] .cv-card > #row-ui-language { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 18px; row-gap: 10px; align-items: start; }
+.sv-page[data-page="general"] #row-ui-language > * { grid-column: 1; }
+.sv-page[data-page="general"] #row-ui-language > .lair-setup-side { grid-column: 2; grid-row: 1; }
+.sv-page[data-page="general"] #row-ui-language > .cv-err { grid-column: 1 / -1; }
+.sv-page[data-page="general"] #row-ui-language > .cv-lang-link { justify-self: start; margin-top: 0; }
+.sv-page[data-page="general"] .cv-lang-fold > summary { display: list-item; list-style-position: inside; }
+/* Theme, style and chat color rows put labels and descriptions left and tiles right. Wrap tiles below when space runs out. */
+.sv-page[data-page="general"] .cv-card > .sp-row.sp-stack:is(#row-theme, #row-style, #row-conv-color) { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+.sv-page[data-page="general"] .cv-card > .sp-row.sp-stack:is(#row-theme, #row-style, #row-conv-color) > .sp-label { flex: 1 1 220px; }
+.sv-page[data-page="general"] :is(#row-theme, #row-style, #row-conv-color) > .sv-theme-tiles { flex: 0 1 auto; grid-template-columns: repeat(var(--gen-tiles, 3), 100px); }
+.sv-page[data-page="general"] #row-style > .sv-theme-tiles { --gen-tiles: 2; }
+/* Widen the four cells slightly and reduce padding and dot gaps so Background clears the edge. */
+.sv-page[data-page="general"] #row-conv-color > .sv-theme-tiles { grid-template-columns: repeat(4, 108px); }
+.sv-page[data-page="general"] #row-conv-color .sv-theme-tile { padding-inline: 6px; }
+.sv-page[data-page="general"] #row-conv-color .sv-theme-name { gap: 5px; }
+/* Draw switch focus outlines on the visible thumb in place of the hidden input. */
+.sv-page:is([data-page="conversation"], [data-page="delegation"], [data-page="general"], [data-page="terminal"], [data-page="notify"], [data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"], [data-page="engines"], [data-page="mcp-skills"], [data-page="keyboard"], [data-page="workspace"], [data-page="speech"]) .toggle input:focus-visible + .toggle-slider { outline: 2px solid var(--sv2-green); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .sv-page[data-page="general"] .cv-card > #row-ui-language { grid-template-columns: minmax(0, 1fr); }
+  .sv-page[data-page="general"] #row-ui-language > .lair-setup-side { grid-column: 1; grid-row: auto; justify-self: stretch; margin-left: 0; }
+  .sv-page[data-page="general"] #row-ui-language #ui-language { flex: 1 1 auto; width: 100%; }
+  .sv-page[data-page="general"] .cv-card > .sp-row.sp-stack:is(#row-theme, #row-style, #row-conv-color) { flex-direction: column; align-items: stretch; }
+  .sv-page[data-page="general"] .cv-card > .sp-row.sp-stack:is(#row-theme, #row-style, #row-conv-color) > .sp-label { flex: none; }
+  .sv-page[data-page="general"] :is(#row-theme, #row-style, #row-conv-color) > .sv-theme-tiles { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); align-self: stretch; }
+}
+
+/* Working folders and rules */
+/* Below the app folder label and description stack current state, warning, path field, buttons and status text in order. */
+.sv-page[data-page="workspace"] #workspace-current { margin: 0; padding: 0; font-size: 12px; line-height: 1.6; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="workspace"] #workspace-inside-app { box-sizing: border-box; margin: 0; padding: 9px 12px; border-radius: var(--ux-r-float); background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.sv-page[data-page="workspace"] #workspace-inside-app[hidden] { display: none; }
+.sv-page[data-page="workspace"] #row-workspace .lair-folder-row { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; }
+.sv-page[data-page="workspace"] #row-workspace .lair-folder-row > .lair-input { flex: 1 1 auto; width: auto; min-width: 0; box-sizing: border-box; }
+.sv-page[data-page="workspace"] #row-workspace .lair-folder-row > .btn { flex: none; white-space: nowrap; }
+.sv-page[data-page="workspace"] #row-workspace .lair-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.sv-page[data-page="workspace"] #workspace-status { box-sizing: border-box; margin: 0; padding: 0; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); white-space: pre-line; overflow-wrap: anywhere; }
+.sv-page[data-page="workspace"] #workspace-status.is-pending { padding: 9px 12px; border-radius: var(--ux-r-float); background: var(--sv2-notice-bg); color: var(--sv2-notice-fg); }
+/* Place save errors full width at the bottom of stacked rows. */
+.sv-page[data-page="workspace"] .cv-card > .sp-row.sp-stack > .cv-err { flex: none; align-self: stretch; }
+/* Style the rules file disclosure below the card like General's .cv-more. */
+.sv-page[data-page="workspace"] #more-rules { margin-top: 10px; }
+.sv-page[data-page="workspace"] #more-rules > summary { padding: 2px 0; }
+.sv-page[data-page="workspace"] #more-rules .sv-more-line { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page[data-page="workspace"] #more-rules .sv-more-line .sp-desc { font-size: inherit; line-height: inherit; color: inherit; }
+/* At 600px or less use IDs to beat the shared > :not(.sp-label):not(.cv-err) rule (0,6,0) and app.css margin-left:auto. */
+@media (max-width: 600px) {
+  .sv-page[data-page="workspace"] #row-workspace > :is(.lair-folder-row, .lair-settings-actions, #workspace-current, #workspace-inside-app, #workspace-status) { align-self: stretch; max-width: 100%; margin-left: 0; }
+  .sv-page[data-page="workspace"] #row-workspace .lair-folder-row { flex-direction: column; align-items: stretch; }
+  .sv-page[data-page="workspace"] #row-workspace .lair-folder-row > .lair-input { flex: none; width: 100%; }
+  .sv-page[data-page="workspace"] #row-workspace .lair-folder-row > .btn { width: 100%; }
+  .sv-page[data-page="workspace"] #row-workspace .lair-settings-actions > .btn { flex: 1 1 100%; white-space: normal; }
+  .sv-page[data-page="workspace"] :is(#row-common-rules, #row-app-instructions) > .lair-setup-side { align-self: flex-start; margin-left: 0; }
+}
+
+/* Terminal settings */
+/* Use body text color for current style information on its own line below the fixed description. */
+/* Use an ID to override the muted shared .cv-card .sp-label > .sp-desc color. */
+.sv-page[data-page="terminal"] #terminal-look-desc.cv-look-note { display: block; flex: 1 0 100%; margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="terminal"] #terminal-look-desc.cv-look-note:empty { display: none; }
+/* Allow swatch dots to wrap. Use v2 borders around samples while preserving app.css dot styles. */
+.sv-page[data-page="terminal"] .terminal-theme-swatch { flex: 1 0 100%; flex-wrap: wrap; margin-top: 10px; }
+.sv-page[data-page="terminal"] .terminal-theme-sample { border-color: var(--sv2-line); }
+/* At 600px or less left-align full-width selects and unstretched switches.
+   Use row IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and shared 600px > :not(.sp-label):not(.cv-err) flex-start alignment. */
+@media (max-width: 600px) {
+  .sv-page[data-page="terminal"] .cv-card > :is(#row-terminal-shell, #row-terminal-look, #row-terminal-theme, #row-terminal-font) > .lair-setup-side { align-self: stretch; margin-left: 0; max-width: 100%; }
+  .sv-page[data-page="terminal"] .cv-card > :is(#row-terminal-shell, #row-terminal-look, #row-terminal-theme, #row-terminal-font) > .lair-setup-side > select { flex: 1 1 auto; box-sizing: border-box; width: 100%; max-width: 100%; }
+  .sv-page[data-page="terminal"] .cv-card > #row-terminal-composer > .toggle { align-self: flex-start; flex: none; margin-left: 0; }
+}
+
+/* Speech settings */
+.sv-page[data-page="speech"] .cv-section:has(> #speech-card[hidden]) { display: none; }
+/* Hide the empty card when all three reading rows are hidden. */
+.sv-page[data-page="speech"] #read-card:not(:has(> .sp-row:not([hidden]))) { display: none; }
+/* Read-aloud section description (#read-state runtime text). */
+.sv-page[data-page="speech"] .cv-section-desc { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page[data-page="speech"] .cv-section-desc:empty { display: none; }
+/* Use body text color for live status. Override the muted shared .cv-card .sp-label > .sp-desc rule by ID. */
+.sv-page[data-page="speech"] #speech-runner-state.cv-state-note,
+.sv-page[data-page="speech"] #speech-state.cv-state-note { display: block; flex: 1 0 100%; margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--sv2-ink); overflow-wrap: anywhere; }
+/* Preserve line breaks to put the last failure on the next line. */
+.sv-page[data-page="speech"] #speech-state.cv-state-note { white-space: pre-line; }
+.sv-page[data-page="speech"] #speech-runner-state.cv-state-note:empty,
+.sv-page[data-page="speech"] #speech-state.cv-state-note:empty { display: none; }
+/* Allow multiple download buttons to wrap. */
+.sv-page[data-page="speech"] #row-speech-model > .lair-setup-side { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* Put the dictation level meter and sound test button below microphone selection. Hide static descriptions when guidance appears. */
+.sv-page[data-page="speech"] #speech-microphone-row > .lair-setup-side { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.sv-page[data-page="speech"] #speech-microphone-row .speech-mic-test { display: flex; flex: 1 1 100%; align-items: center; justify-content: flex-end; gap: 8px; }
+.sv-page[data-page="speech"] #speech-microphone-row .cv-desc[hidden] { display: none; }
+.sv-page[data-page="speech"] #speech-microphone-state.cv-state-note:empty { display: none; }
+/* At 600px or less left-align full-width selector containers and unstretched button groups.
+   Use row IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and the shared 600px rule. */
+@media (max-width: 600px) {
+  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-rate-row) > .lair-setup-side { align-self: stretch; margin-left: 0; max-width: 100%; }
+  .sv-page[data-page="speech"] #speech-microphone-row .speech-mic-test { justify-content: flex-start; }
+  .sv-page[data-page="speech"] .cv-card > :is(#speech-runner-row, #speech-microphone-row, #speech-language-row, #read-voice-row, #read-rate-row) > .lair-setup-side > select { flex: 1 1 auto; box-sizing: border-box; width: 100%; max-width: 100%; }
+  .sv-page[data-page="speech"] .cv-card > :is(#row-speech-model, #read-sample-row) > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; }
+}
+
+/* Notifications */
+/* Until remote-settings.ts fills the phone notification row, remove spacing and separators. Override .cv-card > .sp-row display by ID. */
+.sv-page[data-page="notify"] .cv-card > #row-phone-push:empty { display: none; }
+/* Use warning color for current web notification permission. Override muted .cv-card .sp-label > .sp-desc by ID. */
+.sv-page[data-page="notify"] #notify-web-hint.cv-state-note { display: block; flex: 1 0 100%; margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--sv2-warn-fg); overflow-wrap: anywhere; }
+.sv-page[data-page="notify"] #notify-web-hint.cv-state-note:empty { display: none; }
+/* At 600px or less left-align switches without stretching.
+   Use row IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and shared 600px > :not(.sp-label):not(.cv-err) flex-start alignment. */
+@media (max-width: 600px) {
+  .sv-page[data-page="notify"] .cv-card > :is(#row-notify-os, #row-notify-host) > .toggle { align-self: flex-start; flex: none; margin-left: 0; }
+  .sv-page[data-page="notify"] .cv-card > #row-phone-push > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; }
+}
+
+/* Remote overview, pairing and connected devices */
+/* Override app.css rs-* only within these three pages. */
+/* Place the access lock banner between heading and card. Hide the entire next steps section via hidden when empty. */
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-section[hidden] { display: none; }
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"]) #remote-lock { margin: 0 0 12px; }
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-section-desc { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-section-desc:empty { display: none; }
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"]) #row-remote-pair { padding: 0; }
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-help"]) #more-remote-overview { margin-top: 26px; }
+/* Share one card for #row-remote-door and files outside the workspace. Preserve status line breaks and app.css semantic icon and badge colors. */
+.sv-page[data-page="remote"] #remote-card > #row-remote-door { padding: 18px 20px; }
+.sv-page[data-page="remote"] #remote-card > #row-remote-outside { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="remote"] #remote-card .rs-hero-text { display: block; flex: 1 1 200px; font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="remote"] #remote-card .rs-hero-text > .sp-desc { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--sv2-muted); white-space: pre-line; overflow-wrap: anywhere; }
+/* Connection readiness rows provide 18px 20px card padding with separators. */
+.sv-page[data-page="remote-help"] #remote-check .rs-check-row,
+.sv-page[data-page="remote-help"] #remote-check .rs-check-foot { box-sizing: border-box; flex-wrap: wrap; gap: 10px 18px; padding: 18px 20px; }
+.sv-page[data-page="remote-help"] #remote-check .rs-check-row + .rs-check-row,
+.sv-page[data-page="remote-help"] #remote-check .rs-check-foot { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="remote-help"] #remote-check .rs-check-row > .sp-label { display: block; flex: 1 1 220px; min-width: 0; font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="remote-help"] #remote-check .rs-check-row > .sp-label > .sp-desc { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--sv2-muted); white-space: pre-line; overflow-wrap: anywhere; }
+.sv-page[data-page="remote-help"] #remote-check .rs-check-side { max-width: 100%; }
+.sv-page[data-page="remote-help"] #remote-check .rs-check-foot > .sp-desc { flex: 1 1 220px; min-width: 0; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+/* Give each next step a v2 card and retain app.css semantic colors for the 3px left stripe. */
+.sv-page[data-page="remote"] .rs-next-item { box-sizing: border-box; padding: 14px 16px; border-top-color: var(--sv2-line); border-right-color: var(--sv2-line); border-bottom-color: var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); }
+.sv-page[data-page="remote"] .rs-next-item > .sp-label { font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-next-item > .sp-label > .sp-desc { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+/* Use v2 details cards on all three pages. #settings-panel overrides light .sp-card and .sv-more backgrounds. */
+#settings-panel .sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .sv-more:not(.sv-more-inline) { border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); }
+/* Pairing address lists for computers and code fields for phones span the full width below their rows. */
+.sv-page[data-page="remote"] .cv-card > .sp-row > .rs-addr-list { flex: 1 0 100%; min-width: 0; display: flex; flex-direction: column; margin-top: 2px; }
+.sv-page[data-page="remote"] .rs-addr-list > .rs-item { padding: 12px 0; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="remote"] .rs-addr-list > .rs-empty { padding: 12px 0 0; border-top: 1px solid var(--sv2-line); font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="remote"] .rs-addr-list .rs-item-title { font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-addr-list .rs-item-text > .sp-desc { font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="remote"] .cv-card > .sp-row > .lair-remote-pair { flex: 1 0 100%; box-sizing: border-box; min-width: 0; margin: 2px 0 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); }
+.sv-page[data-page="remote"] .lair-remote-pair .lair-remote-pair-code { color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .lair-remote-pair.is-ended .lair-remote-pair-code { color: var(--sv2-muted); }
+.sv-page[data-page="remote"] .lair-remote-pair .lair-remote-pair-label,
+.sv-page[data-page="remote"] .lair-remote-pair .sp-desc { font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+/* Warnings about fewer or no usable addresses override the gray text above. */
+.sv-page[data-page="remote"] .sp-desc.share-warn.is-warn { color: var(--warn); }
+/* Guidance cards for disabled access and similar conditions, plus empty-state rows. */
+.sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"]) .cv-card > .rs-notice { padding: 18px 20px; }
+.sv-page[data-page="remote-devices"] .cv-card > .rs-empty { padding: 18px 20px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="remote-devices"] .cv-card > * + .rs-empty { border-top: 1px solid var(--sv2-line); }
+/* Restore the border removed by app.css on cards showing only the no-devices message. */
+.sv-page[data-page="remote-devices"] #remote-devices-card:has(> :only-child) { border: 1px solid var(--sv2-line); background: var(--sv2-card); }
+/* Arrange connected device icons, names and actions horizontally. Align actions right and web badges beside names. */
+.sv-page[data-page="remote-devices"] .cv-card > .sp-row.rs-dev-row { flex-wrap: wrap; align-items: center; }
+.sv-page[data-page="remote-devices"] .cv-card > .sp-row.rs-dev-row > .sp-label { flex: 1 1 220px; }
+.sv-page[data-page="remote-devices"] .cv-card > .sp-row.rs-dev-row > .rs-item-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: none; max-width: 100%; margin-left: auto; }
+.sv-page[data-page="remote-devices"] .rs-dev-row .rs-item-side .btn { white-space: nowrap; }
+/* At 600px or less stack rows and left-align switches, buttons and selectors. Wrap device actions below icon and name.
+   Use row IDs and classes to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and shared 600px > :not(.sp-label):not(.cv-err) flex-start alignment. */
+@media (max-width: 600px) {
+  .sv-page:is([data-page="remote"], [data-page="remote-pair"], [data-page="remote-devices"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"], [data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row > .sp-label + :not(.sp-label):not(.cv-err) { margin-left: 0; }
+  .sv-page[data-page="remote"] .cv-card > #row-remote-outside > .toggle { align-self: flex-start; flex: none; margin-left: 0; }
+  .sv-page[data-page="remote"] #remote-card > #row-remote-door { flex-wrap: wrap; padding: 16px; }
+  .sv-page[data-page="remote"] #remote-card #row-remote-door .rs-hero-text { flex: 1 1 calc(100% - 60px); }
+  .sv-page[data-page="remote"] #remote-card #row-remote-door > #remote-badge { margin-left: 54px; }
+  .sv-page[data-page="remote"] #remote-card #row-remote-door > #remote-badge:empty + .toggle { margin-left: 54px; }
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-row,
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-foot { flex-direction: column; align-items: stretch; padding: 16px; }
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-row > .sp-label { flex: 0 0 auto; width: 100%; }
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-side { align-self: flex-start; flex-wrap: wrap; }
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-foot > .btn { align-self: flex-start; }
+  /* Use content height when stacked to prevent the 220px basis becoming height. */
+  .sv-page[data-page="remote-help"] #remote-check .rs-check-foot > .sp-desc { flex: 0 0 auto; }
+  .sv-page[data-page="remote"] .rs-next-item > .btn { margin-left: 0; }
+  .sv-page[data-page="remote"] .cv-card > .sp-row > .lair-remote-pair { padding: 14px; }
+  .sv-page[data-page="remote"] .lair-remote-pair .lair-remote-pair-qr { flex: 1 0 100%; align-items: flex-start; max-width: none; }
+  .sv-page[data-page="remote"] .lair-remote-pair .lair-remote-pair-info { flex: 1 1 100%; }
+  .sv-page[data-page="remote"] .lair-remote-pair .lair-remote-pair-code { max-width: 100%; font-size: 20px; white-space: normal; overflow-wrap: anywhere; }
+  .sv-page[data-page="remote"] .rs-addr-list .rs-item-side { margin-left: 0; flex-wrap: wrap; }
+  .sv-page[data-page="remote-devices"] #remote-devices-card > .sp-row.rs-dev-row { flex-direction: row; align-items: flex-start; gap: 10px 14px; }
+  .sv-page[data-page="remote-devices"] #remote-devices-card > .sp-row.rs-dev-row > .sp-label { flex: 1 1 calc(100% - 60px); width: auto; min-width: 0; }
+  .sv-page[data-page="remote-devices"] #remote-devices-card > .sp-row.rs-dev-row > .rs-item-side { flex: 0 1 auto; align-self: flex-start; justify-content: flex-start; margin-left: 48px; max-width: calc(100% - 48px); }
+  .sv-page[data-page="remote-devices"] #remote-devices-card > .sp-row.rs-dev-row > .cv-err { flex: 1 0 100%; }
+}
+
+/* Remote routes, screen viewing and control, and staying awake */
+/* Override app.css rs-* only within these three pages. */
+/* Preserve line breaks for Tailscale, access passwords, OS permissions, sleep, restart, channel switches and authorization. */
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) :is(#row-remote-tailscale, #row-remote-password, #row-remote-screen, #row-remote-screen-permission, #row-remote-login, #row-remote-sleep, #row-remote-restart, #row-remote-cf, #row-remote-cf-via) .cv-desc,
+.sv-page[data-page="remote"] #row-remote-web > .cv-section-desc { white-space: pre-line; }
+/* Place full-width address and name inputs below rows and wrap buttons as needed. Use width to avoid flex basis becoming height in stacked rows. */
+.sv-page[data-page="remote"] .rs-field { display: flex; flex-wrap: wrap; gap: 8px; flex: none; box-sizing: border-box; width: 100%; min-width: 0; }
+.sv-page[data-page="remote"] .rs-field > .lair-input { flex: 1 1 220px; min-width: 0; box-sizing: border-box; }
+.sv-page[data-page="remote"] .rs-field > .btn { flex: none; white-space: nowrap; }
+/* Save indicator left, buttons right and full-width failure message below. */
+.sv-page[data-page="remote"] .cv-card > #row-remote-route-save { justify-content: flex-end; }
+.sv-page[data-page="remote"] #row-remote-route-save > .cv-fb { margin-right: auto; }
+.sv-page[data-page="remote"] #row-remote-route-save > .cv-err { flex: 1 0 100%; }
+/* Browser opening rows use 18px 20px padding, v2 code field colors and separators. */
+.sv-page[data-page="remote"] .cv-card > .sp-row.rs-web-row { padding: 18px 20px; }
+.sv-page[data-page="remote"] .rs-web-row > .rs-command { flex: 1 1 100%; min-width: 0; }
+/* Use v2 code borders, backgrounds and text even inside disclosures. is-block scrolls horizontally inside the box to prevent page overflow. */
+.sv-page[data-page="remote"] .rs-command-text { border-color: var(--sv2-line); background: var(--sv2-bg); color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-command-text.is-block { max-width: 100%; }
+/* Space details and alternate route disclosures 10px after cards or each other. Screen viewing disclosures follow sections with 26px spacing. */
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .cv-card + .sv-more,
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more + .sv-more { margin-top: 10px; }
+.sv-page[data-page="remote-screen"] .cv-section + .sv-more { margin-top: 26px; }
+/* Repeat row values inside disclosures because shared .cv-card rules exclude these rows. */
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 14px 0; border: 0; border-top: 1px solid var(--sv2-line); border-radius: 0; background: transparent; }
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row > .sp-label { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; align-content: flex-start; justify-content: flex-start; gap: 4px 8px; flex: 1 1 260px; min-width: 0; }
+.sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row > .lair-setup-side { margin-left: auto; justify-content: flex-end; }
+/* Style access passwords like pairing code fields and wrap long passwords inside. */
+.sv-page[data-page="remote"] .lair-remote-password { box-sizing: border-box; min-width: 0; margin: 2px 0 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); }
+.sv-page[data-page="remote"] .lair-remote-password .lair-remote-pair-code { color: var(--sv2-ink); white-space: normal; overflow-wrap: anywhere; }
+.sv-page[data-page="remote"] .lair-remote-password .lair-remote-pair-label,
+.sv-page[data-page="remote"] .lair-remote-password .sp-desc { font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+/* Viewing device rows have only status text in the label column. */
+.sv-page[data-page="remote-screen"] #row-remote-viewer > .sp-label > .cv-desc { color: var(--sv2-ink); }
+/* At 600px or less stack all rows and left-align switches, buttons, selector groups and badges.
+   Use row IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and shared 600px rules. */
+@media (max-width: 600px) {
+  .sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .cv-card > :is(#row-remote-tailscale, #row-remote-route-save, #row-remote-screen, #row-remote-screen-permission, #row-remote-viewer, #row-remote-login, #row-remote-sleep, #row-remote-restart) > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; max-width: 100%; }
+  .sv-page[data-page="remote"] .cv-card > #row-remote-route-save { justify-content: flex-start; }
+  .sv-page[data-page="remote"] #row-remote-route-save > .cv-fb { margin-right: 0; }
+  .sv-page[data-page="remote"] .cv-card > .sp-row.rs-web-row { flex-direction: column; align-items: stretch; padding: 16px; }
+  .sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+  .sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row > .sp-label { flex: 0 0 auto; width: 100%; }
+  .sv-page:is([data-page="remote"], [data-page="remote-route"], [data-page="remote-help"], [data-page="remote-screen"], [data-page="remote-keep"], [data-page="remote-connect"], [data-page="remote-device"]) .sv-more-body > .sp-row > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; max-width: 100%; }
+  .sv-page[data-page="remote"] .rs-field > .lair-input { flex: 1 1 100%; }
+}
+
+/* Remote computer connections, local device remote settings in connected windows, connected computer cards and web connection cards */
+/* Keep #remote-connect-body markup intact because it moves to startup. Scope body rules to the two settings pages to exclude .start-connect. */
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) .rs-connect { gap: 26px; }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) .rs-section > .sp-caption { margin: 0 0 10px; font-size: 15px; line-height: 1.4; font-weight: 650; color: var(--sv2-ink); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) :is(#remote-hosts, #remote-connect-card) { box-sizing: border-box; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts { padding: 0; }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card { gap: 12px; padding: 18px 20px; }
+/* Registered computer rows supply padding with separators between rows. */
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-item { padding: 18px 20px; }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-item + .rs-item { border-top: 1px solid var(--sv2-line); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-item-icon { border-color: var(--sv2-line); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-item-title { font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-item-text > .sp-desc { font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-item-side { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-item + p.sp-desc { margin: 0; padding: 0 20px 16px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-form-card { box-sizing: border-box; margin: 0 20px 18px; padding: 14px 16px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-empty { padding: 18px 20px; font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+/* Add-computer card. Preserve app.css danger color on is-error results. */
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .rs-form-intro { font-size: 12px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .rs-field-label { font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .lair-remote-form-note:not(.is-error) { font-size: 12px; color: var(--sv2-muted); }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .rs-actions { justify-content: flex-end; }
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .sp-desc:not(.is-error) { font-size: 12px; color: var(--sv2-muted); }
+/* Keep app.css failure colors for the connection form. Supply missing danger colors for the address change form in settings. */
+.sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) :is(#remote-connect-card, #remote-hosts) .sp-desc.is-error { color: var(--danger); }
+/* Leave a guidance banner here while startup shows the connection screen. Respect app.css hidden behavior. */
+.sv-page[data-page="remote-connect"] #remote-connect-away { box-sizing: border-box; padding: 12px 16px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); color: var(--sv2-muted); font-size: 12px; line-height: 1.6; }
+/* Use connected device row values for the connected computer card (remote) and local settings (remote-device). */
+.sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row { flex-wrap: wrap; align-items: center; }
+.sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row > .sp-label { flex: 1 1 220px; }
+.sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row > .rs-item-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: none; max-width: 100%; margin-left: auto; }
+.sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card, #remote-device-card) .rs-dev-row .rs-item-side .btn { white-space: nowrap; }
+/* Preserve breaks in connected computer, screen and device section descriptions. Style device counts like names. */
+.sv-page[data-page="remote"] #remote-guest-card :is(#row-guest-host, #row-guest-screen) .cv-desc,
+.sv-page[data-page="remote"] #remote-guest-card .cv-section-desc { white-space: pre-line; }
+.sv-page[data-page="remote"] #remote-guest-card #row-guest-devices > .sp-label > .cv-desc { font-size: 13px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="remote"] #remote-guest-card #row-guest-devices > .lair-setup-side { margin-left: auto; }
+/* Apply section spacing to the web connection group immediately following the connected computer card. Keep badges on one line. */
+.sv-page[data-page="remote"] #remote-guest-card + .lair-web-connection { margin-top: 26px; }
+/* Match internal group spacing in connected computer and web connection cards to page sections (page gap plus 26px). Respect hidden. */
+.sv-page[data-page="remote"] #remote-guest-card:not([hidden]) { display: flex; flex-direction: column; gap: var(--sv2-page-gap); }
+.sv-page[data-page="remote"] .lair-web-connection { gap: var(--sv2-page-gap); }
+.sv-page[data-page="remote"] .lair-web-connection .lair-setup-side .rs-badge { white-space: nowrap; }
+/* At 600px or less stack rows and left-align buttons and badges. Wrap host buttons below icon and name with an icon-width indent like device rows.
+   Use IDs to override app.css .sp-row > .sp-label + :not(.sp-label) auto margins and shared 600px rules. */
+@media (max-width: 600px) {
+  .sv-page[data-page="remote"] #remote-guest-card :is(#row-guest-host, #row-guest-screen, #row-guest-devices) > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; max-width: 100%; }
+  .sv-page[data-page="remote"] #remote-guest-card #row-guest-devices > .sp-label:has(> .cv-desc:empty) { display: none; }
+  .sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row { flex-direction: row; align-items: flex-start; gap: 10px 14px; }
+  .sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row > .sp-label { flex: 1 1 calc(100% - 60px); width: auto; min-width: 0; }
+  .sv-page:is([data-page="remote"], [data-page="remote-device"]) :is(#remote-guest-card .cv-card, #remote-device-card) > .sp-row.rs-dev-row > .rs-item-side { flex: 0 1 auto; align-self: flex-start; justify-content: flex-start; margin-left: 48px; max-width: calc(100% - 48px); }
+  .sv-page[data-page="remote-device"] #row-remote-return > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; max-width: 100%; }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-item { padding: 16px; }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts > .rs-item + p.sp-desc { padding: 0 16px 16px; }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-form-card { margin: 0 16px 16px; padding: 14px; }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-hosts .rs-item-side { flex: 1 1 100%; justify-content: flex-start; margin-left: 46px; max-width: calc(100% - 46px); }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card { padding: 16px; }
+  .sv-page:is([data-page="remote-connect"], [data-page="remote-device"]) #remote-connect-card .rs-actions { justify-content: flex-start; }
+}
+
+/* Backup, restore, diagnostics and device information */
+/* Preserve line breaks in group descriptions and recent status details. */
+.sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-section-desc,
+.sv-page[data-page="data-backup"] #backup-state { white-space: pre-line; }
+/* Reapply app.css danger color to card errors to prevent muted overrides. */
+.sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .lair-inline-error { margin: 0; padding: 14px 20px; border-top: 1px solid var(--sv2-line); color: var(--danger); font-size: 12.5px; }
+/* Increase specificity for diagnostic failures so danger color overrides muted .cv-desc. Keep empty status hidden. */
+.sv-page[data-page="data-about"] .cv-desc.lair-diag-status { margin: 0; white-space: pre-wrap; }
+.sv-page[data-page="data-about"] .cv-desc.lair-diag-status.is-error { color: var(--danger); }
+.sv-page[data-page="data-about"] .cv-desc.lair-diag-status:empty { display: none; }
+/* Use matching danger buttons with transparent backgrounds and danger text and borders. */
+.sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .lair-setup-side .btn-danger { background: transparent; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .lair-setup-side .btn-danger:hover { opacity: 1; background: color-mix(in srgb, var(--danger) 12%, transparent); }
+/* Use 280px inputs with right-aligned wrapping input and button groups. Center labels and inputs vertically. */
+.sv-page[data-page="data-backup"] .lair-setup-side > input.lair-input { flex: none; width: 280px; max-width: 100%; box-sizing: border-box; }
+.sv-page[data-page="data-backup"] .lair-setup-side:has(> input.lair-input) { flex-wrap: wrap; justify-content: flex-end; }
+.sv-page[data-page="data-backup"] .cv-card > .sp-row:has(> .lair-setup-side > input.lair-input) { align-items: center; }
+.sv-page[data-page="data-about"] #row-report .lair-setup-side { flex-wrap: wrap; max-width: 100%; }
+/* Place diagnostic labels above checkboxes that wrap within the row. */
+.sv-page[data-page="data-about"] #row-diag-items { gap: 10px; }
+.sv-page[data-page="data-about"] #diagnostics-options { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="data-about"] #diagnostics-options .lair-diag-option { font-size: 13px; color: var(--sv2-ink); }
+/* Give full text its own bordered box directly below the card between rows. */
+.sv-page[data-page="data-about"] .cv-card > #diagnostics-text { box-sizing: border-box; width: calc(100% - 40px); max-height: 320px; margin: 0 20px 14px; overflow: auto; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); background: var(--sv2-bg); color: var(--sv2-ink); font-family: var(--font-mono); font-size: var(--ux-fs-sm); }
+/* Version and help use the same headed groups as data-about with shared .cv-section spacing. */
+/* Local updates occupy one version card row. settings-v2-about.css supplies dots and progress. Wrap buttons in narrow rows. */
+.sv-page[data-page="about-device"] #upd2-row-state .sp-label { min-width: 0; }
+.sv-page[data-page="about-device"] #upd2-row-state .lair-setup-side { flex-wrap: wrap; }
+/* Preserve multiline guidance and results lost when moving app.css .sp-desc[id$="-avail"] to .cv-desc. */
+.sv-page[data-page="about-device"] :is(#upd2-note, #upd2-result) { white-space: pre-line; overflow-wrap: anywhere; }
+/* At 600px or less stack rows and left-align controls. Use .cv-card > .sp-row to override app.css row styles and the shared 600px rules. */
+@media (max-width: 600px) {
+  .sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row { flex-direction: column; align-items: stretch; }
+  .sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row > .lair-setup-side { align-self: flex-start; flex: none; margin-left: 0; justify-content: flex-start; max-width: 100%; }
+  .sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .sp-row > .toggle { align-self: flex-start; flex: none; margin-left: 0; }
+  .sv-page:is([data-page="data-backup"], [data-page="data-about"], [data-page="about-device"]) .cv-card > .lair-inline-error { padding: 14px 16px; }
+  /* Stretch control groups containing fields to row width to keep input widths consistent. */
+  .sv-page[data-page="data-backup"] .cv-card > .sp-row > .lair-setup-side:has(> input.lair-input) { align-self: stretch; width: 100%; }
+  .sv-page[data-page="data-backup"] .cv-card > .sp-row > .lair-setup-side > input.lair-input { width: 100%; }
+  .sv-page[data-page="data-about"] .cv-card > #diagnostics-text { width: calc(100% - 32px); margin: 0 16px 14px; }
+}
+
+/* Scope shared values to Git settings. Four .git-area sections and .git-host groups wrap rows inside cards. */
+.sv-page[data-page="git"] .cv-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
+.sv-page[data-page="git"] .cv-head-main { flex: 1 1 320px; min-width: 0; }
+.sv-page[data-page="git"] .cv-head-aside { flex: 0 1 260px; max-width: 260px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding-top: 4px; }
+.sv-page[data-page="git"] .cv-head-aside > .btn { margin: 0; }
+.sv-page[data-page="git"] .cv-head-aside p { margin: 0; font-size: 11px; line-height: 1.6; color: var(--sv2-muted); }
+.sv-page[data-page="git"] .git-area + .git-area { margin-top: 10px; }
+.sv-page:is([data-page="git"], [data-page="browser"]) .cv-scope { font-size: 11px; color: var(--sv2-muted); }
+.sv-page[data-page="git"] .cv-card { box-sizing: border-box; padding: 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); overflow: hidden; }
+.sv-page[data-page="git"] .cv-card > * + * { border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="git"] .git-host > * + * { border-top: 1px dashed var(--sv2-line); }
+.sv-page[data-page="git"] .cv-card .sp-row { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 18px 20px; border-radius: 0; background: transparent; }
+.sv-page[data-page="git"] .cv-card .sp-row.sp-stack { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+.sv-page[data-page="git"] .cv-card .sp-row.acct-row { padding: 12px 20px 12px 44px; }
+.sv-page[data-page="git"] .cv-card .sp-row.sp-stack.acct-row { padding-left: 20px; }
+.sv-page[data-page="git"] .cv-card .sp-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.sv-page[data-page="git"] .cv-card .sp-label { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; align-content: flex-start; justify-content: flex-start; gap: 4px 8px; flex: 1 1 260px; min-width: 0; font-size: var(--text-base); color: var(--text-primary); }
+.sv-page[data-page="git"] .cv-card .sp-row.sp-stack > .sp-label { flex: none; }
+.sv-page:is([data-page="git"], [data-page="browser"]) .cv-name { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: var(--ux-fs-md); font-weight: 600; color: var(--sv2-ink); }
+.sv-page:is([data-page="git"], [data-page="browser"]) .cv-chip { display: inline-block; padding: 3px 7px; border-radius: var(--ux-r-row); background: var(--sv2-neutral-bg); color: var(--sv2-neutral-fg); font-size: 10px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.sv-page[data-page="git"] .cv-chip.is-warn { background: var(--sv2-warn-bg); color: var(--sv2-warn-fg); }
+.sv-page:is([data-page="git"], [data-page="browser"]) .cv-desc { flex: 1 0 100%; display: block; font-size: var(--ux-fs-sm); line-height: 1.6; color: var(--sv2-muted); overflow-wrap: anywhere; }
+.sv-page[data-page="git"] .cv-desc code { font-family: var(--font-mono); font-size: 11.5px; }
+.sv-page[data-page="git"] .cv-side { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.sv-page[data-page="git"] .cv-val { font-size: 13px; color: var(--sv2-ink); overflow-wrap: anywhere; }
+.sv-page[data-page="git"] .cv-val.mono { font-family: var(--font-mono); font-size: 12px; }
+.sv-page[data-page="git"] .cv-val.is-empty { color: var(--sv2-warn-fg); }
+.sv-page[data-page="git"] .cv-warn-line { margin: 0; }
+.sv-page[data-page="git"] .cv-card > .cv-warn-line,
+.sv-page[data-page="git"] .git-host > .cv-warn-line { margin: 0 20px 14px; border-top: 0; }
+.sv-page[data-page="git"] .git-edit-line { flex-wrap: wrap; align-items: center; margin-top: 0; }
+.sv-page[data-page="git"] .git-edit-line > .lair-input { flex: 1 1 14rem; max-width: 24rem; }
+.sv-page[data-page="git"] .lair-folder-row > .lair-input.mono { font-family: var(--font-mono); font-size: 12px; }
+.sv-page[data-page="git"] .sv2-notice { margin-top: 0; }
+.sv-page[data-page="git"] .sv2-notice > span { flex: 1; min-width: 0; }
+.sv-page[data-page="git"] .sv2-notice .sv2-link { font-size: 11px; margin-left: 4px; }
+.sv-page[data-page="git"] .btn.sv2-btn[aria-disabled="true"] { opacity: var(--btn-disabled-opacity, 0.5); cursor: not-allowed; }
+/* Connection check results, SSH guidance styled like .acct-row subrows and progress indicators */
+.sv-page[data-page="git"] .sp-row[data-result] .sp-label { gap: 4px 10px; }
+.sv-page[data-page="git"] .sv2-status > svg { flex: none; margin-right: 4px; }
+.sv-page[data-page="git"] .cv-side .sv2-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+@media (max-width: 600px) {
+  .sv-page[data-page="git"] .cv-card .sp-row { flex-direction: column; align-items: stretch; padding: 14px 16px; }
+  .sv-page[data-page="git"] .cv-card .sp-row.acct-row { padding-left: 24px; }
+  /* Use content height when stacked to prevent the description's 260px basis becoming height. */
+  .sv-page[data-page="git"] .cv-card .sp-row > .sp-label { flex: none; }
+  .sv-page[data-page="git"] .cv-side { justify-content: flex-start; }
+  .sv-page[data-page="git"] .cv-head-aside { align-items: flex-start; max-width: none; flex-basis: 100%; }
+}
+
+/* Four equal-height remote connection cards in startup step two use .sp-seg/.se-opt segmented controls. Only the selected card gets .active. */
+.sv-page[data-page="remote"] .rs-route-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; width: 100%; }
+.sv-page[data-page="remote"] .rs-route-opt { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; height: auto; min-height: 100%; padding: 12px 14px; text-align: left; white-space: normal; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-route-opt.active { border-color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-route-opt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; font-weight: 600; }
+.sv-page[data-page="remote"] .rs-route-opt-chip { padding: 0; border: 0; border-radius: 0; font-size: 11px; font-weight: 500; color: var(--sv2-muted); }
+.sv-page[data-page="remote"] .rs-route-opt-chip.is-on { color: var(--sv2-ink); }
+.sv-page[data-page="remote"] .rs-route-opt-desc { font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--sv2-muted); }

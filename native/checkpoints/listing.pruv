@@ -1,0 +1,155 @@
+// List one level. Stop reading large directories before filtering. Sort ordinary directories before truncating.
+// Use numeric, primary-strength collation for the app locale (BCP 47, default root). Build a key per name with path_keys in rank.pruv
+// and compare key bytes. Calling ICU for every comparison is slower on Linux than TS (V8 Intl).
+pub struct DirectoryAsk {
+  path: String, locale: String, workspace: bool, broad: bool, limit: i64, read_ms: i64, stat_ms: i64, batch: i64
+}
+// names is NUL-delimited. values holds types plus size, modification time and readability for workspace folders only.
+pub struct DirectoryReply {
+  code: i64, os: i64, error_name: String, limited: i64, dropped: i64, names: [u8], values: Vec<f64>
+}
+
+// i and j index rows and their keys. Sort directories first, then by key.
+// Break ties by UTF-16 units in mode 0 (workspace), libuv scandir byte order in mode 1 (ordinary Unix readdir), and read order in mode 2 (large directories or Windows).
+fn row_order(items: Vec<DirItem>, rows: Vec<i64>, keys: [u8], ends: Vec<i64>, mode: i64, i: i64, j: i64) -> i64 {
+  if i < 0 || j < 0 || i >= len(rows) || j >= len(rows) { return 0; }
+  let x: i64 = vec_get::<i64>(rows,i);
+  let y: i64 = vec_get::<i64>(rows,j);
+  if x < 0 || y < 0 || x >= len(items) || y >= len(items) { return 0; }
+  let a: ref DirItem = vec_get::<DirItem>(items,x);
+  let b: ref DirItem = vec_get::<DirItem>(items,y);
+  if a.kind == 2 && b.kind != 2 { return -1; }
+  if a.kind != 2 && b.kind == 2 { return 1; }
+  let order: i64 = key_order(keys,ends,i,j);
+  if order != 0 || mode == 2 { return order; }
+  if mode == 0 { return entry_u16_order(a,b); }
+  return item_order(a,b);
+}
+
+// Return rows sorted by directory first and app locale key second, or None for invalid names.
+fn sort_rows(items: Vec<DirItem>, rows: Vec<i64>, locale: str, mode: i64) -> Option<Vec<i64>> ! alloc {
+  let mut names: [u8] = no_bytes();
+  for r in 0..len(rows) {
+    let at: i64 = vec_get::<i64>(rows,r);
+    if at < 0 || at >= len(items) { return None; }
+    let it: ref DirItem = vec_get::<DirItem>(items,at);
+    let label: ref str = it.name;
+    if !append(inout names,str_bytes(label),true) { return None; }
+  }
+  let Some(text) = str_from_utf8_view(names) else { return None; };
+  let mut workers: i64 = 1;
+  if len(rows) >= KEY_SPLIT { workers = KEY_WORKERS; }
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let keys: [u8] = path_keys(locale,text,true,true,workers,inout ends);
+  if len(ends) != len(rows) { return None; }
+  let mut order: Vec<i64> = vec_with_capacity::<i64>(usize(len(rows)));
+  for i in 0..len(rows) invariant len(order) == i { order = vec_push::<i64>(move order,i); }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 { return row_order(items,rows,keys,ends,mode,a,b); });
+  let mut sorted: Vec<i64> = vec_with_capacity::<i64>(usize(len(order)));
+  for i in 0..len(order) invariant len(sorted) == i {
+    let at: i64 = vec_get::<i64>(order,i);
+    if at < 0 || at >= len(rows) { return None; }
+    sorted = vec_push::<i64>(move sorted,vec_get::<i64>(rows,at));
+  }
+  return Some(move sorted);
+}
+
+fn directory_rows(flag: Stop, ask: DirectoryAsk, inout out: DirectoryReply) -> i64 ! fs, alloc {
+  if ask.limit < 0 || ask.limit >= MAX_LEN { return BAD; }
+  let mut err: i64 = 0;
+  let mut limited: i64 = 0;
+  let mut items: Vec<DirItem> = vec_new::<DirItem>();
+  if ask.broad {
+    items = readdir_bounded(ask.path,ask.limit+1,ask.read_ms,flag,inout limited,inout err);
+  } else {
+    items = readdir_cancel(ask.path,flag,inout err);
+  }
+  if err != 0 {
+    if cancelled(flag) { return STOP; }
+    let os: i64 = last_os_error();
+    out.os = os;
+    out.error_name = os_error_name(is_windows(),os,err);
+    return BAD;
+  }
+  return order_directory(items,flag,ask,limited,inout out);
+}
+
+fn order_directory(items: Vec<DirItem>, flag: Stop, ask: DirectoryAsk, reason: i64, inout out: DirectoryReply) -> i64 ! fs, alloc {
+  if ask.limit < 0 || ask.stat_ms < 0 || ask.stat_ms > 86400000 || ask.batch <= 0 { return BAD; }
+  let mut limited: i64 = reason;
+  let mut err: i64 = 0;
+  let mut rows: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(items) {
+    if cancelled(flag) { return STOP; }
+    let it: ref DirItem = vec_get::<DirItem>(items,i);
+    if it.kind != 1 && it.kind != 2 && (ask.workspace || it.kind != 3) { continue; }
+    let name: ref str = it.name;
+    if ask.workspace {
+      if name.starts_with(".") { continue; }
+    } else if string_eq(name,".git") { continue; }
+    if len(rows) >= MAX_LEN { return BAD; }
+    rows = vec_push::<i64>(move rows,i);
+  }
+  let mode: i64 = if ask.workspace { 0 } else if !ask.broad && !is_windows() { 1 } else { 2 };
+  let Some(sorted) = sort_rows(items,rows,ask.locale,mode) else { return BAD; };
+  rows = move sorted;
+  if len(rows) > ask.limit {
+    out.dropped = len(rows)-ask.limit;
+    if ask.workspace || limited == 0 { limited = 1; }
+  }
+  let start: i64 = monotonic_ns();
+  let Some(prefix) = child_path(ask.path,is_windows(),"") else { return BAD; };
+  let head: ref str = prefix;
+  let mut infos: Vec<Info> = vec_new::<Info>();
+  let mut base: i64 = 0;
+  for i in 0..len(rows) {
+    if i >= ask.limit { break; }
+    if cancelled(flag) { return STOP; }
+    let at: i64 = vec_get::<i64>(rows,i);
+    if at < 0 || at >= len(items) { return BAD; }
+    let it: ref DirItem = vec_get::<DirItem>(items,at);
+    let name: ref str = it.name;
+    if len(out.values) >= MAX_LEN-4 { return BAD; }
+    if ask.workspace {
+      if i % ask.batch == 0 {
+        if monotonic_ns()-start > ask.stat_ms*1000000 { limited = 2; break; }
+        base = i;
+        let mut end: i64 = len(rows);
+        if end > ask.limit { end = ask.limit; }
+        if end-i > ask.batch { end = i+ask.batch; }
+        let mut paths: [u8] = no_bytes();
+        for j in i..end {
+          let k: i64 = vec_get::<i64>(rows,j);
+          if k < 0 || k >= len(items) { return BAD; }
+          let row: ref DirItem = vec_get::<DirItem>(items,k);
+          let label: ref str = row.name;
+          if !append(inout paths,str_bytes(head),false) { return BAD; }
+          if !append(inout paths,str_bytes(label),true) { return BAD; }
+        }
+        infos = lstat_many(paths,READ_WORKERS,flag,inout err);
+        if err != 0 { if cancelled(flag) { return STOP; } return BAD; }
+      }
+      if base < 0 || base > i || i-base >= len(infos) { return BAD; }
+      let info: ref Info = vec_get::<Info>(infos,i-base);
+      if info.kind != it.kind { continue; }
+      if len(head) > MAX_LEN-len(name) { return BAD; }
+      let path: String = string_push_str(string_from(head),name);
+      let readable: bool = path_access(path,4,inout err);
+      out.values = vec_push::<f64>(move out.values,f64(info.size));
+      out.values = vec_push::<f64>(move out.values,info.mtime_ms);
+      out.values = vec_push::<f64>(move out.values,if readable { 1.0 } else { 0.0 });
+    }
+    out.values = vec_push::<f64>(move out.values,f64(it.kind));
+    if !append(inout out.names,str_bytes(name),true) { return BAD; }
+  }
+  out.limited = limited;
+  return 0;
+}
+
+pub fn directory_list(flag: Stop, ask: DirectoryAsk) -> DirectoryReply ! fs, alloc {
+  let mut out: DirectoryReply = DirectoryReply { code: 0, os: 0, error_name: string_new(), limited: 0,
+    dropped: 0, names: no_bytes(), values: vec_new::<f64>() };
+  let code: i64 = directory_rows(flag,ask,inout out);
+  out.code = code;
+  return move out;
+}

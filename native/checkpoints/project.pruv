@@ -1,0 +1,326 @@
+trusted rust fn project_now_ns() -> i64 ! fs ensures true = "::pruv_host::now_ns";
+trusted rust fn project_dirname(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn copy_exclusive(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::copy_exclusive";
+pub struct ProjectAsk {
+  kind: String, folder: String, path: String, to: String, dir: bool, blocked: bool, platform: i64
+}
+pub struct ProjectReply {
+  status: String, rel: String, abs: String, parent_real: String,
+  dev: f64, ino: f64, until: i64, os: i64, error_name: String,
+  destination: String, to: String, direct: bool, size: i64
+}
+
+fn project_reply(status: str) -> ProjectReply ! alloc {
+  return ProjectReply { status: string_from(status), rel: string_new(), abs: string_new(),
+    parent_real: string_new(), dev: 0.0, ino: 0.0, until: 0, os: 0, error_name: string_new(),
+    destination: string_new(), to: string_new(), direct: false, size: 0 };
+}
+
+fn project_error(op: str, path: str, err: i64, os: i64) -> ProjectReply ! alloc {
+  let mut out: ProjectReply = project_reply(op);
+  out.abs = string_from(path);
+  out.os = os;
+  out.error_name = os_error_name(is_windows(),os,err);
+  return move out;
+}
+
+// Reject children whose relative path starts with '..', including ..foo.
+fn project_inside(folder: str, parent: str, win: bool) -> bool ! alloc {
+  if win {
+    let lower_folder: String = folder.to_lowercase();
+    let lower_parent: String = parent.to_lowercase();
+    let a: ref str = lower_folder;
+    let b: ref str = lower_parent;
+    return project_child(a,b,true);
+  }
+  return project_child(folder,parent,false);
+}
+
+fn project_child(a: str, b: str, win: bool) -> bool {
+  if !within_key(a,b,true,0) && !(win && within_key(a,b,true,2)) { return false; }
+  let mut start: i64 = len(a);
+  if start < len(b) && path_sep(b[start],win) { start = start+1; }
+  return !path_view(b,start,len(b)).starts_with("..");
+}
+
+// end is -1 for a path error or -2 for a name error. leaf marks the start of the final name.
+struct ProjectParts { end: i64, leaf: i64, stops: Vec<i64> }
+
+fn project_parts(path: str, write: bool, collect: bool) -> ProjectParts ! alloc {
+  let mut end: i64 = len(path);
+  while end > 0 && path[end-1] == 47
+    invariant 0 <= end && end <= len(path)
+    decreases end { end = end-1; }
+  let rel: ref str = path_view(path,0,end);
+  if (write && end == 0) || end > 12288 {
+    return ProjectParts { end: -1, leaf: 0, stops: vec_new::<i64>() };
+  }
+  // An invalid later name prevents creation of earlier directories too.
+  let mut parts: Vec<i64> = vec_new::<i64>();
+  let mut units: i64 = 0;
+  let mut base: i64 = 0;
+  let mut start: i64 = 0;
+  let mut bad: bool = false;
+  // Avoid rereading components. 1 means ".", 2 means "..", and 3–5 mean ".g", ".gi" and ".git".
+  let mut prefix: i64 = 0;
+  for i in 0..len(rel)+1 {
+    let c: i64 = if i < len(rel) { rel[i] } else { 47 };
+    if c != 47 {
+      if units > 4096 { break; }
+      if c >= 240 { units = units+2; } else if c < 128 || c >= 192 { units = units+1; }
+      if c == 0 || c == 92 { bad = true; }
+      if i == start {
+        prefix = if c == 46 { 1 } else { 0 };
+      } else if prefix != 0 {
+        if prefix == 1 && c == 46 { prefix = 2; }
+        else if prefix == 1 && (c == 103 || c == 71) { prefix = 3; }
+        else if prefix == 3 && (c == 105 || c == 73) { prefix = 4; }
+        else if prefix == 4 && (c == 116 || c == 84) { prefix = 5; }
+        else { prefix = 0; }
+      }
+      continue;
+    }
+    if len(rel) == 0 { break; }
+    if i == start || prefix == 1 || prefix == 2 || ((write || start == 0) && prefix == 5)
+      || (write && (base > 4097 || units > base+255)) { bad = true; }
+    if units > 4096 { break; }
+    if len(parts) >= MAX_LEN { return ProjectParts { end: -1, leaf: 0, stops: move parts }; }
+    if i < len(rel) { units = units+1; }
+    base = units;
+    if collect { parts = vec_push::<i64>(move parts,i); }
+    if i < len(rel) { start = i+1; }
+  }
+  if units > 4096 { end = -1; }
+  else if bad { end = -2; }
+  return ProjectParts { end: end, leaf: start, stops: move parts };
+}
+
+fn project_parent(folder: str, abs: str, win: bool) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let parent: String = if string_eq(abs,folder) { string_from(folder) } else { project_dirname(win,abs) };
+  let real: String = realpath(parent,inout err);
+  return err == 0 && project_inside(folder,real,win);
+}
+
+// Check the new name only after validating both the source parent and final component.
+fn project_rename(rel: str, leaf: i64, abs: str, to: str, dir: bool, win: bool) -> ProjectReply ! fs, alloc {
+  let dest: ProjectParts = project_parts(to,true,false);
+  if dest.end == -1 { return project_reply("pathInvalid"); }
+  if dest.end < 0 { return project_reply("nameInvalid"); }
+  if !string_eq(path_view(rel,0,leaf),path_view(to,0,dest.leaf)) { return project_reply("renameSameFolder"); }
+  let name: ref str = path_view(to,dest.leaf,dest.end);
+  if string_eq(name,path_view(rel,leaf,len(rel))) { return project_reply("nameUnchanged"); }
+  let dest_parent: String = project_dirname(win,abs);
+  let destination: String = join(win,dest_parent,name);
+  let mut err: i64 = 0;
+  let mut out: ProjectReply = project_reply("ok");
+  out.direct = dir;
+  if let Some(_) = lstat(destination,inout err) {
+    let new_lower: String = name.to_lowercase();
+    let old_lower: String = path_view(rel,leaf,len(rel)).to_lowercase();
+    if !string_eq(new_lower,old_lower) { return project_reply("nameExists"); }
+    let a: String = realpath(destination,inout err);
+    if err != 0 { return project_reply("nameExists"); }
+    let b: String = realpath(abs,inout err);
+    if err != 0 || !string_eq(a,b) { return project_reply("nameExists"); }
+    out.direct = true;
+  }
+  out.rel = string_from(rel);
+  out.abs = string_from(abs);
+  out.destination = move destination;
+  out.to = string_from(path_view(to,0,dest.end));
+  return move out;
+}
+
+fn project_path(ask: ProjectAsk) -> ProjectReply ! fs, alloc {
+  let win: bool = ask.platform == 2;
+  let mut err: i64 = 0;
+  // The preview uses an absolute path from the listing. Report link and size issues before checking the parent.
+  if string_eq(ask.kind,"preview") {
+    let Some(info) = lstat(ask.path,inout err) else { return project_reply("skip"); };
+    if info.kind == 3 { return project_reply("link"); }
+    if info.kind != 1 { return project_reply("skip"); }
+    if info.size > 1048576 { return project_reply("tooLarge"); }
+    if !project_parent(ask.folder,ask.path,win) { return project_reply("skip"); }
+    return project_reply("ok");
+  }
+  let create: bool = string_eq(ask.kind,"create");
+  let renaming: bool = string_eq(ask.kind,"rename");
+  let applying: bool = string_eq(ask.kind,"apply");
+  let write: bool = create || renaming || applying || string_eq(ask.kind,"trash");
+  let parsed: ProjectParts = project_parts(ask.path,write,write);
+  if parsed.end < 0 {
+    if !write { return project_reply("pathUnverifiable"); }
+    if parsed.end == -1 { return project_reply("pathInvalid"); }
+    return project_reply("nameInvalid");
+  }
+  let rel: ref str = path_view(ask.path,0,parsed.end);
+  let mut out: ProjectReply = project_reply("ok");
+  if !write {
+    if ask.blocked { return project_reply("blocked"); }
+    let edit: bool = string_eq(ask.kind,"write-text");
+    let reading: bool = string_eq(ask.kind,"read-text");
+    let list: bool = string_eq(ask.kind,"list-dir");
+    let abs: String = if parsed.end == 0 { string_from(ask.folder) } else { join(win,ask.folder,rel) };
+    if ((edit || reading) && parsed.end == 0) || !project_parent(ask.folder,abs,win) {
+      if edit { return project_reply("outsideEdit"); }
+      return project_reply("outsideOpen");
+    }
+    if edit || reading || (list && parsed.end > 0) {
+      let Some(info) = lstat(abs,inout err) else {
+        if list { return project_reply("folderMoved"); }
+        if edit { return project_reply("notRegularNoEdit"); }
+        return project_reply("fileMoved");
+      };
+      if list && info.kind != 2 { return project_reply("folderMoved"); }
+      if edit && info.kind != 1 { return project_reply("notRegularNoEdit"); }
+      if reading {
+        if info.kind == 3 { out.status = string_from("link"); }
+        else if info.kind != 1 { return project_reply("notRegularFile"); }
+        out.size = info.size;
+      }
+    }
+    out.rel = string_from(rel);
+    out.abs = move abs;
+    return move out;
+  }
+  let mut current: String = string_from(ask.folder);
+  if !renaming { out.rel = string_from(rel); }
+  let mut start: i64 = 0;
+  for i in 0..len(parsed.stops) {
+    let last: bool = i == len(parsed.stops)-1;
+    let stop: i64 = vec_get::<i64>(parsed.stops,i);
+    if stop < start || stop > len(rel) { return project_reply("pathInvalid"); }
+    let next: String = join(win,current,path_view(rel,start,stop));
+    start = stop+1;
+    if !last || create {
+      if let Some(info) = lstat(next,inout err) {
+        if last { return project_reply("nameExists"); }
+        if info.kind != 2 {
+          if create { return project_reply("linkParentNoCreate"); }
+          return project_reply("linkParentNoManage");
+        }
+        current = move next;
+        continue;
+      }
+      if !create { return project_reply("fileMoved"); }
+    }
+    let real: String = realpath(current,inout err);
+    if err != 0 || !project_inside(ask.folder,real,win) {
+      if create { return project_reply("outsideCreate"); }
+      return project_reply("outsideManage");
+    }
+    if !create {
+      let Some(info) = lstat(next,inout err) else { return project_reply("fileMoved"); };
+      if renaming {
+        if info.kind == 3 { return project_reply("linkNoRename"); }
+        return project_rename(rel,parsed.leaf,next,ask.to,info.kind == 2,win);
+      }
+      if applying {
+        if info.kind != 1 { out.status = string_from("notFile"); }
+        out.size = info.size;
+        out.abs = move next;
+        return move out;
+      }
+      let parent: String = realpath(current,inout err);
+      if err != 0 { return project_error("realpath",current,err,last_os_error()); }
+      out.parent_real = move parent;
+      out.abs = move next;
+      out.dev = f64(info.dev_hi)*4294967296.0+f64(info.dev_lo);
+      out.ino = f64(info.ino_hi)*4294967296.0+f64(info.ino_lo);
+      out.until = project_now_ns()/1000000+3000;
+      return move out;
+    }
+    // Create files exclusively with mode 0666 subject to umask, like Node's wx.
+    if last && !ask.dir {
+      if let Some(file) = create_new_mode(next,438,inout err) {
+        close_write(move file,inout err);
+        if err == 0 { return move out; }
+      }
+      let os: i64 = last_os_error();
+      if err == 4 { return project_reply("nameExists"); }
+      return project_error("open",next,err,os);
+    }
+    mkdir_mode(next,false,511,inout err);
+    if err != 0 {
+      let os: i64 = last_os_error();
+      let failure: i64 = err;
+      if err == 4 {
+        if last { return project_reply("nameExists"); }
+        if let Some(again) = lstat(next,inout err) {
+          if again.kind == 2 { current = move next; continue; }
+        }
+      }
+      return project_error("mkdir",next,failure,os);
+    }
+    current = move next;
+  }
+  return move out;
+}
+
+pub struct ExistingAsk { folder: String, paths: Vec<String>, platform: i64 }
+pub struct ExistingReply { paths: Vec<String> }
+
+pub fn project_existing(flag: Stop, ask: ExistingAsk) -> ExistingReply ! fs, alloc {
+  let win: bool = ask.platform == 2;
+  let mut found: Vec<String> = vec_new::<String>();
+  for i in 0..len(ask.paths) {
+    if cancelled(flag) { break; }
+    let path: ref str = vec_get::<String>(ask.paths,i);
+    let parsed: ProjectParts = project_parts(path,false,false);
+    if parsed.end <= 0 { continue; }
+    let rel: ref str = path_view(path,0,parsed.end);
+    let abs: String = join(win,ask.folder,rel);
+    if !project_parent(ask.folder,abs,win) { continue; }
+    let mut err: i64 = 0;
+    let Some(info) = lstat(abs,inout err) else { continue; };
+    if info.kind != 1 { continue; }
+    if len(found) >= MAX_LEN { break; }
+    found = vec_push::<String>(move found,string_from(rel));
+  }
+  return ExistingReply { paths: move found };
+}
+
+pub fn project_request(flag: Stop, ask: ProjectAsk) -> ProjectReply ! fs, alloc {
+  if cancelled(flag) { return project_reply("cancelled"); }
+  return project_path(ask);
+}
+
+// Copy approved entries into the new worktree. Recheck source links and size. Only count existing destinations.
+// After creating parents, check for new links in the path. Cache source component link status within this call.
+pub struct IncludeAsk { source: String, dir: String, paths: Vec<String>, sizes: Vec<i64>, platform: i64 }
+pub struct IncludeCount { copied: i64, existing: i64, skipped: i64, cancelled: bool }
+
+pub fn copy_included(flag: Stop, ask: IncludeAsk) -> IncludeCount ! fs, alloc {
+  let win: bool = ask.platform == 2;
+  let mut copied: i64 = 0;
+  let mut existing: i64 = 0;
+  let mut skipped: i64 = 0;
+  let mut seen: HashMap<String, bool> = map_new::<String, bool>();
+  for i in 0..len(ask.paths)
+    invariant 0 <= copied && 0 <= existing && 0 <= skipped && copied+existing+skipped <= i
+  {
+    if cancelled(flag) { return IncludeCount { copied: copied, existing: existing, skipped: skipped, cancelled: true }; }
+    let rel: ref str = vec_get::<String>(ask.paths,i);
+    let from: String = join(win,ask.source,rel);
+    let to: String = join(win,ask.dir,rel);
+    let mut err: i64 = 0;
+    if path_pieces(from,ask.source,ask.platform,inout seen) != 0 { skipped = skipped+1; continue; }
+    let Some(info) = lstat(from,inout err) else { skipped = skipped+1; continue; };
+    if info.kind != 1 || i >= len(ask.sizes) || info.size != vec_get::<i64>(ask.sizes,i) { skipped = skipped+1; continue; }
+    if let Some(_) = lstat(to,inout err) { existing = existing+1; continue; }
+    err = 0;
+    let parent: String = project_dirname(win,to);
+    mkdir_mode(parent,true,511,inout err);
+    if err == 4 { existing = existing+1; continue; }
+    if err != 0 { skipped = skipped+1; continue; }
+    let mut fresh: HashMap<String, bool> = map_new::<String, bool>();
+    if path_pieces(parent,ask.dir,ask.platform,inout fresh) != 0 { skipped = skipped+1; continue; }
+    copy_exclusive(from,to,inout err);
+    if err == 0 { copied = copied+1; }
+    else if err == 4 { existing = existing+1; }
+    else { skipped = skipped+1; }
+  }
+  return IncludeCount { copied: copied, existing: existing, skipped: skipped, cancelled: false };
+}

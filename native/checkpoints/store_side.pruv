@@ -1,0 +1,269 @@
+// Three SQLite databases outside the store cover data locking (lock.sqlite), receipts (receipts.sqlite) and a copy of another browser's database.
+// All use SessionDb. opened.code is 0 for success, 2 for a SQLite error (number in value), 3 for open failure, 4 for incompatible format and 5 for a busy connection.
+
+// Read the first column of the first row. Return an empty string if the row is missing or the value is not text.
+fn sd_word(db: SqConn, sql: str) -> StoreResult ! fs, alloc {
+  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut word: String = string_new();
+  for once in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    if let Some(cell) = sq_text(row,0) { word = string_from(cell); }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  return StoreResult { code: 0, value: 0, message: move word, missing: false };
+}
+
+// Keep the connection on success and close it on failure.
+fn sd_hold(take db: SqConn, take answer: StoreResult, version: i64) -> SessionDb ! fs, alloc {
+  if answer.code == 0 { return SessionDb { db: Some::<SqConn>(move db), version: version, opened: move answer, book: rb_empty(), kept: dk_none() }; }
+  let closed: bool = sq_close(move db);
+  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none() };
+}
+
+fn sd_unopened() -> SessionDb ! alloc {
+  let mut answer: StoreResult = st_failure(14);
+  answer.code = 3;
+  return SessionDb { db: None::<SqConn>, version: 0, opened: move answer, book: rb_empty(), kept: dk_none() };
+}
+
+// ── Data lock ──
+
+fn sd_lock(db: SqConn) -> StoreResult ! fs, alloc {
+  let quick: StoreResult = st_apply(db,"PRAGMA busy_timeout=0");
+  if quick.code != 0 { return move quick; }
+  let mut mode: StoreResult = sd_word(db,"PRAGMA journal_mode=DELETE");
+  if mode.code != 0 { return move mode; }
+  if mode.message != "delete" { mode.code = 4; return move mode; }
+  return st_apply(db,"BEGIN EXCLUSIVE");
+}
+
+// Return with an exclusive transaction open. Other instances receive 5 while this connection lives.
+pub fn sd_lock_open(path: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else { return sd_unopened(); };
+  let mut answer: StoreResult = sd_lock(db);
+  if answer.code == 2 && answer.value == 5 { answer.code = 5; }
+  return sd_hold(move db,move answer,0);
+}
+
+pub fn sd_lock_release(take s: SessionDb) -> bool ! fs, alloc {
+  let slot: Option<SqConn> = move s.db;
+  match slot {
+    Some(db) => { let ended: i64 = sq_exec(db,"ROLLBACK"); return sq_close(move db); }
+    None => { return true; }
+  }
+}
+
+// ── Receipt ledger ──
+
+// Store the ledger creation time in version. Mark rows left running by the previous process as interrupted because their outcome is unknown.
+pub fn sd_receipt_open(path: str, now: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else { return sd_unopened(); };
+  let mut answer: StoreResult = st_apply(db,"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS receipts (device_id TEXT NOT NULL, request_id TEXT NOT NULL, hash TEXT NOT NULL, state TEXT NOT NULL, result TEXT, at INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (device_id, request_id)); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  sn_step(db,inout answer,"INSERT OR IGNORE INTO meta (key, value) VALUES ('since', ?1)",now,1,0);
+  sn_step(db,inout answer,"UPDATE receipts SET state = 'interrupted' WHERE state = 'processing'",now,0,0);
+  if answer.code != 0 { return sd_hold(move db,move answer,0); }
+  let since: StoreResult = st_scalar(db,"SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'since'",false);
+  let at: i64 = since.value;
+  return sd_hold(move db,move since,at);
+}
+
+pub fn sd_receipt_since(inout s: SessionDb) -> i64 ! fs { return s.version; }
+
+// Return the comparison value, status and result (empty if absent). A missing record returns no fields.
+pub fn sd_receipt_get(inout s: SessionDb, device: str, request: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT hash, CASE WHEN state IN ('done','processing') THEN state ELSE 'interrupted' END, CASE state WHEN 'done' THEN coalesce(result,'') ELSE '' END FROM receipts WHERE device_id = ?1 AND request_id = ?2",3,2,device,request,-1,0);
+}
+
+fn sd_write(db: SqConn, args: Vec<String>, n: i64, sql: str) -> StoreResult ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let err: i64 = sw_run(db,args,0,n,sql,false,inout out);
+  if err != 0 { return st_db_failure(db,err); }
+  return st_status(0,out.value);
+}
+
+// Arguments are device, request id, comparison value and timestamp.
+pub fn sd_receipt_begin(inout s: SessionDb, args: Vec<String>) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return sd_write(db,args,4,"INSERT OR IGNORE INTO receipts (device_id, request_id, hash, state, result, at, size) VALUES (?1, ?2, ?3, 'processing', NULL, CAST(?4 AS INTEGER), length(CAST(?2 AS BLOB)) + length(?3))");
+}
+
+// Arguments are device, request id, result (empty for done without a saved result) and size.
+pub fn sd_receipt_finish(inout s: SessionDb, args: Vec<String>) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return sd_write(db,args,4,"UPDATE receipts SET state = 'done', result = nullif(?3,''), size = CAST(?4 AS INTEGER) WHERE device_id = ?1 AND request_id = ?2");
+}
+
+// Delete rows older than 24 hours, then prune oldest first to stay within 10,000 rows and 16 MB. Keep running rows.
+// In the same transaction, set droppedBefore to the latest timestamp among rows removed for capacity within the last 24 hours.
+// Arguments are ["device", now].
+pub fn sd_receipt_trim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_apply(db,"BEGIN IMMEDIATE");
+  if out.code != 0 { return move out; }
+  sn_step(db,inout out,"DELETE FROM receipts WHERE device_id = ?1->>0 AND state != 'processing' AND at < (?1->>1) - 86400000",args,1,0);
+  sn_step(db,inout out,"SELECT CASE WHEN count(*) > 10000 OR coalesce(sum(size),0) > 16777216 THEN 'over' ELSE '' END FROM receipts WHERE device_id = ?1->>0",args,1,1);
+  if out.code == 0 && out.message == "over" {
+    sn_step(db,inout out,"WITH total AS (SELECT count(*) n, coalesce(sum(size),0) b FROM receipts WHERE device_id = ?1->>0), old AS (SELECT at, row_number() OVER w - 1 n, sum(size) OVER w - size b FROM receipts WHERE device_id = ?1->>0 AND state != 'processing' WINDOW w AS (ORDER BY at, request_id ROWS UNBOUNDED PRECEDING)) INSERT OR REPLACE INTO meta (key, value) SELECT 'droppedBefore', CAST(max(old.at) AS TEXT) FROM old, total WHERE (total.n - old.n > 10000 OR total.b - old.b > 16777216) AND (?1->>1) - old.at <= 86400000 HAVING max(old.at) > coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'droppedBefore'),0)",args,1,0);
+    sn_step(db,inout out,"WITH total AS (SELECT count(*) n, coalesce(sum(size),0) b FROM receipts WHERE device_id = ?1->>0), old AS (SELECT rowid r, row_number() OVER w - 1 n, sum(size) OVER w - size b FROM receipts WHERE device_id = ?1->>0 AND state != 'processing' WINDOW w AS (ORDER BY at, request_id ROWS UNBOUNDED PRECEDING)) DELETE FROM receipts WHERE rowid IN (SELECT old.r FROM old, total WHERE total.n - old.n > 10000 OR total.b - old.b > 16777216)",args,1,0);
+  }
+  return sn_finish(db,move out,true);
+}
+
+// Latest timestamp among records dropped for capacity, or 0 if none.
+pub fn sd_receipt_dropped(inout s: SessionDb) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return st_scalar(db,"SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'droppedBefore'",true);
+}
+
+// ── Copy of another browser's database ──
+
+// Open with write access for WAL replay. Close unless the check returns ok.
+pub fn sd_copy_open(path: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(path) else { return sd_unopened(); };
+  let mut answer: StoreResult = sd_word(db,"PRAGMA quick_check(1)");
+  if answer.code == 0 && answer.message != "ok" { answer.code = 4; }
+  return sd_hold(move db,move answer,0);
+}
+
+// The last field of a batch gives the starting rowid for the next batch. value holds that id or -1 at the end.
+// Replace malformed text fields with empty strings to preserve the rest of each row.
+fn sd_page(db: SqConn, sql: str, width: i64, argc: i64, after: i64, now: f64, unit: i64) -> Sl_Rows ! fs, alloc
+  requires 1 <= width && width <= 12
+{
+  let Some(q) = sq_prepare(db,sql) else { return sl_empty(st_db_failure(db,1)); };
+  let mut bound: bool = sq_bind_int(inout q,1,after);
+  if bound && argc >= 2 { bound = sq_bind_real(inout q,2,now); }
+  if bound && argc >= 3 { bound = sq_bind_int(inout q,3,unit); }
+  if !bound { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); }
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut last: i64 = -1;
+  for n in 0..500 {
+    let Some(row) = sq_next(inout rows,inout err) else { last = -1; break; };
+    for col in 0..width {
+      if len(cells) >= 2147483644 { err = 18; break; }
+      if let Some(cell) = sq_text(row,col) { cells = vec_push::<String>(move cells,string_from(cell)); }
+      else { cells = vec_push::<String>(move cells,string_new()); }
+    }
+    if let Some(id) = sq_int(row,width) { last = id; } else { err = 20; }
+    sq_release(move row);
+    if err != 0 { break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  return Sl_Rows { code: 0, value: last, message: string_new(), cells: move cells };
+}
+
+fn sd_has(names: HashSet<String>, name: str, inout ok: bool) -> () { if !set_contains::<String>(names,name) { ok = false; } }
+
+// Use the column name if present or the default expression otherwise.
+fn sd_optional(take sql: String, names: HashSet<String>, name: str, fallback: str) -> String ! alloc {
+  if set_contains::<String>(names,name) { return sn_add(move sql,name); }
+  return sn_add(move sql,fallback);
+}
+
+fn sd_unsupported() -> Sl_Rows ! alloc { return sl_empty(st_status(4,0)); }
+
+// Password rows contain the exclusion reason (empty if none), URL, username and encrypted password in hex. Omit rows marked never save.
+pub fn sd_copy_logins(inout s: SessionDb, after: i64) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut names: HashSet<String> = set_new::<String>();
+  let err: i64 = st_columns(db,"logins",inout names);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  let mut ok: bool = true;
+  sd_has(names,"origin_url",inout ok);
+  sd_has(names,"username_value",inout ok);
+  sd_has(names,"password_value",inout ok);
+  sd_has(names,"blacklisted_by_user",inout ok);
+  if !ok { return sd_unsupported(); }
+  let mut sql: String = string_from("SELECT CASE WHEN typeof(scheme) IN ('integer','real') AND scheme = 4 OR typeof(fed) = 'text' AND fed <> '' OR typeof(pw) NOT IN ('blob','text') OR length(CAST(pw AS BLOB)) = 0 THEN 'no-password' WHEN url = '' THEN 'unsupported-origin' ELSE '' END, url, CASE typeof(user) WHEN 'text' THEN user ELSE '' END, hex(pw), id FROM (SELECT rowid id, CASE WHEN typeof(origin_url) = 'text' AND origin_url <> '' THEN origin_url WHEN typeof(");
+  let realm: String = sd_optional(string_new(),names,"signon_realm","''");
+  sql = sn_add(move sql,realm);
+  sql = sn_add(move sql,") = 'text' THEN ");
+  sql = sn_add(move sql,realm);
+  sql = sn_add(move sql," ELSE '' END url, username_value user, password_value pw, ");
+  sql = sd_optional(move sql,names,"scheme","0");
+  sql = sn_add(move sql," scheme, ");
+  sql = sd_optional(move sql,names,"federation_url","''");
+  sql = sn_add(move sql," fed FROM logins WHERE rowid > ?1 AND NOT (typeof(blacklisted_by_user) IN ('integer','real') AND blacklisted_by_user = 1)) ORDER BY id LIMIT 500");
+  return sd_page(db,sql,4,1,after,0.0,0);
+}
+
+// The 12 cookie fields are exclusion reason, name, hex value, encrypted hex value (only for an empty value), host prefix on decrypted data (format 24 onward),
+// path, address, domain (only with a leading dot), secure, httpOnly, sameSite and expiration (seconds or empty). Omit expired rows.
+fn sd_cookie_version(db: SqConn) -> i64 ! fs, alloc {
+  let found: StoreResult = st_scalar(db,"SELECT CASE typeof(value) WHEN 'null' THEN 0 WHEN 'blob' THEN 0 ELSE CAST(value AS INTEGER) END FROM meta WHERE key = 'version'",true);
+  if found.code != 0 { return 0; }
+  return found.value;
+}
+
+pub fn sd_copy_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut names: HashSet<String> = set_new::<String>();
+  let err: i64 = st_columns(db,"cookies",inout names);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  let mut ok: bool = true;
+  sd_has(names,"host_key",inout ok);
+  sd_has(names,"name",inout ok);
+  sd_has(names,"value",inout ok);
+  sd_has(names,"encrypted_value",inout ok);
+  sd_has(names,"path",inout ok);
+  sd_has(names,"expires_utc",inout ok);
+  sd_has(names,"is_secure",inout ok);
+  sd_has(names,"is_httponly",inout ok);
+  sd_has(names,"samesite",inout ok);
+  if !ok { return sd_unsupported(); }
+  let mut sql: String = string_from("SELECT CASE WHEN top <> '' THEN 'partitioned' WHEN ltrim(host,'.') = '' THEN 'rejected' ELSE '' END, name, CASE WHEN open THEN hex(value) ELSE '' END, CASE WHEN open OR typeof(locked) NOT IN ('blob','text') THEN '' ELSE hex(locked) END, CASE WHEN ?3 >= 24 THEN host ELSE '' END, path, CASE WHEN secure OR scheme = 2 THEN 'https://' ELSE 'http://' END || ltrim(host,'.') || path, CASE WHEN substr(host,1,1) = '.' THEN host ELSE '' END, CASE WHEN secure THEN '1' ELSE '' END, CASE WHEN http THEN '1' ELSE '' END, CASE site WHEN 0 THEN 'no_restriction' WHEN 1 THEN 'lax' WHEN 2 THEN 'strict' ELSE 'unspecified' END, CASE WHEN ends = 0 THEN '' ELSE printf('%!.17g', ends / 1000000.0 - 11644473600) END, id FROM (SELECT rowid id, CASE typeof(host_key) WHEN 'text' THEN host_key ELSE '' END host, name, value, typeof(value) = 'text' AND value <> '' open, encrypted_value locked, CASE WHEN typeof(path) <> 'text' THEN '/' WHEN substr(path,1,1) = '/' THEN path ELSE '/' || path END path, CASE WHEN typeof(expires_utc) IN ('integer','real') THEN expires_utc ELSE 0 END ends, typeof(is_secure) IN ('integer','real') AND is_secure = 1 secure, typeof(is_httponly) IN ('integer','real') AND is_httponly = 1 http, CASE WHEN typeof(samesite) IN ('integer','real') THEN samesite ELSE 0 END site, coalesce(");
+  sql = sd_optional(move sql,names,"top_frame_site_key","''");
+  sql = sn_add(move sql,",'') top, ");
+  sql = sd_optional(move sql,names,"source_scheme","0");
+  sql = sn_add(move sql," scheme FROM cookies WHERE rowid > ?1) WHERE ends = 0 OR ends / 1000000.0 - 11644473600 >= ?2 ORDER BY id LIMIT 500");
+  return sd_page(db,sql,12,3,after,now,sd_cookie_version(db));
+}
+
+// Firefox cookies use the same fields with encrypted value and host always empty.
+// originAttributes starts with '^' followed by name=value pairs joined by & using predefined English names.
+pub fn sd_copy_firefox_cookies(inout s: SessionDb, after: i64, now: f64) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut names: HashSet<String> = set_new::<String>();
+  let err: i64 = st_columns(db,"moz_cookies",inout names);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  let mut ok: bool = true;
+  sd_has(names,"name",inout ok);
+  sd_has(names,"value",inout ok);
+  sd_has(names,"host",inout ok);
+  sd_has(names,"path",inout ok);
+  sd_has(names,"expiry",inout ok);
+  sd_has(names,"isSecure",inout ok);
+  sd_has(names,"isHttpOnly",inout ok);
+  sd_has(names,"sameSite",inout ok);
+  sd_has(names,"originAttributes",inout ok);
+  if !ok { return sd_unsupported(); }
+  let format: StoreResult = st_version_of(db);
+  if format.code != 0 { return sl_empty(move format); }
+  let mut sql: String = string_from("SELECT CASE WHEN instr(origin,'&userContextId=') THEN 'container' WHEN instr(origin,'&partitionKey=') OR part = 1 THEN 'partitioned' WHEN instr(origin,'&firstPartyDomain=') OR instr(origin,'&privateBrowsingId=') OR instr(origin,'&geckoViewUserContextId=') THEN 'container' ELSE '' END, name, value, '', '', path, CASE WHEN isSecure = 1 OR (map & 2) <> 0 AND (map & 1) = 0 THEN 'https://' ELSE 'http://' END || CASE WHEN substr(host,1,1) = '.' THEN substr(host,2) ELSE host END || '/', CASE WHEN substr(host,1,1) = '.' THEN host ELSE '' END, CASE WHEN isSecure = 1 THEN '1' ELSE '' END, CASE WHEN isHttpOnly <> 0 THEN '1' ELSE '' END, CASE WHEN sameSite = 0 THEN 'no_restriction' WHEN sameSite = 1 AND raw <> 0 THEN 'lax' WHEN sameSite = 2 THEN 'strict' ELSE 'unspecified' END, CAST(ends AS TEXT), id FROM (SELECT rowid id, coalesce(CAST(name AS TEXT),'') name, hex(CAST(value AS BLOB)) value, coalesce(CAST(host AS TEXT),'') host, CASE WHEN typeof(path) = 'text' AND path <> '' THEN path ELSE '/' END path, CAST(CASE WHEN typeof(expiry) IN ('integer','real') THEN expiry ELSE 0 END / ?3 AS INTEGER) ends, isSecure, coalesce(isHttpOnly,0) isHttpOnly, coalesce(sameSite,0) sameSite, CASE WHEN originAttributes LIKE '^%' THEN '&' || substr(originAttributes,2) ELSE '' END origin, coalesce(");
+  sql = sd_optional(move sql,names,"rawSameSite","1");
+  sql = sn_add(move sql,",0) raw, coalesce(");
+  sql = sd_optional(move sql,names,"schemeMap","0");
+  sql = sn_add(move sql,",0) map, coalesce(");
+  sql = sd_optional(move sql,names,"isPartitionedAttributeSet","0");
+  sql = sn_add(move sql,",0) part FROM moz_cookies WHERE rowid > ?1) WHERE ends > ?2 ORDER BY id LIMIT 500");
+  return sd_page(db,sql,12,3,after,now,if format.value >= 16 { 1000 } else { 1 });
+}
+
+// The global salt and check value precede pairs of keys and their ids in hex. Skip rows with nonbinary keys.
+pub fn sd_copy_nss_keys(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let answer: Sl_Rows = sl_read(db,"SELECT a, b FROM (SELECT 0 n, coalesce((SELECT CASE typeof(item1) WHEN 'blob' THEN hex(item1) END FROM metaData WHERE id = 'password'),'') a, coalesce((SELECT CASE typeof(item2) WHEN 'blob' THEN hex(item2) END FROM metaData WHERE id = 'password'),'') b UNION ALL SELECT 1, hex(a11), hex(a102) FROM nssPrivate WHERE typeof(a11) = 'blob' AND typeof(a102) = 'blob') ORDER BY n",2,0,"","",-1,0);
+  if answer.code != 0 || len(answer.cells) < 2 { return sd_unsupported(); }
+  if len(vec_get::<String>(answer.cells,0)) == 0 || len(vec_get::<String>(answer.cells,1)) == 0 { return sd_unsupported(); }
+  return move answer;
+}

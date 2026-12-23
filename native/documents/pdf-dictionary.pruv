@@ -1,0 +1,649 @@
+// kind: 0 trailer, 1 XRef, 2 ObjStm, 3 untyped stream. filter: 0 raw, 1 FlateDecode,
+// 2 unsupported, 3 DCT, 4 CCITT, 5 JBIG2, 6 JPX. Missing numbers are -1.
+// An absent Index leaves ranges empty (the PDF default is [0 Size]).
+// A soft mask or stencil mask stream, resolved while the xref is at hand.
+// mode 1 is /SMask (sample is alpha), 2 is a /Mask stencil (sample 0 paints).
+pub struct PdfImageMask {
+  mode: i64, at: i64, length: i64, width: i64, height: i64, bits: i64,
+  filter: i64, colorspace: i64, decode: i64, decode_parms: i64,
+  params: [u8], decode_bytes: [u8],
+  globals: i64, globals_length: i64, globals_flate: bool,
+  // Packed RGB of the colour an SMask was preblended with, or -1.
+  matte: i64
+}
+
+pub struct PdfDictionary {
+  kind: i64,
+  // Filter 2 written as base-8 digits, first filter lowest: 1 ASCII85, 2 hex,
+  // 3 Flate, 4 LZW, 5 run length, 6 passed over. 0 when an image filter is in
+  // the chain. Only text streams decode it.
+  chain: i64,
+  // subtype_at is where an indirect /Subtype is.
+  subtype: i64, subtype_at: i64,
+  image_width: i64, image_height: i64, bits: i64, colorspace: i64, decode: i64,
+  // An indirect or array /ColorSpace value, resolved once the xref is known.
+  colorspace_at: i64,
+  // Other indirect image values and masks, resolved with the same xref.
+  width_at: i64, height_at: i64, bits_at: i64, filter_at: i64,
+  mask_at: i64, keyed_at: i64, smask_at: i64, matte_at: i64,
+  masks: Vec<PdfImageMask>, color_key: Vec<i64>,
+  decode_bytes: [u8],
+  resources: i64,
+  bbox: i64,
+  matrix: i64,
+  id: i64,
+  generation: i64,
+  size: i64,
+  root: i64,
+  root_generation: i64,
+  encryption: i64,
+  file_id: i64,
+  prev: i64,
+  xref_stm: i64,
+  widths: Vec<i64>,
+  ranges: Vec<i64>,
+  count: i64,
+  first: i64,
+  // filters is where the /Filter value is, in the object's own bytes.
+  filter: i64, filters: i64,
+  decode_parms: i64, params: [u8],
+  globals: i64, globals_length: i64, globals_flate: bool,
+  data: i64,
+  length: i64,
+  length_ref: i64,
+  length_generation: i64
+}
+
+fn pdf_dict_skip(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b) { return -1; }
+  return pdf_xref_skip(b,at,true);
+}
+
+fn pdf_dict_boundary(b: [u8], at: i64) -> bool {
+  if at < 0 || at > len(b) { return false; }
+  if at == len(b) { return true; }
+  let c: i64 = b[at];
+  return pdf_xref_space(c) || c == 37 || c == 40 || c == 41 || c == 47 ||
+         c == 60 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125;
+}
+
+fn pdf_dict_word(b: [u8], at: i64, word: str) -> bool {
+  if at < 0 || at > len(b)-len(word) { return false; }
+  return pdf_xref_word(b,at,word) && pdf_dict_boundary(b,at+len(word));
+}
+
+fn pdf_dict_hex(c: i64) -> i64 {
+  if c >= 48 && c <= 57 { return c-48; }
+  if c >= 65 && c <= 70 { return c-55; }
+  if c >= 97 && c <= 102 { return c-87; }
+  return -1;
+}
+
+fn pdf_dict_name_end(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) || b[at] != 47 { return -1; }
+  let mut p: i64 = at+1;
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return p;
+}
+
+// Compare #xx escapes without allocating a decoded name.
+fn pdf_dict_name(b: [u8], at: i64, end: i64, name: str) -> bool {
+  if at < 0 || end <= at || end > len(b) || b[at] != 47 { return false; }
+  if end-at-1 == len(name) { return pdf_xref_word(b,at+1,name); }
+  if end-at-1 < len(name) { return false; }
+  let mut p: i64 = at+1;
+  for i in 0..len(name)
+    invariant at < p && p <= end
+  {
+    if p >= end { return false; }
+    let c: i64 = b[p];
+    if c == 35 {
+      if end-p < 3 { return false; }
+      let high: i64 = pdf_dict_hex(b[p+1]);
+      let low: i64 = pdf_dict_hex(b[p+2]);
+      if high < 0 || high > 15 || low < 0 || low > 15 || high*16+low != name[i] { return false; }
+      p = p+3;
+    } else {
+      if c != name[i] { return false; }
+      p = p+1;
+    }
+  }
+  return p == end;
+}
+
+fn pdf_dict_uint(b: [u8], at: i64) -> PdfXrefNumber {
+  let bad: PdfXrefNumber = PdfXrefNumber { value: -1, next: -1 };
+  if at < 0 || at >= len(b) { return bad; }
+  let start: i64 = if b[at] == 43 { at+1 } else { at };
+  let n: PdfXrefNumber = pdf_xref_uint(b,start);
+  if n.next <= start || !pdf_dict_boundary(b,n.next) { return bad; }
+  return n;
+}
+
+struct PdfDictPair { id: i64, generation: i64, next: i64 }
+
+fn pdf_dict_pair(b: [u8], id: i64, second: i64, suffix: str) -> Option<PdfDictPair> {
+  if id <= 0 || id >= PDF_XREF_OBJECTS { return None; }
+  let generation: PdfXrefNumber = pdf_dict_uint(b,second);
+  if generation.value < 0 || generation.value > 65535 { return None; }
+  let p: i64 = pdf_dict_skip(b,generation.next);
+  if p < 0 || p > len(b)-len(suffix) || !pdf_dict_word(b,p,suffix) { return None; }
+  return Some(PdfDictPair { id: id, generation: generation.value, next: p+len(suffix) });
+}
+
+fn pdf_dict_string(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let hex: bool = b[at] == 60;
+  let mut depth: i64 = 1;
+  let mut escaped: bool = false;
+  let mut p: i64 = at+1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    invariant 1 <= depth && depth <= p-at
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    let c: i64 = b[p];
+    if hex {
+      // pdf.js passes over anything else that is not a digit.
+      if c == 62 { return p+1; }
+    } else if escaped {
+      escaped = false;
+    } else if c == 92 {
+      escaped = true;
+    } else if c == 40 {
+      depth = depth+1;
+    } else if c == 41 {
+      if depth == 1 { return p+1; }
+      depth = depth-1;
+    }
+    p = p+1;
+  }
+  return -1;
+}
+
+// kinds has one bit per open container, 1 for a dictionary, above a sentinel.
+// value: the open dictionary has a key and waits for its value.
+struct PdfLevel { kinds: i64, value: bool }
+
+// A dictionary inside another one may carry a stream, which pdf.js reads as
+// part of the value. after: right behind its closing bracket. -1 when the
+// stream has no end.
+fn pdf_dict_inner(b: [u8], after: i64) -> i64 {
+  if !pdf_dict_word(b,pdf_dict_skip(b,after),"stream") { return after; }
+  let data: i64 = pdf_dict_stream(b,after);
+  let size: i64 = pdf_dict_length(b,data,-1);
+  if data < 0 || size < 0 || data > len(b) || size > len(b)-data || len(b)-data-size < 9 { return -1; }
+  return data+size+9;
+}
+
+// Take one token as pdf.js does. Where a key belongs, anything that is not a
+// name is dropped, also an opening bracket. Where a value belongs, a closing
+// bracket is the value. An array ends only at its own bracket.
+fn pdf_nest_token(b: [u8], at: i64, inout nest: PdfLevel) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: i64 = b[at];
+  let dict: bool = nest.kinds%2 == 1;
+  let key: bool = dict && !nest.value;
+  if c == 47 {
+    nest.value = key;
+    return pdf_dict_name_end(b,at);
+  }
+  let pair: bool = pdf_xref_word(b,at,"<<");
+  let end: i64 = if pair { at+2 } else { at+1 };
+  if key && (pair || c == 91) { return end; }
+  nest.value = false;
+  if pair || c == 91 {
+    if nest.kinds < 1 || nest.kinds > 4611686018427387903 { return -1; }
+    nest.kinds = if pair { 2*nest.kinds+1 } else { 2*nest.kinds };
+    return end;
+  }
+  if c == 62 && pdf_xref_word(b,at,">>") {
+    if !key { return at+2; }
+    nest.kinds = nest.kinds/2;
+    return if nest.kinds > 1 { pdf_dict_inner(b,at+2) } else { at+2 };
+  }
+  if c == 93 {
+    if !dict { nest.kinds = nest.kinds/2; }
+    return end;
+  }
+  if c == 40 || c == 60 { return pdf_dict_string(b,at); }
+  if c == 41 { return -1; }
+  let mut p: i64 = end;
+  if c == 62 || c == 123 || c == 125 { return p; }
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return p;
+}
+
+// The end of the array or dictionary at b[at].
+fn pdf_dict_container(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let mut nest: PdfLevel = PdfLevel { kinds: 1, value: true };
+  let mut p: i64 = at;
+  let mut poll: i64 = at;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    invariant at <= poll && poll <= p
+    decreases len(b)-p
+  {
+    if p-poll >= 4096 {
+      if stopped() { return -1; }
+      poll = p;
+    }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return -1; }
+    let next: i64 = pdf_nest_token(b,start,inout nest);
+    if next <= p || next > len(b) { return -1; }
+    if nest.kinds <= 1 { return next; }
+    p = next;
+  }
+  return -1;
+}
+
+// The end of a token that stands where a key belongs and is not a name.
+fn pdf_dict_stray(b: [u8], at: i64) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  if b[at] == 91 { return at+1; }
+  if pdf_xref_word(b,at,"<<") { return at+2; }
+  if b[at] == 115 && pdf_dict_word(b,at,"stream") {
+    let mut p: i64 = at;
+    while p > 0 && b[p-1] <= 32
+      invariant 0 <= p && p <= at
+      decreases p
+    { p = p-1; }
+    if p >= 2 && b[p-1] == 62 && b[p-2] == 62 { return pdf_dict_inner(b,p); }
+  }
+  return pdf_dict_unknown(b,at,PdfXrefNumber { value: -1, next: -1 });
+}
+
+fn pdf_dict_unknown(b: [u8], at: i64, n: PdfXrefNumber) -> i64 {
+  if at < 0 || at >= len(b) { return -1; }
+  let c: i64 = b[at];
+  if c == 47 { return pdf_dict_name_end(b,at); }
+  if c == 91 || pdf_xref_word(b,at,"<<") { return pdf_dict_container(b,at); }
+  if c == 40 || c == 60 { return pdf_dict_string(b,at); }
+  if pdf_dict_word(b,at,"true") { return at+4; }
+  if pdf_dict_word(b,at,"false") { return at+5; }
+  if n.next > at {
+    let next: i64 = pdf_dict_skip(b,n.next);
+    if next < 0 { return -1; }
+    if next < len(b) && (b[next] == 47 || b[next] == 62) { return next; }
+    let Some(pair) = pdf_dict_pair(b,n.value,next,"R") else { return n.next; };
+    return pair.next;
+  }
+  // Any other token is one value, whether or not it means anything.
+  if pdf_xref_word(b,at,">>") { return at+2; }
+  if c == 62 || c == 93 || c == 123 || c == 125 { return at+1; }
+  let mut p: i64 = at;
+  while p < len(b) && !pdf_dict_boundary(b,p)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return if p > at { p } else { -1 };
+}
+
+fn pdf_dict_array(b: [u8], at: i64, widths: bool, inout out: Vec<i64>) -> i64 ! alloc {
+  if at < 0 || at >= len(b) || b[at] != 91 || len(out) != 0 { return -1; }
+  let mut p: i64 = at+1;
+  while p < len(b)
+    invariant at < p && p <= len(b)
+    decreases len(b)-p
+  {
+    if len(out)%512 == 0 && stopped() { return -1; }
+    let start: i64 = pdf_dict_skip(b,p);
+    if start < p || start >= len(b) { return -1; }
+    if b[start] == 93 {
+      if widths && len(out) != 3 { return -1; }
+      if !widths && len(out)%2 != 0 { return -1; }
+      return start+1;
+    }
+    if len(out) >= 2*PDF_XREF_OBJECTS || (widths && len(out) >= 3) { return -1; }
+    let n: PdfXrefNumber = pdf_dict_uint(b,start);
+    if n.next <= start || n.next > len(b) || n.value < 0 { return -1; }
+    out = vec_push::<i64>(move out,n.value);
+    p = n.next;
+  }
+  return -1;
+}
+
+fn pdf_dict_chain(b: [u8], name: i64, end: i64) -> i64
+  ensures 0 <= result && result <= 6
+{
+  if pdf_dict_name(b,name,end,"ASCII85Decode") || pdf_dict_name(b,name,end,"A85") { return 1; }
+  if pdf_dict_name(b,name,end,"ASCIIHexDecode") || pdf_dict_name(b,name,end,"AHx") { return 2; }
+  if pdf_dict_name(b,name,end,"FlateDecode") || pdf_dict_name(b,name,end,"Fl") { return 3; }
+  if pdf_dict_name(b,name,end,"LZWDecode") || pdf_dict_name(b,name,end,"LZW") { return 4; }
+  if pdf_dict_name(b,name,end,"RunLengthDecode") || pdf_dict_name(b,name,end,"RL") { return 5; }
+  if pdf_dict_name(b,name,end,"DCTDecode") || pdf_dict_name(b,name,end,"DCT") ||
+     pdf_dict_name(b,name,end,"CCITTFaxDecode") || pdf_dict_name(b,name,end,"CCF") ||
+     pdf_dict_name(b,name,end,"JPXDecode") || pdf_dict_name(b,name,end,"JPX") ||
+     pdf_dict_name(b,name,end,"JBIG2Decode") || pdf_dict_name(b,name,end,"BrotliDecode") { return 0; }
+  // pdf.js passes the data of /Crypt and of names it does not know through.
+  return 6;
+}
+
+fn pdf_dict_filter(b: [u8], at: i64, inout d: PdfDictionary) -> i64 {
+  if at < 0 || at >= len(b) || d.filter >= 0 { return -1; }
+  d.filter = 0;
+  d.chain = 0;
+  let array: bool = b[at] == 91;
+  let mut p: i64 = if array { at+1 } else { at };
+  let mut chain: i64 = 0;
+  let mut place: i64 = 1;
+  while p < len(b)
+    invariant at <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if stopped() { return -1; }
+    let name: i64 = pdf_dict_skip(b,p);
+    if name < p || name >= len(b) { return -1; }
+    if array && b[name] == 93 {
+      if d.filter == 2 && place > 0 { d.chain = chain; }
+      return name+1;
+    }
+    if array && b[name] >= 48 && b[name] <= 57 {
+      // References inside the array are resolved once the xref is known.
+      d.filter = 2;
+      d.filter_at = at;
+      return pdf_dict_container(b,at);
+    }
+    let end: i64 = pdf_dict_name_end(b,name);
+    if end <= name || end > len(b) { return -1; }
+    if d.filter == 0 && pdf_dict_name(b,name,end,"FlateDecode") {
+      d.filter = 1;
+    } else if d.filter == 0 && pdf_dict_name(b,name,end,"DCTDecode") {
+      d.filter = 3;
+    } else if d.filter == 0 && (pdf_dict_name(b,name,end,"CCITTFaxDecode") ||
+                               pdf_dict_name(b,name,end,"CCF")) {
+      d.filter = 4;
+    } else if d.filter == 0 && pdf_dict_name(b,name,end,"JBIG2Decode") {
+      d.filter = 5;
+    } else if d.filter == 0 && pdf_dict_name(b,name,end,"JPXDecode") {
+      d.filter = 6;
+    } else { d.filter = 2; }
+    let step: i64 = pdf_dict_chain(b,name,end);
+    if step > 0 && place > 0 && place <= 16777216 && chain >= 0 && chain < 16777216 {
+      chain = chain+step*place;
+      place = 8*place;
+    } else { place = 0; }
+    if !array {
+      if d.filter == 2 && place > 0 { d.chain = chain; }
+      return end;
+    }
+    p = end;
+  }
+  return -1;
+}
+
+// The end of "n g R" at this value, or -1 for a direct value.
+fn pdf_dict_ref(b: [u8], at: i64, n: PdfXrefNumber) -> i64 {
+  if n.next <= at || n.next > len(b) { return -1; }
+  let Some(pair) = pdf_dict_pair(b,n.value,pdf_dict_skip(b,n.next),"R") else { return -1; };
+  return pair.next;
+}
+
+fn pdf_dict_subtype(b: [u8], at: i64) -> i64 {
+  let after: i64 = pdf_dict_name_end(b,at);
+  if after < 0 { return -1; }
+  return if pdf_dict_name(b,at,after,"Image") { 1 }
+    else if pdf_dict_name(b,at,after,"Form") { 2 } else { -1 };
+}
+
+// Consume exactly one outer key/value pair. A repeated key replaces the
+// earlier value and a value of the wrong kind is passed over, as in pdf.js.
+fn pdf_dict_field(b: [u8], key: i64, inout d: PdfDictionary) -> i64 ! alloc {
+  let end: i64 = pdf_dict_name_end(b,key);
+  // Not a name: pdf.js drops the stray token and reads on.
+  if end < 0 { return pdf_dict_stray(b,key); }
+  let at: i64 = pdf_dict_skip(b,end);
+  if at < end || at >= len(b) { return -1; }
+  // A null dictionary value is equivalent to an absent key. Required
+  // fields are validated after the closing delimiter.
+  if pdf_dict_word(b,at,"null") { return at+4; }
+  let n: PdfXrefNumber = pdf_dict_uint(b,at);
+  if pdf_dict_name(b,key,end,"Type") {
+    let after: i64 = pdf_dict_name_end(b,at);
+    d.kind = if after < 0 { -1 }
+      else if pdf_dict_name(b,at,after,"XRef") { 1 }
+      else if pdf_dict_name(b,at,after,"ObjStm") { 2 }
+      else if pdf_dict_name(b,at,after,"XObject") { 4 }
+      else if pdf_dict_name(b,at,after,"CMap") { 5 } else { -1 };
+  } else if pdf_dict_name(b,key,end,"Subtype") {
+    d.subtype = pdf_dict_subtype(b,at);
+    d.subtype_at = if pdf_dict_ref(b,at,n) >= 0 { at } else { -1 };
+  } else if pdf_dict_name(b,key,end,"Length") {
+    d.length = n.value;
+    d.length_ref = -1;
+    let Some(pair) = pdf_dict_pair(b,n.value,pdf_dict_skip(b,n.next),"R") else { return pdf_dict_unknown(b,at,n); };
+    d.length = -1;
+    d.length_ref = pair.id;
+    d.length_generation = pair.generation;
+    return pair.next;
+  } else if pdf_dict_name(b,key,end,"Filter") || pdf_dict_name(b,key,end,"F") {
+    d.filter = 2;
+    d.filters = at;
+    d.chain = 0;
+    d.filter_at = at;
+    if pdf_dict_ref(b,at,n) < 0 && (b[at] == 47 || b[at] == 91) {
+      d.filter = -1;
+      d.filter_at = -1;
+      let after: i64 = pdf_dict_filter(b,at,inout d);
+      if after < 0 {
+        d.filter = 2;
+        d.chain = 0;
+      }
+    } else if pdf_dict_ref(b,at,n) < 0 {
+      // pdf.js applies no filter for any other value.
+      d.filter = 0;
+      d.filter_at = -1;
+    }
+  } else if pdf_dict_name(b,key,end,"DecodeParms") || pdf_dict_name(b,key,end,"DP") {
+    // pdf.js ignores a value that is neither a dictionary nor an array.
+    d.decode_parms = if b[at] == 91 || b[at] == 60 || pdf_dict_ref(b,at,n) >= 0 { at } else { -1 };
+  } else if pdf_dict_name(b,key,end,"Resources") { d.resources = at; }
+  else if pdf_dict_name(b,key,end,"BBox") { d.bbox = at; }
+  else if pdf_dict_name(b,key,end,"Matrix") { d.matrix = at; }
+  else if pdf_dict_name(b,key,end,"Encrypt") { d.encryption = at; }
+  else if pdf_dict_name(b,key,end,"ID") { d.file_id = at; }
+  else if pdf_dict_name(b,key,end,"W") {
+    d.widths = vec_new::<i64>();
+    if pdf_dict_array(b,at,true,inout d.widths) < 0 { d.widths = vec_new::<i64>(); }
+  } else if pdf_dict_name(b,key,end,"Index") {
+    d.ranges = vec_new::<i64>();
+    if pdf_dict_array(b,at,false,inout d.ranges) < 0 { d.ranges = vec_new::<i64>(); }
+  } else if pdf_dict_name(b,key,end,"Root") {
+    let Some(pair) = pdf_dict_pair(b,n.value,pdf_dict_skip(b,n.next),"R") else { return pdf_dict_unknown(b,at,n); };
+    d.root = pair.id;
+    d.root_generation = pair.generation;
+    return pair.next;
+  } else if pdf_dict_name(b,key,end,"Width") {
+    let indirect: bool = pdf_dict_ref(b,at,n) >= 0;
+    d.image_width = if indirect || n.value <= 0 { 0 } else { n.value };
+    d.width_at = if indirect { at } else { -1 };
+  } else if pdf_dict_name(b,key,end,"Height") {
+    let indirect: bool = pdf_dict_ref(b,at,n) >= 0;
+    d.image_height = if indirect || n.value <= 0 { 0 } else { n.value };
+    d.height_at = if indirect { at } else { -1 };
+  } else if pdf_dict_name(b,key,end,"BitsPerComponent") {
+    let indirect: bool = pdf_dict_ref(b,at,n) >= 0;
+    d.bits = if indirect || n.value <= 0 { 0 } else { n.value };
+    d.bits_at = if indirect { at } else { -1 };
+  } else if pdf_dict_name(b,key,end,"ColorSpace") {
+    let stop: i64 = pdf_dict_name_end(b,at);
+    d.colorspace_at = -1;
+    if pdf_dict_name(b,at,stop,"DeviceGray") { d.colorspace = 1; }
+    else if pdf_dict_name(b,at,stop,"DeviceRGB") { d.colorspace = 3; }
+    else if pdf_dict_name(b,at,stop,"DeviceCMYK") { d.colorspace = 4; }
+    else {
+      d.colorspace = 0;
+      if b[at] == 91 || n.next > at { d.colorspace_at = at; }
+    }
+  } else if pdf_dict_name(b,key,end,"Decode") { d.decode = at; }
+  else if pdf_dict_name(b,key,end,"ImageMask") {
+    d.mask_at = if pdf_dict_word(b,at,"false") { -1 } else { at };
+  } else if pdf_dict_name(b,key,end,"SMask") { d.smask_at = at; }
+  else if pdf_dict_name(b,key,end,"Mask") { d.keyed_at = at; }
+  else if pdf_dict_name(b,key,end,"Matte") { d.matte_at = at; }
+  else if pdf_dict_name(b,key,end,"Size") { d.size = n.value; }
+  // A reference here gives its object number, as in pdf.js.
+  else if pdf_dict_name(b,key,end,"Prev") { d.prev = n.value; }
+  else if pdf_dict_name(b,key,end,"XRefStm") { d.xref_stm = n.value; }
+  else if pdf_dict_name(b,key,end,"N") { d.count = n.value; }
+  else if pdf_dict_name(b,key,end,"First") { d.first = n.value; }
+  return pdf_dict_unknown(b,at,n);
+}
+
+// Data starts on the line after the keyword.
+fn pdf_dict_stream(b: [u8], at: i64) -> i64 {
+  let start: i64 = pdf_dict_skip(b,at);
+  if start < 0 || start > len(b)-6 || !pdf_dict_word(b,start,"stream") { return -1; }
+  let mut p: i64 = start+6;
+  while p < len(b) && !pdf_xref_eol(b[p])
+    invariant 0 <= p && p <= len(b)
+    decreases len(b)-p
+  {
+    if p%4096 == 0 && stopped() { return -1; }
+    p = p+1;
+  }
+  return pdf_xref_line(b,p);
+}
+
+fn pdf_dict_after_stream(b: [u8], data: i64, length: i64) -> i64 {
+  if data < 0 || data > len(b) || length < 0 || length > len(b)-data { return -1; }
+  let p: i64 = pdf_dict_skip(b,data+length);
+  if p < 0 || p > len(b)-9 || !pdf_dict_word(b,p,"endstream") { return -1; }
+  return pdf_dict_skip(b,p+9);
+}
+
+// The stated length counts only when endstream follows it. Otherwise pdf.js
+// takes everything before the first endstream, also when a letter is missing.
+fn pdf_dict_length(b: [u8], data: i64, length: i64) -> i64 {
+  if pdf_dict_after_stream(b,data,length) >= 0 { return length; }
+  if data < 0 || data > len(b) || stopped() { return -1; }
+  for p in data..len(b) {
+    if p%4096 == 0 && stopped() { return -1; }
+    if b[p] != 101 || !pdf_xref_word(b,p,"end") { continue; }
+    if pdf_xref_word(b,p,"endstream") { return p-data; }
+    if (pdf_xref_word(b,p,"endsteam") || pdf_xref_word(b,p,"endstrea")) && p < len(b)-8 && pdf_xref_space(b[p+8]) { return p-data; }
+  }
+  return -1;
+}
+
+// The value of the object a /Length names, or 0 as in pdf.js for any other
+// value. Pass the referenced object's xref offset, not a byte search result.
+fn pdf_indirect_length(b: [u8], at: i64, d: PdfDictionary) -> i64 {
+  let id: PdfXrefNumber = pdf_dict_uint(b,at);
+  if id.value != d.length_ref { return 0; }
+  let Some(header) = pdf_dict_pair(b,id.value,pdf_dict_skip(b,id.next),"obj") else { return 0; };
+  if header.generation != d.length_generation { return 0; }
+  let length: PdfXrefNumber = pdf_dict_uint(b,pdf_dict_skip(b,header.next));
+  return if length.value > 0 { length.value } else { 0 };
+}
+
+pub fn pdf_dictionary(bytes: [u8], at: i64) -> Option<PdfDictionary> ! alloc {
+  return pdf_dictionary_with_repair(bytes,at,-1,-1,false);
+}
+
+// A trailer found by recovery. What came before the end of the file counts.
+fn pdf_dictionary_open(bytes: [u8], at: i64) -> Option<PdfDictionary> ! alloc {
+  return pdf_dictionary_with_repair(bytes,at,-1,-1,true);
+}
+
+// An array of parameters belongs to an array of filters. pdf.js ignores any
+// other pairing.
+fn pdf_dict_parms(b: [u8], filters: i64, at: i64) -> i64 {
+  if at < 0 || at >= len(b) || filters < 0 || filters >= len(b) { return at; }
+  if b[at] == 91 && b[filters] == 47 { return -1; }
+  if b[at] == 60 && b[filters] == 91 { return -1; }
+  return at;
+}
+
+// Only the page content reader may reuse a length proved during recovery.
+// Match the absolute stream start, so every other object stays strict.
+fn pdf_dictionary_with_repair(bytes: [u8], at: i64, data: i64, length: i64, open: bool) -> Option<PdfDictionary> ! alloc {
+  if at < 0 || at >= len(bytes) || stopped() { return None; }
+  let params: [u8] = alloc(0,0);
+  let decode_bytes: [u8] = alloc(0,0);
+  let mut d: PdfDictionary = PdfDictionary {
+    kind: -1, chain: 0, subtype: -1, subtype_at: -1, image_width: -1, image_height: -1, bits: -1, colorspace: -1, decode: -1,
+    colorspace_at: -1, width_at: -1, height_at: -1, bits_at: -1, filter_at: -1,
+    mask_at: -1, keyed_at: -1, smask_at: -1, matte_at: -1, masks: vec_new::<PdfImageMask>(),
+    color_key: vec_new::<i64>(), decode_bytes: move decode_bytes,
+    resources: -1, bbox: -1, matrix: -1, id: -1, generation: -1, size: -1, root: -1, root_generation: -1,
+    encryption: -1, file_id: -1,
+    prev: -1, xref_stm: -1, widths: vec_new::<i64>(), ranges: vec_new::<i64>(),
+    count: -1, first: -1, filter: -1, filters: -1, decode_parms: -1, params: move params,
+    globals: -1, globals_length: 0, globals_flate: false,
+    data: -1, length: -1, length_ref: -1, length_generation: -1
+  };
+  let mut begin: i64 = at;
+  if !pdf_xref_word(bytes,at,"<<") {
+    let id: PdfXrefNumber = pdf_dict_uint(bytes,at);
+    let Some(header) = pdf_dict_pair(bytes,id.value,pdf_dict_skip(bytes,id.next),"obj") else { return None; };
+    d.id = header.id;
+    d.generation = header.generation;
+    begin = pdf_dict_skip(bytes,header.next);
+  }
+  if begin < 0 || begin > len(bytes)-2 || !pdf_xref_word(bytes,begin,"<<") { return None; }
+  let mut p: i64 = begin+2;
+  while p < len(bytes)
+    invariant 0 <= p && p <= len(bytes)
+    decreases len(bytes)-p
+  {
+    if stopped() { return None; }
+    let key: i64 = pdf_dict_skip(bytes,p);
+    if key < p || key > len(bytes)-2 {
+      if open { break; }
+      return None;
+    }
+    if pdf_xref_word(bytes,key,">>") {
+      if d.filter < 0 { d.filter = 0; }
+      d.decode_parms = pdf_dict_parms(bytes,d.filters,d.decode_parms);
+      if begin == at {
+        d.kind = 0;
+      } else {
+        let untyped: bool = d.kind < 0 && d.subtype < 0;
+        if d.kind != 1 && d.kind != 2 { d.kind = if d.subtype > 0 { 4 } else { 3 }; }
+        d.data = pdf_dict_stream(bytes,key+2);
+        if d.data < 0 { return None; }
+        if d.data == data {
+          if !untyped || d.filter != 1 || d.decode_parms >= 0 || d.length_ref >= 0 ||
+             length < 8 || d.length <= length || d.encryption >= 0 || d.prev >= 0 || d.xref_stm >= 0 {
+            return None;
+          }
+          d.length = length;
+        }
+        if d.length_ref < 0 {
+          let settled: i64 = pdf_dict_length(bytes,d.data,d.length);
+          if settled < 0 { return None; }
+          d.length = settled;
+        }
+      }
+      return Some::<PdfDictionary>(move d);
+    }
+    let next: i64 = pdf_dict_field(bytes,key,inout d);
+    if next <= key || next > len(bytes) {
+      if open { break; }
+      return None;
+    }
+    p = next;
+  }
+  if !open || begin != at || stopped() { return None; }
+  d.kind = 0;
+  return Some::<PdfDictionary>(move d);
+}

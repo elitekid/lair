@@ -1,0 +1,881 @@
+// Scheduled tasks, actions and shared memory. In sg_step, ?1 is the input and ?2 is the previous query result, which writes preserve.
+
+// Keep a separate set of closed events awaiting acceptance of a judgment. Retain acceptances referenced by runs that are starting.
+fn sa_trim(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"DELETE FROM task_events WHERE rowid IN (SELECT rowid FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data, '$.state')='closed' ORDER BY rowid DESC LIMIT -1 OFFSET (?1->>'$.keep')) AND rowid NOT IN (SELECT rowid FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data, '$.state')='closed' AND json_extract(data, '$.result')='judge' AND json_extract(data, '$.judgeVoid') IS NULL AND NOT EXISTS (SELECT 1 FROM task_ai_accepts WHERE event_id=task_events.id) ORDER BY rowid DESC LIMIT (?1->>'$.judgeKeep'))",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_ai_accepts WHERE schedule_id=(?1->>'$.scheduleId') AND NOT EXISTS (SELECT 1 FROM task_events WHERE id=task_ai_accepts.event_id) AND NOT EXISTS ( SELECT 1 FROM schedules, json_each(schedules.record, '$.runs') AS run WHERE schedules.id=(?1->>'$.scheduleId') AND json_extract(run.value, '$.phase')='starting' AND json_extract(run.value, '$.taskEventId')=task_ai_accepts.event_id )",args,1,false,false);
+}
+
+pub fn sa_trim_task_events(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_trim(db,inout out,args);
+  return move out;
+}
+
+pub fn sa_insert_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_events(id,schedule_id,data) SELECT (?1->>'$.event.id'),(?1->>'$.event.scheduleId'),?1->'event' WHERE (?1->>'$.event') IS NOT NULL",args,1,false,false);
+  return move out;
+}
+
+fn sa_insert_gaps(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"INSERT INTO auto_gaps(id,schedule_id,from_at,to_at,missed,cause,recorded_at) SELECT value->>'id',value->>'scheduleId',value->>'fromAt',value->>'toAt',value->>'missed',value->>'cause',value->>'recordedAt' FROM json_each(?1,'$.gaps')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM auto_gaps WHERE rowid IN (SELECT seq FROM (SELECT rowid seq,row_number() OVER(PARTITION BY schedule_id ORDER BY rowid DESC) n FROM auto_gaps WHERE schedule_id IN (SELECT value->>'scheduleId' FROM json_each(?1,'$.gaps'))) WHERE n>(?1->>'$.gapLimit'))",args,1,false,false);
+}
+
+// Apply retention limits only when adding a row or processing effects from a batch save of runs.
+fn sa_insert_effects(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"INSERT INTO effects(id,at,actor,action,target,detail,result,effect_key) SELECT value->>'id',value->>'at',value->'actor',value->>'action',value->>'target',CASE WHEN length(CAST(value->'detail' AS BLOB))>(?1->>'$.detailBytes') THEN json_object('truncated',json('true')) ELSE coalesce(value->'detail','null') END,value->>'result',value->>'effectKey' FROM json_each(?1,'$.effects') WHERE type='object' ON CONFLICT(effect_key) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
+  sg_step(db,inout out,"DELETE FROM effects WHERE (?2='true' OR json_array_length(?1,'$.effects')>0 AND json_type(?1,'$.rows') IS NOT NULL) AND rowid <= (SELECT max(rowid) FROM effects)-(?1->>'$.effectLimit')",args,2,false,false);
+}
+
+pub fn sa_accept_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT 'null',iif((?1->>'$.schedule.id') GLOB '[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]-[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]',0,11)",args,1,true,true);
+  sg_step(db,inout out,"INSERT INTO schedules(id,record) VALUES((?1->>'$.schedule.id'),?1->'schedule') ON CONFLICT(id) DO UPDATE SET record=excluded.record",args,1,false,false);
+  sg_step(db,inout out,"INSERT INTO task_actions(schedule_id,data) SELECT (?1->>'$.schedule.id'),?1->'settings' WHERE (?1->>'$.settings') IS NOT NULL ON CONFLICT(schedule_id) DO UPDATE SET data=excluded.data",args,1,false,false);
+  sg_step(db,inout out,"INSERT INTO task_events(id,schedule_id,data) SELECT (?1->>'$.event.id'),(?1->>'$.event.scheduleId'),?1->'event' WHERE (?1->>'$.event') IS NOT NULL",args,1,false,false);
+  sa_insert_gaps(db,inout out,args);
+  sa_insert_effects(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_save_runs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut empty: StoreResult = st_status(0,0);
+  sg_step(db,inout empty,"SELECT iif(json_array_length(?1,'$.rows')=0 AND json_array_length(?1,'$.effects')=0,'null','false')",args,1,false,true);
+  if empty.code != 0 || empty.message == "null" { return move empty; }
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO auto_runs(id,schedule_id,started_at,ended_at,result,exit_code,output_hash,output_head,count,merged_ticks,cause) SELECT value->>'id',value->>'scheduleId',value->>'startedAt',value->>'endedAt',value->>'result',value->>'exitCode',value->>'outputHash',value->>'outputHead',value->>'count',value->>'mergedTicks',value->>'cause' FROM json_each(?1,'$.rows') WHERE true ON CONFLICT(id) DO UPDATE SET ended_at=excluded.ended_at,count=excluded.count,merged_ticks=excluded.merged_ticks",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM auto_runs WHERE rowid IN (SELECT seq FROM (SELECT rowid seq,row_number() OVER(PARTITION BY schedule_id ORDER BY rowid DESC) n FROM auto_runs WHERE schedule_id IN (SELECT value->>'scheduleId' FROM json_each(?1,'$.rows'))) WHERE n>(?1->>'$.runLimit'))",args,1,false,false);
+  sa_insert_effects(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_add_gap(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_insert_gaps(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_summary(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_remove(json_object('run',json((SELECT json_object('id',id,'scheduleId',schedule_id,'startedAt',started_at,'endedAt',ended_at,'result',result,'exitCode',exit_code,'outputHash',output_hash,'outputHead',output_head,'count',count,'mergedTicks',merged_ticks,'cause',cause) FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1)),'gap',json((SELECT json_object('id',id,'scheduleId',schedule_id,'fromAt',from_at,'toAt',to_at,'missed',missed,'cause',cause,'recordedAt',recorded_at) FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1)),'gapCount',(SELECT count(*) FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId'))),iif(EXISTS(SELECT 1 FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId')),'$.none','$.run'),iif(EXISTS(SELECT 1 FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId')),'$.none','$.gap'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_runs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',id,'scheduleId',schedule_id,'startedAt',started_at,'endedAt',ended_at,'result',result,'exitCode',exit_code,'outputHash',output_hash,'outputHead',output_head,'count',count,'mergedTicks',merged_ticks,'cause',cause) item FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT (?1->>'$.limit') OFFSET (?1->>'$.offset'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_gaps(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_object('id',id,'scheduleId',schedule_id,'fromAt',from_at,'toAt',to_at,'missed',missed,'cause',cause,'recordedAt',recorded_at) item FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT (?1->>'$.limit') OFFSET (?1->>'$.offset'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_last_gap(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('id',id,'scheduleId',schedule_id,'fromAt',from_at,'toAt',to_at,'missed',missed,'cause',cause,'recordedAt',recorded_at) FROM auto_gaps ORDER BY rowid DESC LIMIT 1",args,0,false,true);
+  return move out;
+}
+
+pub fn sa_local_log(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"WITH page AS MATERIALIZED (SELECT ended_at at,'run' kind,id,json_remove(json_set(json_object('id',id,'scheduleId',schedule_id,'startedAt',started_at,'endedAt',ended_at,'result',result,'exitCode',exit_code,'outputHash',output_hash,'outputHead',output_head,'count',count,'mergedTicks',merged_ticks,'cause',cause),'$.kind','run'),'$.id','$.scheduleId','$.outputHash') item FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId') UNION ALL SELECT to_at,'gap',id,json_remove(json_set(json_object('id',id,'scheduleId',schedule_id,'fromAt',from_at,'toAt',to_at,'missed',missed,'cause',cause,'recordedAt',recorded_at),'$.kind','gap'),'$.id','$.scheduleId','$.recordedAt') FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY at DESC,kind,id DESC LIMIT (?1->>'$.limit')+1 OFFSET (?1->>'$.offset')) SELECT json_patch(json_object('items',json((SELECT json_group_array(json(item)) FROM (SELECT item FROM page LIMIT (?1->>'$.limit'))))),json_object('nextOffset',CASE WHEN (SELECT count(*) FROM page)>(?1->>'$.limit') THEN (?1->>'$.offset')+(?1->>'$.limit') END))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_remove_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM auto_deliveries WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_ingest_state WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  return sg_finish(db,move out,true);
+}
+
+
+pub fn sa_add_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES((?1->>'$.scheduleId'),coalesce((?1->>'$.event.key'),(?1->>'$.event.id')),(?1->>'$.event.id'),coalesce((?1->>'$.event.rootId'),(?1->>'$.event.id')),(?1->>'$.event.at')) ON CONFLICT(schedule_id,key) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
+  if out.code == 0 && out.message == "true" {
+    sg_step(db,inout out,"INSERT INTO task_events(id,schedule_id,data) VALUES((?1->>'$.event.id'),(?1->>'$.scheduleId'),?1->'event')",args,1,false,false);
+    sg_step(db,inout out,"SELECT iif((?1->>'$.event.state')='closed','true','false')",args,1,false,true);
+    if out.code == 0 && out.message == "true" { sa_trim(db,inout out,args); }
+    sg_step(db,inout out,"SELECT json_object('fresh',json('true'),'id',(?1->>'$.event.id'))",args,1,false,true);
+  } else {
+    sg_step(db,inout out,"SELECT json_object('fresh',json('false'),'id',event_id) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key=coalesce((?1->>'$.event.key'),(?1->>'$.event.id'))",args,1,false,true);
+  }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_stop_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES((?1->>'$.scheduleId'),(?1->>'$.key'),'','',?1->>'$.effects[0].at') ON CONFLICT(schedule_id,key) DO NOTHING",args,1,false,false);
+  sa_insert_effects(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_has_event_key(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT iif(EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key=(?1->>'$.key')),'true','false')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_known_event_keys(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(key) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key IN (SELECT value FROM json_each(?1,'$.keys'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE id=(?1->>'$.id')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_event_count_since(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CAST(count(*) AS TEXT) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND at>=(?1->>'$.since') AND event_id<>''",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_root_event_count(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CAST(count(*) AS TEXT) FROM task_event_keys WHERE root_id=(?1->>'$.rootId') AND event_id<>''",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_delivery(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('requestId',request_id,'scheduleId',schedule_id,'eventId',event_id,'rootId',root_id,'depth',depth,'sessionId',session_id,'at',at) FROM auto_deliveries WHERE request_id=(?1->>'$.requestId')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_save_delivery(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO auto_deliveries(request_id,schedule_id,event_id,root_id,depth,session_id,at) VALUES((?1->>'$.requestId'),(?1->>'$.scheduleId'),(?1->>'$.eventId'),(?1->>'$.rootId'),(?1->>'$.depth'),(?1->>'$.sessionId'),(?1->>'$.at')) ON CONFLICT(request_id) DO NOTHING",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_webhook_secret(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_quote(secret) FROM task_ingest_state WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_save_webhook_secret(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_ingest_state(schedule_id,secret) VALUES((?1->>'$.scheduleId'),(?1->>'$.secret')) ON CONFLICT(schedule_id) DO UPDATE SET secret=excluded.secret",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_closed_events(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(data)) FROM (SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state')='closed' ORDER BY rowid DESC)",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_task_events(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"WITH events AS (SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state')='closed' AND coalesce(data->>'closedAt',data->>'at')>=(?1->>'$.since') ORDER BY rowid DESC LIMIT (?1->>'$.limit')), gaps AS (SELECT from_at a,to_at b,'gap' cause,0 k,rowid seq FROM auto_gaps WHERE schedule_id=(?1->>'$.scheduleId') AND to_at>=(?1->>'$.since') ORDER BY rowid DESC LIMIT (?1->>'$.limit')), down AS (SELECT started_at,ended_at,'connector',1,rowid FROM auto_runs WHERE schedule_id=(?1->>'$.scheduleId') AND output_hash=(?1->>'$.down') AND ended_at>=(?1->>'$.since') ORDER BY rowid DESC LIMIT (?1->>'$.limit')), missed AS (SELECT * FROM gaps UNION ALL SELECT * FROM down ORDER BY b DESC,k,seq DESC LIMIT (?1->>'$.limit')) SELECT json_object('events',json((SELECT json_group_array(json_patch('{}',json_object('id',data->>'id','at',data->>'at','closedAt',nullif(data->>'closedAt',''),'result',nullif(data->>'result',''),'kind',data->>'$.data.kind'))) FROM events)),'unobserved',json((SELECT json_group_array(json_object('from',a,'to',b,'cause',cause)) FROM missed)))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_trim_connector_down(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE auto_runs SET ended_at=(?1->>'$.now') WHERE schedule_id=(?1->>'$.scheduleId') AND output_hash=(?1->>'$.down') AND ended_at>(?1->>'$.now')",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_append_effect(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_insert_effects(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_update_effect_result(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE effects SET result=(?1->>'$.result'),detail=CASE WHEN (?1->>'$.label') IS NULL THEN detail ELSE json_set(iif(json_valid(detail),detail,'{}'),'$.label',(?1->>'$.label')) END WHERE id=(?1->>'$.id')",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_effects(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"WITH page AS (SELECT *,rowid seq FROM effects WHERE (?1->>'$.filter.scheduleId') IS NULL AND ((?1->>'$.filter.actorKind') IS NULL OR actor->>'kind'=(?1->>'$.filter.actorKind')) AND ((?1->>'$.filter.action') IS NULL OR action=(?1->>'$.filter.action')) AND ((?1->>'$.filter.from') IS NULL OR at>=(?1->>'$.filter.from')) AND ((?1->>'$.filter.to') IS NULL OR at<=(?1->>'$.filter.to')) UNION ALL SELECT *,rowid FROM effects WHERE json_extract(actor,'$.scheduleId')=(?1->>'$.filter.scheduleId') AND ((?1->>'$.filter.actorKind') IS NULL OR actor->>'kind'=(?1->>'$.filter.actorKind')) AND ((?1->>'$.filter.action') IS NULL OR action=(?1->>'$.filter.action')) AND ((?1->>'$.filter.from') IS NULL OR at>=(?1->>'$.filter.from')) AND ((?1->>'$.filter.to') IS NULL OR at<=(?1->>'$.filter.to')) UNION ALL SELECT *,rowid FROM effects WHERE target=(?1->>'$.filter.scheduleId') AND action IN ('task-handoff', 'task-resume', 'task-action-set', 'task-wait-answer', 'task-import', 'task-export', 'schedule-save', 'schedule-action', 'request.schedule-save', 'request.schedule-action', 'request.schedule-link', 'request.schedule-finish', 'request.task-action-set', 'request.task-run-retry', 'request.task-resume', 'request.task-handoff-show', 'request.task-wait-answer') AND json_extract(actor,'$.scheduleId') IS NOT (?1->>'$.filter.scheduleId') AND ((?1->>'$.filter.actorKind') IS NULL OR actor->>'kind'=(?1->>'$.filter.actorKind')) AND ((?1->>'$.filter.action') IS NULL OR action=(?1->>'$.filter.action')) AND ((?1->>'$.filter.from') IS NULL OR at>=(?1->>'$.filter.from')) AND ((?1->>'$.filter.to') IS NULL OR at<=(?1->>'$.filter.to')) ORDER BY at DESC,seq DESC LIMIT (?1->>'$.limit') OFFSET (?1->>'$.offset')) SELECT json_group_array(json_patch(json_object('id',id,'at',at,'action',action,'target',target,'result',result,'actor',json(actor),'detail',json(detail)),json_object('effectKey',effect_key))) FROM page",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_actions WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_set_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM task_actions WHERE schedule_id=(?1->>'$.scheduleId') AND (?1->>'$.settings') IS NULL",args,1,false,false);
+  sg_step(db,inout out,"INSERT INTO task_actions(schedule_id,data) SELECT (?1->>'$.scheduleId'),?1->'settings' WHERE (?1->>'$.settings') IS NOT NULL ON CONFLICT(schedule_id) DO UPDATE SET data=excluded.data",args,1,false,false);
+  return sg_finish(db,move out,true);
+}
+
+fn sa_close(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"UPDATE task_events SET data=json_remove(json_set(data,'$.state','closed','$.note',coalesce(?1->>'$.note','action-removed'),'$.closedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now')),'$.nextAt','$.result') WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN (SELECT value FROM json_each(coalesce(?1->'states',json_array('pending','waiting'))))",args,1,false,false);
+  sg_step(db,inout out,"SELECT CAST(changes() AS TEXT)",args,0,false,true);
+  if out.code == 0 && out.message != "0" { sa_trim(db,inout out,args); }
+}
+
+pub fn sa_remove_action(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM task_actions WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sa_close(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_last_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_open_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_insert_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_events(id,schedule_id,data) SELECT (?1->>'$.event.id'),(?1->>'$.scheduleId'),?1->'event' WHERE NOT EXISTS(SELECT 1 FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting'))",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_update_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE task_events SET data=?1->'event' WHERE id=(?1->>'$.event.id')",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif((?1->>'$.event.state')='closed','true','false')",args,1,false,true);
+  if out.code == 0 && out.message == "true" { sa_trim(db,inout out,args); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_close_events(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_close(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_void_judges(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE task_events SET data=json_set(data,'$.judgeVoid',json('true')) WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state')='closed' AND data->>'result'='judge' AND id IS NOT (?1->>'$.exceptEventId')",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_ai_accept(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_ai_accepts(event_id,schedule_id) VALUES((?1->>'$.eventId'),(?1->>'$.scheduleId')) ON CONFLICT(event_id) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
+  if out.code == 0 && out.message == "true" {
+    sg_step(db,inout out,"DELETE FROM task_ai_calls WHERE schedule_id=(?1->>'$.scheduleId') AND day<(?1->>'$.day')",args,1,false,false);
+    sg_step(db,inout out,"INSERT INTO task_ai_calls(schedule_id,day,count) VALUES((?1->>'$.scheduleId'),(?1->>'$.day'),1) ON CONFLICT(schedule_id,day) DO UPDATE SET count=count+1",args,1,false,false);
+  }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_ai_accepted(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT iif(EXISTS(SELECT 1 FROM task_ai_accepts WHERE event_id=(?1->>'$.eventId')),'true','false')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_ai_used(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CAST(coalesce((SELECT count FROM task_ai_calls WHERE schedule_id=(?1->>'$.scheduleId') AND day=(?1->>'$.day')),0) AS TEXT)",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_remove_action_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM task_actions WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_events WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_ai_accepts WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_ai_calls WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  sg_step(db,inout out,"DELETE FROM task_claims WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,false);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO task_claims(key,schedule_id,action,state,at) VALUES((?1->>'$.key'),(?1->>'$.scheduleId'),(?1->>'$.action'),'pending',(?1->>'$.at')) ON CONFLICT(key) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT json_object('fresh',json(iif(changes(),'true','false')),'state',iif(state IN ('done','failed','unknown'),state,'pending')) FROM task_claims WHERE key=(?1->>'$.key')",args,1,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_settle_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"UPDATE task_claims SET state=(?1->>'$.state') WHERE key=(?1->>'$.key')",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_release_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"DELETE FROM task_claims WHERE key=(?1->>'$.key')",args,1,false,false);
+  return move out;
+}
+
+pub fn sa_answer(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_set(json_remove(data,'$.nextAt','$.closedAt'),'$.state','pending','$.attempts',0,'$.cause','manual','$.values',json_patch(coalesce(data->>'values','{}'),?1->'values')),iif((?1->>'$.resumed') IS NULL,'{}',json_object('resumed',json(?1->'resumed')))) FROM task_events WHERE id=(?1->>'$.eventId') AND schedule_id=(?1->>'$.scheduleId') AND data->>'state'='waiting'",args,1,false,true);
+  sg_step(db,inout out,"UPDATE task_events SET data=?2 WHERE id=(?1->>'$.eventId') AND ?2<>'null'",args,2,false,false);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_list(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) item FROM common_memories WHERE scope IN ('global','project') AND ((?1->>'$.live') IS NULL OR ifnull(expires_at,'~')>(?1->>'$.live')) ORDER BY seq)",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_list_session(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) item FROM common_memories WHERE scope='session' AND session_id=(?1->>'$.sessionId') AND ((?1->>'$.live') IS NULL OR ifnull(expires_at,'~')>(?1->>'$.live')) ORDER BY seq)",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_for_delivery(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('global',json((SELECT json_group_array(json_object('id',id,'rev',rev,'scope',scope,'text',text,'expiresAt',expires_at)) FROM (SELECT id,rev,scope,text,expires_at FROM common_memories WHERE scope='global' AND ifnull(expires_at,'~')>(?1->>'$.live') ORDER BY seq))),'project',json((SELECT json_group_array(json_object('id',id,'rev',rev,'scope',scope,'text',text,'expiresAt',expires_at)) FROM (SELECT id,rev,scope,text,expires_at FROM common_memories WHERE scope='project' AND project_id=nullif((?1->>'$.projectId'),'') AND ifnull(expires_at,'~')>(?1->>'$.live') ORDER BY seq))),'own',json((SELECT json_group_array(json_object('id',id,'rev',rev,'scope',scope,'text',text,'expiresAt',expires_at)) FROM (SELECT id,rev,scope,text,expires_at FROM common_memories WHERE scope='session' AND session_id=(?1->>'$.sessionId') AND ifnull(expires_at,'~')>(?1->>'$.live') ORDER BY seq))))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_next_expiry(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"WITH pending AS (SELECT value FROM json_each(?1,'$.ends') WHERE value>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) ORDER BY key) SELECT json_array(json((SELECT json_group_array(value) FROM pending)),nullif((SELECT min(k) FROM (SELECT min(ifnull(expires_at,'~')) k FROM common_memories WHERE scope='global' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT min(ifnull(expires_at,'~')) k FROM common_memories WHERE scope='project' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT min(ifnull(expires_at,'~')) k FROM common_memories WHERE scope='session' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT value FROM pending LIMIT -1)),'~'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_note_candidate_expiry(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"WITH pending AS (SELECT value FROM json_each(?1,'$.ends')), kept AS (SELECT value FROM pending UNION SELECT (?1->>'$.iso') WHERE (?1->>'$.iso')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) ORDER BY value) SELECT json_array(json((SELECT json_group_array(value) FROM kept)),json(iif((?1->>'$.iso') IS NOT NULL AND ((?1->>'$.iso')<=coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) OR NOT EXISTS(SELECT 1 FROM pending WHERE value<=(?1->>'$.iso'))),'true','false')))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_get(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) FROM common_memories WHERE id=(?1->>'$.id')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_usage(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CAST((SELECT coalesce(sum(CASE WHEN instr(text,char(0))=0 THEN length(text) ELSE (WITH RECURSIVE parts(b) AS (SELECT CAST(text AS BLOB) UNION ALL SELECT substr(b,instr(b,x'00')+1) FROM parts WHERE instr(b,x'00')>0) SELECT sum(length(CAST(b AS TEXT))+(instr(b,x'00')>0)) FROM parts) END),0) FROM common_memories WHERE scope=(?1->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?1->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?1->>'$.owner'),'')) AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) AND id IS NOT (?1->>'$.except')) AS TEXT)",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_project_ids_with_memory(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(DISTINCT project_id) FROM common_memories WHERE scope='project' AND project_id IS NOT NULL",args,0,false,true);
+  return move out;
+}
+
+pub fn sa_list_comparable(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) item FROM common_memories WHERE scope=(?1->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?1->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?1->>'$.owner'),'')) AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) FROM common_memories WHERE (?1->>'$.scope')<>'global' AND scope='global' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_logs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('seq',seq,'memoryId',memory_id,'rev',rev,'action',action,'how',how,'scope',scope,'at',at),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''),'text',text,'cleared',json(CASE WHEN nullif(expires_at,'') IS NULL AND action<>'delete' AND nullif((SELECT p.expires_at FROM common_memory_log p WHERE p.memory_id=l.memory_id AND p.rev=l.rev-1 LIMIT 1),'') IS NOT NULL THEN 'true' END))) item FROM common_memory_log l ORDER BY seq DESC LIMIT (?1->>'$.limit'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_revision(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_object('id',(?1->>'$.id'),'rev',(?1->>'$.rev')),json_object('scope',scope,'sessionId',CASE WHEN scope='session' THEN nullif(session_id,'') END,'deleted',json(CASE WHEN text IS NULL THEN 'true' END),'text',text,'expiresAt',CASE WHEN text IS NOT NULL THEN nullif(expires_at,'') END,'latest',json(CASE WHEN text IS NOT NULL AND EXISTS(SELECT 1 FROM common_memories WHERE id=(?1->>'$.id') AND rev=(?1->>'$.rev')) THEN 'true' END))) FROM (SELECT 1) LEFT JOIN (SELECT * FROM common_memory_log WHERE memory_id=(?1->>'$.id') AND rev=(?1->>'$.rev') AND action<>'delete' ORDER BY seq DESC LIMIT 1) ON true",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_revision_text(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_patch(json_object('scope',scope,'text',text),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'expiresAt',nullif(expires_at,''))) FROM (SELECT * FROM common_memory_log WHERE memory_id=(?1->>'$.id') AND rev=(?1->>'$.rev') AND action<>'delete' ORDER BY seq DESC LIMIT 1) WHERE text IS NOT NULL",args,1,false,true);
+  return move out;
+}
+
+fn sa_read_decision(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"SELECT coalesce((SELECT json_patch(json_object('turnId',turn_id,'key',key,'state',iif(state='saved','saved','dismissed'),'how',iif(how IN ('auto','rules'),how,'candidate'),'at',at),json_object('memoryId',nullif(memory_id,''),'rev',rev,'text',text)) FROM memory_candidate_decisions WHERE turn_id=(?1->>'$.turnId') AND key=(?1->>'$.key')),'null')",args,1,false,true);
+}
+
+pub fn sa_decision(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_read_decision(db,inout out,args);
+  return move out;
+}
+
+pub fn sa_decisions_for(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json_array(turn_id||':'||key,json_patch(json_object('turnId',turn_id,'key',key,'state',iif(state='saved','saved','dismissed'),'how',iif(how IN ('auto','rules'),how,'candidate'),'at',at),json_object('memoryId',nullif(memory_id,''),'rev',rev,'text',text)))) FROM memory_candidate_decisions WHERE turn_id IN (SELECT value FROM json_each(?1,'$.turnIds'))",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_auto_done(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT iif(EXISTS(SELECT 1 FROM memory_candidate_decisions WHERE turn_id=(?1->>'$.turnId') AND key='_auto'),'true','false')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_mark_auto_done(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT OR IGNORE INTO memory_candidate_decisions(turn_id,key,state,how,at) VALUES((?1->>'$.turnId'),'_auto','dismissed','auto',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')))",args,1,false,false);
+  return move out;
+}
+
+// Follow normalizeMemoryText in order. Collapse whitespace around line breaks, remove control characters, then trim both ends.
+fn sa_add_str(take s: String, t: str) -> String ! alloc { if len(s) >= MAX_LEN-len(t) { return move s; } return string_push_str(move s,t); }
+fn sa_addc(take s: String, c: i64) -> String ! alloc { if len(s) >= MAX_LEN-4 || c < 0 || c > 1114111 || (c >= 55296 && c <= 57343) { return move s; } return string_push_char(move s,c); }
+fn sa_normalize(body: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(body);
+  let mut cp: i64 = 0;
+  let mut space: String = string_new();
+  let mut line: bool = false;
+  let mut out: String = string_new();
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 128 { cp = c; }
+    else if c >= 240 { cp = c%8; }
+    else if c >= 224 { cp = c%16; }
+    else if c >= 192 { cp = c%32; }
+    else {
+      if cp < 0 || cp > 17407 { break; }
+      cp = cp*64+c%64;
+    }
+    if i < len(b)-1 && b[i+1] >= 128 && b[i+1] < 192 { continue; }
+    if cp == 10 || cp == 13 || cp == 8232 || cp == 8233 {
+      line = true;
+      space = string_new();
+    } else if cp == 9 || cp == 11 || cp == 12 { continue; }
+    else if cp == 32 || cp == 160 || cp == 5760 || (cp >= 8192 && cp <= 8202) || cp == 8239 || cp == 8287 || cp == 65279 {
+      if !line && len(out) > 0 { space = sa_addc(move space,cp); }
+    } else {
+      if line && len(out) > 0 { space = sa_addc(move space,32); }
+      line = false;
+      if cp < 32 || (cp >= 127 && cp <= 159) { continue; }
+      out = sa_add_str(move out,space);
+      space = string_new();
+      out = sa_addc(move out,cp);
+    }
+  }
+  return move out;
+}
+
+pub fn sa_find_same(inout s: SessionDb, args: str, text: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let hits: Sl_Rows = sl_read(db,"SELECT text,json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) FROM common_memories WHERE scope=(?1->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?1->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?1->>'$.owner'),'')) AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))",2,1,args,"",-1,0);
+  if hits.code != 0 { return StoreResult { code: hits.code, value: hits.value, message: string_from(hits.message), missing: false }; }
+  let wanted: String = sa_normalize(text);
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  for i in 0..len(hits.cells) {
+    if i%2 != 0 || i >= MAX_LEN || i+1 >= len(hits.cells) { continue; }
+    let normalized: String = sa_normalize(vec_get::<String>(hits.cells,i));
+    if normalized == wanted {
+      out.message = string_from(vec_get::<String>(hits.cells,i+1));
+      break;
+    }
+  }
+  return move out;
+}
+
+fn sa_past_stop(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"SELECT CASE WHEN nullif((?1->>'$.expiresAt'),'') IS NOT NULL AND (?1->>'$.iso') IS NULL THEN json_object('ok',json('false'),'code','invalid','error','끝나는 시각을 확인해 줘.','errorI18n',json_object('key','wireWork.memory.badExpiresAt')) WHEN (?1->>'$.iso')<=coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) THEN json_object('ok',json('false'),'code','invalid','error','끝나는 시각이 이미 지났어. 앞으로의 시각을 골라 줘.','errorI18n',json_object('key','wireWork.memory.expiresPast')) ELSE 'null' END",args,1,false,true);
+}
+
+fn sa_current(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"SELECT coalesce((SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) FROM common_memories WHERE id=(?1->>'$.id')),'null')",args,1,false,true);
+  sg_step(db,inout out,"SELECT CASE WHEN ?2='null' THEN json_object('ok',json('false'),'code','not-found','error','그 기억은 이미 지워졌어.','errorI18n',json_object('key','wireWork.memory.gone')) WHEN (?2->>'$.rev') IS NOT (?1->>'$.rev') THEN json_object('ok',json('false'),'code','stale','error','그 사이에 기억이 바뀌었어. 지금 글을 다시 봐 줘.','errorI18n',json_object('key','wireWork.memory.changedMeanwhile'),'current',json(?2)) ELSE ?2 END",args,2,false,true);
+}
+
+// ?2 holds the next revision's scope, owner, text and expiration, or an error already determined.
+// Only split legacy text at NUL bytes where length stops, counting each NUL and the code points that follow it.
+fn sa_limit(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"WITH totals AS MATERIALIZED (SELECT (SELECT coalesce(sum(CASE WHEN instr(text,char(0))=0 THEN length(text) ELSE (WITH RECURSIVE parts(b) AS (SELECT CAST(text AS BLOB) UNION ALL SELECT substr(b,instr(b,x'00')+1) FROM parts WHERE instr(b,x'00')>0) SELECT sum(length(CAST(b AS TEXT))+(instr(b,x'00')>0)) FROM parts) END),0) FROM common_memories WHERE scope=(?2->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?2->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?2->>'$.owner'),'')) AND ifnull(expires_at,'~')>(?2->>'$.at') AND id IS NOT (?1->>'$.id')) used,CASE WHEN instr((?2->>'$.text'),char(0))=0 THEN length((?2->>'$.text')) ELSE (WITH RECURSIVE parts(b) AS (SELECT CAST((?2->>'$.text') AS BLOB) UNION ALL SELECT substr(b,instr(b,x'00')+1) FROM parts WHERE instr(b,x'00')>0) SELECT sum(length(CAST(b AS TEXT))+(instr(b,x'00')>0)) FROM parts) END n) SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 WHEN n>(?1->>'$.limits.item') THEN json_object('ok',json('false'),'code','limit','usage',used,'error',printf('한 항목은 %d자까지야. 지금 %d자야.',(?1->>'$.limits.item'),n),'errorI18n',json_object('key','wireWork.memory.itemLimit','args',json_object('limit',(?1->>'$.limits.item'),'chars',n))) WHEN ((?2->>'$.counted') OR (?2->>'$.expiry') IS NULL OR julianday((?2->>'$.expiry')) IS NULL OR julianday((?2->>'$.expiry'))>julianday((?2->>'$.at'))) AND used+n>(?1->>'$.limits.scope') THEN json_object('ok',json('false'),'code','limit','usage',used,'error',printf('이 범위 기억은 %,d자까지야. 지금 %,d자를 쓰고 있어서 %,d자를 더하면 넘어.',(?1->>'$.limits.scope'),used,n),'errorI18n',json_object('key','wireWork.memory.scopeLimit','args',json_object('limit',printf('%,d',(?1->>'$.limits.scope')),'used',printf('%,d',used),'extra',printf('%,d',n)))) ELSE ?2 END FROM totals",args,2,false,true);
+}
+
+fn sa_log_add(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) SELECT id,rev,'add',how,scope,project_id,session_id,text,source_session_id,source_turn_id,updated_at,expires_at FROM common_memories WHERE id=(?1->>'$.id') AND (?2->>'$.ok') IS NULL",args,2,false,false);
+}
+
+fn sa_log_edit(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) SELECT id,rev,'edit',how,scope,project_id,session_id,text,source_session_id,source_turn_id,updated_at,expires_at FROM common_memories WHERE id=(?1->>'$.id') AND (?2->>'$.ok') IS NULL",args,2,false,false);
+}
+
+fn sa_log_move(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) SELECT id,rev,'move',how,scope,project_id,session_id,text,source_session_id,source_turn_id,updated_at,expires_at FROM common_memories WHERE id=(?1->>'$.id') AND (?2->>'$.ok') IS NULL",args,2,false,false);
+}
+
+fn sa_add_memory(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"SELECT json_object('scope',(?1->>'$.scope'),'owner',CASE (?1->>'$.scope') WHEN 'project' THEN (?1->>'$.projectId') WHEN 'session' THEN (?1->>'$.sessionId') END,'text',(?1->>'$.text'),'expiry',(?1->>'$.iso'),'counted',1,'at',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')))",args,1,false,true);
+  sa_limit(db,inout out,args);
+  sg_step(db,inout out,"INSERT INTO common_memories(id,scope,project_id,session_id,text,rev,created_at,updated_at,how,source_session_id,source_turn_id,expires_at) SELECT (?1->>'$.id'),(?1->>'$.scope'),CASE WHEN (?1->>'$.scope')='project' THEN nullif((?1->>'$.projectId'),'') END,CASE WHEN (?1->>'$.scope')='session' THEN nullif((?1->>'$.sessionId'),'') END,(?1->>'$.text'),1,(?2->>'$.at'),(?2->>'$.at'),(?1->>'$.how'),(?1->>'$.source.sessionId'),(?1->>'$.source.turnId'),(?1->>'$.iso') WHERE (?2->>'$.ok') IS NULL",args,2,false,false);
+  sa_log_add(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE (SELECT json_object('ok',json('true'),'memory',json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,'')))) FROM common_memories WHERE id=(?1->>'$.id')) END",args,2,false,true);
+}
+
+pub fn sa_add(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_past_stop(db,inout out,args);
+  if out.code == 0 && out.message == "null" { sa_add_memory(db,inout out,args); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_add_then(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_add_memory(db,inout out,args);
+  sg_step(db,inout out,"UPDATE migrate_items SET state='done',outcome='imported',code=NULL,target_ref=(?1->>'$.id'),undo_json=json_object('created',json('true'),'rev',(?2->>'$.memory.rev')) WHERE run_id=(?1->>'$.runId') AND seq=(?1->>'$.seq') AND (?2->>'$.ok')",args,2,false,false);
+  return sg_finish(db,move out,true);
+}
+
+fn sa_rewrite(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sa_current(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE json_object('scope',(?2->>'$.scope'),'owner',coalesce((?2->>'$.projectId'),(?2->>'$.sessionId')),'text',coalesce((?1->>'$.text'),(?2->>'$.text')),'expiry',CASE WHEN json_type(?1,'$.expiresAt') IS NULL THEN coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',(?2->>'$.expiresAt')),(?2->>'$.expiresAt')) ELSE (?1->>'$.iso') END,'at',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))) END",args,2,false,true);
+  sa_apply_edit(db,inout out,args);
+}
+
+fn sa_apply_edit(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sa_limit(db,inout out,args);
+  sg_step(db,inout out,"UPDATE common_memories SET text=(?2->>'$.text'),rev=rev+1,updated_at=(?2->>'$.at'),expires_at=(?2->>'$.expiry') WHERE id=(?1->>'$.id') AND (?2->>'$.ok') IS NULL",args,2,false,false);
+  sa_log_edit(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE (SELECT json_object('ok',json('true'),'memory',json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,'')))) FROM common_memories WHERE id=(?1->>'$.id')) END",args,2,false,true);
+}
+
+pub fn sa_edit(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_past_stop(db,inout out,args);
+  if out.code == 0 && out.message == "null" { sa_rewrite(db,inout out,args); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_extend(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_past_stop(db,inout out,args);
+  if out.code == 0 && out.message == "null" { sa_rewrite(db,inout out,args); }
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_expire(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_current(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE json_object('scope',(?2->>'$.scope'),'owner',coalesce((?2->>'$.projectId'),(?2->>'$.sessionId')),'text',(?2->>'$.text'),'expiry',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),'at',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))) END",args,2,false,true);
+  sa_apply_edit(db,inout out,args);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_move(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_current(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 WHEN (?2->>'$.scope')=(?1->>'$.scope') AND coalesce((?2->>'$.projectId'),(?2->>'$.sessionId')) IS iif((?1->>'$.scope')='global',NULL,(?1->>'$.owner')) THEN json_object('ok',json('false'),'code','invalid','error','이미 그 범위에 있는 기억이야.','errorI18n',json_object('key','wireWork.memory.alreadyInScope'),'current',json(?2)) ELSE json_object('scope',(?1->>'$.scope'),'owner',(?1->>'$.owner'),'text',(?2->>'$.text'),'expiry',(?2->>'$.expiresAt'),'at',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))) END",args,2,false,true);
+  sa_limit(db,inout out,args);
+  sg_step(db,inout out,"UPDATE common_memories SET scope=(?1->>'$.scope'),project_id=CASE WHEN (?1->>'$.scope')='project' THEN nullif((?1->>'$.owner'),'') END,session_id=CASE WHEN (?1->>'$.scope')='session' THEN nullif((?1->>'$.owner'),'') END,rev=rev+1,updated_at=(?2->>'$.at') WHERE id=(?1->>'$.id') AND (?2->>'$.ok') IS NULL",args,2,false,false);
+  sa_log_move(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE (SELECT json_object('ok',json('true'),'memory',json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,'')))) FROM common_memories WHERE id=(?1->>'$.id')) END",args,2,false,true);
+  return sg_finish(db,move out,true);
+}
+
+// Call only inside the fork save transaction. Use the last seq captured before copying to limit which entries go into the new log.
+pub fn sa_branch_rows(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json_array(lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random() & 3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),(?1->>'$.toSessionId'),text,coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),how,coalesce(nullif(source_session_id,''),(?1->>'$.fromSessionId')),coalesce(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN nullif(source_turn_id,'') END,''),coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',expires_at),expires_at,''),coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY seq) FROM common_memories WHERE scope='session' AND session_id=(?1->>'$.fromSessionId')",args,1,false,true);
+  return move out;
+}
+
+pub fn sa_copy_session_inside(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"SAVEPOINT sg_write");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT CAST(coalesce(max(seq),0) AS TEXT) FROM common_memories",args,0,false,true);
+  sg_step(db,inout out,"INSERT INTO common_memories(id,scope,project_id,session_id,text,rev,created_at,updated_at,how,source_session_id,source_turn_id,expires_at) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-'||substr('89ab',1+(random() & 3),1)||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),'session',NULL,(?1->>'$.toSessionId'),text,1,coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),how,coalesce(nullif(source_session_id,''),(?1->>'$.fromSessionId')),CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN nullif(source_turn_id,'') END,coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',expires_at),expires_at) FROM common_memories WHERE scope='session' AND session_id=(?1->>'$.fromSessionId') ORDER BY seq",args,1,false,false);
+  sg_step(db,inout out,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) SELECT id,1,'add',how,scope,NULL,session_id,text,source_session_id,source_turn_id,created_at,expires_at FROM common_memories WHERE seq>CAST(?2 AS INTEGER) ORDER BY seq",args,2,false,false);
+  sg_step(db,inout out,"SELECT CAST(changes() AS TEXT)",args,0,false,true);
+  return sg_finish(db,move out,false);
+}
+
+// Single deletions, conversation cleanup and automatic save cancellation use the same deletion order. Error results omit ids.
+fn sa_delete(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  sg_step(db,inout out,"UPDATE common_memory_log SET text=NULL WHERE memory_id IN (SELECT value FROM json_each(?2,'$.ids'))",args,2,false,false);
+  sg_step(db,inout out,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) SELECT m.id,rev+1,'delete',how,scope,project_id,session_id,NULL,source_session_id,source_turn_id,coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),expires_at FROM json_each(?2,'$.ids') j JOIN common_memories m ON m.id=j.value ORDER BY j.key",args,2,false,false);
+  sg_step(db,inout out,"DELETE FROM common_memories WHERE id IN (SELECT value FROM json_each(?2,'$.ids'))",args,2,false,false);
+}
+
+pub fn sa_remove(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_current(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE json_object('ids',json_array((?1->>'$.id'))) END",args,2,false,true);
+  sa_delete(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') IS NOT NULL THEN ?2 ELSE json_object('ok',json('true'),'removedId',(?1->>'$.id')) END",args,2,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_purge_session(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('ids',json_group_array(id)) FROM common_memories WHERE scope='session' AND session_id=(?1->>'$.sessionId')",args,1,false,true);
+  sa_delete(db,inout out,args);
+  sg_step(db,inout out,"SELECT CAST(changes() AS TEXT)",args,0,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_purge_orphan_sessions(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_object('ids',json_group_array(id)) FROM common_memories WHERE scope='session' AND session_id IS NOT NULL AND session_id NOT IN (SELECT id FROM sessions)",args,0,false,true);
+  sa_delete(db,inout out,args);
+  sg_step(db,inout out,"SELECT CAST(changes() AS TEXT)",args,0,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_save_candidate(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_read_decision(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN ?2<>'null' THEN json_object('ok',json('false'),'code','decided','decision',json(?2)) WHEN (?1->>'$.candidateIso')<=coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) OR (?1->>'$.iso')<=coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) OR (nullif((?1->>'$.expiresAt'),'') IS NOT NULL AND (?1->>'$.iso') IS NULL) THEN json_object('ok',json('false'),'code','expired') ELSE 'null' END",args,2,false,true);
+  if out.code == 0 && out.message == "null" { sa_add_memory(db,inout out,args); }
+  sg_step(db,inout out,"INSERT INTO memory_candidate_decisions(turn_id,key,state,memory_id,rev,how,at) SELECT (?1->>'$.turnId'),(?1->>'$.key'),'saved',(?1->>'$.id'),1,(?1->>'$.how'),coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE (?2->>'$.ok')",args,2,false,false);
+  sg_step(db,inout out,"SELECT CASE WHEN (?2->>'$.ok') THEN json_set(?2,'$.decision',json((SELECT json_patch(json_object('turnId',turn_id,'key',key,'state',iif(state='saved','saved','dismissed'),'how',iif(how IN ('auto','rules'),how,'candidate'),'at',at),json_object('memoryId',nullif(memory_id,''),'rev',rev,'text',text)) FROM memory_candidate_decisions WHERE turn_id=(?1->>'$.turnId') AND key=(?1->>'$.key')))) ELSE ?2 END",args,2,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_save_rule_candidate(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO memory_candidate_decisions(turn_id,key,state,how,at,text) VALUES((?1->>'$.turnId'),(?1->>'$.key'),'saved','rules',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),(?1->>'$.text')) ON CONFLICT(turn_id,key) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT CASE WHEN changes() THEN json_object('ok',json('true')) ELSE json_object('ok',json('false'),'decision',json((SELECT json_patch(json_object('turnId',turn_id,'key',key,'state',iif(state='saved','saved','dismissed'),'how',iif(how IN ('auto','rules'),how,'candidate'),'at',at),json_object('memoryId',nullif(memory_id,''),'rev',rev,'text',text)) FROM memory_candidate_decisions WHERE turn_id=(?1->>'$.turnId') AND key=(?1->>'$.key')))) END",args,1,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_dismiss_candidate(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"INSERT INTO memory_candidate_decisions(turn_id,key,state,how,at,text) VALUES((?1->>'$.turnId'),(?1->>'$.key'),'dismissed','candidate',coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')),NULL) ON CONFLICT(turn_id,key) DO NOTHING",args,1,false,false);
+  sg_step(db,inout out,"SELECT json_object('created',json(iif(changes(),'true','false')),'decision',json((SELECT json_patch(json_object('turnId',turn_id,'key',key,'state',iif(state='saved','saved','dismissed'),'how',iif(how IN ('auto','rules'),how,'candidate'),'at',at),json_object('memoryId',nullif(memory_id,''),'rev',rev,'text',text)) FROM memory_candidate_decisions WHERE turn_id=(?1->>'$.turnId') AND key=(?1->>'$.key'))))",args,1,false,true);
+  return sg_finish(db,move out,true);
+}
+
+pub fn sa_undo_candidate(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sa_read_decision(db,inout out,args);
+  sg_step(db,inout out,"SELECT CASE WHEN ?2='null' THEN json_object('ok',json('false'),'code','no-decision') WHEN (?2->>'$.state')<>'saved' OR (?2->>'$.how')<>'auto' OR id IS NULL THEN json_object('ok',json('false'),'code','not-undoable') WHEN rev IS NOT (?2->>'$.rev') THEN json_object('ok',json('false'),'code','stale','current',json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,'')))) ELSE json_object('ok',json('true'),'removedId',id,'ids',json_array(id),'decision',json_set(?2,'$.state','dismissed')) END FROM (SELECT 1) LEFT JOIN common_memories ON id=(?2->>'$.memoryId')",args,2,false,true);
+  sa_delete(db,inout out,args);
+  sg_step(db,inout out,"UPDATE memory_candidate_decisions SET state='dismissed',at=coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE turn_id=(?1->>'$.turnId') AND key=(?1->>'$.key') AND (?2->>'$.ok')",args,2,false,false);
+  sg_step(db,inout out,"SELECT json_remove(?2,'$.ids')",args,2,false,true);
+  return sg_finish(db,move out,true);
+}

@@ -1,0 +1,187 @@
+{
+  "steps": [
+    {
+      "step": "save-A",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "메모 A 사과\n첫째",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-1>",
+          "title": "메모 A 사과",
+          "body": "메모 A 사과\n첫째",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 10
+        }
+      }
+    },
+    {
+      "step": "save-B",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "메모 B 바나나 사과\n둘째",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "title": "메모 B 바나나 사과",
+          "body": "메모 B 바나나 사과\n둘째",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 14
+        }
+      }
+    },
+    {
+      "step": "save-C",
+      "request": {
+        "kind": "note-save",
+        "id": null,
+        "body": "메모 C 포도\n셋째",
+        "expectedRevision": 0
+      },
+      "response": {
+        "value": {
+          "id": "<id-3>",
+          "title": "메모 C 포도",
+          "body": "메모 C 포도\n셋째",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 10
+        }
+      }
+    },
+    {
+      "step": "list",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-3>",
+            "title": "메모 C 포도",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          },
+          {
+            "id": "<id-2>",
+            "title": "메모 B 바나나 사과",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 14
+          },
+          {
+            "id": "<id-1>",
+            "title": "메모 A 사과",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          }
+        ]
+      }
+    },
+    {
+      "step": "search-apple",
+      "request": {
+        "kind": "notes-search",
+        "query": "사과"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-2>",
+            "title": "메모 B 바나나 사과",
+            "snippet": "메모 B 바나나 사과 둘째",
+            "updatedAt": "<t>"
+          },
+          {
+            "id": "<id-1>",
+            "title": "메모 A 사과",
+            "snippet": "메모 A 사과 첫째",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    },
+    {
+      "step": "search-none",
+      "request": {
+        "kind": "notes-search",
+        "query": "없는말"
+      },
+      "response": {
+        "value": []
+      }
+    },
+    {
+      "step": "delete-B",
+      "request": {
+        "kind": "note-delete",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": null
+      }
+    },
+    {
+      "step": "list-after-delete",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-3>",
+            "title": "메모 C 포도",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          },
+          {
+            "id": "<id-1>",
+            "title": "메모 A 사과",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "revision": 1,
+            "size": 10
+          }
+        ]
+      }
+    }
+  ],
+  "rows": {
+    "notes": [
+      {
+        "id": "<id-1>",
+        "title": "메모 A 사과",
+        "body": "메모 A 사과\n첫째",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      },
+      {
+        "id": "<id-3>",
+        "title": "메모 C 포도",
+        "body": "메모 C 포도\n셋째",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ]
+  }
+}

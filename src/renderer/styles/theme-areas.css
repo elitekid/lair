@@ -1,0 +1,338 @@
+/* Theme tokens default to existing values to preserve appearance.
+   Themes override only these names via documentElement inline style.setProperty, which takes precedence here.
+   Area backgrounds and borders default by UI style (main or line). */
+html[data-ui-style="main"] {
+  --area-sidebar-bg: var(--ui-frame); --area-header-bg: var(--ui-frame); --area-status-bg: var(--ui-frame);
+  --area-chat-bg: var(--ui-paper); --area-input-bg: var(--ui-paper); --area-panel-bg: var(--ui-paper);
+  --area-sidebar-border: transparent; --area-header-border: transparent; --area-status-border: transparent;
+  --area-input-border: transparent; --area-panel-border: transparent;
+}
+html[data-ui-style="line"] {
+  --area-sidebar-bg: var(--ui-frame); --area-header-bg: var(--ui-frame); --area-status-bg: var(--ui-frame);
+  --area-chat-bg: var(--ui-paper); --area-input-bg: var(--ui-paper); --area-panel-bg: var(--ui-paper);
+  --area-sidebar-border: var(--border); --area-header-border: var(--border); --area-status-border: var(--border);
+  --area-input-border: var(--border); --area-panel-border: var(--border);
+}
+/* Without a dedicated color, preview elements fall back to chat colors via var(). */
+:root {
+  --area-peek-bg: initial;
+  --area-peekhead-bg: initial;
+  --area-peek-border: initial;
+}
+/* Motion, shadows, overlays and colors over media share light and dark values. */
+:root {
+  --ui-motion-speed: 1;
+  /* Zero speed switches immediately. Other values multiply playback speed. */
+  --ui-motion-time: calc(clamp(0, var(--ui-motion-speed) * 10, 1) / max(0.1, var(--ui-motion-speed)));
+  --shadow-rgb: 0, 0, 0;
+  --shadow-k: 1; /* Shadow intensity (alpha multiplier). Themes supply only a number. */
+  --text-ui-k: 1; /* Text size multiplier (text.scale). Themes supply only a number. */
+  --shadow-k-blur: 1; /* Shadow blur and distance multiplier */
+  /* Keep color (--shadow-user-color set inline by shadow.color) independent of strength (--shadow-k). Multiply level alpha by color alpha and strength once each. Fall back to --shadow-rgb. */
+  --shadow-user-color: rgb(var(--shadow-rgb)); /* Default color overridden inline by shadow.color */
+  --shadow-float-color: rgb(from var(--shadow-user-color) r g b / calc(0.35 * alpha * var(--shadow-k)));
+  --shadow-card-color: rgb(from var(--shadow-user-color) r g b / calc(0.3 * alpha * var(--shadow-k)));
+  --shadow-soft-color: rgb(from var(--shadow-user-color) r g b / calc(0.25 * alpha * var(--shadow-k)));
+  --media-scrim-color: rgba(0, 0, 0, 0.45);
+  --media-scrim-strong-color: rgba(0, 0, 0, 0.7);
+  --media-scrim-chip-color: rgba(0, 0, 0, 0.6);
+  --media-fill-weak: rgba(255, 255, 255, 0.15);
+  --media-fill-mid: rgba(255, 255, 255, 0.25);
+  --media-fill-strong: rgba(255, 255, 255, 0.32);
+  --media-canvas-bg: #000;
+  --preview-canvas-bg: #fff;
+  --on-solid-fg: #fff;
+  --pick-accent: #4ea1ff;
+  --win-close-bg: #c42b1c;
+  --win-close-active-bg: #b22a1b;
+}
+/* terminal-styles.ts reads the App palette with the former hardcoded values. Keep separate palettes since UI styles can use a dark palette in a light app. */
+:root {
+  --term-dark-ansi-0: #484f58;
+  --term-dark-ansi-1: #ff7b72;
+  --term-dark-ansi-2: #3fb950;
+  --term-dark-ansi-3: #d29922;
+  --term-dark-ansi-4: #58a6ff;
+  --term-dark-ansi-5: #bc8cff;
+  --term-dark-ansi-6: #39c5cf;
+  --term-dark-ansi-7: #b1bac4;
+  --term-dark-ansi-8: #6e7681;
+  --term-dark-ansi-9: #ffa198;
+  --term-dark-ansi-10: #56d364;
+  --term-dark-ansi-11: #e3b341;
+  --term-dark-ansi-12: #79c0ff;
+  --term-dark-ansi-13: #d2a8ff;
+  --term-dark-ansi-14: #56d4dd;
+  --term-dark-ansi-15: #ffffff;
+  --term-dark-selection: rgba(56, 139, 253, 0.4);
+  --term-light-ansi-0: #24292f;
+  --term-light-ansi-1: #cf222e;
+  --term-light-ansi-2: #116329;
+  --term-light-ansi-3: #4d2d00;
+  --term-light-ansi-4: #0969da;
+  --term-light-ansi-5: #8250df;
+  --term-light-ansi-6: #1b7c83;
+  --term-light-ansi-7: #6e7781;
+  --term-light-ansi-8: #57606a;
+  --term-light-ansi-9: #a40e26;
+  --term-light-ansi-10: #1a7f37;
+  --term-light-ansi-11: #633c01;
+  --term-light-ansi-12: #218bff;
+  --term-light-ansi-13: #a475f9;
+  --term-light-ansi-14: #3192aa;
+  --term-light-ansi-15: #8c959f;
+  --term-light-selection: rgba(84, 174, 255, 0.35);
+}
+/* code-view/index.ts uses var() for colors varying by brightness via the same data-theme selectors as 00-tokens.css. */
+[data-theme="dark"] {
+  --code-kw: #ff7b72;
+  --code-str: #a5d6ff;
+  --code-com: #8b949e;
+  --code-num: #79c0ff;
+  --code-fn: #d2a8ff;
+  --code-type: #ffa657;
+  --code-tag: #7ee787;
+  --code-bad: #f85149;
+  --code-add: rgba(46, 160, 67, 0.16);
+  --code-add-text: rgba(46, 160, 67, 0.40);
+  --code-del: rgba(248, 81, 73, 0.13);
+  --code-del-text: rgba(248, 81, 73, 0.40);
+  --code-selection: rgba(56, 139, 253, 0.35);
+  --code-active-line: rgba(110, 118, 129, 0.10);
+  --code-match: rgba(187, 128, 9, 0.35);
+  --code-match-selected: rgba(187, 128, 9, 0.6);
+}
+[data-theme="light"] {
+  --code-kw: #cf222e;
+  --code-str: #0a3069;
+  --code-com: #6e7781;
+  --code-num: #0550ae;
+  --code-fn: #8250df;
+  --code-type: #953800;
+  --code-tag: #116329;
+  --code-bad: #cf222e;
+  --code-add: rgba(26, 127, 55, 0.10);
+  --code-add-text: rgba(26, 127, 55, 0.28);
+  --code-del: rgba(207, 34, 46, 0.08);
+  --code-del-text: rgba(207, 34, 46, 0.25);
+  --code-selection: rgba(84, 174, 255, 0.35);
+  --code-active-line: rgba(234, 238, 242, 0.55);
+  --code-match: rgba(212, 167, 44, 0.35);
+  --code-match-selected: rgba(212, 167, 44, 0.6);
+}
+/* Conversation theme defaults preserve the current appearance. */
+:root {
+  --font-body: var(--font-sans); /* Chat body font */
+  --text-body-k: 1; /* Chat body text scale */
+  --text-mono-k: 1; /* Chat code text scale */
+  --title-sidebar-fg: var(--text-primary); /* Sidebar chat title color used only with html[data-theme-title] */
+  --title-pane-fg: var(--text-primary); /* Pane header chat title color under the same condition */
+}
+/* Background image layers cover window, sidebar, chat area, right panel, pane sets and chats. Area layers require html[data-theme-layers]. Set and chat layers require data-target-bg on the element.
+   theme-custom.ts sets inline area images directly on #app for window, #sidebar for sidebar, #view-container for chat and .right-split-panel for panel.
+   Register these properties without inheritance. Changing one inherited variable recalculates the entire subtree, potentially tens of thousands of chat nodes.
+   inherits:false limits recalculation to the owning element (about 150ms to under 1ms for 27k nodes). Consumers such as ::before and pane groups
+   explicitly use inherit from the immediate parent and default to initial-value. */
+@property --bg-window-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-window-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-window-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-window-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-window-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-window-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --bg-sidebar-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-sidebar-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-sidebar-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-sidebar-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-sidebar-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-sidebar-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --bg-chat-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-chat-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-chat-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-chat-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-chat-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-chat-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --bg-panel-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-panel-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-panel-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-panel-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-panel-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-panel-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --bg-set-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-set-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-set-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-set-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-set-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-set-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+@property --bg-pane-image { syntax: '*'; inherits: false; initial-value: none; }
+@property --bg-pane-opacity { syntax: '*'; inherits: false; initial-value: 0.12; }
+@property --bg-pane-size { syntax: '*'; inherits: false; initial-value: cover; }
+@property --bg-pane-repeat { syntax: '*'; inherits: false; initial-value: no-repeat; }
+@property --bg-pane-pos { syntax: '*'; inherits: false; initial-value: center; }
+@property --bg-pane-blur { syntax: '*'; inherits: false; initial-value: 0px; }
+/* Pane groups default to the chat area image. Defining this on :root would resolve var(--bg-chat-*) there and freeze the root value of none.
+   Define it on the group receiving inline chat values from #view-container. theme-targets.ts overrides the group inline for set backgrounds.
+   Explicitly inherit non-inheriting chat properties from #view-container, always the group's direct parent. */
+.pane-grid {
+  --bg-chat-image: inherit;
+  --bg-chat-opacity: inherit;
+  --bg-chat-size: inherit;
+  --bg-chat-repeat: inherit;
+  --bg-chat-pos: inherit;
+  --bg-chat-blur: inherit;
+  --bg-set-image: var(--bg-chat-image);
+  --bg-set-opacity: var(--bg-chat-opacity);
+  --bg-set-size: var(--bg-chat-size);
+  --bg-set-repeat: var(--bg-chat-repeat);
+  --bg-set-pos: var(--bg-chat-pos);
+  --bg-set-blur: var(--bg-chat-blur);
+}
+html[data-theme-layers] :is(#app, #sidebar, .pane-grid, .right-split-panel, .pane-host) { isolation: isolate; }
+:where(html[data-theme-layers]) :where(.pane-grid, .right-split-panel) { position: relative; }
+/* Draw layers on ::before with zero specificity so existing pane drag guides on the same pseudo-element win.
+   Clear pane layers only while source and destination drag guides appear. */
+:where(html[data-theme-layers]) :where(#app, #sidebar, .pane-grid, .right-split-panel, .pane-host:not(.pane-swap-source, .pane-swap-target, .pane-dock-target))::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+/* Clear opaque intermediate backgrounds on #workspace and #view-container to reveal #app::before beneath area backgrounds.
+   Require data-theme-window-image to preserve outer surface colors when only other areas have images. */
+html[data-theme-window-image] :is(#app #workspace, #app #workspace #view-container) { background: transparent; }
+/* Create a stacking context on #app for the theme-motion.ts scene iframe. Place the back layer above the app background and #app::before but behind content
+   (the later iframe wins at equal z-index). Place the front layer above content and below dialogs and menus at z-index 20 or higher.
+   Use normal because Chromium paints opaque iframe backgrounds when color-scheme differs from the app. */
+html:is(.theme-scene-back, .theme-scene-front) #app { isolation: isolate; }
+#app > iframe.theme-scene-frame { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; z-index: -1; pointer-events: none; background: transparent; color-scheme: normal; }
+#app > iframe.theme-scene-frame[data-layer="front"] { z-index: 19; }
+/* As #app's first child, theme-video.ts background video sits above #app::before and below scene iframe and content. Explicitly inherit inline window opacity from #app.
+   Show only during playback (html.theme-video-on) and hide the first frame image then to prevent doubled opacity. */
+#app > video.theme-video-bg { --bg-window-opacity: inherit; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; object-fit: cover; z-index: -1; pointer-events: none; opacity: var(--bg-window-opacity); visibility: hidden; }
+html.theme-video-on #app { isolation: isolate; }
+html.theme-video-on #app > video.theme-video-bg { visibility: visible; }
+html.theme-video-on[data-theme-layers] #app::before { visibility: hidden; }
+html[data-theme-layers] #app::before {
+  --bg-window-image: inherit;
+  --bg-window-opacity: inherit;
+  --bg-window-size: inherit;
+  --bg-window-repeat: inherit;
+  --bg-window-pos: inherit;
+  --bg-window-blur: inherit;
+  background: var(--bg-window-image) var(--bg-window-pos) / var(--bg-window-size) var(--bg-window-repeat);
+  opacity: var(--bg-window-opacity);
+  filter: blur(var(--bg-window-blur));
+}
+html[data-theme-layers] #sidebar::before {
+  --bg-sidebar-image: inherit;
+  --bg-sidebar-opacity: inherit;
+  --bg-sidebar-size: inherit;
+  --bg-sidebar-repeat: inherit;
+  --bg-sidebar-pos: inherit;
+  --bg-sidebar-blur: inherit;
+  background: var(--bg-sidebar-image) var(--bg-sidebar-pos) / var(--bg-sidebar-size) var(--bg-sidebar-repeat);
+  opacity: var(--bg-sidebar-opacity);
+  filter: blur(var(--bg-sidebar-blur));
+}
+html[data-theme-layers] .pane-grid::before {
+  --bg-set-image: inherit;
+  --bg-set-opacity: inherit;
+  --bg-set-size: inherit;
+  --bg-set-repeat: inherit;
+  --bg-set-pos: inherit;
+  --bg-set-blur: inherit;
+  background: var(--bg-set-image) var(--bg-set-pos) / var(--bg-set-size) var(--bg-set-repeat);
+  opacity: var(--bg-set-opacity);
+  filter: blur(var(--bg-set-blur));
+}
+html[data-theme-layers] .right-split-panel::before {
+  --bg-panel-image: inherit;
+  --bg-panel-opacity: inherit;
+  --bg-panel-size: inherit;
+  --bg-panel-repeat: inherit;
+  --bg-panel-pos: inherit;
+  --bg-panel-blur: inherit;
+  background: var(--bg-panel-image) var(--bg-panel-pos) / var(--bg-panel-size) var(--bg-panel-repeat);
+  opacity: var(--bg-panel-opacity);
+  filter: blur(var(--bg-panel-blur));
+}
+html[data-theme-layers] .pane-host:not(.pane-swap-source, .pane-swap-target, .pane-dock-target)::before {
+  --bg-pane-image: inherit;
+  --bg-pane-opacity: inherit;
+  --bg-pane-size: inherit;
+  --bg-pane-repeat: inherit;
+  --bg-pane-pos: inherit;
+  --bg-pane-blur: inherit;
+  background: var(--bg-pane-image) var(--bg-pane-pos) / var(--bg-pane-size) var(--bg-pane-repeat);
+  opacity: var(--bg-pane-opacity);
+  filter: blur(var(--bg-pane-blur));
+}
+/* Clear pane backgrounds to reveal the group image, moving the same color beneath the image on the group.
+   Enable only with an actual chat or set image via data-theme-set-image.
+   Without an image preserve shell color in main style gaps and outside rounded edges.
+   With an image extend it through pane gaps. */
+html[data-theme-layers][data-theme-set-image] .pane-grid { background: rgb(from var(--area-chat-bg) r g b / 1); }
+html[data-theme-layers][data-theme-set-image] .pane-host { background: transparent; }
+/* Show only the most specific image at each point. Under each area image place the current brightness's area background color at full opacity
+   to block the window image. The pane group rule handles chat similarly. theme-contrast.ts surfaceOf measures one image over this surface.
+   Selectors outrank style-specific background rules such as [data-ui-style] #app .sidebar. */
+html[data-theme-layers][data-theme-sidebar-image] #app .sidebar { background: rgb(from var(--area-sidebar-bg) r g b / 1); }
+html[data-theme-layers][data-theme-panel-image] #app .right-split-panel { background: rgb(from var(--area-panel-bg) r g b / 1); }
+/* theme-targets.ts applies inline --bg-set-* and --bg-pane-* values and data-target-bg only to visible pane groups and panes.
+   This marker alone creates layers even without html[data-theme-layers]. Blur is baked in on save, so set blur to 0px.
+   Show only the most specific image by placing the current brightness's --area-chat-bg at full opacity beneath each target image
+   to block wider window and chat images and, for panes, set images. theme-contrast.ts targetSurface measures one image over this surface.
+   Prefix with #view-container to outrank style-specific pane backgrounds and data-theme-set-image above. Pane groups always reside inside it. */
+#view-container .pane-grid[data-target-bg] { position: relative; isolation: isolate; background: rgb(from var(--area-chat-bg) r g b / 1); }
+/* Clear pane backgrounds so one set image spans gaps. Rules below restore opacity for panes with chat images. */
+#view-container .pane-grid[data-target-bg] .pane-host:not([data-target-bg]) { background: transparent; }
+#view-container .pane-host[data-target-bg] { isolation: isolate; background: rgb(from var(--area-chat-bg) r g b / 1); }
+/* Match area styling with zero specificity so existing ::before drag guides win. Clear pane layers during drag guidance. */
+:where(.pane-grid[data-target-bg], .pane-host[data-target-bg]:not(.pane-swap-source, .pane-swap-target, .pane-dock-target))::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+:where(.pane-grid[data-target-bg])::before {
+  --bg-set-image: inherit;
+  --bg-set-opacity: inherit;
+  --bg-set-size: inherit;
+  --bg-set-repeat: inherit;
+  --bg-set-pos: inherit;
+  --bg-set-blur: inherit;
+  background: var(--bg-set-image) var(--bg-set-pos) / var(--bg-set-size) var(--bg-set-repeat);
+  opacity: var(--bg-set-opacity);
+}
+:where(.pane-host[data-target-bg]:not(.pane-swap-source, .pane-swap-target, .pane-dock-target))::before {
+  --bg-pane-image: inherit;
+  --bg-pane-opacity: inherit;
+  --bg-pane-size: inherit;
+  --bg-pane-repeat: inherit;
+  --bg-pane-pos: inherit;
+  --bg-pane-blur: inherit;
+  background: var(--bg-pane-image) var(--bg-pane-pos) / var(--bg-pane-size) var(--bg-pane-repeat);
+  opacity: var(--bg-pane-opacity);
+}
+/* Clear opaque content backgrounds during theme-scene-back or theme-video-set (playing or paused on the first frame). Retain a faint chat background in panes for readability.
+   Scenes must show through groups and panes with images too. Outrank earlier rules via an html class plus #app #workspace #view-container.
+   Window video leaves groups and panes with more specific backgrounds (data-theme-set-image or data-target-bg) intact. */
+html:is(.theme-scene-back, .theme-video-set) #app #workspace,
+html:is(.theme-scene-back, .theme-video-set) #app #workspace #main,
+html:is(.theme-scene-back, .theme-video-set) #app #workspace #view-container,
+html.theme-scene-back #app #workspace #view-container .pane-grid.pane-grid,
+html.theme-video-set:not([data-theme-set-image]) #app #workspace #view-container .pane-grid.pane-grid:not([data-target-bg]) { background: transparent; }
+html.theme-scene-back #app #workspace #view-container .pane-grid .pane-host.pane-host:not(.is-terminal),
+html.theme-video-set:not([data-theme-set-image]) #app #workspace #view-container .pane-grid:not([data-target-bg]) .pane-host.pane-host:not(.is-terminal, [data-target-bg]) { background: rgb(from var(--area-chat-bg) r g b / 0.4); }
+/* Retain a faint tint for the background chat color mode. */
+html.theme-scene-back[data-conv-color-style="background"] #app #workspace #view-container .pane-grid .pane-host.pane-host[data-conv-color]:not(.is-terminal),
+html.theme-video-set:not([data-theme-set-image])[data-conv-color-style="background"] #app #workspace #view-container .pane-grid:not([data-target-bg]) .pane-host.pane-host[data-conv-color]:not(.is-terminal, [data-target-bg]) { background: color-mix(in srgb, color-mix(in srgb, var(--conv-face) var(--conv-body), var(--ui-paper, var(--bg-secondary))) 45%, transparent); }
+html:is(.theme-scene-back, .theme-video-set) #app #workspace #view-container .pane-host .chat-container.chat-container { background: transparent; }
+/* Existing chat color rules take precedence for titles of colored chats. */
+html[data-theme-title] #session-list .session-item:not([data-conv-color]) .session-item-title { color: var(--title-sidebar-fg); }
+html[data-theme-title] .pane-grid .pane-host:not([data-conv-color], .is-terminal) .pane-title { color: var(--title-pane-fg); }
+/* Use title.terminalPane separately when supplied because terminal titles sit on terminal backgrounds. */
+html[style*="--title-term-pane-fg:"] .pane-grid .pane-host.is-terminal:not([data-conv-color]) .pane-title { color: var(--title-term-pane-fg); }

@@ -1,0 +1,1037 @@
+// Validate saved records with one evaluator for the rule tables in shape_rules_*.pruv (JSON text with single quotes).
+// Scan once and mark only fields to remove or change. Reuse unmarked input verbatim. See shape_rules.pruv for syntax.
+// Each tape entry has six slots for kind, start, end, next, parent and metadata. Rule metadata stores names, numbers and kinds resolved at open time.
+
+pub struct RuleBook { text: str, tape: [i64], bad: String, keys: [i64] }
+pub struct ShapeRule { code: i64, text: String, note: String }
+// During boot, validate the turn body directly. prior holds earlier request IDs as comma-separated raw JSON strings.
+struct Shape { mark: [i64], edits: Vec<String>, spot: Vec<i64>, adds: Vec<String>, note: String, boot: bool, prior: String }
+struct ShText { units: i64, at: i64, blank: bool }
+
+trusted rust fn text_nfc_same(text: str) -> bool ensures true = "::pruv_text::nfc_same";
+trusted rust fn text_nfc(text: str) -> String ! alloc ensures true = "::pruv_text::nfc";
+trusted rust fn text_lower(text: str) -> String ! alloc ensures true = "::pruv_text::lowercase";
+// Parse WHATWG URLs like JS new URL. Return empty text on failure or scheme\nhost\nhostname\npath\nquery\nfragment on success.
+trusted rust fn text_url(text: str) -> String ! alloc ensures true = "::pruv_text::url_parts";
+fn sh_nfc(b: [u8]) -> bool {
+  let Some(v) = str_from_utf8_view(b) else { return false; };
+  return text_nfc_same(v);
+}
+
+fn sh_n(t: [i64]) -> i64 ensures 0 <= result && 6*result <= len(t) { return len(t)/6; }
+fn sh_f(t: [i64], id: i64, f: i64) -> i64 requires 0 <= f && f < 6 {
+  if id < 0 || id >= len(t)/6 { return -1; }
+  return t[6*id+f];
+}
+fn sh_next(t: [i64], id: i64) -> i64
+  requires 0 <= id && id < len(t)/6
+  ensures id < result && result <= len(t)/6
+{
+  let v: i64 = t[6*id+3];
+  if v <= id || v > len(t)/6 { return len(t)/6; }
+  return v;
+}
+fn sh_stop(t: [i64], id: i64) -> i64 ensures 0 <= result && result <= len(t)/6 {
+  if id < 0 || id >= len(t)/6 { return 0; }
+  return sh_next(t,id);
+}
+// First child index. Out of bounds, return 0 to match sh_stop and skip iteration.
+fn sh_first(t: [i64], id: i64) -> i64 ensures 0 <= result && result <= len(t)/6 {
+  if id < 0 || id >= len(t)/6 { return 0; }
+  return id+1;
+}
+fn sh_raw(s: [u8], t: [i64], id: i64) -> ref [u8] from(s) ensures len(result) <= len(s) {
+  if id < 0 || id >= len(t)/6 { return subview(s,0,0); }
+  let a: i64 = t[6*id+1];
+  let b: i64 = t[6*id+2];
+  if a < 0 || b < a || b > len(s) { return subview(s,0,0); }
+  return subview(s,a,b);
+}
+// Bytes inside the quotes of a string or key.
+fn sh_in(s: [u8], t: [i64], id: i64) -> ref [u8] from(s) ensures len(result) <= len(s) {
+  if id < 0 || id >= len(t)/6 { return subview(s,0,0); }
+  let a: i64 = t[6*id+1];
+  let b: i64 = t[6*id+2];
+  if a < 0 || a >= len(s) || b < a+2 || b > len(s) { return subview(s,0,0); }
+  return subview(s,a+1,b-1);
+}
+fn sh_eq(a: [u8], b: [u8]) -> bool {
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) invariant len(a) == len(b) { if a[i] != b[i] { return false; } }
+  return true;
+}
+// Compare a rule key stripped of one marker with a data key.
+fn sh_flag_eq(k: [u8], b: [u8]) -> bool {
+  if len(k) != len(b)+1 { return false; }
+  for i in 0..len(b) invariant len(k) == len(b)+1 { if k[i+1] != b[i] { return false; } }
+  return true;
+}
+fn sh_is(b: [u8], s: str) -> bool { return sh_eq(b,str_bytes(s)); }
+
+// Rule field index. Slot [2*i] holds the rule object index plus one (0 if empty), and [2*i+1] holds the key position within it.
+// Hash the object index and the unmarked key's length, first two bytes, middle byte and final byte.
+// Sampling keeps hashing independent of key length. Compare bytes when probing collisions.
+fn sh_hash(b: [u8], seed: i64) -> i64 ensures 0 <= result && result < 2147483647 {
+  let n: i64 = len(b);
+  let mut h: i64 = 0;
+  if seed > 0 { h = seed % 1048573; }
+  h = h*31 + n % 64;
+  if n > 0 {
+    let first: i64 = b[0];
+    let last: i64 = b[n-1];
+    let middle: i64 = b[n/2];
+    h = h*257 + first;
+    h = h*257 + last;
+    h = h*257 + middle;
+  }
+  if n > 3 { let second: i64 = b[1]; h = h*257 + second; }
+  return h % 2147483647;
+}
+fn sh_index(rs: [u8], rt: [i64]) -> [i64] ! alloc {
+  let n: i64 = len(rt)/6;
+  // Keys occupy at most half the slots, so allocate by slot count without counting keys.
+  let p: i64 = n+1;
+  let mut table: [i64] = alloc(2*p,0);
+  for at in 0..n invariant len(table) == 2*p && p >= 1 && n == len(rt)/6 {
+    if rt[6*at] == 6 {
+      let stop: i64 = sh_stop(rt,at);
+      let mut j: i64 = at+1;
+      while j < stop-1 invariant 0 <= j && stop <= n && len(table) == 2*p && p >= 1 && n == len(rt)/6 decreases stop-j {
+        let k: ref [u8] = sh_in(rs,rt,j);
+        if len(k) >= 1 {
+          let key: ref [u8] = subview(k,1,len(k));
+          let mut slot: i64 = sh_hash(key,at) % p;
+          // Keep the first occurrence of a repeated key in the same object.
+          for step in 0..p invariant 0 <= slot && slot < p && len(table) == 2*p {
+            let owner: i64 = table[2*slot];
+            if owner == 0 { table[2*slot] = at+1; table[2*slot+1] = j; break; }
+            if owner == at+1 && sh_flag_eq(sh_in(rs,rt,table[2*slot+1]),key) { break; }
+            slot = slot+1;
+            if slot >= p { slot = 0; }
+          }
+        }
+        j = sh_next(rt,j+1);
+      }
+    }
+  }
+  return table;
+}
+// Position of the rule key matching the supplied data key in rule object o, or -1 if absent.
+fn sh_key(rs: [u8], rt: [i64], ks: [i64], o: i64, key: [u8]) -> i64 ensures result == -1 || (0 <= result && result < len(rt)/6) {
+  let p: i64 = len(ks)/2;
+  if p < 1 || o < 0 { return -1; }
+  let mut slot: i64 = sh_hash(key,o) % p;
+  for step in 0..p invariant 0 <= slot && slot < p && 2*p <= len(ks) {
+    let owner: i64 = ks[2*slot];
+    if owner == 0 { return -1; }
+    let k: i64 = ks[2*slot+1];
+    if owner > 0 && owner-1 == o && k >= 0 && k < len(rt)/6 && sh_flag_eq(sh_in(rs,rt,k),key) { return k; }
+    slot = slot+1;
+    if slot >= p { slot = 0; }
+  }
+  return -1;
+}
+
+// Look up a field in a rule object. Each has at most six fields.
+fn sh_opt(rs: [u8], rt: [i64], r: i64, name: str) -> i64 ensures result == -1 || (0 <= result && result < len(rt)/6) {
+  if r < 0 || r >= len(rt)/6 { return -1; }
+  let stop: i64 = sh_stop(rt,r);
+  let mut j: i64 = r+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(rt)/6 decreases stop-j {
+    if sh_is(sh_in(rs,rt,j),name) { return j+1; }
+    j = sh_next(rt,j+1);
+  }
+  return -1;
+}
+// Numeric rule argument. '@name' references a number in the value table.
+fn sh_int(rt: [i64], id: i64, other: i64) -> i64 {
+  if id < 0 || id >= len(rt)/6 { return other; }
+  let k: i64 = rt[6*id];
+  if k == 3 { return rt[6*id+5]; }
+  if k == 4 {
+    let c: i64 = rt[6*id+5];
+    if c >= 1000 && c-1000 < len(rt)/6 && rt[6*(c-1000)] == 3 { return rt[6*(c-1000)+5]; }
+  }
+  return other;
+}
+fn sh_optint(rs: [u8], rt: [i64], r: i64, name: str, other: i64) -> i64 { return sh_int(rt,sh_opt(rs,rt,r,name),other); }
+
+fn sh_mark(inout st: Shape, id: i64, v: i64) -> () ensures len(st.mark) == len(old(st.mark)) {
+  if id >= 0 && id < len(st.mark) { st.mark[id] = v; }
+}
+fn sh_got(st: Shape, id: i64) -> i64 { if id < 0 || id >= len(st.mark) { return 1; } return st.mark[id]; }
+fn sh_put(inout st: Shape, id: i64, take text: String) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if len(st.edits) >= 1000000 { return; }
+  st.edits = vec_push::<String>(move st.edits,move text);
+  let at: i64 = 2+len(st.edits);
+  sh_mark(inout st,id,at);
+}
+// Append a field to the object. text has the form `"key":value`.
+fn sh_more(inout st: Shape, id: i64, take text: String) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if len(st.adds) >= 1000000 || len(st.spot) >= 1000000 { return; }
+  st.spot = vec_push::<i64>(move st.spot,id);
+  st.adds = vec_push::<String>(move st.adds,move text);
+  sh_mark(inout st,id,2);
+}
+fn sh_clear(inout st: Shape, lo: i64, hi: i64) -> () ensures len(st.mark) == len(old(st.mark)) {
+  if lo < 0 || hi > len(st.mark) { return; }
+  for i in lo..hi invariant 0 <= lo && hi <= len(st.mark) && len(st.mark) == len(old(st.mark)) { st.mark[i] = 0; }
+}
+
+// ---- Strings ----
+fn sh_wide_space(b: [u8], i: i64) -> bool requires 0 <= i && i < len(b) {
+  let c: i64 = b[i];
+  if c == 194 { return i+1 < len(b) && b[i+1] == 160; }
+  if i+2 >= len(b) { return false; }
+  let d: i64 = b[i+1];
+  let e: i64 = b[i+2];
+  if c == 225 { return d == 154 && e == 128; }
+  if c == 226 { return (d == 128 && ((e >= 128 && e <= 138) || e == 168 || e == 169 || e == 175)) || (d == 129 && e == 159); }
+  if c == 227 { return d == 128 && e == 128; }
+  return c == 239 && d == 187 && e == 191;
+}
+// Count bytes inside quotes in JS string units (UTF-16). at is the last complete boundary within limit units.
+fn sh_text(b: [u8], limit: i64) -> ShText ensures 0 <= result.at && result.at <= len(b) && 0 <= result.units && result.units <= 2*len(b) {
+  let mut i: i64 = 0;
+  let mut units: i64 = 0;
+  let mut at: i64 = 0;
+  let mut blank: bool = true;
+  while i < len(b) invariant 0 <= i && i <= len(b) && 0 <= at && at <= i && 0 <= units && units <= 2*i decreases len(b)-i {
+    let c: i64 = b[i];
+    let mut w: i64 = 1;
+    let mut u: i64 = 1;
+    let mut space: bool = c == 32;
+    if c == 92 {
+      w = 2;
+      if i+1 < len(b) {
+        let e: i64 = b[i+1];
+        if e == 117 { w = 6; space = i+5 < len(b) && b[i+2] == 48 && b[i+3] == 48 && b[i+4] == 48 && (b[i+5] == 98 || b[i+5] == 66 || b[i+5] == 57); }
+        else { space = e == 110 || e == 116 || e == 114 || e == 102; }
+      }
+    }
+    else if c >= 240 { w = 4; u = 2; }
+    else if c >= 224 { w = 3; space = sh_wide_space(b,i); }
+    else if c >= 192 { w = 2; space = sh_wide_space(b,i); }
+    if i+w > len(b) { w = len(b)-i; u = 1; }
+    if !space { blank = false; }
+    i = i+w;
+    units = units+u;
+    if units <= limit { at = i; }
+  }
+  return ShText { units: units, at: at, blank: blank };
+}
+fn sh_digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+fn sh_alnum(c: i64) -> bool { return sh_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+fn sh_hexch(c: i64) -> bool { return sh_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }
+fn sh_uuid(b: [u8]) -> bool {
+  if len(b) != 36 { return false; }
+  for i in 0..36 invariant len(b) == 36 {
+    if i == 8 || i == 13 || i == 18 || i == 23 { if b[i] != 45 { return false; } }
+    else if !sh_hexch(b[i]) { return false; }
+  }
+  return true;
+}
+// Allow letters, digits and extra characters at lengths lo through hi. With head set, require a letter or digit first.
+fn sh_word(b: [u8], extra: str, lo: i64, hi: i64, head: bool) -> bool {
+  if len(b) < lo || len(b) > hi { return false; }
+  let x: ref [u8] = str_bytes(extra);
+  for i in 0..len(b) {
+    if sh_alnum(b[i]) { continue; }
+    if i == 0 && head { return false; }
+    let mut ok: bool = false;
+    for j in 0..len(x) { if x[j] == b[i] { ok = true; } }
+    if !ok { return false; }
+  }
+  return true;
+}
+fn sh_hex(b: [u8], n: i64) -> bool {
+  if len(b) != n { return false; }
+  for i in 0..len(b) { if !sh_digit(b[i]) && !(b[i] >= 97 && b[i] <= 102) { return false; } }
+  return true;
+}
+// For JSON integer text, a decimal point, exponent or unsafe integer sets ok to false when the fallback is -1.
+struct ShInt { ok: bool, v: i64 }
+fn sh_integer(b: [u8]) -> ShInt ensures result.ok ==> (-9007199254740991 <= result.v && result.v <= 9007199254740991) {
+  let mut i: i64 = 0;
+  let neg: bool = len(b) > 0 && b[0] == 45;
+  if neg { i = 1; }
+  if len(b)-i < 1 || len(b)-i > 16 { return ShInt { ok: false, v: 0 }; }
+  let mut v: i64 = 0;
+  for j in i..len(b) invariant 0 <= i && 0 <= v {
+    let c: i64 = b[j];
+    if c < 48 || c > 57 || v > 900719925474099 { return ShInt { ok: false, v: 0 }; }
+    v = v*10+(c-48);
+  }
+  if v > 9007199254740991 { return ShInt { ok: false, v: 0 }; }
+  if neg { return ShInt { ok: true, v: 0-v }; }
+  return ShInt { ok: true, v: v };
+}
+// Case-insensitive hexadecimal text.
+fn sh_hexany(b: [u8], lo: i64, hi: i64) -> bool {
+  if len(b) < lo || len(b) > hi { return false; }
+  for i in 0..len(b) { if !sh_hexch(b[i]) { return false; } }
+  return true;
+}
+// Exclude control characters (U+0000–001F, 007F–009F, 2028, 2029). With nul set, check only U+0000.
+fn sh_plain(b: [u8], nul: bool) -> bool {
+  let n: i64 = len(b);
+  let mut i: i64 = 0;
+  while i < n invariant 0 <= i && n == len(b) decreases n-i {
+    let c: i64 = b[i];
+    if c == 92 && i < n-1 {
+      if b[i+1] == 117 && i < n-5 {
+        if b[i+2] == 48 && b[i+3] == 48 {
+          let hi: i64 = b[i+4];
+          if hi == 48 && b[i+5] == 48 { return false; }
+          if !nul && (hi == 48 || hi == 49 || hi == 56 || hi == 57) { return false; }
+          if !nul && hi == 55 && (b[i+5] == 102 || b[i+5] == 70) { return false; }
+        }
+      }
+      else if !nul && (b[i+1] == 98 || b[i+1] == 102 || b[i+1] == 110 || b[i+1] == 114 || b[i+1] == 116) { return false; }
+      i = i+2;
+      continue;
+    }
+    if !nul {
+      if c < 32 || c == 127 { return false; }
+      if c == 194 && i < n-1 && b[i+1] < 160 { return false; }
+      if c == 226 && i < n-2 && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return false; }
+    }
+    i = i+1;
+  }
+  return true;
+}
+fn sh_two(b: [u8], i: i64) -> i64 ensures -1 <= result && result <= 99 {
+  if i < 0 || i >= len(b)-1 || !sh_digit(b[i]) || !sh_digit(b[i+1]) { return -1; }
+  return (b[i]-48)*10+(b[i+1]-48);
+}
+// ECMAScript date string with date, time, fractional seconds and zone. The app writes only toISOString output.
+fn sh_when(b: [u8]) -> bool {
+  let n: i64 = len(b);
+  let mut p: i64 = 0;
+  if n > 40 || n < 4 { return false; }
+  if b[0] == 43 || b[0] == 45 {
+    if n < 7 { return false; }
+    for i in 1..7 invariant n == len(b) && n >= 7 { if !sh_digit(b[i]) { return false; } }
+    p = 7;
+  } else {
+    if sh_two(b,0) < 0 || sh_two(b,2) < 0 { return false; }
+    p = 4;
+  }
+  if p < n && b[p] == 45 {
+    let m: i64 = sh_two(b,p+1);
+    if m < 1 || m > 12 { return false; }
+    p = p+3;
+    if p < n && b[p] == 45 {
+      let d: i64 = sh_two(b,p+1);
+      if d < 1 || d > 31 { return false; }
+      p = p+3;
+    }
+  }
+  if p >= n { return p == n; }
+  if b[p] != 84 { return false; }
+  let h: i64 = sh_two(b,p+1);
+  if p+3 >= n || b[p+3] != 58 || h < 0 || h > 24 { return false; }
+  let mi: i64 = sh_two(b,p+4);
+  if mi < 0 || mi > 59 { return false; }
+  p = p+6;
+  let mut s: i64 = 0;
+  if p < n && b[p] == 58 {
+    s = sh_two(b,p+1);
+    if s < 0 || s > 59 { return false; }
+    p = p+3;
+    if p < n && b[p] == 46 {
+      p = p+1;
+      let from: i64 = p;
+      while p < n && sh_digit(b[p]) invariant 0 <= p && p <= n && n == len(b) decreases n-p { p = p+1; }
+      if p == from { return false; }
+    }
+  }
+  if h == 24 && (mi != 0 || s != 0) { return false; }
+  if p >= n { return p == n; }
+  if b[p] == 90 { return p+1 == n; }
+  if b[p] != 43 && b[p] != 45 { return false; }
+  let oh: i64 = sh_two(b,p+1);
+  let om: i64 = sh_two(b,p+4);
+  return p+6 == n && b[p+3] == 58 && oh >= 0 && oh <= 23 && om >= 0 && om <= 59;
+}
+fn sh_absolute(b: [u8]) -> bool {
+  if len(b) < 1 { return false; }
+  if b[0] == 47 { return true; }
+  if !is_windows() { return false; }
+  if b[0] == 92 { return true; }
+  if len(b) < 3 || b[1] != 58 { return false; }
+  return ((b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122)) && (b[2] == 92 || b[2] == 47);
+}
+
+// Nonempty text without leading or trailing whitespace.
+fn sh_trimmed(b: [u8]) -> bool {
+  let n: i64 = len(b);
+  if n < 1 { return false; }
+  let mut i: i64 = n-1;
+  while i > 0 && b[i] >= 128 && b[i] < 192 invariant 0 <= i && i < n && n == len(b) decreases i { i = i-1; }
+  let last: ShText = sh_text(subview(b,i,n),0);
+  if last.blank { return false; }
+  let mut w: i64 = 1;
+  if b[0] >= 240 { w = 4; } else if b[0] >= 224 { w = 3; } else if b[0] >= 192 { w = 2; }
+  if w > n { w = n; }
+  let first: ShText = sh_text(subview(b,0,w),0);
+  return !first.blank;
+}
+// Integer-valued numbers include 1e3 and 2.0. The app uses JSON.stringify, so decimal fractions are nonintegral and positive exponents start at 1e21.
+fn sh_whole(b: [u8]) -> bool {
+  let mut dot: i64 = -1;
+  let mut e: i64 = -1;
+  for i in 0..len(b) invariant 0 <= i && -1 <= e && e < len(b) {
+    if b[i] == 46 { dot = i; }
+    if (b[i] == 101 || b[i] == 69) && e < 0 { e = i; }
+  }
+  if e < 0 { return dot < 0; }
+  return e < len(b)-1 && b[e+1] != 45;
+}
+
+// ---- Named checks. Resolve IDs once at open time ----
+fn sh_code(b: [u8]) -> i64 ensures -1 <= result && result < 1000 {
+  // Called for every rule string, so branch on length first to minimize comparisons.
+  let n: i64 = len(b);
+  if n == 2 {
+    if sh_is(b,"ts") { return 8; }
+    return -1;
+  }
+  if n == 3 {
+    if sh_is(b,"any") { return 1; }
+    if sh_is(b,"str") { return 2; }
+    if sh_is(b,"num") { return 5; }
+    if sh_is(b,"int") { return 6; }
+    if sh_is(b,"obj") { return 17; }
+    if sh_is(b,"arr") { return 18; }
+    if sh_is(b,"abs") { return 19; }
+    if sh_is(b,"oid") { return 25; }
+    if sh_is(b,"sha") { return 26; }
+    if sh_is(b,"nfc") { return 29; }
+    return -1;
+  }
+  if n == 4 {
+    if sh_is(b,"bool") { return 3; }
+    if sh_is(b,"true") { return 4; }
+    if sh_is(b,"uuid") { return 9; }
+    if sh_is(b,"text") { return 15; }
+    if sh_is(b,"wire") { return 16; }
+    if sh_is(b,"null") { return 20; }
+    return -1;
+  }
+  if n == 5 {
+    if sh_is(b,"count") { return 7; }
+    if sh_is(b,"ident") { return 10; }
+    if sh_is(b,"hex64") { return 13; }
+    if sh_is(b,"model") { return 14; }
+    if sh_is(b,"false") { return 21; }
+    if sh_is(b,"hex40") { return 23; }
+    if sh_is(b,"plain") { return 27; }
+    if sh_is(b,"nonul") { return 28; }
+    if sh_is(b,"whole") { return 30; }
+    return -1;
+  }
+  if n == 6 {
+    if sh_is(b,"thread") { return 11; }
+    if sh_is(b,"filled") { return 22; }
+    if sh_is(b,"finite") { return 24; }
+    return -1;
+  }
+  if n == 7 {
+    if sh_is(b,"account") { return 12; }
+    if sh_is(b,"trimmed") { return 31; }
+    return -1;
+  }
+  if n == 8 {
+    if sh_is(b,"positive") { return 32; }
+    return -1;
+  }
+  return -1;
+}
+fn sh_wire(ds: [u8], dt: [i64], d: i64) -> bool {
+  if sh_f(dt,d,0) != 6 || d < 0 || d >= len(dt)/6 { return false; }
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = d+1;
+  let mut key: bool = false;
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    let v: i64 = j+1;
+    let k: i64 = sh_f(dt,v,0);
+    if sh_is(sh_in(ds,dt,j),"key") {
+      let t: ShText = sh_text(sh_in(ds,dt,v),200);
+      if k != 4 || t.units < 1 || t.units > 200 { return false; }
+      key = true;
+    }
+    else if sh_is(sh_in(ds,dt,j),"args") {
+      if k != 6 { return false; }
+      let end: i64 = sh_stop(dt,v);
+      let mut a: i64 = v+1;
+      while a < end-1 invariant 0 <= a && end <= len(dt)/6 decreases end-a {
+        let ak: i64 = sh_f(dt,a+1,0);
+        if ak != 4 && ak != 3 { return false; }
+        a = sh_next(dt,a+1);
+      }
+    }
+    j = sh_next(dt,v);
+  }
+  return key;
+}
+fn sh_basic(code: i64, ds: [u8], dt: [i64], d: i64) -> bool ! alloc {
+  let k: i64 = sh_f(dt,d,0);
+  if code == 1 { return k >= 0; }
+  if code == 3 { return k == 1 || k == 2; }
+  if code == 4 { return k == 2; }
+  if code == 21 { return k == 1; }
+  if code == 20 { return k == 0; }
+  if code == 17 { return k == 6; }
+  if code == 18 { return k == 5; }
+  if code == 5 || code == 24 { return k == 3; }
+  if code == 32 { let v: ref [u8] = sh_raw(ds,dt,d); return k == 3 && len(v) > 0 && v[0] >= 49 && sh_whole(v); }
+  if code == 30 { return k == 3 && sh_whole(sh_raw(ds,dt,d)); }
+  if code == 6 || code == 7 {
+    if k != 3 { return false; }
+    let v: ShInt = sh_integer(sh_raw(ds,dt,d));
+    return v.ok && (code == 6 || v.v >= 0);
+  }
+  if code == 16 { return sh_wire(ds,dt,d); }
+  if k != 4 && k != 7 { return false; }
+  let b: ref [u8] = sh_in(ds,dt,d);
+  if code == 2 { return true; }
+  // Match Date.parse by also accepting non-ISO space-separated times and numbers with English prefixes (shape_settings ss_date).
+  if code == 8 { return ss_date(b); }
+  if code == 9 || code == 10 { return sh_uuid(b); }
+  if code == 11 { return sh_word(b,"_-",1,128,true); }
+  if code == 12 { return sh_word(b,"_-",1,128,false); }
+  if code == 13 { return sh_hex(b,64); }
+  if code == 23 { return sh_hex(b,40); }
+  if code == 25 { return sh_hexany(b,40,64); }
+  if code == 26 { return sh_hexany(b,64,64); }
+  if code == 27 { return sh_plain(b,false); }
+  if code == 28 { return sh_plain(b,true); }
+  if code == 29 { return sh_nfc(b); }
+  if code == 31 { return sh_trimmed(b); }
+  if code == 14 { return sh_word(b,"._:/[]-",1,128,true); }
+  if code == 15 { return len(b) > 0; }
+  if code == 22 { let t: ShText = sh_text(b,0); return !t.blank; }
+  if code == 19 { return sh_absolute(b); }
+  return false;
+}
+
+// Determine rule object kind from the first field name.
+fn sh_kind(rs: [u8], rt: [i64], r: i64) -> i64 {
+  let k: i64 = sh_f(rt,r,0);
+  if r < 0 || r >= len(rt)/6 { return 0; }
+  if k == 5 {
+    let first: ref [u8] = sh_in(rs,rt,r+1);
+    if sh_is(first,"|") { return 8; }
+    if sh_is(first,"&") { return 9; }
+    return 10;
+  }
+  if k != 6 { return 0; }
+  let b: ref [u8] = sh_in(rs,rt,r+1);
+  if sh_is(b,"o") { return 1; }
+  if sh_is(b,"a") { return 2; }
+  if sh_is(b,"s") { return 3; }
+  if sh_is(b,"n") { return 4; }
+  if sh_is(b,"by") { return 5; }
+  if sh_is(b,"map") { return 6; }
+  if sh_is(b,"m") { return 7; }
+  return 0;
+}
+// Value of a retained field. key contains unquoted bytes.
+fn sh_member(ds: [u8], dt: [i64], st: Shape, d: i64, key: [u8]) -> i64 ensures result == -1 || (0 <= result && result < len(dt)/6) {
+  if d < 0 || d >= len(dt)/6 || dt[6*d] != 6 { return -1; }
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = d+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    if sh_got(st,j+1) != 1 && sh_eq(sh_in(ds,dt,j),key) { return j+1; }
+    j = sh_next(dt,j+1);
+  }
+  return -1;
+}
+fn sh_has(ds: [u8], dt: [i64], st: Shape, d: i64, key: str) -> i64 ensures result == -1 || (0 <= result && result < len(dt)/6) {
+  return sh_member(ds,dt,st,d,str_bytes(key));
+}
+
+fn sh_eval(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, fuel: i64) -> bool ! alloc
+  requires fuel >= 0
+  ensures len(st.mark) == len(old(st.mark))
+  decreases fuel
+{
+  if fuel < 1 || r < 0 || r >= len(rt)/6 || d < 0 || d >= len(dt)/6 { return false; }
+  let c: i64 = rt[6*r+5];
+  if rt[6*r] == 4 {
+    if c >= 1000 { return sh_eval(rs,rt,ks,c-1000,ds,dt,d,inout st,fuel-1); }
+    return sh_basic(c,ds,dt,d);
+  }
+  if c == 1 { return sh_object(rs,rt,ks,r,ds,dt,d,inout st,fuel-1); }
+  if c == 2 { return sh_array(rs,rt,ks,r,ds,dt,d,inout st,fuel-1); }
+  if c == 7 { return sh_map(rs,rt,ks,r,ds,dt,d,inout st,fuel-1); }
+  if c == 3 { return sh_string(rs,rt,ks,r,ds,dt,d,inout st,fuel-1); }
+  if c == 4 {
+    let range: i64 = sh_opt(rs,rt,r,"n");
+    if dt[6*d] != 3 || range < 0 { return false; }
+    let v: ShInt = sh_integer(sh_raw(ds,dt,d));
+    return v.ok && v.v >= sh_int(rt,range+1,0) && v.v <= sh_int(rt,range+2,9007199254740991);
+  }
+  if c == 5 {
+    let by: i64 = sh_opt(rs,rt,r,"by");
+    let of: i64 = sh_opt(rs,rt,r,"of");
+    let v: i64 = sh_member(ds,dt,st,d,sh_in(rs,rt,by));
+    if v >= 0 && of >= 0 && dt[6*v] == 4 {
+      let stop: i64 = sh_stop(rt,of);
+      let mut j: i64 = of+1;
+      while j < stop-1 invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+        if sh_eq(sh_in(rs,rt,j),sh_in(ds,dt,v)) { return sh_eval(rs,rt,ks,j+1,ds,dt,d,inout st,fuel-1); }
+        j = sh_next(rt,j+1);
+      }
+    }
+    return sh_eval(rs,rt,ks,sh_opt(rs,rt,r,"else"),ds,dt,d,inout st,fuel-1);
+  }
+  if c == 6 {
+    let map: i64 = sh_opt(rs,rt,r,"map");
+    if map >= 0 && dt[6*d] == 4 {
+      let stop: i64 = sh_stop(rt,map);
+      let mut j: i64 = map+1;
+      while j < stop-1 invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+        if sh_eq(sh_in(rs,rt,j),sh_in(ds,dt,d)) {
+          sh_put(inout st,d,sh_string_of(sh_raw(rs,rt,j+1)));
+          return true;
+        }
+        j = sh_next(rt,j+1);
+      }
+    }
+    return sh_eval(rs,rt,ks,sh_opt(rs,rt,r,"t"),ds,dt,d,inout st,fuel-1);
+  }
+  if c >= 8 && c <= 10 {
+    let stop: i64 = sh_stop(rt,r);
+    let mut j: i64 = r+1;
+    if c != 10 { j = r+2; }
+    while j < stop invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+      if c == 10 { if sh_eq(sh_raw(rs,rt,j),sh_raw(ds,dt,d)) { return true; } }
+      else {
+        let ok: bool = sh_eval(rs,rt,ks,j,ds,dt,d,inout st,fuel-1);
+        if ok && c == 8 { return true; }
+        if !ok && c == 9 { return false; }
+        if c == 8 { sh_clear(inout st,d,sh_stop(dt,d)); }
+      }
+      j = sh_next(rt,j);
+    }
+    return c == 9;
+  }
+  return false;
+}
+fn sh_string_of(b: [u8]) -> String ! alloc { return sh_push(string_new(),b); }
+fn sh_push(take s: String, b: [u8]) -> String ! alloc {
+  let Some(v) = str_from_utf8_view(b) else { return move s; };
+  return sn_add(move s,v);
+}
+
+// Start offset for keeping the last n units. Drop the split character if this leaves half a surrogate pair.
+fn sh_tail_at(b: [u8], units: i64, n: i64) -> i64 ensures 0 <= result && result <= len(b) {
+  if n < 0 || units <= n { return 0; }
+  let skip: i64 = units-n;
+  let a: ShText = sh_text(b,skip);
+  let head: ref [u8] = subview(b,0,a.at);
+  let h: ShText = sh_text(head,-1);
+  if h.units >= skip || skip > 9007199254740991 { return a.at; }
+  let c: ShText = sh_text(b,skip+1);
+  return c.at;
+}
+// {'s':[min,max],'trim':1,'c':check,'clip':n,'ell':1,'end':1,'filled':1}
+fn sh_string(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, fuel: i64) -> bool ! alloc
+  requires fuel >= 0
+  ensures len(st.mark) == len(old(st.mark))
+  decreases fuel
+{
+  if fuel < 1 || d < 0 || d >= len(dt)/6 || (dt[6*d] != 4 && dt[6*d] != 7) { return false; }
+  let b: ref [u8] = sh_in(ds,dt,d);
+  let range: i64 = sh_opt(rs,rt,r,"s");
+  let clip: i64 = sh_optint(rs,rt,r,"clip",-1);
+  let ell: i64 = sh_optint(rs,rt,r,"ell",0);
+  let mut keep: i64 = clip;
+  if ell == 1 && clip > 0 { keep = clip-1; }
+  let t: ShText = sh_text(b,keep);
+  if range >= 0 {
+    if t.units < sh_int(rt,range+1,0) || t.units > sh_int(rt,range+2,9007199254740991) { return false; }
+  }
+  if t.blank && sh_optint(rs,rt,r,"trim",0) == 1 { return false; }
+  let c: i64 = sh_opt(rs,rt,r,"c");
+  if c >= 0 {
+    let ok: bool = sh_eval(rs,rt,ks,c,ds,dt,d,inout st,fuel-1);
+    if !ok { return false; }
+  }
+  if t.units == 0 && sh_optint(rs,rt,r,"filled",0) == 1 { sh_mark(inout st,d,1); }
+  if clip >= 0 && t.units > clip {
+    let mut lo: i64 = 0;
+    let mut hi: i64 = t.at;
+    if sh_optint(rs,rt,r,"end",0) == 1 { lo = sh_tail_at(b,t.units,clip); hi = len(b); }
+    let head: ref [u8] = subview(b,lo,hi);
+    let mut out: String = sh_push(string_from("\""),head);
+    if ell == 1 { out = sn_add(move out,"…"); }
+    out = sn_add(move out,"\"");
+    sh_put(inout st,d,move out);
+  }
+  return true;
+}
+
+// For name pairs {'x':'y'}, if x survives but y is missing, discard x when drop is set or return false otherwise.
+fn sh_pairs(rs: [u8], rt: [i64], p: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, drop: bool) -> bool ensures len(st.mark) == len(old(st.mark)) {
+  if p < 0 || p >= len(rt)/6 { return true; }
+  let stop: i64 = sh_stop(rt,p);
+  let mut j: i64 = p+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let x: i64 = sh_member(ds,dt,st,d,sh_in(rs,rt,j));
+    if x >= 0 && sh_member(ds,dt,st,d,sh_in(rs,rt,j+1)) < 0 {
+      if !drop { return false; }
+      sh_mark(inout st,x,1);
+      sh_mark(inout st,d,2);
+    }
+    j = sh_next(rt,j+1);
+  }
+  return true;
+}
+
+// {'o':{'!required':T,'?validateIfPresent':T,'~dropIfInvalid':T,'-alwaysDrop':T},'only':1,'need':{..},'must':{..},'fn':'name'}
+fn sh_object(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, fuel: i64) -> bool ! alloc
+  requires fuel >= 0
+  ensures len(st.mark) == len(old(st.mark))
+  decreases fuel
+{
+  if fuel < 1 || d < 0 || d >= len(dt)/6 || dt[6*d] != 6 { return false; }
+  let o: i64 = sh_opt(rs,rt,r,"o");
+  if o < 0 { return false; }
+  let only: bool = sh_optint(rs,rt,r,"only",0) == 1;
+  let stop: i64 = sh_stop(dt,d);
+  let mut left: i64 = rt[6*o+5];
+  let mut j: i64 = d+1;
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let v: i64 = j+1;
+    let key: ref [u8] = sh_in(ds,dt,j);
+    // Use sh_index built at open time for direct field lookups. Even misses avoid scanning the rule object.
+    let hit: i64 = sh_key(rs,rt,ks,o,key);
+    if hit < 0 { if only { sh_mark(inout st,v,1); } }
+    else {
+      let name: ref [u8] = sh_in(rs,rt,hit);
+      let mut flag: i64 = 45;
+      if len(name) > 0 { flag = name[0]; }
+      if flag == 45 { sh_mark(inout st,v,1); }
+      else {
+        let ok: bool = sh_eval(rs,rt,ks,hit+1,ds,dt,v,inout st,fuel-1);
+        if ok { if flag == 33 && left > -1000000 { left = left-1; } }
+        else {
+          if flag != 126 { return false; }
+          sh_mark(inout st,v,1);
+        }
+      }
+    }
+    if sh_got(st,v) != 0 { sh_mark(inout st,d,2); }
+    j = sh_next(dt,v);
+  }
+  if left > 0 { return false; }
+  if !sh_pairs(rs,rt,sh_opt(rs,rt,r,"must"),ds,dt,d,inout st,false) { return false; }
+  let paired: bool = sh_pairs(rs,rt,sh_opt(rs,rt,r,"need"),ds,dt,d,inout st,true);
+  let hook: i64 = sh_opt(rs,rt,r,"fn");
+  if hook < 0 { return paired; }
+  if sh_is(sh_in(rs,rt,hook),"t-web") { return t_web(rs,rt,r,ds,dt,d,inout st); }
+  let hook_name: ref [u8] = sh_in(rs,rt,hook);
+  if len(hook_name) > 2 && hook_name[0] == 115 && hook_name[1] == 45 { return sh_hook_settings(hook_name,rs,rt,ds,dt,d,inout st); }
+  return sh_hook(hook_name,ds,dt,d,inout st);
+}
+
+// {'a':T,'drop':1,'min':n,'max':n,'head':n,'tail':n,'filled':1,'uniq':'id','fold':1}
+fn sh_array(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, fuel: i64) -> bool ! alloc
+  requires fuel >= 0
+  ensures len(st.mark) == len(old(st.mark))
+  decreases fuel
+{
+  if fuel < 1 || d < 0 || d >= len(dt)/6 || dt[6*d] != 5 { return false; }
+  let t: i64 = sh_opt(rs,rt,r,"a");
+  let drop: bool = sh_optint(rs,rt,r,"drop",0) == 1;
+  let head: i64 = sh_optint(rs,rt,r,"head",-1);
+  let tail: i64 = sh_optint(rs,rt,r,"tail",-1);
+  let uniq: i64 = sh_opt(rs,rt,r,"uniq");
+  let fold: bool = sh_optint(rs,rt,r,"fold",0) == 1;
+  let stop: i64 = sh_stop(dt,d);
+  let mut all: i64 = 0;
+  let mut kept: i64 = 0;
+  let mut j: i64 = d+1;
+  while j < stop invariant 0 <= j && 0 <= all && all <= j && 0 <= kept && kept <= all && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    all = all+1;
+    let full: bool = head >= 0 && kept >= head;
+    let mut ok: bool = false;
+    if !full { ok = sh_eval(rs,rt,ks,t,ds,dt,j,inout st,fuel-1); }
+    if ok && uniq >= 0 && sh_seen(ds,dt,st,d,j,sh_in(rs,rt,uniq),fold) { ok = false; }
+    if ok { kept = kept+1; }
+    else {
+      if !drop && !full { return false; }
+      sh_mark(inout st,j,1);
+    }
+    if sh_got(st,j) != 0 { sh_mark(inout st,d,2); }
+    j = sh_next(dt,j);
+  }
+  if all < sh_optint(rs,rt,r,"min",0) || all > sh_optint(rs,rt,r,"max",9007199254740991) { return false; }
+  if tail >= 0 && kept > tail {
+    let mut over: i64 = kept-tail;
+    j = d+1;
+    while j < stop && over > 0 invariant 0 <= j && 0 <= over && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+      if sh_got(st,j) != 1 { sh_mark(inout st,j,1); over = over-1; }
+      j = sh_next(dt,j);
+    }
+    sh_mark(inout st,d,2);
+    kept = tail;
+  }
+  if kept == 0 && sh_optint(rs,rt,r,"filled",0) == 1 { sh_mark(inout st,d,1); }
+  return true;
+}
+fn sh_same(a: [u8], b: [u8], fold: bool) -> bool {
+  if !fold { return sh_eq(a,b); }
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) invariant len(a) == len(b) {
+    let mut x: i64 = a[i];
+    let mut y: i64 = b[i];
+    if x >= 65 && x <= 90 { x = x+32; }
+    if y >= 65 && y <= 90 { y = y+32; }
+    if x != y { return false; }
+  }
+  return true;
+}
+// Check whether an earlier retained element has the same key value.
+fn sh_seen(ds: [u8], dt: [i64], st: Shape, d: i64, at: i64, key: [u8], fold: bool) -> bool {
+  let mine: ref [u8] = sh_raw(ds,dt,sh_member(ds,dt,st,at,key));
+  if d < 0 || d >= at || at > len(dt)/6 { return false; }
+  let mut j: i64 = d+1;
+  while j < at invariant 0 <= j && at <= len(dt)/6 decreases at-j {
+    if sh_got(st,j) != 1 && sh_same(mine,sh_raw(ds,dt,sh_member(ds,dt,st,j,key)),fold) { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+
+// {'m':T,'key':T,'drop':1,'max':n,'filled':1} describes an object with arbitrary keys.
+fn sh_map(rs: [u8], rt: [i64], ks: [i64], r: i64, ds: [u8], dt: [i64], d: i64, inout st: Shape, fuel: i64) -> bool ! alloc
+  requires fuel >= 0
+  ensures len(st.mark) == len(old(st.mark))
+  decreases fuel
+{
+  if fuel < 1 || d < 0 || d >= len(dt)/6 || dt[6*d] != 6 { return false; }
+  let t: i64 = sh_opt(rs,rt,r,"m");
+  let key: i64 = sh_opt(rs,rt,r,"key");
+  let drop: bool = sh_optint(rs,rt,r,"drop",0) == 1;
+  let stop: i64 = sh_stop(dt,d);
+  let mut all: i64 = 0;
+  let mut kept: i64 = 0;
+  let mut j: i64 = d+1;
+  while j < stop-1 invariant 0 <= j && 0 <= all && all <= j && 0 <= kept && kept <= all && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    all = all+1;
+    let mut ok: bool = true;
+    if key >= 0 { ok = sh_eval(rs,rt,ks,key,ds,dt,j,inout st,fuel-1); }
+    if ok { ok = sh_eval(rs,rt,ks,t,ds,dt,j+1,inout st,fuel-1); }
+    if ok { kept = kept+1; }
+    else {
+      if !drop { return false; }
+      sh_mark(inout st,j+1,1);
+    }
+    if sh_got(st,j+1) != 0 { sh_mark(inout st,d,2); }
+    j = sh_next(dt,j+1);
+  }
+  if all > sh_optint(rs,rt,r,"max",9007199254740991) { return false; }
+  if kept == 0 && sh_optint(rs,rt,r,"filled",0) == 1 { sh_mark(inout st,d,1); }
+  return true;
+}
+
+// ---- Rewriting ----
+fn sh_emit(ds: [u8], dt: [i64], st: Shape, d: i64, take out: String, fuel: i64) -> String ! alloc
+  requires fuel >= 0
+  decreases fuel
+{
+  if fuel < 1 || d < 0 || d >= len(dt)/6 { return move out; }
+  let m: i64 = sh_got(st,d);
+  if m >= 3 {
+    if m-3 < len(st.edits) { return sn_add(move out,vec_get::<String>(st.edits,m-3)); }
+    return move out;
+  }
+  let k: i64 = dt[6*d];
+  if m != 2 || (k != 5 && k != 6) { return sh_push(move out,sh_raw(ds,dt,d)); }
+  let stop: i64 = sh_stop(dt,d);
+  let mut text: String = move out;
+  let mut open: str = "[";
+  if k == 6 { open = "{"; }
+  text = sn_add(move text,open);
+  let mut first: bool = true;
+  let mut j: i64 = d+1;
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    let mut v: i64 = j;
+    if k == 6 { v = j+1; }
+    if v >= len(dt)/6 { break; }
+    if sh_got(st,v) != 1 {
+      if !first { text = sn_add(move text,","); }
+      first = false;
+      if k == 6 { text = sh_push(move text,sh_raw(ds,dt,j)); text = sn_add(move text,":"); }
+      text = sh_emit(ds,dt,st,v,move text,fuel-1);
+    }
+    j = sh_next(dt,v);
+  }
+  if k == 6 {
+    for i in 0..len(st.spot) {
+      if i >= len(st.adds) || vec_get::<i64>(st.spot,i) != d { continue; }
+      if !first { text = sn_add(move text,","); }
+      first = false;
+      text = sn_add(move text,vec_get::<String>(st.adds,i));
+    }
+    return sn_add(move text,"}");
+  }
+  return sn_add(move text,"]");
+}
+
+// ---- Opening and closing rule tables ----
+// Combine single-quoted rules and the value table (a JSON object) into one object's bytes in a single pass.
+fn sh_joined(rules: [u8], values: [u8]) -> [u8] ! alloc {
+  let n: i64 = len(rules);
+  let m: i64 = len(values);
+  if n > 1048576 || m > 1048576 { return alloc(0,0); }
+  let mut rest: i64 = 0;
+  if m > 2 { rest = m-1; }
+  let mut out: [u8] = alloc(n+rest+2,125);
+  out[0] = 123;
+  for i in 0..n invariant len(out) == n+rest+2 && 0 <= rest && n == len(rules) {
+    let c: i64 = rules[i];
+    out[i+1] = if c == 39 { 34 } else { c };
+  }
+  if rest == 0 { return out; }
+  out[n+1] = 44;
+  for i in 0..rest invariant len(out) == n+rest+2 && rest == m-1 && m == len(values) && 0 <= n { out[n+2+i] = values[i+1]; }
+  return out;
+}
+fn sh_find(rs: [u8], rt: [i64], name: [u8]) -> i64 ensures result == -1 || (0 <= result && result < len(rt)/6) {
+  let stop: i64 = sh_stop(rt,0);
+  let mut j: i64 = 1;
+  while j < stop-1 invariant 0 <= j && stop <= len(rt)/6 decreases stop-j {
+    if sh_eq(sh_in(rs,rt,j),name) { return j+1; }
+    j = sh_next(rt,j+1);
+  }
+  return -1;
+}
+// Match sh_find using the index. It ignores the first key character, so scan from the start if that character differs.
+fn sh_named(rs: [u8], rt: [i64], ks: [i64], name: [u8]) -> i64 ensures result == -1 || (0 <= result && result < len(rt)/6) {
+  if len(name) < 1 { return sh_find(rs,rt,name); }
+  let k: i64 = sh_key(rs,rt,ks,0,subview(name,1,len(name)));
+  if k < 0 { return -1; }
+  let found: ref [u8] = sh_in(rs,rt,k);
+  if len(found) > 0 && found[0] == name[0] && k+1 < len(rt)/6 { return k+1; }
+  return sh_find(rs,rt,name);
+}
+fn sh_required(rs: [u8], rt: [i64], o: i64) -> i64 {
+  let stop: i64 = sh_stop(rt,o);
+  let mut n: i64 = 0;
+  if o < 0 || o >= len(rt)/6 { return 0; }
+  let mut j: i64 = o+1;
+  while j < stop-1 invariant 0 <= j && 0 <= n && n <= j && stop <= len(rt)/6 decreases stop-j {
+    let k: ref [u8] = sh_in(rs,rt,j);
+    if len(k) > 0 && k[0] == 33 { n = n+1; }
+    j = sh_next(rt,j+1);
+  }
+  return n;
+}
+fn sh_solve(rs: [u8], rt: [i64], ks: [i64], id: i64) -> i64 {
+  let k: i64 = sh_f(rt,id,0);
+  if k == 3 { let v: ShInt = sh_integer(sh_raw(rs,rt,id)); return v.v; }
+  if k == 4 {
+    let b: ref [u8] = sh_in(rs,rt,id);
+    if len(b) > 1 && b[0] == 64 {
+      let name: ref [u8] = subview(b,1,len(b));
+      let at: i64 = sh_named(rs,rt,ks,name);
+      if at < 0 || at > MAX_LEN { return -1; }
+      return 1000+at;
+    }
+    return sh_code(b);
+  }
+  if k == 5 || k == 6 {
+    let c: i64 = sh_kind(rs,rt,id);
+    if k == 5 || c != 0 { return c; }
+    return sh_required(rs,rt,id);
+  }
+  return 0;
+}
+// values contains tables and limits from src/shared as a JSON object. Merge it with the rules for '@name' references.
+pub fn rb_open(values: str) -> RuleBook ! alloc {
+  let rules: String = sh_rules();
+  return sh_open(rules,values);
+}
+// Empty table for connections that need no rules. rb_read always returns code 3.
+fn rb_empty() -> RuleBook ! alloc { return RuleBook { text: "", tape: alloc(0,0), bad: string_new(), keys: alloc(0,0) }; }
+fn sh_open(rules: str, values: str) -> RuleBook ! alloc {
+  let bytes: [u8] = sh_joined(str_bytes(rules),str_bytes(values));
+  let mut text: str = "";
+  if let Some(view) = str_from_utf8_view(bytes) { text = string_into_str(string_from(view)); }
+  let mut tape: [i64] = alloc(0,0);
+  let mut fault: i64 = -1;
+  if len(text) <= 1048576 {
+    match crate::parse::scan(str_bytes(text),200000,64) {
+      crate::parse::Checked::Tape(got) => { tape = copy(got); }
+      crate::parse::Checked::Rejected(position,kind) => { fault = position; }
+    }
+  }
+  if len(tape) < 6 { return RuleBook { text: "", tape: move tape, bad: string_push_int(string_from("rules at "),fault), keys: alloc(0,0) }; }
+  // The index only needs key positions. Build it before filling metadata and use it to resolve @name references.
+  let keys: [i64] = sh_index(str_bytes(text),tape);
+  let mut bad: String = string_new();
+  let total: i64 = len(tape)/6;
+  for at in 0..total invariant 6*total <= len(tape) {
+    let c: i64 = sh_solve(str_bytes(text),tape,keys,at);
+    if c == -1 && len(bad) == 0 && sh_f(tape,at,0) == 4 {
+      let word: ref [u8] = sh_in(str_bytes(text),tape,at);
+      if len(word) > 1 && word[0] == 64 { bad = sh_push(string_new(),word); }
+    }
+    if 6*at+5 < len(tape) { tape[6*at+5] = c; }
+  }
+  return RuleBook { text: move text, tape: move tape, bad: move bad, keys: move keys };
+}
+// Codes are 0 unchanged, 1 corrected (text), 2 invalid, 3 unreadable data.
+pub fn rb_read(inout book: RuleBook, kind: str, value: str) -> ShapeRule ! alloc {
+  let rs: ref [u8] = str_bytes(book.text);
+  let r: i64 = sh_named(rs,book.tape,book.keys,str_bytes(kind));
+  if r < 0 || len(value) > 33554432 { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
+  let ds: ref [u8] = str_bytes(value);
+  match crate::parse::scan(ds,33554432,128) {
+    crate::parse::Checked::Rejected(position,kind_at) => { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
+    crate::parse::Checked::Tape(dt) => {
+      if string_eq(kind,"wTerminal") && sh_f(dt,0,0) != 6 { return w_terminal_default(); }
+      return rb_tape(book,r,ds,dt);
+    }
+  }
+}
+
+// Apply rule r to the parsed tape. Codes are 0 unchanged, 1 corrected (text), 2 invalid.
+pub fn rb_tape(book: RuleBook, r: i64, ds: [u8], dt: [i64]) -> ShapeRule ! alloc {
+  let rs: ref [u8] = str_bytes(book.text);
+  let marks: [i64] = alloc(len(dt)/6,0);
+  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+  if !sh_eval(rs,book.tape,book.keys,r,ds,dt,0,inout st,600) { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
+  let m: i64 = sh_got(st,0);
+  if m == 0 { return ShapeRule { code: 0, text: string_new(), note: string_from(st.note) }; }
+  if m == 1 { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
+  return ShapeRule { code: 1, text: sh_emit(ds,dt,st,0,string_with_capacity(len(ds)),200), note: string_from(st.note) };
+}
+
+// Like rb_tape, validate a top-level turn body at startup. earlier holds comma-separated raw IDs of preceding turns.
+// Reuse the parsed tape to avoid wrapping the body in {"earlier":[..],"turn":body} and scanning again.
+fn rb_tape_boot(book: RuleBook, r: i64, ds: [u8], dt: [i64], earlier: str) -> ShapeRule ! alloc {
+  let rs: ref [u8] = str_bytes(book.text);
+  let marks: [i64] = alloc(len(dt)/6,0);
+  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: true, prior: string_from(earlier) };
+  if !sh_eval(rs,book.tape,book.keys,r,ds,dt,0,inout st,600) { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
+  let m: i64 = sh_got(st,0);
+  if m == 0 { return ShapeRule { code: 0, text: string_new(), note: string_from(st.note) }; }
+  if m == 1 { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
+  return ShapeRule { code: 1, text: sh_emit(ds,dt,st,0,string_with_capacity(len(ds)),200), note: string_from(st.note) };
+}
+
+// ID of the named rule, or -1 if absent.
+pub fn rb_rule(book: RuleBook, kind: str) -> i64 {
+  return sh_named(str_bytes(book.text),book.tape,book.keys,str_bytes(kind));
+}
+
+// Check the tape for a top-level field with this name, comparing raw names verbatim.
+pub fn rb_has_key(ds: [u8], dt: [i64], name: str) -> bool {
+  return sh_find(ds,dt,str_bytes(name)) >= 0;
+}

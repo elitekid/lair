@@ -1,0 +1,1955 @@
+{
+  "steps": [
+    {
+      "step": "read-bad-id",
+      "request": {
+        "kind": "board-read",
+        "boardId": "nope"
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "read-number-id",
+      "request": {
+        "kind": "board-read",
+        "boardId": 7
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "read-missing-board",
+      "request": {
+        "kind": "board-read",
+        "boardId": "<id-1>"
+      },
+      "response": {
+        "value": null
+      }
+    },
+    {
+      "step": "create-name-number",
+      "request": {
+        "kind": "board-create",
+        "name": 5
+      },
+      "response": {
+        "error": "보드 이름을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.nameCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "create-name-blank",
+      "request": {
+        "kind": "board-create",
+        "name": "   "
+      },
+      "response": {
+        "error": "보드 이름을 입력하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.nameEmpty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-bad-id",
+      "request": {
+        "kind": "board-rename",
+        "boardId": "nope",
+        "name": "이름"
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-missing-board",
+      "request": {
+        "kind": "board-rename",
+        "boardId": "<id-1>",
+        "name": "이름"
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-name-blank",
+      "request": {
+        "kind": "board-rename",
+        "boardId": "<id-1>",
+        "name": " "
+      },
+      "response": {
+        "error": "보드 이름을 입력하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.nameEmpty"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "rename-name-number",
+      "request": {
+        "kind": "board-rename",
+        "boardId": "<id-1>",
+        "name": 3
+      },
+      "response": {
+        "error": "보드 이름을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.nameCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "duplicate-bad-id",
+      "request": {
+        "kind": "board-duplicate",
+        "boardId": "nope"
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "duplicate-missing-board",
+      "request": {
+        "kind": "board-duplicate",
+        "boardId": "<id-1>"
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-bad-id",
+      "request": {
+        "kind": "board-delete",
+        "boardId": "nope"
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-missing-board",
+      "request": {
+        "kind": "board-delete",
+        "boardId": "<id-1>"
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-bad-id",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "nope",
+        "input": {
+          "text": "글",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-missing-board",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "글",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-input-null",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": null
+      },
+      "response": {
+        "error": "글은 20,000자 이하여야 합니다.",
+        "i18n": {
+          "key": "wireRecords.boards.textTooLong",
+          "args": {
+            "max": "20,000"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-text-number",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": 5,
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "글은 20,000자 이하여야 합니다.",
+        "i18n": {
+          "key": "wireRecords.boards.textTooLong",
+          "args": {
+            "max": "20,000"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-too-long",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "글은 20,000자 이하여야 합니다.",
+        "i18n": {
+          "key": "wireRecords.boards.textTooLong",
+          "args": {
+            "max": "20,000"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-no-geometry",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "글"
+        }
+      },
+      "response": {
+        "error": "카드 위치와 크기를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.geometryCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-zero-width",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "글",
+          "x": 0,
+          "y": 0,
+          "w": 0,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "카드 위치와 크기를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.geometryCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-text-x-too-far",
+      "request": {
+        "kind": "board-add-text",
+        "boardId": "<id-1>",
+        "input": {
+          "text": "글",
+          "x": 2000000,
+          "y": 0,
+          "w": 100,
+          "h": 100
+        }
+      },
+      "response": {
+        "error": "카드 위치와 크기를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.geometryCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-text-bad-id",
+      "request": {
+        "kind": "board-save-text",
+        "cardId": "nope",
+        "text": "글"
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-text-missing-card",
+      "request": {
+        "kind": "board-save-text",
+        "cardId": "<id-1>",
+        "text": "글"
+      },
+      "response": {
+        "error": "카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.cardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-text-number",
+      "request": {
+        "kind": "board-save-text",
+        "cardId": "<id-1>",
+        "text": 5
+      },
+      "response": {
+        "error": "글은 20,000자 이하여야 합니다.",
+        "i18n": {
+          "key": "wireRecords.boards.textTooLong",
+          "args": {
+            "max": "20,000"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "save-text-too-long",
+      "request": {
+        "kind": "board-save-text",
+        "cardId": "<id-1>",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "error": "글은 20,000자 이하여야 합니다.",
+        "i18n": {
+          "key": "wireRecords.boards.textTooLong",
+          "args": {
+            "max": "20,000"
+          }
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-bad-id",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "nope",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-missing-board",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-input-null",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": null
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheckSize"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-original-missing",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheckSize"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-original-string",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": "png",
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheckSize"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-original-empty",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {},
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요. 40 MiB 이하만 넣을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheckSize"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-not-png",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+            "6": 0,
+            "7": 0,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 0,
+            "12": 0,
+            "13": 0,
+            "14": 0,
+            "15": 0,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 0,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 0,
+            "24": 0,
+            "25": 0,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 0,
+            "30": 0,
+            "31": 0,
+            "32": 0,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 0,
+            "37": 0,
+            "38": 0,
+            "39": 0,
+            "40": 0,
+            "41": 0,
+            "42": 0,
+            "43": 0,
+            "44": 0,
+            "45": 0,
+            "46": 0,
+            "47": 0,
+            "48": 0,
+            "49": 0,
+            "50": 0,
+            "51": 0,
+            "52": 0,
+            "53": 0,
+            "54": 0,
+            "55": 0,
+            "56": 0,
+            "57": 0,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 0,
+            "63": 0
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-too-wide",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 78,
+            "19": 32,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "그림이 너무 큽니다. 긴 변 16384px, 4천만 픽셀 이하만 넣을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.imageTooLarge"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-thumb-not-webp",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file"
+        }
+      },
+      "response": {
+        "error": "썸네일 그림을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.thumbCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-bad-source",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "camera"
+        }
+      },
+      "response": {
+        "error": "캡처 출처를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.sourceCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-text-source",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "original": {
+            "0": 137,
+            "1": 80,
+            "2": 78,
+            "3": 71,
+            "4": 13,
+            "5": 10,
+            "6": 26,
+            "7": 10,
+            "8": 0,
+            "9": 0,
+            "10": 0,
+            "11": 13,
+            "12": 73,
+            "13": 72,
+            "14": 68,
+            "15": 82,
+            "16": 0,
+            "17": 0,
+            "18": 0,
+            "19": 1,
+            "20": 0,
+            "21": 0,
+            "22": 0,
+            "23": 1,
+            "24": 8,
+            "25": 6,
+            "26": 0,
+            "27": 0,
+            "28": 0,
+            "29": 31,
+            "30": 21,
+            "31": 196,
+            "32": 137,
+            "33": 0,
+            "34": 0,
+            "35": 0,
+            "36": 13,
+            "37": 73,
+            "38": 68,
+            "39": 65,
+            "40": 84,
+            "41": 120,
+            "42": 218,
+            "43": 99,
+            "44": 252,
+            "45": 207,
+            "46": 192,
+            "47": 80,
+            "48": 15,
+            "49": 0,
+            "50": 4,
+            "51": 133,
+            "52": 1,
+            "53": 128,
+            "54": 132,
+            "55": 169,
+            "56": 140,
+            "57": 33,
+            "58": 0,
+            "59": 0,
+            "60": 0,
+            "61": 0,
+            "62": 73,
+            "63": 69,
+            "64": 78,
+            "65": 68,
+            "66": 174,
+            "67": 66,
+            "68": 96,
+            "69": 130
+          },
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "text"
+        }
+      },
+      "response": {
+        "error": "캡처 출처를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.sourceCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-bad-incoming-name",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file",
+          "originalFile": "../x.png"
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "add-image-incoming-number",
+      "request": {
+        "kind": "board-add-image",
+        "boardId": "<id-1>",
+        "input": {
+          "thumb": null,
+          "pxW": 1,
+          "pxH": 1,
+          "source": "file",
+          "originalFile": 5
+        }
+      },
+      "response": {
+        "error": "보드에 넣을 PNG 그림을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.pngCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-thumb-bad-id",
+      "request": {
+        "kind": "board-set-thumb",
+        "cardId": "nope",
+        "version": 1,
+        "thumb": {
+          "0": 82,
+          "1": 73,
+          "2": 70,
+          "3": 70,
+          "4": 26,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 87,
+          "9": 69,
+          "10": 66,
+          "11": 80,
+          "12": 86,
+          "13": 80,
+          "14": 56,
+          "15": 76,
+          "16": 13,
+          "17": 0,
+          "18": 0,
+          "19": 0,
+          "20": 47,
+          "21": 0,
+          "22": 0,
+          "23": 0,
+          "24": 16,
+          "25": 7,
+          "26": 16,
+          "27": 17,
+          "28": 17,
+          "29": 136,
+          "30": 136,
+          "31": 254,
+          "32": 7,
+          "33": 0
+        }
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-thumb-version-zero",
+      "request": {
+        "kind": "board-set-thumb",
+        "cardId": "<id-1>",
+        "version": 0,
+        "thumb": {
+          "0": 82,
+          "1": 73,
+          "2": 70,
+          "3": 70,
+          "4": 26,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 87,
+          "9": 69,
+          "10": 66,
+          "11": 80,
+          "12": 86,
+          "13": 80,
+          "14": 56,
+          "15": 76,
+          "16": 13,
+          "17": 0,
+          "18": 0,
+          "19": 0,
+          "20": 47,
+          "21": 0,
+          "22": 0,
+          "23": 0,
+          "24": 16,
+          "25": 7,
+          "26": 16,
+          "27": 17,
+          "28": 17,
+          "29": 136,
+          "30": 136,
+          "31": 254,
+          "32": 7,
+          "33": 0
+        }
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-thumb-version-string",
+      "request": {
+        "kind": "board-set-thumb",
+        "cardId": "<id-1>",
+        "version": "1",
+        "thumb": {
+          "0": 82,
+          "1": 73,
+          "2": 70,
+          "3": 70,
+          "4": 26,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 87,
+          "9": 69,
+          "10": 66,
+          "11": 80,
+          "12": 86,
+          "13": 80,
+          "14": 56,
+          "15": 76,
+          "16": 13,
+          "17": 0,
+          "18": 0,
+          "19": 0,
+          "20": 47,
+          "21": 0,
+          "22": 0,
+          "23": 0,
+          "24": 16,
+          "25": 7,
+          "26": 16,
+          "27": 17,
+          "28": 17,
+          "29": 136,
+          "30": 136,
+          "31": 254,
+          "32": 7,
+          "33": 0
+        }
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-thumb-not-webp",
+      "request": {
+        "kind": "board-set-thumb",
+        "cardId": "<id-1>",
+        "version": 1,
+        "thumb": {
+          "0": 137,
+          "1": 80,
+          "2": 78,
+          "3": 71,
+          "4": 13,
+          "5": 10,
+          "6": 26,
+          "7": 10,
+          "8": 0,
+          "9": 0,
+          "10": 0,
+          "11": 13,
+          "12": 73,
+          "13": 72,
+          "14": 68,
+          "15": 82,
+          "16": 0,
+          "17": 0,
+          "18": 0,
+          "19": 1,
+          "20": 0,
+          "21": 0,
+          "22": 0,
+          "23": 1,
+          "24": 8,
+          "25": 6,
+          "26": 0,
+          "27": 0,
+          "28": 0,
+          "29": 31,
+          "30": 21,
+          "31": 196,
+          "32": 137,
+          "33": 0,
+          "34": 0,
+          "35": 0,
+          "36": 13,
+          "37": 73,
+          "38": 68,
+          "39": 65,
+          "40": 84,
+          "41": 120,
+          "42": 218,
+          "43": 99,
+          "44": 252,
+          "45": 207,
+          "46": 192,
+          "47": 80,
+          "48": 15,
+          "49": 0,
+          "50": 4,
+          "51": 133,
+          "52": 1,
+          "53": 128,
+          "54": 132,
+          "55": 169,
+          "56": 140,
+          "57": 33,
+          "58": 0,
+          "59": 0,
+          "60": 0,
+          "61": 0,
+          "62": 73,
+          "63": 69,
+          "64": 78,
+          "65": 68,
+          "66": 174,
+          "67": 66,
+          "68": 96,
+          "69": 130
+        }
+      },
+      "response": {
+        "error": "썸네일 그림을 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.thumbCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "set-thumb-missing-card",
+      "request": {
+        "kind": "board-set-thumb",
+        "cardId": "<id-1>",
+        "version": 1,
+        "thumb": {
+          "0": 82,
+          "1": 73,
+          "2": 70,
+          "3": 70,
+          "4": 26,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 87,
+          "9": 69,
+          "10": 66,
+          "11": 80,
+          "12": 86,
+          "13": 80,
+          "14": 56,
+          "15": 76,
+          "16": 13,
+          "17": 0,
+          "18": 0,
+          "19": 0,
+          "20": 47,
+          "21": 0,
+          "22": 0,
+          "23": 0,
+          "24": 16,
+          "25": 7,
+          "26": 16,
+          "27": 17,
+          "28": 17,
+          "29": 136,
+          "30": 136,
+          "31": 254,
+          "32": 7,
+          "33": 0
+        }
+      },
+      "response": {
+        "error": "카드를 찾을 수 없습니다. 다른 곳에서 지웠을 수 있습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.cardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-bad-id",
+      "request": {
+        "kind": "board-move",
+        "boardId": "nope",
+        "cards": [
+          {
+            "id": "<id-1>",
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 10,
+            "z": 0,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-cards-not-array",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": "all"
+      },
+      "response": {
+        "error": "옮길 카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.moveCardsCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-item-null",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          null
+        ]
+      },
+      "response": {
+        "error": "옮길 카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.moveCardsCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-item-bad-id",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          {
+            "id": "nope",
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 10,
+            "z": 0,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "error": "옮길 카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.moveCardsCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-item-bad-geometry",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          {
+            "id": "<id-1>",
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 10,
+            "z": 0,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "error": "카드 위치와 크기를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.geometryCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-item-no-z",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          {
+            "id": "<id-1>",
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 10,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "error": "옮길 카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.moveCardsCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-item-negative-rev",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          {
+            "id": "<id-1>",
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 10,
+            "z": 0,
+            "rev": -1
+          }
+        ]
+      },
+      "response": {
+        "error": "옮길 카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.moveCardsCheck"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "move-missing-board",
+      "request": {
+        "kind": "board-move",
+        "boardId": "<id-1>",
+        "cards": [
+          {
+            "id": "<id-1>",
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 10,
+            "z": 0,
+            "rev": 1
+          }
+        ]
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-cards-bad-board",
+      "request": {
+        "kind": "board-delete-cards",
+        "boardId": "nope",
+        "cardIds": [
+          "<id-1>"
+        ]
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-cards-not-array",
+      "request": {
+        "kind": "board-delete-cards",
+        "boardId": "<id-1>",
+        "cardIds": "<id-1>"
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-cards-bad-card-id",
+      "request": {
+        "kind": "board-delete-cards",
+        "boardId": "<id-1>",
+        "cardIds": [
+          "nope"
+        ]
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "delete-cards-missing-board",
+      "request": {
+        "kind": "board-delete-cards",
+        "boardId": "<id-1>",
+        "cardIds": [
+          "<id-2>"
+        ]
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-cards-bad-board",
+      "request": {
+        "kind": "board-restore-cards",
+        "boardId": "nope",
+        "cardIds": [
+          "<id-1>"
+        ]
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-cards-bad-card-id",
+      "request": {
+        "kind": "board-restore-cards",
+        "boardId": "<id-1>",
+        "cardIds": [
+          5
+        ]
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "restore-cards-missing-board",
+      "request": {
+        "kind": "board-restore-cards",
+        "boardId": "<id-1>",
+        "cardIds": [
+          "<id-2>"
+        ]
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "transfer-bad-from",
+      "request": {
+        "kind": "board-transfer",
+        "fromBoardId": "nope",
+        "toBoardId": "<id-2>",
+        "cardIds": []
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "transfer-bad-to",
+      "request": {
+        "kind": "board-transfer",
+        "fromBoardId": "<id-1>",
+        "toBoardId": "nope",
+        "cardIds": []
+      },
+      "response": {
+        "error": "보드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkBoard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "transfer-cards-not-array",
+      "request": {
+        "kind": "board-transfer",
+        "fromBoardId": "<id-1>",
+        "toBoardId": "<id-2>",
+        "cardIds": null
+      },
+      "response": {
+        "error": "카드를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.checkCard"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "transfer-missing-boards",
+      "request": {
+        "kind": "board-transfer",
+        "fromBoardId": "<id-1>",
+        "toBoardId": "<id-2>",
+        "cardIds": []
+      },
+      "response": {
+        "error": "보드를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRecords.boards.boardNotFound"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "attach-bad-session-id",
+      "request": {
+        "kind": "board-attach",
+        "sessionId": "nope",
+        "cardIds": [
+          "<id-1>"
+        ]
+      },
+      "response": {
+        "error": "카드를 넣을 대화를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.attachSessionInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "attach-number-session-id",
+      "request": {
+        "kind": "board-attach",
+        "sessionId": 7,
+        "cardIds": [
+          "<id-1>"
+        ]
+      },
+      "response": {
+        "error": "카드를 넣을 대화를 확인하세요.",
+        "i18n": {
+          "key": "wireRecords.boards.attachSessionInvalid"
+        },
+        "rejectedSend": false
+      }
+    },
+    {
+      "step": "attach-missing-session",
+      "request": {
+        "kind": "board-attach",
+        "sessionId": "<id-1>",
+        "cardIds": [
+          "<id-2>"
+        ]
+      },
+      "response": {
+        "error": "첨부할 대화를 찾을 수 없습니다.",
+        "i18n": {
+          "key": "wireRequests.service.attachSessionMissing"
+        },
+        "rejectedSend": false
+      }
+    }
+  ],
+  "rows": {
+    "boards": [],
+    "board_cards": []
+  }
+}

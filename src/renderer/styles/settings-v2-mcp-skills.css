@@ -1,0 +1,34 @@
+/* MCP and skills settings pages. Shared --sv2-* variables live in settings-v2-shell.css. */
+.sv-page[data-page="mcp-skills"] .ms-page { display: flex; flex-direction: column; gap: var(--sv2-page-gap, 16px); max-width: 880px; }
+.sv-page[data-page="mcp-skills"] .ms-card { margin-bottom: 0; }
+.sv-page[data-page="mcp-skills"] .sv2-section-sub { padding: 0 20px 14px; margin: 0; font-size: 11px; color: var(--sv2-muted); line-height: 1.55; }
+.sv-page[data-page="mcp-skills"] .sv2-section-head { padding: 18px 20px 0; margin-bottom: 0; }
+.sv-page[data-page="mcp-skills"] .ms-row-list { padding: 0 20px 16px; }
+.sv-page[data-page="mcp-skills"] .ms-item-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="mcp-skills"] .ms-item-row:first-child { border-top: 0; }
+.sv-page[data-page="mcp-skills"] .ms-item-main { flex: 1 1 200px; min-width: 0; }
+.sv-page[data-page="mcp-skills"] .ms-item-title { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--sv2-ink); }
+.sv-page[data-page="mcp-skills"] .ms-item-meta { margin: 0; font-size: 11px; color: var(--sv2-muted); line-height: 1.55; }
+.sv-page[data-page="mcp-skills"] .ms-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sv-page[data-page="mcp-skills"] .ms-empty { padding: 20px; font-size: 12px; color: var(--sv2-muted); text-align: center; line-height: 1.6; }
+.sv-page[data-page="mcp-skills"] .ms-readonly { margin-bottom: 4px; }
+.sv-page[data-page="mcp-skills"] .ms-legacy-body { padding: 0 17px 16px; font-size: 12px; color: var(--sv2-muted); line-height: 1.65; }
+.sv-page[data-page="mcp-skills"] .ms-legacy-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="mcp-skills"] .ms-legacy-row:first-child { border-top: 0; }
+.sv-page[data-page="mcp-skills"] .ms-legacy-row strong { font-size: 13px; color: var(--sv2-ink); }
+.sv-page[data-page="mcp-skills"] .ms-dialog-body .ms-notice { margin-top: 8px; }
+@media (max-width: 600px) {
+  .sv-page[data-page="mcp-skills"] .ms-item-row { flex-direction: column; }
+  .sv-page[data-page="mcp-skills"] .ms-item-main { flex: 1 1 auto; width: 100%; }
+}
+
+.sv-page[data-page="mcp-skills"] .ms-mcp-host { padding: 0 20px 12px; }
+.sv-page[data-page="mcp-skills"] .ms-mcp-host .sp-ap-card { border: 0; background: transparent; }
+.sv-page[data-page="mcp-skills"] .mcp-row-side { display: flex; flex: none; align-items: center; gap: 10px; }
+.sv-page[data-page="mcp-skills"] .ms-card .sp-ap-row { padding: 14px 0 0; }
+
+.sv-page[data-page="mcp-skills"] .ms-project-note { margin: 0 20px 12px; padding: 9px 11px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-float); color: var(--sv2-muted); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+
+.mcp-edit-more { border-top: 1px solid var(--border); padding-top: 12px; }
+.mcp-edit-more > summary { cursor: pointer; }
+.mcp-edit-more[open] > summary { margin-bottom: 14px; }

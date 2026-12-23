@@ -1,0 +1,168 @@
+/* Shared behavior and layout for main and line styles. Each style defines appearance through variables.
+   Start all rules with [data-ui-style] for either style. Avoid an html prefix because web sets the attribute on both html and body.
+   Override src/renderer/lair/css fragments and app.css here without editing them. Load after app.css and before main and line style files.
+
+   Variables defined by style files (--ui- prefix)
+   --ui-gap            Space between panes and around outer edges (main 8px, line 0)
+   --ui-pane-radius    Pane, composer card and right panel radius (main 8px, line 0)
+   --ui-active-width   Active pane border width (main 1.5px, line 1px)
+   --ui-active-color   Active pane border color (both based on orange --brand)
+   --ui-active-radius  Active pane border radius (main 8px, line 0)
+   --ui-band-h         Bottom band height for single-line composer and sidebar footer
+   --ui-band-border    Composer top border width (0px if absent, sidebar footer separate)
+   --ui-footer-color   Sidebar footer text color
+   --ui-footer-line    Sidebar footer top border color
+   --ui-line           Divider color for suggestion rows and composer
+   --ui-hover-fill     Subtle suggestion row hover fill
+   --ui-col-w          Single-pane chat column width (default 48rem matches 768px response width)
+   --ui-pad            Single-pane horizontal chat padding (default 16px matches chat inset)
+   --ux-r-row/control/float/modal  Radii (main 4/6/8/12px, line all 2px). --ux-r-pill and --ux-r-chip use 4px to avoid pills. Switch tracks, round buttons and dots directly use 999px/50%.
+   --ux-r-chip         Chips, tags, labels and buttons (main 4px, line 2px)
+   --ux-fs-xs/sm/md/lg  Font sizes (11/12/13/14px). Density uses --ux-head-h --ux-row-h --ux-control-h --ux-control-h-sm --ux-input-h --ux-tab-h --ux-pad-x
+   Apply to settings, right panel, menus, palette, sheets, modals and sidebar file tree. Exclude chat bodies, composer, result cards and sidebar chat rows.
+   --ui-term-bg / --ui-term-fg / --ui-term-scheme  App-colored terminal background, text and palette (dark|light) */
+
+[data-ui-style] {
+  --ui-gap: 0px;
+  --ui-pane-radius: 0px;
+  --ui-active-width: 1px;
+  --ui-active-color: var(--brand);
+  --ui-active-radius: 0px;
+  --ui-band-h: 52px;
+  --ui-band-border: 0px;
+  --ui-footer-color: var(--text-tertiary);
+  --ui-footer-line: var(--border);
+  --ui-line: var(--border);
+  --ui-hover-fill: var(--bg-hover);
+  --ui-col-w: 48rem;
+  --ui-pad: 16px;
+  /* Shared tokens for both styles. Each style defines its four radii. */
+  --ux-r-pill: var(--ux-r-chip); /* Apply radius.chip to pill corners too. Keep default 4px with line adding 2px in its own file. */
+  --ux-r-chip: 4px;
+  --ux-fs-xs: 11px;
+  --ux-fs-sm: 12px;
+  --ux-fs-md: 13px;
+  --ux-fs-lg: 14px;
+  --ux-head-h: 40px;
+  --ux-row-h: 28px;
+  --ux-control-h: 28px;
+  --ux-control-h-sm: 24px;
+  --ux-input-h: 32px;
+  --ux-tab-h: 32px;
+  --ux-pad-x: 8px;
+  --ux-r-row: 4px;
+  --ux-r-control: 6px;
+  --ux-r-float: 8px;
+  --ux-r-modal: 12px;
+  /* Connect existing Lair fragment radius tokens to theme radii matching the 4/8/12px defaults. */
+  --radius-sm: var(--ux-r-row);
+  --radius-md: var(--ux-r-float);
+  --radius: var(--ux-r-modal);
+}
+
+/* Subtle vertical separator between model and attachment buttons. Keep beside the model on narrow lower rows. fitComposer in composer.ts counts this width. */
+.composer-sep { flex: none; align-self: center; width: 1px; height: 18px; background: var(--ui-line, var(--border)); }
+
+/* Active pane border */
+/* Remove the 2px engine-colored top accent on focused single panes. */
+[data-ui-style] .pane-host.focused { box-shadow: none; }
+/* Keep unselected split panes at full brightness. */
+[data-ui-style] .pane-grid.is-split .pane-host:not(.focused) { opacity: 1; }
+/* Use the selected pane's topmost inset ::after overlay for the style border so all four edges remain visible. Keep existing source and target overlays during swaps. */
+[data-ui-style] .pane-grid.is-split .pane-host.focused:not(.pane-swap-source):not(.pane-swap-target)::after,
+[data-ui-style] .pane-grid.is-split .pane-host[data-engine="terminal"].focused:not(.pane-swap-source):not(.pane-swap-target)::after {
+  box-shadow: none;
+  border: var(--ui-active-width) solid var(--ui-active-color);
+  border-radius: var(--ui-active-radius);
+}
+/* Keep inactive terminal panes undimmed and use the regular border color for the card's blue inner focus outline. */
+[data-ui-style] .pane-grid.is-split .pane-host.is-terminal:not(.focused) .terminal-mount { opacity: 1; }
+html[data-terminal-look="card"] .pane-host.is-terminal.focused .terminal-body.terminal-body.terminal-body {
+  border-color: color-mix(in srgb, var(--terminal-fg, var(--text-primary)) 16%, var(--terminal-bg, var(--bg-primary)));
+}
+
+/* Suggested follow-up questions after the response
+   Place .next-suggest-wrap directly after the message list in .chat-container. No chips, backgrounds, shadows or pills. Match response left edge and width up to 48rem. */
+[data-ui-style] .next-suggest-wrap { max-width: var(--ui-col-w); padding: 14px 0 6px; }
+[data-ui-style] .next-suggest-title { margin: 0 0 6px; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.01em; color: var(--text-tertiary); }
+[data-ui-style] .next-suggest-strip { display: flex; flex-direction: column; gap: 0; padding: 0; }
+[data-ui-style] .next-suggestion-row {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; min-width: 0; min-height: 36px; padding: 8px 8px 8px 6px; box-sizing: border-box;
+  border: 0; border-top: 1px solid var(--ui-line); border-radius: 0; background: none; box-shadow: none;
+  color: var(--text-primary); font: inherit; font-size: 13.5px; line-height: 1.4; text-align: left; cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+/* Fit a single suggestion within 36px (1px top border, 8px padding, 18.9px line, 8px padding). Reduce each padding by 0.5px on the final row for its bottom border. */
+[data-ui-style] .next-suggestion-row:last-child { border-bottom: 1px solid var(--ui-line); padding-top: 7.5px; padding-bottom: 7.5px; }
+[data-ui-style] .next-suggestion-arrow { flex: none; width: 14px; height: 1.4em; font-size: 0.8rem; color: var(--text-tertiary); transition: color 0.12s; }
+[data-ui-style] .next-suggestion-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+[data-ui-style] .next-suggestion-row:hover:not(:disabled) { background: var(--ui-hover-fill); }
+[data-ui-style] .next-suggestion-row:hover:not(:disabled) .next-suggestion-arrow { color: var(--brand); }
+[data-ui-style] .next-suggestion-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+[data-ui-style] .next-suggestion-row:disabled { cursor: default; opacity: 0.6; }
+
+/* Composer */
+/* Remove inner borders, radius and background for one bottom band. Show focus using the style's card border or top rule. */
+[data-ui-style] #input-area { box-sizing: border-box; min-height: var(--ui-band-h); border-top: var(--ui-band-border) solid var(--ui-line); }
+[data-ui-style] #input-area .input-wrapper,
+[data-ui-style] #input-area .input-wrapper:focus-within {
+  gap: 4px; min-height: calc(var(--ui-band-h) - var(--ui-band-border)); margin: 0; padding: 0 var(--ui-pad);
+  border: 0; border-radius: 0; background: none; box-shadow: none;
+}
+/* Add vertical padding in two-row layouts (multiline or narrow) to separate lower buttons from the bottom rule. Retain band height for single rows. */
+[data-ui-style] #input-area .input-wrapper:is(.is-narrow, .is-multiline) { padding-block: 6px; }
+[data-ui-style] #input-area .composer-model-trigger { border: 0; background: transparent; }
+[data-ui-style] #prompt-input { padding: 5px 0; }
+/* Avoid blue keyboard outlines on text fields. Darken the composer card in main or the top rule in line by one step for focus. */
+[data-ui-style] #prompt-input:focus-visible { outline: none; }
+[data-ui-style] #input-area .composer-sep { margin: 0 6px 0 4px; }
+
+/* With one visible pane (single pane or isolated view), center one response-width chat column and align composer text to its position and width.
+   Extend footer band and header across the full width. Preserve band width in split mode (body.pane-split). */
+[data-ui-style] .pane-grid:not(.is-split) .chat-container { scrollbar-gutter: stable both-edges; }
+[data-ui-style] .pane-grid:not(.is-split) .chat-container > :is(.messages, .streaming-indicator, .next-suggest-wrap, .restart-tail-wrap, .pane-note-slot, [data-role="history-next-bar"], [data-role="history-hide-bar"]),
+[data-ui-style] .pane-grid:not(.is-split) .chat-container > .lair-pane-notice,
+[data-ui-style] .pane-grid:not(.is-split) .pane-host > :is(.deleg-tray, .work-tray, .held-queue-bar, .message-queue) {
+  box-sizing: border-box; width: 100%; max-width: var(--ui-col-w); margin-left: auto; margin-right: auto;
+}
+[data-ui-style] .pane-grid:not(.is-split) .chat-container > .lair-pane-notice { padding-left: 12px; padding-right: 12px; }
+/* Scroll code blocks horizontally inside the column. The app.css .md-table wrapper handles tables. */
+[data-ui-style] .pane-grid:not(.is-split) .message-body { min-width: 0; }
+[data-ui-style] .pane-grid:not(.is-split) .message-content :is(pre, .code-block-wrapper) { max-width: 100%; overflow-x: auto; }
+/* Place jump-to-bottom at the column's lower right. */
+[data-ui-style] .pane-grid:not(.is-split) .scroll-bottom-fab { right: max(var(--ui-pad), calc(50% - var(--ui-col-w) / 2)); }
+/* Align composer text with the same column position and width. */
+[data-ui-style] body:not(.pane-split) #input-area .input-wrapper,
+[data-ui-style] body:not(.pane-split) #input-area .file-preview {
+  box-sizing: border-box; width: 100%; max-width: calc(var(--ui-col-w) + 2 * var(--ui-pad)); margin-left: auto; margin-right: auto; padding-left: var(--ui-pad); padding-right: var(--ui-pad);
+}
+
+/* Remove engine stripes from chat rows and active work cards while preserving engine mark colors. */
+[data-ui-style] .session-item[data-session-id]:not(.session-active-card)::before { content: none; }
+[data-ui-style] .session-item.session-active-card { border-left: 1px solid var(--border); }
+
+/* Use only --brand orange for sidebar responding indicators. */
+[data-ui-style] .session-active-st:not(.session-active-st-grace) { color: var(--brand); }
+
+/* Disable rounded right panel outlines in full-screen layouts at 768px or below. */
+@media (max-width: 768px) {
+  [data-ui-style] #app .right-split-panel:not(.docs-fullscreen) { border-radius: 0; }
+}
+
+/* Settings preview tiles depict their own style regardless of the current style using selectors independent of document root attributes. */
+.sv-theme-tile .sv-theme-preview.is-style-main { box-sizing: border-box; grid-template-columns: 26% 1fr; gap: 4px; padding: 5px 5px 5px 0; border-radius: 6px; background: #f2f2f0; }
+.sv-theme-tile .sv-theme-preview.is-style-main > span:first-child { background: linear-gradient(#cfcfca, #cfcfca) 8px 8px / 60% 3px no-repeat, linear-gradient(#cfcfca, #cfcfca) 8px 16px / 45% 3px no-repeat; }
+.sv-theme-tile .sv-theme-preview.is-style-main > span:last-child { border-radius: 5px; background: #fdfdfc; box-shadow: 0 1px 2px rgba(29, 29, 27, 0.10); }
+.sv-theme-tile .sv-theme-preview.is-style-line { box-sizing: border-box; grid-template-columns: 26% 1fr; gap: 0; padding: 0; border-radius: 2px; background: #f9f9f7; }
+.sv-theme-tile .sv-theme-preview.is-style-line > span:first-child { border-right: 1px solid #d5d5d0; background: linear-gradient(#cfcfca, #cfcfca) 8px 8px / 60% 1px no-repeat, linear-gradient(#cfcfca, #cfcfca) 8px 16px / 45% 1px no-repeat; }
+.sv-theme-tile .sv-theme-preview.is-style-line > span:last-child { background: linear-gradient(#d5d5d0, #d5d5d0) 0 13px / 100% 1px no-repeat, #f9f9f7; }
+
+/* Share VS Code Git extension default colors across main and line with separate dark and light values. Dim ignored names without status letters. */
+[data-theme="dark"] { --git-modified: #E2C08D; --git-untracked: #73C991; --git-added: #81b88b; --git-deleted: #c74e39; --git-renamed: #73C991; --git-conflict: #e4676b; --git-ignored: #8C8C8C; }
+[data-theme="light"] { --git-modified: #895503; --git-untracked: #007100; --git-added: #587c0c; --git-deleted: #ad0707; --git-renamed: #007100; --git-conflict: #ad0707; --git-ignored: #8E8E90; }
+
+/* Keep switches pill-shaped for positive theme chip radii and square only at zero. Preserve circular status dots and usage bars. */
+[data-ui-style] :is(.toggle-slider, .cron-card-toggle-slider),
+[data-ui-style] :is(.toggle-slider, .cron-card-toggle-slider)::before { border-radius: min(999px, calc(var(--ux-r-chip) * 250)); }
+/* Keep usage bar tracks rounded regardless of radius tokens. */
+.status-meter { border-radius: calc(999px); }

@@ -1,0 +1,286 @@
+// App locale collation (BCP 47, default root). Expose comparisons via path_order and keys via path_keys, also used by listing.pruv.
+trusted rust fn path_order(locale: str, a: str, b: str, numeric: bool, base: bool) -> i64 ensures true = "::pruv_collate::locale_compare";
+
+// Rank first by descending score, then ascending UTF-16 length (0 for recent entries).
+fn primary_order(scores: [u8], i: i64, j: i64) -> i64 {
+  if i < 0 || j < 0 || i >= len(scores)/16 || j >= len(scores)/16 { return 0; }
+  let left: f64 = f64_from_bits(load_le::<u64>(scores,i*16,8));
+  let right: f64 = f64_from_bits(load_le::<u64>(scores,j*16,8));
+  if left > right { return -1; }
+  if left < right { return 1; }
+  let x: f64 = f64_from_bits(load_le::<u64>(scores,i*16+8,8));
+  let y: f64 = f64_from_bits(load_le::<u64>(scores,j*16+8,8));
+  if x < y { return -1; }
+  if x > y { return 1; }
+  return 0;
+}
+
+// Primary weight of one printable ASCII character for root, en and ko. Case shares a weight. Zero disables the fast comparison.
+// ICU4X and Node Intl agree on this order: space _ - , ; : ! ? . ' " ( ) [ ] { } @ * / \ & # % ` ^ + < = > | ~ $ digits letters.
+fn ascii_weight(c: i64) -> i64 {
+  if c >= 97 && c <= 122 { return c-53; }
+  if c >= 65 && c <= 90 { return c-21; }
+  if c >= 48 && c <= 57 { return c-14; }
+  if c == 32 { return 1; }
+  if c == 95 { return 2; }
+  if c == 45 { return 3; }
+  if c == 44 { return 4; }
+  if c == 59 { return 5; }
+  if c == 58 { return 6; }
+  if c == 33 { return 7; }
+  if c == 63 { return 8; }
+  if c == 46 { return 9; }
+  if c == 39 { return 10; }
+  if c == 34 { return 11; }
+  if c == 40 { return 12; }
+  if c == 41 { return 13; }
+  if c == 91 { return 14; }
+  if c == 93 { return 15; }
+  if c == 123 { return 16; }
+  if c == 125 { return 17; }
+  if c == 64 { return 18; }
+  if c == 42 { return 19; }
+  if c == 47 { return 20; }
+  if c == 92 { return 21; }
+  if c == 38 { return 22; }
+  if c == 35 { return 23; }
+  if c == 37 { return 24; }
+  if c == 96 { return 25; }
+  if c == 94 { return 26; }
+  if c == 43 { return 27; }
+  if c == 60 { return 28; }
+  if c == 61 { return 29; }
+  if c == 62 { return 30; }
+  if c == 124 { return 31; }
+  if c == 126 { return 32; }
+  if c == 36 { return 33; }
+  return 0;
+}
+
+// Match path_order without ICU for paths with printable ASCII through the first difference. Return -1, 0 or 1, or 2 if undecided.
+// ASCII has no contractions or ignorables. The first primary difference wins, then the first case difference (lowercase first).
+// Use ICU for differing controls or any non-ASCII byte, even a matching one. Matching controls have equal weights and can be skipped.
+fn ascii_order(a: [u8], b: [u8]) -> i64 {
+  let mut n: i64 = len(a);
+  if len(b) < n { n = len(b); }
+  let mut tie: i64 = 0;
+  for i in 0..n {
+    let p: i64 = a[i];
+    let q: i64 = b[i];
+    if p != q {
+      let x: i64 = ascii_weight(p);
+      let y: i64 = ascii_weight(q);
+      if x == 0 || y == 0 { return 2; }
+      if x < y { return -1; }
+      if x > y { return 1; }
+      if tie == 0 {
+        if p > q { tie = -1; } else { tie = 1; }
+      }
+    } else if p >= 128 { return 2; }
+  }
+  if len(a) == len(b) { return tie; }
+  if len(a) < len(b) {
+    if n < len(b) && ascii_weight(b[n]) != 0 { return -1; }
+    return 2;
+  }
+  if n < len(a) && ascii_weight(a[n]) != 0 { return 1; }
+  return 2;
+}
+
+// Use this shortcut only for root, en and ko. Korean reordering moves only Hangul and Han, preserving relative ASCII order.
+fn ascii_locale(locale: str) -> bool {
+  let t: ref [u8] = str_bytes(locale);
+  if len(t) == 0 { return true; }
+  if len(t) != 2 { return false; }
+  let c0: i64 = t[0];
+  let c1: i64 = t[1];
+  return (c0 == 101 && c1 == 110) || (c0 == 107 && c1 == 111);
+}
+
+fn ranked_before(locale: str, fast: bool, paths: str, offsets: [i64], scores: [u8], i: i64, j: i64, workspace: bool) -> bool {
+  let primary: i64 = primary_order(scores,i,j);
+  if primary != 0 { return primary < 0; }
+  if i < 0 || j < 0 || i >= len(offsets)-1 || j >= len(offsets)-1 { return false; }
+  if offsets[i+1] <= 0 || offsets[j+1] <= 0 { return false; }
+  let a: ref str = path_view(paths,offsets[i],offsets[i+1]-1);
+  let b: ref str = path_view(paths,offsets[j],offsets[j+1]-1);
+
+  let mut order: i64 = 2;
+  if fast { order = ascii_order(str_bytes(a),str_bytes(b)); }
+  if order == 2 { order = path_order(locale,a,b,false,false); }
+  if order != 0 { return order < 0; }
+  return workspace && u16_cmp(str_bytes(a),str_bytes(b)) < 0;
+}
+
+// Select the top limit entries by the first two keys without paths. Return them and all cutoff ties in input order.
+// Keep cutoff score and length local so most entries take one comparison during the single pass over recent entries.
+fn primary_filter(scores: [u8], limit: i64) -> Vec<f64> ! alloc
+  requires 0 < limit && limit <= 10000 {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let n: i64 = len(scores)/16;
+  let mut top: [i64] = alloc(limit,0);
+  if len(top) != limit { return move out; }
+  let mut used: i64 = 0;
+  let mut cut_s: f64 = 0.0;
+  let mut cut_l: f64 = 0.0;
+  for i in 0..n invariant 0 <= used && used <= limit && len(top) == limit {
+    if i >= len(scores)/16 { return move out; }
+    let s: f64 = f64_from_bits(load_le::<u64>(scores,i*16,8));
+    if used == limit {
+      // Skip when ranked_before(i, cutoff) is false, meaning a lower score or an equal score with no shorter length.
+      if s < cut_s { continue; }
+      if !(s > cut_s) {
+        let l: f64 = f64_from_bits(load_le::<u64>(scores,i*16+8,8));
+        if !(l < cut_l) { continue; }
+      }
+    }
+    let mut low: i64 = 0;
+    let mut high: i64 = used;
+    while low < high
+      invariant 0 <= low && low <= high && high <= used
+      decreases high-low {
+      let mid: i64 = (low+high)/2;
+      if primary_order(scores,i,top[mid]) < 0 { high = mid; }
+      else { low = mid+1; }
+    }
+    if used < limit { used = used+1; }
+    if low >= used { continue; }
+    // Shift in one block. Ascending modification times cause insertion at the front almost every time.
+    copy_within(inout top,low+1,low,used-1-low);
+    top[low] = i;
+    if used == limit {
+      let last: i64 = top[limit-1];
+      if last < 0 || last >= len(scores)/16 { return move out; }
+      cut_s = f64_from_bits(load_le::<u64>(scores,last*16,8));
+      cut_l = f64_from_bits(load_le::<u64>(scores,last*16+8,8));
+    }
+  }
+  if used < limit {
+    // Below limit, all entries qualify, so return them in input order.
+    for k in 0..n invariant len(out) <= k { out = vec_push::<f64>(move out,f64(k)); }
+    return move out;
+  }
+  // primary_order(j, cutoff) <= 0 selects higher scores or equal scores with no greater length.
+  for j in 0..n invariant len(out) <= j {
+    if j >= len(scores)/16 { return move out; }
+    let s: f64 = f64_from_bits(load_le::<u64>(scores,j*16,8));
+    if s < cut_s { continue; }
+    if !(s > cut_s) {
+      let l: f64 = f64_from_bits(load_le::<u64>(scores,j*16+8,8));
+      if l > cut_l { continue; }
+    }
+    out = vec_push::<f64>(move out,f64(j));
+  }
+  return move out;
+}
+
+// Keep only the top 50/100/200 indices. Insert ties after existing entries.
+// paths contains NUL-terminated UTF-8 paths. The caller passes a reusable buffer without copying.
+pub fn rank_paths(paths: [u8], scores: [u8], limit: i64, filter_only: bool, workspace: bool, locale: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  if limit <= 0 || limit > 10000 || len(scores) % 16 != 0 { return move out; }
+  if filter_only { return primary_filter(scores,limit); }
+  let n: i64 = len(scores)/16;
+  let mut offsets: [i64] = alloc(n+1,0);
+  if len(offsets) != n+1 { return move out; }
+  let mut row: i64 = 0;
+  for k in 0..len(paths) invariant 0 <= row && row <= n && len(offsets) == n+1 {
+    if paths[k] == 0 {
+      if row >= n { return move out; }
+      row = row+1;
+      offsets[row] = k+1;
+    }
+  }
+  if row != n { return move out; }
+  let Some(text) = str_from_utf8_view(paths) else { return move out; };
+  let fast: bool = ascii_locale(locale);
+  let mut top: [i64] = alloc(limit,0);
+  let mut used: i64 = 0;
+  for i in 0..n
+    invariant 0 <= used && used <= limit && len(top) == limit
+  {
+    if used == limit && !ranked_before(locale,fast,text,offsets,scores,i,top[limit-1],workspace) { continue; }
+    let mut low: i64 = 0;
+    let mut high: i64 = used;
+    while low < high
+      invariant 0 <= low && low <= high && high <= used
+      decreases high-low {
+      let mid: i64 = (low+high)/2;
+      if ranked_before(locale,fast,text,offsets,scores,i,top[mid],workspace) { high = mid; }
+      else { low = mid+1; }
+    }
+    if used < limit { used = used+1; }
+    if low >= used { continue; }
+    // Shift in one block. Ascending modification times cause insertion at the front almost every time.
+    copy_within(inout top,low+1,low,used-1-low);
+    top[low] = i;
+  }
+  for k in 0..used invariant len(out) <= k { out = vec_push::<f64>(move out,f64(top[k])); }
+  return move out;
+}
+
+// Concatenate app locale sort keys for NUL-terminated names and record each key's end offset in ends.
+// Comparing bytes then length gives the sign of path_order. workers includes the calling thread (1–16).
+trusted rust fn path_keys(locale: str, names: str, numeric: bool, base: bool, workers: i64, inout ends: Vec<i64>) -> [u8] ! alloc
+  ensures true = "::pruv_collate::locale_keys";
+
+// At this threshold key generation outweighs thread startup, so split it across four threads.
+const KEY_SPLIT: i64 = 2048;
+const KEY_WORKERS: i64 = 4;
+
+// ends stores each key's end offset. Compare keys as big-endian integers in seven-byte chunks to keep values nonnegative.
+fn key_order(keys: [u8], ends: Vec<i64>, i: i64, j: i64) -> i64 {
+  if i < 0 || j < 0 || i >= len(ends) || j >= len(ends) { return 0; }
+  let mut a0: i64 = 0;
+  if i > 0 { a0 = vec_get::<i64>(ends,i-1); }
+  let a1: i64 = vec_get::<i64>(ends,i);
+  let mut b0: i64 = 0;
+  if j > 0 { b0 = vec_get::<i64>(ends,j-1); }
+  let b1: i64 = vec_get::<i64>(ends,j);
+  if a0 < 0 || a1 < a0 || a1 > len(keys) || b0 < 0 || b1 < b0 || b1 > len(keys) { return 0; }
+  let mut n: i64 = a1-a0;
+  if b1-b0 < n { n = b1-b0; }
+  let mut k: i64 = 0;
+  while k+7 <= n invariant 0 <= k && k <= n decreases n-k {
+    let x: i64 = load_be(keys,a0+k,7);
+    let y: i64 = load_be(keys,b0+k,7);
+    if x < y { return -1; }
+    if x > y { return 1; }
+    k = k+7;
+  }
+  while k < n invariant 0 <= k && k <= n decreases n-k {
+    let p: i64 = keys[a0+k];
+    let q: i64 = keys[b0+k];
+    if p < q { return -1; }
+    if p > q { return 1; }
+    k = k+1;
+  }
+  if a1-a0 < b1-b0 { return -1; }
+  if a1-a0 > b1-b0 { return 1; }
+  return 0;
+}
+
+// Build one key per name and return input indices sorted by key bytes, preserving input order for ties.
+// Avoid reconstructing strings to reduce JS conversion and memory costs.
+// paths contains NUL-terminated UTF-8 bytes as in rank_paths.
+pub fn preview_paths(paths: [u8], locale: str) -> Vec<f64> ! alloc {
+  let mut count: i64 = 0;
+  for i in 0..len(paths) invariant 0 <= count && count <= i {
+    let c: i64 = paths[i];
+    if c == 0 { count = count+1; }
+  }
+  let mut order: Vec<i64> = vec_with_capacity::<i64>(usize(count));
+  for i in 0..count invariant len(order) == i { order = vec_push::<i64>(move order,i); }
+  let mut workers: i64 = 1;
+  if len(order) >= KEY_SPLIT { workers = KEY_WORKERS; }
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let Some(text) = str_from_utf8_view(paths) else { return vec_new::<f64>(); };
+  let keys: [u8] = path_keys(locale,text,false,false,workers,inout ends);
+  if len(ends) != len(order) { return vec_new::<f64>(); }
+  let mut out: Vec<f64> = vec_with_capacity::<f64>(usize(count));
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 { return key_order(keys,ends,a,b); });
+  for j in 0..len(order) invariant len(out) <= j {
+    out = vec_push::<f64>(move out,f64(vec_get::<i64>(order,j)));
+  }
+  return move out;
+}

@@ -1,0 +1,504 @@
+{
+  "boot": {
+    "version": 68,
+    "view": {
+      "current": {
+        "id": "<id-1>",
+        "projectPath": "<root>/old",
+        "engine": "codex",
+        "model": "char-model",
+        "title": "옛 대화",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "pendingAttachments": [],
+        "projectId": "<id-2>",
+        "tagId": "<id-3>",
+        "turns": [
+          {
+            "id": "<id-4>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "approvals": []
+          }
+        ],
+        "delegations": [
+          {
+            "id": "<id-5>",
+            "turnId": "<id-4>",
+            "mode": "research",
+            "engine": "codex",
+            "model": "char-model",
+            "directory": "<root>/old",
+            "task": "조사",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "timeoutMinutes": 30,
+            "deliveredTurnId": "<id-4>",
+            "archived": {
+              "at": "<t>",
+              "result": true
+            },
+            "hasResult": true,
+            "usageTotal": {
+              "runs": 1,
+              "known": 0,
+              "inputTokens": 0,
+              "cachedInputTokens": 0,
+              "outputTokens": 0
+            },
+            "followupAllowed": true,
+            "followupTarget": {
+              "engine": "codex",
+              "model": "char-model",
+              "account": "default"
+            }
+          }
+        ],
+        "compactions": [
+          {
+            "id": "<id-6>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summaryChars": 7,
+            "hasSummary": true
+          }
+        ],
+        "seenAt": "<t>",
+        "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
+        "effectiveAutoCompactTokens": 150000
+      },
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "title": "옛 대화",
+          "pinned": false,
+          "projectId": "<id-2>",
+          "tagId": "<id-3>",
+          "projectPath": "<root>/old",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "status": "completed",
+          "approval": "full",
+          "lockedReason": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘. 기록은 그대로 남아 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.noWorkspace"
+          },
+          "effectiveAutoCompactTokens": 150000
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "name": "old",
+          "path": "<root>/old",
+          "createdAt": "<t>",
+          "rolePolicyRevision": "428fb9d9b240a6b566e8d9c222299f6c"
+        }
+      ],
+      "tags": [
+        {
+          "id": "<id-3>",
+          "color": "moss",
+          "name": "조사"
+        }
+      ],
+      "notifications": {
+        "os": true
+      },
+      "firstRun": {
+        "step": 1,
+        "finished": false,
+        "later": false
+      }
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "record": {
+            "id": "<id-1>",
+            "projectPath": "<root>/old",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 대화",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "projectId": "<id-2>",
+            "tagId": "<id-3>"
+          }
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "record": {
+            "id": "<id-2>",
+            "name": "old",
+            "path": "<root>/old",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-4>",
+          "record": {
+            "id": "<id-4>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": []
+          }
+        }
+      ],
+      "turn_details": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-4>",
+          "record": {
+            "activity": [],
+            "approvals": []
+          }
+        }
+      ],
+      "delegations": [
+        {
+          "session_id": "<id-1>",
+          "id": "<id-5>",
+          "seq": 0,
+          "record": {
+            "id": "<id-5>",
+            "turnId": "<id-4>",
+            "mode": "research",
+            "engine": "codex",
+            "model": "char-model",
+            "directory": "<root>/old",
+            "task": "조사",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "timeoutMinutes": 30,
+            "deliveredTurnId": "<id-4>",
+            "archived": {
+              "at": "<t>",
+              "result": true
+            }
+          }
+        }
+      ],
+      "session_compactions": [
+        {
+          "session_id": "<id-1>",
+          "id": "<id-6>",
+          "seq": 0,
+          "record": {
+            "id": "<id-6>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summary": "옛 압축 기록"
+          }
+        }
+      ],
+      "first_run": [],
+      "app_settings": [
+        {
+          "id": 1,
+          "record": {
+            "localProviders": null,
+            "osNotifications": true,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
+            ],
+            "tags": [
+              {
+                "id": "<id-3>",
+                "color": "moss",
+                "name": "조사"
+              }
+            ]
+          }
+        }
+      ],
+      "migrate_runs": [],
+      "migrate_items": []
+    }
+  },
+  "reopened": {
+    "version": 68,
+    "view": {
+      "current": {
+        "id": "<id-1>",
+        "projectPath": "<root>/old",
+        "engine": "codex",
+        "model": "char-model",
+        "title": "옛 대화",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "pendingAttachments": [],
+        "projectId": "<id-2>",
+        "tagId": "<id-3>",
+        "turns": [
+          {
+            "id": "<id-4>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": [],
+            "approvals": []
+          }
+        ],
+        "delegations": [
+          {
+            "id": "<id-5>",
+            "turnId": "<id-4>",
+            "mode": "research",
+            "engine": "codex",
+            "model": "char-model",
+            "directory": "<root>/old",
+            "task": "조사",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "timeoutMinutes": 30,
+            "deliveredTurnId": "<id-4>",
+            "archived": {
+              "at": "<t>",
+              "result": true
+            },
+            "hasResult": true,
+            "usageTotal": {
+              "runs": 1,
+              "known": 0,
+              "inputTokens": 0,
+              "cachedInputTokens": 0,
+              "outputTokens": 0
+            },
+            "followupAllowed": true,
+            "followupTarget": {
+              "engine": "codex",
+              "model": "char-model",
+              "account": "default"
+            }
+          }
+        ],
+        "compactions": [
+          {
+            "id": "<id-6>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summaryChars": 7,
+            "hasSummary": true
+          }
+        ],
+        "seenAt": "<t>",
+        "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
+        "effectiveAutoCompactTokens": 150000
+      },
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "title": "옛 대화",
+          "pinned": false,
+          "projectId": "<id-2>",
+          "tagId": "<id-3>",
+          "projectPath": "<root>/old",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "status": "completed",
+          "approval": "full",
+          "lockedReason": "먼저 앱에서 사용할 작업 폴더를 선택하고 확인해 줘. 기록은 그대로 남아 있어.",
+          "lockedReasonI18n": {
+            "key": "wireWork.lock.noWorkspace"
+          },
+          "effectiveAutoCompactTokens": 150000
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "name": "old",
+          "path": "<root>/old",
+          "createdAt": "<t>",
+          "rolePolicyRevision": "428fb9d9b240a6b566e8d9c222299f6c"
+        }
+      ],
+      "tags": [
+        {
+          "id": "<id-3>",
+          "color": "moss",
+          "name": "조사"
+        }
+      ],
+      "notifications": {
+        "os": true
+      },
+      "firstRun": {
+        "step": 1,
+        "finished": false,
+        "later": false
+      }
+    },
+    "rows": {
+      "sessions": [
+        {
+          "id": "<id-1>",
+          "record": {
+            "id": "<id-1>",
+            "projectPath": "<root>/old",
+            "engine": "codex",
+            "model": "char-model",
+            "title": "옛 대화",
+            "createdAt": "<t>",
+            "updatedAt": "<t>",
+            "pendingAttachments": [],
+            "projectId": "<id-2>",
+            "tagId": "<id-3>"
+          }
+        }
+      ],
+      "projects": [
+        {
+          "id": "<id-2>",
+          "record": {
+            "id": "<id-2>",
+            "name": "old",
+            "path": "<root>/old",
+            "createdAt": "<t>"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-4>",
+          "record": {
+            "id": "<id-4>",
+            "prompt": "옛 요청",
+            "reply": "옛 답",
+            "status": "completed",
+            "progress": "",
+            "usage": null,
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "attachments": []
+          }
+        }
+      ],
+      "turn_details": [
+        {
+          "session_id": "<id-1>",
+          "position": 0,
+          "id": "<id-4>",
+          "record": {
+            "activity": [],
+            "approvals": []
+          }
+        }
+      ],
+      "delegations": [
+        {
+          "session_id": "<id-1>",
+          "id": "<id-5>",
+          "seq": 0,
+          "record": {
+            "id": "<id-5>",
+            "turnId": "<id-4>",
+            "mode": "research",
+            "engine": "codex",
+            "model": "char-model",
+            "directory": "<root>/old",
+            "task": "조사",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "timeoutMinutes": 30,
+            "deliveredTurnId": "<id-4>",
+            "archived": {
+              "at": "<t>",
+              "result": true
+            }
+          }
+        }
+      ],
+      "session_compactions": [
+        {
+          "session_id": "<id-1>",
+          "id": "<id-6>",
+          "seq": 0,
+          "record": {
+            "id": "<id-6>",
+            "engine": "codex",
+            "model": "char-model",
+            "threadId": "thread-old",
+            "afterTurnId": "<id-4>",
+            "status": "completed",
+            "createdAt": "<t>",
+            "completedAt": "<t>",
+            "summary": "옛 압축 기록"
+          }
+        }
+      ],
+      "first_run": [],
+      "app_settings": [
+        {
+          "id": 1,
+          "record": {
+            "localProviders": null,
+            "osNotifications": true,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
+            ],
+            "tags": [
+              {
+                "id": "<id-3>",
+                "color": "moss",
+                "name": "조사"
+              }
+            ]
+          }
+        }
+      ],
+      "migrate_runs": [],
+      "migrate_items": []
+    }
+  }
+}

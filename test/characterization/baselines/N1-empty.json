@@ -1,0 +1,56 @@
+{
+  "steps": [
+    {
+      "step": "notes-list",
+      "request": {
+        "kind": "notes-list"
+      },
+      "response": {
+        "value": []
+      }
+    },
+    {
+      "step": "notes-search",
+      "request": {
+        "kind": "notes-search",
+        "query": "없는 글"
+      },
+      "response": {
+        "value": []
+      }
+    },
+    {
+      "step": "boards-list",
+      "request": {
+        "kind": "boards-list"
+      },
+      "response": {
+        "value": [
+          {
+            "id": "<id-1>",
+            "name": "보드 1",
+            "position": 0,
+            "cardCount": 0,
+            "revision": 1,
+            "createdAt": "<t>",
+            "updatedAt": "<t>"
+          }
+        ]
+      }
+    }
+  ],
+  "rows": {
+    "notes": [],
+    "boards": [
+      {
+        "id": "<id-1>",
+        "name": "보드 1",
+        "position": 0,
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ],
+    "board_cards": []
+  }
+}

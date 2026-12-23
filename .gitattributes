@@ -1,0 +1,2 @@
+# Check out text as LF even with core.autocrlf=true on Windows. Remote build and icon source fingerprints hash file bytes.
+* text=auto eol=lf

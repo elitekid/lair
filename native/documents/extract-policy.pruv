@@ -1,0 +1,555 @@
+pub fn document_limit(n: i64) -> bool { return n >= 2 && n <= 10000000; }
+pub fn document_count(n: i64) -> bool { return n <= 1000000; }
+pub fn text_limits(limit: i64, bytes: i64) -> bool {
+  return document_limit(limit) && bytes <= 104857600;
+}
+pub fn line_bounds(line: i64, before: i64, after: i64, size: i64) -> bool
+  ensures result ==> (line >= 1 && line <= 1099511627776 && before >= 0 && before <= 1099511627776 &&
+    after >= 0 && after <= 1099511627776 && size <= 104857600)
+{
+  return line >= 1 && line <= 1099511627776 && before >= 0 && before <= 1099511627776 &&
+    after >= 0 && after <= 1099511627776 && size <= 104857600;
+}
+pub fn scan_bounds(offset: i64, size: i64) -> bool
+  ensures result ==> (size >= 0 && size <= i64(read_block()) && offset <= 1099511627776-size)
+{
+  return size >= 0 && size <= i64(read_block()) && offset <= 1099511627776-size;
+}
+fn frame_dimension(n: i64) -> bool
+  ensures result == (n >= 1 && n <= 65536)
+{ return n >= 1 && n <= 65536; }
+pub fn plate_bounds(w: i64, h: i64, rgb: i64) -> bool {
+  return frame_dimension(w) && frame_dimension(h) && w*h <= 25000000 && rgb == 3;
+}
+pub fn frame_bounds(width: i64, height: i64, x: i64, y: i64, w: i64, h: i64,
+                    sw: i64, sh: i64, bytes: i64) -> bool {
+  return frame_dimension(sw) && frame_dimension(sh) && frame_dimension(w) && frame_dimension(h) &&
+    x >= 0 && y >= 0 && x <= 65536 && y <= 65536 && x+w <= width && y+h <= height && bytes == sw*sh*4;
+}
+pub fn strip_bounds(left: i64, top: i64, w: i64, h: i64, x: i64, y: i64, glyphs: i64) -> bool {
+  return x >= -65536 && x <= 65536 && left <= 65536 && top <= 65536 && w <= 65536 &&
+    h <= 65536 && y <= 65536 && glyphs <= 65536;
+}
+
+pub fn table_cell_limit(row: i64, cells: i64) -> i64 {
+  if row == 0 { return cells; }
+  return 4294967295;
+}
+
+// Preserve input order at equal coordinates. Merge only indices to avoid moving strings.
+fn vision_sort(inout order: [i64], inout scratch: [i64], keys: [f64], n: i64) -> bool {
+  if n < 0 || n > len(order) || n > len(scratch) { return false; }
+  if n < 2 { return true; }
+  let mut sorted: bool = true;
+  for i in 1..n {
+    let a: i64 = order[i-1];
+    let b: i64 = order[i];
+    if a < 0 || a >= len(keys) || b < 0 || b >= len(keys) { return false; }
+    if keys[b] < keys[a] { sorted = false; break; }
+  }
+  if sorted { return true; }
+  let mut width: i64 = 1;
+  while width < n
+    invariant 1 <= width && width <= 2*n+1
+    decreases n-width
+  {
+    let mut start: i64 = 0;
+    while start < n
+      invariant 0 <= start && start <= n
+      decreases n-start
+    {
+      let mut mid: i64 = start+width;
+      if mid > n { mid = n; }
+      let mut end: i64 = mid+width;
+      if end > n { end = n; }
+      let mut a: i64 = start;
+      let mut b: i64 = mid;
+      for k in start..end
+        invariant start <= a && a <= mid && mid <= b && b <= end && a+b == k+mid
+      {
+        if k%1024 == 0 && stopped() { return false; }
+        let mut left: bool = b == end;
+        if a < mid && b < end {
+          let x: i64 = order[a];
+          let y: i64 = order[b];
+          if x < 0 || x >= len(keys) || y < 0 || y >= len(keys) { return false; }
+          left = !(keys[y] < keys[x]);
+        }
+        if left { scratch[k] = order[a]; a = a+1; }
+        else { scratch[k] = order[b]; b = b+1; }
+      }
+      start = end;
+    }
+    for i in 0..n { order[i] = scratch[i]; }
+    width = width*2;
+  }
+  return true;
+}
+
+fn vision_row(boxes: [f64], a: i64, b: i64) -> bool
+  requires 0 <= a && a < len(boxes)-3 && 0 <= b && b < len(boxes)-3
+{
+  let y: f64 = boxes[a+1];
+  let z: f64 = boxes[b+1];
+  let h: f64 = boxes[a+3];
+  let t: f64 = boxes[b+3];
+  let mut top: f64 = y+h;
+  if z+t < top { top = z+t; }
+  let mut bottom: f64 = y;
+  if z > bottom { bottom = z; }
+  let mut small: f64 = h;
+  let mut large: f64 = t;
+  if t < h { small = t; large = h; }
+  let delta: f64 = (y+h/2.0)-(z+t/2.0);
+  return top-bottom >= small/2.0 && delta <= large/2.0 && delta >= 0.0-large/2.0;
+}
+
+// Find trim boundaries, original UTF-16 length and quantity or date field indicators in one pass.
+struct VisionSpan { lo: i64, hi: i64, short_cell: bool, numeric: bool }
+
+fn vision_span(s: str) -> VisionSpan {
+  let mut lo: i64 = 0;
+  let mut hi: i64 = 0;
+  let mut units: i64 = 0;
+  let mut state: i64 = 0;
+  let mut numeric: bool = false;
+  for (i,c) in s.char_indices()
+    invariant 0 <= units && units <= 2*index(c)
+  {
+    if i%32768 < 4 && stopped() { break; }
+    let code: i64 = i64(c);
+    units = units+1;
+    if code > 65535 { units = units+1; }
+    if crate::chunker::space(c) {
+      // Discard trailing whitespace. Allow only ASCII spaces between digits.
+      if hi > 0 && (state != 2 || code != 32) { state = -1; }
+      continue;
+    }
+    if hi == 0 { lo = i64(i); }
+    hi = i64(i)+i64(c.len_utf8());
+    if state == 0 && (code == 8361 || code == 36 || code == 8364 || code == 43 || code == 45) {
+      state = 1;
+    } else if state >= 0 && code >= 48 && code <= 57 {
+      state = 2;
+    } else if state != 2 || (code != 46 && code != 44 && code != 58 && code != 47 && code != 37 && code != 45) {
+      state = -1;
+    }
+    numeric = state == 2;
+  }
+  return VisionSpan { lo: lo, hi: hi, short_cell: units <= 12, numeric: numeric };
+}
+
+// Compare just the first and last rows of each band to detect overlap between adjacent columns before sorting rows.
+fn vision_bands(boxes: [f64], order: [i64], rows: [i64], n: i64, title: bool, inout bands: [i64]) -> i64 {
+  if n < 0 || n > len(order) { return 0; }
+  let mut right: f64 = 0.0;
+  let mut count: i64 = 0;
+  let mut first: i64 = -1;
+  let mut last: i64 = -1;
+  let mut prev_first: i64 = -1;
+  let mut prev_last: i64 = -1;
+  for i in 0..n
+    invariant 0 <= count && count <= i
+  {
+    let k: i64 = order[i];
+    if k < 0 || k >= len(rows) || k >= len(bands) || k*5+3 >= len(boxes) { return 0; }
+    let row: i64 = rows[k];
+    if title && row == 0 { bands[k] = 0; continue; }
+    let x: f64 = boxes[k*5];
+    let initial: bool = count == 0;
+    if initial || x-right > boxes[k*5+3]/3.0 {
+      if count > 0 {
+        if first == last || (prev_last >= 0 && (prev_last < first || last < prev_first)) { return 0; }
+        prev_first = first;
+        prev_last = last;
+      }
+      count = count+1;
+      first = row;
+      last = row;
+    }
+    if row < first { first = row; }
+    if row > last { last = row; }
+    bands[k] = count;
+    let end: f64 = x+boxes[k*5+2];
+    if initial || end > right { right = end; }
+  }
+  if count < 2 || first == last || prev_last < first || last < prev_first { return 0; }
+  return count;
+}
+
+// Stably distribute boxes already sorted by x into rows, then into columns if needed.
+fn vision_group(src: [i64], inout dst: [i64], groups: [i64], n: i64, count: i64) -> bool ! alloc {
+  if n < 0 || n > len(src) || n > len(dst) || count < 1 || count > 1099511627776 { return false; }
+  let mut pos: [i64] = alloc(count,0);
+  if len(pos) != count { return false; }
+  for i in 0..n invariant len(pos) == count {
+    let k: i64 = src[i];
+    if k < 0 || k >= len(groups) { return false; }
+    let g: i64 = groups[k];
+    if g < 0 || g >= count || pos[g] >= n { return false; }
+    pos[g] = pos[g]+1;
+  }
+  let mut start: i64 = 0;
+  for i in 0..count
+    invariant 0 <= start && start <= n && len(pos) == count
+  {
+    let size: i64 = pos[i];
+    if size < 0 || size > n-start { return false; }
+    pos[i] = start;
+    start = start+size;
+  }
+  for i in 0..n invariant len(pos) == count {
+    let k: i64 = src[i];
+    if k < 0 || k >= len(groups) { return false; }
+    let g: i64 = groups[k];
+    if g < 0 || g >= count { return false; }
+    let at: i64 = pos[g];
+    if at < 0 || at >= n { return false; }
+    dst[at] = k;
+    pos[g] = at+1;
+  }
+  return true;
+}
+
+fn vision_table(spans: Vec<VisionSpan>, order: [i64], rows: [i64], bands: [i64], n: i64, count: i64) -> bool ! alloc {
+  if n < 0 || n > len(order) || count < 2 || count >= 1099511627776 { return false; }
+  let mut seen: [i64] = alloc(count+1,-1);
+  if len(seen) != count+1 { return false; }
+  let mut aligned: i64 = 0;
+  let mut cells: i64 = 0;
+  let mut previous: i64 = -1;
+  let mut one: i64 = 0;
+  let mut two: i64 = 0;
+  let mut required: i64 = 3;
+  if count == 2 { required = 2; }
+  for i in 0..n
+    invariant 0 <= cells && cells <= i && 0 <= aligned && aligned <= i
+    invariant 0 <= one && one <= i && 0 <= two && two <= i && len(seen) == count+1
+  {
+    if i%512 == 0 && stopped() { return false; }
+    let k: i64 = order[i];
+    if k < 0 || k >= len(spans) || k >= len(rows) || k >= len(bands) { return false; }
+    let band: i64 = bands[k];
+    if band < 1 || band > count { continue; }
+    let row: i64 = rows[k];
+    let span: ref VisionSpan = vec_get::<VisionSpan>(spans,k);
+    if count == 2 && span.numeric {
+      if band == 1 { one = one+1; } else { two = two+1; }
+    }
+    if row != previous { previous = row; cells = 0; }
+    if seen[band] != row && span.short_cell {
+      seen[band] = row;
+      cells = cells+1;
+      if cells == required { aligned = aligned+1; }
+    }
+    if aligned >= 2 && (count > 2 || one >= 2 || two >= 2) { return true; }
+  }
+  return false;
+}
+
+fn vision_lines(texts: Vec<String>, spans: Vec<VisionSpan>, order: [i64], rows: [i64], bands: [i64], n: i64, columns: bool) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut row: i64 = -1;
+  let mut band: i64 = -1;
+  if n < 0 || n > len(order) { return move out; }
+  for i in 0..n {
+    if i%512 == 0 && stopped() { break; }
+    let k: i64 = order[i];
+    if k < 0 || k >= len(texts) || k >= len(spans) || k >= len(rows) || k >= len(bands) { break; }
+    let s: ref str = vec_get::<String>(texts,k);
+    if len(out)+len(s) >= 1099511627776 { break; }
+    if i > 0 {
+      if row == rows[k] && (!columns || band == bands[k]) { out = string_push_str(move out," "); }
+      else { out = string_push_str(move out,"\n"); }
+    }
+    row = rows[k];
+    band = bands[k];
+    let span: ref VisionSpan = vec_get::<VisionSpan>(spans,k);
+    let lo: i64 = span.lo;
+    let hi: i64 = span.hi;
+    if lo < 0 || hi < lo || hi > len(s) || !is_char_boundary(s,lo) || !is_char_boundary(s,hi) { break; }
+    out = string_push_str(move out,subview(s,lo,hi));
+  }
+  return move out;
+}
+
+pub fn vision_text(boxes: [f64], texts: Vec<String>, inout score: [f64]) -> String ! alloc {
+  let total: i64 = len(texts);
+  if len(score) != 1 || len(boxes) != total*5 { return string_new(); }
+  score[0] = 0.0;
+  if total == 0 { return string_new(); }
+  let mut order: [i64] = alloc(total,0);
+  let mut keys: [f64] = alloc(total,0.0);
+  if len(order) != total || len(keys) != total { return string_new(); }
+  let mut spans: Vec<VisionSpan> = vec_with_capacity::<VisionSpan>(usize(total));
+  let mut sum: f64 = 0.0;
+  let mut n: i64 = 0;
+  for i in 0..total
+    invariant 0 <= n && n <= i && len(spans) == i && len(order) == total && len(keys) == total
+  {
+    if i%512 == 0 && stopped() { return string_new(); }
+    sum = sum+boxes[i*5+4];
+    let s: ref str = vec_get::<String>(texts,i);
+    let span: VisionSpan = vision_span(s);
+    let empty: bool = span.lo == span.hi;
+    spans = vec_push::<VisionSpan>(move spans,move span);
+    if empty { continue; }
+    order[n] = i;
+    keys[i] = 0.0-(boxes[i*5+1]+boxes[i*5+3]/2.0);
+    n = n+1;
+  }
+  // Coefficients minimizing the error between the observed mean and 1 − character error rate across 20 pages of Korean and English documents and tables.
+  let mut confidence: f64 = sum/f64(total)*1.1242741;
+  if confidence > 1.0 { confidence = 1.0; }
+  score[0] = confidence*100.0;
+  if n == 0 || len(order) != total || len(keys) != total { return string_new(); }
+  let mut scratch: [i64] = alloc(n,0);
+  if !vision_sort(inout order,inout scratch,keys,n) { return string_new(); }
+  if len(order) < 1 { return string_new(); }
+  let first: i64 = order[0];
+  if first < 0 || first >= total { return string_new(); }
+  let mut anchor: i64 = first;
+  let mut rows: [i64] = alloc(total,0);
+  if len(rows) != total || len(keys) != total || len(order) < n { return string_new(); }
+  let mut row: i64 = 0;
+  let mut single: bool = true;
+  for i in 0..n
+    invariant 0 <= anchor && anchor < total && 0 <= row && row <= i
+    invariant len(rows) == total && len(keys) == total && len(order) >= n
+  {
+    let k: i64 = order[i];
+    if k < 0 || k >= total { return string_new(); }
+    if !vision_row(boxes,anchor*5,k*5) { anchor = k; row = row+1; }
+    if i == 1 && row == 0 { single = false; }
+    rows[k] = row;
+    keys[k] = boxes[k*5];
+  }
+  if !vision_sort(inout order,inout scratch,keys,n) { return string_new(); }
+  if row == 0 { return vision_lines(texts,spans,order,rows,rows,n,false); }
+  let mut bands: [i64] = alloc(total,0);
+  let title: bool = single && boxes[first*5] <= 0.5 && boxes[first*5]+boxes[first*5+2] >= 0.5;
+  let mut count: i64 = vision_bands(boxes,order,rows,n,title,inout bands);
+  if count == 0 && single && !title { count = vision_bands(boxes,order,rows,n,true,inout bands); }
+  if !vision_group(order,inout scratch,rows,n,row+1) { return string_new(); }
+  if count >= 2 && count <= n && !vision_table(spans,scratch,rows,bands,n,count) {
+    if vision_group(scratch,inout order,bands,n,count+1) {
+      return vision_lines(texts,spans,order,rows,bands,n,true);
+    }
+  }
+  return vision_lines(texts,spans,scratch,rows,bands,n,false);
+}
+
+pub fn search_words(query:str) -> Vec<String> ! alloc {
+  let mut words:Vec<String> = query_terms(query);
+  let mut seen:HashSet<String> = set_new::<String>();
+  let mut out:Vec<String> = vec_new::<String>();
+  for i in 0..len(words)
+    invariant len(out)<=i && len(seen)<=i
+  {
+    if set_insert::<String>(inout seen,string_from(vec_get::<String>(words,i))) {
+      out=vec_push::<String>(move out,replace(inout words[i],string_new()));
+    }
+  }
+  return move out;
+}
+
+// kind: 0 error, 1 text, 2 UTC from ISO, 3 UTC from milliseconds, 4 decimal.
+pub struct ScalarAction { kind:i64, text:String, number:f64, digits:i64 }
+
+fn scalar_result(kind:i64,take text:String) -> ScalarAction ! alloc {
+  return ScalarAction {kind:kind,text:move text,number:0.0,digits:0};
+}
+
+fn invalid_scalar(s:XScalar) -> ScalarAction ! alloc {
+  return scalar_result(0,table_cell_error(s.r,s.c,"VALUE_INVALID"));
+}
+
+pub fn scalar_action(s:XScalar,data:[u8]) -> ScalarAction ! alloc {
+  if s.a<0 || s.b<s.a || s.b>len(data) { return scalar_result(0,string_from("invalid scalar")); }
+  let Some(value)=str_from_utf8_view(subview(data,s.a,s.b)) else { return scalar_result(0,string_from("invalid scalar")); };
+  if s.iso { return scalar_result(2,string_from(value)); }
+  let mut lo:usize=0;
+  let mut hi:usize=0;
+  for (i,c) in value.char_indices()
+    invariant lo<=hi && hi<=index(c)
+    invariant is_char_boundary(value,lo) && is_char_boundary(value,hi)
+  {
+    if !c.is_whitespace() {
+      if hi==0 { lo=usize(i); }
+      hi=usize(i)+c.len_utf8();
+    }
+  }
+  let Some(n) = str_parse_f64(subview(value,lo,hi)) else { return invalid_scalar(s); };
+  if f64_is_nan(n) { return invalid_scalar(s); }
+  if s.serial { return ScalarAction {kind:3,text:string_new(),number:table_timestamp(n,s.mac),digits:0}; }
+  if !f64_is_finite(n) { return scalar_result(1,string_new()); }
+  let digits:i64=cell_precision(n);
+  if digits==0 {
+    if n>=9223372036854775808.0 { return scalar_result(1,string_from("9223372036854775807")); }
+    if n<= -9223372036854775808.0 { return scalar_result(1,string_from("-9223372036854775808")); }
+    return scalar_result(1,string_push_int(string_new(),i64(n)));
+  }
+  return ScalarAction {kind:4,text:string_new(),number:n,digits:digits};
+}
+
+pub fn scalar_date(s:XScalar,parts:Vec<i64>) -> ScalarAction ! alloc {
+  if s.iso && len(parts)==0 { return invalid_scalar(s); }
+  return scalar_result(1,cell_date(parts));
+}
+
+pub struct AroundState { scan:Scan, limit:usize }
+pub fn around_new(line:i64,before:i64,after:i64,limit:usize) -> Option<AroundState> {
+  if limit>104857600 || !line_bounds(line,before,after,i64(limit)) { return None; }
+  let r:Range=around_range(line,Some::<i64>(before),Some::<i64>(after),Some::<usize>(limit));
+  return Some::<AroundState>(AroundState {scan:new_scan(r.from,r.target,r.to),limit:r.max_bytes});
+}
+
+pub fn around_feed(inout s:Scan,data:[u8]) -> bool
+  requires 1 <= s.from && s.from <= s.target && s.target <= s.to && s.to <= 2199023255552
+  requires s.offset <= 1099511627776
+  requires s.newlines <= s.last_start
+  requires s.prev_start <= s.last_start && s.last_start <= s.offset
+  requires is_some(s.start_offset) ==> some_val(s.start_offset) <= s.last_start
+  requires is_some(s.target_start) ==> some_val(s.target_start) <= s.last_start
+  requires is_some(s.target_end) ==> some_val(s.target_end) <= s.last_start
+  requires is_some(s.end_offset) ==> some_val(s.end_offset) <= s.last_start
+  requires is_some(s.start_offset) == (s.newlines + 1 >= s.from)
+  requires is_some(s.target_start) == (s.newlines + 1 >= s.target)
+  requires is_some(s.target_end) == (s.newlines >= s.target)
+  requires is_some(s.end_offset) == (s.newlines >= s.to)
+  requires is_some(s.target_start) ==> is_some(s.start_offset) && some_val(s.start_offset) <= some_val(s.target_start)
+  requires is_some(s.target_end) ==> is_some(s.target_start) && some_val(s.target_start) <= some_val(s.target_end)
+  requires is_some(s.end_offset) ==> is_some(s.target_end) && some_val(s.target_end) <= some_val(s.end_offset)
+  requires s.newlines + 1 > s.from ==> is_some(s.start_offset) && some_val(s.start_offset) <= s.prev_start
+  requires s.last == 10 ==> s.last_start == s.offset && s.newlines > 0
+{
+  if !scan_bounds(i64(s.offset),len(data)) { return false; }
+  let mut pos:i64=0;
+  while pos<len(data)
+    invariant 0<=pos && pos<=len(data)
+    invariant i64(s.offset)<=1099511627776-(len(data)-pos)
+    invariant 1 <= s.from && s.from <= s.target && s.target <= s.to && s.to <= 2199023255552
+    invariant s.offset <= 1099511627776
+    invariant s.newlines <= s.last_start
+    invariant s.prev_start <= s.last_start && s.last_start <= s.offset
+    invariant is_some(s.start_offset) ==> some_val(s.start_offset) <= s.last_start
+    invariant is_some(s.target_start) ==> some_val(s.target_start) <= s.last_start
+    invariant is_some(s.target_end) ==> some_val(s.target_end) <= s.last_start
+    invariant is_some(s.end_offset) ==> some_val(s.end_offset) <= s.last_start
+    invariant is_some(s.start_offset) == (s.newlines + 1 >= s.from)
+    invariant is_some(s.target_start) == (s.newlines + 1 >= s.target)
+    invariant is_some(s.target_end) == (s.newlines >= s.target)
+    invariant is_some(s.end_offset) == (s.newlines >= s.to)
+    invariant is_some(s.target_start) ==> is_some(s.start_offset) && some_val(s.start_offset) <= some_val(s.target_start)
+    invariant is_some(s.target_end) ==> is_some(s.target_start) && some_val(s.target_start) <= some_val(s.target_end)
+    invariant is_some(s.end_offset) ==> is_some(s.target_end) && some_val(s.target_end) <= some_val(s.end_offset)
+    invariant s.newlines + 1 > s.from ==> is_some(s.start_offset) && some_val(s.start_offset) <= s.prev_start
+    invariant s.last == 10 ==> s.last_start == s.offset && s.newlines > 0
+    decreases len(data)-pos
+  {
+    let end:i64=if len(data)-pos>32768 { pos+32768 } else { len(data) };
+    scan_block(inout s,subview(data,pos,end));
+    pos=end;
+  }
+  return true;
+}
+
+pub struct AroundPlan {
+  total:usize, shown:usize, offset:usize, length:usize, start:usize, end:usize,
+  before_cut:bool, target_cut:bool, after_cut:bool,
+}
+
+pub fn around_plan(s:Scan,limit:usize) -> AroundPlan
+  requires limit<=104857600
+  requires 1 <= s.from && s.from <= s.target && s.target <= s.to && s.to <= 2199023255552
+  requires s.offset <= 1099511627776
+  requires s.newlines <= s.last_start
+  requires s.prev_start <= s.last_start && s.last_start <= s.offset
+  requires is_some(s.start_offset) ==> some_val(s.start_offset) <= s.last_start
+  requires is_some(s.target_start) ==> some_val(s.target_start) <= s.last_start
+  requires is_some(s.target_end) ==> some_val(s.target_end) <= s.last_start
+  requires is_some(s.end_offset) ==> some_val(s.end_offset) <= s.last_start
+  requires is_some(s.start_offset) == (s.newlines + 1 >= s.from)
+  requires is_some(s.target_start) == (s.newlines + 1 >= s.target)
+  requires is_some(s.target_end) == (s.newlines >= s.target)
+  requires is_some(s.end_offset) == (s.newlines >= s.to)
+  requires is_some(s.target_start) ==> is_some(s.start_offset) && some_val(s.start_offset) <= some_val(s.target_start)
+  requires is_some(s.target_end) ==> is_some(s.target_start) && some_val(s.target_start) <= some_val(s.target_end)
+  requires is_some(s.end_offset) ==> is_some(s.target_end) && some_val(s.target_end) <= some_val(s.end_offset)
+  requires s.newlines + 1 > s.from ==> is_some(s.start_offset) && some_val(s.start_offset) <= s.prev_start
+  requires s.last == 10 ==> s.last_start == s.offset && s.newlines > 0
+  ensures result.shown<=result.total && result.total<=1099511627777
+  ensures result.start<=result.end && result.end<=result.length && result.length<=104857601
+  ensures result.before_cut ==> result.start>0
+  ensures !result.before_cut ==> result.length<=104857600
+{
+  let total:Totals=around_totals(s,s.offset);
+  let Some(w)=total.window else {
+    return AroundPlan {total:total.total_lines,shown:0,offset:0,length:0,start:0,end:0,
+      before_cut:false,target_cut:false,after_cut:false};
+  };
+  let b:Budget=split_budget(w.start_offset,w.target_start,w.target_end,w.end,limit);
+  let edge:usize=if b.before_cut { 1 } else { 0 };
+  let start:usize=b.before_len+edge;
+  let end:usize=start+b.target_len;
+  return AroundPlan {total:total.total_lines,shown:w.shown,offset:w.target_start-start,
+    length:end+b.after_len,start:start,end:end,before_cut:b.before_cut,
+    target_cut:b.target_cut,after_cut:b.after_cut};
+}
+
+// error: 0 success, 1 short read, 2 line offsets changed.
+pub struct AroundResult {
+  error:i64, total:usize, from:usize, to:usize, target:usize, text:String,
+  truncated:bool, bytes:usize, target_truncated:Option<bool>,
+}
+
+fn around_text(raw:str) -> String ! alloc
+  requires len(raw)<=3298534883328
+{
+  let mut out:String=string_new();
+  let mut mark:i64=0;
+  for (i,c) in raw.char_indices()
+    invariant 0<=mark && mark<=index(c) && is_char_boundary(raw,mark)
+    invariant len(out)<=mark
+  {
+    if i64(c)==10 && i+1==len(raw) {
+      out=string_push_str(move out,subview(raw,mark,i));
+      return move out;
+    }
+    if i64(c)==13 && i+1<len(raw) && raw[i+1]==10 {
+      out=string_push_str(move out,subview(raw,mark,i));
+      mark=i+1;
+    }
+  }
+  return string_push_str(move out,subview(raw,mark,len(raw)));
+}
+
+pub fn around_finish(p:AroundPlan,data:[u8],ks:[u8]) -> AroundResult ! alloc
+  requires len(ks)==17672
+  requires p.shown<=p.total && p.total<=1099511627777
+  requires p.start<=p.end && p.end<=p.length && p.length<=104857601
+  requires p.before_cut ==> p.start>0
+  requires !p.before_cut ==> p.length<=104857600
+{
+  let mut out:AroundResult=AroundResult {error:0,total:p.total,from:0,to:0,target:0,
+    text:string_new(),truncated:false,bytes:0,target_truncated:None};
+  if p.shown==0 { return move out; }
+  if len(data)!=i64(p.length) { out.error=1; return move out; }
+  let mut lo:usize=0;
+  if p.before_cut { lo=1+cut_before(subview(data,1,i64(p.start)),u8(data[0])); }
+  let mut hi:usize=p.length;
+  if p.after_cut { hi=p.end+cut_after(subview(data,i64(p.end),len(data))); }
+  if p.target_cut { hi=p.start+whole_len(subview(data,i64(p.start),i64(p.end))); }
+  let before:usize=count_lf(subview(data,i64(lo),i64(p.start)));
+  if before>=p.shown { out.error=2; return move out; }
+  let raw:String=decode_window(subview(data,i64(lo),i64(hi)),ks);
+  let lines:Lines=window_lines(raw,hi-lo,p.shown,before,p.total);
+  out.from=lines.from;
+  out.to=lines.to;
+  out.target=p.shown;
+  out.text=around_text(raw);
+  out.truncated=p.before_cut || p.target_cut || p.after_cut;
+  if p.target_cut { out.target_truncated=Some::<bool>(true); }
+  out.bytes=hi-lo;
+  return move out;
+}

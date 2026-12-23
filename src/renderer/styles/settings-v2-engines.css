@@ -1,0 +1,153 @@
+/* Engines and accounts settings overview follows the existing style fragments and app.css.
+   Reuse shared settings components (sp-card cv-card, sp-row, btn btn-ghost). Keep only missing styles here
+   for versions, chips, spinners, dots, separators, disclosures, manual update popovers and header actions. sv2 variables follow light and dark themes. */
+
+/* Group header places Engines at left and status and controls at right. Move .busy-status to its own line below. */
+#eng-overview .eng-toolbar { align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 2px; }
+#eng-overview .eng-section-title { margin: 0; color: var(--sv2-ink); font-size: 15px; font-weight: 650; letter-spacing: -.2px; }
+#eng-overview .eng-head-side { display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px 10px; min-width: 0; }
+#eng-overview .eng-head-side > .busy-status { flex: 1 0 100%; margin: 0; text-align: right; }
+#eng-overview .eng-head-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#eng-overview .eng-head-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--sv2-muted); font-size: 12px; line-height: 1.4; text-align: right; }
+#eng-overview .eng-head-status:empty { display: none; }
+#eng-overview .eng-head-note { margin: 0; color: var(--sv2-muted); font-size: 12px; line-height: 1.5; }
+#eng-overview .eng-head-note[hidden] { display: none; }
+#eng-overview #engine-recheck[hidden] { display: none; }
+
+/* Spinner and new version dot shared by row actions and header. */
+.eng-spin { flex: none; box-sizing: border-box; width: 11px; height: 11px; border: 1.6px solid var(--sv2-line); border-top-color: var(--sv2-muted); border-radius: 50%; animation: eng-spin .8s linear infinite; }
+@keyframes eng-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .eng-spin { animation: none; } }
+.eng-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sv2-soft-fg); }
+.eng-ico, .eng-chev { display: inline-flex; flex: none; align-items: center; justify-content: center; }
+
+/* Engine card with seven equal-height rows (four primary and three others separated by a rule). Allow popovers to overflow. */
+.sv-page #eng-overview #eng-main { display: block; box-sizing: border-box; gap: 0; padding: 0; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); overflow: visible; }
+#eng-main .eng-entry { position: relative; }
+#eng-main .eng-entry + .eng-entry { border-top: 1px solid var(--sv2-line); }
+/* Collapsed disabled ACP engines show the other engine count. Use sv2-collapse without outer borders or margins inside cards and align header to 20px row padding. */
+#eng-main > .sv2-collapse.eng-others { margin-top: 0; border: 0; border-top: 1px solid var(--sv2-line); border-radius: 0 0 var(--ux-r-modal) var(--ux-r-modal); background: transparent; }
+#eng-main > .sv2-collapse.eng-others > summary { padding: 15px 20px; border-radius: 0 0 var(--ux-r-modal) var(--ux-r-modal); }
+#eng-main > .sv2-collapse.eng-others[open] > summary { border-radius: 0; }
+#eng-main > .sv2-collapse.eng-others > .eng-entry { padding: 0; border-top: 1px solid var(--sv2-line); }
+#eng-main > .sv2-collapse.eng-others > .eng-entry:last-child .eng-line { border-radius: 0 0 var(--ux-r-modal) var(--ux-r-modal); }
+#eng-main > .sv2-collapse.eng-others > .eng-entry:first-of-type .eng-line { border-radius: 0; }
+#eng-main > .sv2-collapse.eng-others > .eng-entry:last-child:first-of-type .eng-line { border-radius: 0 0 var(--ux-r-modal) var(--ux-r-modal); }
+#eng-main .eng-rowwrap { position: relative; }
+#eng-main .eng-line.sp-row { box-sizing: border-box; display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 13px; min-height: 64px; padding: 12px 20px; border: 0; border-radius: 0; background: transparent; cursor: pointer; }
+#eng-main .eng-entry:first-child .eng-line { border-radius: var(--ux-r-modal) var(--ux-r-modal) 0 0; }
+#eng-main .eng-entry:last-child .eng-line { border-radius: 0 0 var(--ux-r-modal) var(--ux-r-modal); }
+#eng-main .eng-line:hover { background: color-mix(in srgb, var(--sv2-ink) 4%, transparent); }
+#eng-main .eng-line:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+#eng-main .eng-line[aria-disabled="true"] { cursor: default; }
+#eng-main .eng-id { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; gap: 0; }
+#eng-main .eng-id-head { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#eng-main .eng-name { color: var(--sv2-ink); font-size: 14px; font-weight: 650; letter-spacing: -.2px; }
+#eng-main .eng-sub { display: flex; flex-wrap: wrap; align-items: baseline; margin-top: 6px; color: var(--sv2-muted); font-size: 12px; line-height: 1.4; }
+#eng-main .eng-sub-short { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#eng-main .eng-count { margin-left: 9px; color: var(--sv2-faint); font-size: 11px; }
+
+/* Right side shows version, optional button and chevron rotating 90 degrees for expanded other engines. */
+#eng-main .eng-side { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; max-width: 58%; }
+#eng-main .eng-ver { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; text-align: right; }
+#eng-main .eng-ver-line { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
+#eng-main .eng-ver-text { color: var(--sv2-muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+#eng-main .eng-ver-text.is-ok { color: var(--sv2-green); }
+#eng-main .eng-ver-text.is-fail { color: var(--sv2-danger); }
+#eng-main .eng-ver-sub { max-width: 24rem; color: var(--sv2-faint); font-size: 11px; line-height: 1.4; }
+#eng-main .eng-side .btn { flex: none; white-space: nowrap; }
+#eng-main .eng-chip { flex: none; padding: 3px 9px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-row); background: var(--sv2-neutral-bg); color: var(--sv2-neutral-fg); font: inherit; font-size: 11px; font-weight: 500; line-height: 1.3; white-space: nowrap; cursor: pointer; }
+#eng-main .eng-chip:hover, #eng-main .eng-chip.is-open { border-color: var(--sv2-muted); }
+#eng-main .eng-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+#eng-main .eng-chev { color: var(--sv2-muted); transition: transform 120ms ease; }
+#eng-main .eng-line[aria-expanded="true"] .eng-chev { transform: rotate(90deg); }
+#eng-main .eng-chev-blank { visibility: hidden; }
+
+/* Align installation guidance, progress and executable rows to the logo's right edge. Show as needed for primary engines and collapse for others. */
+#eng-main .eng-below { padding: 0 20px 16px 73px; }
+#eng-main .eng-below[hidden] { display: none; }
+#eng-main .eng-below > * + * { margin-top: 10px; }
+#eng-main .eng-below .lair-engine-install-block { align-items: flex-start; gap: 10px; }
+#eng-main .eng-below .lair-engine-install { align-items: flex-start; gap: 8px; }
+#eng-main .eng-below .lair-setup-text { color: var(--sv2-muted); font-size: 12px; line-height: 1.6; text-align: left; }
+#eng-main .eng-below .lair-setup-cmd { gap: 6px; }
+#eng-main .eng-below .lair-setup-cmd code { padding: 7px 10px; border-color: var(--sv2-line); background: var(--sv2-tile-bg); color: var(--sv2-ink); font-size: 12px; }
+#eng-main .eng-login { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+#eng-main .eng-login .sp-desc { margin: 0; color: var(--sv2-muted); font-size: 11px; }
+/* Replace the default disclosure triangle with muted 11px text and a right chevron rotating 90 degrees on expansion. */
+#eng-main .lair-engine-locate > summary, #eng-main .eng-fail > summary { display: inline-flex; align-items: center; gap: 4px; list-style: none; cursor: pointer; color: var(--sv2-muted); font-size: 11px; }
+#eng-main .lair-engine-locate > summary::-webkit-details-marker, #eng-main .eng-fail > summary::-webkit-details-marker { display: none; }
+#eng-main .lair-engine-locate > summary > .eng-sum-caret, #eng-main .eng-fail > summary > .eng-sum-caret { flex: none; transition: transform 120ms ease; }
+#eng-main .lair-engine-locate[open] > summary > .eng-sum-caret, #eng-main .eng-fail[open] > summary > .eng-sum-caret { transform: rotate(90deg); }
+#eng-main .lair-engine-locate > :not(summary), #eng-main .eng-fail > :not(summary) { margin-top: 6px; }
+#eng-main .lair-engine-locate .lair-setup-text { color: var(--sv2-muted); font-size: 11px; line-height: 1.5; }
+/* Always visible update failure disclosure directly below the row. */
+#eng-main .eng-fail { padding: 0 20px 14px 73px; }
+#eng-main .eng-fail .lair-setup-text { color: var(--sv2-muted); font-size: 12px; line-height: 1.6; text-align: left; overflow-wrap: anywhere; }
+#eng-main .eng-fail .lair-setup-cmd code { padding: 7px 10px; border-color: var(--sv2-line); background: var(--sv2-tile-bg); color: var(--sv2-ink); font-size: 12px; }
+
+/* Update results shared with account details and unknown channel guidance in small neutral gray with collapsed manual commands. */
+.lair-engine-install-block .lair-engine-update-note.is-ok,
+#eng-main .eng-below .lair-engine-update-note.is-ok,
+#eng-main .eng-fail .lair-engine-update-note.is-ok,
+#eng-detail .eng-detail-install .lair-engine-update-note.is-ok { color: var(--sv2-green); }
+.lair-engine-install-block .lair-engine-update-note.is-fail,
+#eng-main .eng-below .lair-engine-update-note.is-fail,
+#eng-main .eng-fail .lair-engine-update-note.is-fail,
+#eng-detail .eng-detail-install .lair-engine-update-note.is-fail { color: var(--sv2-warn-fg); }
+.lair-engine-install-block .lair-engine-channel-note,
+#eng-main .eng-below .lair-engine-channel-note,
+#eng-detail .eng-detail-install .lair-engine-channel-note { color: var(--sv2-muted); font-size: 11px; line-height: 1.5; text-align: left; }
+.lair-engine-install-block .lair-engine-manual > summary { display: inline-flex; align-items: center; gap: 4px; list-style: none; cursor: pointer; color: var(--sv2-muted); font-size: 11px; }
+.lair-engine-install-block .lair-engine-manual > summary::-webkit-details-marker { display: none; }
+.lair-engine-install-block .lair-engine-manual > summary > .eng-sum-caret { flex: none; transition: transform 120ms ease; }
+.lair-engine-install-block .lair-engine-manual[open] > summary > .eng-sum-caret { transform: rotate(90deg); }
+.lair-engine-install-block .lair-engine-manual > :not(summary) { margin-top: 6px; }
+/* Small gray monospace progress log with internal scrolling for long output. */
+.lair-engine-install-block .lair-engine-log-text { margin: 6px 0 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--sv2-muted); text-align: left; }
+
+/* Manual update popover below the row at right. Open by chip click and dismiss via Escape, outside click or close. */
+#eng-main .eng-pop { position: absolute; z-index: 30; top: calc(100% - 12px); right: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; width: min(400px, calc(100vw - 48px)); padding: 14px 16px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-modal); background: var(--sv2-card); box-shadow: var(--shadow-hard-box, 0 8px 28px rgb(from var(--shadow-user-color) r g b / calc(0.22 * alpha * var(--shadow-k)))); text-align: left; cursor: default; }
+#eng-main .eng-pop p { margin: 0; }
+#eng-main .eng-pop-title { color: var(--sv2-ink); font-size: 13px; font-weight: 650; }
+#eng-main .eng-pop-desc { color: var(--sv2-muted); font-size: 12px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+#eng-main .eng-pop-tabs { display: inline-flex; align-self: flex-start; gap: 4px; padding: 3px; border-radius: var(--ux-r-float); background: var(--sv2-neutral-bg); }
+#eng-main .eng-pop-tab { padding: 4px 10px; border: 0; border-radius: var(--ux-r-control); background: transparent; color: var(--sv2-neutral-fg); font: inherit; font-size: 11px; cursor: pointer; }
+#eng-main .eng-pop-tab.is-active { background: var(--sv2-card); color: var(--sv2-ink); font-weight: 600; }
+#eng-main .eng-pop-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+#eng-main .eng-pop-cmd { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+#eng-main .eng-pop-cmd-label { flex: 0 0 4.5rem; color: var(--sv2-muted); font-size: 11px; }
+#eng-main .eng-pop-cmd code { flex: 1 1 12rem; min-width: 0; padding: 6px 8px; border: 1px solid var(--sv2-line); border-radius: var(--ux-r-control); background: var(--sv2-tile-bg); color: var(--sv2-ink); font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#eng-main .eng-pop-path { color: var(--sv2-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#eng-main .eng-pop-close { align-self: flex-end; }
+
+/* Independent local model provider disclosure below the card. */
+#eng-providers { margin-top: 3px; }
+#eng-providers[hidden] { display: none; }
+#eng-providers .eng-providers { margin: 0; }
+#eng-providers .eng-providers > summary { padding: 13px 15px; }
+#eng-providers .eng-providers > .lpv-providers { margin: 0; padding: 0 15px 15px; border: 0; }
+#eng-providers .eng-providers .sp-desc { color: var(--sv2-muted); font-size: 11px; }
+#eng-providers .eng-providers .lpv-add input, #eng-providers .eng-providers .lpv-add select { border-color: var(--sv2-line); background: var(--sv2-tile-bg); color: var(--sv2-ink); }
+
+/* Details */
+#more-engines.sv2-collapse { margin-top: 4px; }
+#more-engines.sv2-collapse > summary::before { display: none; }
+
+/* Move right column below the name at narrow widths. */
+@media (max-width: 900px) {
+  #eng-main .eng-line.sp-row { flex-wrap: wrap; }
+  #eng-main .eng-id { flex-basis: 12rem; }
+  /* Keep only version text at left. Right-align buttons, switches and chevrons so switches line up with or without buttons. */
+  #eng-main .eng-side { flex: 1 1 100%; justify-content: flex-end; max-width: 100%; padding-left: 53px; }
+  #eng-main .eng-ver { margin-right: auto; align-items: flex-start; text-align: left; }
+  #eng-main .eng-ver-line { justify-content: flex-start; }
+  /* Since .eng-sub uses flex, display:block alone cannot wrap. Take a full row to move account count below. */
+  #eng-main .eng-count { flex: 0 0 100%; margin: 3px 0 0; }
+}
+@media (max-width: 600px) {
+  #eng-main .eng-line.sp-row { gap: 10px; padding: 14px 16px; }
+  #eng-main .eng-side { padding-left: 0; }
+  #eng-main .eng-below, #eng-main .eng-fail { padding: 0 16px 14px; }
+  #eng-main .eng-pop { right: 8px; left: 8px; width: auto; }
+}

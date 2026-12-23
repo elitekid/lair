@@ -1,0 +1,727 @@
+{
+  "steps": [
+    {
+      "step": "recovered-delegations",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>",
+        "delegationIds": [
+          "<id-4>",
+          "<id-5>"
+        ],
+        "result": "read-delegation"
+      },
+      "response": {
+        "settled": true,
+        "D2": {
+          "id": "<id-4>",
+          "status": "failed",
+          "hasError": true,
+          "result": "Some results were cut short when the app shut down.\nWrite delegation candidates: 3 (Claude char-model).\n\n[Candidate 1] interrupted by app exit · Claude char-model · 1 changed files (+1 −1)\n  Copy location (you can read it directly): <dir>/delegation-places/<id-4>/<id-6>\n  - modified a.txt (+1 −1)\n  Error: 앱이 꺼져 멈춘 결과\n\n[Candidate 2] interrupted by app exit · Claude char-model · changed files unknown\n  Copy location (you can read it directly): <dir>/delegation-places/<id-4>/<id-7>\n  Cannot apply: 작업자가 끝났는지 확인하지 못해 결과를 모르는 상태야. 사본은 남겨 뒀어.\n  Change check: 작업자가 끝났는지 확인하지 못해 결과를 모르는 상태야. 사본은 남겨 뒀어.\n  Error: 앱이 꺼져 멈춘 결과\n\n[Candidate 3] interrupted by app exit · Claude char-model · changed files unknown\n  Change check: 사본이 만들어지기 전에 멈췄어.\n  Error: 앱이 꺼져 멈춘 결과\n\nCombined diff per candidate:\n--- Candidate 1 ---\ndiff --git a/a.txt b/a.txt\nindex 5626abf..2bdf67a 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+three\n\nIt has not been applied to the original folder yet.",
+          "resultTruncated": null,
+          "attempts": [
+            {
+              "id": "<id-6>",
+              "status": "interrupted",
+              "error": "앱이 꺼져 멈춘 결과",
+              "blocked": null,
+              "filesError": null,
+              "resultUnknown": null,
+              "files": [
+                {
+                  "path": "a.txt",
+                  "kind": "modified",
+                  "added": 1,
+                  "removed": 1
+                }
+              ],
+              "hasPlace": true,
+              "placeRemoved": null,
+              "ignoredNew": null
+            },
+            {
+              "id": "<id-7>",
+              "status": "interrupted",
+              "error": "앱이 꺼져 멈춘 결과",
+              "blocked": "작업자가 끝났는지 확인하지 못해 결과를 모르는 상태야. 사본은 남겨 뒀어.",
+              "filesError": "작업자가 끝났는지 확인하지 못해 결과를 모르는 상태야. 사본은 남겨 뒀어.",
+              "resultUnknown": true,
+              "files": null,
+              "hasPlace": true,
+              "placeRemoved": null,
+              "ignoredNew": null
+            },
+            {
+              "id": "<id-8>",
+              "status": "interrupted",
+              "error": "앱이 꺼져 멈춘 결과",
+              "blocked": null,
+              "filesError": "사본이 만들어지기 전에 멈췄어.",
+              "resultUnknown": null,
+              "files": null,
+              "hasPlace": false,
+              "placeRemoved": null,
+              "ignoredNew": null
+            }
+          ]
+        },
+        "D3": {
+          "id": "<id-5>",
+          "status": "failed",
+          "hasError": true,
+          "result": "Some results were cut short when the app shut down.\nWrite delegation candidates: 1 (Claude char-model).\n\n[Candidate 1] interrupted by app exit · Claude char-model · no changed files\n  Error: 앱이 꺼져 멈춘 결과\n\nIt has not been applied to the original folder yet.",
+          "resultTruncated": null,
+          "attempts": [
+            {
+              "id": "<id-9>",
+              "status": "interrupted",
+              "error": "앱이 꺼져 멈춘 결과",
+              "blocked": null,
+              "filesError": null,
+              "resultUnknown": null,
+              "files": [],
+              "hasPlace": false,
+              "placeRemoved": "no-changes",
+              "ignoredNew": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "recovered-places",
+      "request": {
+        "kind": "fs",
+        "path": "<dir>/places"
+      },
+      "response": {
+        "A1": true,
+        "A2": true,
+        "B1": false,
+        "stray": true
+      }
+    },
+    {
+      "step": "recovered-queue",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>",
+        "field": "queue"
+      },
+      "response": [
+        {
+          "kind": "delivery",
+          "delegationIds": [
+            "<id-4>"
+          ],
+          "state": "held",
+          "text": "",
+          "heldReason": "앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아."
+        },
+        {
+          "kind": "delivery",
+          "delegationIds": [
+            "<id-5>"
+          ],
+          "state": "held",
+          "text": "",
+          "heldReason": "앱 종료로 중단된 쓰기 위임 결과가 있어 멈춰 뒀어. 이어서 실행하면 메인이 알아."
+        }
+      ]
+    },
+    {
+      "step": "snapshot-before",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "delegation": {
+          "id": "<id-2>",
+          "mode": "write",
+          "status": "completed",
+          "write": {
+            "attempts": [
+              {
+                "id": "<id-3>",
+                "status": "completed",
+                "blocked": null,
+                "hasPlace": true,
+                "placeRemoved": null,
+                "files": [
+                  {
+                    "path": "a.txt",
+                    "kind": "modified",
+                    "added": 1,
+                    "removed": 1
+                  },
+                  {
+                    "path": "c.txt",
+                    "kind": "added",
+                    "added": 1,
+                    "removed": 0
+                  }
+                ]
+              }
+            ],
+            "outcome": null,
+            "opCount": null
+          }
+        }
+      }
+    },
+    {
+      "step": "view-conflict",
+      "request": {
+        "kind": "delegation-view",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>"
+      },
+      "response": {
+        "items": [
+          {
+            "path": "a.txt",
+            "action": "write",
+            "state": "conflict",
+            "reason": "위임을 맡긴 뒤 원래 폴더에서 바뀌었습니다."
+          },
+          {
+            "path": "c.txt",
+            "action": "write",
+            "state": "apply",
+            "reason": null
+          }
+        ],
+        "write": 1,
+        "remove": 0,
+        "same": 0,
+        "conflicts": 1,
+        "blocked": null,
+        "error": null,
+        "version": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        }
+      }
+    },
+    {
+      "step": "view-clean",
+      "request": {
+        "kind": "delegation-view",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>"
+      },
+      "response": {
+        "items": [
+          {
+            "path": "a.txt",
+            "action": "write",
+            "state": "apply",
+            "reason": null
+          },
+          {
+            "path": "c.txt",
+            "action": "write",
+            "state": "apply",
+            "reason": null
+          }
+        ],
+        "write": 2,
+        "remove": 0,
+        "same": 0,
+        "conflicts": 0,
+        "blocked": null,
+        "error": null,
+        "version": {
+          "type": "string",
+          "length": 64,
+          "hex": true
+        }
+      }
+    },
+    {
+      "step": "view-clean-again",
+      "request": {
+        "kind": "delegation-view",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>"
+      },
+      "response": {
+        "sameVersion": true,
+        "differsFromConflict": true
+      }
+    },
+    {
+      "step": "change-stale-old-version",
+      "request": {
+        "kind": "delegation-change",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>",
+        "version": "<충돌 때 판 번호>"
+      },
+      "response": {
+        "outcome": "stale",
+        "message": "미리보기를 연 뒤 원래 폴더나 후보가 바뀌었습니다. 미리보기를 다시 여세요.",
+        "parent": null,
+        "op": null
+      }
+    },
+    {
+      "step": "change-stale-wrong-version",
+      "request": {
+        "kind": "delegation-change",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>",
+        "version": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "outcome": "stale",
+        "message": "미리보기를 연 뒤 원래 폴더나 후보가 바뀌었습니다. 미리보기를 다시 여세요.",
+        "parent": null,
+        "op": null
+      }
+    },
+    {
+      "step": "files-after-stale",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "one\n",
+        "b.txt": "keep\n",
+        "c.txt": null
+      }
+    },
+    {
+      "step": "change-apply",
+      "request": {
+        "kind": "delegation-change",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>",
+        "version": "<미리보기 판 번호>"
+      },
+      "response": {
+        "outcome": "applied",
+        "message": "후보 1를 원래 폴더에 적용했습니다. 반영 2개 · 삭제 0개 · 건너뜀 0개.",
+        "parent": null,
+        "op": {
+          "kind": "apply",
+          "stage": "done",
+          "by": null,
+          "error": null,
+          "hasUndoOf": false,
+          "hasBefore": true,
+          "hasAfter": true,
+          "files": [
+            {
+              "path": "a.txt",
+              "action": "write",
+              "result": "written",
+              "reason": null,
+              "merged": null
+            },
+            {
+              "path": "c.txt",
+              "action": "write",
+              "result": "written",
+              "reason": null,
+              "merged": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "files-after-apply",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "two\n",
+        "b.txt": "keep\n",
+        "c.txt": "new\n"
+      }
+    },
+    {
+      "step": "view-after-apply",
+      "request": {
+        "kind": "delegation-view",
+        "action": "apply",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>",
+        "attemptId": "<id-3>"
+      },
+      "response": {
+        "items": [],
+        "write": 0,
+        "remove": 0,
+        "same": 0,
+        "conflicts": 0,
+        "blocked": "이미 한 후보를 적용했습니다.",
+        "error": "이미 한 후보를 적용했습니다.",
+        "version": {
+          "type": "string",
+          "length": 0,
+          "hex": false
+        }
+      }
+    },
+    {
+      "step": "snapshot-after-apply",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "delegation": {
+          "id": "<id-2>",
+          "mode": "write",
+          "status": "completed",
+          "write": {
+            "attempts": [
+              {
+                "id": "<id-3>",
+                "status": "completed",
+                "blocked": null,
+                "hasPlace": false,
+                "placeRemoved": "applied",
+                "files": [
+                  {
+                    "path": "a.txt",
+                    "kind": "modified",
+                    "added": 1,
+                    "removed": 1
+                  },
+                  {
+                    "path": "c.txt",
+                    "kind": "added",
+                    "added": 1,
+                    "removed": 0
+                  }
+                ]
+              }
+            ],
+            "outcome": {
+              "kind": "applied",
+              "attemptId": "<id-3>",
+              "by": null
+            },
+            "opCount": 1
+          }
+        }
+      }
+    },
+    {
+      "step": "change-undo",
+      "request": {
+        "kind": "delegation-change",
+        "action": "undo",
+        "sessionId": "<id-1>",
+        "delegationId": "<id-2>"
+      },
+      "response": {
+        "outcome": "undone",
+        "message": "적용을 되돌렸습니다. 되돌린 2개 · 건너뜀 0개(적용 뒤 바뀐 파일은 건드리지 않았습니다).",
+        "parent": null,
+        "op": {
+          "kind": "undo",
+          "stage": "done",
+          "by": null,
+          "error": null,
+          "hasUndoOf": true,
+          "hasBefore": true,
+          "hasAfter": true,
+          "files": [
+            {
+              "path": "a.txt",
+              "action": "write",
+              "result": "written",
+              "reason": null,
+              "merged": null
+            },
+            {
+              "path": "c.txt",
+              "action": "delete",
+              "result": "deleted",
+              "reason": null,
+              "merged": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "files-after-undo",
+      "request": {
+        "kind": "fs",
+        "path": "<proj>"
+      },
+      "response": {
+        "a.txt": "one\n",
+        "b.txt": "keep\n",
+        "c.txt": null
+      }
+    },
+    {
+      "step": "snapshot-after-undo",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-1>"
+      },
+      "response": {
+        "delegation": {
+          "id": "<id-2>",
+          "mode": "write",
+          "status": "completed",
+          "write": {
+            "attempts": [
+              {
+                "id": "<id-3>",
+                "status": "completed",
+                "blocked": null,
+                "hasPlace": false,
+                "placeRemoved": "applied",
+                "files": [
+                  {
+                    "path": "a.txt",
+                    "kind": "modified",
+                    "added": 1,
+                    "removed": 1
+                  },
+                  {
+                    "path": "c.txt",
+                    "kind": "added",
+                    "added": 1,
+                    "removed": 0
+                  }
+                ]
+              }
+            ],
+            "outcome": {
+              "kind": "applied",
+              "attemptId": "<id-3>",
+              "by": null
+            },
+            "opCount": 2
+          }
+        }
+      }
+    },
+    {
+      "step": "schedule-apply-conflict",
+      "request": {
+        "kind": "delegation-change",
+        "action": "schedule-apply",
+        "sessionId": "<id-10>",
+        "delegationId": "<id-11>",
+        "attemptId": "<id-12>"
+      },
+      "response": {
+        "outcome": "scheduled",
+        "message": "후보 1 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.",
+        "parent": null,
+        "op": null
+      }
+    },
+    {
+      "step": "main-apply-conflict",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-10>"
+      },
+      "response": {
+        "settled": true,
+        "mainApply": {
+          "state": "conflict",
+          "detail": "Result of applying candidate 1: Not applied because of conflicting files. The original folder is unchanged.\nNo files to apply (they are already the same, or all of them conflict).\nMerge these omitted files yourself, then confirm with merged:true on the same candidate. Ask in chat if blocked:\n- a.txt\nMerge the remaining files from the kept copy, preserving original edits. Ask in chat if blocked. Copy location (you can read it directly): <dir>/delegation-places/<id-11>/<id-12>",
+          "by": "auto"
+        },
+        "files": {
+          "a.txt": "local\n"
+        }
+      }
+    },
+    {
+      "step": "schedule-apply-clean",
+      "request": {
+        "kind": "delegation-change",
+        "action": "schedule-apply",
+        "sessionId": "<id-10>",
+        "delegationId": "<id-11>",
+        "attemptId": "<id-12>"
+      },
+      "response": {
+        "outcome": "scheduled",
+        "message": "후보 1 적용을 예약했습니다. 충돌을 검사한 뒤 적용합니다. 같은 폴더에서 다른 대화나 명령 위임이 도는 중이면 끝날 때까지 기다리고, 적용 결과는 위임 카드에서 확인할 수 있습니다.",
+        "parent": null,
+        "op": null
+      }
+    },
+    {
+      "step": "main-apply-clean",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-10>"
+      },
+      "response": {
+        "settled": true,
+        "mainApply": {
+          "state": "done",
+          "detail": "Result of applying candidate 1: Applied to the original folder.\nApplied candidate 1 to the original folder. Wrote 1 · deleted 0 · skipped 0.\nWritten paths (1): a.txt\nDeleted paths (0): none\nSkipped paths (0): none\nThe user undoes it in the delegation card.",
+          "by": "auto"
+        },
+        "outcome": {
+          "kind": "applied",
+          "attemptId": "<id-12>",
+          "by": "main"
+        },
+        "files": {
+          "a.txt": "two\n"
+        }
+      }
+    },
+    {
+      "step": "stored-write",
+      "request": {
+        "kind": "sqlite",
+        "table": "sessions"
+      },
+      "response": {
+        "status": "completed",
+        "outcome": {
+          "kind": "applied",
+          "attemptId": "<id-3>",
+          "by": null,
+          "opIsListed": true
+        },
+        "ops": [
+          {
+            "kind": "apply",
+            "stage": "done",
+            "attemptId": "<id-3>",
+            "by": null,
+            "undoesListedOp": null,
+            "files": [
+              {
+                "path": "a.txt",
+                "action": "write",
+                "result": "written",
+                "reason": null
+              },
+              {
+                "path": "c.txt",
+                "action": "write",
+                "result": "written",
+                "reason": null
+              }
+            ]
+          },
+          {
+            "kind": "undo",
+            "stage": "done",
+            "attemptId": "<id-3>",
+            "by": null,
+            "undoesListedOp": true,
+            "files": [
+              {
+                "path": "a.txt",
+                "action": "write",
+                "result": "written",
+                "reason": null
+              },
+              {
+                "path": "c.txt",
+                "action": "delete",
+                "result": "deleted",
+                "reason": null
+              }
+            ]
+          }
+        ],
+        "attempts": [
+          {
+            "id": "<id-3>",
+            "status": "completed",
+            "hasPlace": false,
+            "placeRemoved": "applied"
+          }
+        ]
+      }
+    },
+    {
+      "step": "stored-others",
+      "request": {
+        "kind": "sqlite",
+        "table": "sessions"
+      },
+      "response": [
+        {
+          "delegation": "D2",
+          "status": "failed",
+          "mainApply": null,
+          "attempts": [
+            {
+              "id": "<id-6>",
+              "status": "interrupted",
+              "hasPlace": true,
+              "placeRemoved": null
+            },
+            {
+              "id": "<id-7>",
+              "status": "interrupted",
+              "hasPlace": true,
+              "placeRemoved": null
+            },
+            {
+              "id": "<id-8>",
+              "status": "interrupted",
+              "hasPlace": false,
+              "placeRemoved": null
+            }
+          ]
+        },
+        {
+          "delegation": "D3",
+          "status": "failed",
+          "mainApply": null,
+          "attempts": [
+            {
+              "id": "<id-9>",
+              "status": "interrupted",
+              "hasPlace": false,
+              "placeRemoved": "no-changes"
+            }
+          ]
+        },
+        {
+          "delegation": "D4",
+          "status": "completed",
+          "mainApply": "done",
+          "attempts": [
+            {
+              "id": "<id-12>",
+              "status": "completed",
+              "hasPlace": false,
+              "placeRemoved": "applied"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

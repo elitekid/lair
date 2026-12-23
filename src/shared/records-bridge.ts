@@ -1,0 +1,31 @@
+// LairBridge in contracts.ts inherits these UI methods for backup, restore, import and record format upgrades.
+import type { WireText } from './i18n/wire';
+
+/** Backup, restore or import status. active marks a running flow. step describes waits without dialogs and is null during dialogs or selection. */
+export interface RecordsPhase { kind: 'backup' | 'restore' | 'import'; step: 'inspect' | 'run' | null; active: boolean }
+
+/** Desktop menu backup result. excludedI18n supplies UI keys in excluded order. */
+export interface RecordsBackup {
+  path: string;
+  ok: boolean;
+  integrity: string;
+  matchesSource: boolean;
+  sessions: number;
+  drafts: number;
+  folders: number;
+  files: number;
+  bytes: number;
+  attachmentCopies: number;
+  attachmentsMissing: number;
+  excluded: string[];
+  excludedI18n?: WireText[];
+}
+
+export interface RecordsBridge {
+  /** Local settings use the app menu confirmation dialogs for backup, restore and production Lair imports. */
+  records(kind: 'backup' | 'restore' | 'import'): Promise<void>;
+  /** Report current backup, restore or import status on subscription and each change thereafter. */
+  onRecordsPhase(listener: (phase: RecordsPhase) => void): () => void;
+  /** True during first startup with a record format upgrade. Report once on subscription. Unavailable on web. */
+  onFormatUpgrade?(listener: (upgrading: boolean) => void): () => void;
+}

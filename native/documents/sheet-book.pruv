@@ -1,0 +1,566 @@
+// XML ranges refer to the packed OPC payload. Only scalar text and metadata
+// crossing element boundaries need decoding. No DOM or dense worksheet.
+struct XTag { lo:i64, hi:i64, end:i64, close:bool, empty:bool }
+struct XSpan { a:i64, b:i64 }
+
+fn x_tag(s:str,pos:i64,limit:i64) -> XTag {
+  let none:XTag=XTag { lo:0,hi:0,end:0,close:false,empty:true };
+  if pos<0 || pos>=limit || limit>len(s) { return none; }
+  let start:i64=find_byte(s,60,pos,limit);
+  if start+1>=limit { return none; }
+  let close:bool=s[start+1]==47;
+  let first:i64=if close { start+2 } else { start+1 };
+  let mut lo:i64=first;
+  let mut hi:i64=0;
+  let mut q:i64=0;
+  for i in first..limit {
+    if i%32768==0 && stopped() { return none; }
+    let c:i64=s[i];
+    if q!=0 { if c==q { q=0; } continue; }
+    if c==34 || c==39 { q=c; continue; }
+    if hi==0 {
+      if c==58 { lo=i+1; }
+      if c<=32 || c==47 || c==62 { hi=i; }
+    }
+    if c==62 && i>0 { return XTag { lo:lo,hi:hi,end:i+1,close:close,empty:s[i-1]==47 }; }
+  }
+  return none;
+}
+
+fn x_eq(s:str,a:i64,b:i64,t:str) -> bool {
+  if a<0 || b<a || b>len(s) || b-a!=len(t) { return false; }
+  for i in 0..len(t) { if s[a+i]!=t[i] { return false; } }
+  return true;
+}
+
+fn x_is(s:str,t:XTag,key:str) -> bool { return x_eq(s,t.lo,t.hi,key); }
+
+fn x_attr(s:str,t:XTag,key:str) -> XSpan {
+  let none:XSpan=XSpan { a:0,b:0 };
+  if t.hi<0 || t.hi>=t.end || t.end>len(s) { return none; }
+  let mut p:i64=t.hi;
+  while p<t.end
+    invariant 0<=p && p<=t.end
+    decreases t.end-p
+  {
+    if s[p]<=32 { p=p+1; continue; }
+    let a:i64=p;
+    let eq:i64=find_byte(s,61,p,t.end);
+    if eq>=t.end { break; }
+    let mut b:i64=eq;
+    while b>a && s[b-1]<=32
+      invariant a<=b && b<=eq
+      decreases b-a
+    { b=b-1; }
+    let mut q:i64=eq+1;
+    while q<t.end && s[q]<=32
+      invariant eq<q && q<=t.end
+      decreases t.end-q
+    { q=q+1; }
+    if q>=t.end || (s[q]!=34 && s[q]!=39) { break; }
+    let end:i64=find_byte(s,s[q],q+1,t.end);
+    if end>=t.end { break; }
+    if x_eq(s,a,b,key) { return XSpan { a:q+1,b:end }; }
+    p=end+1;
+  }
+  return none;
+}
+
+fn x_text(s:str,v:XSpan) -> String ! alloc {
+  if v.a<0 || v.b<=v.a || v.b>len(s) || v.b-v.a>314572800 || !is_char_boundary(s,v.a) || !is_char_boundary(s,v.b) { return string_new(); }
+  return crate::rich::decode_entities(subview(s,v.a,v.b));
+}
+
+fn x_int(s:str,v:XSpan) -> i64
+  ensures -1<=result && result<=1000000000
+{
+  if v.a<0 || v.b<=v.a || v.b>len(s) { return -1; }
+  let mut n:i64=0;
+  for i in v.a..v.b invariant 0<=n && n<=1000000000 {
+    if s[i]<48 || s[i]>57 || n>=100000000 { return -1; }
+    n=n*10+s[i]-48;
+  }
+  return n;
+}
+
+fn x_date_token(s:str) -> bool {
+  return string_eq(s,"s") || string_eq(s,"ss") || string_eq(s,"m") || string_eq(s,"mm") || string_eq(s,"mmm") || string_eq(s,"mmmm") || string_eq(s,"mmmmm") ||
+    string_eq(s,"h") || string_eq(s,"hh") || string_eq(s,"am") || string_eq(s,"pm") || string_eq(s,"a") || string_eq(s,"p") || string_eq(s,"d") || string_eq(s,"dd") ||
+    string_eq(s,"ddd") || string_eq(s,"dddd") || string_eq(s,"aaa") || string_eq(s,"aaaa") || string_eq(s,"aaaaa") ||
+    string_eq(s,"y") || string_eq(s,"yy") || string_eq(s,"yyyy") || string_eq(s,"e") || string_eq(s,"ee") || string_eq(s,"eeee");
+}
+
+fn x_date_format(s:str) -> bool ! alloc {
+  let mut token:String=string_new();
+  let mut valid:bool=true;
+  let mut seen:bool=false;
+  let mut quote:bool=false;
+  let mut skip:i64=0;
+  for i in 0..len(s)+1 {
+    if i<skip { continue; }
+    let mut c:i64=59;
+    if i<len(s) { c=s[i]; }
+    if c==92 { skip=i+2; c=32; }
+    if c==34 { quote=!quote; c=32; }
+    else if quote && i<len(s) { continue; }
+    if c==91 && i<len(s) {
+      let stop:i64=find_byte(s,93,i+1,len(s));
+      if stop<len(s) && stop>i+1 && stop<=i+3 {
+        let mut elapsed:bool=true;
+        for j in i+1..stop { if s[j]!=115 && s[j]!=109 && s[j]!=104 && s[j]!=100 { elapsed=false; } }
+        if elapsed { continue; }
+      }
+      if stop<len(s) { skip=stop+1; continue; }
+    }
+    if c==93 { continue; }
+    if c>=65 && c<=90 { c=c+32; }
+    if (c>=97 && c<=122) || c==48 || c==35 || c==63 || c==37 {
+      if len(token)<6 && c>=0 && c<=127 { token=string_push_char(move token,c); }
+      continue;
+    }
+    if len(token)>0 {
+      if !x_date_token(token) { valid=false; }
+      seen=true;
+      if (c==46 || c==44) && (string_eq(token,"s") || string_eq(token,"ss") || string_eq(token,"m") || string_eq(token,"mm") || string_eq(token,"h") || string_eq(token,"hh") || string_eq(token,"d") || string_eq(token,"dd")) {
+        for j in 1..4 { if i+j>=len(s) || s[i+j]!=48 { break; } skip=i+j+1; }
+      }
+      token=string_truncate(move token,0);
+    }
+    if c==59 { if seen && valid { return true; } valid=true; seen=false; }
+  }
+  return false;
+}
+
+fn x_builtin(id:i64) -> bool {
+  return (14<=id && id<=22) || (27<=id && id<=36) || (45<=id && id<=47) ||
+    (50<=id && id<=58) || (71<=id && id<=81);
+}
+
+fn x_styles(s:str,part:(i64,i64)) -> Vec<i64> ! alloc {
+  let mut custom:Vec<i64> = vec_new::<i64>();
+  let mut styles:Vec<i64> = vec_new::<i64>();
+  let mut base:Vec<i64> = vec_new::<i64>();
+  if part.0<0 || part.1<part.0 || part.1>len(s) { return move styles; }
+  let mut p:i64=part.0;
+  let mut cells:bool=false;
+  let mut bases:bool=false;
+  while p<part.1
+    invariant 0<=p && p<=part.1
+    decreases part.1-p
+  {
+    let t:XTag=x_tag(s,p,part.1);
+    if t.end<=p || t.end>part.1 { break; }
+    p=t.end;
+    if x_is(s,t,"cellXfs") { cells=!t.close && !t.empty; }
+    if x_is(s,t,"cellStyleXfs") { bases=!t.close && !t.empty; }
+    if t.close { continue; }
+    if x_is(s,t,"numFmt") {
+      let id:i64=x_int(s,x_attr(s,t,"numFmtId"));
+      let code:String=x_text(s,x_attr(s,t,"formatCode"));
+      if id>=100 && len(custom)<1099511627776 && x_date_format(code) {
+        custom=vec_push::<i64>(move custom,id);
+      }
+    } else if (cells || bases) && x_is(s,t,"xf") {
+      let mut id:i64=x_int(s,x_attr(s,t,"numFmtId"));
+      let parent:i64=x_int(s,x_attr(s,t,"xfId"));
+      if id<0 && parent>=0 && parent<len(base) { id=vec_get::<i64>(base,parent); }
+      if bases && len(base)<1099511627776 { base=vec_push::<i64>(move base,id); }
+      if cells && len(styles)<1099511627776 {
+        let mut date:i64=if x_builtin(id) { 1 } else { 0 };
+        for fmt in custom.iter() { if fmt==id { date=1; break; } }
+        styles=vec_push::<i64>(move styles,date);
+      }
+    }
+  }
+  return move styles;
+}
+
+fn x_shared(s:str,part:(i64,i64)) -> Vec<String> ! alloc {
+  let mut strings:Vec<String> = vec_new::<String>();
+  if part.0<0 || part.1<part.0 || part.1>len(s) { return move strings; }
+  let mut p:i64=part.0;
+  let mut value:String=string_new();
+  let mut phonetic:bool=false;
+  while p<part.1
+    invariant 0<=p && p<=part.1
+    decreases part.1-p
+  {
+    let t:XTag=x_tag(s,p,part.1);
+    if t.end<=p || t.end>part.1 { break; }
+    p=t.end;
+    if x_is(s,t,"rPh") { phonetic=!t.close && !t.empty; }
+    if !t.close && !t.empty && !phonetic && x_is(s,t,"t") {
+      let end:i64=find_byte(s,60,p,part.1);
+      let text:String=x_text(s,XSpan { a:p,b:end });
+      if len(value)+len(text)<=314572800 { value=string_push_str(move value,text); }
+      p=end;
+    }
+    if (t.close || t.empty) && x_is(s,t,"si") && len(strings)<1099511627776 {
+      strings=vec_push::<String>(move strings,cell_string(value));
+      value=string_new();
+    }
+  }
+  return move strings;
+}
+
+// A cell points into the XML, the shared string table, or a conversion result.
+// Conversion requests retain XML offsets, avoiding per-cell number strings.
+pub struct XScalar { r:i64, c:i64, a:i64, b:i64, iso:bool, serial:bool, mac:bool }
+pub struct XCell { r:i64, c:i64, a:i64, b:i64, shared:i64, converted:i64 }
+pub struct XSheet { name:String, rows:i64, cols:i64, cells:Vec<XCell> }
+pub struct XBook { shared_count:i64, strings:Vec<String>, scalars:Vec<XScalar>, sheets:Vec<XSheet>, detail:String }
+struct XLink { id:String, path:String }
+
+fn x_links(s:str,a:i64,b:i64,inout styles:String,inout shared:String) -> Vec<XLink> ! alloc {
+  let mut links:Vec<XLink> = vec_new::<XLink>();
+  if a<0 || b<a || b>len(s) { return move links; }
+  let mut p:i64=a;
+  while p<b
+    invariant 0<=p && p<=b
+    decreases b-p
+  {
+    let t:XTag=x_tag(s,p,b);
+    if t.end<=p || t.end>b { break; }
+    p=t.end;
+    if t.close || !x_is(s,t,"Relationship") { continue; }
+    let span:XSpan=x_attr(s,t,"Target");
+    if span.a<0 || span.b<=span.a || span.b>len(s) || span.b-span.a>1000000 { continue; }
+    let mut path:String=string_new();
+    if s[span.a]==47 { path=x_text(s,XSpan { a:span.a+1,b:span.b }); }
+    else { path=string_from("xl/"); let rest:String=x_text(s,span); wx_add(inout path,rest); }
+    let typ:XSpan=x_attr(s,t,"Type");
+    if typ.b>=14 && x_eq(s,typ.b-14,typ.b,"/sharedStrings") { shared=move path; }
+    else if typ.b>=7 && x_eq(s,typ.b-7,typ.b,"/styles") { styles=move path; }
+    else if len(links)<1099511627776 {
+      let link:XLink=XLink { id:x_text(s,x_attr(s,t,"Id")),path:move path };
+      links=vec_push::<XLink>(move links,move link);
+    }
+  }
+  return move links;
+}
+
+fn x_address(s:str,v:XSpan) -> (i64,i64) {
+  if v.a<0 || v.b<=v.a || v.b>len(s) { return (0,0); }
+  let mut col:i64=0;
+  for i in v.a..v.b invariant 0<=col && col<=1000000 {
+    if s[i]>=48 && s[i]<=57 { return (x_int(s,XSpan { a:i,b:v.b }),col); }
+    if s[i]<65 || s[i]>90 || col>16384 { return (0,0); }
+    col=col*26+s[i]-64;
+  }
+  return (0,0);
+}
+
+fn x_plain_int(s:str,v:XSpan) -> bool {
+  if v.a<0 || v.b<=v.a || v.b>len(s) || v.b-v.a>15 { return false; }
+  if s[v.a]==48 && v.b>v.a+1 { return false; }
+  for i in v.a..v.b { if s[i]<48 || s[i]>57 { return false; } }
+  return true;
+}
+
+pub fn table_cell_error(r:i64,c:i64,why:str) -> String ! alloc {
+  let mut msg:String=string_push_int(string_from("<c/> at row "),r);
+  if len(msg)<256 { msg=string_push_int(string_push_str(move msg,", col "),c); }
+  if len(msg)<512 && len(why)<100 { msg=string_push_str(string_push_str(move msg,": "),why); }
+  return move msg;
+}
+
+fn x_error(inout book:XBook,r:i64,c:i64,why:str) -> bool ! alloc {
+  book.detail=table_cell_error(r,c,why);
+  return false;
+}
+
+fn x_sheet(s:str,a:i64,b:i64,styles:Vec<i64>,mac:bool,inout book:XBook,inout sheet:XSheet) -> bool ! alloc {
+  if a<0 || b<a || b>len(s) { return false; }
+  let mut p:i64=a;
+  let mut inside:bool=false;
+  let mut found:bool=false;
+  let mut typ:XSpan=XSpan { a:0,b:0 };
+  let mut val:XSpan=XSpan { a:0,b:0 };
+  let mut style:i64=-1;
+  let mut r:i64=0;
+  let mut c:i64=0;
+  let mut inline:String=string_new();
+  let mut phonetic:bool=false;
+  let shared_count:i64=book.shared_count;
+  let mut plain:bool=false;
+  let mut last_r:i64=0;
+  let mut last_c:i64=0;
+  while p<b
+    invariant 0<=p && p<=b
+    decreases b-p
+  {
+    let t:XTag=x_tag(s,p,b);
+    if t.end<=p || t.end>b { break; }
+    p=t.end;
+    if x_is(s,t,"sheetData") { found=true; inside=!t.close && !t.empty; continue; }
+    if !inside { continue; }
+    if x_is(s,t,"rPh") { phonetic=!t.close && !t.empty; }
+    if !t.close && x_is(s,t,"row") {
+      let n:i64=x_int(s,x_attr(s,t,"r"));
+      if n>0 { r=n; } else if r>=0 && r<1048576 { r=r+1; }
+      c=0;
+    }
+    if !t.close && x_is(s,t,"c") {
+      let at:(i64,i64)=x_address(s,x_attr(s,t,"r"));
+      if at.0>0 { r=at.0; }
+      if at.1>0 { c=at.1; } else if c>=0 && c<16384 { c=c+1; }
+      if r<last_r || (r==last_r && c<=last_c) { return false; }
+      last_r=r;
+      last_c=c;
+      plain=false;
+      typ=x_attr(s,t,"t");
+      style=x_int(s,x_attr(s,t,"s"));
+      val=XSpan { a:0,b:0 };
+      inline=string_truncate(move inline,0);
+    }
+    if !t.close && !t.empty && (x_is(s,t,"v") || (x_is(s,t,"t") && !phonetic)) {
+      let end:i64=find_byte(s,60,p,b);
+      let span:XSpan=XSpan { a:p,b:end };
+      if x_is(s,t,"v") { val=span; }
+      else if !plain && len(inline)==0 && find_byte(s,38,p,end)==end && find_byte(s,10,p,end)==end {
+        val=span;
+        plain=true;
+      } else {
+        if plain { inline=x_text(s,val); plain=false; }
+        let run:String=x_text(s,span);
+        if len(inline)+len(run)>314572800 { return false; }
+        inline=string_push_str(move inline,run);
+      }
+      p=end;
+    }
+    if !t.close || !x_is(s,t,"c") { continue; }
+    if r<1 || r>1048576 || c<1 || c>16384 { return false; }
+    let mut shared:i64=-1;
+    let mut converted:i64=-1;
+    if plain && x_eq(s,typ.a,typ.b,"inlineStr") {
+      if val.a<0 || val.b<val.a || val.b>len(s) || !is_char_boundary(s,val.a) || !is_char_boundary(s,val.b) { return false; }
+      let bounds:(usize,usize)=crate::chunker::trim_bounds(subview(s,val.a,val.b));
+      if bounds.0==bounds.1 { continue; }
+      val=XSpan { a:val.a+i64(bounds.0),b:val.a+i64(bounds.1) };
+    } else if x_eq(s,typ.a,typ.b,"inlineStr") || x_eq(s,typ.a,typ.b,"str") {
+      if x_eq(s,typ.a,typ.b,"str") { inline=x_text(s,val); }
+      let text:String=cell_string(inline);
+      if len(text)==0 { continue; }
+      shared=len(book.strings);
+      if shared>=1099511627776 { return false; }
+      book.strings=vec_push::<String>(move book.strings,move text);
+    } else if val.b<=val.a || x_eq(s,typ.a,typ.b,"e") { continue; }
+    else if x_eq(s,typ.a,typ.b,"s") {
+      shared=x_int(s,val);
+      if shared<0 || shared>=shared_count || shared>=len(book.strings) { return x_error(inout book,r,c,"VALUE_INVALID"); }
+      if len(vec_get::<String>(book.strings,shared))==0 { continue; }
+    } else if x_eq(s,typ.a,typ.b,"b") {
+      if x_eq(s,val.a,val.b,"1") { shared=-2; }
+      else if x_eq(s,val.a,val.b,"0") { shared=-3; }
+      else { return x_error(inout book,r,c,"VALUE_INVALID"); }
+    } else {
+      let iso:bool=x_eq(s,typ.a,typ.b,"d");
+      if !iso && typ.b>typ.a && !x_eq(s,typ.a,typ.b,"n") { return x_error(inout book,r,c,"TYPE_INVALID"); }
+      if !iso && style>=len(styles) { return x_error(inout book,r,c,"FORMAT_INVALID"); }
+      let serial:bool=!iso && style>=0 && style<len(styles) && vec_get::<i64>(styles,style)==1;
+      if iso || serial || !x_plain_int(s,val) {
+        converted=len(book.scalars);
+        if converted>=1099511627776 { return false; }
+        let scalar:XScalar=XScalar { r:r,c:c,a:val.a,b:val.b,iso:iso,serial:serial,mac:mac };
+        book.scalars=vec_push::<XScalar>(move book.scalars,move scalar);
+      }
+    }
+    if len(sheet.cells)>=1099511627776 { return false; }
+    let cell:XCell=XCell { r:r,c:c,a:val.a,b:val.b,shared:shared,converted:converted };
+    sheet.cells=vec_push::<XCell>(move sheet.cells,move cell);
+    if r>sheet.rows { sheet.rows=r; }
+    if c>sheet.cols { sheet.cols=c; }
+  }
+  return found && !inside && !stopped();
+}
+
+fn x_missing(path:str) -> String ! alloc {
+  if len(path)>1000000 { return string_new(); }
+  let mut msg:String=string_push_str(string_from("\""),path);
+  if len(msg)<1000002 { msg=string_push_str(move msg,"\" file not found inside the `.xlsx` file"); }
+  return move msg;
+}
+
+pub fn table_parts(zip:[u8],plan:[i64],data:[u8]) -> Option<XBook> ! alloc {
+  let mut book:XBook=XBook { shared_count:0,strings:vec_new::<String>(),scalars:vec_new::<XScalar>(),sheets:vec_new::<XSheet>(),detail:string_new() };
+  let rel:(i64,i64)=office_part(zip,plan,data,"xl/_rels/workbook.xml.rels");
+  let wb:(i64,i64)=office_part(zip,plan,data,"xl/workbook.xml");
+  if wb.0<0 { book.detail=x_missing("xl/workbook.xml"); return Some::<XBook>(move book); }
+  if rel.0<0 { book.detail=x_missing("xl/_rels/workbook.xml.rels"); return Some::<XBook>(move book); }
+  let Some(s) = str_from_utf8_view(data) else { return None; };
+  let mut styles_path:String=string_from("xl/styles.xml");
+  let mut shared_path:String=string_from("xl/sharedStrings.xml");
+  let links:Vec<XLink> = x_links(s,rel.0,rel.1,inout styles_path,inout shared_path);
+  let styles:Vec<i64> = x_styles(s,office_part(zip,plan,data,styles_path));
+  book.strings=x_shared(s,office_part(zip,plan,data,shared_path));
+  book.shared_count=len(book.strings);
+  let mut mac:bool=false;
+  if wb.0<0 || wb.1<wb.0 || wb.1>len(s) { return None; }
+  let mut p:i64=wb.0;
+  while p<wb.1
+    invariant 0<=p && p<=wb.1
+    decreases wb.1-p
+  {
+    let t:XTag=x_tag(s,p,wb.1);
+    if t.end<=p || t.end>wb.1 { break; }
+    p=t.end;
+    if t.close { continue; }
+    if x_is(s,t,"workbookPr") { mac=x_int(s,x_attr(s,t,"date1904"))==1; }
+    if !x_is(s,t,"sheet") { continue; }
+    let id:String=x_text(s,x_attr(s,t,"r:id"));
+    let name:String=x_text(s,x_attr(s,t,"name"));
+    if len(name)>1000000 || len(book.sheets)>=1099511627776 { return None; }
+    let mut item:XSheet=XSheet { name:move name,rows:0,cols:0,cells:vec_new::<XCell>() };
+    let mut found:bool=false;
+    for link in links.iter() {
+      if !string_eq(link.id,id) { continue; }
+      let part:(i64,i64)=office_part(zip,plan,data,link.path);
+      if part.0<0 { book.detail=x_missing(link.path); return Some::<XBook>(move book); }
+      if !x_sheet(s,part.0,part.1,styles,mac,inout book,inout item) {
+        if len(book.detail)>0 { return Some::<XBook>(move book); }
+        return None;
+      }
+      found=true;
+      break;
+    }
+    if !found || len(book.sheets)>=1099511627776 { return None; }
+    book.sheets=vec_push::<XSheet>(move book.sheets,move item);
+  }
+  if stopped() { return None; }
+  return Some::<XBook>(move book);
+}
+
+pub fn table_timestamp(n:f64,mac:bool) -> f64 {
+  let mut serial:f64=n;
+  if mac { serial=serial+1462.0; }
+  return f64_floor((serial-25569.0)*86400000.0);
+}
+
+// One-sheet inline-string/integer workbooks from simple exporters take the pinned single pass.
+pub fn table_dense(zip:[u8],plan:[i64],data:[u8],max:i64,cells:i64,chars:i64,area:crate::sheets::Area) -> Option<TableResult> ! alloc {
+  if area.row>0 || max<2 || max>10000000 { return None; }
+  let wb:(i64,i64)=office_part(zip,plan,data,"xl/workbook.xml");
+  let rel:(i64,i64)=office_part(zip,plan,data,"xl/_rels/workbook.xml.rels");
+  if wb.0<0 || wb.1<wb.0 || wb.1>len(data) || rel.0<0 || rel.1<rel.0 || rel.1>len(data) { return None; }
+  let Some(meta) = str_from_utf8_view(subview(data,wb.0,wb.1)) else { return None; };
+  let Some(rs) = str_from_utf8_view(subview(data,rel.0,rel.1)) else { return None; };
+  let mut styles_path:String=string_new();
+  let mut shared_path:String=string_new();
+  let links:Vec<XLink> = x_links(rs,0,len(rs),inout styles_path,inout shared_path);
+  if len(links)!=1 { return None; }
+  for link in links.iter() {
+    if !string_eq(link.id,"rId1") { return None; }
+    let part:(i64,i64)=office_part(zip,plan,data,link.path);
+    if part.0<0 || part.1<part.0 || part.1>len(data) || part.1-part.0>314572800 { return None; }
+    let Some(s) = str_from_utf8_view(subview(data,part.0,part.1)) else { return None; };
+    if len(s)>314572800 { return None; }
+    match crate::sheets::xlsx(meta,s,max,cells,chars,area) {
+      Some(book) => {
+        let name:String=string_from(book.name);
+        return Some::<TableResult>(table_book(move book,name));
+      }
+      None => { return None; }
+    }
+  }
+  return None;
+}
+
+// Scalars past the cell limit are never emitted, so the host converts only the first ones.
+// Cells that may convert to "" count as empty, keeping the prefix long enough.
+pub fn table_scalars(input:XBook,cells:i64,area:crate::sheets::Area) -> i64 {
+  if area.row>0 { return len(input.scalars); }
+  let mut used:i64=0;
+  let mut filled:i64=0;
+  let mut keep:i64=0;
+  let mut tick:i64=0;
+  for sheet in input.sheets.iter() {
+    let mut n:i64=0;
+    for cell in sheet.cells.iter() {
+      tick=if tick>=4095 { 0 } else { tick+1 };
+      if tick==0 && stopped() { return len(input.scalars); }
+      if cell.r!=n {
+        if used<0 || filled<0 || used>1099511627776 || filled>1099511627776 { return len(input.scalars); }
+        let next:i64=used+filled;
+        if next>cells { return keep; }
+        used=next;
+        filled=0;
+        n=cell.r;
+      }
+      if cell.converted>=0 { if cell.converted<len(input.scalars) { keep=cell.converted+1; } }
+      else if filled<1099511627776 { filled=filled+1; }
+    }
+    if used<0 || filled<0 || used>1099511627776 || filled>1099511627776 { return len(input.scalars); }
+    let next:i64=used+filled;
+    if next>cells { return keep; }
+    used=next;
+    filled=0;
+  }
+  return len(input.scalars);
+}
+
+pub fn table_xlsx(data:[u8],input:XBook,converted:Vec<String>,max:i64,cells:i64,chars:i64,area:crate::sheets::Area) -> Option<TableResult> ! alloc {
+  if max<2 || max>10000000 || len(converted)>len(input.scalars) { return None; }
+  let mut out:TableResult=table_empty();
+  let preview:bool=area.row>0;
+  for sheet in input.sheets.iter() {
+    if stopped() || len(sheet.name)>1000000 || len(out.book.sizes)>=1099511627776 { return None; }
+    let size:crate::sheets::Size=crate::sheets::Size { rows:sheet.rows,cols:sheet.cols };
+    out.book.sizes=vec_push::<crate::sheets::Size>(move out.book.sizes,move size);
+    let mut grid:crate::sheets::Grid=table_grid();
+    let mut line:TableLine=table_line(1);
+    let mut group:crate::sheets::Group=crate::sheets::group(sheet.name);
+    let mut n:i64=0;
+    let mut tick:i64=0;
+    for cell in sheet.cells.iter() {
+      tick=if tick>=4095 { 0 } else { tick+1 };
+      if tick==0 && stopped() { return None; }
+      if !preview && n!=cell.r && len(grid.refs)>0 {
+        table_row(inout out.book,inout group,sheet.name,n,inout grid,inout line,max,cells,chars);
+      }
+      if out.book.stopped!=0 { break; }
+      n=cell.r;
+      if cell.converted>=0 && cell.converted<len(converted) {
+        if !table_store(inout grid,n,cell.c,vec_get::<String>(converted,cell.converted)) { return None; }
+      } else if cell.shared>=0 && cell.shared<len(input.strings) {
+        if !table_store(inout grid,n,cell.c,vec_get::<String>(input.strings,cell.shared)) { return None; }
+      } else if cell.shared== -2 || cell.shared== -3 {
+        if cell.shared== -2 {
+          if !table_store(inout grid,n,cell.c,"TRUE") { return None; }
+        } else if !table_store(inout grid,n,cell.c,"FALSE") { return None; }
+      } else {
+        if cell.a<0 || cell.b<cell.a || cell.b>len(data) { return None; }
+        let Some(text) = str_from_utf8_view(subview(data,cell.a,cell.b)) else { return None; };
+        if !table_store(inout grid,n,cell.c,text) { return None; }
+      }
+    }
+    if !preview {
+      table_row(inout out.book,inout group,sheet.name,n,inout grid,inout line,max,cells,chars);
+      crate::sheets::flush(inout out.book,inout group,sheet.name);
+    }
+    table_finish(inout out,sheet.name,sheet.rows,sheet.cols,move grid,area);
+  }
+  return Some::<TableResult>(move out);
+}
+
+// The workbook, its relationships and every part they name: sheets, styles
+// and shared strings. Unreadable relationships keep every part.
+pub fn table_open(zip:[u8],budget:i64) -> Option<OfficeOpen> ! alloc {
+  let plan:Vec<i64> = office_entries(zip,budget,true);
+  let mut keep:[i64]=office_rels(zip,plan);
+  let head:Vec<i64> = office_only(plan,keep);
+  let Some(rels)=office_unpack(zip,head) else { return None; };
+  office_mark(zip,plan,"xl/workbook.xml",inout keep);
+  match str_from_utf8_view(rels) {
+    Some(s) => {
+      let rel:(i64,i64)=office_part(zip,head,rels,"xl/_rels/workbook.xml.rels");
+      let mut styles:String=string_from("xl/styles.xml");
+      let mut shared:String=string_from("xl/sharedStrings.xml");
+      let links:Vec<XLink> = x_links(s,rel.0,rel.1,inout styles,inout shared);
+      for link in links.iter() { office_mark(zip,plan,link.path,inout keep); }
+      office_mark(zip,plan,styles,inout keep);
+      office_mark(zip,plan,shared,inout keep);
+    }
+    None => { office_all(inout keep); }
+  }
+  return office_second(zip,plan,keep,head,rels);
+}

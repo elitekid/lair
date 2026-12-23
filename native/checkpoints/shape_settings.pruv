@@ -1,0 +1,907 @@
+fn ss_shared_rules(take rules: String) -> String ! alloc {
+  let mut s: String = move rules;
+  s = sn_add(move s,",'sConsent':{'o':{'!at':'str','!by':{'s':[0,80]}},'only':1,'fn':'s-consent'}");
+  s = sn_add(move s,",'sBudget':{'o':{'!timeMinutes':{'n':['@S_timeMinutes_min','@S_timeMinutes_max']},'!delegations':{'n':['@S_delegations_min','@S_delegations_max']},'!commands':{'n':['@S_commands_min','@S_commands_max']},'!reviews':{'n':['@S_reviews_min','@S_reviews_max']},'!checks':{'n':['@S_checks_min','@S_checks_max']}},'only':1}");
+  s = sn_add(move s,",'sRecovery':{'o':{'~autoResume':'false','~onLimit':['wait','fallback'],'~overloadFallback':'true','~startFallback':'true','~chatAccountSwitch':'true','~order':{'a':{'o':{'!engine':'@S_ENGINE_IDS','!model':{'s':[1,200],'trim':1},'?account':{'s':[1,100]}},'only':1},'head':3,'filled':1,'drop':1}},'only':1,'fn':'s-filled'}");
+  s = sn_add(move s,",'sClip':{'s':[0,33554432],'clip':200}");
+  s = sn_add(move s,",'sLast':{'o':{'!at':'ts','!language':['ko','en'],'!target':{'o':{'!engine':'@S_ENGINE_IDS','!model':{'s':[0,200]},'~effort':'@sClip','~account':'@sClip'},'only':1},'!usage':['|','null',{'o':{'!inputTokens':'finite','!outputTokens':'finite','!cachedInputTokens':['|','null','finite']},'only':1}],'~usagePartial':'true','~costUsd':'finite','!added':['|',[0],'positive'],'!failed':['|',[0],'positive'],'~code':'@S_SKILL_TRANSLATE_CODES'},'only':1,'fn':'s-last'}");
+  s = sn_add(move s,",'sTable':{'m':{'s':[1,'@S_SKILL_TRANSLATION_TEXT_MAX'],'trim':1},'key':'hex64','drop':1,'filled':1}");
+  s = sn_add(move s,",'sTranslations':{'o':{'!v':[1],'~ko':'@sTable','~en':'@sTable','~lastRun':'@sLast'},'only':1,'fn':'s-translations'}");
+  s = sn_add(move s,",'sTarget':{'o':{'!engine':'@S_ENGINE_IDS','!model':'model','~account':'account','~effort':'str','~speed':'str'},'only':1,'fn':'s-target'}");
+  s = sn_add(move s,",'sTargets':['|','null',{'a':'@sTarget','drop':1}]");
+  s = sn_add(move s,",'sRole':{'o':{'~use':'@S_ROLE_USES','~targets':'@sTargets','~byMainEngine':{'m':'@sTargets','key':'@S_ENGINE_IDS','drop':1,'filled':1},'~first':['|','null','@sTarget'],'~second':['|','null','@sTarget']},'only':1,'fn':'s-role'}");
+  s = sn_add(move s,",'sMatcher':{'o':{'!engine':'@S_ENGINE_IDS','?model':'model','?account':'account','?effort':'str'},'only':1,'fn':'s-matcher'}");
+  s = sn_add(move s,",'sPolicyRules':{'o':{'~frequency':['low','normal','high'],'~reviewRounds':[0,1,2],'~allowWrite':'bool','~startFallback':['|','bool','null'],'~mainApplies':'bool','~allowedTargets':['|',['all'],{'a':'@sMatcher','drop':1}],'~notes':{'s':[0,2000]},'~delegationAccounts':{'m':['|','null','account'],'key':'@S_ENGINE_IDS','drop':1},'~maxConcurrent':'any'},'only':1,'fn':'s-policy-rules'}");
+  s = sn_add(move s,",'sPolicy':{'o':{'!roles':{'m':'@sRole','key':'@S_ROLE_IDS','drop':1},'!rules':'@sPolicyRules','~preset':['|',['custom'],'@S_PRESET_IDS']},'only':1,'fn':'s-policy'}");
+  s = sn_add(move s,",'sPolicyRead':{'o':{'~policy':'@sPolicy','-strict':'any'},'only':1,'fn':'s-state'}");
+  s = sn_add(move s,",'sRecoveryRead':{'o':{'~recovery':'@sRecovery'},'only':1}");
+  s = sn_add(move s,",'sLog':{'o':{'!message':'str'},'fn':'s-log'}");
+  return move s;
+}
+
+fn sh_rules_settings(take rules: String) -> String ! alloc {
+  let mut s: String = ss_shared_rules(move rules);
+  s = sn_add(move s,",'sWorkspace':{'o':{'!path':'abs','!trustedAt':'str','?overrideReleasedFor':'str'},'only':1,'fn':'s-workspace'}");
+  s = sn_add(move s,",'sFirstRun':{'o':{'!step':[1,2,3],'?route':['local','remote',null],'?trustedRoot':'abs','?firstRequest':{'o':{'!sessionId':'uuid','!turnId':'uuid'},'only':1},'?finishedAt':'ts','?finishedWith':['completed','skipped','existing'],'~later':'true'},'must':{'finishedAt':'finishedWith','finishedWith':'finishedAt'},'only':1,'fn':'s-first'}");
+  s = sn_add(move s,",'sFirstWrite':{'o':{'!value':'@sFirstRun'}}");
+  s = sn_add(move s,",'sKeptIds':{'a':{'o':{'!sessionId':'uuid'}}}");
+  s = sn_add(move s,",'sKept':{'a':{'o':{'!sessionId':'uuid','!kept':'@keptFiles'},'only':1}}");
+  s = sn_add(move s,",'sChanges':{'o':{'!changes':{'a':{'o':{'!sessionId':'uuid','!kept':['|','null','@keptFiles']}}}}}");
+  s = sn_add(move s,",'sChangeIds':{'o':{'!changes':'@sKeptIds'}}");
+  s = sn_add(move s,",'sClock':'ts'");
+  s = sn_add(move s,",'sOrigin':{'o':{'!projectKey':{'s':[1,4096]},'!origin':{'s':[1,300]}}}");
+  s = sn_add(move s,",'sRisk':{'o':{'!risk':'@S_BROWSER_ACTION_RISKS'}}");
+  s = sn_add(move s,",'sRoot':{'s':[1,'@STORED_PATH_MAX'],'c':['&','abs','plain']}");
+  s = sn_add(move s,",'sEvent':{'o':{'!kind':['pr-opened','checks-failed','issue-labeled'],'!repo':'str','!key':'str','!title':'str','!url':'str','!at':'ts','!number':'whole','?actor':'str','?baseBranch':'str','?headBranch':'str','?headOid':'str','?label':'str','?ready':'true'}}");
+  s = sn_add(move s,",'sSeen':{'a':{'a':'str','min':2,'max':2}}");
+  s = sn_add(move s,",'sGithub':{'o':{'!gen':'whole','!armedAt':'ts','!seen':'@sSeen','!pending':{'a':'@sEvent'},'?primed':'true','?partial':'true','?fromFork':'true','?repo':'str','?error':'str','?errorCode':['not-github','no-git','detached','gh-missing','gh-old','logged-out','no-access'],'~latest':'@sEvent'}}");
+  s = sn_add(move s,",'sBroken':{'o':{'~gen':'whole','~armedAt':'ts','~repo':'str','~seen':{'a':{'a':'str','min':2,'max':2},'drop':1},'~pending':{'a':'@sEvent','drop':1}},'only':1,'fn':'s-broken'}");
+  s = sn_add(move s,",'sSchedule':{'o':{'~github':['|','@sGithub','@sBroken']},'fn':'s-schedule'}");
+  s = sn_add(move s,",'sSchedules':{'o':{'!now':'ts','!rows':{'a':{'o':{'!item':'@sSchedule'}}}},'fn':'s-schedules'}");
+  s = sn_add(move s,",'sReconnect':['oauth','input','env-file','variable','command-variable','file-ref','helper']");
+  s = sn_add(move s,",'sRelease':{'o':{'~seen':'str','~showAfterUpdate':'false'},'only':1,'fn':'s-release'}");
+  s = sn_add(move s,",'sAuto':{'o':{'~on':'true','~engines':{'m':'bool','key':'@S_ENGINE_IDS','drop':1,'filled':1}},'only':1,'fn':'s-auto'}");
+  s = sn_add(move s,",'sTags':{'a':{'o':{'!id':'uuid','!color':'str','~name':'str'},'only':1,'fn':'s-tag'},'drop':1,'uniq':'id','head':'@S_CONVERSATION_TAG_MAX','filled':1}");
+  s = sn_add(move s,",'sGroups':{'a':{'o':{'!id':'uuid','!name':'str'},'only':1,'fn':'s-group'},'drop':1,'uniq':'id','head':'@S_PROJECT_GROUP_MAX','filled':1}");
+  s = sn_add(move s,",'sFilterRule':{'o':{'~states':{'a':'@S_PROJECT_FILTER_STATES','drop':1,'filled':1},'~activity':'@S_PROJECT_FILTER_ACTIVITIES','~groupIds':{'a':['|','uuid','@S_PROJECT_GROUP_NONE'],'drop':1,'filled':1}},'only':1,'fn':'s-filter'}");
+  s = sn_add(move s,",'sFilters':{'a':{'o':{'!id':'uuid','!name':'str','!rule':'@sFilterRule'},'only':1,'fn':'s-group'},'drop':1,'uniq':'id','head':'@S_PROJECT_FILTER_MAX','filled':1}");
+  s = sn_add(move s,",'sLogins':{'m':{'o':{'~name':'str','~removed':'true','~creditUse':'true'},'only':1,'fn':'s-login'},'key':'@S_ENGINE_IDS','drop':1,'filled':1}");
+  s = sn_add(move s,",'sLocal':{'a':{'o':{'!id':'str','!kind':'@S_LOCAL_PROVIDER_KINDS','!baseUrl':'str','!enabled':'bool'},'only':1,'fn':'s-local'},'max':8,'uniq':'id'}");
+  s = sn_add(move s,",'sProvider':{'o':{'!kind':['api-key','local','custom'],'?models':{'a':'model','max':'@S_MAX_PROVIDER_MODELS'},'!needsKey':'bool','?baseUrl':'str','?auth':['bearer','x-api-key'],'?api':['messages','responses','chat_completions']},'only':1,'fn':'s-provider'}");
+  s = sn_add(move s,",'sAccounts':{'a':{'o':{'!id':'str','!engine':'@S_ENGINE_IDS','!name':'str','!createdAt':'ts','~provider':'@sProvider','~creditUse':'true'},'only':1,'fn':'s-account'},'drop':1,'filled':1}");
+  s = sn_add(move s,",'sChat':{'o':{'~engine':'@S_ENGINE_IDS','~models':{'m':'model','key':'@S_ENGINE_IDS','drop':1},'~efforts':{'m':{'s':[1,40]},'key':'@S_ENGINE_IDS','drop':1,'filled':1},'~speeds':{'m':{'s':[1,24]},'key':'@S_ENGINE_IDS','drop':1,'filled':1},'~accounts':{'m':['|','null','str'],'key':'@S_ENGINE_IDS','drop':1,'filled':1},'~loginPicked':{'a':'@S_ENGINE_IDS','drop':1,'filled':1},'~approval':['ask','workspace','full']},'only':1}");
+  s = sn_add(move s,",'sCopy':{'o':{'!destPath':{'s':[1,4096]},'!contentHash':'sha','~directoryDev':'int','~directoryIno':'int'},'only':1}");
+  s = sn_add(move s,",'sCustom':{'a':{'o':{'!id':'str','~scope':['global'],'~projectId':{'s':[1,64]},'!folderName':'str','!displayName':{'s':[1,200]},'?enabled':'bool','!registeredAt':'str','!engines':{'o':{'~claude':'@sCopy','~codex':'@sCopy'},'only':1,'fn':'s-filled'},'~claudeAccountCopies':{'m':'@sCopy','drop':1,'filled':1},'~claudeSkillKey':{'s':[1,200]},'~codexSkillPath':{'s':[1,4096]}},'only':1,'fn':'s-custom'},'drop':1,'filled':1}");
+  s = sn_add(move s,",'sSkills':{'a':{'o':{'!engine':['claude','codex','grok'],'!key':{'s':[1,4096],'c':'plain'},'!label':{'s':[1,200]}},'only':1,'fn':'s-off'},'drop':1,'head':200,'filled':1}");
+  s = sn_add(move s,",'sBlock':{'o':{'!text':{'s':[0,65536]},'!engines':{'a':'@S_ENGINE_IDS','drop':1},'~projectId':'str','~imported':'bool','~sourceSessionId':'str','~title':'str','~enabled':'false'},'only':1,'fn':'s-block'}");
+  s = sn_add(move s,",'sCommon':{'o':{'!updatedAt':'ts','~revision':'count','~links':{'m':'abs','key':'@S_ENGINE_IDS','drop':1},'~blocks':{'a':'@sBlock','drop':1},'~text':{'s':[0,65536]},'~engines':{'a':'@S_ENGINE_IDS','drop':1},'~projectId':'str','~imported':'bool','~sourceSessionId':'str','~title':'str','~enabled':'false'},'only':1,'fn':'s-common'}");
+  s = sn_add(move s,",'sRuleTarget':{'o':{'!consentedAt':'ts','~blockHash':'str','~writtenAt':'ts'},'only':1,'fn':'s-rule'}");
+  s = sn_add(move s,",'sDelegation':{'o':{'~enabled':'bool','~engine':'@S_ENGINE_IDS','~model':'model','~consentedAt':'ts','~commandConsentVersion':{'n':[1,1000]},'~shellScripts':{'a':'str','drop':1},'~policy':'@sPolicy','~policyInvalid':'true'},'only':1,'fn':'s-delegation'}");
+  s = sn_add(move s,",'sTransport':{'by':'kind','of':{'http':{'o':{'!kind':'str','!url':{'s':[1,2048],'c':'plain'}},'only':1,'fn':'s-http'},'stdio':{'o':{'!kind':'str','!command':{'s':[1,1024],'c':'plain'},'~cwd':{'s':[1,4096],'c':'plain'},'~args':{'a':{'s':[0,4096],'c':'nonul'},'max':64}},'only':1,'fn':'s-stdio'}}}");
+  s = sn_add(move s,",'sField':{'o':{'!name':'str','!secret':'bool','~value':'str'},'only':1,'fn':'s-field'}");
+  s = sn_add(move s,",'sTool':{'o':{'!name':{'s':[1,128]},'!fingerprint':{'s':[0,33554432],'clip':64},'~title':'@sClip','~description':{'s':[0,33554432],'clip':300},'~readOnly':'bool','~destructive':'bool'},'only':1}");
+  s = sn_add(move s,",'sCheck':{'o':{'!at':'ts','!ok':'bool','!stage':['start','connect','list'],'!revision':['&','positive','int'],'~tools':{'a':'@sTool','drop':1},'~message':{'s':[0,33554432],'clip':1200},'~messageI18n':'wire'},'only':1,'need':{'messageI18n':'message'},'fn':'s-check'}");
+  s = sn_add(move s,",'sSource':{'o':{'!name':{'s':[1,200]},'!kind':'@S_MCP_SOURCES','~path':{'s':[0,4096]},'~reconnect':{'a':'str','drop':1}},'only':1,'fn':'s-source'}");
+  s = sn_add(move s,",'sAuth':{'o':{'?clientId':{'s':[1,256]},'?scopes':{'a':{'s':[1,200],'c':'plain'},'max':50},'?redirectHost':['127.0.0.1','localhost'],'?preset':'@S_MCP_PRESETS','?authServer':{'s':[1,2048],'c':'plain'}},'only':1,'fn':'s-auth'}");
+  s = sn_add(move s,",'sScopes':{'a':{'s':[1,200]},'drop':1,'head':50,'filled':1}");
+  s = sn_add(move s,",'sLastAuth':{'o':{'!at':'ts','!ok':'bool','~message':{'s':[0,33554432],'clip':300},'~messageI18n':'wire','~issuer':{'s':[0,33554432],'clip':2048},'~scopes':'@sScopes','~expiresAt':'ts','~needScopes':'@sScopes'},'only':1,'need':{'messageI18n':'message'},'fn':'s-auth-message'}");
+  s = sn_add(move s,",'sMcp':{'a':{'o':{'!id':'str','!label':{'s':[1,40],'trim':1,'c':'plain'},'!slug':'str','!transport':'@sTransport','?env':{'a':'@sField','max':32,'uniq':'name'},'?headers':{'a':'@sField','max':32,'uniq':'name','fold':1},'!scope':{'by':'kind','of':{'all':{'o':{'!kind':'str'},'only':1},'project':{'o':{'!kind':'str','!projectId':{'s':[1,128]}},'only':1}}},'~enabled':'true','~revision':['&','positive','int'],'~engines':'obj','~defaultPolicy':['allow','ask','deny'],'~tools':{'m':{'o':{'!policy':['allow','ask','deny'],'~fingerprint':{'s':[0,64]}},'only':1},'key':{'s':[1,128]},'drop':1},'~lastCheck':'@sCheck','~source':'@sSource','~auth':'@sAuth','~authGen':['&','positive','int'],'~lastAuth':'@sLastAuth','~confirmWrites':'true','~engineApplied':'true'},'only':1,'fn':'s-mcp'},'drop':1,'head':'@S_MAX_MCP_SERVERS'}");
+  s = sn_add(move s,",'sQuick':{'o':{'~answered':{'a':'@S_QUICK_SETUP_IDS','drop':1},'~skippedAt':'ts'},'only':1,'fn':'s-quick'}");
+  s = sn_add(move s,",'sDefault':{'o':{'~any':'@S_SCHEDULE_MODEL_TIERS','~engine':'@S_ENGINE_IDS'},'only':1,'fn':'s-default'}");
+  s = sn_add(move s,",'sWrite':{'o':{'~engineAutoUpdate':'@sAuto','~tags':'@sTags','~projectGroups':'@sGroups','~projectFilters':'@sFilters','~engineLogins':'@sLogins','~recovery':'@sRecovery','~releaseNotes':'@sRelease','~mentionHidden':{'a':'@S_MENTION_KINDS','drop':1,'filled':1},'~skillsOff':'@sSkills','~lairCustomSkills':'@sCustom','~skillTranslations':'@sTranslations','~requestBudget':'@sBudget','~mcpServers':'@sMcp','~subSessionRunning':{'n':['@S_MIN','@S_MAX']},'~folderRootHistory':{'a':'any','head':'@S_MAX_FOLDER_ROOT_HISTORY'},'?localProviders':['|','null','@sLocal']},'fn':'s-write'}");
+  s = sn_add(move s,",'sAppSettings':{'o':{'~engineAutoUpdate':'@sAuto','~tags':'@sTags','~projectGroups':'@sGroups','~projectFilters':'@sFilters','~engineLogins':'@sLogins','~recovery':'@sRecovery','~releaseNotes':'@sRelease','~mentionHidden':{'a':'@S_MENTION_KINDS','drop':1,'filled':1},'~skillsOff':'@sSkills','~lairCustomSkills':'@sCustom','~skillTranslations':'@sTranslations','~requestBudget':'@sBudget','~mcpServers':'@sMcp','~subSessionRunning':{'n':['@S_MIN','@S_MAX']},'~localProviders':'@sLocal','~osNotifications':'bool','~answerLanguage':'@S_ANSWER_LANGUAGE_SETTINGS','~answerDetail':'@S_ANSWER_DETAILS','~emptyPaneOpen':'@S_EMPTY_PANE_OPENS','~mcpOAuthPort':{'n':[1024,65535]},'~outputFolderOff':'true','~claudeUserMcp':'true','~commonMemoryAutoSave':'true','~codexUserMcp':'false','~changeMarks':'false','~appActionsEnabled':'false','~autoCompactTokens':['|',[0],'@S_AUTO_COMPACT_TOKENS'],'~engineEnabled':{'m':'bool','key':'@S_ENGINE_IDS','drop':1,'filled':1},'~scheduleDefault':'@sDefault','~quickSetup':'@sQuick','~newChat':'@sChat','~accounts':'@sAccounts','~folderRoot':'@sRoot','~outputRoot':'@sRoot','~worktreeRoot':'@sRoot','~folderRootHistory':{'a':'@sRoot','drop':1,'filled':1},'~approvalConsent':'@sConsent','~delegation':'@sDelegation','~commonRules':{'m':'@sCommon','key':'@S_RULE_SCOPES','drop':1,'filled':1},'~ruleTargets':{'m':'@sRuleTarget','key':'abs','drop':1,'filled':1}},'only':1,'fn':'s-read'}");
+  s = sn_add(move s,",'sGrants':{'a':'@sRisk','drop':1}");
+  s = sn_add(move s,",'sLocalWrite':['|','null','@sLocal']");
+  return move s;
+}
+
+fn ss_get(ds: [u8], dt: [i64], d: i64, key: str) -> ref [u8] from(ds) {
+  return sh_in(ds,dt,sh_opt(ds,dt,d,key));
+}
+fn ss_limit(rs: [u8], rt: [i64], key: str) -> i64 {
+  return sh_int(rt,sh_find(rs,rt,str_bytes(key)),0);
+}
+fn ss_in(ds: [u8], dt: [i64], a: i64, b: [u8]) -> bool {
+  let stop: i64 = sh_stop(dt,a);
+  let mut j: i64 = sh_first(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    if sh_eq(sh_in(ds,dt,j),b) { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+fn ss_list(rs: [u8], rt: [i64], key: str, b: [u8]) -> bool {
+  return ss_in(rs,rt,sh_find(rs,rt,str_bytes(key)),b);
+}
+fn ss_default(ds: [u8], dt: [i64], d: i64, key: str, field: str, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_has(ds,dt,st,d,key) < 0 { sh_more(inout st,d,string_from(field)); }
+}
+fn ss_order(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, a: i64, key: str, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if a < 0 { return; }
+  let list: i64 = sh_find(rs,rt,str_bytes(key));
+  let mut out: String = string_from("[");
+  let mut j: i64 = sh_first(rt,list);
+  let stop: i64 = sh_stop(rt,list);
+  while j < stop invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if ss_in(ds,dt,a,sh_in(rs,rt,j)) {
+      if len(out) > 1 { out = sn_add(move out,","); }
+      out = sh_push(move out,sh_raw(rs,rt,j));
+    }
+    j = sh_next(rt,j);
+  }
+  if len(out) == 1 && string_eq(key,"sReconnect") { t_drop(inout st,d,a); return; }
+  sh_put(inout st,a,sn_add(move out,"]"));
+  sh_mark(inout st,d,2);
+}
+fn ss_script_max(rs: [u8], rt: [i64]) -> i64 {
+  let b: ref [u8] = sh_in(rs,rt,sh_find(rs,rt,str_bytes("S_SHELL_SCRIPT_NAME")));
+  let mut start: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= i {
+    if b[i] == 44 { start = i+1; }
+    if b[i] == 125 { return m_number(b,start,i-start); }
+  }
+  return 0;
+}
+fn ss_script(b: [u8], size: i64) -> bool {
+  if len(b) == 0 || b[0] == 46 || b[0] == 45 || !sh_word(b,"._-",1,size,false) { return false; }
+  for i in 0..len(b) { if sh_alnum(b[i]) { return true; } }
+  return false;
+}
+fn ss_unique(ds: [u8], dt: [i64], d: i64, a: i64, max: i64, script: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if a < 0 { return; }
+  let mut ids: HashSet<String> = set_new::<String>();
+  let mut n: i64 = 0;
+  let mut j: i64 = sh_first(dt,a);
+  let stop: i64 = sh_stop(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if sh_got(st,j) != 1 {
+      let b: ref [u8] = sh_in(ds,dt,j);
+      let mut ok: bool = n < max;
+      if script >= 0 && !ss_script(b,script) { ok = false; }
+      if ok && len(ids) >= MAX_LEN { ok = false; }
+      if ok { ok = set_insert::<String>(inout ids,sh_string_of(b)); }
+      if ok { n = n+1; } else { t_drop(inout st,a,j); sh_mark(inout st,d,2); }
+    }
+    j = sh_next(dt,j);
+  }
+  if n == 0 { t_drop(inout st,d,a); }
+}
+fn ss_limit_items(ds: [u8], dt: [i64], a: i64, max: i64, mode: i64, inout st: Shape) -> () ensures len(st.mark) == len(old(st.mark)) {
+  let mut n: i64 = 0;
+  let mut j: i64 = sh_first(dt,a);
+  let stop: i64 = sh_stop(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let key: i64 = j;
+    if sh_f(dt,a,0) == 6 { j = j+1; }
+    if j >= stop { break; }
+    if n >= max { t_drop(inout st,a,j); }
+    if mode == 1 && !t_account(sh_in(ds,dt,key)) { t_drop(inout st,a,j); }
+    if (mode != 2 || sh_got(st,j) != 1) && n < max { n = n+1; }
+    j = sh_next(dt,j);
+  }
+}
+fn ss_word(b: [u8], extra: str) -> bool {
+  if !sh_word(b,extra,1,24,false) { return false; }
+  for i in 0..len(b) { if b[i] >= 65 && b[i] <= 90 { return false; } }
+  return true;
+}
+// Preserve ISO strings and other forms accepted by Date.parse, including space-separated times, ±hhmm offsets
+// and standalone months or years after an English prefix.
+fn ss_date(raw: [u8]) -> bool ! alloc {
+  let b: ref [u8] = t_trim(raw);
+  if sh_when(b) { return true; }
+  let n: i64 = len(b);
+  if n >= 16 && n <= 40 && b[4] == 45 && b[7] == 45 {
+    let mut out: String = string_new();
+    for i in 0..n invariant n == len(b) && n >= 16 && n <= 40 {
+      if i == n-2 && (b[n-5] == 43 || b[n-5] == 45) { out = sn_add(move out,":"); }
+      if i == 10 && (b[i] == 32 || b[i] == 116) { out = sn_add(move out,"T"); }
+      else if i == n-1 && b[i] == 122 { out = sn_add(move out,"Z"); }
+      else if b[i] < 128 && len(out)+4 <= 549755813888 { out = string_push_char(move out,b[i]); }
+      else { return false; }
+    }
+    let os: ref str = out;
+    return sh_when(str_bytes(os));
+  }
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) decreases len(b)-i {
+    if sh_digit(b[i]) { break; }
+    if !sh_alnum(b[i]) && b[i] != 32 && b[i] != 45 && b[i] != 46 && b[i] != 47 { return false; }
+    i = i+1;
+  }
+  if i > 0 && sh_alnum(b[i-1]) { return false; }
+  if len(b)-i > 6 || i == len(b) { return false; }
+  let value: i64 = m_number(b,i,len(b)-i);
+  return value >= 0 && (value <= 12 || (value >= 32 && value <= 275760));
+}
+fn ss_version(b: [u8]) -> bool {
+  if len(b) == 0 { return true; }
+  if len(b) > 17 { return false; }
+  let mut dots: i64 = 0;
+  let mut size: i64 = 0;
+  for i in 0..len(b) invariant 0 <= dots && dots <= i && 0 <= size && size <= i {
+    if b[i] == 46 { if size == 0 { return false; } dots = dots+1; size = 0; }
+    else { if !sh_digit(b[i]) || size >= 5 { return false; } size = size+1; }
+  }
+  return dots == 2 && size > 0;
+}
+fn ss_quote(b: [u8]) -> String ! alloc {
+  return sn_add(sh_push(string_from("\""),b),"\"");
+}
+fn ss_name(ds: [u8], dt: [i64], d: i64, max: i64, account: bool, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let v: i64 = sh_has(ds,dt,st,d,"name");
+  if v < 0 { return false; }
+  let raw: ref [u8] = sh_in(ds,dt,v);
+  let b: ref [u8] = t_trim(raw);
+  let t: ShText = sh_text(b,0);
+  let mut size: i64 = t.units;
+  if account {
+    if !sh_plain(b,false) { return false; }
+    for i in 0..len(b) invariant 0 <= size { if b[i] >= 240 && size > 0 { size = size-1; } }
+  }
+  if size < 1 || size > max { return false; }
+  if len(b) != len(raw) { sh_put(inout st,v,ss_quote(b)); sh_mark(inout st,d,2); }
+  return true;
+}
+fn ss_tag(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let b: ref [u8] = ss_get(ds,dt,d,"color");
+  if len(b) == 7 && b[0] == 35 {
+    let hex: ref [u8] = subview(b,1,7);
+    if !sh_hexany(hex,6,6) { return false; }
+    let lower: String = text_lower(string_into_str(sh_string_of(b)));
+    let v: i64 = sh_has(ds,dt,st,d,"color");
+    let ls: ref str = lower;
+    sh_put(inout st,v,ss_quote(str_bytes(ls)));
+    sh_mark(inout st,d,2);
+  } else if !ss_list(rs,rt,"S_CONVERSATION_COLORS",b) && !ss_list(rs,rt,"S_CONVERSATION_LEGACY_COLORS",b) { return false; }
+  let ok: bool = ss_name(ds,dt,d,ss_limit(rs,rt,"S_CONVERSATION_TAG_NAME_MAX"),false,inout st);
+  if !ok { t_drop(inout st,d,sh_opt(ds,dt,d,"name")); }
+  return true;
+}
+fn ss_custom(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let id: ref [u8] = ss_get(ds,dt,d,"id");
+  if len(id) != 36 || !sh_word(ss_get(ds,dt,d,"folderName"),"._-",1,128,true) { return false; }
+  for i in 0..len(id) { if id[i] != 45 && !sh_hexch(id[i]) { return false; } }
+  let global: bool = sh_has(ds,dt,st,d,"scope") >= 0;
+  let p: i64 = sh_has(ds,dt,st,d,"projectId");
+  if !global && p < 0 { return false; }
+  if global { t_drop(inout st,d,p); }
+  let a: i64 = sh_has(ds,dt,st,d,"claudeAccountCopies");
+  let e: i64 = sh_has(ds,dt,st,d,"engines");
+  if a >= 0 {
+    ss_limit_items(ds,dt,a,64,1,inout st);
+    if !global || sh_has(ds,dt,st,e,"claude") < 0 || !t_any(dt,st,a) { t_drop(inout st,d,a); }
+    else { sh_mark(inout st,d,2); }
+  }
+  ss_default(ds,dt,d,"enabled","\"enabled\":true",inout st);
+  return true;
+}
+
+fn ss_part(b: [u8], index: i64) -> ref [u8] from(b) ensures len(result) <= len(b) {
+  let mut start: i64 = 0;
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= start && start <= i && 0 <= n && n <= i {
+    if b[i] == 10 {
+      if n == index { return subview(b,start,i); }
+      start = i+1; n = n+1;
+    }
+  }
+  if n == index { return subview(b,start,len(b)); }
+  return subview(b,0,0);
+}
+// Modes are 0 local provider, 1 account, 2 MCP, 3 OAuth.
+fn ss_url(ds: [u8], dt: [i64], d: i64, v: i64, mode: i64, max: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let raw: ref [u8] = sh_in(ds,dt,v);
+  let b: ref [u8] = t_trim(raw);
+  if mode == 1 {
+    let t: ShText = sh_text(b,0);
+    if t.units > max || !sh_plain(b,false) { return false; }
+  }
+  let mut authority: bool = true;
+  let mut host_started: bool = false;
+  let mut colon: bool = false;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if mode == 1 && c <= 32 { return false; }
+    if mode != 3 && (c == 63 || c == 35 || (authority && c == 64)) { return false; }
+    if colon {
+      if c == 47 || c == 92 { if host_started { authority = false; } }
+      else { host_started = true; }
+    }
+    if c == 58 { colon = true; }
+  }
+  let parts: String = text_url(string_into_str(sh_string_of(b)));
+  let ps: ref str = parts;
+  let u: ref [u8] = str_bytes(ps);
+  let scheme: ref [u8] = ss_part(u,0);
+  let https: bool = sh_is(scheme,"https") || sh_is(scheme,"https:");
+  if mode == 3 { return https; }
+  if !https && !sh_is(scheme,"http") && !sh_is(scheme,"http:") { return false; }
+  let host: ref [u8] = ss_part(u,1);
+  if len(host) == 0 { return false; }
+  if mode == 2 { return true; }
+  let path: ref [u8] = ss_part(u,3);
+  if mode == 0 && len(path) > 0 && !sh_is(path,"/") { return false; }
+  let mut end: i64 = len(path);
+  while end > 0 invariant 0 <= end && end <= len(path) decreases end {
+    if path[end-1] != 47 { break; }
+    end = end-1;
+  }
+  let tail: ref [u8] = subview(path,0,end);
+  let mut out: String = string_from("\"http");
+  if https { out = sn_add(move out,"s"); }
+  out = sh_push(sn_add(move out,"://"),host);
+  out = sh_push(move out,tail);
+  sh_put(inout st,v,sn_add(move out,"\""));
+  sh_mark(inout st,d,2);
+  return true;
+}
+fn ss_provider(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let parent: i64 = sh_f(dt,d,4);
+  let kind: ref [u8] = ss_get(ds,dt,d,"kind");
+  let custom: bool = sh_is(kind,"custom");
+  let key: bool = sh_is(kind,"api-key");
+  let url: i64 = sh_has(ds,dt,st,d,"baseUrl");
+  let models: i64 = sh_has(ds,dt,st,d,"models");
+  let needs: bool = sh_f(dt,sh_has(ds,dt,st,d,"needsKey"),0) == 2;
+  if !custom && needs != key { return false; }
+  if key && (url >= 0 || t_any(dt,st,models)) { return false; }
+  let mut j: i64 = sh_first(dt,models);
+  let stop: i64 = sh_stop(dt,models);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if t_seen(ds,dt,st,models,j,false) { return false; }
+    j = sh_next(dt,j);
+  }
+  ss_default(ds,dt,d,"models","\"models\":[]",inout st);
+  if url >= 0 {
+    let ok: bool = ss_url(ds,dt,d,url,1,ss_limit(rs,rt,"S_MAX_PROVIDER_URL"),inout st);
+    if !ok { return false; }
+  } else if custom { return false; }
+  else if !key {
+    let base: i64 = sh_find(rs,rt,str_bytes("S_DEFAULT_LOCAL_URL"));
+    sh_more(inout st,d,sh_push(string_from("\"baseUrl\":"),sh_raw(rs,rt,base)));
+  }
+  if custom && sh_is(ss_get(ds,dt,parent,"engine"),"claude") { ss_default(ds,dt,d,"auth","\"auth\":\"bearer\"",inout st); }
+  else if sh_has(ds,dt,st,d,"auth") >= 0 { return false; }
+  if custom && sh_is(ss_get(ds,dt,parent,"engine"),"grok") { ss_default(ds,dt,d,"api","\"api\":\"chat_completions\"",inout st); }
+  else if sh_has(ds,dt,st,d,"api") >= 0 { return false; }
+  return true;
+}
+fn ss_lower(b: [u8]) -> String ! alloc {
+  return text_lower(string_into_str(sh_string_of(t_trim(b))));
+}
+fn ss_account(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if !t_account(ss_get(ds,dt,d,"id")) { return false; }
+  let ok: bool = ss_name(ds,dt,d,40,true,inout st);
+  if !ok || d < 0 || d >= len(dt)/6 { return false; }
+  let name: String = ss_lower(ss_get(ds,dt,d,"name"));
+  let mut j: i64 = sh_first(dt,sh_f(dt,d,4));
+  let mut n: i64 = 0;
+  let max: i64 = ss_limit(rs,rt,"S_MAX_ACCOUNTS");
+  while j < d invariant 0 <= j && d < len(dt)/6 && 0 <= n && n <= j && len(st.mark) == len(old(st.mark)) decreases d-j {
+    if sh_got(st,j) != 1 {
+      if t_same(ds,dt,j,d,"id") { return false; }
+      if t_same(ds,dt,j,d,"engine") {
+        n = n+1;
+        let other: String = ss_lower(ss_get(ds,dt,j,"name"));
+        if n >= max || string_eq(name,other) { return false; }
+      }
+    }
+    j = sh_next(dt,j);
+  }
+  if sh_opt(ds,dt,d,"provider") >= 0 && sh_has(ds,dt,st,d,"provider") < 0 { sh_more(inout st,d,string_from("\"providerInvalid\":true")); }
+  return true;
+}
+fn ss_chosen(ds: [u8], dt: [i64], st: Shape, a: i64, v: i64) -> bool {
+  if sh_f(dt,v,0) == 0 { return true; }
+  if v <= 0 { return false; }
+  let stop: i64 = sh_stop(dt,a);
+  let mut j: i64 = sh_first(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    if sh_got(st,j) != 1 && sh_eq(ss_get(ds,dt,j,"engine"),sh_in(ds,dt,v-1)) && sh_eq(ss_get(ds,dt,j,"id"),sh_in(ds,dt,v)) { return true; }
+    j = sh_next(dt,j);
+  }
+  return false;
+}
+fn ss_chat(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let chat: i64 = sh_has(ds,dt,st,d,"newChat");
+  if chat < 0 { return; }
+  let chosen: i64 = sh_has(ds,dt,st,chat,"accounts");
+  let speeds: i64 = sh_has(ds,dt,st,chat,"speeds");
+  let accounts: i64 = sh_has(ds,dt,st,d,"accounts");
+  for i in 0..2 invariant len(st.mark) == len(old(st.mark)) {
+    let mut a: i64 = chosen;
+    if i == 1 { a = speeds; }
+    let stop: i64 = sh_stop(dt,a);
+    let mut j: i64 = sh_first(dt,a);
+    while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+      let mut ok: bool = false;
+      if i == 0 { ok = ss_chosen(ds,dt,st,accounts,j+1); }
+      else { ok = ss_word(sh_in(ds,dt,j+1),"_-"); }
+      if !ok { t_drop(inout st,a,j+1); }
+      j = sh_next(dt,j+1);
+    }
+    if !t_any(dt,st,a) { t_drop(inout st,chat,a); }
+  }
+  let picked: i64 = sh_has(ds,dt,st,chat,"loginPicked");
+  if sh_has(ds,dt,st,chat,"engine") < 0 && sh_has(ds,dt,st,chat,"accounts") < 0 && picked < 0 { t_drop(inout st,d,chat); return; }
+  ss_order(rs,rt,ds,dt,chat,picked,"S_ENGINE_IDS",inout st);
+  ss_default(ds,dt,chat,"models","\"models\":{}",inout st);
+  sh_mark(inout st,chat,2); sh_mark(inout st,d,2);
+}
+fn ss_common(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let blocks: i64 = sh_has(ds,dt,st,d,"blocks");
+  let text: i64 = sh_has(ds,dt,st,d,"text");
+  let engines: i64 = sh_has(ds,dt,st,d,"engines");
+  let mut legacy: String = string_from("\"blocks\":[");
+  if blocks < 0 && text >= 0 && engines >= 0 {
+    ss_order(rs,rt,ds,dt,d,engines,"S_ENGINE_IDS",inout st);
+    legacy = sn_add(move legacy,"{");
+    if sh_has(ds,dt,st,d,"enabled") < 0 { legacy = sn_add(move legacy,"\"enabled\":true,"); }
+    let mut first: bool = true;
+    let mut j: i64 = sh_first(dt,d);
+    let stop: i64 = sh_stop(dt,d);
+    while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+      let k: ref [u8] = sh_in(ds,dt,j);
+      if sh_got(st,j+1) != 1 && !sh_is(k,"updatedAt") && !sh_is(k,"revision") && !sh_is(k,"links") {
+        if !first { legacy = sn_add(move legacy,","); }
+        first = false;
+        legacy = sh_push(move legacy,sh_raw(ds,dt,j));
+        legacy = sh_emit(ds,dt,st,j+1,sn_add(move legacy,":"),200);
+      }
+      j = sh_next(dt,j+1);
+    }
+    legacy = sn_add(move legacy,"}");
+  }
+  if blocks < 0 { sh_more(inout st,d,sn_add(move legacy,"]")); }
+  if d <= 0 || !sh_is(sh_in(ds,dt,d-1),"user") { t_drop(inout st,d,sh_opt(ds,dt,d,"links")); }
+  ss_default(ds,dt,d,"revision","\"revision\":0",inout st);
+  t_drop(inout st,d,sh_opt(ds,dt,d,"text"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"engines"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"enabled"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"projectId"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"imported"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"sourceSessionId"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"title"));
+  return true;
+}
+
+// Keep the reason for narrowing the policy separate from the original text. Strict requests allow only entries marked for retirement.
+fn ss_unknown(inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) { st.note = string_from("unknown"); }
+fn ss_retired(inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if len(st.note) == 0 { st.note = string_from("retired"); }
+}
+fn ss_lost(dt: [i64], d: i64, st: Shape) -> bool {
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 decreases stop-j {
+    if sh_got(st,j+1) == 1 { return true; }
+    j = sh_next(dt,j+1);
+  }
+  return false;
+}
+fn ss_target(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape, matcher: bool) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let effort: i64 = sh_has(ds,dt,st,d,"effort");
+  let speed: i64 = sh_has(ds,dt,st,d,"speed");
+  if effort >= 0 && !ss_word(ss_get(ds,dt,d,"effort"),"_-") { t_drop(inout st,d,effort); }
+  if speed >= 0 && !ss_word(ss_get(ds,dt,d,"speed"),"_-") { t_drop(inout st,d,speed); }
+  if ss_lost(dt,d,st) { ss_unknown(inout st); return !matcher; }
+  return true;
+}
+fn ss_targets(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape, mode: i64) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_f(dt,d,0) != 5 { return true; }
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  let mut retired: bool = false;
+  let mut bad: bool = false;
+  let mut kept: bool = false;
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if sh_got(st,j) != 1 { kept = true; }
+    else if ss_list(rs,rt,"S_RETIRED_ENGINE_IDS",ss_get(ds,dt,j,"engine")) { retired = true; ss_retired(inout st); }
+    else {
+      bad = true;
+      if sh_f(dt,j,0) == 0 && mode == 1 { ss_unknown(inout st); return false; }
+      if sh_f(dt,j,0) == 0 && mode == 0 {
+        if !string_eq(st.note,"unknown") { st.note = string_from("null-row"); }
+      } else { ss_unknown(inout st); }
+    }
+    j = sh_next(dt,j);
+  }
+  if kept || !bad || mode == 1 || (mode == 2 && retired) { return true; }
+  ss_unknown(inout st);
+  return false;
+}
+fn ss_policy_map(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape, engines: bool) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if sh_got(st,j+1) == 1 {
+      if !engines && ss_list(rs,rt,"S_RETIRED_ENGINE_IDS",sh_in(ds,dt,j)) { ss_retired(inout st); }
+      else { ss_unknown(inout st); }
+    } else if engines {
+      let keep: bool = ss_targets(rs,rt,ds,dt,j+1,inout st,1);
+      if !keep { t_drop(inout st,d,j+1); }
+    }
+    j = sh_next(dt,j+1);
+  }
+}
+fn ss_role(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let targets: i64 = sh_opt(ds,dt,d,"targets");
+  let by: i64 = sh_opt(ds,dt,d,"byMainEngine");
+  let stop: i64 = sh_stop(dt,d);
+  let mut j: i64 = sh_first(dt,d);
+  while j < stop-1 invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let k: ref [u8] = sh_in(ds,dt,j);
+    if sh_is(k,"first") || sh_is(k,"second") {
+      if targets >= 0 { t_drop(inout st,d,j+1); }
+      else if sh_got(st,j+1) == 1 {
+        let v: i64 = j+1;
+        if ss_list(rs,rt,"S_RETIRED_ENGINE_IDS",ss_get(ds,dt,v,"engine")) {
+          ss_retired(inout st); sh_put(inout st,v,string_from("null")); sh_mark(inout st,d,2);
+        } else { ss_unknown(inout st); }
+      }
+    } else if j+1 == by && sh_f(dt,by,0) == 6 {
+      ss_policy_map(rs,rt,ds,dt,by,inout st,true);
+      if !t_any(dt,st,by) { t_drop(inout st,d,by); }
+    } else if sh_got(st,j+1) == 1 { ss_unknown(inout st); }
+    j = sh_next(dt,j+1);
+  }
+  let keep: bool = ss_targets(rs,rt,ds,dt,targets,inout st,0);
+  if !keep { t_drop(inout st,d,targets); }
+  return true;
+}
+fn ss_policy_rules(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if ss_lost(dt,d,st) { ss_unknown(inout st); }
+  t_drop(inout st,d,sh_opt(ds,dt,d,"maxConcurrent"));
+  let main: i64 = sh_has(ds,dt,st,d,"mainApplies");
+  if main >= 0 { sh_put(inout st,main,string_from("true")); sh_mark(inout st,d,2); }
+  let fallback: i64 = sh_has(ds,dt,st,d,"startFallback");
+  let owner: i64 = sh_f(dt,sh_f(dt,d,4),4);
+  if sh_f(dt,fallback,0) == 0 && (owner != 0 || sh_f(dt,sh_opt(ds,dt,owner,"strict"),0) != 2) {
+    ss_unknown(inout st); t_drop(inout st,d,fallback);
+  }
+  let allowed: i64 = sh_has(ds,dt,st,d,"allowedTargets");
+  let keep: bool = ss_targets(rs,rt,ds,dt,allowed,inout st,2);
+  if !keep { t_drop(inout st,d,allowed); }
+  let accounts: i64 = sh_has(ds,dt,st,d,"delegationAccounts");
+  ss_policy_map(rs,rt,ds,dt,accounts,inout st,false);
+  return true;
+}
+fn ss_policy(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if len(sh_raw(ds,dt,d)) > ss_limit(rs,rt,"S_ROLE_POLICY_MAX_BYTES") { return false; }
+  if ss_lost(dt,d,st) || ss_lost(dt,sh_has(ds,dt,st,d,"roles"),st) { ss_unknown(inout st); }
+  return true;
+}
+fn ss_state(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let p: i64 = sh_has(ds,dt,st,d,"policy");
+  if sh_f(dt,sh_opt(ds,dt,d,"strict"),0) == 2 && (p < 0 || string_eq(st.note,"unknown")) { return false; }
+  if p < 0 { sh_more(inout st,d,string_from("\"state\":\"invalid\"")); }
+  else if len(st.note) == 0 { sh_more(inout st,d,string_from("\"state\":\"ok\"")); }
+  else if string_eq(st.note,"retired") { sh_more(inout st,d,string_from("\"state\":\"retired\"")); }
+  else { sh_more(inout st,d,string_from("\"state\":\"unknown\"")); }
+  return true;
+}
+fn ss_delegation(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let consent: i64 = sh_has(ds,dt,st,d,"consentedAt");
+  let enabled: i64 = sh_has(ds,dt,st,d,"enabled");
+  let raw: i64 = sh_opt(ds,dt,d,"policy");
+  let policy: i64 = sh_has(ds,dt,st,d,"policy");
+  let invalid: i64 = sh_has(ds,dt,st,d,"policyInvalid");
+  let scripts: i64 = sh_has(ds,dt,st,d,"shellScripts");
+  ss_unique(ds,dt,d,scripts,ss_limit(rs,rt,"S_SHELL_SCRIPT_MAX"),ss_script_max(rs,rt),inout st);
+  let mut valid: bool = enabled >= 0 && sh_has(ds,dt,st,d,"engine") >= 0 && sh_has(ds,dt,st,d,"model") >= 0;
+  if consent < 0 {
+    if sh_f(dt,enabled,0) == 2 || sh_opt(ds,dt,d,"consentedAt") >= 0 { valid = false; }
+    t_drop(inout st,d,sh_opt(ds,dt,d,"commandConsentVersion"));
+  }
+  if !valid {
+    if raw < 0 && invalid < 0 && sh_has(ds,dt,st,d,"shellScripts") < 0 { return false; }
+    t_drop(inout st,d,enabled);
+    t_drop(inout st,d,sh_opt(ds,dt,d,"engine"));
+    t_drop(inout st,d,sh_opt(ds,dt,d,"model"));
+    t_drop(inout st,d,consent);
+    t_drop(inout st,d,sh_opt(ds,dt,d,"commandConsentVersion"));
+    sh_more(inout st,d,string_from("\"enabled\":false,\"engine\":\"claude\",\"model\":\"sonnet\""));
+  }
+  if raw >= 0 {
+    t_drop(inout st,d,invalid);
+    sh_more(inout st,d,sh_push(string_from("\"policyRaw\":"),sh_raw(ds,dt,raw)));
+    if policy < 0 { sh_more(inout st,d,string_from("\"policyInvalid\":true")); }
+    else if string_eq(st.note,"retired") { sh_more(inout st,d,string_from("\"policyState\":\"retired\"")); }
+    else if len(st.note) > 0 { sh_more(inout st,d,string_from("\"policyState\":\"unknown\"")); }
+  }
+  return true;
+}
+
+fn ss_field(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let a: i64 = sh_f(dt,d,4);
+  let header: bool = a > 0 && sh_is(sh_in(ds,dt,a-1),"headers");
+  let b: ref [u8] = ss_get(ds,dt,d,"name");
+  if header {
+    if !sh_word(b,"!#$%&'*+.^_`|~-",1,128,false) { return false; }
+    let lower: String = ss_lower(b);
+    let ls: ref str = lower;
+    if ss_list(rs,rt,"S_FORBIDDEN_HEADERS",str_bytes(ls)) { return false; }
+  } else if len(b) == 0 || sh_digit(b[0]) || !sh_word(b,"_",1,64,false) { return false; }
+  let v: i64 = sh_has(ds,dt,st,d,"value");
+  if sh_f(dt,sh_has(ds,dt,st,d,"secret"),0) == 2 { t_drop(inout st,d,v); return true; }
+  if v < 0 { sh_more(inout st,d,string_from("\"value\":\"\"")); return true; }
+  let value: ref [u8] = sh_in(ds,dt,v);
+  let t: ShText = sh_text(value,0);
+  if t.units > 8192 || !sh_plain(value,true) { return false; }
+  if header {
+    let mut escaped: bool = false;
+    for i in 0..len(value) {
+      if escaped && (value[i] == 110 || value[i] == 114) { return false; }
+      escaped = !escaped && value[i] == 92;
+    }
+  }
+  return true;
+}
+fn ss_auth(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let id: ref [u8] = ss_get(ds,dt,d,"clientId");
+  for i in 0..len(id) { if id[i] < 33 || id[i] > 126 { return false; } }
+  let a: i64 = sh_has(ds,dt,st,d,"scopes");
+  let stop: i64 = sh_stop(dt,a);
+  let mut j: i64 = sh_first(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let b: ref [u8] = sh_in(ds,dt,j);
+    for i in 0..len(b) { if b[i] == 32 || sh_wide_space(b,i) { return false; } }
+    j = sh_next(dt,j);
+  }
+  let url: i64 = sh_has(ds,dt,st,d,"authServer");
+  if url < 0 { return true; }
+  return ss_url(ds,dt,d,url,3,0,inout st);
+}
+fn ss_auth_message(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_has(ds,dt,st,d,"messageI18n") >= 0 { return; }
+  let b: ref [u8] = ss_get(ds,dt,d,"message");
+  let mut key: str = "";
+  if sh_is(b,"로그인이 풀렸어. 다시 로그인해 줘") || sh_is(b,"로그인이 풀렸어. 설정 MCP 연결에서 다시 로그인해 줘") { key = "loginLost"; }
+  if sh_is(b,"권한이 더 필요해. 다시 로그인해 줘") { key = "scopeNeeded"; }
+  if sh_is(b,"로그아웃했어") { key = "loggedOut"; }
+  if len(key) > 0 { sh_more(inout st,d,sn_add(sn_add(string_from("\"messageI18n\":{\"key\":\"wireWork.mcp.auth."),key),"\"}")); }
+}
+fn ss_engines(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> () ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let a: i64 = sh_has(ds,dt,st,d,"engines");
+  let list: i64 = sh_find(rs,rt,str_bytes("S_MCP_ENGINE_IDS"));
+  let mut out: String = string_from("\"engines\":{");
+  let stop: i64 = sh_stop(rt,list);
+  let mut j: i64 = sh_first(rt,list);
+  while j < stop invariant 0 <= j && stop <= len(rt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    if j != sh_first(rt,list) { out = sn_add(move out,","); }
+    out = sh_push(move out,sh_raw(rs,rt,j));
+    let v: i64 = sh_member(ds,dt,st,a,sh_in(rs,rt,j));
+    if sh_f(dt,v,0) == 2 { out = sn_add(move out,":true"); }
+    else { out = sn_add(move out,":false"); }
+    j = sh_next(rt,j);
+  }
+  t_drop(inout st,d,a);
+  sh_more(inout st,d,sn_add(move out,"}"));
+}
+fn ss_mcp(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if !sh_word(ss_get(ds,dt,d,"id"),"-",8,64,false) { return false; }
+  let slug: ref [u8] = ss_get(ds,dt,d,"slug");
+  if !ss_word(slug,"_") || sh_is(slug,"app") { return false; }
+  for i in 0..len(slug) {
+    if slug[i] == 95 && (i == 0 || i+1 == len(slug) || slug[i-1] == 95) { return false; }
+  }
+  let a: i64 = sh_f(dt,d,4);
+  if sh_seen(ds,dt,st,a,d,str_bytes("id"),false) || sh_seen(ds,dt,st,a,d,str_bytes("slug"),false) || sh_seen(ds,dt,st,a,d,str_bytes("label"),false) { return false; }
+  let transport: i64 = sh_has(ds,dt,st,d,"transport");
+  if !sh_is(ss_get(ds,dt,transport,"kind"),"http") { t_drop(inout st,d,sh_opt(ds,dt,d,"auth")); }
+  if sh_has(ds,dt,st,d,"auth") < 0 { t_drop(inout st,d,sh_opt(ds,dt,d,"lastAuth")); }
+  let tools: i64 = sh_has(ds,dt,st,d,"tools");
+  ss_limit_items(ds,dt,tools,500,0,inout st);
+  ss_engines(rs,rt,ds,dt,d,inout st);
+  ss_default(ds,dt,d,"enabled","\"enabled\":false",inout st);
+  ss_default(ds,dt,d,"revision","\"revision\":1",inout st);
+  ss_default(ds,dt,d,"env","\"env\":[]",inout st);
+  ss_default(ds,dt,d,"headers","\"headers\":[]",inout st);
+  ss_default(ds,dt,d,"tools","\"tools\":{}",inout st);
+  ss_default(ds,dt,d,"defaultPolicy","\"defaultPolicy\":\"ask\"",inout st);
+  return true;
+}
+fn ss_broken(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let pending: i64 = sh_has(ds,dt,st,d,"pending");
+  let now: i64 = sh_opt(ds,dt,0,"now");
+  ss_default(ds,dt,d,"gen","\"gen\":1",inout st);
+  ss_default(ds,dt,d,"seen","\"seen\":[]",inout st);
+  ss_default(ds,dt,d,"pending","\"pending\":[]",inout st);
+  if sh_has(ds,dt,st,d,"armedAt") < 0 { sh_more(inout st,d,sh_push(string_from("\"armedAt\":"),sh_raw(ds,dt,now))); }
+  if pending >= 0 && sh_got(st,pending) == 2 { sh_more(inout st,d,string_from("\"error\":\"저장된 감시 상태 일부를 읽지 못해 멈췄어.\"")); }
+  else { sh_more(inout st,d,string_from("\"error\":\"저장된 감시 상태를 읽지 못해 멈췄어.\"")); }
+  st.note = string_from("broken");
+  return true;
+}
+fn ss_schedule(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let repeat: i64 = sh_has(ds,dt,st,d,"repeat");
+  let broken: bool = len(st.note) > 0;
+  st.note = string_new();
+  if !sh_is(ss_get(ds,dt,repeat,"kind"),"github") { sh_mark(inout st,d,0); return true; }
+  if !broken && sh_has(ds,dt,st,d,"github") >= 0 { return true; }
+  if sh_has(ds,dt,st,d,"github") < 0 {
+    let now: i64 = sh_opt(ds,dt,0,"now");
+    let field: String = sh_push(string_from("\"github\":{\"gen\":1,\"armedAt\":"),sh_raw(ds,dt,now));
+    sh_more(inout st,d,sn_add(move field,",\"seen\":[],\"pending\":[],\"error\":\"저장된 감시 상태를 읽지 못해 멈췄어.\"}"));
+  }
+  t_drop(inout st,d,sh_opt(ds,dt,d,"nextAt"));
+  t_drop(inout st,d,sh_opt(ds,dt,d,"paused"));
+  sh_more(inout st,d,string_from("\"paused\":true"));
+  // Keep item key markers out of the output. Read them once per row when collecting logs.
+  if d > 0 { sh_mark(inout st,d-1,2); }
+  return true;
+}
+
+fn ss_schedules(ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let a: i64 = sh_has(ds,dt,st,d,"rows");
+  let mut records: String = string_from("{\"schedules\":[");
+  let mut logs: String = string_from("[");
+  let mut j: i64 = sh_first(dt,a);
+  let stop: i64 = sh_stop(dt,a);
+  while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+    let row: i64 = sh_has(ds,dt,st,j,"item");
+    let mut id: i64 = sh_has(ds,dt,st,row,"invalid");
+    let mut reason: str = " 의 모양이 틀려 건너뛰었어.";
+    if id < 0 { id = sh_has(ds,dt,st,row,"broken"); reason = " 을 읽지 못해 건너뛰었어."; }
+    if id < 0 {
+      if len(records) > 14 { records = sn_add(move records,","); }
+      records = sh_emit(ds,dt,st,row,move records,200);
+      if row > 0 && sh_got(st,row-1) == 2 { id = sh_has(ds,dt,st,row,"id"); reason = " 의 감시 상태 모양이 틀려 멈췄어."; }
+    }
+    if id >= 0 {
+      if len(logs) > 1 { logs = sn_add(move logs,","); }
+      logs = sh_push(sn_add(move logs,"\"예약 "),sh_in(ds,dt,id));
+      logs = sn_add(sn_add(move logs,reason),"\"");
+    }
+    j = sh_next(dt,j);
+  }
+  records = sn_add(sn_add(move records,"],\"logs\":"),logs);
+  sh_put(inout st,d,sn_add(move records,"]}"));
+  return true;
+}
+fn ss_settings(rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape, writing: bool) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  let mention: i64 = sh_has(ds,dt,st,d,"mentionHidden");
+  ss_order(rs,rt,ds,dt,d,mention,"S_MENTION_KINDS",inout st);
+  ss_default(ds,dt,d,"localProviders","\"localProviders\":null",inout st);
+  let servers: i64 = sh_has(ds,dt,st,d,"mcpServers");
+  if writing {
+    let original: i64 = sh_opt(ds,dt,d,"mcpServers");
+    if sh_first(dt,original) >= sh_stop(dt,original) { t_drop(inout st,d,servers); }
+    return true;
+  }
+  if !t_any(dt,st,servers) { t_drop(inout st,d,servers); }
+  ss_default(ds,dt,d,"osNotifications","\"osNotifications\":true",inout st);
+  if sh_is(ss_get(ds,dt,d,"answerLanguage"),"screen") { t_drop(inout st,d,sh_opt(ds,dt,d,"answerLanguage")); }
+  if sh_is(ss_get(ds,dt,d,"answerDetail"),"simple") { t_drop(inout st,d,sh_opt(ds,dt,d,"answerDetail")); }
+  if sh_is(ss_get(ds,dt,d,"emptyPaneOpen"),"grow") { t_drop(inout st,d,sh_opt(ds,dt,d,"emptyPaneOpen")); }
+  let percent: i64 = t_num(ds,dt,d,"autoCompactPercent");
+  if sh_has(ds,dt,st,d,"autoCompactTokens") < 0 && (percent == 50 || percent == 70) { sh_more(inout st,d,string_from("\"autoCompactTokens\":150000")); }
+  let history: i64 = sh_has(ds,dt,st,d,"folderRootHistory");
+  ss_unique(ds,dt,d,history,ss_limit(rs,rt,"S_MAX_FOLDER_ROOT_HISTORY"),-1,inout st);
+  ss_chat(rs,rt,ds,dt,d,inout st);
+  return true;
+}
+fn sh_hook_settings(name: [u8], rs: [u8], rt: [i64], ds: [u8], dt: [i64], d: i64, inout st: Shape) -> bool ! alloc ensures len(st.mark) == len(old(st.mark)) {
+  if sh_is(name,"s-log") {
+    let v: i64 = sh_has(ds,dt,st,d,"message");
+    let b: ref [u8] = sh_in(ds,dt,v);
+    let t: ShText = sh_text(b,160);
+    let mut end: i64 = t.at;
+    let mut escaped: bool = false;
+    for i in 0..t.at invariant t.at <= len(b) && 0 <= end && end <= len(b) {
+      if escaped && b[i] == 110 && i > 0 { end = i-1; break; }
+      escaped = !escaped && b[i] == 92;
+    }
+    if end < len(b) {
+      let first: ref [u8] = subview(b,0,end);
+      sh_put(inout st,v,ss_quote(first)); sh_mark(inout st,d,2);
+    }
+    return true;
+  }
+  if sh_is(name,"s-consent") { return ss_date(ss_get(ds,dt,d,"at")); }
+  if sh_is(name,"s-workspace") { return ss_date(ss_get(ds,dt,d,"trustedAt")); }
+  if sh_is(name,"s-filled") { return t_any(dt,st,d); }
+  if sh_is(name,"s-first") {
+    if !sh_is(ss_get(ds,dt,d,"finishedWith"),"skipped") { t_drop(inout st,d,sh_opt(ds,dt,d,"later")); }
+    return true;
+  }
+  if sh_is(name,"s-auto") {
+    if !t_any(dt,st,d) { return false; }
+    ss_default(ds,dt,d,"on","\"on\":false",inout st);
+    ss_default(ds,dt,d,"engines","\"engines\":{}",inout st);
+    return true;
+  }
+  if sh_is(name,"s-release") {
+    if !ss_version(ss_get(ds,dt,d,"seen")) { t_drop(inout st,d,sh_opt(ds,dt,d,"seen")); }
+    return t_any(dt,st,d);
+  }
+  if sh_is(name,"s-group") { return ss_name(ds,dt,d,ss_limit(rs,rt,"S_PROJECT_GROUP_NAME_MAX"),false,inout st); }
+  if sh_is(name,"s-tag") { return ss_tag(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-filter") {
+    let states: i64 = sh_has(ds,dt,st,d,"states");
+    let groups: i64 = sh_has(ds,dt,st,d,"groupIds");
+    ss_order(rs,rt,ds,dt,d,states,"S_PROJECT_FILTER_STATES",inout st);
+    ss_unique(ds,dt,d,groups,33554432,-1,inout st);
+    return t_any(dt,st,d);
+  }
+  if sh_is(name,"s-login") {
+    let ok: bool = ss_name(ds,dt,d,40,true,inout st);
+    if !ok { t_drop(inout st,d,sh_opt(ds,dt,d,"name")); }
+    return t_any(dt,st,d);
+  }
+  if sh_is(name,"s-local") {
+    if !ss_word(ss_get(ds,dt,d,"id"),"-") { return false; }
+    let url: i64 = sh_has(ds,dt,st,d,"baseUrl");
+    return ss_url(ds,dt,d,url,0,0,inout st);
+  }
+  if sh_is(name,"s-provider") { return ss_provider(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-account") { return ss_account(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-custom") { return ss_custom(ds,dt,d,inout st); }
+  if sh_is(name,"s-off") {
+    let a: i64 = sh_f(dt,d,4);
+    let stop: i64 = sh_stop(dt,a);
+    let mut j: i64 = sh_first(dt,a);
+    while j < stop invariant 0 <= j && stop <= len(dt)/6 && len(st.mark) == len(old(st.mark)) decreases stop-j {
+      if j >= d { break; }
+      if sh_got(st,j) != 1 && t_same(ds,dt,j,d,"engine") && t_same(ds,dt,j,d,"key") { return false; }
+      j = sh_next(dt,j);
+    }
+    return true;
+  }
+  if sh_is(name,"s-last") {
+    if sh_f(dt,sh_has(ds,dt,st,d,"usage"),0) == 0 { t_drop(inout st,d,sh_opt(ds,dt,d,"usagePartial")); }
+    return true;
+  }
+  if sh_is(name,"s-translations") {
+    let ko: i64 = sh_has(ds,dt,st,d,"ko");
+    let en: i64 = sh_has(ds,dt,st,d,"en");
+    if ko < 0 && en < 0 && sh_has(ds,dt,st,d,"lastRun") < 0 { return false; }
+    let max: i64 = ss_limit(rs,rt,"S_SKILL_TRANSLATION_LIMIT");
+    ss_limit_items(ds,dt,ko,max,2,inout st);
+    ss_limit_items(ds,dt,en,max,2,inout st);
+    if sh_got(st,ko) == 2 || sh_got(st,en) == 2 { sh_mark(inout st,d,2); }
+    return true;
+  }
+  if sh_is(name,"s-block") {
+    let a: i64 = sh_has(ds,dt,st,d,"engines");
+    ss_order(rs,rt,ds,dt,d,a,"S_ENGINE_IDS",inout st);
+    ss_default(ds,dt,d,"enabled","\"enabled\":true",inout st);
+    return true;
+  }
+  if sh_is(name,"s-common") { return ss_common(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-rule") {
+    if sh_has(ds,dt,st,d,"writtenAt") < 0 || sh_has(ds,dt,st,d,"blockHash") < 0 || !sh_hex(ss_get(ds,dt,d,"blockHash"),12) {
+      t_drop(inout st,d,sh_opt(ds,dt,d,"writtenAt"));
+      t_drop(inout st,d,sh_opt(ds,dt,d,"blockHash"));
+    }
+    return true;
+  }
+  if sh_is(name,"s-target") { return ss_target(rs,rt,ds,dt,d,inout st,false); }
+  if sh_is(name,"s-matcher") { return ss_target(rs,rt,ds,dt,d,inout st,true); }
+  if sh_is(name,"s-role") { return ss_role(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-policy-rules") { return ss_policy_rules(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-policy") { return ss_policy(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-state") { return ss_state(ds,dt,d,inout st); }
+  if sh_is(name,"s-delegation") { return ss_delegation(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-http") {
+    let url: i64 = sh_has(ds,dt,st,d,"url");
+    return ss_url(ds,dt,d,url,2,0,inout st);
+  }
+  if sh_is(name,"s-stdio") {
+    if sh_f(dt,sh_opt(ds,dt,d,"args"),0) == 5 && sh_has(ds,dt,st,d,"args") < 0 { return false; }
+    ss_default(ds,dt,d,"args","\"args\":[]",inout st);
+    return true;
+  }
+  if sh_is(name,"s-field") { return ss_field(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-check") {
+    let tools: i64 = sh_has(ds,dt,st,d,"tools");
+    ss_limit_items(ds,dt,tools,500,0,inout st);
+    ss_default(ds,dt,d,"tools","\"tools\":[]",inout st);
+    sh_mark(inout st,d,2);
+    return true;
+  }
+  if sh_is(name,"s-source") {
+    let a: i64 = sh_has(ds,dt,st,d,"reconnect");
+    ss_order(rs,rt,ds,dt,d,a,"sReconnect",inout st);
+    return true;
+  }
+  if sh_is(name,"s-auth") { return ss_auth(ds,dt,d,inout st); }
+  if sh_is(name,"s-auth-message") { ss_auth_message(ds,dt,d,inout st); return true; }
+  if sh_is(name,"s-mcp") { return ss_mcp(rs,rt,ds,dt,d,inout st); }
+  if sh_is(name,"s-quick") {
+    let a: i64 = sh_has(ds,dt,st,d,"answered");
+    ss_order(rs,rt,ds,dt,d,a,"S_QUICK_SETUP_IDS",inout st);
+    return true;
+  }
+  if sh_is(name,"s-default") {
+    if sh_has(ds,dt,st,d,"any") >= 0 { t_drop(inout st,d,sh_opt(ds,dt,d,"engine")); }
+    return t_any(dt,st,d);
+  }
+  if sh_is(name,"s-read") { return ss_settings(rs,rt,ds,dt,d,inout st,false); }
+  if sh_is(name,"s-write") { return ss_settings(rs,rt,ds,dt,d,inout st,true); }
+  if sh_is(name,"s-broken") { return ss_broken(ds,dt,d,inout st); }
+  if sh_is(name,"s-schedule") { return ss_schedule(ds,dt,d,inout st); }
+  if sh_is(name,"s-schedules") { return ss_schedules(ds,dt,d,inout st); }
+  return false;
+}

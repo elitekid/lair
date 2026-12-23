@@ -1,0 +1,786 @@
+fn exhausted() -> f64 { return 100.0; }
+fn minute_ms() -> f64 { return 60000.0; }
+
+fn request_id() -> str {
+  return "grok-free";
+}
+
+fn evidence_alive(checked: f64, minutes: f64, now_ms: f64) -> bool {
+  return f64_is_finite(checked) && checked + minutes * minute_ms() > now_ms;
+}
+
+fn clear_action(mode: i64, request: bool, live: bool) -> i64 {
+  if mode == 0 || !request { return 0; }
+  return if live { 2 } else if mode == 2 { 1 } else { 0 };
+}
+
+pub struct Plan {
+  used: i64,
+  extended: bool,
+  clear_mode: i64,
+  until: f64,
+  had_request: bool,
+  kept_request: bool,
+  live: bool,
+  next_index: i64,
+  request: bool,
+  saturated: bool
+}
+
+pub fn begin_plan(extended: bool, clear_mode: i64) -> Plan {
+  return Plan {
+    used: if extended { 3 } else { 2 }, extended: extended, clear_mode: clear_mode, until: 1.0/0.0,
+    had_request: false, kept_request: false, live: false,
+    next_index: 0, request: false, saturated: false
+  };
+}
+
+fn keep(inout plan: Plan, inout out: [f64], i: i64) -> () {
+  let pos: i64 = plan.used;
+  if pos < 2 || pos >= len(out) { return; }
+  out[pos] = if plan.clear_mode > 0 && plan.request { -1.0 - f64(i) } else { f64(i) };
+  plan.used = pos + 1;
+  if plan.request { plan.kept_request = true; }
+  if plan.saturated { plan.live = true; }
+}
+
+// New windows precede old ones. Each stores the request-only flag, check time (ms), minutes and usage.
+// Return the old window index for key comparison. Resolve it on the next call using the comparison result.
+// Only numbers and flags survive the return to JS. -1 means done.
+pub fn limit_window_plan(
+  inout plan: Plan, evidence: [f64], ids: [String], count: i64, incoming: i64, full: bool,
+  now_ms: f64, inout out: [f64], replaced: bool
+) -> i64
+  requires 0 <= incoming && incoming <= count && count <= 4294967295
+  requires len(evidence) == 4 * count && len(out) >= 2
+{
+  let start: i64 = plan.next_index;
+  if start < 0 || start > count { return -1; }
+  if start > 0 && !replaced { keep(inout plan, inout out, start - 1); }
+
+  let request_name: str = request_id();
+  for i in start..count {
+    let at: i64 = 4 * i;
+    let previous: bool = i >= incoming;
+    let request: bool = if i < len(ids) { ids[i] == request_name } else { evidence[at] == 1.0 };
+    if previous && request { plan.had_request = true; }
+    // Count request-only windows displaced by a full lookup as lost even when no slots remain.
+    if plan.used >= len(out) {
+      if !full || plan.kept_request || plan.had_request { break; }
+      continue;
+    }
+    let alive: bool = request && evidence_alive(evidence[at + 1], evidence[at + 2], now_ms);
+    if alive {
+      let end: f64 = evidence[at+1] + evidence[at+2] * minute_ms();
+      if end < plan.until { plan.until = end; }
+    }
+    if previous && full && !alive { continue; }
+    plan.request = request;
+    plan.saturated = alive && evidence[at + 3] >= exhausted();
+    // Compare only against new windows to preserve duplicates among old windows.
+    if previous && incoming > 0 {
+      plan.next_index = i + 1;
+      return i;
+    }
+    keep(inout plan, inout out, i);
+  }
+
+  // For allowed, exclude request windows after applying the cap. 2 means already limited.
+  if plan.clear_mode > 0 && plan.kept_request {
+    let action: i64 = clear_action(plan.clear_mode,plan.kept_request,plan.live);
+    let mut dst: i64 = if plan.extended { 3 } else { 2 };
+    let first: i64 = dst;
+    let last: i64 = plan.used;
+    for j in first..last {
+      if j < 0 || j >= len(out) || dst < 0 || dst >= len(out) { break; }
+      let index: f64 = out[j];
+      if index < 0.0 && action != 0 { continue; }
+      out[dst] = if index < 0.0 { -1.0 - index } else { index };
+      dst = dst + 1;
+    }
+    plan.used = dst;
+  }
+  // Source window indices follow lostRequestOnly and liveEvidence.
+  let lost: bool = full && plan.had_request && !plan.kept_request;
+  if plan.extended && full && plan.clear_mode < 0 {
+    // Lookup modes -1 through -4 encode usage-limit status and whether an unblock time exists.
+    // With only new windows left, -1 rechecks just the length and -2 only IDs needed to detect lost request windows.
+    let releasable: bool = plan.clear_mode == -2;
+    out[0] = if releasable && lost { 1.0 } else { 0.0 };
+    let packed: bool = incoming == len(out) - 3;
+    out[1] = if incoming == count { -1.0 } else if packed && releasable { -2.0 } else if packed { -1.0 } else { 0.0 };
+  } else {
+    out[0] = if lost { 1.0 } else { 0.0 };
+    out[1] = if plan.live { 1.0 } else { 0.0 };
+  }
+  if plan.extended && len(out) > 2 { out[2] = plan.until; }
+  return -1;
+}
+
+fn octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn fold(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c + 32; }
+  return c;
+}
+
+fn alpha(c: i64) -> bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+fn matches_at(s: str, at: i64, pattern: str, insensitive: bool) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    let c: i64 = octet(s, at + j);
+    if (if insensitive { fold(c) } else { c }) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+fn whitespace(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = octet(s, at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = octet(s, at + 1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = octet(s, at + 2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+fn skip_spaces(s: str, at: i64) -> i64 {
+  let mut p: i64 = at;
+  for i in 0..len(s) {
+    let width: i64 = whitespace(s, p);
+    if width <= 0 || width > 3 || p < 0 || p >= len(s) { break; }
+    p = p + width;
+  }
+  return p;
+}
+
+
+// -2 match, -1 mismatch, otherwise the next new key index. N-API compares the original text.
+pub fn next_key(index: i64, count: i64, equal: bool) -> i64 {
+  if equal { return -2; }
+  if index < -1 || count < 1 || index >= count - 1 { return -1; }
+  return index + 1;
+}
+
+pub fn plan_counts(incoming: f64, maximum: f64, count: i64) -> bool {
+  return incoming >= 0.0 && incoming <= f64(count) && maximum >= 1.0;
+}
+
+pub fn plan_size_valid(incoming: f64, maximum: f64) -> bool {
+  return safe_integer(incoming) && safe_integer(maximum);
+}
+
+fn safe_integer(n: f64) -> bool {
+  return n >= -9007199254740991.0 && n <= 9007199254740991.0 && f64(i64(n)) == n;
+}
+
+const WINDOW_LIMIT: i64 = 12;
+
+pub fn window_capacity() -> i64 {
+  return WINDOW_LIMIT;
+}
+
+pub fn usage_count(count: i64) -> i64 {
+  return if count > WINDOW_LIMIT { WINDOW_LIMIT } else { count };
+}
+
+// Replace internal newlines with NUL when passing tokens that require exact matches.
+fn field_end(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return len(s); }
+  for i in start..len(s) {
+    if s[i] == 10 { return i; }
+  }
+  return len(s);
+}
+
+fn event_flags(operation: i64, changed: bool, live: bool) -> f64 {
+  let evidence: f64 = if live { 1.0 } else { 0.0 };
+  let flags: f64 = if changed { evidence + 16.0 } else { evidence };
+  if operation == 64 { return flags + 8.0; }
+  let state: f64 = if operation == 1 { 6.0 } else if operation == 0 && live { 2.0 } else { 0.0 };
+  return state + flags;
+}
+
+// Four states × credit change × evidence, four window release modes, then window names to check.
+fn event_table(inout rows: [f64], request: str) -> i64 {
+  if len(rows) < 20 + len(request) { return 0; }
+  for i in 0..16 {
+    let op: i64 = if i % 4 == 2 { 64 } else if i % 4 == 3 { 128 } else { i % 4 };
+    rows[i] = event_flags(op, i % 8 >= 4, i >= 8);
+  }
+  rows[16] = 1.0;
+  rows[17] = 2.0;
+  rows[18] = 0.0;
+  rows[19] = 0.0;
+  for i in 0..len(request) {
+    if i + 20 < len(rows) { rows[i + 20] = f64(i64(request[i])); }
+  }
+  return 20 + len(request);
+}
+
+// Action, reassessment time and indices to keep precede check time, minutes and usage.
+// Modes 0/1 check allowed. Higher modes check readiness (4 new limits, 8 old limits, 16 default engine, 32 ready).
+pub fn inspect_windows(ids: str, inout rows: [f64], now: f64, mode: i64) -> i64 {
+  let request: str = request_id();
+  if mode == -1 { return event_table(inout rows, request); }
+  if len(rows) < 2 || (len(rows)-2) % 4 != 0 { return 0; }
+  let count: i64 = (len(rows)-2)/4;
+  // For events without windows, 64 rejects and 128 retains state. Bits from 256 flag changes in three credit fields.
+  let operation: i64 = mode % 256;
+  let filtering: bool = operation < 2;
+  let mut used: i64 = 2;
+  let mut until: f64 = 1.0/0.0;
+  let mut live: bool = false;
+  let mut start: i64 = 0;
+  // Readiness ignores output indices. Without request windows, matching IDs alone give the same verdict.
+  if !filtering && len(rows) > 2 { rows[2] = -1.0; }
+  for i in 0..count {
+    if !filtering && (operation < 32 || operation >= 64) { break; }
+    let at: i64 = 2 + count + i * 3;
+    if at < 2 || at + 2 >= len(rows) { break; }
+    let end: i64 = field_end(ids,start);
+    if end < 0 || end > len(ids) { return 0; }
+    if span(ids,start,end) == request {
+      if !filtering && len(rows) > 2 { rows[2] = 0.0; }
+      if rows[at+2] >= exhausted() && evidence_alive(rows[at],rows[at+1],now) {
+        live = true;
+        until = rows[at] + rows[at+1] * minute_ms();
+        if !filtering { break; }
+      }
+    } else if filtering && used >= 2 && used < len(rows) {
+      rows[used] = f64(i);
+      used = used + 1;
+    }
+    start = end + 1;
+  }
+  let current: bool = mode % 8 >= 4;
+  let prior: bool = mode % 16 >= 8;
+  let action: f64 = if current && mode % 32 >= 16 { 4.0 } else if !current && prior { 2.0 } else { 0.0 };
+  rows[0] = action + (if live { 1.0 } else { 0.0 });
+  // Only default engine results select new credits and reset passes. Discard previous errors.
+  if action == 4.0 {
+    if mode % 4096 >= 2048 { rows[0] = rows[0]+8.0; }
+    if mode >= 4096 { rows[0] = rows[0]+16.0; }
+  }
+  rows[1] = until;
+  if filtering || operation >= 64 {
+    // 1 evidence, 2 clear unblock time, 4 ready, 8 reject, 16 replace credits.
+    rows[0] = event_flags(operation, mode >= 256, live);
+    if clear_action(if operation == 1 { 2 } else { 1 },used < 2 + count,live) == 0 { return 2 + count; }
+  }
+  return used;
+}
+
+fn span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn trimmed(s: str) -> ref str from(s) {
+  let start: i64 = skip_spaces(s,0);
+  let mut end: i64 = len(s);
+  for i in 0..len(s) {
+    if end <= start || end <= 0 || end > len(s) { break; }
+    if whitespace(s,end - 1) == 1 { end = end - 1; }
+    else if whitespace(s,end - 2) == 2 { end = end - 2; }
+    else if whitespace(s,end - 3) == 3 { end = end - 3; }
+    else { break; }
+  }
+  return span(s,start,end);
+}
+
+fn clipped(s: str, maximum: i64) -> String ! alloc {
+  let mut units: i64 = 0;
+  for (offset, c) in s.char_indices() {
+    if units < 0 || units > 120 { break; }
+    units = units + (if i64(c) > 65535 { 2 } else { 1 });
+    if units > maximum { return string_from(span(s,0,i64(offset))); }
+  }
+  return string_from(s);
+}
+
+fn digits_end(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return start; }
+  for i in start..len(s) {
+    if !digit(i64(s[i])) { return i; }
+  }
+  return len(s);
+}
+
+fn decimal_end(s: str, start: i64) -> i64 {
+  let end: i64 = digits_end(s,start);
+  if end > start && end >= 0 && end < len(s) && octet(s,end) == 46 && digit(octet(s,end+1)) {
+    return digits_end(s,end+1);
+  }
+  return end;
+}
+
+fn decimal(s: str) -> f64 {
+  let Some(value) = str_parse_f64(s) else { return -1.0; };
+  return value;
+}
+
+fn epoch(n: f64) -> f64 {
+  if n > 100000000000.0 && n < 100000000000000.0 { return n; }
+  if n > 0.0 && n <= 100000000000.0 && n * 1000.0 < 100000000000000.0 { return n * 1000.0; }
+  return 0.0 / 0.0;
+}
+
+fn credit_balance(has: f64, unlimited: f64, raw: str) -> Option<String> ! alloc {
+  if !(has == 0.0 || has == 1.0) || !(unlimited == 0.0 || unlimited == 1.0) { return None; }
+  let s: ref str = trimmed(raw);
+  let start: i64 = if s.starts_with("-") { 1 } else { 0 };
+  if len(s) > start && len(s) <= 40 && decimal_end(s,start) == len(s) { return Some(string_from(s)); }
+  return Some(string_new());
+}
+
+// Recover boundaries using JS string lengths because balances and group names may contain newlines.
+fn units_end(s: str, length: f64) -> i64 {
+  let mut left: f64 = length;
+  for (offset,c) in s.char_indices() {
+    if left <= 0.0 { return i64(offset); }
+    left = left - (if i64(c) > 65535 { 2.0 } else { 1.0 });
+  }
+  return len(s);
+}
+
+// Two fixed windows (usage, reset, minutes), availability and unlimited flags, reset pass count and first expiry, then each expiry.
+pub fn codex_update(inout rows: [f64], fields: str) -> Option<String> ! alloc {
+  if len(rows) < 10 { return None; }
+  for i in 0..2 {
+    let j: i64 = i * 3;
+    let used: f64 = rows[j];
+    if !(used >= 0.0 && used <= 1000.0) { rows[j] = 0.0/0.0; continue; }
+    let mins: f64 = rows[j+2];
+    rows[j] = f64_round(used * 10.0) / 10.0;
+    rows[j+1] = epoch(rows[j+1]);
+    rows[j+2] = if safe_integer(mins) && mins > 0.0 { mins } else { 0.0 };
+  }
+  let cut: i64 = units_end(fields,rows[9]);
+  let count: f64 = rows[8];
+  let mut first: f64 = 0.0;
+  if !safe_integer(count) || count < 0.0 { rows[8] = 0.0/0.0; }
+  else {
+    let mut start: i64 = if cut >= 0 && cut < len(fields) { cut+1 } else { len(fields) };
+    let mut eligible: bool = false;
+    let mut first_pair: bool = false;
+    let mut second_pair: bool = false;
+    for i in 0..((len(rows)-10)/2) {
+      let pos: i64 = 10 + i * 2;
+      if pos < 10 || pos + 1 >= len(rows) { break; }
+      let slot: f64 = rows[pos];
+      if slot == 2.0 { eligible = first_pair; }
+      else if slot == 3.0 { eligible = second_pair; }
+      else if slot == 1.0 || slot == 4.0 || slot == 5.0 {
+        let middle: i64 = field_end(fields,start);
+        if middle < 0 || middle >= len(fields) { break; }
+        let end: i64 = field_end(fields,middle+1);
+        if end < 0 || end >= len(fields) { break; }
+        eligible = span(fields,start,middle) == "available" && span(fields,middle+1,end) == "codexRateLimits";
+        if slot == 4.0 { first_pair = eligible; }
+        if slot == 5.0 { second_pair = eligible; }
+        start = end+1;
+      }
+      let at: f64 = rows[pos+1];
+      if eligible && safe_integer(at) && at > 0.0 && (first == 0.0 || at < first) { first = at; }
+    }
+  }
+  rows[9] = epoch(first);
+  return credit_balance(rows[6], rows[7], span(fields,0,cut));
+}
+
+pub struct Window {
+  id: f64, scope: Option<String>, minutes: f64, percent: f64, reset: f64, label: Option<String>, kind: i64
+}
+
+fn window(id: f64, take scope: String, minutes: f64, percent: f64, reset: f64) -> Window ! alloc {
+  let mut name: Option<String> = None;
+  if len(scope) > 0 { name = Some(move scope); }
+  return Window { id: id, scope: move name, minutes: minutes, percent: f64_round(percent) / 10.0,
+    reset: reset, label: None, kind: 0 };
+}
+
+// Slot 0 holds the count. Each window stores ID, minutes, usage, time, display type, range length and display length.
+fn write_window(inout out: [f64], count: i64, weekly: bool, scaled: f64, reset: f64, units: i64) -> () {
+  if count < 0 || count >= WINDOW_LIMIT || len(out) < 1 + WINDOW_LIMIT * 7 { return; }
+  let p: i64 = 1 + count*7;
+  out[0] = f64(count+1);
+  out[p] = if weekly { 1.0 } else { 0.0 };
+  out[p+1] = if weekly { 10080.0 } else { 300.0 };
+  out[p+2] = f64_round(scaled)/10.0;
+  out[p+3] = reset;
+  out[p+4] = 0.0;
+  out[p+5] = if units == 0 { -1.0 } else { f64(units) };
+  out[p+6] = 0.0;
+}
+
+fn scope_valid(key: str) -> bool {
+  if len(key) == 9 { return true; }
+  if len(key) < 11 || len(key) > 50 || octet(key,9) != 95 { return false; }
+  for i in 10..len(key) {
+    let c: i64 = i64(key[i]);
+    if !alpha(c) && !digit(c) { return false; }
+  }
+  return true;
+}
+
+pub fn event_windows(keys: str, rows: [f64], inout out: [f64]) -> String ! alloc {
+  let mut text: String = string_new();
+  if len(out) < 1 + WINDOW_LIMIT * 7 { return move text; }
+  out[0] = 0.0;
+  let mut start: i64 = 0;
+  let mut count: i64 = 0;
+  for i in 0..(len(rows)/2) {
+    if count < 0 || count >= WINDOW_LIMIT { break; }
+    let j: i64 = i * 2;
+    if j < 0 || j + 1 >= len(rows) { break; }
+    let end: i64 = field_end(keys,start);
+    if end < 0 || end > len(keys) { break; }
+    let key: ref str = span(keys,start,end);
+    start = end+1;
+    let used: f64 = rows[j];
+    if !(used >= 0.0 && used <= 10.0) || len(key) > 50 { continue; }
+    let weekly: bool = matches_at(key,0,"seven_day",true);
+    if !weekly && !matches_at(key,0,"five_hour",true) { continue; }
+    if !scope_valid(key) { continue; }
+    let mut units: i64 = 0;
+    if len(key) > 10 {
+      units = len(key)-10;
+      for k in 10..len(key) {
+        let c: i64 = fold(i64(key[k]));
+        if len(text) > 480 || c < 32 || c > 127 { break; }
+        text = string_push_char(move text, if k == 10 && alpha(c) { c-32 } else { c });
+      }
+    }
+    write_window(inout out,count,weekly,used*1000.0,epoch(rows[j+1]),units);
+    count = count+1;
+  }
+  return move text;
+}
+
+pub fn agy_windows(fields: str, rows: [f64], inout out: [f64]) -> String ! alloc {
+  let mut text: String = string_new();
+  if len(out) < 1 + WINDOW_LIMIT * 7 { return move text; }
+  out[0] = 0.0;
+  let mut count: i64 = 0;
+  if !fields.starts_with("SUCCESS\nusage\n") { return move text; }
+  let mut start: i64 = len("SUCCESS\nusage\n");
+  for i in 0..(len(rows)/3) {
+    if count < 0 || count >= WINDOW_LIMIT { break; }
+    let j: i64 = i * 3;
+    if j < 0 || j + 2 >= len(rows) || start < 0 || start > len(fields) { break; }
+    let width: i64 = units_end(span(fields,start,len(fields)),rows[j+2]);
+    if width < 0 || width >= len(fields)-start { break; }
+    let middle: i64 = start+width;
+    let end: i64 = field_end(fields,middle+1);
+    if end < 0 || end > len(fields) { break; }
+    let period: ref str = span(fields,middle+1,end);
+    let raw: ref str = span(fields,start,middle);
+    start = end+1;
+    let left: f64 = rows[j];
+    let weekly: bool = period == "weekly";
+    if (!weekly && period != "5h") || !(left >= 0.0 && left <= 1.0) { continue; }
+    let name: ref str = trimmed(raw);
+    if len(name) == 0 { continue; }
+    let mut units: i64 = 0;
+    let mut cut: i64 = len(name);
+    for (offset,c) in name.char_indices() {
+      if units < 0 || units > 60 { break; }
+      let next: i64 = units + (if i64(c) > 65535 { 2 } else { 1 });
+      if next > 60 { cut = i64(offset); break; }
+      units = next;
+    }
+    let scope: ref str = span(name,0,cut);
+    if len(text)+len(scope) > 1099511627776 { break; }
+    text = string_push_str(move text,scope);
+    write_window(inout out,count,weekly,(1.0-left)*1000.0,rows[j+1],units);
+    count = count+1;
+  }
+  return move text;
+}
+
+pub fn grok_period(used: f64, raw: str, end: f64) -> Option<Window> ! alloc {
+  if !(used >= 0.0 && used <= 1000.0) { return None; }
+  let start: i64 = if raw.starts_with("USAGE_PERIOD_TYPE_") { len("USAGE_PERIOD_TYPE_") } else { 0 };
+  let period: ref str = span(raw,start,len(raw));
+  let mut row: Window = window(2.0,string_new(),0.0,used*10.0,end);
+  if period == "WEEKLY" { row.minutes = 10080.0; }
+  else if period == "DAILY" { row.minutes = 1440.0; }
+  else if period == "MONTHLY" { row.kind = 1; }
+  else if len(period) == 0 { row.kind = 2; }
+  else { row.label = Some(clipped(period,40)); row.kind = 4; }
+  return Some(move row);
+}
+
+fn rolling(s: str, at: i64) -> f64 {
+  if at < 0 || at >= len(s) || !matches_at(s,at,"rolling",true) { return -1.0; }
+  let a: i64 = skip_spaces(s,at+7);
+  let b: i64 = digits_end(s,a);
+  if a <= at+7 || a >= len(s) || b <= a || b > len(s) || b > a+3 || !matches_at(s,b,"-hour",true) { return -1.0; }
+  let c: i64 = skip_spaces(s,b+5);
+  if c <= b+5 || !matches_at(s,c,"window",true) { return -1.0; }
+  return decimal(span(s,a,b));
+}
+
+struct Ratio { actual: f64, limit: f64 }
+
+fn read_ratio(s: str, at: i64) -> Option<Ratio> {
+  if at < 0 || at >= len(s) || !matches_at(s,at,"(actual/limit):",true) { return None; }
+  let a: i64 = skip_spaces(s,at+len("(actual/limit):"));
+  let b: i64 = decimal_end(s,a);
+  let slash: i64 = skip_spaces(s,b);
+  if a >= b || slash < 0 || slash >= len(s) || octet(s,slash) != 47 { return None; }
+  let c: i64 = skip_spaces(s,slash+1);
+  let d: i64 = decimal_end(s,c);
+  if c >= d { return None; }
+  return Some(Ratio { actual: decimal(span(s,a,b)), limit: decimal(span(s,c,d)) });
+}
+
+pub fn grok_text(s: str) -> Option<Window> ! alloc {
+  let mut hours: f64 = -1.0;
+  let mut actual: f64 = -1.0;
+  let mut limit: f64 = -1.0;
+  for i in 0..len(s) {
+    if hours < 0.0 && fold(i64(s[i])) == 114 { hours = rolling(s,i); }
+    if limit < 0.0 && s[i] == 40 {
+      let Some(pair) = read_ratio(s,i) else { continue; };
+      actual = pair.actual;
+      limit = pair.limit;
+    }
+    if hours >= 0.0 && limit >= 0.0 { break; }
+  }
+  if hours <= 0.0 || limit <= 0.0 || actual < 0.0 || !f64_is_finite(actual) { return None; }
+  return Some(window(3.0, string_new(), hours*60.0, actual/limit*1000.0, 0.0/0.0));
+}
+
+fn word(s: str, name: str) -> bool {
+  return len(s) == len(name) && matches_at(s,0,name,true);
+}
+
+fn month_number(s: str) -> i64 {
+  if word(s,"jan") || word(s,"january") { return 0; }
+  if word(s,"feb") || word(s,"february") { return 1; }
+  if word(s,"mar") || word(s,"march") { return 2; }
+  if word(s,"apr") || word(s,"april") { return 3; }
+  if word(s,"may") { return 4; }
+  if word(s,"jun") || word(s,"june") { return 5; }
+  if word(s,"jul") || word(s,"july") { return 6; }
+  if word(s,"aug") || word(s,"august") { return 7; }
+  if word(s,"sep") || word(s,"september") || word(s,"sept") { return 8; }
+  if word(s,"oct") || word(s,"october") { return 9; }
+  if word(s,"nov") || word(s,"november") { return 10; }
+  if word(s,"dec") || word(s,"december") { return 11; }
+  return -1;
+}
+
+fn small_int(s: str, start: i64, end: i64) -> i64 {
+  if start < 0 || end <= start || end > len(s) || end > start+4 { return -1; }
+  let mut n: i64 = 0;
+  for i in start..end {
+    if n < 0 || n > 999 || !digit(i64(s[i])) { return -1; }
+    n = n*10 + (i64(s[i])-48);
+  }
+  return n;
+}
+
+fn after_comma(s: str, p: i64) -> i64 {
+  if p >= 0 && p < len(s) && s[p] == 44 { return p+1; }
+  return p;
+}
+
+fn ordinal(s: str, p: i64) -> i64 {
+  if p >= 0 && p < len(s) && (matches_at(s,p,"st",true) || matches_at(s,p,"nd",true)
+    || matches_at(s,p,"rd",true) || matches_at(s,p,"th",true)) { return p+2; }
+  return p;
+}
+
+pub struct Clock {
+  zone: String, year: i64, month: i64, day: i64, hour: i64, minute: i64,
+  mode: i64, phase: i64, target: f64, at: f64, steps: i64, rolled: bool
+}
+
+fn date_prefix(s: str, start: i64, inout clock: Clock) -> i64 {
+  if start < 0 || start >= len(s) { return -1; }
+  if digit(i64(s[start])) { return start; }
+  let mut p: i64 = start;
+  for i in start..len(s) {
+    if !alpha(i64(s[i])) { break; }
+    p = i+1;
+  }
+  let month: i64 = month_number(span(s,start,p));
+  if month < 0 || p < 0 || p >= len(s) { return -1; }
+  if s[p] == 46 { p = p+1; }
+  let a: i64 = skip_spaces(s,p);
+  if a <= p || a >= len(s) { return -1; }
+  let mut b: i64 = digits_end(s,a);
+  if b > a+2 && (b == a+5 || b == a+6) { b = b-4; }
+  if b <= a || b > a+2 { return -1; }
+  let day: i64 = small_int(s,a,b);
+  if day < 1 || day > 31 { return -1; }
+  clock.month = month;
+  clock.day = day;
+  clock.mode = 1;
+  let mut sep: i64 = after_comma(s,ordinal(s,b));
+  let year: i64 = skip_spaces(s,sep);
+  let stop: i64 = digits_end(s,year);
+  if year >= 0 && year < len(s) && stop == year+4 {
+    clock.year = small_int(s,year,stop);
+    clock.mode = 2;
+    sep = after_comma(s,stop);
+  }
+  let time: i64 = skip_spaces(s,sep);
+  if time <= sep || time >= len(s) || time < 0 { return -1; }
+  if matches_at(s,time,"at",true) {
+    let next: i64 = skip_spaces(s,time+2);
+    if next <= time+2 { return -1; }
+    return next;
+  }
+  return time;
+}
+
+fn time_suffix(s: str, start: i64, inout clock: Clock) -> i64 {
+  if start < 0 || start >= len(s) { return -1; }
+  let end: i64 = digits_end(s,start);
+  if end <= start || end > start+2 || end > len(s) { return -1; }
+  let mut hour: i64 = small_int(s,start,end);
+  if hour < 0 || hour > 23 { return -1; }
+  let mut p: i64 = end;
+  if octet(s,end) == 58 {
+    let minute: i64 = small_int(s,end+1,end+3);
+    if minute < 0 || minute > 59 { return -1; }
+    clock.minute = minute;
+    p = end+3;
+  }
+  p = skip_spaces(s,p);
+  let pm: bool = matches_at(s,p,"pm",true);
+  if pm || matches_at(s,p,"am",true) {
+    if hour < 1 || hour > 12 || p < 0 || p >= len(s) { return -1; }
+    if hour == 12 { hour = 0; }
+    if pm { hour = hour+12; }
+    p = skip_spaces(s,p+2);
+  }
+  clock.hour = hour;
+  return p;
+}
+
+fn reset_start(s: str) -> i64 {
+  if !matches_at(s,0,"reset",true) { return 0; }
+  let p: i64 = if fold(octet(s,5)) == 115 { 6 } else { 5 };
+  let start: i64 = skip_spaces(s,p);
+  if start == p { return -1; }
+  return start;
+}
+
+// Modes are 0 today, 1 this year, 2 explicit year. Phases are 0 done, 1 local date, 2 build UTC, 3 read wall clock.
+pub fn reset_clock(raw: str, now: f64) -> Clock ! alloc {
+  let mut clock: Clock = Clock { zone: string_new(), year: 0, month: 0, day: 0, hour: 0, minute: 0,
+    mode: 0, phase: 0, target: 0.0, at: 0.0/0.0, steps: 0, rolled: false };
+  let s: ref str = trimmed(raw);
+  let start: i64 = date_prefix(s,reset_start(s),inout clock);
+  let p: i64 = time_suffix(s,start,inout clock);
+  if p < 0 || p > len(s) { return move clock; }
+  if p < len(s) {
+    if s[p] != 40 || p+2 >= len(s) || octet(s,len(s)-1) != 41 { return move clock; }
+    for i in (p+1)..(len(s)-1) {
+      if octet(s,i) == 41 { return move clock; }
+    }
+    clock.zone = string_from(trimmed(span(s,p+1,len(s)-1)));
+  }
+  clock.phase = if clock.mode == 2 { 2 } else { 1 };
+  clock.at = now;
+  return move clock;
+}
+
+pub fn clock_response(inout clock: Clock, now: f64, values: [f64]) -> () {
+  if len(values) == 0 || !f64_is_finite(values[0]) {
+    clock.at = 0.0/0.0;
+    clock.phase = 0;
+    return;
+  }
+  if clock.phase == 1 {
+    if len(values) < 4 || !(values[1] >= 0.0 && values[1] <= 1000000.0 && values[2] >= 0.0 && values[2] <= 11.0 && values[3] >= 1.0 && values[3] <= 31.0) {
+      clock.at = 0.0/0.0;
+      clock.phase = 0;
+      return;
+    }
+    clock.year = i64(values[1]);
+    if clock.mode == 0 {
+      clock.month = i64(values[2]);
+      clock.day = i64(values[3]);
+    }
+    clock.phase = 2;
+    return;
+  }
+  if clock.phase == 2 {
+    clock.target = values[0];
+    clock.at = values[0];
+    clock.steps = 0;
+    clock.phase = 3;
+    return;
+  }
+  if values[0] != clock.target {
+    clock.at = clock.at + (clock.target - values[0]);
+    if clock.steps >= 0 && clock.steps < 2 {
+      clock.steps = clock.steps+1;
+      return;
+    }
+  }
+  clock.phase = 0;
+  if clock.rolled { return; }
+  if clock.mode == 0 && clock.at < now && clock.day > 0 && clock.day <= 31 {
+    clock.day = clock.day+1;
+  } else if clock.mode == 1 && clock.at < now - 172800000.0 && clock.year >= 0 && clock.year < 1000000 {
+    clock.year = clock.year+1;
+  } else { return; }
+  clock.rolled = true;
+  clock.phase = 2;
+}
+
+pub struct UsageBatch {
+  next: i64, start: i64, end: i64, at: f64
+}
+
+pub fn begin_usage() -> UsageBatch {
+  return UsageBatch { next: 0, start: -1, end: -1, at: 0.0/0.0 };
+}
+
+// Pause only for rows requiring the time zone library. Reuse parsed values for identical reset text.
+pub fn usage_clock(inout batch: UsageBatch, text: str, count: i64, now: f64, inout out: [f64]) -> Option<Clock> ! alloc {
+  let first: i64 = batch.next;
+  if first < 0 || first > count || count > WINDOW_LIMIT || len(out) < 1 + 10 * count { return None; }
+  if first > 0 && 10 * first - 6 < len(out) { out[10 * first - 6] = batch.at; }
+  for i in first..count {
+    let p: i64 = 1 + 10 * i;
+    if p < 1 || p+9 >= len(out) { break; }
+    let a: f64 = out[p+8];
+    let b: f64 = out[p+9];
+    if !(a >= 0.0 && a < b && b <= f64(len(text))) { continue; }
+    let value: ref str = span(text,i64(a),i64(b));
+    if value != span(text,batch.start,batch.end) {
+      batch.start = i64(a);
+      batch.end = i64(b);
+      batch.next = i+1;
+      let clock: Clock = reset_clock(value,now);
+      if clock.phase != 0 {
+        if len(out) > 1 + WINDOW_LIMIT * 10 { out[1 + WINDOW_LIMIT * 10] = 1.0; }
+        return Some(move clock);
+      }
+      batch.at = clock.at;
+    }
+    out[p+3] = batch.at;
+  }
+  return None;
+}

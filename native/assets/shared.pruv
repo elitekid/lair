@@ -1,0 +1,67 @@
+struct Vint { value: i64, next: i64 }
+
+fn digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+
+fn good_hash(s: str) -> bool {
+  if len(s) != 64 { return false; }
+  for i in 0..len(s) {
+    if !digit(s[i]) && (s[i] < 97 || s[i] > 102) { return false; }
+  }
+  return true;
+}
+
+fn path_part(s: str, a: i64, b: i64) -> bool
+  requires 0 <= a && a <= b && b <= len(s)
+{
+  return b > a && !(b-a == 1 && s[a] == 46)
+    && !(b-a == 2 && s[a] == 46 && s[a+1] == 46);
+}
+
+fn part_at(text: str, at: i64, part: str) -> bool {
+  if at < 0 || at > len(text) || len(part) > len(text)-at { return false; }
+  for i in 0..len(part) {
+    if text[at+i] != part[i] { return false; }
+  }
+  return true;
+}
+
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
+
+pub trusted rust type Stop = "::pruv_fs::Cancel";
+trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
+
+pub trusted rust type Sha = "::pruv_crypto::Sha256";
+trusted rust fn sha256_begin() -> Sha ensures true = "::pruv_crypto::sha256_begin";
+trusted rust fn sha256_update(inout h: Sha, bytes: [u8]) -> () ensures true = "::pruv_crypto::sha256_update";
+trusted rust fn sha256_finish(take h: Sha) -> [u8] ! alloc
+  ensures len(result) == 32 = "::pruv_crypto::sha256_finish";
+
+fn digest_hex(take h: Sha) -> String ! alloc {
+  let bytes: [u8] = sha256_finish(move h);
+  return hex_text(bytes);
+}
+
+fn hex_digit(v: i64) -> i64
+  requires 0 <= v && v < 16
+  ensures 48 <= result && result <= 102
+{
+  return if v < 10 { 48+v } else { 87+v };
+}
+
+fn hex_text(bytes: [u8]) -> String ! alloc
+  requires len(bytes) >= 32
+{
+  let mut text: String = string_with_capacity(64);
+  for i in 0..32
+    invariant len(text) <= i*2
+  {
+    let b: i64 = bytes[i];
+    text = string_push_char(move text,hex_digit(b/16));
+    text = string_push_char(move text,hex_digit(b%16));
+  }
+  return move text;
+}

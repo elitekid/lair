@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob: mediastream:">
+<title>Lair recording</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1f1f21; user-select: none; font: 13px/1.4 system-ui, sans-serif; color: #fff; }
+  #bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 0 10px 0 14px; }
+  #dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #ff3b30; animation: blink 1.2s ease-in-out infinite; }
+  body.preparing #dot { background: #8e8e93; animation: none; }
+  #time { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #clock { font-size: 17px; font-weight: 600; }
+  #max { font-size: 11px; opacity: 0.6; }
+  #note { display: none; flex: 1 1 100%; font-size: 12px; line-height: 1.4; }
+  body.failed #bar { flex-wrap: wrap; align-content: center; justify-content: flex-end; padding: 8px 10px; }
+  body.failed #dot, body.failed #time { display: none; }
+  body.failed #note { display: block; }
+  button { flex: none; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: #3a3a3c; color: #fff; font: inherit; cursor: pointer; }
+  button:hover { background: #48484a; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #stop { background: #ff3b30; }
+  #stop:hover { background: #ff574d; }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+</style>
+</head>
+<body class="preparing">
+<div id="bar">
+  <span id="dot"></span>
+  <span id="time"><span id="clock"></span><span id="max"></span></span>
+  <span id="note"></span>
+  <button id="stop" type="button" disabled></button>
+  <button id="cancel" type="button"></button>
+</div>
+<script src="record-bar.js"></script>
+</body>
+</html>

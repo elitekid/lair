@@ -1,0 +1,119 @@
+{
+  "inspection": {
+    "sessions": 1,
+    "folders": 0,
+    "missingAttachments": 0,
+    "userVersion": 68
+  },
+  "before": {
+    "notes": [
+      {
+        "id": "<id-2>",
+        "title": "바뀐 본문",
+        "body": "바뀐 본문",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 2
+      }
+    ]
+  },
+  "selected": true,
+  "applied": {
+    "ok": true,
+    "outcome": "restored",
+    "key": "wireRecords.restore.result.restored",
+    "sameId": true
+  },
+  "pending": false,
+  "view": {
+    "session": {
+      "id": "<id-1>",
+      "title": "백업 제목",
+      "projectPath": "<root>/work/proj",
+      "engine": "codex",
+      "model": "char-model",
+      "createdAt": "<t>",
+      "updatedAt": "<t>",
+      "seenAt": "<t>",
+      "instructionLanguage": "en",
+      "customTitle": true,
+      "turns": [],
+      "policyProjectId": "<id-3>",
+      "effectiveAutoCompactTokens": 150000
+    },
+    "sessions": [
+      {
+        "id": "<id-1>",
+        "title": "백업 제목",
+        "pinned": false,
+        "projectPath": "<root>/work/proj",
+        "engine": "codex",
+        "model": "char-model",
+        "createdAt": "<t>",
+        "updatedAt": "<t>",
+        "status": "idle",
+        "approval": "full",
+        "effectiveAutoCompactTokens": 150000
+      }
+    ],
+    "folders": [],
+    "projects": [
+      {
+        "id": "<id-3>",
+        "name": "proj",
+        "path": "<root>/work/proj",
+        "createdAt": "<t>"
+      }
+    ],
+    "sessionsComplete": true
+  },
+  "rows": {
+    "sessions": [
+      {
+        "id": "<id-1>",
+        "record": {
+          "id": "<id-1>",
+          "title": "백업 제목",
+          "projectPath": "<root>/work/proj",
+          "engine": "codex",
+          "model": "char-model",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "seenAt": "<t>",
+          "instructionLanguage": "en",
+          "customTitle": true
+        }
+      }
+    ],
+    "notes": [
+      {
+        "id": "<id-2>",
+        "title": "백업 시점",
+        "body": "백업 시점",
+        "created_at": "<t>",
+        "updated_at": "<t>",
+        "revision": 1
+      }
+    ]
+  },
+  "steps": [
+    {
+      "step": "restored-note",
+      "request": {
+        "kind": "note-read",
+        "id": "<id-2>"
+      },
+      "response": {
+        "value": {
+          "id": "<id-2>",
+          "title": "백업 시점",
+          "body": "백업 시점",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 5
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "initial": [
+    "checkpoints",
+    "lair.sqlite",
+    "no-folder-chats",
+    "outcomes",
+    "terminal-events",
+    "transfer"
+  ],
+  "first": {
+    "fatal": "백엔드 기동 실패: file is not a database",
+    "files": [
+      "checkpoints",
+      "lair.sqlite",
+      "no-folder-chats",
+      "outcomes",
+      "terminal-events",
+      "transfer"
+    ]
+  },
+  "reopened": {
+    "fatal": "백엔드 기동 실패: file is not a database",
+    "files": [
+      "checkpoints",
+      "lair.sqlite",
+      "no-folder-chats",
+      "outcomes",
+      "terminal-events",
+      "transfer"
+    ]
+  }
+}

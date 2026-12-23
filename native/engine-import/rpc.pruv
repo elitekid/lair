@@ -1,0 +1,607 @@
+pub struct Call {
+  method: String, params: String, error: String, notify: bool,
+  thread_key: String, folder_key: String, list: bool, cursor: bool, receive: String
+}
+
+fn call(method: str, params: str, receive: str) -> Call ! alloc {
+  return Call { method: string_from(method), params: string_from(params), error: string_new(),
+    notify: false, thread_key: string_new(), folder_key: string_new(), list: false, cursor: false,
+    receive: string_from(receive) };
+}
+
+pub fn launch(engine: str) -> String ! alloc {
+  if engine == "grok" {
+    return string_from("{\"args\":[\"agent\",\"--no-leader\",\"stdio\"],\"homeKey\":\"GROK_HOME\",\"jsonrpc\":true,\"detached\":true}");
+  }
+  if engine == "opencode" { return string_from("{\"args\":[\"--pure\",\"export\"],\"detached\":true}"); }
+  return string_from("{\"args\":[\"app-server\",\"--stdio\"],\"jsonrpc\":false,\"detached\":false}");
+}
+
+// Codex uses the same handshake for a folder, a full scan and a read.
+// Scans stream each page. Folder listings stop when the display limit is met.
+pub fn next(mode: str, last: str, windows: bool, can_load: bool, more: bool, full: bool, empty: bool, advance: bool) -> Call ! alloc {
+  let mut done: Call = call("", "{}", "");
+  if mode == "grok" {
+    if len(last)==0 {
+      return call("initialize","{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"lair\",\"title\":\"Lair\",\"version\":\"0.1.0\"}}","capabilities");
+    }
+    if last == "initialize" {
+      if !can_load {
+        done.error = string_from("grok-load-failed");
+        return move done;
+      }
+      let mut load: Call = call("session/load","{\"mcpServers\":[]}","");
+      load.thread_key = string_from("sessionId");
+      load.folder_key = string_from("cwd");
+      return move load;
+    }
+    return move done;
+  }
+  if len(last)==0 {
+    return call("initialize","{\"clientInfo\":{\"name\":\"lair\",\"title\":\"Lair\",\"version\":\"0.0.1\"},\"capabilities\":{\"experimentalApi\":true,\"requestAttestation\":false}}","");
+  }
+  if last == "initialize" {
+    let mut notify: Call = call("initialized","{}","");
+    notify.notify = true;
+    return move notify;
+  }
+  let first: bool = last == "initialized";
+  if mode == "list" || mode == "scan" {
+    if !first && (empty || !advance || (mode == "list" && (!windows || full))) { return move done; }
+    let mut page: Call = call("thread/list","{\"sortKey\":\"updated_at\",\"useStateDbOnly\":true,\"sourceKinds\":[\"cli\",\"vscode\",\"exec\",\"appServer\"]}","list");
+    page.list = true;
+    if mode == "scan" { page.receive = string_from("scan"); }
+    else if !windows { page.folder_key = string_from("cwd"); }
+    page.cursor = !first;
+    return move page;
+  }
+  if mode == "read" {
+    if first {
+      let mut head: Call = call("thread/read","{\"includeTurns\":false}","head");
+      head.thread_key = string_from("threadId");
+      return move head;
+    }
+    if more {
+      let mut page: Call = call("thread/turns/list","{\"limit\":20,\"sortDirection\":\"desc\",\"itemsView\":\"summary\"}","turns");
+      page.thread_key = string_from("threadId");
+      page.cursor = true;
+      return move page;
+    }
+  }
+  return move done;
+}
+
+pub fn rejected(receive: str, failed: bool) -> String ! alloc {
+  if receive == "list" || receive == "scan" { return string_from("codex-unsupported"); }
+  if receive == "head" && failed { return string_from("failure"); }
+  if receive == "head" || receive == "turns" { return string_from("parse"); }
+  return string_from("throw");
+}
+
+pub struct Delivery { action: String, payload: String }
+pub fn incoming(method: bool, has_id: bool, numeric: bool, error: bool, message: str, has_message: bool) -> Delivery ! alloc {
+  if method && has_id {
+    return Delivery { action: string_from("reply"), payload: string_from("{\"code\":-32601,\"message\":\"not handled\"}") };
+  }
+  if method || !numeric {
+    return Delivery { action: string_new(), payload: string_new() };
+  }
+  if error {
+    let mut detail: String = string_from("rejected");
+    if has_message { detail = crate::data::short(message,300); }
+    return Delivery { action: string_from("reject"), payload: move detail };
+  }
+  return Delivery { action: string_from("resolve"), payload: string_new() };
+}
+
+
+const INLINE_BYTES: i64 = 128 * 1024;
+
+pub struct ScanRow {
+  id: String, cwd: String, ephemeral: bool, updated_at: String, numeric_time: Option<f64>,
+  originator: String, source: Option<String>, source_other: Option<bool>
+}
+
+pub struct Dialogue {
+  held: Step, tail: [u8], units: i64, worker: bool, closing: bool, more: bool,
+  mode: String, jsonrpc: bool, folder: String, key: String, thread: String,
+  limit: i64, windows: bool, max_line: i64, rest: [u8], closed: bool,
+  serial: i64, pending: Call, cursor: String, can_load: bool, empty: bool,
+  advance: bool, count: i64, list: Vec<crate::catalog::Listing>,
+  head: crate::exports::CodexHead, acc: crate::exports::CodexAcc
+}
+
+pub struct Step {
+  write: [u8], done: bool, error: String, detail: String, rpc: bool,
+  rpc_code: Option<i64>, has_history: bool, history: crate::data::Record,
+  has_list: bool, list: Vec<crate::catalog::Listing>, has_rows: bool, rows: Vec<ScanRow>, heavy: bool
+}
+
+fn empty_bytes() -> [u8] ! alloc ensures len(result)==0 {
+  let b: [u8] = alloc(0,0);
+  return move b;
+}
+
+fn blank() -> Step ! alloc {
+  return Step { write: empty_bytes(), done: false, error: string_new(), detail: string_new(),
+    rpc: false, rpc_code: None::<i64>, has_history: false, history: crate::data::fail(""),
+    has_list: false, list: vec_new::<crate::catalog::Listing>(), has_rows: false, rows: vec_new::<ScanRow>(), heavy: false };
+}
+
+pub fn create(mode: str, jsonrpc: bool, folder: str, thread: str, limit: i64, windows: bool, lim: crate::Limits) -> Dialogue ! alloc
+  requires crate::limits::ok(lim)
+  ensures crate::exports::acc_ok(result.acc)
+{
+  return Dialogue { held: blank(), tail: empty_bytes(), units: -1, worker: false, closing: false, more: true,
+    mode: string_from(mode), jsonrpc: jsonrpc, folder: string_from(folder),
+    key: crate::files::folder_key(folder,windows), thread: string_from(thread), limit: limit, windows: windows,
+    max_line: lim.window, rest: empty_bytes(), closed: false, serial: 0, pending: call("","{}",""),
+    cursor: string_new(), can_load: false, empty: false, advance: false, count: 0,
+    list: vec_new::<crate::catalog::Listing>(), head: crate::exports::codex_missing(""),
+    acc: crate::exports::codex_acc(lim) };
+}
+
+fn fail(inout out: Step, code: str, detail: str) -> () ! alloc {
+  out.done = true;
+  out.error = string_from(code);
+  out.detail = string_from(detail);
+}
+
+fn put(inout dst: [u8], s: str) -> () ! alloc {
+  if len(dst)+len(s) <= 1099511627776 { arr_append(inout dst,str_bytes(s),0,len(s)); }
+}
+
+fn quoted(inout dst: [u8], s: str) -> () ! alloc {
+  if len(dst)+6*len(s)+2 > 1099511627776 { return; }
+  let hex: ref [u8] = str_bytes("0123456789abcdef");
+  let initial: i64 = len(dst);
+  arr_push(inout dst,34);
+  for i in 0..len(s)
+    invariant len(dst) <= initial+1+6*i
+  {
+    let c: i64 = s[i];
+    if c < 32 {
+      arr_append(inout dst,"\\u00",0,4);
+      arr_push(inout dst,hex[c/16]);
+      arr_push(inout dst,hex[c%16]);
+    } else {
+      if c == 34 || c == 92 { arr_push(inout dst,92); }
+      arr_push(inout dst,c);
+    }
+  }
+  arr_push(inout dst,34);
+}
+
+fn prefix(inout dst: [u8], jsonrpc: bool) -> () ! alloc {
+  if jsonrpc { put(inout dst,"{\"jsonrpc\":\"2.0\","); }
+  else { put(inout dst,"{"); }
+}
+
+fn number(inout dst: [u8], n: i64) -> () ! alloc {
+  let value: String = string_push_int(string_new(),n);
+  put(inout dst,value);
+}
+
+fn open_params(inout dst: [u8], params: str) -> () ! alloc {
+  if len(params)>0 && len(params)+len(dst)<=1099511627776 {
+    arr_append(inout dst,str_bytes(params),0,len(params)-1);
+  }
+}
+
+fn request(s: Dialogue, c: Call, inout dst: [u8]) -> () ! alloc {
+  prefix(inout dst,s.jsonrpc);
+  if !c.notify {
+    put(inout dst,"\"id\":");
+    number(inout dst,s.serial);
+    put(inout dst,",");
+  }
+  put(inout dst,"\"method\":");
+  quoted(inout dst,c.method);
+  put(inout dst,",\"params\":");
+  open_params(inout dst,c.params);
+  let mut comma: bool = len(c.params)>2;
+  if c.list {
+    if comma { put(inout dst,","); }
+    comma = true;
+    put(inout dst,"\"limit\":");
+    number(inout dst,s.limit);
+  }
+  if len(c.thread_key)>0 {
+    if comma { put(inout dst,","); }
+    comma = true;
+    quoted(inout dst,c.thread_key);
+    put(inout dst,":");
+    quoted(inout dst,s.thread);
+  }
+  if len(c.folder_key)>0 {
+    if comma { put(inout dst,","); }
+    comma = true;
+    quoted(inout dst,c.folder_key);
+    put(inout dst,":");
+    if c.list { put(inout dst,"["); }
+    quoted(inout dst,s.folder);
+    if c.list { put(inout dst,"]"); }
+  }
+  if c.cursor && len(s.cursor)>0 {
+    if comma { put(inout dst,","); }
+    put(inout dst,"\"cursor\":");
+    quoted(inout dst,s.cursor);
+  }
+  put(inout dst,"}}\n");
+}
+
+fn schedule(inout s: Dialogue, inout out: Step) -> () ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  // Only initialized is a notification. Its successor shares the same write.
+  for i in 0..2
+    invariant crate::exports::acc_ok(s.acc)
+  {
+    let c: Call = next(s.mode,s.pending.method,s.windows,s.can_load,s.more,s.count>=s.limit,s.empty,s.advance);
+    if len(c.error)>0 { fail(inout out,c.error,"no loadSession"); return; }
+    if len(c.method)==0 {
+      out.done = true;
+      if s.mode == "list" {
+        let items: Vec<crate::catalog::Listing> = replace(inout s.list,vec_new::<crate::catalog::Listing>());
+        out.has_list = true;
+        out.list = move items;
+      } else if s.mode == "read" {
+        if !s.worker && s.acc.bytes >= INLINE_BYTES {
+          s.closing = true;
+          out.done = false;
+          out.heavy = true;
+          return;
+        }
+        let a: crate::exports::CodexAcc = replace(inout s.acc,crate::exports::codex_acc(crate::limits::least()));
+        let h: crate::exports::CodexHead = replace(inout s.head,crate::exports::codex_missing(""));
+        let r: crate::data::Record = crate::exports::codex_close(move a,move h);
+        if len(r.error)>0 { fail(inout out,r.error,""); }
+        else { out.has_history = true; out.history = move r; }
+      }
+      return;
+    }
+    if !c.notify {
+      if s.serial >= 9007199254740991 { fail(inout out,"read-failed","id overflow"); return; }
+      s.serial = s.serial+1;
+    }
+    request(s,c,inout out.write);
+    s.pending = move c;
+    if !s.pending.notify { return; }
+  }
+}
+
+fn matches_folder(s: Dialogue, d: crate::json::JsonDocument, node: i64) -> bool ! alloc
+  requires crate::json::doc_members(d)
+{
+  let id: i64 = crate::data::field(d,node,"cwd");
+  if crate::data::kind(d,id)!=4 { return false; }
+  let path: String = crate::data::text(d,id);
+  return string_eq(crate::files::folder_key(path,s.windows),s.key);
+}
+
+fn head(s: Dialogue, d: crate::json::JsonDocument, node: i64) -> crate::exports::CodexHead ! alloc
+  requires crate::json::doc_members(d)
+{
+  let meta: i64 = crate::data::field(d,node,"thread");
+  if !crate::data::valid(s.thread) || !matches_folder(s,d,meta) ||
+      crate::data::kind(d,crate::data::field(d,meta,"rpcError"))==6 {
+    return crate::exports::codex_missing("not-found");
+  }
+  let model: i64 = crate::data::field(d,meta,"model");
+  let mut id: String = crate::data::text(d,model);
+  if crate::data::kind(d,model)==6 { id = crate::data::get(d,model,"id"); }
+  let name: String = crate::data::get(d,meta,"name");
+  return crate::exports::codex_fields(name,id);
+}
+
+// Same projection as catalog::codex_list, applied directly to the response.
+fn listing(d: crate::json::JsonDocument, at: i64, id: str) -> crate::catalog::Listing ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_strings(d)
+{
+  let mut name: String = crate::data::get(d,at,"name");
+  if crate::text::is_blank(name) { name = crate::data::get(d,at,"preview"); }
+  let mut origin: String = string_new();
+  let o: i64 = crate::data::field(d,at,"originator");
+  if crate::data::kind(d,o)==4 {
+    let value: String = crate::data::text(d,o);
+    if value.starts_with("lair") { origin = string_from("lair"); }
+    else { origin = string_from("other"); }
+  }
+  return crate::catalog::Listing { thread: string_from(id), title: crate::data::line(name),
+    updated: crate::data::iso(d,crate::data::field(d,at,"updatedAt")), path: crate::data::get(d,at,"path"),
+    entry: string_new(), origin: move origin, size: -1, messages: -1, open: false };
+}
+
+fn scan_row(d: crate::json::JsonDocument, at: i64) -> ScanRow ! alloc
+  requires crate::json::doc_members(d)
+{
+  let src: i64 = crate::data::field(d,at,"source");
+  let mut source: Option<String> = None::<String>;
+  let mut other: Option<bool> = None::<bool>;
+  // The scan treats all present non-string sources (including null) as automated.
+  if crate::data::kind(d,src)==4 { source = Some(crate::data::text(d,src)); }
+  else if src>=0 { other = Some(true); }
+  let time: i64 = crate::data::field(d,at,"updatedAt");
+  let mut numeric: Option<f64> = None::<f64>;
+  if crate::data::kind(d,time)==3 {
+    let span: crate::access::Span = crate::access::raw_span(d,time);
+    if span.status==0 {
+      let bytes: ref [u8] = subview(d.source,span.start,span.end);
+      if utf8_valid(bytes) {
+        let raw: ref str = subview(d.source,span.start,span.end);
+        numeric = str_parse_f64(raw);
+      }
+    }
+  }
+  return ScanRow { id: crate::data::get(d,at,"id"), cwd: crate::data::get(d,at,"cwd"),
+    ephemeral: crate::data::flag(d,at,"ephemeral"), updated_at: crate::data::text(d,time),
+    numeric_time: numeric, originator: crate::data::get(d,at,"originator"),
+    source: move source, source_other: other };
+}
+
+fn rows(inout s: Dialogue, d: crate::json::JsonDocument, node: i64, inout out: Step) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_strings(d)
+  ensures crate::exports::acc_ok(s.acc)
+  requires crate::exports::acc_ok(s.acc)
+{
+  let mut data: i64 = crate::data::field(d,node,"data");
+  if crate::data::kind(d,data)!=5 { data = crate::data::field(d,node,"threads"); }
+  let mut at: i64 = crate::data::first(d,data);
+  s.empty = at < 0;
+  if s.mode == "scan" {
+    let mut page: Vec<ScanRow> = replace(inout out.rows,vec_new::<ScanRow>());
+    while at >= 0
+      invariant -1 <= at && at < len(d.tape)
+      decreases if at < 0 { 0 } else { len(d.tape)-at }
+    {
+      if len(page)<1099511627776 {
+        page = vec_push::<ScanRow>(move page,scan_row(d,at));
+      }
+      at = crate::data::next(d,at);
+    }
+    out.has_rows = true;
+    out.rows = move page;
+    return;
+  }
+  while at >= 0 && s.count < s.limit && s.count < 50
+    invariant -1 <= at && at < len(d.tape)
+    invariant crate::exports::acc_ok(s.acc)
+    decreases if at < 0 { 0 } else { len(d.tape)-at }
+  {
+    if len(s.pending.folder_key)>0 || matches_folder(s,d,at) {
+      s.count = s.count+1;
+      let id: String = crate::data::get(d,at,"id");
+      if crate::data::valid(id) && len(s.list)<50 {
+        let items: Vec<crate::catalog::Listing> = replace(inout s.list,vec_new::<crate::catalog::Listing>());
+        s.list = vec_push::<crate::catalog::Listing>(move items,listing(d,at,id));
+      }
+    }
+    at = crate::data::next(d,at);
+  }
+}
+
+fn phrase(s: str, part: str) -> bool {
+  if len(part)>len(s) { return false; }
+  for i in 0..len(s)-len(part)+1 {
+    let mut same: bool = true;
+    for j in 0..len(part) {
+      let mut c: i64 = s[i+j];
+      if c>=65 && c<=90 { c = c+32; }
+      if c!=part[j] { same = false; break; }
+    }
+    if same { return true; }
+  }
+  return false;
+}
+
+fn rejection(receive: str, code: i64, detail: str) -> String ! alloc {
+  let action: String = rejected(receive,false);
+  if action=="throw" { return string_from("rpc"); }
+  if action!="parse" { return move action; }
+  if receive=="head" { return string_from("not-found"); }
+  if code == -32601 { return string_from("codex-unsupported"); }
+  if phrase(detail,"not found") || phrase(detail,"no rollout") || phrase(detail,"unknown thread") {
+    return string_from("not-found");
+  }
+  return string_from("read-failed");
+}
+
+fn message(inout s: Dialogue, d: crate::json::JsonDocument, inout out: Step) -> () ! alloc
+  requires crate::json::doc_members(d) && crate::json::doc_strings(d)
+  requires crate::json::doc_parents(d) && crate::json::doc_ordered(d) && d.tape[4] == -1
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  let id: i64 = crate::data::field(d,0,"id");
+  let method: bool = crate::data::kind(d,crate::data::field(d,0,"method"))==4;
+  let err: i64 = crate::data::field(d,0,"error");
+  let msg: i64 = crate::data::field(d,err,"message");
+  let detail: String = crate::data::text(d,msg);
+  let delivery: Delivery = incoming(method,id>=0,crate::data::kind(d,id)==3,
+    crate::data::kind(d,err)==6,detail,crate::data::kind(d,msg)==4);
+  if delivery.action=="reply" {
+    let span: crate::access::Span = crate::access::raw_span(d,id);
+    if span.status!=0 { return; }
+    prefix(inout out.write,s.jsonrpc);
+    put(inout out.write,"\"id\":");
+    if len(out.write)+span.end-span.start<=1099511627776 {
+      arr_append(inout out.write,d.source,span.start,span.end-span.start);
+    }
+    put(inout out.write,",\"error\":");
+    put(inout out.write,delivery.payload);
+    put(inout out.write,"}\n");
+    return;
+  }
+  if len(delivery.action)==0 || crate::data::num(d,id,-1)!=s.serial { return; }
+  if delivery.action=="reject" {
+    let code: crate::access::Number = crate::access::number(d,crate::data::field(d,err,"code"));
+    if code.has_integer { out.rpc_code = Some(code.integer); }
+    out.rpc = true;
+    let failure: String = rejection(s.pending.receive,code.integer,delivery.payload);
+    fail(inout out,failure,delivery.payload);
+    return;
+  }
+  let node: i64 = crate::data::field(d,0,"result");
+  if s.pending.receive=="capabilities" {
+    s.can_load = crate::data::flag(d,crate::data::field(d,node,"agentCapabilities"),"loadSession");
+  } else if s.pending.receive=="head" {
+    let h: crate::exports::CodexHead = head(s,d,node);
+    if len(h.failure)>0 { fail(inout out,h.failure,""); return; }
+    s.head = move h;
+  } else if s.pending.list || s.pending.receive=="turns" {
+    let cursor: String = crate::data::get(d,node,"nextCursor");
+    s.advance = len(cursor)>0 && !string_eq(cursor,s.cursor);
+    s.cursor = move cursor;
+    if s.pending.list { rows(inout s,d,node,inout out); }
+    else if !s.acc.stopped {
+      let data: i64 = crate::data::field(d,node,"data");
+      let more: bool = crate::exports::codex_step(inout s.acc,d,node);
+      s.more = more && s.advance && crate::data::first(d,data)>=0;
+    }
+  }
+  schedule(inout s,inout out);
+}
+
+fn line(inout s: Dialogue, b: [u8], inout out: Step) -> () ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  let begin: i64 = crate::text::skip_ws(b,0);
+  let mut end: i64 = len(b);
+  while end>begin
+    invariant begin<=end && end<=len(b)
+    decreases end-begin
+  {
+    if crate::text::is_blank_bytes(subview(b,end-1,end)) { end = end-1; }
+    else if b[end-1]<128 { break; }
+    else if end-begin>=2 && crate::text::is_blank_bytes(subview(b,end-2,end)) { end = end-2; }
+    else if end-begin>=3 && crate::text::is_blank_bytes(subview(b,end-3,end)) { end = end-3; }
+    else { break; }
+  }
+  if begin==end { return; }
+  match crate::parse::parse_json(subview(b,begin,end)) {
+    // Like the TS reader, a non-JSON stdout line (engine diagnostics) is skipped, not fatal.
+    crate::json::JsonParse::Failed(e) => { }
+    crate::json::JsonParse::Parsed(d) => { message(inout s,d,inout out); }
+  }
+}
+
+pub fn start(inout s: Dialogue) -> Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  let mut out: Step = blank();
+  if !s.closed && s.serial==0 { schedule(inout s,inout out); }
+  return move out;
+}
+
+// Once a line crosses the byte fast path, only count new chunks.
+fn units(b: [u8]) -> i64
+  ensures 0<=result && result<=2*len(b)
+{
+  let mut n: i64 = 0;
+  for i in 0..len(b)
+    invariant 0<=n && n<=2*i
+  {
+    let c: i64 = b[i];
+    if c<128 || c>=192 { n = n+1; }
+    if c>=240 && c<=247 { n = n+1; }
+  }
+  return n;
+}
+
+fn consume(inout s: Dialogue, b: [u8], inout out: Step) -> () ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  let mut pos: i64 = 0;
+  while !s.closed && pos<len(b)
+    invariant 0<=pos && pos<=len(b)
+    invariant crate::exports::acc_ok(s.acc)
+    decreases len(b)-pos
+  {
+    let end: i64 = find_byte(b,10,pos,len(b));
+    let size: i64 = len(s.rest)+end-pos;
+    if size>s.max_line {
+      if s.units<0 { s.units = units(s.rest); }
+      if s.units<=2*len(s.rest) { s.units = s.units+units(subview(b,pos,end)); }
+    }
+    if size>1099511627776 || (size>s.max_line && s.units>s.max_line) {
+      fail(inout out,"read-failed","line too long");
+      s.closed = true;
+      return;
+    }
+    let defer_line: bool = !s.worker && size>=INLINE_BYTES;
+    if end==len(b) || len(s.rest)>0 || defer_line {
+      arr_append(inout s.rest,b,pos,end-pos);
+      if end==len(b) { return; }
+      if defer_line { out.heavy = true; }
+      else {
+        let full: [u8] = replace(inout s.rest,empty_bytes());
+        line(inout s,full,inout out);
+      }
+    } else if end>pos {
+      line(inout s,subview(b,pos,end),inout out);
+    }
+    s.units = -1;
+    if out.heavy {
+      let mut tail: [u8] = alloc(0,0);
+      arr_append(inout tail,b,end+1,len(b)-end-1);
+      s.tail = move tail;
+      return;
+    }
+    s.closed = out.done;
+    pos = end+1;
+  }
+}
+
+pub fn feed(inout s: Dialogue, b: [u8]) -> Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  let mut out: Step = blank();
+  consume(inout s,b,inout out);
+  if out.heavy {
+    s.held = move out;
+    let mut wait: Step = blank();
+    wait.heavy = true;
+    return move wait;
+  }
+  return move out;
+}
+
+trusted rust fn interrupted() -> bool ensures true = "::pruv_str::interrupted";
+
+pub fn work(inout s: Dialogue) -> Step ! alloc
+  requires crate::exports::acc_ok(s.acc)
+  ensures crate::exports::acc_ok(s.acc)
+{
+  if s.closed || !s.held.heavy { return blank(); }
+  let mut out: Step = replace(inout s.held,blank());
+  out.heavy = false;
+  s.worker = true;
+  if s.closing {
+    s.closing = false;
+    schedule(inout s,inout out);
+  } else {
+    let full: [u8] = replace(inout s.rest,empty_bytes());
+    line(inout s,full,inout out);
+  }
+  if interrupted() {
+    s.closed = true;
+    s.worker = false;
+    return blank();
+  }
+  s.closed = out.done;
+  let tail: [u8] = replace(inout s.tail,empty_bytes());
+  consume(inout s,tail,inout out);
+  s.worker = false;
+  if interrupted() {
+    s.closed = true;
+    return blank();
+  }
+  return move out;
+}
+
+pub fn cancel(inout s: Dialogue) -> () { s.closed = true; }

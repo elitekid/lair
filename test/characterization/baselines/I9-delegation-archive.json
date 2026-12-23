@@ -1,0 +1,421 @@
+{
+  "steps": [
+    {
+      "step": "boot-snapshot",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-13>"
+      },
+      "response": {
+        "delegations": [
+          {
+            "name": "research",
+            "id": "<id-4>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 300,
+            "attempts": []
+          },
+          {
+            "name": "check",
+            "id": "<id-5>",
+            "status": "failed",
+            "hasResult": null,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": []
+          },
+          {
+            "name": "write",
+            "id": "<id-6>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": [
+              {
+                "id": "<id-10>",
+                "status": "completed",
+                "replyLength": null,
+                "partialReplyLength": null
+              },
+              {
+                "id": "<id-11>",
+                "status": "failed",
+                "replyLength": null,
+                "partialReplyLength": null
+              }
+            ]
+          },
+          {
+            "name": "undelivered",
+            "id": "<id-7>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 7,
+            "attempts": []
+          },
+          {
+            "name": "correction",
+            "id": "<id-8>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 8,
+            "attempts": []
+          },
+          {
+            "name": "command",
+            "id": "<id-9>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": []
+          }
+        ]
+      }
+    },
+    {
+      "step": "boot-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-13>",
+        "delegationIds": [
+          "<id-4>",
+          "<id-5>",
+          "<id-6>",
+          "<id-7>",
+          "<id-8>",
+          "<id-9>"
+        ]
+      },
+      "response": {
+        "delegations": [
+          {
+            "name": "research",
+            "id": "<id-4>",
+            "task": {
+              "length": 600,
+              "sha256": "f291a773f99ddc45",
+              "head": "[task-a]\n조사 결과를 정리한다.\n(0) The quick brown fox jumps over the lazy dog.\n(1) 첫째, 저장된 값은 그대로 읽혀야 한다. (2) Second, the text must survive a restart. (3) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(4) Line with trailing spaces  "
+            },
+            "result": {
+              "length": 5000,
+              "sha256": "64901c209de81a61",
+              "head": "[result-a]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "check",
+            "id": "<id-5>",
+            "task": "확인 작업",
+            "result": {
+              "length": 3108,
+              "sha256": "9d340574b9dffb66",
+              "head": "Partial reply received (not complete; it is an unfinished draft, so do not trust it as fact and verify it):\n[partial-b]\nSecond, the text must survive a restart. (0) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(1) Line with"
+            }
+          },
+          {
+            "name": "write",
+            "id": "<id-6>",
+            "task": "쓰기 위임",
+            "result": {
+              "length": 2000,
+              "sha256": "b96d4dab468b4605",
+              "head": "[result-c]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "undelivered",
+            "id": "<id-7>",
+            "task": "전달 전 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "81623cf792955ae2",
+              "head": "[result-d]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "correction",
+            "id": "<id-8>",
+            "task": "정정 대기 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "c0ccbef92105450c",
+              "head": "[result-e]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "command",
+            "id": "<id-9>",
+            "task": "명령 실행",
+            "result": {
+              "length": 800,
+              "sha256": "724c6d9e6a6c17ef",
+              "head": "[result-f]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-snapshot",
+      "request": {
+        "kind": "snapshot",
+        "sessionId": "<id-13>"
+      },
+      "response": {
+        "delegations": [
+          {
+            "name": "research",
+            "id": "<id-4>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 300,
+            "attempts": []
+          },
+          {
+            "name": "check",
+            "id": "<id-5>",
+            "status": "failed",
+            "hasResult": null,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": []
+          },
+          {
+            "name": "write",
+            "id": "<id-6>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": [
+              {
+                "id": "<id-10>",
+                "status": "completed",
+                "replyLength": null,
+                "partialReplyLength": null
+              },
+              {
+                "id": "<id-11>",
+                "status": "failed",
+                "replyLength": null,
+                "partialReplyLength": null
+              }
+            ]
+          },
+          {
+            "name": "undelivered",
+            "id": "<id-7>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 7,
+            "attempts": []
+          },
+          {
+            "name": "correction",
+            "id": "<id-8>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 8,
+            "attempts": []
+          },
+          {
+            "name": "command",
+            "id": "<id-9>",
+            "status": "completed",
+            "hasResult": true,
+            "resultField": false,
+            "partialResultLength": null,
+            "taskLength": 5,
+            "attempts": []
+          }
+        ]
+      }
+    },
+    {
+      "step": "reopen-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-13>",
+        "delegationIds": [
+          "<id-4>",
+          "<id-5>",
+          "<id-6>",
+          "<id-7>",
+          "<id-8>",
+          "<id-9>"
+        ]
+      },
+      "response": {
+        "delegations": [
+          {
+            "name": "research",
+            "id": "<id-4>",
+            "task": {
+              "length": 600,
+              "sha256": "f291a773f99ddc45",
+              "head": "[task-a]\n조사 결과를 정리한다.\n(0) The quick brown fox jumps over the lazy dog.\n(1) 첫째, 저장된 값은 그대로 읽혀야 한다. (2) Second, the text must survive a restart. (3) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(4) Line with trailing spaces  "
+            },
+            "result": {
+              "length": 5000,
+              "sha256": "64901c209de81a61",
+              "head": "[result-a]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "check",
+            "id": "<id-5>",
+            "task": "확인 작업",
+            "result": {
+              "length": 3108,
+              "sha256": "9d340574b9dffb66",
+              "head": "Partial reply received (not complete; it is an unfinished draft, so do not trust it as fact and verify it):\n[partial-b]\nSecond, the text must survive a restart. (0) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(1) Line with"
+            }
+          },
+          {
+            "name": "write",
+            "id": "<id-6>",
+            "task": "쓰기 위임",
+            "result": {
+              "length": 2000,
+              "sha256": "b96d4dab468b4605",
+              "head": "[result-c]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "undelivered",
+            "id": "<id-7>",
+            "task": "전달 전 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "81623cf792955ae2",
+              "head": "[result-d]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "correction",
+            "id": "<id-8>",
+            "task": "정정 대기 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "c0ccbef92105450c",
+              "head": "[result-e]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "command",
+            "id": "<id-9>",
+            "task": "명령 실행",
+            "result": {
+              "length": 800,
+              "sha256": "724c6d9e6a6c17ef",
+              "head": "[result-f]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "step": "undo-read",
+      "request": {
+        "kind": "read-delegation",
+        "sessionId": "<id-13>",
+        "delegationIds": [
+          "<id-4>",
+          "<id-5>",
+          "<id-6>",
+          "<id-7>",
+          "<id-8>",
+          "<id-9>"
+        ]
+      },
+      "response": {
+        "delegations": [
+          {
+            "name": "research",
+            "id": "<id-4>",
+            "task": {
+              "length": 600,
+              "sha256": "f291a773f99ddc45",
+              "head": "[task-a]\n조사 결과를 정리한다.\n(0) The quick brown fox jumps over the lazy dog.\n(1) 첫째, 저장된 값은 그대로 읽혀야 한다. (2) Second, the text must survive a restart. (3) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(4) Line with trailing spaces  "
+            },
+            "result": {
+              "length": 5000,
+              "sha256": "64901c209de81a61",
+              "head": "[result-a]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "check",
+            "id": "<id-5>",
+            "task": "확인 작업",
+            "result": {
+              "length": 3108,
+              "sha256": "9d340574b9dffb66",
+              "head": "Partial reply received (not complete; it is an unfinished draft, so do not trust it as fact and verify it):\n[partial-b]\nSecond, the text must survive a restart. (0) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(1) Line with"
+            }
+          },
+          {
+            "name": "write",
+            "id": "<id-6>",
+            "task": "쓰기 위임",
+            "result": {
+              "length": 2000,
+              "sha256": "b96d4dab468b4605",
+              "head": "[result-c]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "undelivered",
+            "id": "<id-7>",
+            "task": "전달 전 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "81623cf792955ae2",
+              "head": "[result-d]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "correction",
+            "id": "<id-8>",
+            "task": "정정 대기 조사",
+            "result": {
+              "length": 1000,
+              "sha256": "c0ccbef92105450c",
+              "head": "[result-e]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          },
+          {
+            "name": "command",
+            "id": "<id-9>",
+            "task": "명령 실행",
+            "result": {
+              "length": 800,
+              "sha256": "724c6d9e6a6c17ef",
+              "head": "[result-f]\n첫째, 저장된 값은 그대로 읽혀야 한다. (0) Second, the text must survive a restart. (1) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(2) Line with trailing spaces   \n(3) 조사 결과를 정리한다.\n(4) The quick brown fox jumps over the lazy d"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

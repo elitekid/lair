@@ -1,0 +1,264 @@
+/* Declare layer order only, strongest last. All rules below
+   remain unlayered and outrank every layer, preserving
+   precedence. Migrate only new or low-risk rules gradually. */
+@layer reset, tokens, base, layout, components, panels, views, overrides, a11y;
+
+/* Reset & Base */
+*, *::before, *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* Dark theme (default). Keep existing values and roles, adding only semantic aliases. */
+[data-theme="dark"] {
+  --bg-primary: #0d1117;
+  --bg-secondary: #161b22;
+  --bg-tertiary: #1c2128;
+  --bg-hover: #21262d;
+  --bg-sunken: var(--bg-tertiary);
+  /* Semantic surface aliases for dark mode, overridden in light mode */
+  --bg-canvas: var(--bg-primary);
+  --bg-content: var(--bg-secondary);
+  --bg-shell: var(--bg-secondary);
+  --bg-inset: var(--bg-tertiary);
+  --border: #30363d;
+  --border-strong: #484f58;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-tertiary: #828b96; /* WCAG AA: #6e7681(3.76:1)→4.6:1+ on bg-primary/secondary (a11y axe) */
+  --link: #4ea1ff;
+  --action: #e6edf3; /* Neutral action color independent of engine branding */
+  --action-rgb: 230, 237, 243;
+  --accent-claude: #d4a574;
+  --accent-active: var(--action);
+  --accent-rgb: 230, 237, 243; /* RGB channels for rgba() action tints */
+  --focus-ring: #4ea1ff; /* Blue focus indicator independent of the action color */
+  --focus-rgb: 78, 161, 255;
+  --text-on-accent: #0d1117; /* Text on solid fills */
+  --text-on-scrim: #f0f6fc; /* Text on overlays that stay dark in both themes */
+  --user-bubble: #1f3a5f;
+  --ai-bubble: #1c2128;
+  --danger: #f85149;
+  --success: #3fb950;
+  --warn: #d8a657;
+  --warn-rgb: 216, 166, 87; /* Amber tints via rgba(var(--warn-rgb), α) */
+  --shadow-md: 0 2px 10px rgba(0, 0, 0, 0.24);
+  /* Engine colors for pane badges, focus rings and delegation rows. Preserve accent, success and warning colors. */
+  --engine-claude: #d4a574; /* == --accent-claude */
+  --engine-codex: #10a37f;
+  --engine-grok: #e6edf3;
+  --engine-kiro: #a78bfa;
+  --engine-gemini: #4c8dff;
+  --engine-unknown: #8b949e;
+}
+
+/* Light theme using the Primer/Radix palette and layered surfaces. Reserve
+   Claude tan (--accent-claude) for logos, engine badges and branding. Use
+   neutral --action for Send and general buttons, blue for focus and links. */
+[data-theme="light"] {
+  /* Semantic surfaces. Shell, body and raised surfaces use steps 4–6, separated by --border lines. */
+  --bg-canvas: #f9f9f7;
+  --bg-content: #f9f9f7;
+  --bg-shell: #f2f2f0;    /* Sidebar, header and composer shell */
+  --bg-inset: #fdfdfc;    /* Surfaces floating above the shell */
+  --bg-sunken: #efefec;   /* Recessed blocks in the body */
+
+  /* Map existing tokens by role so tokens alone distinguish shell, body and inset surfaces. */
+  --bg-primary: var(--bg-content);
+  --bg-secondary: var(--bg-shell);
+  --bg-tertiary: var(--bg-inset);
+  --bg-hover: #e7e7e3;
+
+  --border: #e2e2de;
+  --border-strong: #8a8984; /* Search, composer and essential controls. Closest value above 3:1 on both body and shell. */
+
+  --text-primary: #1d1d1b;
+  --text-secondary: #6a6964; /* Metadata and secondary text. Closest value above 4.5:1 on the shell. Never stack opacity. */
+  --text-tertiary: #6a6964;
+
+  --link: #0969da;
+  --action: #1d1d1b;       /* Neutral action color matches body text */
+  --action-rgb: 29, 29, 27;
+
+  --accent-claude: #ad7a42; /* Branding only, with 3:1 sidebar contrast */
+  --accent-active: var(--action);
+  --accent-rgb: 29, 29, 27; /* RGB channels for rgba() action tints */
+  --focus-ring: #0969da; /* Blue focus indicator independent of the action color */
+  --focus-rgb: 9, 105, 218;
+  --text-on-accent: #ffffff; /* Text on solid fills */
+  --text-on-scrim: #f0f6fc; /* Text on always-dark overlays, as in dark mode */
+
+  --user-bubble: #efefeb;
+  --ai-bubble: var(--bg-content); /* Assistant messages stay flat and transparent. Keep tokens consistent. */
+  --danger: #cf222e;
+  --success: #1a7f37;
+  --warn: #9a6700;
+  --warn-rgb: 154, 103, 0;
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
+
+  /* Engine colors for badges and rails only, separate from actions */
+  --engine-claude: #ad7a42; /* == --accent-claude */
+  --engine-codex: #0d8f6f;
+  --engine-grok: #1f2328;
+  --engine-kiro: #7c3aed;
+  --engine-gemini: #1a73e8;
+  --engine-unknown: #6e7781;
+}
+
+/* Semantic icon colors for replacing emoji with Phosphor via
+   LairIcons.icon(name,{cls:'ic-…'}). SVG fills inherit color through
+   currentColor. Always pair color with icon shape and a text label. The default
+   ic-domain uses the neutral action color, matching body text. Define it
+   before success, warn and danger so semantic classes win by source order on
+   the same SVG. For example, a cron warning with ic-domain ic-danger is red. */
+.ic-domain  { color: var(--accent); }
+.ic-success { color: var(--success); }
+.ic-warn    { color: var(--warn); }
+.ic-danger  { color: var(--danger); }
+.ic-info    { color: var(--link, #58a6ff); }
+/* Brand gold matches Claude tan. Reserve it for branding and engine indicators, separate from neutral actions. */
+.ic-gold    { color: var(--accent-claude); }
+/* Align 1em inline icons to the text baseline. LairIcons.icon(name,{cls:'ic-inline'})
+   applies the class directly to the SVG. Also handle span wrappers. */
+.ic-inline, .ic-inline svg { width: 1em; height: 1em; vertical-align: -0.15em; flex: none; }
+/* Generation spinner */
+.ic-spin { animation: ic-spin 1s linear infinite; }
+@keyframes ic-spin { to { transform: rotate(360deg); } }
+/* Leading toast icon */
+.toast-icon { display: inline-flex; align-items: center; vertical-align: -0.16em; margin-right: 6px; }
+.toast-icon svg { width: 1.05em; height: 1.05em; }
+
+:root {
+  --radius: 12px;
+  --header-height: 56px;
+  --sidebar-width: 280px;
+
+
+
+  /* All right split panels share initial and minimum widths. Keep these
+     in sync with the JS defaults and the Docs panel resize constants. */
+  --rsplit-width: 520px;
+  --rsplit-min-width: 360px;
+  --rsplit-max-width: 70%;
+
+  /* Accent alias — resolves to whichever theme's accent is active */
+  --accent: var(--accent-active);
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --text-xs: 0.7rem;
+  --text-sm: 0.8rem;
+  --text-base: 0.9rem;
+  --text-md: 1rem;
+  --text-lg: 1.15rem;
+
+  /* Spacing scale (4px base) — foundation for incremental migration off hardcoded px */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Add component tokens. Keep the 12px --radius and leave unused --space and --text tokens alone. */
+  --radius-sm: 4px;    /* Gradually consolidate 4px, 5px and 6px radii into sm. */
+  --radius-md: 8px;    /* 8/10 → md */
+  --radius-pill: 999px;
+  --btn-icon-size: 36px;
+  --btn-disabled-opacity: 0.5;
+
+  /* Map Studio background aliases to existing theme-aware --bg-*
+     tokens. Undefined --bg, --bg-elev, --panel-bg and
+     --header-bg previously forced dark fallbacks in light mode. */
+  --bg: var(--bg-primary);
+  --bg-elev: var(--bg-tertiary);
+  --panel-bg: var(--bg-secondary);
+  --header-bg: var(--bg-secondary);
+
+  /* Centralize hardcoded component colors that ignored theme changes. Preserve
+     the original values so light-mode contrast can be tuned here later. Both
+     themes share these defaults. Media, branding and text on colored fills
+     should stay consistent across themes. Light-mode contrast for danger-soft
+        and kind-* tints still needs review. Keep --text-on-accent in each
+     theme block because a :root declaration here would override it. */
+  --media-bg: #000;         /* Dark letterbox background for images, video, remote views and screenshots in both themes */
+  --media-fg: #fff;         /* Toolbar buttons, zoom labels and selection borders on dark media overlays */
+  --favorite: var(--accent-claude);   /* Favorite stars follow the theme’s accent-claude gold, separate from action blue. */
+  --brand-drive: #4285f4;   /* Fixed Google Drive brand blue */
+  --danger-soft: #e57373;   /* Muted error color for scheduler previews and cards, less saturated than --danger */
+  --ok-soft: #7ab8b8;       /* Muted success color for scheduler badges, paired with danger-soft */
+  --notify: #e85071;        /* Pink for unread and notification badges on sidebar sessions and folders */
+  --info: #58a6ff;          /* Blue for information and busy states */
+  /* File type tints for library card and row icons, paired with rgba backgrounds */
+  --kind-video: #c084fc;
+  --kind-audio: #4ade80;
+  --kind-doc: #60a5fa;
+  --kind-code: #fbbf24;
+
+  /* Task type badges alias the existing palette. Delegations keep --accent-active and --deleg-engine. */
+  --work-kind-bg: var(--kind-audio); /* Use green in place of mustard for kind-code. */
+  --work-kind-media: var(--kind-video);
+  --work-kind-docs: var(--kind-doc);
+  --work-kind-cron: var(--ok-soft);
+  --work-kind-pc: var(--engine-gemini);
+
+  /* Progress panel palette, scoped to preserve existing colors */
+  --progress-bg-canvas: #131316;
+  --progress-bg-surface: #1a1a1f;
+  --progress-bg-hover: #212127;
+  --progress-text-primary: #d4d4da;
+  --progress-text-muted: #6e6e78;
+  --progress-text-secondary: #8b8b96;
+  --progress-text-dim: #a0a0aa;
+  --progress-text-queued: #9a9aa4;
+  --progress-text-plan: #b8b8c4;
+  --progress-success: #3fce8a;
+  --progress-rail-done: #3f8f63;
+  --progress-active: #5aa7ff;
+  --progress-warn: #f0b13c;
+  --progress-danger: #ef5f5f;
+  --progress-fail: #9a7070;
+  --progress-neutral: #4a4a54;
+  --progress-neutral-border: #5a5a64;
+  --progress-rail-future: #3a3a42;
+  /* Progress panel sizes and spacing retain exact pixel values independently of rem font tokens. */
+  --progress-font-body: 13px;
+  --progress-font-heading: 15px;
+  --progress-font-meta: 11px;
+  --progress-font-micro: 10px;
+  --progress-font-detail: 12px;
+  --progress-bar-height: 34px;
+  --progress-indicator-size-sm: 6px;
+  --progress-indicator-size-md: 10px;
+  --progress-skel-title-height: 14px;
+  --progress-skel-rail-gap: 14px;
+  --progress-badge-cluster-gap: 3px;
+  --progress-rail-indent-base: 19px;
+  --progress-rail-align-offset: 2px;
+  --progress-queue-label-gap: 6px;
+  --progress-count-badge-padding: 1px 5px;
+  --progress-kind-tag-padding: 1px 6px;
+  --progress-queue-item-padding: 6px 10px;
+  --progress-status-badge-padding: 2px 8px;
+  --progress-rail-node-padding: 3px 8px 3px 0;
+  --progress-chip-glow-spread: 3px;
+  --progress-chip-pulse-spread: 6px;
+}
+
+/* The soft pastel :root defaults for dark mode fall below WCAG 3:1 on white. Use
+   darker success, link, warning and danger shades in light mode for 3:1 icon and
+   4.5:1 text contrast. These rules follow :root and win ties in specificity. */
+[data-theme="light"] {
+  --danger-soft: #c9333c;   /* Darken soft errors for contrast on white. Dark mode’s #e57373 is too pale here. */
+  --ok-soft: #227e7e;       /* Darker teal */
+  /* --favorite follows accent-claude in :root, separate from light-mode action blue. */
+  --notify: #c9184a;        /* Darker notification pink */
+  --info: #0969da;          /* Information blue matches light-mode links */
+  --kind-video: #8250df;    /* GitHub purple(light) */
+  --kind-audio: #1a7f37;    /* = success(light) */
+  --kind-doc: #0969da;      /* = link(light) */
+  --kind-code: #9a6700;     /* = warn(light) */
+}
+

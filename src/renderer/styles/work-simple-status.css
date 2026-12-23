@@ -1,0 +1,90 @@
+/* Simple status view styles use type indicators and the conversation theme. */
+
+/* Align the work button with changed filenames after completion. Keep other elements outside the button. */
+.work-line-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.work-line-row > .work-line { flex: 0 1 auto; min-width: 0; }
+
+/* Show running status and elapsed time above progress text. */
+.work-line-status { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-line-status.hidden { display: none; }
+.work-line-time { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* While awaiting approval, an answer or browser handback, replace progress text and highlight only status text in the warning color. */
+.work-line.is-attention, .work-line.is-attention:hover { color: var(--warn); }
+
+/* Hide duplicate bottom progress in simple view when the bubble already has a work row. panes.ts applies the state class.
+   Keep the separate streaming-sr screen reader announcement. */
+.chat-container.has-work-line > .streaming-indicator { display: none; }
+
+/* While running, place dot, status, elapsed time and arrow above progress text alone. Hide the lower row when body content exists. */
+.work-line-row > .work-line.is-running { flex: 1 1 auto; min-width: 0; gap: 8px; padding-block: 0; line-height: 1.5; }
+.work-line-row > .work-line-chevron { flex: none; width: 12px; text-align: center; color: var(--text-secondary); cursor: pointer; transition: transform 0.12s; }
+.work-line.is-running > .work-line-dots { order: 0; flex: none; }
+.work-line.is-running > .work-line-status { order: 1; flex: none; color: var(--text-primary); }
+.work-line.is-running > .work-line-time { order: 2; color: var(--text-secondary); }
+.work-line.is-attention > .work-line-dots { display: none; }
+.work-line.is-attention > .work-line-status { flex: 0 1 auto; color: var(--warn); }
+.work-line-row > .work-line-chevron { margin-left: auto; }
+
+/* Per-request progress list and selected entry details share conversation text, background and border colors. */
+.work-line-progress { margin: 0 0 0 14px; min-height: calc(var(--ux-fs-md) * 1.5); font-size: var(--ux-fs-md); line-height: 1.5; color: var(--text-tertiary); }
+.work-line-progress > .nf-live { display: block; margin: 0; font-size: inherit; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-line-progress:has(> .hidden) { display: none; }
+.work-line-progress.is-clipped { cursor: pointer; }
+.work-line-progress.is-full > .nf-live { white-space: pre-line; overflow-wrap: anywhere; }
+.work-line-progress > .nf-live.hidden { display: none; }
+.progress-summary { order: 4; flex: 0 1 auto; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.progress-summary:empty, .progress-list:empty { display: none; }
+.message-queue.progress-queue:not(.hidden) {
+  display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 10px 0 0; padding: 8px 0 0;
+  background: none; border: 0; border-top: 1px solid var(--ui-line, var(--border)); border-radius: 0;
+  font-size: calc((var(--ux-fs-sm) + var(--ux-fs-md)) / 2); line-height: 1.5; color: var(--text-secondary);
+}
+.progress-queue .queue-item { display: flex; gap: 8px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; }
+.progress-queue .queue-item-cancel { flex: none; padding: 0; font: inherit; color: var(--text-tertiary); }
+.progress-queue .queue-item-text { flex: 1; white-space: normal; color: inherit; font: inherit; }
+.progress-queue .queue-header { flex: none; margin: 0; color: var(--text-secondary); font: inherit; }
+.work-group:has(> .progress-list:not(:empty), > .progress-attention:not([hidden])) > .work-line-row {
+  font-size: var(--ux-fs-md); line-height: 1.5;
+}
+.work-line.is-running > .work-line-time::before { content: '· '; }
+.work-line-row > .progress-media { color: var(--text-tertiary); padding: 0; }
+.work-line-row > .work-line-chevron { color: var(--text-tertiary); }
+.progress-list, .progress-attention { font-size: var(--ux-fs-md); line-height: 1.5; }
+.progress-action, .progress-row { padding: 4px 6px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; text-align: start; cursor: pointer; border-radius: var(--ux-r-control); max-width: 100%; }
+.progress-action:hover, .progress-row:hover { background: var(--ui-fill-strong, var(--bg-hover)); color: var(--text-primary); }
+.progress-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; min-width: 0; width: 100%; white-space: nowrap; overflow: hidden; color: var(--text-tertiary); }
+.progress-row.is-nested { padding-inline-start: 24px; }
+.progress-title, .progress-who, .progress-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.progress-title { flex: 1; color: var(--text-primary); }
+.progress-kind { flex: none; }
+.progress-who { max-width: 30%; font-size: var(--ux-fs-sm); }
+.progress-state { flex: none; font-size: var(--ux-fs-sm); max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
+.progress-section, .progress-attention > strong { display: block; font-size: var(--ux-fs-sm); color: var(--text-secondary); margin: 10px 0 4px; }
+.progress-attention > strong { font-weight: 600; }
+.progress-attention > strong:empty { display: none; }
+.progress-row.is-attention { background: color-mix(in srgb, var(--warn) 10%, transparent); margin-bottom: 3px; }
+.progress-row[aria-expanded="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 70%, transparent); }
+.progress-attention > strong, .progress-row.is-attention .progress-state { color: var(--warn); }
+.progress-row.is-running .progress-state { color: var(--info); }
+.progress-row.is-wait .progress-state { color: var(--text-secondary); }
+.progress-row.is-done .progress-state { color: var(--success); }
+.progress-fold { display: block; font-size: calc((var(--ux-fs-sm) + var(--ux-fs-md)) / 2); margin: 8px 0 0 8px; padding: 0; }
+.progress-media { flex: none; max-width: 48%; overflow: hidden; font-size: var(--ux-fs-md); }
+.progress-media:has(> .progress-counts.has-images) {
+  display: flex; align-items: center; gap: 5px; padding-inline: 6px;
+  color: var(--text-tertiary); line-height: 1.5;
+}
+.progress-media > .work-line-chevron { width: 12px; text-align: center; }
+.progress-counts, .progress-counts .work-viewed-row { display: flex; flex-wrap: nowrap; align-items: center; white-space: nowrap; margin: 0; gap: 5px; min-width: 0; }
+.progress-counts .progress-total { overflow: hidden; text-overflow: ellipsis; }
+.progress-counts .work-thumbs { pointer-events: none; gap: 2px; overflow: hidden; }
+.progress-counts .work-thumb { width: 22px; height: 18px; }
+.progress-grid, .progress-grid .work-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(84px, 100%), 1fr)); gap: 6px; }
+.progress-grid .work-viewed-row, .progress-grid .progress-total { grid-column: 1 / -1; min-width: 0; margin: 0; }
+.progress-grid .work-viewed-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+.progress-grid .work-thumbs { overflow: visible; }
+.progress-grid .work-thumb, .progress-pic { display: block; width: 100%; height: 68px; }
+.progress-pic img { width: 100%; height: 100%; object-fit: contain; }
+.progress-child, .progress-selected pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.progress-log[hidden], .progress-attention[hidden] { display: none; }
