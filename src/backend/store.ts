@@ -397,6 +397,7 @@ export class SessionStore {
   takeDroppedWriteIds(): string[] { return droppedWriteIds.splice(0); }
   private readonly outcomeCleanup: OutcomeCleanup;
   sweepOutcomes(closing: () => boolean): Promise<void> { return this.outcomeCleanup.sweep(closing); }
+  storedTurn(sessionId: string, turnId: string): Turn | undefined { return loading.storedTurn(this.db, sessionId, turnId); }
   holdOutcomes(): () => void { return this.outcomeCleanup.hold(); }
   private syncOutcomeDirectory(): void {
     // Windows lacks directory handle fsync. Retain file fsync and SQLite FULL.
@@ -456,6 +457,9 @@ export class SessionStore {
   saveHeads(sessions: Session[], inside?: () => void): void {
     return saving.saveHeads(this.db, this.state, sessions, inside);
   }
+
+  /** Drop the turns from memory if they equal the stored rows. The next read of `session.turns` loads them again. */
+  releaseTurns(session: Session): boolean { return saving.releaseTurns(this.db, this.state, session); }
 
   saveHead(session: Session, withTurns: boolean, currentTurnId?: string): void {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);

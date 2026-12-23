@@ -1,4 +1,4 @@
-import { archivedOutcome, deferReplies, finishedTurn, recordText } from './store-native-load';
+import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
 import { sqliteError, type SessionDb } from './store-native';
 import { type Session, type Turn, type EngineId, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
@@ -12,6 +12,7 @@ import { WireError, wire } from '../shared/i18n/wire';
 import { ENGINE_TEXT, engineText } from '../shared/engine-text';
 import { redactProviderKeysDeep } from './provider-accounts';
 import { taskIngest } from './automation/ingest-port';
+import { sessionHead, unreadFacts } from './turn-facts';
 import { deferredOf, lazyReply, withReply, storedText, splitStored } from './turn-detail';
 import { SaveRows, swRead, commitSaveRows, type SaveResult as Result, swNative, swMaskedArchive, readRemovedDelegationRecords, writeDelegationRows, type DelegationItem, type DelegationMemory, type DelegationSettled } from './store-delegations';
 import { writeCompactionRows, type CompactionItem, type CompactionMemory } from './store-compactions';
@@ -148,18 +149,31 @@ export function writeHeadRow(db: SessionDb, ctx: SaveState, rows: SaveRows, id: 
   return { delegations, compactions };
 }
 
-export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
-  const fresh = mode !== false;
-  const { turns, ...head } = session;
-  const before = fresh ? undefined : ctx.written.get(session.id);
+/** Compare every turn in memory with the fingerprints of the stored rows. */
+function changedTurns(db: SessionDb, session: Session, before: string[]) {
   const marks: string[] = [];
-  const texts = turns.map((turn, i) => {
+  const texts = session.turns.map((turn, i) => {
     const mark = deferredOf(turn);
     const preview = !!mark && !!lazyReply(turn);
     marks.push(String(i), mark?.sessionId ?? '', String(mark?.position ?? ''), String(Number(preview)));
     return storedText(preview ? withReply(turn, null) as unknown as Turn : turn);
   });
-  const plan = check(swNative().swChangedTurns(db, session.id, texts, before ?? [], marks, true));
+  return check(swNative().swChangedTurns(db, session.id, texts, before, marks, true));
+}
+
+/** Leave the turns to the database again when memory holds exactly the stored rows. Returns false and changes nothing otherwise. */
+export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session: Session): boolean {
+  const before = ctx.written.get(session.id);
+  if (!before || before.length !== session.turns.length || ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return false;
+  if (changedTurns(db, session, before).rows.length) return false;
+  return leaveStoredTurns(db, ctx, session);
+}
+
+export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
+  const fresh = mode !== false;
+  const { turns, ...head } = session;
+  const before = fresh ? undefined : ctx.written.get(session.id);
+  const plan = changedTurns(db, session, before ?? []);
   const { prints } = plan;
   const stale = plan.stale.map(Number);
   if (stale.length) {
@@ -181,8 +195,10 @@ export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mo
 }
 
 function saveScope(db: SessionDb, ctx: SaveState, session: Session, full = false, position = -1): number {
-  return check(swNative().swSaveScope(db, ctx.removed.has(session.id), full, session.turns.length,
-    ctx.written.get(session.id)?.length ?? -1, position)).value;
+  // Unread turns are exactly the stored rows, so a head save does not need them.
+  const facts = full || position >= 0 ? undefined : unreadFacts(session);
+  return check(swNative().swSaveScope(db, ctx.removed.has(session.id), full, facts?.count ?? session.turns.length,
+    facts?.count ?? ctx.written.get(session.id)?.length ?? -1, position)).value;
 }
 
 export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (() => void) | 'import' | { delegationId: string }): void {
@@ -226,8 +242,7 @@ export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId
 }
 
 function planHead(db: SessionDb, ctx: SaveState, rows: SaveRows, session: Session): void {
-  const { turns: _turns, ...head } = session;
-  writeHeadRow(db, ctx, rows, session.id, head, false, session.delegations ?? [], session.compactions ?? []);
+  writeHeadRow(db, ctx, rows, session.id, sessionHead(session), false, session.delegations ?? [], session.compactions ?? []);
 }
 
 export function saveHeads(db: SessionDb, ctx: SaveState, sessions: Session[], inside?: () => void): void {

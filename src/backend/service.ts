@@ -36,6 +36,7 @@ import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFi
   type DelegateTargetInput, type EngineModel, type UnusedCleanup, type WorkspaceListing, type WorktreePrepResult, type WorktreeRecord, type BranchResult, type BaseChanges, type BaseChangeEntry, type BaseFileView, type WorktreeMergePreview, type WorktreeCleanPreview, type WorktreeMergeResult, type CopyApplyPreview, type CopyCleanPreview, type CopyChangeResult, type FolderStatus, WRITE_TIMEOUT_MAX, WRITE_OPS_MAX, type DelegationApplyOp, type DelegationApplyPreview, type DelegationAttempt, type DelegationChangeResult, type DelegationWrite } from '../shared/contracts';
 import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
+import { createTurnRelease } from './turn-release';
 import { copySession, hasOpenTurn, hasUnknownTurn, unreadFacts } from './turn-facts';
 import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
@@ -690,6 +691,10 @@ export class SessionService {
     textLanguageOf: this.languages.textLanguageOf, settleBatch: (session, id) => this.deliveryBatches.settle(session, id),
     steerDeliveries: session => this.steerDeliveries(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
     drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
+  });
+  private readonly turnRelease = createTurnRelease({
+    sessions: () => this.sessions.values(), paused: () => this.closing || Boolean(this.storage.error), release: session => this.store.releaseTurns(session),
+    busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id) || this.turnEnding.has(id),
   });
   private readonly setupRuns = new Map<string, { run: CommandRun; timer: NodeJS.Timeout; reason?: 'timeout' | 'closing' }>();
   /** In-memory worktree and rollback notices to append when the first request queued behind management operations starts. */
@@ -3968,6 +3973,7 @@ export class SessionService {
   /** Session content displayed in a pane, shared by full and individual session state. */
   private sessionState(chosen: Session | undefined, turnLimit: number, recordScope?: RecordScopeRequest, select?: (turns: Turn[]) => Turn[]): SessionState {
     // Clone only recent requests in long sessions. Cloning the entire session throughout streaming delayed stops by several seconds.
+    if (chosen) this.turnRelease.viewed(chosen.id);
     const cut = chosen ? Math.max(0, chosen.turns.length - turnLimit) : 0;
     const older = chosen && cut ? chosen.turns.slice(0, cut) : [];
     // Strip full delegation results, compaction summaries, and delivered text from shallow copies before cloning. They are removed below anyway.
@@ -9478,16 +9484,15 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     for (const session of this.sessions.values()) {
       const branch = session.branch;
       if (!branch) continue;
-      const before = this.sessions.get(branch.fromSessionId)?.turns.find(turn => turn.id === branch.atTurnId)?.checkpoint?.before;
-      if (before) ids.add(before);
+      const source = this.sessions.get(branch.fromSessionId);
+      const point = (source && unreadFacts(source) ? this.store.storedTurn(source.id, branch.atTurnId) : source?.turns.find(turn => turn.id === branch.atTurnId))?.checkpoint;
       const op = branch.startOp ? this.store.readRestoreOp(branch.startOp) : undefined;
-      for (const value of [op?.before, op?.after, op?.target]) if (value) ids.add(value);
+      for (const value of [point?.before, op?.before, op?.after, op?.target]) if (value) ids.add(value);
       // Protect the comparison baseline, original request snapshots, and each branch request's before and after snapshots for alternate-model application.
       if (branch.compare?.origin) ids.add(branch.compare.origin);
       if (branch.compare?.baseline) {
         ids.add(branch.compare.baseline);
-        const after = this.sessions.get(branch.fromSessionId)?.turns.find(turn => turn.id === branch.atTurnId)?.checkpoint?.after;
-        if (after) ids.add(after);
+        if (point?.after) ids.add(point.after);
         for (const turn of session.turns) {
           if (copiedTurn(turn)) continue;
           for (const value of [turn.checkpoint?.before, turn.checkpoint?.after]) if (value) ids.add(value);
@@ -10006,8 +10011,8 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.store.restore(slot.session, slot.draft, slot.keptInserted, slot.origin);
     this.undoable = null;
     this.removalCleanup.cancel(sessionId);
-    this.mainApplies.note(slot.session);
     this.sessions.set(sessionId, slot.session);
+    this.mainApplies.note(slot.session);
     for (const child of childrenOf(sessionId, this.subSessionDeps)) checkReport(child.id, this.subSessionDeps);
     if (slot.session.recovery) this.armRecovery(slot.session);
     if (slot.keptInserted) this.kept.delete(sessionId);
@@ -10744,6 +10749,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.closing = true;
     const unblockKept = this.keepalive.block(() => true); // Block connection retention during shutdown.
     if (this.maintenance) { clearInterval(this.maintenance.timer); this.maintenance = null; }
+    this.turnRelease.stop();
     await this.retention.stop();
     this.boards.dispose();
     if (this.unknownRecheck) { clearTimeout(this.unknownRecheck); this.unknownRecheck = undefined; }

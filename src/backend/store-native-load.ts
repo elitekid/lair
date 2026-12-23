@@ -6,6 +6,7 @@ import { PANES_MAX } from '../shared/session-run';
 import { wire, WireError } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
 import { RECOVERY_REBOOT_MS } from './recovery-postpone';
+import { leaveTurnsUnread, unreadFacts, type TurnFacts } from './turn-facts';
 import { DEFERRED_DETAIL_KEY, type DeferredDetail, lazyReply, withReply, deferredOf, markDeferred } from './turn-detail';
 import type { DelegationMemory, DelegationSettled } from './store-delegations';
 import type { CompactionMemory } from './store-compactions';
@@ -19,6 +20,7 @@ interface Boot extends Status { data: Buffer; ends: number[] }
 interface Native {
   slHeads(db: SessionDb): Rows;
   slHead(db: SessionDb, a: string): Rows;
+  slStats(db: SessionDb, a: string): Rows;
   slStartup(db: SessionDb, a: string, retained: number): Boot;
   slDelegations(db: SessionDb, a: string, refs: string, review: boolean): Rows;
   slCompactions(db: SessionDb, a: string): Rows;
@@ -41,7 +43,6 @@ interface Native {
   slOutcomeFiles(db: SessionDb, names: string): Rows;
   slOutcome(db: SessionDb, a: string, b: string): Rows;
   slRecover(db: SessionDb, a: string, b: string): Rows;
-  slGap(db: SessionDb): Status;
   slReviewed(db: SessionDb): Status;
   slVersion(db: SessionDb): Status;
   slTrack(db: SessionDb, count: number): Status;
@@ -100,14 +101,19 @@ export function checkpointWrite(db: SessionDb, item: Record<string, unknown>): b
   return result.code === 0 || result.code === 1;
 }
 
-/** The turn SQLite holds in full, or undefined when it is absent or can still take an archived result. */
-export function finishedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
+/** One turn as SQLite holds it, without reading the rest of the conversation. */
+export function storedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
   const [, , record, detail] = arrayStatement(db, 'slDetailsById', sessionId, [turnId]);
   if (record === undefined) return;
   const turn = JSON.parse(record) as Turn;
-  if (OUTCOME_OPEN.has(turn.status)) return;
   const { delivery, ...rest } = JSON.parse(detail) as Partial<Turn>;
   return { ...turn, ...rest, ...(turn.delivery && delivery ? { delivery: { ...turn.delivery, ...delivery } } : {}) };
+}
+
+/** The turn SQLite holds in full, or undefined when it is absent or can still take an archived result. */
+export function finishedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
+  const turn = storedTurn(db, sessionId, turnId);
+  return turn && !OUTCOME_OPEN.has(turn.status) ? turn : undefined;
 }
 
 /** Request states that slOutcome can replace with an archived result. */
@@ -198,6 +204,7 @@ function grouped(rows: Rows, state: LoadState) {
 interface BootRow { position: number; id: string | null; marks: number }
 const LAZY = 1, MARKED = 2, ACTIVE = 4, NO_ID = 8;
 interface BootHead { id: string; valid: number; delegated: number; compacted: number; review: number; keys: string[][] }
+const SESSION_ID_LENGTH = 36; // Result files are named <conversation id>-<turn id>.json.
 const NO_ROWS: ReturnType<typeof grouped> = { records: {}, sources: [], prints: new Map(), order: [], maxSeq: 0 };
 type Save = 'all' | 'turn' | 'head' | 'none';
 function persist(state: LoadState, session: Session, save: Save, id: string) {
@@ -208,6 +215,100 @@ function persist(state: LoadState, session: Session, save: Save, id: string) {
   actions[save]();
 }
 
+/** Rows of one conversation as read from the database, before the turns become part of a session. */
+interface StoredTurns { turns: Turn[]; meta: BootRow[]; prints: string[]; lazy: Set<number>; calm: boolean; changes: string }
+
+const NO_TURNS: StoredTurns = { turns: [], meta: [], prints: [], lazy: new Set(), calm: true, changes: '' };
+
+/** Add the turns that still need a startup index row to `missing`, within the candidate limit already used up by `retained`. */
+function readTurnRows(db: SessionDb, id: string, missing: Missing, retained: number): StoredTurns {
+  const rows = checked(storeNative<Native>().slStartup(db, id, retained));
+  const stored: StoredTurns = { turns: [], meta: [], prints: [], lazy: new Set(), calm: !!rows.value, changes: rows.message };
+  const { data, ends } = rows;
+  let from = 0;
+  const cell = (end: number) => { const text = data.toString('utf8', from, end); from = end; return text; };
+  for (let i = 0; i < ends.length; i += 6) {
+    const turnId = cell(ends[i]), body = cell(ends[i + 1]), position = ends[i + 4], marks = ends[i + 5];
+    if (position !== stored.turns.length) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
+    stored.meta.push({ position, id: marks & NO_ID ? null : turnId, marks });
+    stored.turns.push(JSON.parse(body));
+    stored.prints.push(cell(ends[i + 2]));
+    // "=" means the candidate has the same raw text as the body field.
+    const candidate = cell(ends[i + 3]);
+    if (candidate) missing.push(id, String(position), turnId, candidate === '=' ? body : candidate);
+    if (marks & LAZY) stored.lazy.add(position);
+  }
+  return stored;
+}
+
+function attachTurnRows(db: SessionDb, state: LoadState, session: Pick<Session, 'id' | 'turns'>, stored: StoredTurns): void {
+  for (const item of stored.meta) if (item.marks & MARKED) markDeferred(session.turns[item.position], session.id, item.id!, item.position);
+  deferReplies(db, session, stored.lazy);
+  state.written.set(session.id, stored.prints);
+}
+
+/** Read the turns of a conversation that startup left in the database. Nothing in it was running. */
+function readLater(db: SessionDb, state: LoadState, id: string): Turn[] {
+  const missing: Missing = [];
+  const stored = readTurnRows(db, id, missing, 0);
+  const session = { id, turns: stored.turns };
+  attachTurnRows(db, state, session, stored);
+  if (!stored.calm) applyTurnPatches(session.turns, recoveryOf(db, { turns: session.turns }, {}).turns);
+  // Startup clears a stored save error from the turns it reads. These turns were left unread then.
+  for (const turn of session.turns) if (turn.persistenceError) delete turn.persistenceError;
+  reserveResolvedAt(session.turns);
+  if (missing.length && !state.indexTimer) scheduleTurnIndex(db, missing, turnDataVersion(db), state);
+  return session.turns;
+}
+
+interface StoredFacts { facts: TurnFacts; delegations: number }
+function storedFacts(db: SessionDb, id = ''): Map<string, StoredFacts> {
+  const { cells } = checked(storeNative<Native>().slStats(db, id));
+  const found = new Map<string, StoredFacts>();
+  for (let i = 0; i < cells.length; i += 2) {
+    const [count, open, unknown, replies, scheduled, last, ended, tail, usage, delegations] = JSON.parse(cells[i + 1]);
+    const point = ([id, status, at]: [string, Turn['status'], string]) => ({ id, status, at });
+    found.set(cells[i], { delegations, facts: {
+      count, open, unknown, replies, scheduled, usage, asks: tail?.asks ?? 0, waits: tail?.waits ?? 0,
+      ...(last ? { last: point(last) } : {}), ...(ended ? { ended: point(ended) } : {}),
+      ...(tail?.from ? { from: tail.from } : {}), ...(tail?.children ? { children: tail.children } : {}),
+    } });
+  }
+  return found;
+}
+
+/** The delegation list drops old rows only above this count, and needs the turns to choose them. */
+const DELEGATIONS_KEPT = 50;
+
+/** Fingerprints of released turns that something still holds. */
+const releasedPrints = new WeakMap<Turn, string>();
+
+/**
+ * Leave the turns of a loaded conversation in the database again. The caller has checked that they equal the stored rows.
+ * Code may still hold the array or a turn, so the next read hands back whatever is still alive instead of a second copy.
+ */
+export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Session): boolean {
+  const { id, turns } = session;
+  const stat = storedFacts(db, id).get(id);
+  if (!stat || stat.facts.open || stat.facts.count !== turns.length || stat.delegations > DELEGATIONS_KEPT) return false;
+  const prints = state.written.get(id)!;
+  const list = new WeakRef(turns);
+  const held = turns.map((turn, i) => { releasedPrints.set(turn, prints[i]); return new WeakRef(turn); });
+  leaveTurnsUnread(session, stat.facts, () => {
+    const fresh = readLater(db, state, id);
+    const current = state.written.get(id)!;
+    held.forEach((ref, i) => {
+      const turn = ref.deref();
+      if (!turn) return;
+      fresh[i] = turn;
+      current[i] = releasedPrints.get(turn)!;
+    });
+    return list.deref() ?? fresh;
+  });
+  state.written.delete(id);
+  return true;
+}
+
 export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState): Map<string, Session> {
   const native = storeNative<Native>();
   const folders = state.readFolders();
@@ -216,47 +317,35 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
   const repaired = new Set<string>();
   // Recovery has nothing to change in conversations without unfinished requests, queued requests or compaction records.
   const calm = new Set<string>();
-  if (checked(native.slGap(db)).value) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
   const repair = !checked(native.slReviewed(db)).value;
   stopTurnIndex(db, state);
   const version = turnDataVersion(db);
   const missing: Missing = [];
   let retained = 0;
+  const files = readdirSync(state.outcomeDirectory);
+  const archived = new Set(files.map(name => name.slice(0, SESSION_ID_LENGTH)));
   // Keep only IDs in the full list. Release raw text and comparison arrays after reading each conversation.
   checked(native.slSnapshot(db, true));
   try {
+    const stats = storedFacts(db);
     for (const id of checked(native.slHeads(db)).cells) {
       const [header, record] = checked(native.slHead(db, id)).cells;
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
-      const rows = checked(native.slStartup(db, id, retained));
-      const meta: BootRow[] = [], turns: Turn[] = [], prints: string[] = [];
-      const lazy = new Set<number>();
-      const { data, ends } = rows;
-      let from = 0;
-      const cell = (end: number) => { const text = data.toString('utf8', from, end); from = end; return text; };
-      for (let i = 0; i < ends.length; i += 6) {
-        const turnId = cell(ends[i]), body = cell(ends[i + 1]), position = ends[i + 4], marks = ends[i + 5];
-        const item: BootRow = { position, id: marks & NO_ID ? null : turnId, marks };
-        meta.push(item);
-        turns.push(JSON.parse(body));
-        prints.push(cell(ends[i + 2]));
-        // "=" means the candidate has the same raw text as the body field.
-        const candidate = cell(ends[i + 3]);
-        if (candidate) {
-          const text = candidate === '=' ? body : candidate;
-          missing.push(id, String(position), turnId, text);
-          retained += text.length;
-        }
-        if (marks & LAZY) lazy.add(position);
-      }
       const { rolePolicy, rolePolicyState, rolePolicyRaw, ...fields } = value;
+      const compacted = head.compacted ? grouped(native.slCompactions(db, id), state) : NO_ROWS;
+      const stat = stats.get(id);
+      const later = !!stat && !stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
+        && !(fields.queue as unknown[] | undefined)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running');
+      const measured = missing.length;
+      const stored = later ? NO_TURNS : readTurnRows(db, id, missing, retained);
+      for (let i = measured + 3; i < missing.length; i += 4) retained += missing[i].length;
+      const { turns, meta } = stored;
       const session = { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns } as Session;
       const refs = () => [...(session.queue?.flatMap(entry => entry.delivery ?? []) ?? []),
         ...turns.flatMap(turn => turn.steers?.flatMap(steer => steer.delivery ?? []) ?? [])];
       const delegated = head.delegated ? grouped(native.slDelegations(db, id, JSON.stringify(refs()), !!head.review), state) : NO_ROWS;
-      const compacted = head.compacted ? grouped(native.slCompactions(db, id), state) : NO_ROWS;
       Object.assign(session, delegated.records, compacted.records);
       if (delegated.order.length) state.delegations.set(id, { prints: delegated.prints, maxSeq: delegated.maxSeq });
       if (compacted.order.length) state.compactions.set(id, { prints: compacted.prints, order: compacted.order, maxSeq: compacted.maxSeq });
@@ -287,10 +376,10 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
           repaired.add(id);
         }
       }
-      if (rows.value && !session.queue && !session.compactions && !repaired.has(id)) calm.add(id);
+      if (later || (stored.calm && !session.queue && !session.compactions && !repaired.has(id))) calm.add(id);
       if (!calm.has(id) || (session.folderId !== undefined && !folders.has(session.folderId))) {
         const boot = decoded<{ missing: number; compare: number }>(native.slBoot(db, JSON.stringify({
-          changes: rows.message, folder: session.folderId, exists: folders.has(session.folderId!),
+          changes: stored.changes, folder: session.folderId, exists: folders.has(session.folderId!),
           turns: session.turns.map((turn, i) => ({ id: turn.id, stored: meta[i].id, active: meta[i].marks & ACTIVE ? 1 : 0 })),
           queue: session.queue?.map(({ state }) => ({ state })),
           compactions: session.compactions?.map(({ status }) => ({ status })),
@@ -298,25 +387,25 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
         if (boot.compare) partial.add(id);
       }
-      for (const item of meta) if (item.marks & MARKED) markDeferred(session.turns[item.position], id, item.id!, item.position);
-      deferReplies(db, session, lazy);
+      if (later) leaveTurnsUnread(session, stat.facts, () => readLater(db, state, id));
+      else attachTurnRows(db, state, session, stored);
       sessions.set(id, session);
-      state.written.set(id, prints);
     }
   } finally {
     checked(native.slSnapshot(db, false));
   }
   scheduleTurnIndex(db, missing, version, state);
-  // Outcome files stay after their result is stored, so there is about one per request. Only a request that is still open can take one.
+  // Outcome files can remain after their result is stored. Only a request that is still open can take one.
   const open = new Set<string>();
   for (const session of sessions.values()) {
+    if (unreadFacts(session)) continue;
     const seen = new Set<string>();
     for (const turn of session.turns) {
       if (!seen.has(turn.id) && OUTCOME_OPEN.has(turn.status)) open.add(`${session.id}-${turn.id}.json`);
       seen.add(turn.id);
     }
   }
-  for (const cell of checked(native.slOutcomeFiles(db, JSON.stringify(readdirSync(state.outcomeDirectory)))).cells) {
+  for (const cell of checked(native.slOutcomeFiles(db, JSON.stringify(files))).cells) {
     const [name, valid] = JSON.parse(cell) as [string, number];
     if (!valid) {
       console.warn(`Lair store skipped a non-app file in outcomes: ${JSON.stringify(name)}`);
@@ -352,45 +441,58 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
     persist(state, session, result.save, outcome.turn.id);
   }
   for (const session of sessions.values()) {
+    if (unreadFacts(session)) continue;
     if (!calm.has(session.id)) {
-      const tail = session.turns.at(-1);
-      const result = decoded<Recovery>(native.slRecover(db, JSON.stringify({
-        partial: partial.has(session.id), repaired: repaired.has(session.id), resume: resumeAfterCrash,
-        temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
-        uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
-        tail: tail && {
-          engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
-          persistenceError: !!tail.persistenceError, copied: !!tail.copiedFrom, imported: !!tail.imported,
-          engineTurnId: !!tail.engineTurnId, engineEndId: !!tail.engineEndId, delivery: !!tail.delivery,
-          chain: tail.recovery, activity: tail.activity?.map(({ kind }) => kind),
-          // Avoid triggering lazy accessors on completed requests.
-          reply: Object.getOwnPropertyDescriptor(tail, 'reply')?.value,
-        },
-        turns: session.turns.map(({ id, status, dispatch, approvals, steers, completedAt }) => ({
-          id, status, dispatch, completedAt, approvals: approvals?.map(({ status }) => ({ status })),
-          steers: steers?.map(({ status, delivery }) => ({ status, delivery })),
-        })),
-        queue: session.queue, compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
-        delegations: session.delegations?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
-      }), new Date().toISOString()));
+      const result = recoveryOf(db, session, { partial: partial.has(session.id), repaired: repaired.has(session.id), resume: resumeAfterCrash });
       Object.assign(session, result.head);
-      for (const item of result.turns) {
-        const turn = session.turns[item.at];
-        for (const [i, patch] of item.approvals) Object.assign(turn.approvals![i], patch);
-        for (const [i, patch] of item.steers) Object.assign(turn.steers![i], patch);
-        Object.assign(turn, item.patch);
-        if (item.split) turn.reply = splitReply(turn.reply).body;
-      }
+      applyTurnPatches(session.turns, result.turns);
       for (const item of result.held) (session.queue ??= []).push({ id: randomUUID(), ...item });
       for (const [i, entry] of result.queue) session.queue![i] = entry;
       for (const [i, patch] of result.compactions) Object.assign(session.compactions![i], patch);
       persist(state, session, result.save, result.id);
     }
-    // Reserve an empty field now. Adding a verification timestamp later would change object shape and deoptimize V8 state calculations scanning all turns. Omitted from serialization.
-    for (const turn of session.turns) if (turn.status === 'unknown') turn.unknownResolvedAt ??= undefined;
+    reserveResolvedAt(session.turns);
   }
   if (repair) checked(native.slReviewComplete(db));
   return sessions;
+}
+
+function recoveryOf(db: SessionDb, session: Pick<Session, 'turns'> & Partial<Session>, flags: { partial?: boolean; repaired?: boolean; resume?: boolean }): Recovery {
+  const tail = session.turns.at(-1);
+  return decoded<Recovery>(storeNative<Native>().slRecover(db, JSON.stringify({
+    partial: !!flags.partial, repaired: !!flags.repaired, resume: !!flags.resume,
+    temporary: !!session.temporary, reserved: !!session.recovery, engineThreads: session.engineThreads,
+    uuid: randomUUID(), delayMs: RECOVERY_REBOOT_MS,
+    tail: tail && {
+      engine: tail.execution?.engine, model: tail.execution?.model, account: tail.execution?.account?.id,
+      persistenceError: !!tail.persistenceError, copied: !!tail.copiedFrom, imported: !!tail.imported,
+      engineTurnId: !!tail.engineTurnId, engineEndId: !!tail.engineEndId, delivery: !!tail.delivery,
+      chain: tail.recovery, activity: tail.activity?.map(({ kind }) => kind),
+      // Avoid triggering lazy accessors on completed requests.
+      reply: Object.getOwnPropertyDescriptor(tail, 'reply')?.value,
+    },
+    turns: session.turns.map(({ id, status, dispatch, approvals, steers, completedAt }) => ({
+      id, status, dispatch, completedAt, approvals: approvals?.map(({ status }) => ({ status })),
+      steers: steers?.map(({ status, delivery }) => ({ status, delivery })),
+    })),
+    queue: session.queue, compactions: session.compactions?.map(({ status, completedAt }) => ({ status, completedAt })),
+    delegations: session.delegations?.map(({ id, status, deliveredTurnId }) => ({ id, status, deliveredTurnId })),
+  }), new Date().toISOString()));
+}
+
+function applyTurnPatches(turns: Turn[], patches: Recovery['turns']): void {
+  for (const item of patches) {
+    const turn = turns[item.at];
+    for (const [i, patch] of item.approvals) Object.assign(turn.approvals![i], patch);
+    for (const [i, patch] of item.steers) Object.assign(turn.steers![i], patch);
+    Object.assign(turn, item.patch);
+    if (item.split) turn.reply = splitReply(turn.reply).body;
+  }
+}
+
+/** Reserve an empty field now. Adding a verification timestamp later would change object shape and deoptimize V8 state calculations scanning all turns. Omitted from serialization. */
+function reserveResolvedAt(turns: Turn[]): void {
+  for (const turn of turns) if (turn.status === 'unknown') turn.unknownResolvedAt ??= undefined;
 }
 
 type QueueEntry = NonNullable<Session['queue']>[number];
@@ -402,7 +504,30 @@ interface Recovery {
 }
 
 /** Pending list for one conversation with deferred replies. Positions reflect startup or cloning. */
-interface ReplyGroup { db: SessionDb; sessionId: string; last: number; waiting: Map<number, Turn>; replies: Map<number, string> }
+interface ReplyGroup { db: SessionDb; sessionId: string; last: number; waiting: Map<number, Turn>; replies: Map<number, KeptReply> }
+/** A reply that was read. It points at its own list only, so keeping it recent does not keep the turns. */
+interface KeptReply { text: string; position: number; list: Map<number, KeptReply> }
+interface RecentReplies { kept: Set<KeptReply>; chars: number }
+const recentReplies = new WeakMap<SessionDb, RecentReplies>();
+
+/** Keep recently read replies up to the size limit of the view cache. An evicted reply is read from the database again. */
+function keepReplies(db: SessionDb, added: readonly KeptReply[]): void {
+  let recent = recentReplies.get(db);
+  if (!recent) recentReplies.set(db, recent = { kept: new Set(), chars: 0 });
+  for (const item of added) {
+    recent.kept.add(item);
+    recent.chars += item.text.length;
+  }
+  const native = storeNative<Native>();
+  while (recent.kept.size && native.slEvict(db, 0, recent.chars, PANES_MAX, TURN_WINDOW)) dropReply(recent, recent.kept.values().next().value!);
+}
+
+function dropReply(recent: RecentReplies, item: KeptReply): void {
+  if (!recent.kept.delete(item)) return;
+  recent.chars -= item.text.length;
+  item.list.delete(item.position);
+}
+
 const REPLY_GROUP = Symbol('replyGroup');
 
 // Share accessors across turns. Per-turn accessors force all V8 turn objects into slow dictionary mode.
@@ -415,25 +540,37 @@ const REPLY_ACCESSOR: PropertyDescriptor & ThisType<Turn> = {
     const { position } = mark;
     // Read-only replies still match the source. Exclude them from comparisons during subsequent full saves too.
     const read = replies.get(position);
-    if (read !== undefined) return read;
+    if (read) {
+      const kept = recentReplies.get(db)?.kept;
+      if (kept?.delete(read)) kept.add(read);
+      return read.text;
+    }
     // Avoid fetching earlier bodies for each conversation when a remote list reads only the last reply.
     const rows = checked(storeNative<Native>().slLazy(db, sessionId, JSON.stringify({ last, size: TURN_WINDOW, position })));
+    const added: KeptReply[] = [];
     for (const cell of rows.cells) {
       const [at, id, reply] = JSON.parse(cell) as [number, string, string | null];
       const target = waiting.get(at);
-      if (!target || deferredOf(target)?.turnId !== id) continue;
+      if (!target || replies.has(at) || deferredOf(target)?.turnId !== id) continue;
       if (typeof reply !== 'string') throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
-      replies.set(at, reply);
-      waiting.delete(at);
+      const item = { text: reply, position: at, list: replies };
+      replies.set(at, item);
+      added.push(item);
     }
-    const reply = replies.get(position);
+    const reply = replies.get(position)?.text;
+    keepReplies(db, added);
     if (reply === undefined) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
     return reply;
   },
   set(reply: string) {
     const mark = deferredOf(this);
     const group = mark && replyGroup(mark);
-    if (group?.waiting.get(mark!.position) === this) group.waiting.delete(mark!.position);
+    if (group?.waiting.get(mark!.position) === this) {
+      group.waiting.delete(mark!.position);
+      const read = group.replies.get(mark!.position);
+      const recent = recentReplies.get(group.db);
+      if (read && recent) dropReply(recent, read);
+    }
     Object.defineProperty(this, 'reply', { value: reply, enumerable: true, configurable: true, writable: true });
   },
 };
@@ -443,7 +580,7 @@ function replyGroup(mark: DeferredDetail): ReplyGroup | undefined {
 }
 
 /** Load marked replies on first access. Replace affected turns with fresh objects in the same key order. */
-export function deferReplies(db: SessionDb, session: Session, deferred: Set<number>): void {
+export function deferReplies(db: SessionDb, session: Pick<Session, 'id' | 'turns'>, deferred: Set<number>): void {
   const group: ReplyGroup = { db, sessionId: session.id, last: session.turns.length - 1, waiting: new Map(), replies: new Map() };
   for (const position of deferred) {
     const source = session.turns[position] as unknown as Record<string, unknown>;

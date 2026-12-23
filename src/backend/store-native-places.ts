@@ -5,6 +5,7 @@ import type { FavoriteRow, ListedFavorite } from './store-types';
 import type { FavoriteScope } from '../shared/requests/file-favorites';
 import type { Project, Session, SessionFolder, WorktreeRecord, WorktreeSettings } from '../shared/contracts';
 import { WireError, wire } from '../shared/i18n/wire';
+import { turnCount, unreadFacts } from './turn-facts';
 import type { ProjectSourceRecord } from './store-types';
 import { SaveRows, commitSaveRows, swNative, type SaveResult as Result } from './store-delegations';
 import { announceSettled, writeSession, type SaveState } from './store-native-save';
@@ -71,7 +72,7 @@ function unlink(db: SessionDb, state: PlacesState, sessions: Session[], run: (ro
     for (const session of sessions) {
       if (state.isTemporary(session.id)) continue;
       const scope = checked(swNative().swSaveScope(db, state.removed.has(session.id), false,
-        session.turns.length, state.written.get(session.id)?.length ?? -1, -1));
+        turnCount(session), unreadFacts(session)?.count ?? state.written.get(session.id)?.length ?? -1, -1));
       if (scope.value) writeSession(db, state, session, false, undefined, rows);
     }
     result = commitSaveRows(rows, checked(run(rows)));
