@@ -202,8 +202,9 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
   }
 
   async function restore(id: string): Promise<void> {
-    if (!archive.has(id)) return;
+    // Also when it is not archived: the daily pass must not take it while the caller works on it.
     touched.set(id, Date.now());
+    if (!archive.has(id)) return;
     await archive.restore(id);
   }
 

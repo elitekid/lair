@@ -33,6 +33,8 @@ export interface RelocateCommitDeps {
   worktreeSettingsKeys(): string[];
   vault: Pick<CheckpointVault, 'quiesce' | 'archiveMoves' | 'forgetKeys'>;
   runGit: RunGit;
+  /** Bring archived conversations back into the database. The move rewrites paths inside turns, and a pack is never rewritten. */
+  restoreArchived(ids: Iterable<string>): Promise<void>;
   relocateRows(input: RelocateRowsInput): void;
   readProjectPath(projectId: string): string | undefined;
   /** Acquire administrative locks synchronously per path and return a single release function. */
@@ -102,6 +104,10 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
       const inside = (record: WorktreeRecord): boolean => [record.sourceRoot, record.dir, record.prepRoot, record.managedDir].some(path => path !== undefined && withinPath(from, path));
       const records = deps.worktreeRecords().filter(inside);
       release = deps.holdAdmin([from, to, ...records.filter(liveWorktree).map(record => record.dir)]);
+      const ids = new Set(plan.sessionIds);
+      for (const record of records) for (const id of record.sessionIds) ids.add(id);
+      // Before the journal: if a pack cannot be read, the move stops with nothing changed.
+      await deps.restoreArchived(ids);
       const project = deps.project(plan.projectId);
       if (!project || !samePath(project.path, from)) throw new WireError(wire('wireWork.relocate.changed'), '미리보기 뒤에 프로젝트 폴더 경로가 바뀌어서 위치를 바꾸지 않았습니다. 다시 미리보기를 해 주세요.');
       const map = createPathMap(from, to);
@@ -230,8 +236,6 @@ export function createRelocateCommit(deps: RelocateCommitDeps) {
       } catch (error) { abandon(error); }
 
       // Write copies of in-memory objects in one database transaction. Avoid await through the memory update.
-      const ids = new Set(plan.sessionIds);
-      for (const record of records) for (const id of record.sessionIds) ids.add(id);
       const originals = [...ids].flatMap(id => { const session = deps.sessions.get(id); return session ? [session] : []; });
       const folderOriginals = [...deps.folders.values()].filter(folder => folder.path !== undefined && withinPath(from, folder.path));
       const targets = deps.ruleTargets();

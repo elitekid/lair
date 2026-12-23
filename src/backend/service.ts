@@ -1503,7 +1503,7 @@ export class SessionService {
     }, { unit: () => budgetUnitOf(this.settings.requestBudget) }); // Read the budget unit from in-memory settings without disk access.
     // Pass only required fields to confirm project relocation. Access later initializations only inside arrows.
     this.relocateCommit = createRelocateCommit({
-      ...relocateCommitStoreDeps(this.store),
+      ...relocateCommitStoreDeps(this.store, this.archive),
       project: id => this.projects.get(id),
       sessions: this.sessions,
       folders: this.folders,
