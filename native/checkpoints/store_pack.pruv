@@ -1,0 +1,509 @@
+trusted rust type ZDeflate = "::pruv_host::ZDeflate";
+trusted rust fn zlib_deflate_begin(level: i64, inout err: i64) -> Option<ZDeflate> ! alloc
+  ensures true = "::pruv_host::zlib_deflate_begin";
+trusted rust fn zlib_deflate(inout z: ZDeflate, input: [u8], inout out: [u8], finish: bool, inout consumed: i64, inout produced: i64) -> i64
+  ensures 0 <= consumed && consumed <= len(input) && 0 <= produced && produced <= len(out) && -4 <= result && result <= 1
+  = "::pruv_host::zlib_deflate";
+trusted rust fn zlib_deflate_end(take z: ZDeflate) -> () ensures true = "::pruv_host::zlib_deflate_end";
+
+fn sp_table(i: i64) -> str {
+  if i == 0 { return "turns"; }
+  if i == 1 { return "turn_details"; }
+  if i == 2 { return "delegations"; }
+  if i == 3 { return "delegation_texts"; }
+  if i == 4 { return "delegation_tasks"; }
+  return "session_compactions";
+}
+
+fn sp_one(db: SqConn, sql: str, a: str, b: str) -> StoreResult ! fs, alloc {
+  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let first: bool = sq_bind_text(inout q,1,a);
+  if !sq_bind_text(inout q,2,b) || !first { sq_finalize(move q); return st_failure(25); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  let mut out: StoreResult = st_status(0,0);
+  for once in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { if err == 0 { err = 11; } break; };
+    let Some(v) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    out.message = string_from(v);
+    if let Some(n) = sq_int(row,1) { out.value = n; } else { err = 20; }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  return move out;
+}
+
+fn sp_hash(data: [u8]) -> String ! alloc {
+  let mut h: Sl_Sha = sl_begin();
+  sl_update(inout h,data);
+  return sb_hex(move h);
+}
+
+fn sp_deflate(data: [u8], level: i64, inout dst: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(z) = zlib_deflate_begin(level,inout err) else { return false; };
+  let mut buf: [u8] = alloc(65536,0);
+  let mut pos: i64 = 0;
+  let mut ok: bool = false;
+  for step in 0..MAX_LEN {
+    if pos < 0 || pos > len(data) || stopped() { break; }
+    let end: i64 = if len(data)-pos > 262144 { pos+262144 } else { len(data) };
+    let input: ref [u8] = subview(data,pos,end);
+    let mut used: i64 = 0;
+    let mut made: i64 = 0;
+    let code: i64 = zlib_deflate(inout z,input,inout buf,end == len(data),inout used,inout made);
+    if code < 0 || made > MAX_LEN-len(dst) { break; }
+    pos = pos+used;
+    arr_append(inout dst,buf,0,made);
+    if len(dst) >= len(data) { ok = true; break; }
+    if code == 1 { ok = pos == len(data); break; }
+    if used == 0 && made == 0 { break; }
+  }
+  zlib_deflate_end(move z);
+  return ok;
+}
+
+fn sp_inflate(data: [u8], size: i64, inout dst: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(z) = zlib_inflate_begin(size,inout err) else { return false; };
+  let mut buf: [u8] = alloc(65536,0);
+  let mut pos: i64 = 0;
+  let mut ok: bool = false;
+  for step in 0..MAX_LEN {
+    if pos < 0 || pos > len(data) || stopped() { break; }
+    let input: ref [u8] = subview(data,pos,len(data));
+    let mut used: i64 = 0;
+    let mut made: i64 = 0;
+    let code: i64 = zlib_inflate(inout z,input,inout buf,inout used,inout made);
+    if code < 0 || made > MAX_LEN-len(dst) { break; }
+    pos = pos+used;
+    arr_append(inout dst,buf,0,made);
+    if code == 1 { ok = pos == len(data) && len(dst) == size; break; }
+    if used == 0 && made == 0 { break; }
+  }
+  zlib_inflate_end(move z);
+  return ok;
+}
+
+fn sp_flush(pack: SqConn, tbl: str, end: i64, count: i64, level: i64, raw: [u8]) -> i64 ! fs, alloc {
+  if count < 1 || count > 30 || end < count { return 11; }
+  let mut compressed: [u8] = alloc(0,0);
+  if !sp_deflate(raw,level,inout compressed) { return 9; }
+  let small: bool = len(compressed) < len(raw);
+  let hash: String = sp_hash(raw);
+  let Some(q) = sq_prepare(pack,"INSERT INTO blocks(tbl,first,last,rows,method,size,sha256,body) VALUES(?,?,?,?,?,?,?,?)") else { return 1; };
+  let mut bound: bool = sq_bind_text(inout q,1,tbl);
+  bound = sq_bind_int(inout q,2,end-count) && bound;
+  bound = sq_bind_int(inout q,3,end-1) && bound;
+  bound = sq_bind_int(inout q,4,count) && bound;
+  bound = sq_bind_int(inout q,5,if small { 1 } else { 0 }) && bound;
+  bound = sq_bind_int(inout q,6,len(raw)) && bound;
+  bound = sq_bind_text(inout q,7,hash) && bound;
+  if small { bound = sq_bind_blob(inout q,8,compressed) && bound; }
+  else { bound = sq_bind_blob(inout q,8,raw) && bound; }
+  let mut changed: i64 = 0;
+  if bound { changed = sq_execute(inout q); }
+  sq_finalize(move q);
+  if changed != 1 { return 1; }
+  return 0;
+}
+
+// Only names from the live schema can enter generated SQL. Preserve the pack's column order.
+fn sp_sql(db: SqConn, tbl: str, columns: str, insert: bool) -> StoreResult ! fs, alloc {
+  let prefix: str = if insert {
+    "SELECT 'INSERT INTO '||?1||'('||group_concat(printf('\"%w\"',p.name),',' ORDER BY j.key)||') SELECT '||group_concat('?1->>'||j.key,',' ORDER BY j.key)||' WHERE ?1->>'||max(j.key) FILTER(WHERE p.name='session_id')||'=?2 AND json_array_length(?1)='||count(*),"
+  } else {
+    "SELECT 'SELECT json_array('||group_concat(printf('\"%w\"',p.name),',' ORDER BY j.key)||') FROM '||?1||' WHERE session_id=?1 ORDER BY '||(SELECT group_concat(printf('\"%w\"',name),',' ORDER BY pk) FROM pragma_table_info(?1) WHERE pk>0),"
+  };
+  let sql: String = sn_add(string_from(prefix),"count(*) FROM json_each(?2) j JOIN pragma_table_info(?1) p ON p.name=j.value WHERE j.type='text' HAVING count(DISTINCT p.name)=json_array_length(?2) AND max(p.name='session_id')=1");
+  return sp_one(db,sql,tbl,columns);
+}
+
+fn sp_scan(db: SqConn, pack: SqConn, id: str, tbl: str, columns: str, write: bool, level: i64) -> StoreResult ! fs, alloc {
+  let sql: StoreResult = sp_sql(db,tbl,columns,false);
+  if sql.code != 0 { return move sql; }
+  let Some(q) = sq_prepare(db,sql.message) else { return st_db_failure(db,1); };
+  if !sq_bind_text(inout q,1,id) { sq_finalize(move q); return st_failure(25); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut h: Sl_Sha = sl_begin();
+  let mut raw: [u8] = alloc(0,0);
+  let mut err: i64 = 0;
+  let mut count: i64 = 0;
+  let mut n: i64 = 0;
+  for i in 0..MAX_LEN {
+    if stopped() { err = 9; break; }
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(line) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    sb_feed(inout h,line);
+    sb_feed(inout h,"\n");
+    if write {
+      if len(line) >= 1048576 && n > 0 {
+        err = sp_flush(pack,tbl,i,n,level,raw);
+        raw = alloc(0,0);
+        n = 0;
+      }
+      if err != 0 || n < 0 || n >= 30 || len(line) >= MAX_LEN-len(raw) {
+        if err == 0 { err = 18; }
+        sq_release(move row);
+        break;
+      }
+      let bytes: ref [u8] = str_bytes(line);
+      arr_append(inout raw,bytes,0,len(bytes));
+      if len(raw) >= MAX_LEN { sq_release(move row); err = 18; break; }
+      arr_push(inout raw,10);
+      n = n+1;
+    }
+    sq_release(move row);
+    count = i+1;
+    if n == 30 || len(raw) >= 1048576 {
+      err = sp_flush(pack,tbl,count,n,level,raw);
+      if err != 0 { break; }
+      raw = alloc(0,0);
+      n = 0;
+    }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  let hash: String = sb_hex(move h);
+  if err == 0 && n > 0 { err = sp_flush(pack,tbl,count,n,level,raw); }
+  if err != 0 { return st_db_failure(db,err); }
+  return StoreResult { code: 0, value: count, message: move hash, missing: false };
+}
+
+fn sp_seq(db: SqConn, id: str) -> StoreResult ! fs, alloc {
+  return sp_one(db,"SELECT ?2,save_seq FROM session_stats WHERE session_id=?1",id,"");
+}
+
+fn sp_write_tables(db: SqConn, pack: SqConn, id: str, level: i64) -> StoreResult ! fs, alloc {
+  let seq: StoreResult = sp_seq(db,id);
+  if seq.code != 0 { return move seq; }
+  let mut tables: String = string_from("{");
+  for i in 0..6 {
+    let tbl: str = sp_table(i);
+    let cols: StoreResult = sp_one(db,"SELECT json_group_array(name ORDER BY cid),count(*) FROM pragma_table_info(?1) WHERE ?2=''",tbl,"");
+    if cols.code != 0 { return move cols; }
+    let scan: StoreResult = sp_scan(db,pack,id,tbl,cols.message,true,level);
+    if scan.code != 0 { return move scan; }
+    if i > 0 { tables = sn_add(move tables,","); }
+    tables = sn_add(move tables,"\"");
+    tables = sn_add(move tables,tbl);
+    tables = sn_add(move tables,"\":{\"rows\":");
+    let number: String = sb_number(scan.value);
+    tables = sn_add(move tables,number);
+    tables = sn_add(move tables,",\"sha256\":\"");
+    tables = sn_add(move tables,scan.message);
+    tables = sn_add(move tables,"\",\"columns\":");
+    tables = sn_add(move tables,cols.message);
+    tables = sn_add(move tables,"}");
+  }
+  tables = sn_add(move tables,"}");
+  let Some(q) = sq_prepare(pack,"INSERT INTO meta VALUES(1,1,?,?,?)") else { return st_db_failure(pack,1); };
+  let mut ok: bool = sq_bind_text(inout q,1,id);
+  ok = sq_bind_int(inout q,2,seq.value) && ok;
+  ok = sq_bind_text(inout q,3,tables) && ok;
+  let mut changed: i64 = 0;
+  if ok { changed = sq_execute(inout q); }
+  sq_finalize(move q);
+  if changed != 1 { return st_db_failure(pack,1); }
+  if stopped() { return st_failure(9); }
+  let err: i64 = sq_exec(pack,"COMMIT");
+  if err != 0 { return st_db_failure(pack,err); }
+  return sd_word(pack,"SELECT json_object('saveSeq',save_seq,'tables',json(tables)) FROM meta");
+}
+
+fn sp_create(db: SqConn, id: str, path: str, level: i64) -> StoreResult ! fs, alloc {
+  let mut err: i64 = sq_exec(db,"BEGIN");
+  if err != 0 { return st_db_failure(db,err); }
+  if stopped() { return st_failure(9); }
+  let Some(file) = create_new(path,inout err) else { return st_failure(14); };
+  close_write(move file,inout err);
+  if err != 0 { return st_failure(10); }
+  let Some(pack) = sq_create(path) else { return st_failure(14); };
+  err = sq_exec(pack,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; BEGIN; CREATE TABLE meta(id INTEGER PRIMARY KEY CHECK(id=1),format INTEGER,session_id TEXT,save_seq INTEGER,tables TEXT); CREATE TABLE blocks(seq INTEGER PRIMARY KEY,tbl TEXT,first INTEGER,last INTEGER,rows INTEGER,method INTEGER,size INTEGER,sha256 TEXT,body BLOB)");
+  let mut out: StoreResult = st_failure(err);
+  if err == 0 { out = sp_write_tables(db,pack,id,level); }
+  return sb_close(move pack,move out);
+}
+
+pub fn sp_write_async(flag: Stop, db_path: str, session_id: str, part_path: str, level: i64) -> StoreResult ! fs, alloc {
+  if level < -1 || level > 9 { return st_failure(25); }
+  let Some(db) = sq_read(db_path) else { return st_failure(14); };
+  let scope: CancelScope = enter_cancel(flag);
+  let out: StoreResult = sp_create(db,session_id,part_path,level);
+  leave_cancel(move scope);
+  return sb_close(move db,move out);
+}
+
+fn sp_lines(db: SqConn, sql: str, id: str, raw: [u8], expected: i64) -> bool ! fs, alloc {
+  let mut start: i64 = 0;
+  let mut count: i64 = 0;
+  for i in 0..len(raw) {
+    if (i & 262143) == 0 && stopped() { return false; }
+    if raw[i] != 10 { continue; }
+    if start < 0 || start >= i || count < 0 || count >= 30 || start >= 1048576 { return false; }
+    if raw[start] != 91 || raw[i-1] != 93 { return false; }
+    if len(sql) > 0 {
+      let Some(q) = sq_prepare(db,sql) else { return false; };
+      let line: ref [u8] = subview(raw,start,i);
+      let bound: bool = sq_bind_text_bytes(inout q,1,line);
+      if !sq_bind_text(inout q,2,id) || !bound { sq_finalize(move q); return false; }
+      let changed: i64 = sq_execute(inout q);
+      sq_finalize(move q);
+      if changed != 1 { return false; }
+    }
+    count = count+1;
+    start = i+1;
+  }
+  return start == len(raw) && count == expected;
+}
+
+fn sp_block(row: SqRow, seq: i64, first: i64, inout raw: [u8]) -> i64 ! fs, alloc {
+  let Some(number) = sq_int(row,0) else { return 0; };
+  let Some(a) = sq_int(row,1) else { return 0; };
+  let Some(b) = sq_int(row,2) else { return 0; };
+  let Some(n) = sq_int(row,3) else { return 0; };
+  let Some(method) = sq_int(row,4) else { return 0; };
+  let Some(size) = sq_int(row,5) else { return 0; };
+  let Some(hash) = sq_text(row,6) else { return 0; };
+  let Some(body) = sq_text_bytes(row,7) else { return 0; };
+  if number != seq || a != first || first < 0 || first > MAX_LEN || n < 1 || n > 30 || b != first+n-1 { return 0; }
+  if size <= 0 || size > MAX_LEN { return 0; }
+  if method == 0 {
+    if len(body) != size { return 0; }
+    if !append(inout raw,body,false) { return 0; }
+  } else {
+    if method != 1 || len(body) >= size { return 0; }
+    if !sp_inflate(body,size,inout raw) { return 0; }
+  }
+  let digest: String = sp_hash(raw);
+  if !string_eq(digest,hash) { return 0; }
+  return n;
+}
+
+fn sp_blocks(pack: SqConn, db: SqConn, id: str, tbl: str, sql: str, inout seq: i64) -> StoreResult ! fs, alloc {
+  // CAST exposes the stored bytes to text_bytes without transcoding in a UTF-8 pack.
+  let Some(q) = sq_prepare(pack,"SELECT seq,first,last,rows,method,size,sha256,CAST(body AS TEXT) FROM blocks WHERE tbl=? AND typeof(body)='blob' ORDER BY seq") else { return st_db_failure(pack,1); };
+  if !sq_bind_text(inout q,1,tbl) { sq_finalize(move q); return st_failure(25); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut h: Sl_Sha = sl_begin();
+  let mut count: i64 = 0;
+  let mut err: i64 = 0;
+  for i in 0..MAX_LEN {
+    if stopped() { err = 9; break; }
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let mut raw: [u8] = alloc(0,0);
+    let n: i64 = sp_block(row,seq,count,inout raw);
+    sq_release(move row);
+    if n <= 0 || n > 30 || count < 0 || count > MAX_LEN-n || seq < 1 || seq > MAX_LEN { err = 11; break; }
+    if !sp_lines(db,sql,id,raw,n) { err = 11; break; }
+    sl_update(inout h,raw);
+    count = count+n;
+    seq = seq+1;
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  let hash: String = sb_hex(move h);
+  if err != 0 { return st_failure(err); }
+  return StoreResult { code: 0, value: count, message: move hash, missing: false };
+}
+
+fn sp_invalid(reason: str) -> StoreResult ! alloc {
+  return StoreResult { code: 4, value: 11, message: string_from(reason), missing: false };
+}
+
+fn sp_check(pack: SqConn, db: SqConn, id: str, live: bool, restore: bool) -> StoreResult ! fs, alloc {
+  if stopped() { return st_failure(9); }
+  let err: i64 = sq_exec(pack,"BEGIN");
+  if err != 0 { return st_failure(err); }
+  let integrity: StoreResult = sd_word(pack,"PRAGMA integrity_check");
+  if integrity.code != 0 || integrity.message != "ok" { return sp_invalid("integrity_check"); }
+  let meta: StoreResult = sp_one(pack,"SELECT tables,save_seq FROM meta WHERE id=1 AND format=1 AND session_id=?1 AND json_type(tables)='object' AND (SELECT count(*) FROM meta)=1 AND (SELECT count(*) FROM json_each(tables))=6 AND ?2=''",id,"");
+  if meta.code != 0 { return sp_invalid("metadata"); }
+  // The rows come back even if the head was saved after packing.
+  if live && !restore {
+    let current: StoreResult = sp_seq(db,id);
+    if current.code != 0 || current.value != meta.value { return sp_invalid("save_seq"); }
+  }
+  let mut seq: i64 = 1;
+  for i in 0..6 {
+    let tbl: str = sp_table(i);
+    let expected: StoreResult = sp_one(pack,"SELECT value->>'sha256',value->>'rows' FROM json_each(?1) WHERE key=?2",meta.message,tbl);
+    let cols: StoreResult = sp_one(pack,"SELECT t.value->'columns',count(*) FROM json_each(?1) t JOIN json_each(t.value,'$.columns') c WHERE t.key=?2 AND json_type(t.value,'$.columns')='array' AND c.type='text' GROUP BY t.key HAVING count(DISTINCT c.value)=json_array_length(t.value,'$.columns') AND max(c.value='session_id')=1",meta.message,tbl);
+    if expected.code != 0 || cols.code != 0 || cols.value < 1 { return sp_invalid("table metadata"); }
+    let mut insert: StoreResult = st_status(0,0);
+    if restore {
+      insert = sp_sql(db,tbl,cols.message,true);
+      if insert.code != 0 { return sp_invalid("columns"); }
+    }
+    let blocks: StoreResult = sp_blocks(pack,db,id,tbl,insert.message,inout seq);
+    if blocks.code != 0 || blocks.value != expected.value || blocks.message != expected.message { return sp_invalid(tbl); }
+    if live {
+      let scan: StoreResult = sp_scan(db,pack,id,tbl,cols.message,false,0);
+      if scan.code != 0 || scan.value != expected.value || scan.message != expected.message { return sp_invalid(tbl); }
+    }
+  }
+  let total: StoreResult = st_scalar(pack,"SELECT count(*) FROM blocks",false);
+  if total.code != 0 || seq < 1 || total.value != seq-1 { return sp_invalid("blocks"); }
+  return sd_word(pack,"SELECT json_object('ok',json('true'),'saveSeq',save_seq,'tables',json(tables)) FROM meta WHERE id=1");
+}
+
+fn sp_compare(pack: SqConn, id: str, path: str) -> StoreResult ! fs, alloc {
+  if len(path) == 0 { return sp_check(pack,pack,id,false,false); }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let err: i64 = sq_exec(db,"BEGIN");
+  let mut out: StoreResult = st_failure(err);
+  if err == 0 { out = sp_check(pack,db,id,true,false); }
+  return sb_close(move db,move out);
+}
+
+pub fn sp_verify_async(flag: Stop, pack_path: str, session_id: str, db_path: str) -> StoreResult ! fs, alloc {
+  let Some(pack) = sq_read(pack_path) else { return st_failure(14); };
+  let scope: CancelScope = enter_cancel(flag);
+  let out: StoreResult = sp_compare(pack,session_id,db_path);
+  leave_cancel(move scope);
+  if cancelled(flag) { return sb_close(move pack,st_failure(9)); }
+  if out.code == 0 { return sb_close(move pack,move out); }
+  let mut reason: String = string_from("pack read error");
+  if out.code == 4 { reason = string_from(out.message); }
+  let detail: StoreResult = sp_one(pack,"SELECT json_object('ok',json('false'),'reason',?1,'saveSeq',save_seq,'tables',json(tables)),save_seq FROM meta WHERE id=1 AND format=1 AND session_id=?2 AND json_type(tables)='object'",reason,session_id);
+  if detail.code == 0 { return sb_close(move pack,move detail); }
+  let mut message: String = sn_add(string_from("{\"ok\":false,\"reason\":\""),reason);
+  message = sn_add(move message,"\"}");
+  let fallback: StoreResult = StoreResult { code: 0, value: 0, message: move message, missing: false };
+  return sb_close(move pack,move fallback);
+}
+
+fn sp_clear(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  for i in 0..6 {
+    let tbl: str = sp_table(i);
+    let mut sql: String = sn_add(string_from("DELETE FROM "),tbl);
+    sql = sn_add(move sql," WHERE session_id=?1");
+    let err: i64 = sw_run(db,args,0,1,sql,false,inout out);
+    if err != 0 { return err; }
+  }
+  return 0;
+}
+
+fn sp_commit_rows(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if len(args) != 7 { return 25; }
+  let mut err: i64 = sw_run(db,args,0,2,"SELECT NULL,EXISTS(SELECT 1 FROM packed_sessions JOIN session_stats USING(session_id) WHERE session_id=?1 AND location IS NULL AND save_seq=?2)",true,inout out);
+  if err != 0 || out.decision == 0 { return err; }
+  for i in 0..6 {
+    let tbl: str = sp_table(i);
+    let mut sql: String = sn_add(string_from("SELECT NULL,count(*)=(?6->'"),tbl);
+    sql = sn_add(move sql,"'->>'rows') FROM ");
+    sql = sn_add(move sql,tbl);
+    sql = sn_add(move sql," WHERE session_id=?1");
+    err = sw_run(db,args,0,6,sql,true,inout out);
+    if err != 0 || out.decision != 1 { return err; }
+  }
+  err = sw_run(db,args,0,6,"UPDATE packed_sessions SET location=?3,sha256=?4,bytes=?5,tables=?6,cleanup_pending=1 WHERE session_id=?1",false,inout out);
+  if err != 0 { return err; }
+  err = sw_run(db,args,0,7,"INSERT OR IGNORE INTO packed_files(sha256,session_id) SELECT value,?1 FROM json_each(?7) WHERE type='text'",false,inout out);
+  if err != 0 { return err; }
+  err = sp_clear(db,args,inout out);
+  if err == 0 { out.decision = 1; }
+  return err;
+}
+
+fn sp_restore_rows(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if len(args) != 2 { return 25; }
+  let mut err: i64 = sw_run(db,args,0,1,"UPDATE packed_sessions SET cleanup_pending=1 WHERE session_id=?1 AND location IS NOT NULL",false,inout out);
+  if err != 0 { return err; }
+  if out.value != 1 { return 11; }
+  err = sp_clear(db,args,inout out);
+  if err != 0 { return err; }
+  let Some(pack) = sq_read(vec_get::<String>(args,1)) else { return 14; };
+  let result: StoreResult = sp_check(pack,db,vec_get::<String>(args,0),true,true);
+  let closed: bool = sq_close(move pack);
+  if !closed || result.code != 0 { return 11; }
+  err = sw_run(db,args,0,1,"DELETE FROM packed_files WHERE session_id=?1",false,inout out);
+  if err == 0 { err = sw_run(db,args,0,1,"DELETE FROM packed_sessions WHERE session_id=?1",false,inout out); }
+  if err == 0 { err = sw_run(db,args,0,1,"UPDATE session_stats SET save_seq=save_seq+1 WHERE session_id=?1",false,inout out); }
+  if err == 0 { out.decision = 1; }
+  return err;
+}
+
+fn sp_transaction(inout s: SessionDb, args: Vec<String>, restore: bool) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  let started: bool = err == 0;
+  if started {
+    if restore { err = sp_restore_rows(db,args,inout out); }
+    else { err = sp_commit_rows(db,args,inout out); }
+    if err == 0 {
+      if out.decision == 1 { err = sq_exec(db,"COMMIT"); }
+      else { err = sq_exec(db,"ROLLBACK"); }
+    }
+  }
+  sw_end(db,err,started,2,inout out);
+  return move out;
+}
+
+pub fn sp_commit(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,false);
+}
+
+pub fn sp_restore(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,true);
+}
+
+fn sp_statement(inout s: SessionDb, args: Vec<String>, n: i64, sql: str, query: bool) -> Sw_Result ! fs, alloc {
+  let mut out: Sw_Result = sw_empty();
+  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
+  let err: i64 = sw_run(db,args,0,n,sql,query,inout out);
+  if !query { out.decision = out.value; }
+  sw_end(db,err,false,0,inout out);
+  return move out;
+}
+
+pub fn sp_list(inout s: SessionDb) -> Sw_Result ! fs, alloc {
+  let args: Vec<String> = vec_new::<String>();
+  return sp_statement(inout s,args,0,"SELECT json_object('sessionId',session_id,'state',state,'movedAt',moved_at,'deleteAt',delete_at,'location',location,'sha256',sha256,'bytes',bytes,'tables',json(tables),'cleanupPending',json(iif(cleanup_pending,'true','false'))),0 FROM packed_sessions",true);
+}
+
+pub fn sp_mark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO NOTHING",false);
+}
+
+pub fn sp_unmark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"DELETE FROM packed_sessions WHERE session_id=?1 AND location IS NULL",false);
+}
+
+pub fn sp_cleaned(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"UPDATE packed_sessions SET cleanup_pending=0 WHERE session_id=?1",false);
+}
+
+pub fn sp_delete_at(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"UPDATE packed_sessions SET delete_at=moved_at+nullif(?1,'')*86400000 WHERE state='trashed'",false);
+}
+
+pub fn sp_delay_deletion(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"UPDATE packed_sessions SET delete_at=?1 WHERE state='trashed' AND delete_at<CAST(?1 AS INTEGER)",false);
+}
+
+pub fn sp_files_used(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,2,"SELECT DISTINCT value,0 FROM json_each(?2) WHERE EXISTS(SELECT 1 FROM packed_files WHERE sha256=value AND session_id<>?1)",true);
+}
+
+pub fn sp_vacuum(inout s: SessionDb, pages: i64) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  if pages < 0 || pages > 2147483647 { return st_failure(25); }
+  let number: String = sb_number(pages);
+  let mut sql: String = sn_add(string_from("PRAGMA incremental_vacuum("),number);
+  sql = sn_add(move sql,")");
+  let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  for step in 0..2147483648 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  return st_scalar(db,"PRAGMA freelist_count",false);
+}

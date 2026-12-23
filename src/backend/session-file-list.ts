@@ -22,6 +22,8 @@ interface SessionFilesDeps {
   eventSeq(sessionId: string): number;
   preparing: ReadonlySet<string>;
   importing(): boolean;
+  /** Whether the conversation is in the trash. Its copies belong to it. */
+  trashed(sessionId: string): boolean;
   scanCopies(known: (sessionId: string, attachmentId: string) => boolean): Promise<LooseCopy[]>;
   workspacePath(): string | undefined | null;
   dataDir(): string;
@@ -113,7 +115,7 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     const items = keptItems();
     if (deps.importing()) return items;
     const recorded = recordedCopies();
-    const loose = await deps.scanCopies((sessionId, attachmentId) => deps.preparing.has(sessionId) || recorded.has(copyKey(sessionId, attachmentId)));
+    const loose = await deps.scanCopies((sessionId, attachmentId) => deps.preparing.has(sessionId) || deps.trashed(sessionId) || recorded.has(copyKey(sessionId, attachmentId)));
     return items.concat(loose.map(copy => ({ sessionId: copy.sessionId, sessionTitle: '', kind: 'attachment' as const, attachmentId: copy.attachmentId,
       name: copy.name, path: copy.path, mode: 'copy' as const, size: copy.size, createdAt: copy.modifiedAt, available: false, loose: true,
       key: fileItemKey('unused', copy.sessionId, copy.attachmentId, 'loose') })));

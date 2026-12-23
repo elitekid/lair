@@ -92,27 +92,13 @@
       }
     },
     {
-      "step": "undo-after-cleanup",
-      "request": {
-        "kind": "undo-delete-session",
-        "sessionId": "<id-2>"
-      },
-      "response": {
-        "error": "이 대화의 첨부 사본을 이미 정리했습니다.",
-        "i18n": {
-          "key": "wireWork.undo.cleaned"
-        },
-        "rejectedSend": false
-      }
-    },
-    {
       "step": "undo-unknown-session",
       "request": {
         "kind": "undo-delete-session",
-        "sessionId": "<id-9>"
+        "sessionId": "<id-10>"
       },
       "response": {
-        "error": "되돌릴 수 있는 시간이 지났습니다.",
+        "error": "휴지통에 없는 대화입니다. 이미 되살렸거나 영구 삭제했습니다.",
         "i18n": {
           "key": "wireWork.undo.expired"
         },
@@ -120,13 +106,13 @@
       }
     },
     {
-      "step": "undo-expired-other",
+      "step": "undo-twice",
       "request": {
         "kind": "undo-delete-session",
         "sessionId": "<id-1>"
       },
       "response": {
-        "error": "되돌릴 수 있는 시간이 지났습니다.",
+        "error": "휴지통에 없는 대화입니다. 이미 되살렸거나 영구 삭제했습니다.",
         "i18n": {
           "key": "wireWork.undo.expired"
         },

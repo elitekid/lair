@@ -12,6 +12,7 @@ import type { DelegationMemory, DelegationSettled } from './store-delegations';
 import type { CompactionMemory } from './store-compactions';
 import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
+import { listPacked } from './store-native-pack';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -130,6 +131,10 @@ export interface DetailState {
 
 export interface LoadState extends IndexState {
   outcomeDirectory: string;
+  /** Conversations in the trash. A packed one has its head and guard only. */
+  trash: Map<string, Session>;
+  /** Conversations that must take no late write. */
+  removed: Set<string>;
   recoveredOutcomes: Array<{ sessionId: string; turnId: string }>;
   written: Map<string, string[]>;
   delegations: Map<string, DelegationMemory>;
@@ -309,7 +314,11 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
   return true;
 }
 
-export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState): Map<string, Session> {
+/**
+ * Load every conversation. Those in the trash go to `state.trash` instead of the result.
+ * With `only`, load that one conversation again after its rows came back from a pack.
+ */
+export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, only?: string): Map<string, Session> {
   const native = storeNative<Native>();
   const folders = state.readFolders();
   const sessions = new Map<string, Session>();
@@ -318,22 +327,32 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
   // Recovery has nothing to change in conversations without unfinished requests, queued requests or compaction records.
   const calm = new Set<string>();
   const repair = !checked(native.slReviewed(db)).value;
-  stopTurnIndex(db, state);
+  if (!only) stopTurnIndex(db, state);
   const version = turnDataVersion(db);
   const missing: Missing = [];
   let retained = 0;
+  const trashed = new Map(only ? [] : listPacked(db).map(row => [row.sessionId, row] as const));
   const files = readdirSync(state.outcomeDirectory);
   const archived = new Set(files.map(name => name.slice(0, SESSION_ID_LENGTH)));
   // Keep only IDs in the full list. Release raw text and comparison arrays after reading each conversation.
   checked(native.slSnapshot(db, true));
   try {
-    const stats = storedFacts(db);
-    for (const id of checked(native.slHeads(db)).cells) {
+    const stats = storedFacts(db, only);
+    for (const id of only ? [only] : checked(native.slHeads(db)).cells) {
       const [header, record] = checked(native.slHead(db, id)).cells;
       const head: BootHead = JSON.parse(header);
       if (!head.valid) throw new WireError(wire('wireRecords.store.sessionFormat'), FORMAT_STOP);
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
       const { rolePolicy, rolePolicyState, rolePolicyRaw, ...fields } = value;
+      const packed = trashed.get(id);
+      if (packed?.location) {
+        // The rows are in the pack. Reading or recovering this conversation here would look like an empty one.
+        state.trash.set(id, { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [], delegations: packed.tables?.guard } as unknown as Session);
+        state.removed.add(id);
+        continue;
+      }
+      // Its folder may have been deleted meanwhile. That must not stop the start.
+      if ((packed || only) && fields.folderId !== undefined && !folders.has(fields.folderId as string)) delete fields.folderId;
       const compacted = head.compacted ? grouped(native.slCompactions(db, id), state) : NO_ROWS;
       const stat = stats.get(id);
       const later = !!stat && !stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
@@ -394,7 +413,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
   } finally {
     checked(native.slSnapshot(db, false));
   }
-  scheduleTurnIndex(db, missing, version, state);
+  if (!only || (missing.length && !state.indexTimer)) scheduleTurnIndex(db, missing, version, state);
   // Outcome files can remain after their result is stored. Only a request that is still open can take one.
   const open = new Set<string>();
   for (const session of sessions.values()) {
@@ -453,7 +472,14 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState):
     }
     reserveResolvedAt(session.turns);
   }
-  if (repair) checked(native.slReviewComplete(db));
+  if (repair && !only) checked(native.slReviewComplete(db));
+  for (const id of trashed.keys()) {
+    const session = sessions.get(id);
+    if (!session) continue;
+    sessions.delete(id);
+    state.trash.set(id, session);
+    state.removed.add(id);
+  }
   return sessions;
 }
 

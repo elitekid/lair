@@ -133,7 +133,14 @@ import { PROVIDER_MISSING_MODEL_MESSAGE, PROVIDER_MISSING_MODEL_PICK_WIRE, PROVI
   providerModelIds, selectedLocalModel, redactProviderKeys, redactProviderKeysDeep, registerRedactedValue, FrozenProviders } from './provider-accounts';
 import type { McpOAuthOpenMessage, McpSecretKeysMessage, McpSecretStoredMessage, McpSecretStoreMessage, ProviderAccountsMessage, ProviderKeyStoreMessage, SentFrom } from '../shared/contracts';
 import { deleteBlocker } from './session-delete-block';
-import { createSessionDeletion, UNDO_DELETE_MS, type RemovedSession } from './session-delete';
+import { createSessionDeletion } from './session-delete';
+import { createSessionTrash, trashKeepDays, type SessionTrash } from './session-trash';
+import { createAutoBackups, type AutoBackups } from './session-auto-backup';
+import { autoBackupHandlers, type AutoBackupKind } from './requests/auto-backup';
+import { autoBackupFolder, goodCopy, runAutoBackup } from './auto-backup';
+import { AUTO_BACKUP_DEFAULT } from '../shared/requests/auto-backup';
+import { trashHandlers, type TrashKind } from './requests/trash';
+import { createUnusedFileRemoval } from './unused-file-removal';
 import { removeSessionFolder, type SessionFolderRemoveDeps } from './session-folder-remove';
 import { reorderSessionFolders, sortedFolders } from './session-folder-order';
 import { batchSessionChanges } from './requests/session-edits';
@@ -224,7 +231,7 @@ import { createSessionCreator } from './session-create';
 import { delegationAccountReadiness, policyAccounts, scheduleOriginOf, scheduledSessionCreator } from './delegation/account-readiness';
 import { decisionAccountSource, assertEngineLoginAvailable, engineLoginBlock, pickSendStart, receiptAccountKept, receiptHashSession, type LoginSubject, type StartAccountDeps } from './start-account';
 import { chatFolderProjectCandidates } from './chat-folder-projects';
-import { FileAccess, checkGeneratedImage, unusedFailure, writeNewCopy } from './files';
+import { FileAccess, checkGeneratedImage, writeNewCopy } from './files';
 import { createSessionFiles } from './session-file-list';
 import { TempArea } from './temp-area';
 import { ARCHIVE_FILES, DocumentsClient } from './documents';
@@ -300,7 +307,7 @@ import type { EngineLaunch } from '../shared/terminal-protocol';
 import { readAppRequest, refuseSearchName, RESTART_DOCUMENT_LIMIT, SEARCH_NAME_MAX, type RequestInputContext } from './inputs/app-request';
 import { changesAction } from './inputs/changes';
 import { projectFilesAction } from './inputs/project-files';
-import { copyKey, sessionFileFilter, unusedTargets } from './inputs/session-files';
+import { sessionFileFilter } from './inputs/session-files';
 
 const TEMPORARY_LOCAL_ONLY = '임시 대화는 이 컴퓨터의 Lair 창에서만 다룰 수 있어.';
 /** Release the maintenance lease automatically if polling stops for this long. */
@@ -393,28 +400,21 @@ export class SessionService {
   private readonly kept: Map<string, KeptFiles>;
   /** In-memory per-session file event sequence. Editing the same path again changes the file browser fingerprint even if the record stays unchanged. */
   private readonly fileEventSeq = new Map<string, number>();
-  /** Original production Lair IDs of deleted imports. Skip them on reimport. */
-  private readonly removedImports: Set<string>;
-  /** Last deleted session and restoration data. Undo expires on timeout or the next deletion. */
-  private undoable: RemovedSession | null = null;
-  /** Session cleanup and deferred deletion of delegated command output (session-removal-cleanup.ts). */
-  readonly removalCleanup = createSessionRemovalCleanup({
+  /** Conversations in the trash and everything that moves in and out of it (session-trash.ts). */
+  readonly trash: SessionTrash;
+  private readonly autoBackups: AutoBackups;
+  /** Cleanup after a conversation moved to the trash or was deleted for good (session-removal-cleanup.ts). */
+  private readonly removalCleanup = createSessionRemovalCleanup({
     hasSession: id => this.sessions.has(id),
-    sessions: () => this.sessions.values(),
-    undoable: () => this.undoable,
+    sessions: () => this.trash.protectedSessions(),
     directory: () => this.store.directory,
     outputFolder: OUTPUT_FOLDER,
-    undoDeleteMs: UNDO_DELETE_MS,
     releaseChildren: id => releaseChildren(id, this.subSessionDeps),
     wakeFolderWaiters: () => wakeFolderWaiters(this.folderWakeDeps),
     forgetBrowser: ids => this.forgetBrowser(ids, [], []),
-    removeDelegationTexts: id => this.store.removeDelegationTexts(id),
     purgeSessionMemory: id => this.memoryContext.purgeSessionMemory(id)
   });
-  /** Sessions whose undo slot was cleared when unused file cleanup deleted attachment copies. */
-  private undoLost: string | null = null;
-  /** Unused copy cleanup in progress. Only one may run at a time. */
-  private cleaning = false;
+  private readonly unusedFiles: ReturnType<typeof createUnusedFileRemoval>;
   readonly folders: Map<string, SessionFolder>;
   /** Whether the suggested workspace is the built-in LairWork under the home directory. False for explicit arguments or saved paths. */
   private readonly suggestedByDefault: boolean;
@@ -918,7 +918,7 @@ export class SessionService {
   /** Skill listing, translation, and user skills (src/backend/requests/skills.ts). Owns the list cache and cancellation state. Created once in the constructor. */
   private readonly skills: ReturnType<typeof createSkillRequests>;
   /** Validated app request handlers looked up by kind in handleRequestCore. */
-  private readonly appRequests: AppRequestHandlers<TransferKind | SettingsCompareKind | SkillKind | EngineKind | ScheduleKind | McpKind | AppSettingKind | AccountKind | AccountStatusKind | AccountAuthKind | LocalProviderKind | DelegationPolicyKind | DelegationSteerTextKind | SettingsHelperKind | BrowserOriginsKind | CommandAllowKind | ProjectFolderKind | PaneSetKind | ProjectRelocateKind | SessionApprovalKind | AutoCompactLayerKind | RecoverySettingsKind | 'budget-decide' | CliKind | EngineImportKind | MigrateKind | ImportSummaryKind | FileFavoriteKind | ConversationTagKind | ReplySummaryKind | AttachmentClipKind | ProjectGroupKind | SystemResourcesKind>;
+  private readonly appRequests: AppRequestHandlers<TransferKind | SettingsCompareKind | SkillKind | EngineKind | ScheduleKind | McpKind | AppSettingKind | AccountKind | AccountStatusKind | AccountAuthKind | LocalProviderKind | DelegationPolicyKind | DelegationSteerTextKind | SettingsHelperKind | BrowserOriginsKind | CommandAllowKind | ProjectFolderKind | PaneSetKind | ProjectRelocateKind | SessionApprovalKind | AutoCompactLayerKind | RecoverySettingsKind | 'budget-decide' | CliKind | EngineImportKind | MigrateKind | ImportSummaryKind | FileFavoriteKind | ConversationTagKind | ReplySummaryKind | AttachmentClipKind | ProjectGroupKind | SystemResourcesKind | TrashKind | AutoBackupKind>;
   private readonly cliDeps: CliDeps = { sessionList: () => this.sessions.values(), isTemporary: id => this.store.isTemporary(id) };
   /** File target resolution inputs (src/backend/file-targets.ts). Arrows read values on demand. */
   private readonly fileTargetDeps: FileTargetDeps = { sessionList: this.cliDeps.sessionList, workspacePath: () => this.workspace.path, session: id => this.sessions.get(id), kept: id => this.kept.get(id),
@@ -1024,13 +1024,10 @@ export class SessionService {
       snapshot: () => this.snapshot(),
       blocker: session => this.sessionDeleteBlocker(session),
       cancelApprovals: id => cancelSessionDelegationApprovals(this.delegationApprovals, id),
-      forget: (session, kept, origin) => this.forgetRemovedSession(session, kept, origin),
-      remember: slot => { this.undoable = slot; },
-      scheduleCleanup: removed => this.removalCleanup.schedule(removed),
-      clearUndoLost: () => { this.undoLost = null; },
+      toTrash: session => this.trash.move(session),
+      scheduleCleanup: ids => this.removalCleanup.schedule(ids),
       prune: ids => this.paneSetRequests.prune(ids),
       changed: () => this.changed(),
-      reportError: message => this.reportError(message),
     });
     this.scheduleRequests = createScheduleRequests({
       session: id => this.sessions.get(id),
@@ -1067,10 +1064,31 @@ export class SessionService {
     this.scheduleRequests.load(store.readSchedules(), store.readScheduleClock());
     this.clearStalePersistenceErrors();
     this.kept = store.readKept();
-    this.removedImports = store.readRemovedImports();
     this.boards = new BoardService(store, store.directory);
     this.boards.scheduleBootSweep();
     const commitSettings = createSettingsCommit(this.store, () => this.settings, next => this.replaceSettings(next));
+    this.folders = store.readFolders();
+    this.projects = store.readProjects();
+    this.trash = createSessionTrash({
+      store, sessions: this.sessions, folders: this.folders, projects: this.projects,
+      keepDays: () => trashKeepDays(this.settings),
+      saveKeepDays: days => commitSettings(draft => { draft.trashKeepDays = days; }),
+      busy: () => this.closing || this.backingUp || this.importing || this.unusedFiles.cleaning() || Boolean(this.storage.error),
+      refuseRestore: () => this.refuseTrashRestore(),
+      aiCall: () => aiCallScope.active(),
+      forget: session => this.forgetRemovedSession(session),
+      adopt: session => this.adoptRestoredSession(session),
+      cleanup: this.removalCleanup,
+      goodCopy: (location, sha) => goodCopy(autoBackupFolder(store.directory), `packs/${location}`, sha),
+      changed: () => this.changed(), snapshot: () => this.snapshot(),
+    });
+    this.autoBackups = createAutoBackups({
+      directory: store.directory,
+      settings: () => this.settings.autoBackup ?? AUTO_BACKUP_DEFAULT,
+      save: next => commitSettings(draft => { draft.autoBackup = next; }),
+      busy: () => this.closing || this.backingUp || this.importing || this.unusedFiles.cleaning() || Boolean(this.storage.error),
+      run: keep => this.withBackup(job => runAutoBackup(store, job, keep)),
+    });
     this.rules = createRuleRequests({
       files: this.files,
       session: id => this.sessions.get(id),
@@ -1127,8 +1145,12 @@ export class SessionService {
     });
     this.sessionFiles = createSessionFiles({
       sessions: this.sessions, kept: this.kept, index: this.contentIndex, preparing: this.preparing, importing: () => Boolean(this.importing),
-      copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known),
+      copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known), trashed: id => this.trash.has(id),
       workspacePath: () => this.workspace.path, dataDir: () => this.store.directory, outsideProject: path => this.outsideProject(path),
+    });
+    this.unusedFiles = createUnusedFileRemoval({
+      refuse: () => this.refuseUnusedFileRemoval(), files: this.files, sessionFiles: this.sessionFiles, sessions: this.sessions,
+      trashed: id => this.trash.has(id), kept: this.kept, preparing: this.preparing, store,
     });
     this.search = createSearchRequests({
       mayContain: text => this.contentIndex.mayContain(text),
@@ -1150,7 +1172,7 @@ export class SessionService {
       exporting: () => this.exporting,
       setExporting: value => { this.exporting = value; },
       exportText: (destination, text, saveTarget) => this.files.exportText(destination, text, saveTarget),
-      cleaning: () => this.cleaning,
+      cleaning: () => this.unusedFiles.cleaning(),
       copyTarget: value => resolvedTarget(this.fileTargetDeps, value, false, true),
       exportCopy: (target, destination, insideOnly, saveTarget) => this.filesFor(target.sessionId).exportCopy(target.root ?? this.fileRoot(target.file), target.sessionId, target.file, destination, insideOnly, saveTarget),
       engineInfo: id => this.engineInfo[id],
@@ -1193,7 +1215,7 @@ export class SessionService {
     recoverAtBoot(this.subSessionDeps);
     // Synchronously move large completed delegation text out of headers into a table. Save only changed headers and remove rows for missing delegations or sessions.
     for (const session of this.sessions.values()) { try { if (this.archiveDelegationTexts(session)) this.saveHead(session); } catch { /* The next save persists the smaller header. Text is already in the table. */ } }
-    try { store.pruneDelegationRecords(keepDelegationIds(this.sessions.values())); } catch { /* Remove leftover rows at next startup. */ }
+    try { store.pruneDelegationRecords(keepDelegationIds(this.trash.protectedSessions())); } catch { /* Remove leftover rows at next startup. */ }
     // Delete command delegation output files for pruned records and files no record references.
     void this.sweepCommandOutputs(store.takeStaleOutputFiles());
     // For unknown command outcomes, check shell identity including start time and record the reason. Restore write claims if alive or unverifiable. Never terminate the process.
@@ -1219,8 +1241,6 @@ export class SessionService {
       if (!alreadyCounted) this.attentionCounts.mark(sessionId);
       notifyChanged(sessionId, undefined, scope);
     };
-    this.folders = store.readFolders();
-    this.projects = store.readProjects();
     this.engineRequests = createEngineRequests({
       engineInfo: id => this.engineInfo[id],
       settings: () => ({ engineEnabled: this.settings.engineEnabled, engineAutoUpdate: this.settings.engineAutoUpdate }),
@@ -1523,6 +1543,7 @@ export class SessionService {
       ...settingsCompareHandlers(createSettingsCompareRequests({ settings: () => this.settings, commitSettings, engineReady: engine => Boolean(engineEnabledMap(this.settings.engineEnabled)[engine] && this.engineInfo[engine]?.available), replySummaryModels: () => store.replySummaries.models(), setReplySummaryModels: models => store.replySummaries.setModels(models), subSessionLimitChanged: () => wakeFolderWaiters(this.folderWakeDeps), changed: () => this.changed() })),
       ...replySummaryHandlers(createReplySummaryRequests({ session: id => this.sessions.get(id), storage: this.store.replySummaries, directory: () => this.store.directory, targetOf: session => this.targetOf(session), filledCopies: (session, turns) => store.filledCopies(session, turns), summarizer: engine => this.engines[engine].capabilities.summary ? this.engines[engine].summarize?.bind(this.engines[engine]) : undefined, accountModels: (engine, account) => (account ? this.accountStatus.state(account).models : engineModels(this.engineInfo[engine].models, this.engines[engine].fallbackModels))?.map(model => model.id), defaultModel: engine => this.engines[engine].defaultModel, accountRef: account => this.refOf(account), ...this.languages })),
       ...paneSetHandlers(this.paneSetRequests),
+      ...trashHandlers(this.trash), ...autoBackupHandlers(this.autoBackups),
       ...projectGroupHandlers(createProjectGroupRequests({ groups: () => this.settings.projectGroups ?? [], filters: () => this.settings.projectFilters ?? [], commitSettings, project: id => this.projects.get(id), projects: () => this.projects.values(),
         commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, changed: () => this.changed(), snapshot: () => this.snapshot() })),
       ...attachmentClipHandlers(createAttachmentClipRequests({ refuseNewWork: () => { this.refuseUnsaved(); this.refuseRestartWait(); }, session: id => this.sessions.get(id), requireFileMutation: session => this.requireFileMutation(session), commitPending: (sessionId, build) => this.commitPendingAttachments(sessionId, build), commitComposer: (sessionId, build) => commitComposerAttachments(this.pendingDeps(), sessionId, build), snapshot: id => this.snapshot(id) })) };
@@ -1530,7 +1551,7 @@ export class SessionService {
     this.settingsHelper.recover();
     this.retention = createDataRetention({ store, closing: () => this.closing, writeRunActive: () => [...this.delegationRuns.values()].some(run => run.write),
       pruneCheckpoints: () => this.pruneCheckpoints(),
-      sessions: () => this.sessions, undoSession: () => this.undoable?.session,
+      sessions: () => this.sessions, trashed: () => this.trash.trash.sessions.values(), trashTick: () => this.trash.trash.tick(), backupTick: () => { void this.autoBackups.tick(); },
       writeLocks: this.writeLocks, mutateWrite: (s, d, fn) => this.mutateWrite(s, d, fn), worktrees: { allRecords: () => this.worktrees.allRecords(), forget: records => this.worktrees.forget(records) }, changed: () => this.changed() });
     this.retention.start();
     // After loading settings and projects, honor autosave for candidates whose archive outcomes were finalized by startup recovery.
@@ -1541,8 +1562,8 @@ export class SessionService {
     this.seedFolderRootHistory();
     // Register snapshot protection for rewind operations and branches before startup cleanup can run.
     // Also protect write delegation snapshots (base, candidate start, result, and before and after apply or undo).
-    this.checkpoints.setProtector(() => [...store.restoreProtectedCheckpoints(), ...this.branchProtectedCheckpoints(), ...delegationProtectedCheckpoints(this.sessions.values(), this.undoable),
-      ...protectedTurnCheckpoints(this.sessions.values(), this.active, this.undoable)], () => this.pruneCheckpoints());
+    this.checkpoints.setProtector(() => [...store.restoreProtectedCheckpoints(), ...this.branchProtectedCheckpoints(), ...delegationProtectedCheckpoints(this.trash.protectedSessions()),
+      ...protectedTurnCheckpoints(this.sessions.values(), this.active)], () => this.pruneCheckpoints());
     // On restart mark file rewinds interrupted mid-write as incomplete.
     this.fileRestore = new RestoreService({
       store, vault: this.checkpoints,
@@ -4235,7 +4256,6 @@ export class SessionService {
       return (scheduled ? this.scheduledCreator : this.creator).create(request, policySessionId);
     }
     if (request.kind === 'delete-session') return this.deleteSession.removeHeld(request.sessionId);
-    if (request.kind === 'undo-delete-session') return this.undoDelete(request.sessionId);
     if (request.kind === 'respond-approval') return respondApproval(this.approvalRespondDeps(), request, sentFrom);
     const session = this.sessions.get(request.sessionId);
     if (!session) throw new WireError(wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
@@ -5140,7 +5160,7 @@ export class SessionService {
 
   /** Clean expired checkpoints and those from deleted sessions in the background. Requests at the storage limit wait for completion. */
   private pruneCheckpoints(): Promise<void> {
-    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), session => this.store.save(session), () => this.changed()).then(() => this.checkpoints.prune(new Set(this.sessions.keys()))).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
+    return expireDelegationUndo(this.store.directory, this.sessions, id => this.store.recentCheckpointRequests(id), session => this.store.save(session), () => this.changed()).then(() => this.checkpoints.prune(this.trash.protectedIds())).catch(error => logLine('backend', `checkpoint cleanup failed: ${error}`));
   }
 
   /** Finish attachment verification and wake any folder waits skipped during preparation. */
@@ -7323,73 +7343,14 @@ export class SessionService {
     return this.sessionFiles.list(session, filter, from);
   }
 
-  /**
-   * Recheck session usage at deletion time for selected unused copies. Report results per file.
-   * Remove only deleted portions from retained session records. Drop empty rows.
-   */
-  async removeUnusedFiles(value: unknown): Promise<UnusedCleanup> {
+  removeUnusedFiles(value: unknown): Promise<UnusedCleanup> { return this.unusedFiles.remove(value); }
+
+  private refuseUnusedFileRemoval(): void {
     if (this.closing) throw new WireError(wire('wireWork.share.closing'));
     if (this.storage.error) throw new WireError(wire('wireWork.unused.storageFailed', { detail: this.storage.error, ...{ detailEn: this.storage.errorEn } }));
     if (this.backingUp) throw new WireError(wire('wireWork.unused.backingUp'));
     if (this.importing) throw new WireError(wire('wireWork.unused.importing'));
     if (this.exporting) throw new WireError(wire('wireWork.unused.exporting'));
-    if (this.cleaning) throw new WireError(wire('wireWork.save.cleaningLocked'));
-    const targets = unusedTargets(value);
-    const used = this.sessionFiles.usedCopies(targets.map(target => target.sessionId));
-    // Disable session undo after removing even one recently deleted session copy because restoring would leave missing attachments.
-    // undoDelete blocks restoration throughout cleanup so sessions cannot reappear during deletion.
-    const slot = this.undoable;
-    let slotTouched = false;
-    this.cleaning = true;
-    const result: UnusedCleanup = { removed: 0, failed: [] };
-    const gone = new Map<string, Set<string>>();
-    try {
-      for (const target of targets) {
-        const keptFiles = [...this.kept].find(([sessionId]) => sessionId.toLowerCase() === target.sessionId.toLowerCase());
-        const record = keptFiles?.[1].files.find(file => file.id.toLowerCase() === target.attachmentId.toLowerCase());
-        const name = record?.name ?? target.name;
-        if (used.has(copyKey(target.sessionId, target.attachmentId))) { result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.inUse')))); continue; }
-        if ([...this.preparing].some(id => id.toLowerCase() === target.sessionId.toLowerCase())) {
-          result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.preparing'))));
-          continue;
-        }
-        const live = [...this.sessions.keys()].some(id => id.toLowerCase() === target.sessionId.toLowerCase());
-        try {
-          // For missing retained copies remove only the record. Never count already absent unrecorded copies as deleted.
-          if (await this.files.removeCopy(target.sessionId, target.attachmentId, name, !live) === 'missing' && !record) {
-            result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.missing'))));
-            continue;
-          }
-          result.removed++;
-          if (slot && target.sessionId.toLowerCase() === slot.session.id.toLowerCase()) slotTouched = true;
-          if (keptFiles && record) {
-            const ids = gone.get(keptFiles[0]) ?? new Set<string>();
-            ids.add(record.id.toLowerCase());
-            gone.set(keptFiles[0], ids);
-          }
-        } catch (error) { result.failed.push(unusedFailure(name, error)); }
-      }
-    } finally {
-      this.cleaning = false;
-      if (slotTouched && this.undoable === slot) {
-        this.undoable = null;
-        this.undoLost = slot!.session.id;
-      }
-      if (gone.size) {
-        const changes = [...gone].map(([sessionId, ids]) => {
-          const current = this.kept.get(sessionId);
-          const files = (current?.files ?? []).filter(file => !ids.has(file.id.toLowerCase()));
-          return { sessionId, kept: current && files.length ? { ...current, files } : null };
-        });
-        // Files are already deleted. If reconciliation fails the next listing shows missing files. Deleting again removes only records.
-        this.store.updateKept(changes);
-        for (const change of changes) {
-          if (change.kept) this.kept.set(change.sessionId, change.kept);
-          else this.kept.delete(change.sessionId);
-        }
-      }
-    }
-    return result;
   }
 
   /** List only sessions with files in the scope menu, most recent file first. Skip disk access. */
@@ -7403,10 +7364,16 @@ export class SessionService {
     if (this.closing) throw new WireError(wire('wireRequests.service.backupAppClosing'), '앱 종료를 준비하고 있어. 백업을 시작하지 않았어.');
     if (this.backingUp) throw new WireError(wire('wireRequests.service.backupInProgress'), '진행 중인 기록 백업이 끝난 뒤 다시 시도해 줘.');
     if (typeof destination !== 'string') throw new WireError(wire('wireRequests.service.backupFolderPick'), '백업을 저장할 폴더를 다시 골라 줘.');
-    this.backingUp = true;
     const job = new BackupJob();
     job.onFolder = onFolder;
-    const run = createRecordsBackup(this.store, destination, undefined, job);
+    return this.withBackup(() => createRecordsBackup(this.store, destination, undefined, job), job);
+  }
+
+  /** Hold the history still while one backup reads it. Closing the app waits for the job or cancels it. */
+  private async withBackup<T>(make: (job: BackupJob) => Promise<T>, job = new BackupJob()): Promise<T> {
+    this.backingUp = true;
+    // Packing moves rows and files, so the snapshot and the copied files would not match.
+    const run = this.trash.trash.pause().then(release => make(job).finally(release));
     const entry = { done: run.then(() => undefined, () => undefined), job };
     this.backupRun = entry;
     try { return await run; }
@@ -7533,7 +7500,7 @@ export class SessionService {
         const raw = JSON.parse(await readFile(join(root, file), 'utf8')) as { id?: unknown; messages?: unknown };
         if (typeof raw?.id !== 'string' || !Array.isArray(raw.messages)) throw new WireError(wire('wireExtra.import.badShape'), '대화 파일 모양이 아님');
         // Count deleted imports separately and exclude them from new imports.
-        const isRemoved = !imported.has(raw.id) && this.removedImports.has(raw.id);
+        const isRemoved = !imported.has(raw.id) && this.trash.removedImports.has(raw.id);
         const isFresh = !imported.has(raw.id) && !isRemoved;
         const attachments = isFresh ? convertLairSession(raw, { projectPath: this.workspace.path, now, language: this.newChatLanguage() }).attachments : [];
         conversations++;
@@ -7602,7 +7569,7 @@ export class SessionService {
       const result: LairImportResult = { imported: 0, turns: 0, skipped: 0, removed: 0, failed: [...skipped], folderName, folders: { created, merged, filed: 0 }, favorites: 0,
         attachmentCopies: 0, attachmentNotes: 0, toolEvents: 0, steers: 0, hiddenInputs: 0, notices: 0 };
       for await (const { file, item } of prepareLairImport(root, files, {
-        projectPath, uploads, imported, removed: this.removedImports,
+        projectPath, uploads, imported, removed: this.trash.removedImports,
         language: () => this.newChatLanguage(), copy: this.files.importLairCopies.bind(this.files),
       })) {
         let discard: (() => Promise<void>) | undefined;
@@ -9749,10 +9716,8 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     return ('id' in file ? undefined : this.outsideProject(file.path)?.path) ?? this.workspace.path!;
   }
 
-  /** Shared deletion from store.remove through terminal event cleanup. Return the number of retained files that could not be deleted. Callers manage undo slots. */
-  private forgetRemovedSession(session: Session, kept: KeptFiles | null, origin: string | undefined): number {
-    const left = this.store.remove(session.id, session.turns.map(turn => turn.id), kept, origin);
-    this.sessions.delete(session.id);
+  /** Drop what memory holds for a conversation that left the list. */
+  private forgetRemovedSession(session: Session): void {
     this.attentionCounts.forget(session.id);
     this.withdrawnRequests.delete(session.id);
     this.deliveryBatches.releaseSession(session.id);
@@ -9760,15 +9725,25 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.clearRecoveryTimer(session.id);
     this.invalidatePlanning(session.id);
     if (session.terminal) void this.terminalEvents.remove(session.id);
-    if (kept) this.kept.set(session.id, kept);
-    if (origin) this.removedImports.add(origin);
-    return left;
+  }
+
+  private adoptRestoredSession(session: Session): void {
+    this.mainApplies.note(session);
+    for (const child of childrenOf(session.id, this.subSessionDeps)) checkReport(child.id, this.subSessionDeps);
+    if (session.recovery) this.armRecovery(session);
+  }
+
+  /** Block restoration during bulk history changes, save errors, or shutdown. */
+  private refuseTrashRestore(): void {
+    if (this.closing) throw new WireError(wire('wireWork.share.closing'));
+    if (this.unusedFiles.cleaning()) throw new WireError(wire('wireWork.save.cleaningLocked'));
+    if (this.storage.error) throw new WireError(wire('wireWork.undo.storageFailed', { detail: this.storage.error, ...{ detailEn: this.storage.errorEn } }));
+    if (this.importing) throw new WireError(wire('wireWork.undo.importing'));
   }
 
   /** Active work blocking deletion. deleteSession and migration undo share these conditions. */
   private sessionDeleteBlocker(session: Session): ReturnType<typeof deleteBlocker> {
     return deleteBlocker(session, {
-      backingUp: this.backingUp,
       importing: this.importing,
       preparing: this.preparing.has(session.id),
       active: this.active.has(session.id),
@@ -9777,10 +9752,10 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     });
   }
 
-  /** Migration undo cleans up immediately without undo slots or cleanup timers. The caller invokes changed once per batch. */
+  /** Migration undo. The caller prunes and invokes changed once per batch. */
   private removeImportedSession(session: Session): void {
-    this.forgetRemovedSession(session, null, undefined);
-    this.removalCleanup.finish(session.id, []);
+    this.trash.move(session);
+    this.removalCleanup.schedule([session.id]);
   }
 
   /**
@@ -9855,43 +9830,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.documents.unblockOwner(id);
     // Wake other sessions waiting for folders held by this session.
     wakeFolderWaiters(this.folderWakeDeps);
-  }
-
-  /**
-   * Restore only the last deleted session within the undo window.
-   * Block restoration during bulk history reads or writes (backup or import), save errors, or shutdown.
-   */
-  private undoDelete(sessionId: string): Snapshot {
-    const slot = this.undoable;
-    if (!slot || slot.session.id !== sessionId || Date.now() > slot.until) {
-      throw new WireError(this.undoLost === sessionId ? wire('wireWork.undo.cleaned') : wire('wireWork.undo.expired'));
-    }
-    if (this.closing) throw new WireError(wire('wireWork.share.closing'));
-    if (this.cleaning) throw new WireError(wire('wireWork.save.cleaningLocked'));
-    if (this.storage.error) throw new WireError(wire('wireWork.undo.storageFailed', { detail: this.storage.error, ...{ detailEn: this.storage.errorEn } }));
-    if (this.backingUp) throw new WireError(wire('wireWork.undo.backingUp'));
-    if (this.importing) throw new WireError(wire('wireWork.undo.importing'));
-    // If the folder was deleted afterward, clear only categorization as on folder deletion. References to missing folders block startup in store.load.
-    if (slot.session.folderId !== undefined && !this.folders.has(slot.session.folderId)) delete slot.session.folderId;
-    // If the project was unregistered afterward, restore without membership. Never infer it again from the path.
-    if (slot.session.projectId !== undefined && !this.projects.has(slot.session.projectId)) delete slot.session.projectId;
-    const accountId = slot.session.account;
-    if (accountId) {
-      const blocked = this.accountAuth.blocked(accountId);
-      if (blocked) throw this.accountAuth.removing(accountId) ? new WireError(wire('wireWork.undo.accountRemoving')) : this.accountAuth.blockedError(accountId);
-      if (!this.accountById(accountId)) throw new WireError(wire('wireWork.undo.accountMissing'));
-    }
-    this.store.restore(slot.session, slot.draft, slot.keptInserted, slot.origin);
-    this.undoable = null;
-    this.removalCleanup.cancel(sessionId);
-    this.sessions.set(sessionId, slot.session);
-    this.mainApplies.note(slot.session);
-    for (const child of childrenOf(sessionId, this.subSessionDeps)) checkReport(child.id, this.subSessionDeps);
-    if (slot.session.recovery) this.armRecovery(slot.session);
-    if (slot.keptInserted) this.kept.delete(sessionId);
-    if (slot.origin) this.removedImports.delete(slot.origin);
-    this.changed();
-    return this.snapshot();
   }
 
   private lockFault(session: Session): Error | undefined {
@@ -10624,6 +10562,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     if (this.maintenance) { clearInterval(this.maintenance.timer); this.maintenance = null; }
     this.turnRelease.stop();
     this.contentIndex.stop();
+    await this.trash.trash.stop();
     await this.retention.stop();
     this.boards.dispose();
     if (this.unknownRecheck) { clearTimeout(this.unknownRecheck); this.unknownRecheck = undefined; }
@@ -10671,6 +10610,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     await this.closeMcp();
     if (this.storage.error) {
       this.closing = false;
+      this.trash.trash.resume();
       this.retention.start(); // Resume suspended cleanup after canceled shutdown.
       unblockKept();
       releaseCodexAccountProcesses();

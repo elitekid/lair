@@ -3384,7 +3384,7 @@
         "sessionId": "<id-2>"
       },
       "response": {
-        "error": "되돌릴 수 있는 시간이 지났습니다.",
+        "error": "휴지통에 없는 대화입니다. 이미 되살렸거나 영구 삭제했습니다.",
         "i18n": {
           "key": "wireWork.undo.expired"
         },

@@ -1170,7 +1170,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '쓰기 위임 후보 적용 미리보기(보기 요청).',
   },
   'request.delete-session': {
-    doc: '대화 삭제.',
+    doc: '대화를 휴지통으로 옮긴다.',
   },
   'request.discard-prepared': {
     doc: '아직 접수되지 않은(보기 상태 waiting) prepared 접수를 버린다.',
@@ -1961,7 +1961,21 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '덮어쓰기 복사를 되돌린다.',
   },
   'request.undo-delete-session': {
-    doc: '방금 지운 대화를 되살린다.',
+    doc: '휴지통에 있는 대화를 되살린다.',
+  },
+  'request.read-auto-backup': {
+    doc: '자동 백업 설정과 백업 목록을 읽는다(times 는 epoch 밀리초).',
+  },
+  'request.set-auto-backup': {
+    doc: '자동 백업을 켜고 끄고 주기와 보관 개수를 바꾼다. 셋을 모두 준다.',
+    args: {
+      on: '자동 백업을 할지',
+      everyDays: '1 은 매일, 7 은 매주',
+      keep: '남길 백업 수. 2·3·5·7·14 가운데 하나',
+    },
+  },
+  'request.read-trash': {
+    doc: '휴지통 목록과 보관 기간을 읽는다(times 는 epoch 밀리초).',
   },
   'request.update-project-filter': {
     args: {

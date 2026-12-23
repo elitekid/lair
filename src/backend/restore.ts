@@ -2,7 +2,7 @@
 // Roll back on failure. The main process uses this Node-only code without Electron dependencies.
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { RestoreLeftover } from '../shared/contracts';
@@ -11,18 +11,18 @@ import { logLine } from './app-log';
 import { wireReason } from './wire-reason';
 import { digestRecords } from './record-digest';
 import { STORE_VERSION } from './store';
-import { UPDATE_JOB_ID, checkArchiveFile, upgradeBackupFolder, upgradeBackupName } from './backup';
+import { MANIFEST_LIMIT, readManifestObject, UPDATE_JOB_ID, checkArchiveFile, upgradeBackupFolder, upgradeBackupName } from './backup';
 import { backupNative } from './store-native-backup';
+import { RESTORED_MARK } from './trash-files';
 
 const PLAN = 'restore-plan.json';
 const CHUNK = 256 * 1024;
-/** Manifest size limit shared by inspection and selection. */
-export const MANIFEST_LIMIT = 50 * 1024 * 1024;
+export { MANIFEST_LIMIT } from './backup';
 /** Data directory entries to replace. Move database journals with the old database. */
 /** project-sources contains project material copies. Exclude the rebuildable documents read cache from backup and restore. */
 /** Move the search index away with the old records. The app builds a new one. */
 /** Restore boards card images together with the boards table to keep them consistent. */
-const REPLACED = ['lair.sqlite', 'lair.sqlite-wal', 'lair.sqlite-shm', 'lair.sqlite-journal', 'attachments', 'outcomes', 'project-sources', 'boards',
+const REPLACED = ['lair.sqlite', 'lair.sqlite-wal', 'lair.sqlite-shm', 'lair.sqlite-journal', 'attachments', 'packs', 'outcomes', 'project-sources', 'boards',
   'index.sqlite', 'index.sqlite-wal', 'index.sqlite-shm'];
 /** Replace the archive directory (database, -wal, -shm and files) only if the backup contains an archive field. */
 const ARCHIVE_FOLDER = 'archive';
@@ -52,7 +52,7 @@ class BackupContentError extends WireError {
 
 interface ManifestFile { path: string; size: number; sha256: string }
 /** Set archive only for archive replacement. 'none' means no prior archive, so rollback removes the newly installed archive directory. */
-interface Plan { version: 1; id: string; backup: string; backupFingerprint?: string; preRestore: string; createdAt: string; phase: 'planned' | 'swapping'; oldFolder?: string; stagingFolder?: string; archive?: 'had' | 'none' }
+interface Plan { version: 1; id: string; backup: string; backupFingerprint?: string; preRestore: string; createdAt: string; phase: 'planned' | 'swapping'; oldFolder?: string; stagingFolder?: string; archive?: 'had' | 'none'; noPriorPacks?: boolean }
 interface ManifestArchive { file: string; userVersion: number; integrity: string; size: number; sha256: string; files: number }
 
 async function hashFile(path: string): Promise<{ size: number; sha256: string }> {
@@ -81,7 +81,7 @@ function safeEntry(path: unknown, archive: boolean): path is string {
     return archive && (path === 'archive/archive.sqlite'
       || (parts.length === 4 && parts[1] === 'files' && /^[0-9a-f]{2}$/.test(parts[2]!) && /^[0-9a-f]{64}$/.test(parts[3]!) && parts[3]!.startsWith(parts[2]!)));
   }
-  return (parts[0] === 'attachments' || parts[0] === 'outcomes' || parts[0] === 'project-sources' || parts[0] === 'boards') && parts.length >= 2
+  return (parts[0] === 'attachments' || parts[0] === 'packs' || parts[0] === 'outcomes' || parts[0] === 'project-sources' || parts[0] === 'boards') && parts.length >= 2
     && parts.every(part => part && part !== '.' && part !== '..' && !part.startsWith('.'));
 }
 
@@ -115,6 +115,9 @@ export async function inspectRecordsBackup(folder: string, dataDirectory?: strin
   }
   // Require successful backup-time database checks. Accept discrepancies limited to already missing archived attachments and disclose them in the confirmation dialog.
   if (!backupNative().sbVerified(typeof database.integrity === 'string' ? database.integrity : '', database.matchesSource === true)) throw new BackupContentError(wire('wireRecords.restore.backupUnverified'));
+  // One damaged pack must not block the rest of the history. Disclose it with the missing attachments.
+  const missingPacks = (manifest.packs as { missing?: unknown } | undefined)?.missing ?? [];
+  if (!Array.isArray(missingPacks)) throw new BackupContentError(wire('wireRecords.restore.attachmentsShape'));
   const missing = (manifest.attachments as { missing?: unknown } | undefined)?.missing;
   if (!Array.isArray(missing)) throw new BackupContentError(wire('wireRecords.restore.attachmentsShape'));
   if (database.userVersion > STORE_VERSION) throw new BackupContentError(wire('wireRecords.restore.newerBackup'));
@@ -164,7 +167,7 @@ export async function inspectRecordsBackup(folder: string, dataDirectory?: strin
   }
   const rows = (name: string) => digest.tables[name]?.rows ?? 0;
   return { path: root, createdAt: manifest.createdAt as string, userVersion: digest.userVersion, sessions: rows('sessions'), drafts: rows('drafts'),
-    folders: rows('session_folders'), files: files.length, bytes, missingAttachments: missing.length, hasArchive: archive !== undefined,
+    folders: rows('session_folders'), files: files.length, bytes, missingAttachments: missing.length + missingPacks.length, hasArchive: archive !== undefined,
     ...(archive ? { archive: archive as ManifestArchive } : {}), manifestFiles: files, schema: digest.schema, tables: digest.tables };
 }
 
@@ -210,26 +213,6 @@ export async function findJobUpgradeBackup(dataDirectory: string, jobId: string,
     } catch { /* Skip unreadable candidates. */ }
   }
   return best && newestOther <= best.at ? best.path : undefined;
-}
-
-/**
- * Open the manifest without following links and read via the same handle. Return null for nonregular files, oversized content or non-object JSON.
- * Use lstat before opening to reject links and FIFOs even on Windows without O_NOFOLLOW. Open with O_NONBLOCK to avoid waiting,
- * then recheck file identity using dev and ino.
- */
-async function readManifestObject(file: string): Promise<Record<string, unknown> | null> {
-  const before = await lstat(file);
-  // Apply the same text length limit as inspect. UTF-8 uses at most three bytes per code unit, so skip only files beyond that byte bound before reading.
-  if (!before.isFile() || before.size > MANIFEST_LIMIT * 3) return null;
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.size > MANIFEST_LIMIT * 3) return null;
-    const raw = await handle.readFile('utf8');
-    if (raw.length > MANIFEST_LIMIT) return null;
-    const manifest: unknown = JSON.parse(raw);
-    return typeof manifest === 'object' && manifest !== null && !Array.isArray(manifest) ? manifest as Record<string, unknown> : null;
-  } finally { await handle.close(); }
 }
 
 /** Write the restore plan in the data directory for the restarted process. */
@@ -295,14 +278,15 @@ async function rollBack(dataDirectory: string, plan: Plan): Promise<void> {
   if (!old || !(await exists(old))) return;
   // Restore the archive only if present in the old directory. Leave it untouched if the restore never moved it.
   for (const name of [...REPLACED, ARCHIVE_FOLDER]) {
-    if (!(await exists(join(old, name)))) continue;
+    const saved = await exists(join(old, name));
+    if (!saved && !(name === 'packs' && plan.noPriorPacks)) continue;
     const current = join(dataDirectory, name);
     if (await exists(current)) {
       if (!staging) throw new WireError(wire('wireRecords.restore.rollbackSlot', { name }));
       await mkdir(staging, { recursive: true, mode: 0o700 });
       await rename(current, join(staging, `${name}.new-${randomUUID().slice(0, 8)}`));
     }
-    await rename(join(old, name), current);
+    if (saved) await rename(join(old, name), current);
   }
   // Without a prior archive the current one was installed by restore. Remove it during rollback before app startup.
   if (plan.archive === 'none') await rm(join(dataDirectory, ARCHIVE_FOLDER), { recursive: true, force: true });
@@ -372,15 +356,19 @@ export async function applyRestorePlan(dataDirectory: string): Promise<RestoreAp
     // Recheck per-table row fingerprints to verify the copied database matches the backup.
     const copied = await digestRecords(join(staging, 'lair.sqlite'), { userVersion: backup.userVersion, schema: backup.schema, tables: backup.tables });
     if (!copied.valid || !copied.matches) throw new WireError(wire('wireRecords.restore.copiedDbDiffers'));
+    // Time went on while the backup lay there. Tell the trash not to delete what just came back.
+    await mkdir(join(staging, 'packs'), { recursive: true, mode: 0o700 });
+    await writeFile(join(staging, 'packs', RESTORED_MARK), '', { mode: 0o600 });
     plan.phase = 'swapping';
     // Replace the archive only if the backup includes archive. Preserve the current archive for older backups without it. Record prior existence in the plan for rollback.
     const swapArchive = backup.archive !== undefined;
     if (swapArchive) plan.archive = (await exists(join(dataDirectory, ARCHIVE_FOLDER))) ? 'had' : 'none';
+    plan.noPriorPacks = !(await exists(join(dataDirectory, 'packs')));
     await savePlan(dataDirectory, plan);
     swapping = true;
     await mkdir(old, { mode: 0o700 });
     for (const name of swapArchive ? [...REPLACED, ARCHIVE_FOLDER] : REPLACED) if (await exists(join(dataDirectory, name))) await rename(join(dataDirectory, name), join(old, name));
-    for (const name of swapArchive ? ['lair.sqlite', 'attachments', 'outcomes', 'project-sources', 'boards', ARCHIVE_FOLDER] : ['lair.sqlite', 'attachments', 'outcomes', 'project-sources', 'boards']) {
+    for (const name of swapArchive ? ['lair.sqlite', 'attachments', 'packs', 'outcomes', 'project-sources', 'boards', ARCHIVE_FOLDER] : ['lair.sqlite', 'attachments', 'packs', 'outcomes', 'project-sources', 'boards']) {
       if (await exists(join(staging, name))) await rename(join(staging, name), join(dataDirectory, name));
     }
     await rmdir(staging).catch(() => undefined);
@@ -423,6 +411,7 @@ async function leftoverContents(path: string): Promise<Pick<RestoreLeftover, 'co
   const has = (prefix: string) => names.some(name => name === prefix || name.startsWith(`${prefix}.new-`) || name.startsWith(`${prefix}-`));
   const parts: Array<{ prefix: string; ko: string; text: WireText }> = [
     { prefix: 'lair.sqlite', ko: '대화 기록', text: wire('wireRecords.leftover.records') }, { prefix: 'attachments', ko: '첨부', text: wire('wireRecords.leftover.attachments') },
+    { prefix: 'packs', ko: wireKo(wire('wireRecords.leftover.packs')), text: wire('wireRecords.leftover.packs') },
     { prefix: 'outcomes', ko: '결과 보관', text: wire('wireRecords.leftover.outcomes') }, { prefix: 'project-sources', ko: '프로젝트 자료 사본', text: wire('wireRecords.leftover.projectSources') },
     { prefix: 'boards', ko: '캡처 보드 그림', text: wire('wireRecords.leftover.boards') }, { prefix: ARCHIVE_FOLDER, ko: /* i18n-keep: Korean counterpart for legacy connections. The UI uses the wire key. */ '보관함', text: wire('wireRecords.leftover.archive') }];
   const found = parts.filter(part => has(part.prefix));

@@ -17,7 +17,7 @@ import { createPathMap } from './project-relocate/map';
 import { type RelocateRowsInput } from './store-relocate';
 import { type CompactionMemory } from './store-compactions';
 import { CommonMemoryTables } from './common-memory-store';
-import { createReplySummaryTables, type ReplySummaryStoredRow, type ReplySummaryTables } from './store-reply-summaries';
+import { createReplySummaryTables, type ReplySummaryTables } from './store-reply-summaries';
 import { createPaneSetTables, type PaneSetTables } from './store-pane-sets';
 import { createAutomationTables, type AutomationTables } from './store-automation';
 import { createActionStore } from './automation/action-store';
@@ -37,11 +37,12 @@ import { contentRows, type ContentRows } from './store-native-index';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
+import { createTrashStore, type TrashStore } from './store-trash';
 import * as checkpoints from './store-native-checkpoints';
 import * as settings from './store-native-settings';
 import * as notes from './store-native-notes';
 import * as places from './store-native-places';
-import type { StoredReceipt, ReceiptAccept, WorkspaceSetting, AppSettings, FirstRunRecord, KeptFiles, ProjectSourceRecord, DelegationTextRecord, ListedFavorite } from './store-types';
+import type { StoredReceipt, ReceiptAccept, WorkspaceSetting, AppSettings, FirstRunRecord, KeptFiles, ProjectSourceRecord, DelegationTextRecord } from './store-types';
 
 /** Shared startup failure message for unreadable conversation history formats. */
 const FORMAT_STOP = '대화 기록 형식을 확인할 수 없어. 원본을 보존한 채 시작을 멈췄어.';
@@ -308,16 +309,14 @@ export class SessionStore {
   /** Monitoring task action settings, purchase conditions, events and payment ledger (format 65). */
   readonly actions: ActionStore;
   readonly transfer: TransferTables;
-  /** Favorite rows for undoing conversation deletion. Without retained baseline text, restored rows show only changed status without line counts until the source reopens. */
-  private readonly removedFavorites = new Map<string, ListedFavorite[]>();
+  /** Conversations in the trash and their packs. */
+  readonly trash: TrashStore;
 
   readonly favorites: ReturnType<typeof places.createFavorites>;
   renameFavorites(from: string, to: string): number {
     return places.relocateFavorites(this.db, createPathMap(from, to));
   }
 
-  /** Keep summary rows for up to 16 recently deleted conversations in memory, evicting oldest insertions first. Immediate restore reinstates them in the same transaction. */
-  private readonly removedSummaries = new Map<string, ReplySummaryStoredRow[]>();
   private readonly outcomeDirectory: string;
   /** Remember conversation IDs deleted during this run to prevent late saves from reviving them. */
   private readonly removed = new Set<string>();
@@ -364,7 +363,7 @@ export class SessionStore {
     });
     this.state = {
       temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
-      removed: this.removed, removedFavorites: this.removedFavorites, removedSummaries: this.removedSummaries,
+      removed: this.removed, trash: new Map(),
       written: this.written, delegations: this.delegations, compactions: this.compactions, recoveredOutcomes: this.recoveredOutcomes,
       firstPositions: new WeakMap(), settledQueue: [], viewDetails: new Map(), viewChars: 0,
       outcomeDirectory: this.outcomeDirectory, TemporaryWriteError, readScopedRolePolicyFields,
@@ -378,6 +377,7 @@ export class SessionStore {
       saveTurn: (session, id, recovery) => this.saveTurn(session, id, recovery),
       saveHead: (session, fresh) => this.saveHead(session, fresh),
     };
+    this.trash = createTrashStore(this.db, this.state, directory, id => loading.load(this.db, false, this.state, id).get(id));
   }
 
   private readonly state: places.PlacesState & loading.LoadState & loading.DetailState & checkpoints.CheckpointState & settings.TemporaryState;
@@ -971,15 +971,12 @@ export class SessionStore {
     return settings.removeMcpCalls(this.db, serverId);
   }
 
-  remove(sessionId: string, turnIds: string[], kept: KeptFiles | null, importedOrigin?: string): number {
-    const left = saving.remove(this.db, this.state, sessionId, turnIds, kept, importedOrigin);
+  remove(sessionId: string, turnIds: string[], kept: KeptFiles | null, importedOrigin?: string): void {
+    saving.remove(this.db, this.state, sessionId, turnIds, kept, importedOrigin);
     loading.dropViewDetails(this.state, sessionId);
-    return left;
   }
 
-  restore(session: Session, draft: Draft, keptInserted: boolean, importedOrigin?: string): void {
-    return saving.restore(this.db, this.state, session, draft, keptInserted, importedOrigin);
-  }
+  removeOutcomes(sessionId: string): void { saving.removeOutcomes(this.state, sessionId); }
 
   readWorkspace(): WorkspaceSetting | null {
     return settings.readWorkspace(this.db);

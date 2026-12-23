@@ -877,13 +877,10 @@ export function applyPlan({ items, from, to }: Awaited<ReturnType<typeof judgeAt
 }
 
 export { undoSources } from '../logic/write-undo';
-/** Even released candidates must remain restorable while session deletion can be undone. */
-export function delegationProtectedCheckpoints(sessions: Iterable<Session>, undo: { session: Session; until: number } | null): string[] {
+/** Pass conversations in the trash too: even released candidates must remain restorable. */
+export function delegationProtectedCheckpoints(sessions: Iterable<Session>): string[] {
   const ids: string[] = [];
   for (const session of sessions) for (const item of session.delegations ?? []) ids.push(...referencedCheckpoints(item));
-  if (undo && Date.now() < undo.until) {
-    for (const { write } of undo.session.delegations ?? []) ids.push(...referencedCheckpoints({ write }));
-  }
   return ids;
 }
 

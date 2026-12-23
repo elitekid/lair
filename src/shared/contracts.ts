@@ -84,6 +84,10 @@ import type { ConversationSummaryAvailability, ReplySummaryRequest, ReplySummary
 import type { ReleaseNotesRequest, ReleaseNotesView } from './requests/release-notes';
 import type { AccountCreditRequest, ProviderModelsResult, LocalModelScanResult } from './requests/account-credits';
 import type { SystemResourcesRequest, SystemResourcesReply, SystemResourcesCleanupResult } from './requests/system-resources';
+import type { SessionContextRequest, SessionWebPolicy } from './requests/session-context';
+export type { SessionWebPolicy } from './requests/session-context';
+import type { TrashRequest, TrashView } from './requests/trash';
+import type { AutoBackupRequest, AutoBackupView } from './requests/auto-backup';
 import type { AnswerDetailFields, AnswerDetailRequest } from './requests/answer-detail';
 import type { AppSettingRequest } from './requests/view-options';
 import type { WorktreeReadRequest } from './requests/worktrees';
@@ -463,8 +467,6 @@ export const RETIRED_ENGINE_LABELS: Record<RetiredEngineId, string> = { none: ''
 export const ENGINE_LABELS: Record<EngineId, string> = { codex: 'Codex', claude: 'Claude', grok: 'Grok', agy: 'Antigravity', opencode: 'OpenCode', kiro: 'Kiro', qwen: 'Qwen Code', gemini: 'Gemini CLI', copilot: 'GitHub Copilot', cursor: 'Cursor', ...RETIRED_ENGINE_LABELS } as Record<EngineId, string>;
 /** Handoff source in place of an engine for requests imported from production Lair without execution metadata. */
 export const LAIR_ORIGIN = 'lair';
-/** Chat web search policy. off disables engine web tools. sites scopes searches to lowercase hostnames and their subdomains. */
-export interface SessionWebPolicy { off?: true; sites?: string[] }
 
 export interface SessionChatFolder { root: string; path?: string; made?: true; fallback?: string }
 /**
@@ -1769,6 +1771,7 @@ export interface EvidenceOpen {
 export type AppRequestResult =
   | FileFavorites
   | SetFileFavoriteResult
+  | TrashView | AutoBackupView
   | SettingsSnapshot | SettingsApplyItem[] | TransferExportResult | TransferPreview | TransferApplyResult | TransferSkillCandidate[] | { restored: number } | Snapshot | ResetCreditResult | FolderScopeInfo | RelocatePlan | EnginePathResult | DelegationApplyPreview | DelegationChangeResult | RequestReceiptView | RequestReceiptView[] | PreparedChangeResult | SessionImageItem[] | SubSessionChild[] | ReportToParentResult | LocalHandoffDraft | StagedFile[] | MultiSendResult | ProviderModelsResult | LocalModelScanResult | ImportedFoldersInspection | ImportedFoldersMapResult | ChatFolderProjectsInspection | WorktreeStatus | WorktreePrepResult | BranchResult | WorktreeMergePreview | WorktreeCleanPreview | WorktreeMergeResult | CopyApplyPreview | CopyCleanPreview | CopyChangeResult | RestorePlan | RestoreRunResult | FolderStatus | ProjectSourceList | EvidenceOpen | DocumentView | McpServerConfig | McpImportCandidates | SkillsView | SkillBody | SkillTranslatePlan | SkillTranslateResult | LairCustomSkillsView | SkillOff[] | McpLoginStart | McpCallList | { precheck?: SchedulePrecheck } | ScheduleListResult | ScheduleFinishResult | ScheduleLocalLog | TaskActionRequestResult | BrowserOriginsResult | CommandAllowList | CliOverview | EngineImportSourcesResult | EngineImportListResult | EngineImportOpenResult | MigrateResult | { port: number } | null | { dataUrl: string } | { text: string; blocks: number; missing?: true } | McpMentionableResult | ReplySummaryResult | PaneSetResult | SystemResourcesReply | SystemResourcesCleanupResult | { ok: boolean } | NewChatDefaultSnapshot | RolePolicyReadResult | AutoCompactReadResult | RecoveryReadResult | EngineAutoUpdateState;
 
 export type AppRequest =
@@ -1972,15 +1975,10 @@ export type AppRequest =
    */
   | { kind: 'source-change'; action: 'add'; projectId: string; path: string }
   | { kind: 'source-change'; action: 'remove' | 'reread'; projectId: string; sourceId: string }
-  /** Exclude project sources from this chat (off=true) or include them again from the next request onward. Returns Snapshot. */
-  | { kind: 'set-session-sources'; sessionId: string; off: boolean }
-  /** Change this chat's web search policy from the next request onward. null restores the default (enabled, unrestricted scope). Returns Snapshot. */
-  | { kind: 'set-session-web'; sessionId: string; web: SessionWebPolicy | null }
-  /** Toggle shared memory for this chat from the next request onward. Returns Snapshot. */
-  | { kind: 'set-session-memory'; sessionId: string; off: boolean }
+  | SessionContextRequest
   | { kind: 'end-temporary'; sessionId: string; stop?: true }
-  /** Restore only the most recently deleted chat within 12 seconds of deletion. */
-  | { kind: 'undo-delete-session'; sessionId: string }
+  | TrashRequest
+  | AutoBackupRequest
   | SessionParentRequest
   | MultiSendRequest
   | { kind: 'mark-all-seen' }
@@ -2153,6 +2151,7 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
   request(request: Extract<AppRequest, { kind: 'source-view'; action: 'document' }>): Promise<DocumentView>;
   request(request: BrowserOriginsRequest): Promise<BrowserOriginsResult>;
   request(request: Extract<CommandAllowRequest, { kind: 'command-allows-list' }>): Promise<CommandAllowList>;
+  request<R extends Exclude<TrashRequest, { kind: 'undo-delete-session' }> | AutoBackupRequest>(request: R): Promise<R extends AutoBackupRequest ? AutoBackupView : TrashView>;
   request(request: Extract<AppRequest, { kind: 'engine-import-sources' }>): Promise<EngineImportSourcesResult>;
   request(request: Extract<AppRequest, { kind: 'engine-import-list' }>): Promise<EngineImportListResult>;
   request(request: Extract<AppRequest, { kind: 'engine-import-open' }>): Promise<EngineImportOpenResult>;

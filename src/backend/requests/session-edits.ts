@@ -9,7 +9,7 @@ interface Edits {
   destination?: string | null;
   deletion?: {
     targets: Set<string>;
-    removed: Map<string, string[]>;
+    removed: string[];
     release?: () => void;
     finish?: () => void;
   };
@@ -51,7 +51,7 @@ export async function runSessionEdits(items: unknown, apply: (item: unknown) => 
     || items.some(item => item?.kind !== items[0].kind)) throw new WireError(wire('wireWork.request.invalid'));
   const batch: Edits = {};
   if (items[0].kind === 'delete-session') {
-    batch.deletion = { targets: new Set(items.map(item => item.sessionId)), removed: new Map() };
+    batch.deletion = { targets: new Set(items.map(item => item.sessionId)), removed: [] };
   } else if (items[0].kind === 'move-session-folder' || items[0].kind === 'set-session-project') {
     batch.moved = new Set();
   }

@@ -11,6 +11,7 @@ import type { FavoriteScope } from '../shared/requests/file-favorites';
 import type { WireText, WireTexts } from '../shared/i18n/wire';
 import type { AnswerLanguageSetting } from '../shared/engine-text';
 import type { AnswerDetail } from '../shared/requests/answer-detail';
+import type { AutoBackupSettings } from '../shared/requests/auto-backup';
 import type { EmptyPaneOpen, MentionKind } from '../shared/requests/view-options';
 
 /** One persistent receipt ledger entry. */
@@ -113,6 +114,10 @@ export interface AppSettings {
   mcpOAuthPort?: number;
   /** Concurrent child conversations per parent. Optional field requires no storage format bump. Older versions reset it to default on save. */
   subSessionRunning?: number;
+  /** Days a deleted conversation stays in the trash. Null keeps it, absent means 30. Optional field requires no storage format bump. */
+  trashKeepDays?: number | null;
+  /** Automatic backups. Unset uses the defaults. */
+  autoBackup?: AutoBackupSettings;
   /** Per-item limits for one request budget batch. Defaults to DEFAULT_BUDGET. Validate ranges on read and discard invalid values. Format 44. */
   requestBudget?: BudgetLimits;
   /** Per-version release notes. seen records the last version shown. Empty string means a new data directory and absence means an upgrade from before this feature. showAfterUpdate defaults to enabled. Store only false. Local to the data directory, unsynced and optional with no format bump. */

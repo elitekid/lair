@@ -627,12 +627,12 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
           // Connections with temporary viewing access retain temporary conversations but still exclude Codex sandbox recovery commands.
           const filtered = envelope.remote === true ? service.forRemoteDevice(value as never, tempVisible) : value;
           // Set sessionsComplete only here on filtered snapshot responses
-          // for local requests or connections allowed to see temporary conversations, and only without pending conversation deletion undo.
+          // for local requests or connections allowed to see temporary conversations, and only while the trash is empty: conversations in it can come back.
           // Only with this flag does theme-targets.ts pruneGoneTargets treat unlisted conversations as deleted when cleaning up backgrounds.
           const complete = envelope.request?.kind === 'snapshot'
             && (envelope.remote !== true || tempVisible) && filtered !== null && typeof filtered === 'object'
             && Array.isArray((filtered as Partial<Snapshot>).sessions)
-            && !service.removalCleanup.undoPending();
+            && !service.trash.trash.sessions.size;
           const delivered: unknown = complete ? { ...(filtered as Snapshot), sessionsComplete: true } : filtered;
           // Compute full-state deltas on final filtered values only for snapshot and local send requests with known. Leave all other requests unchanged.
           const known = envelope.request?.kind === 'snapshot' ? envelope.request.known : sendKnown;

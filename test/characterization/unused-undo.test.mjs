@@ -5,18 +5,16 @@
 //   1. Set the workspace and create sessions A and B. Use import-text to attach pending archived copies of a.txt to A and b.txt, c.txt and d.txt to B.
 //   2. unused-in-use keeps A's pending attachment because the session uses it.
 //   3. unused-missing uses missing session and attachment IDs for an already absent copy.
-//   4. Delete B, retaining deleted-session copy records. Get its three attachment IDs from the unused list in list-session-files.
+//   4. Remove B's pending attachments. Their copies stay, and list-session-files lists them as unused.
 //   5. unused-shapes adds extra.txt beside b.txt to block deletion, then attempts all three deletions together and checks remaining copies on disk.
-//   6. undo-after-cleanup fails because the session's copies were removed.
-//   7. undo-unknown-session reports expiry for an ID never deleted.
-//   8. undo-expired-other creates and deletes C. Undoing A reports expiry because C now occupies the undo slot.
+//   6. A deleted conversation leaves its copies out of the unused list, another deletion does not end its stay in the trash, and it comes back with them.
+//   7. undo-unknown-session is refused for an ID never deleted.
+//   8. undo-twice is refused because the conversation already came back.
 //
 // Coverage limits
 //   - Attachment preparation rejection requires timing the test cannot reproduce.
 //   - Undo during shutdown, save errors, backups, imports, cleanup or account rejection requires unavailable timing or state.
 //   - removeCopy refusals for changed layout, nonregular files or moved paths require specific timing or special files.
-//   - A copy name mismatch cannot be triggered because removeUnusedFiles prefers record?.name over the supplied name for deleted-session records.
-//     All B copies have records, so a different supplied name has no effect. Delete c.txt normally like d.txt.
 // Normalize variable session IDs, attachment IDs and temporary paths.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,7 +60,7 @@ test('J4 미사용 사본 정리·삭제 되돌리기', async () => {
       return list;
     };
     const attachA = await importTexts('import-text-a', sessionA, ['a.txt']);
-    await importTexts('import-text-b', sessionB, ['b.txt', 'c.txt', 'd.txt']);
+    const attachB = await importTexts('import-text-b', sessionB, ['b.txt', 'c.txt', 'd.txt']);
 
     // 2. Copy in use by a session
     const inUse = await session.call('unused-in-use', { kind: 'remove-unused-files',
@@ -75,8 +73,8 @@ test('J4 미사용 사본 정리·삭제 되돌리기', async () => {
     await session.call('unused-missing', { kind: 'remove-unused-files',
       targets: [{ sessionId: GONE_SESSION, attachmentId: GONE_ATTACHMENT, name: 'gone.txt' }] });
 
-    // 4. Delete B and find its copies in the unused list.
-    must(await session.raw({ kind: 'delete-session', sessionId: sessionB }), 'delete-session-b');
+    // 4. Remove B's attachments and find the copies in the unused list.
+    for (const item of attachB) must(await session.raw({ kind: 'remove-attachment', sessionId: sessionB, attachmentId: item.id }), 'remove-attachment-b');
     const listed = must(await session.raw({ kind: 'list-session-files', filter: { unused: true } }), 'list-unused');
     const copies = (listed.items ?? []).filter(item => item.sessionId === sessionB);
     assert.equal(copies.length, 3, 'B 의 미사용 사본이 셋이어야 해');
@@ -100,16 +98,23 @@ test('J4 미사용 사본 정리·삭제 되돌리기', async () => {
     }
     disk.push({ step: 'disk-b-extra', exists: existsSync(join(copyDirectory(b), 'extra.txt')) });
 
-    // 6. A session cannot be restored after cleaning up copies.
-    await session.call('undo-after-cleanup', { kind: 'undo-delete-session', sessionId: sessionB });
+    // 6. Delete A and then C. A is still in the trash with its attachment.
+    const sessionC = await create('create-session-c');
+    must(await session.raw({ kind: 'delete-session', sessionId: sessionA }), 'delete-session-a');
+    must(await session.raw({ kind: 'delete-session', sessionId: sessionC }), 'delete-session-c');
+    const unused = must(await session.raw({ kind: 'list-session-files', filter: { unused: true } }), 'list-unused-trashed');
+    assert.equal((unused.items ?? []).some(item => item.sessionId === sessionA), false, '휴지통 대화의 첨부는 미사용이 아니어야 해');
+    const trash = must(await session.raw({ kind: 'read-trash' }), 'read-trash');
+    assert.deepEqual(trash.items.map(item => item.id).sort(), [sessionA, sessionC].sort());
+    must(await session.raw({ kind: 'undo-delete-session', sessionId: sessionA }), 'undo-a');
+    const back = must(await session.raw({ kind: 'snapshot', sessionId: sessionA }), 'snapshot-a');
+    assert.deepEqual(pending(back).map(item => item.name), ['a.txt']);
 
     // 7. ID never deleted
     await session.call('undo-unknown-session', { kind: 'undo-delete-session', sessionId: NEVER_DELETED });
 
-    // 8. Deleting another session replaces the undo slot.
-    const sessionC = await create('create-session-c');
-    must(await session.raw({ kind: 'delete-session', sessionId: sessionC }), 'delete-session-c');
-    await session.call('undo-expired-other', { kind: 'undo-delete-session', sessionId: sessionA });
+    // 8. Already restored
+    await session.call('undo-twice', { kind: 'undo-delete-session', sessionId: sessionA });
 
     // 9. Baseline
     checkBaseline('J4-unused-undo', { steps: session.steps, disk });

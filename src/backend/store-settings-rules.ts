@@ -12,6 +12,8 @@ import { MAX_ACCOUNTS } from './accounts';
 import { ANSWER_LANGUAGE_SETTINGS } from '../shared/engine-text';
 import { ANSWER_DETAILS } from '../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS, MENTION_KINDS } from '../shared/requests/view-options';
+import { TRASH_KEEP_DAYS } from '../shared/requests/trash';
+import { AUTO_BACKUP_DAYS, AUTO_BACKUP_KEEP } from '../shared/requests/auto-backup';
 import { MCP_PRESETS } from '../shared/mcp-presets';
 import { FORBIDDEN_HEADERS, MAX_MCP_SERVERS } from '../shared/mcp-field-rules';
 import { MCP_SOURCES } from '../shared/mcp-types';
@@ -39,6 +41,7 @@ export function settingsRuleValues(): Record<string, unknown> {
     S_SHELL_SCRIPT_MAX: SHELL_SCRIPT_MAX,
     S_BROWSER_ACTION_RISKS: BROWSER_ACTION_RISKS,
     S_AUTO_COMPACT_TOKENS: AUTO_COMPACT_TOKENS,
+    S_TRASH_KEEP_DAYS: TRASH_KEEP_DAYS, S_AUTO_BACKUP_DAYS: AUTO_BACKUP_DAYS, S_AUTO_BACKUP_KEEP: AUTO_BACKUP_KEEP,
     S_ENGINE_IDS: ENGINE_IDS,
     S_RULE_SCOPES: RULE_SCOPES,
     S_ROLE_IDS: ROLE_IDS,

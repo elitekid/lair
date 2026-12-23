@@ -4,7 +4,7 @@ import { readRecordScope } from '../session-record-view';
 import { TEXT_MAX, fits, idSchema, sessionSchema, type InputReaders } from './common';
 
 type SessionListInputKind = 'snapshot' | 'queue-edit' | 'queue-cancel' | 'queue-send' | 'queue-resume' | 'queue-clear' | 'mark-seen'
-  | 'mark-all-seen' | 'delete-session' | 'undo-delete-session' | 'end-temporary';
+  | 'mark-all-seen' | 'delete-session' | 'end-temporary';
 
 const snapshotSchema = v.object({
   sessionId: v.optional(idSchema),
@@ -54,10 +54,6 @@ export const SESSION_LIST_INPUTS = {
   'delete-session': r => {
     if (!fits(sessionSchema, r)) return undefined;
     return { kind: 'delete-session', sessionId: r.sessionId as string };
-  },
-  'undo-delete-session': r => {
-    if (!fits(sessionSchema, r)) return undefined;
-    return { kind: 'undo-delete-session', sessionId: r.sessionId as string };
   },
   'end-temporary': r => {
     if (!fits(endTemporarySchema, r)) return undefined;

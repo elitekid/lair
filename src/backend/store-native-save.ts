@@ -2,8 +2,7 @@ import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordTe
 import { sqliteError, type SessionDb } from './store-native';
 import { type Session, type Turn, type EngineId, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
-import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, ListedFavorite, KeptFiles } from './store-types';
-import type { ReplySummaryStoredRow } from './store-reply-summaries';
+import type { ReceiptAccept, StoredReceipt, DelegationTextRecord, KeptFiles } from './store-types';
 import { randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,8 +28,6 @@ export interface SaveState {
   written: Map<string, string[]>;
   delegations: Map<string, DelegationMemory>;
   compactions: Map<string, CompactionMemory>;
-  removedFavorites: Map<string, ListedFavorite[]>;
-  removedSummaries: Map<string, ReplySummaryStoredRow[]>;
   settledQueue: DelegationSettled[];
   outcomeDirectory: string;
   TemporaryWriteError: new () => Error;
@@ -493,60 +490,26 @@ export function completeReceiptInTx(db: SessionDb, rows: SaveRows, hostId: strin
 
 export function wasRemoved(db: SessionDb, ctx: SaveState, sessionId: string): boolean { return ctx.removed.has(sessionId); }
 
-export function remove(db: SessionDb, ctx: SaveState, sessionId: string, turnIds: string[], kept: KeptFiles | null, importedOrigin?: string): number {
+export function remove(db: SessionDb, ctx: SaveState, sessionId: string, turnIds: string[], kept: KeptFiles | null, importedOrigin?: string): void {
   if (ctx.isTemporary(sessionId)) throw new ctx.TemporaryWriteError();
   if (!swNative().swValidIds(db, [idValue(sessionId), ...turnIds.map(idValue)])) throw new WireError(wire('wireRecords.store.removeIdsInvalid'), '지울 대화와 요청 번호를 확인해 줘.');
   const rawKept = kept ? JSON.stringify(kept) : '';
   if (kept) recordText(db, 'keptFiles', rawKept);
   const now = new Date().toISOString();
-  const result = check(swMaskedArchive(db, pairs => swNative().swRemove(db, [sessionId], [sessionId, pairs],
+  check(swMaskedArchive(db, pairs => swNative().swRemove(db, [sessionId], [sessionId, pairs],
     [sessionId, rawKept], [importedOrigin ?? '', now])));
-  const pendingFavorites: ListedFavorite[] = [];
-  const pendingSummaries: ReplySummaryStoredRow[] = [];
-  for (const raw of result.rows) {
-    const [type, row] = JSON.parse(raw);
-    if (type === 'f') pendingFavorites.push(row);
-    else pendingSummaries.push(row);
-  }
-  function remember<T>(cache: Map<string, T[]>, values: T[]): void {
-    cache.delete(sessionId);
-    if (values.length) cache.set(sessionId, values);
-    const ids = [...cache.keys()];
-    const evict = swNative().swRestoreEvictions(db, ids);
-    for (let i = 0; i < evict; i++) cache.delete(ids[i]);
-  }
-  remember(ctx.removedFavorites, pendingFavorites);
-  remember(ctx.removedSummaries, pendingSummaries);
   ctx.removed.add(sessionId);
   ctx.forget(sessionId);
-  let removedFiles = 0;
-  let left = 0;
-  let entries: string[];
-  try { entries = readdirSync(ctx.outcomeDirectory); } catch { return turnIds.length; }
-  const files = swNative().swOutcomeFiles(db, [sessionId, JSON.stringify(turnIds), JSON.stringify(entries)]);
-  if (files.code !== 0) return turnIds.length;
-  for (const name of files.rows) {
-    try { unlinkSync(join(ctx.outcomeDirectory, name)); removedFiles++; } catch { left++; }
-  }
-  if (removedFiles) { try { ctx.syncOutcomeDirectory(); } catch { /* Deletions still stand. */ } }
-  return left;
 }
 
-export function restore(db: SessionDb, ctx: SaveState, session: Session, draft: Draft, keptInserted: boolean, importedOrigin?: string): void {
-  if (ctx.isTemporary(session.id)) throw new ctx.TemporaryWriteError();
-  const ready = swNative().swRestoreReady(db, idValue(session.id), idValue(draft?.text),
-    typeof draft?.text === 'string' ? countValue(draft.revision) : '');
-  if (ready === 29) throw new WireError(wire('wireRecords.store.restoreSessionIdInvalid'), '되살릴 대화 번호를 확인해 줘.');
-  if (ready === 16) throw new WireError(wire('wireRecords.store.draftFormat'), '저장된 초안의 형식을 확인할 수 없어. 원본을 보존하고 읽기를 멈췄어.');
-  const rows = new SaveRows();
-  writeSession(db, ctx, session, true, undefined, rows);
-  commitSessions(db, ctx, rows, () => swNative().swRestore(db, ...rows.sessionValues(),
-    (ctx.removedFavorites.get(session.id) ?? []).map(row => JSON.stringify(row)),
-    (ctx.removedSummaries.get(session.id) ?? []).map(row => JSON.stringify(row)),
-    [session.id, JSON.stringify(draft)], [session.id, String(Number(keptInserted))], [importedOrigin ?? '']));
-  ctx.removedFavorites.delete(session.id);
-  ctx.removedSummaries.delete(session.id);
-  ctx.removed.delete(session.id);
+/** Delete the result files of a removed conversation. Call only once its removal outlasts a power loss. */
+export function removeOutcomes(ctx: SaveState, sessionId: string): void {
+  let removed = 0;
+  for (const name of readdirSync(ctx.outcomeDirectory)) {
+    if (!name.startsWith(`${sessionId}-`)) continue;
+    try { unlinkSync(join(ctx.outcomeDirectory, name)); removed++; } catch { /* A leftover file never brings the conversation back. */ }
+  }
+  if (removed) { try { ctx.syncOutcomeDirectory(); } catch { /* Deletions still stand. */ } }
 }
 
 function sameOutcome(db: SessionDb, a: unknown, b: unknown): boolean {

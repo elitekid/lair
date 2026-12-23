@@ -39,8 +39,12 @@ export interface RetentionDeps {
   writeRunActive(): boolean;
   pruneCheckpoints(): void;
   sessions(): ReadonlyMap<string, Session>;
-  /** Retain recoverable deleted sessions regardless of age. */
-  undoSession(): Session | undefined;
+  /** Conversations in the trash. Whatever they use stays, regardless of age. */
+  trashed(): Iterable<Session>;
+  /** Pack or delete conversations in the trash. */
+  trashTick(): Promise<void>;
+  /** Start an automatic backup when one is due. Does not wait for it. */
+  backupTick(): void;
   writeLocks: Set<string>;
   mutateWrite(sessionId: string, delegationId: string, change: (write: DelegationWrite, item: Delegation) => void): void;
   worktrees: PruneDeps['worktrees'];
@@ -143,10 +147,9 @@ async function newestAndSize(dir: string, depth = 0): Promise<{ newest: number; 
   } catch { return undefined; }
 }
 
-/** Currently live sessions, including recoverable deleted ones. */
+/** Currently live sessions, including those in the trash. */
 function liveSessions(deps: RetentionDeps): Session[] {
-  const slot = deps.undoSession();
-  return [...deps.sessions().values(), ...(slot ? [slot] : [])];
+  return [...deps.sessions().values(), ...deps.trashed()];
 }
 
 /** Protect Claude project names for both supplied and resolved paths. Resolve each path only once per sweep. */
@@ -275,7 +278,10 @@ export function createDataRetention(deps: RetentionDeps): DataRetention {
     if (sweeping) return sweeping;
     sweeping = sweepNow().catch(error => logLine('backend', `place sweep failed: ${error}`)).finally(() => {
       sweeping = undefined;
-      if (!deps.closing()) deps.pruneCheckpoints();
+      if (deps.closing()) return;
+      deps.pruneCheckpoints();
+      // Startup recovery waits for this sweep, so packing a large conversation must not hold it up.
+      void deps.trashTick().then(() => { if (!deps.closing()) deps.backupTick(); });
     });
     return sweeping;
   };

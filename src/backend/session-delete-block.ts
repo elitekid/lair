@@ -1,10 +1,9 @@
 /** Cases where deletion could let ongoing work resurrect records or lose results. */
-import type { Attachment, Session } from '../shared/contracts';
+import type { Session } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { hasOpenTurn, unreadFacts } from './turn-facts';
 
-export function deleteBlocker(session: Session, state: { backingUp: boolean; importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
-  if (state.backingUp) return new WireError(wire('wireRequests.deleteBlock.backup'), '기록 백업이 끝난 뒤 다시 지워 줘.');
+export function deleteBlocker(session: Session, state: { importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
   if (state.importing) return new WireError(wire('wireRequests.deleteBlock.importing'), '운영 Lair 기록을 가져오는 중이야. 끝난 뒤 다시 지워 줘.');
   if (state.preparing) return new WireError(wire('wireRequests.deleteBlock.preparing'), '첨부나 전송을 준비하고 있어. 끝난 뒤 다시 지워 줘.');
   const running = session.compactions?.find(item => item.status === 'running');
@@ -37,17 +36,4 @@ function onlyScheduledTurns(session: Session): boolean {
 export function onlyScheduledRequests(session: Session): boolean {
   return onlyScheduledTurns(session)
     && !session.queue?.some(item => !(item.sentFrom?.via === 'local' && item.sentFrom.scheduled === true));
-}
-
-/** Keep only copied attachments. Attachments referencing originals stay in place. */
-export function keptFilesOf(session: Session): Attachment[] {
-  const files = new Map<string, Attachment>();
-  const keep = (list: Attachment[] | undefined) => {
-    for (const file of list ?? []) if (file.mode === 'copy' && !files.has(file.id.toLowerCase())) files.set(file.id.toLowerCase(), file);
-  };
-  for (const turn of session.turns) keep(turn.attachments);
-  for (const item of session.queue ?? []) keep(item.attachments);
-  keep(session.pendingAttachments);
-  keep(session.excludedScenes);
-  return [...files.values()];
 }

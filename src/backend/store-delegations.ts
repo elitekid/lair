@@ -51,7 +51,6 @@ export interface SaveNative {
   swRecoverReceipts(db: SessionDb, recoverRows: string[]): SaveResult;
   swAcceptReceipt(db: SessionDb, acceptRows: string[]): SaveResult;
   swRemove(db: SessionDb, clearArchiveRows: string[], archiveRows: string[], keptRows: string[], removedImportRows: string[]): SaveResult;
-  swRestore(db: SessionDb, headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[], favoriteRows: string[], summaryRows: string[], restoreDraftRows: string[], removeKeptFilesRows: string[], restoreImportRows: string[]): SaveResult;
   swFinish(db: SessionDb, completeRows: string[], headRows: string[], noticeRows: string[], coldDelRows: string[], coldCompactRows: string[], turnRows: string[], trimRows: string[]): SaveResult;
   swFirstPosition(db: SessionDb, ids: string[], wanted: string): SaveResult;
   swMergePrepared(db: SessionDb, receipts: string[]): SaveResult;
@@ -61,9 +60,7 @@ export interface SaveNative {
   swValidGeneration(db: SessionDb, host: string, generation: string): boolean;
   swRetractReady(db: SessionDb, removed: boolean, text: string, revision: string, target: string, ids: string[]): number;
   swAcceptReady(db: SessionDb, removed: boolean, revision: string): number;
-  swRestoreReady(db: SessionDb, session: string, text: string, revision: string): number;
   swMaskedTasks(db: SessionDb, tasks: string[]): SaveResult;
-  swRestoreEvictions(db: SessionDb, ids: string[]): number;
   swOutcomeFiles(db: SessionDb, files: string[]): SaveResult;
   swMatchTurn(db: SessionDb, values: string[]): SaveResult;
   swSameOutcome(db: SessionDb, values: string[]): SaveResult;

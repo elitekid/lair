@@ -21,7 +21,7 @@ pub use filesystem::{
 // As in assets, jstr resolves pruv_str::interrupted to the file bridge's interrupted. Synchronous calls have no cancellation scope.
 pub use strings::{utf8_error_at, utf8_to_string};
 pub use unicode::{lowercase, nfc, nfc_same, url_parts};
-pub use host::{ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
+pub use host::{ZDeflate, zlib_deflate, zlib_deflate_begin, zlib_deflate_end, zlib_deflate_reset, ZInflate, monotonic_ns, now_ns, zlib_inflate, zlib_inflate_begin, zlib_inflate_end};
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));

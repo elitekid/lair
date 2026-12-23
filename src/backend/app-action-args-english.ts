@@ -279,4 +279,7 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   'auto는 자동 선택이다.': 'auto means automatic selection.',
   '이 칸을 주면 예약 기본만 바꾼다.': 'Giving this field changes only the schedule default.',
   '저장 요청에서 startFallback에 null을 보내면 이 층의 값을 지운다.': "Sending null for startFallback in a save request clears this level's value.",
+  '자동 백업을 할지': 'Whether to make automatic backups',
+  '1 은 매일, 7 은 매주': '1 is every day, 7 is every week',
+  '남길 백업 수. 2·3·5·7·14 가운데 하나': 'Number of backups to keep. One of 2, 3, 5, 7 or 14',
 };

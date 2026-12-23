@@ -739,26 +739,6 @@ fn sw_do_removed_import(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Res
   return sw_run(db,args,i,2,"INSERT OR REPLACE INTO removed_imports (origin,removed_at) SELECT ?1,?2 WHERE ?1<>''",false,inout out);
 }
 
-fn sw_do_favorite(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,1,"INSERT INTO file_favorites (id,scope,owner_id,path,path_key,added_at,seen_mtime,seen_at) VALUES (json_extract(?1,'$.id'),json_extract(?1,'$.scope'),json_extract(?1,'$.owner_id'),json_extract(?1,'$.path'),json_extract(?1,'$.path_key'),json_extract(?1,'$.added_at'),json_extract(?1,'$.seen_mtime'),json_extract(?1,'$.seen_at'))",false,inout out);
-}
-
-fn sw_do_summary(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,1,"INSERT OR IGNORE INTO reply_summaries (id,session_id,turn_id,scope,quote,text,engine,model,created_at,target_hash) VALUES (json_extract(?1,'$.id'),json_extract(?1,'$.session_id'),json_extract(?1,'$.turn_id'),json_extract(?1,'$.scope'),json_extract(?1,'$.quote'),json_extract(?1,'$.text'),json_extract(?1,'$.engine'),json_extract(?1,'$.model'),json_extract(?1,'$.created_at'),json_extract(?1,'$.target_hash'))",false,inout out);
-}
-
-fn sw_do_restore_draft(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,2,"INSERT INTO drafts(session_id,record) SELECT ?1,?2 WHERE (?2->>'text')<>'' OR (?2->>'revision')<>0",false,inout out);
-}
-
-fn sw_do_remove_kept_files(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,2,"DELETE FROM kept_files WHERE session_id=?1 AND ?2='1'",false,inout out);
-}
-
-fn sw_do_restore_import(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  return sw_run(db,args,i,1,"DELETE FROM removed_imports WHERE origin=?1 AND ?1<>''",false,inout out);
-}
-
 fn sw_end(db: SqConn, err: i64, started: bool, scope: i64, inout out: Sw_Result) -> () ! fs, alloc {
   if err != 0 {
     out.code = 2;
@@ -1606,6 +1586,8 @@ pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_ro
   if err == 0 && out.code == 0 { err = sw_do_clear_archive(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_archive(db,archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_remove(db,clear_archive_rows,0,inout out); }
+  if err == 0 && out.code == 0 { err = sw_run(db,clear_archive_rows,0,1,"DELETE FROM packed_files WHERE session_id=?1",false,inout out); }
+  if err == 0 && out.code == 0 { err = sw_run(db,clear_archive_rows,0,1,"DELETE FROM packed_sessions WHERE session_id=?1",false,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_remove_turns(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_remove_turn_details(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_remove_delegations(db,clear_archive_rows,0,inout out); }
@@ -1618,32 +1600,6 @@ pub fn sw_remove(inout s: SessionDb, clear_archive_rows: Vec<String>, archive_ro
   if err == 0 && out.code == 0 { err = sw_do_remove_mcp_calls(db,clear_archive_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_kept(db,kept_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sw_do_removed_import(db,removed_import_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
-  sw_end(db,err,started,2,inout out);
-  return move out;
-}
-
-pub fn sw_restore(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<String>, cold_del_rows: Vec<String>, cold_compact_rows: Vec<String>, turn_rows: Vec<String>, trim_rows: Vec<String>, favorite_rows: Vec<String>, summary_rows: Vec<String>, restore_draft_rows: Vec<String>, remove_kept_files_rows: Vec<String>, restore_import_rows: Vec<String>) -> Sw_Result ! fs, alloc {
-  let mut out: Sw_Result = sw_empty();
-  let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
-  let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
-  let started: bool = err == 0;
-  if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
-  if err == 0 && out.code == 0 {
-    for i in 0..len(favorite_rows) {
-      err = sw_do_favorite(db,favorite_rows,i,inout out);
-      if err != 0 || out.code != 0 { break; }
-    }
-  }
-  if err == 0 && out.code == 0 {
-    for i in 0..len(summary_rows) {
-      err = sw_do_summary(db,summary_rows,i,inout out);
-      if err != 0 || out.code != 0 { break; }
-    }
-  }
-  if err == 0 && out.code == 0 { err = sw_do_restore_draft(db,restore_draft_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_remove_kept_files(db,remove_kept_files_rows,0,inout out); }
-  if err == 0 && out.code == 0 { err = sw_do_restore_import(db,restore_import_rows,0,inout out); }
   if err == 0 && out.code == 0 { err = sq_exec(db,"COMMIT"); }
   sw_end(db,err,started,2,inout out);
   return move out;
@@ -1777,12 +1733,6 @@ pub fn sw_accept_ready(inout s: SessionDb, removed: bool, revision: str) -> i64 
   return 0;
 }
 
-pub fn sw_restore_ready(inout s: SessionDb, session: str, text: str, revision: str) -> i64 ! fs, alloc {
-  if !sw_identifier(session,false) { return 29; }
-  if !sw_count(revision) || too_long(text,50000) { return 16; }
-  return 0;
-}
-
 pub fn sw_masked_tasks(inout s: SessionDb, tasks: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   for i in 0..len(tasks) {
@@ -1792,12 +1742,6 @@ pub fn sw_masked_tasks(inout s: SessionDb, tasks: Vec<String>) -> Sw_Result ! fs
   return move out;
 }
 
-
-// Retain recovery data for the 16 most recently deleted conversations.
-pub fn sw_restore_evictions(inout s: SessionDb, ids: Vec<String>) -> i64 ! fs, alloc {
-  if len(ids) <= 16 { return 0; }
-  return len(ids)-16;
-}
 
 pub fn sw_outcome_files(inout s: SessionDb, files: Vec<String>) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();

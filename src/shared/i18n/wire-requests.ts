@@ -363,7 +363,6 @@ export const ko = defineKo({
   'wireRequests.service.worktreeNotUsable': '아직 쓸 수 없는 작업트리입니다.',
 
   // Blocked conversation deletion (session-delete-block)
-  'wireRequests.deleteBlock.backup': '기록 백업이 끝난 뒤 다시 지우세요.',
   'wireRequests.deleteBlock.importing': '운영 Lair 기록을 가져오는 중입니다. 끝난 뒤 다시 지우세요.',
   'wireRequests.deleteBlock.preparing': '첨부나 전송을 준비하고 있습니다. 끝난 뒤 다시 지우세요.',
   'wireRequests.deleteBlock.restartSummary': '새로 시작할 요약을 만드는 중입니다. 끝난 뒤 다시 지우세요.',
@@ -741,7 +740,6 @@ export const en = defineEn(ko, {
   'wireRequests.service.worktreeNotUsable': "This worktree can't be used yet.",
 
   // ---- Blocked chat deletion ----
-  'wireRequests.deleteBlock.backup': 'Delete it again after the records backup finishes.',
   'wireRequests.deleteBlock.importing': 'Lair records are being imported. Delete it again when that finishes.',
   'wireRequests.deleteBlock.preparing': 'Attachments or a send are being prepared. Delete it again when that finishes.',
   'wireRequests.deleteBlock.restartSummary': 'A summary for starting fresh is being made. Delete it again when that finishes.',

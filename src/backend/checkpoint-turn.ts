@@ -310,15 +310,8 @@ export async function checkpointFiles(store: Pick<SessionStore, 'readCheckpoint'
 }
 
 /** Keep active and canceled requests restorable during storage cleanup. */
-export function protectedTurnCheckpoints(sessions: Iterable<Session>, active: ReadonlyMap<string, { turnId: string }>,
-  removed: { session: Session; until: number } | null): string[] {
+export function protectedTurnCheckpoints(sessions: Iterable<Session>, active: ReadonlyMap<string, { turnId: string }>): string[] {
   const ids: string[] = [];
-  if (removed && removed.until > Date.now()) {
-    for (const turn of [...removed.session.turns, removed.session.lastCanceled]) {
-      if (turn?.checkpoint?.before) ids.push(turn.checkpoint.before);
-      if (turn?.checkpoint?.after) ids.push(turn.checkpoint.after);
-    }
-  }
   const recent = Date.now() - 60 * 60_000;
   for (const session of sessions) {
     const running = active.get(session.id);
