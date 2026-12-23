@@ -10,6 +10,7 @@ import { openSchedulePanel, schedulePanelOpen } from './schedule-panel.js';
 import { done, fail, invalid, noTarget, num, pagedData, pageOffset, shown, st, str, type Handler } from './screen-ai-result.js';
 import type { ScreenCommandResult } from '../shared/app-action-wire.js';
 import { app, paneSession, type Pane } from './state.js';
+import { reviveAllTurns, reviveTurns } from './turn-park.js';
 
 /**
  * Require a chat content pane. Engine terminals retain hidden content from the previous chat and must be excluded.
@@ -23,11 +24,17 @@ const chatBody = async (pane: Pane | null | undefined): Promise<{ pane: Pane; ho
   return { pane, host: pane.host };
 };
 
+/** Checklists are read from the DOM. Bring back the named request, or all of them when any reply may hold the list. */
+const reviveCheckTurns = (pane: Pane, turnId: string | undefined) => {
+  if (turnId === undefined) reviveAllTurns(pane); else reviveTurns(pane, [turnId]);
+};
+
 const replyChecklist: Handler = async (args, pane) => {
   const offset = pageOffset(args);
   if (offset === undefined) return invalid('offset');
   const body = await chatBody(pane);
   if (!('host' in body)) return body;
+  reviveCheckTurns(body.pane, str(args, 'turnId'));
   // Truncate long text so a single oversized item cannot prevent reading the list.
   const items = replyChecks(body.host, str(args, 'turnId')).map(item => ({ ...item, text: shown(item.text, 500) }));
   const data = pagedData('items', items, offset, { total: items.length, done: items.filter(item => item.checked).length });
@@ -40,6 +47,7 @@ const replyCheckSet: Handler = async (args, pane) => {
   if (typeof args.checked !== 'boolean') return invalid('checked');
   const body = await chatBody(pane);
   if (!('host' in body)) return body;
+  reviveCheckTurns(body.pane, str(args, 'turnId'));
   // Omitting turnId selects the latest reply with checklist items.
   const turnId = str(args, 'turnId') ?? lastReplyCheckTurn(body.host);
   if (!turnId || !setReplyCheck(body.host, turnId, index, args.checked)) return fail('failed', st('appActions.screen.checkMissing'));
@@ -86,6 +94,7 @@ const workProgress: Handler = async (args, pane) => {
   if (!('host' in body)) return body;
   const id = str(args, 'turnId') ?? paneSession(body.pane)?.turns.at(-1)?.id;
   if (!id) return noTarget();
+  reviveTurns(body.pane, [id]);
   const group = body.pane.turnNodes.get(id)?.reply.nodes[0]?.querySelector<HTMLElement>('.work-group');
   const view = group && progressViews.get(group);
   if (!group || !view) return noTarget();

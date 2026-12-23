@@ -15,6 +15,16 @@
         "kind": "improved",
         "ko": "새 대화와 임시 대화는 이제 세트의 칸을 바꾸지 않고 잠깐 보기로 뜹니다. ‘세트에 넣기’를 눌러야 세트에 들어가며, 칸에서 바로 시작하려면 + 메뉴의 ‘이 칸에 새 대화’를 고르세요.",
         "en": "New and temporary chats now open as a preview and leave the set's panes as they are. They join the set only with “Add to set”; to start in a pane, choose “New chat in this pane” in the + menu."
+      },
+      {
+        "kind": "improved",
+        "ko": "대화가 수천 개로 늘어도 앱 켜기, 사이드바 스크롤, 긴 대화 열기, 검색이 느려지지 않게 했습니다. 업데이트 뒤 처음 켤 때 저장 파일을 한 번 정리하므로 그때만 조금 더 걸릴 수 있습니다.",
+        "en": "Starting, scrolling the sidebar, opening long chats and searching stay fast with thousands of chats. The first start after this update reorganizes saved data once and may take longer."
+      },
+      {
+        "kind": "improved",
+        "ko": "저장이 끝난 답의 임시 기록 파일을 지워 디스크를 덜 쓰고, 오래 쓰지 않은 대화의 내용은 메모리에서 내려 둡니다.",
+        "en": "Lair now uses less disk by removing temporary answer files once they are safely saved, and less memory by unloading chats you have not used for a while."
       }
     ]
   },

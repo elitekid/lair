@@ -40,7 +40,7 @@ export const RESULT_AREA_MODES = ['research', 'generate', 'check'] as const;
 export const SNAPSHOT_DIFF_FIELDS = ['engines', 'engine', 'worktrees'] as const;
 export type SnapshotDiffField = typeof SNAPSHOT_DIFF_FIELDS[number];
 /** Shared renderer and backend fingerprint count limit for snapshot known.sessions. */
-export const SNAPSHOT_KNOWN_SESSIONS_MAX = 5000;
+export const SNAPSHOT_KNOWN_SESSIONS_MAX = 50_000;
 /** Maximum characters per known session entry, order or field fingerprint. */
 export const SNAPSHOT_KNOWN_TEXT_MAX = 64;
 

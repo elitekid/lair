@@ -23,6 +23,7 @@ import { active, app, openSession, paneSession, refreshAllAndWait, scheduleRende
 import { } from './view-only.js';
 import { answerDetail } from './answer-detail.js';
 import { flashMessage, formatElapsed, formatRelativeTime, messageOf, node } from './util.js';
+import { reviveTurns } from './turn-park.js';
 import { activitySection, autoReadIds, commandOutput, delegationResult, resultMarkdown, saveDelegationFile } from './delegation-result.js';
 import { FOLLOWUP_LIMIT } from '../shared/delegation-types.js';
 import { wire, wireLocal } from '../shared/i18n/wire.js';
@@ -1183,8 +1184,16 @@ function wireSummary(line: HTMLElement, pane: Pane): void {
   });
 }
 
+/** Bring back the request holding this card if it was parked far from the viewport. */
+export function reviveDelegation(pane: Pane, delegationId: string): void {
+  const own = (item: Delegation) => item.id === delegationId;
+  const item = paneSession(pane)?.delegations?.find(own) ?? pane.anchorRecords?.delegations.find(own);
+  if (item) reviveTurns(pane, [item.turnId]);
+}
+
 /** Navigate to a rendered card and briefly highlight it. Expand a collapsed bundle once to search. Return false immediately if missing. */
 function focusDelegationCard(pane: Pane, delegationId: string): boolean {
+  reviveDelegation(pane, delegationId);
   const find = () => pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
   let card = find();
   if (!card) {
@@ -1208,6 +1217,7 @@ export function showDelegation(pane: Pane, session: Session, item: Delegation, o
 
 /** delegation-bundle toggles the containing bundle like a user click. Return grouped IDs or null if absent from the pane. */
 export function setDelegationBundle(pane: Pane, delegationId: string, open: boolean): string[] | null {
+  reviveDelegation(pane, delegationId);
   const bundle = pane.host?.querySelector<HTMLElement>(`:is(.ld-bundle, .progress-fold)[data-delegation-ids~="${CSS.escape(delegationId)}"]`);
   if (!bundle) return null;
   const ids = bundle.dataset.delegationIds!.split(' ');

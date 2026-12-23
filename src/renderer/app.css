@@ -3462,6 +3462,8 @@ html[data-answer-detail="simple"] .tool-item-body { max-height: none; overflow-y
 /* Always render cv-fresh bubbles and cv-latest requests to prevent jumps when estimated heights misalign bottom scrolling. Keep auto size memory. */
 .messages > .message.user { contain-intrinsic-size: auto 60px; }
 .messages > .message.assistant { contain-intrinsic-size: auto 400px; }
+/* Stand-in for a request far from the viewport (turn-park.ts). Its height is measured, so never shrink it or anchor scrolling to it. */
+.messages > .turn-gap { flex: none; overflow-anchor: none; pointer-events: none; }
 /* Render all during in-chat search so matches stay put after navigation using estimated heights. */
 .messages.is-finding > .message { content-visibility: visible; }
 /* Link sidebar folders to filesystem folders. Header buttons overlay the count,
@@ -4147,6 +4149,9 @@ button.changes-branch-btn:hover, button.changes-branch-btn:focus-visible { backg
 .session-project-chip { flex: 0 0 auto; min-width: 0; max-width: min(5.5em, 100%); box-sizing: border-box; height: 18px; padding: 0; font-size: 0.65rem; line-height: 16px; color: var(--text-secondary); border: 0; border-radius: 0; background: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Fixed-height regular rows can defer offscreen descendant calculations. Draw focus outlines beyond row edges. */
 #session-list .session-item[data-session-id]:not(.session-active-card):not(:focus-within) { content-visibility: auto; }
+/* Long lists replace offscreen rows with spacers (sidebar-virtual.ts). Search units contain match margins so measured heights add up. */
+.session-list-gap { overflow-anchor: none; pointer-events: none; }
+.session-search-unit { display: flow-root; }
 /* Show projects once per group, open state as an icon and More only on hover, focus or open menu. Override shared lair/css locally. */
 .folder-name > .folder-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--text-tertiary); }
 .session-item .session-pane-chip.session-pane-icon { display: inline-flex; align-items: center; padding: 0; background: none; border: 0; border-radius: 0; color: var(--text-tertiary); }

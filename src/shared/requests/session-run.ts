@@ -1,6 +1,7 @@
 // Request types for preparing, looking up and retrying submissions.
 
 import type { BudgetSize } from '../request-budget';
+import type { SnapshotKnown } from '../turn-diff';
 
 /** Persistent submission ledger status. absent, content-mismatch and persist-pending are lookup results only. */
 export type RequestReceiptState = 'prepared' | 'accepted' | 'queued' | 'dispatching' | 'running' | 'completed' | 'held' | 'persist-pending' | 'unknown' | 'absent' | 'content-mismatch' | 'discarded';
@@ -53,4 +54,6 @@ export type SendRequest = { kind: 'send'; sessionId: string; requestId: string; 
     /** Budget for this request from the user composer. Stripped from AI app actions. */
     budgetSize?: BudgetSize;
     /** User confirmation to send without missing extra project folders for this request. Only the user composer supplies this. */
-    omitMissingFolders?: true };
+    omitMissingFolders?: true;
+    /** Full-state fingerprints held by a local window. The reply then carries only changed list rows. Ignored for remote and AI callers. @gatewayOnly */
+    known?: SnapshotKnown };

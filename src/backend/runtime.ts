@@ -557,6 +557,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
             : typeof requestKind === 'string' && Object.hasOwn(service.domainRequests, requestKind) ? service.domainRequests[requestKind] : undefined;
           // Exclude temporary conversations even from remote reads scanning all conversations, as with forRemote.
           const hideTemporary = envelope.remote === true && !tempVisible && envelope.request?.forAi === true && historyForAi.isAiKind(requestKind);
+          const sendKnown = requestKind === 'send' && envelope.remote !== true && envelope.appAction !== true ? envelope.request?.known : undefined;
           const domainResult: unknown = domainHandler ? domainHandler(hideTemporary ? { ...envelope.request!, hideTemporary: true } : envelope.request!) : undefined;
           const value: unknown = domainHandler ? (domainResult instanceof Promise ? await domainResult : domainResult)
             : requestKind === 'session-edits' && !envelope.remote && !envelope.appAction
@@ -617,6 +618,9 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
               ? folder => port.postMessage({ kind: 'backup-folder', id: envelope.id, folder }) : undefined)
             : envelope.request?.kind === 'inspect-lair-import' ? await service.inspectLairImport(envelope.request.folder, envelope.request.uploads)
             : envelope.request?.kind === 'import-lair' ? await service.importLair(envelope.request.folder, envelope.request.uploads)
+            // A local window that sent its fingerprints gets the full state once, with reused list rows, instead of a fresh copy of every row.
+            : sendKnown !== undefined ? (await leanScope.run(() => service.handle(envelope.request, { sentFrom: readSentFrom(envelope.sentFrom) })),
+              service.snapshot(envelope.request!.sessionId, undefined, false, undefined, true))
             // Read sentFrom and appAction only from the envelope. Ignore identically named request body fields.
             : await service.handle(envelope.request, { remote: envelope.remote === true, tempVisible, sentFrom: readSentFrom(envelope.sentFrom), appAction: envelope.appAction === true });
           // Filter direct remote responses (attachments, drafts, etc.) as in service.handle. Reapplying the filter to handle results is harmless.
@@ -630,8 +634,9 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
             && Array.isArray((filtered as Partial<Snapshot>).sessions)
             && !service.removalCleanup.undoPending();
           const delivered: unknown = complete ? { ...(filtered as Snapshot), sessionsComplete: true } : filtered;
-          // Compute full-state deltas on final filtered values only for snapshot requests with known. Leave all other requests unchanged.
-          const answered: unknown = envelope.request?.kind === 'snapshot' && envelope.request.known !== undefined ? diffSnapshot(delivered as Snapshot, envelope.request.known) : delivered;
+          // Compute full-state deltas on final filtered values only for snapshot and local send requests with known. Leave all other requests unchanged.
+          const known = envelope.request?.kind === 'snapshot' ? envelope.request.known : sendKnown;
+          const answered: unknown = known !== undefined ? diffSnapshot(delivered as Snapshot, known) : delivered;
           // Shallow-copy the sequence into the final filtered delta result because remote connections discard outer fields. Use start sequence for reads and post-processing sequence for metadata changes.
           const answeredKind = envelope.request?.kind;
           const stamped = answered === null || typeof answered !== 'object' || Array.isArray(answered) ? answered

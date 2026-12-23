@@ -30,6 +30,7 @@ import { openGit } from './git-panel.js';
 import type { ConversationColor } from '../shared/conversation-color.js';
 import { deepestProject, homeProject } from './project-paths.js';
 import { FAV_FOLD_KEY, UNFILED_FOLD_KEY, isActiveShadow, isVirtualFoldKey, sessionFoldGroups, sessionListModel, type SessionFoldGroup } from './sidebar-list-model.js';
+import { createRowWindow, type RowBlock } from './sidebar-virtual.js';
 import { pillHtml, setConvColorAttr, tagKey, tagOf } from './conversation-color.js';
 import {
   folderMissing, folderTitle, inScope, pickExistingFolder, projectGroupFoldRows, projectListShape, projectListShowing, projectSearchView, relocateSessionFolder, renderProjectList, renderWorkspaceBar, saveSectionPrefs, scopeProject, scopeShape, sectionPrefs,
@@ -44,7 +45,7 @@ import { endTemporary } from './temporary-end.js';
 import { modelLabel } from './model-picker.js';
 import { gitFolder, openWorktreeSettings, projectWorktrees, toggleWorktreeList, worktreeForFolder, worktreeListCollapsed, worktreeRow } from './worktree-ui.js';
 import { graphHistoryRow } from './changes.js';
-import { closeContextMenuIfDetached, closeContextMenuIn, openContextMenuFor } from './context-menu.js';
+import { closeContextMenuIfDetached, closeContextMenuIn, contextMenuTarget, openContextMenuFor } from './context-menu.js';
 import { dockGestureActive, dockPaneTitle, wirePaneDockInteractions } from './pane-dock-interactions.js';
 import { endPaneGestures, paneResizeActive } from './pane-drag.js';
 import { bindDockScope, bindFoldChanged, isDockCollapsed, isHistoryCollapsed, isWorkingExpanded, setDockCollapsed, setHistoryCollapsed, setWorkingExpanded } from './sidebar-fold.js';
@@ -980,9 +981,16 @@ function rowContent(summary: SessionSummary, extra: { shadow?: boolean; child?: 
 }
 
 function listRowBlock(summary: SessionSummary, shadow: boolean, chip: ChipSpec | null, child = false, sub?: SubSpec, noChip = false): Block {
+  // Build the content key only for rows that are drawn. Long lists read it for the visible range alone.
+  let content: string | undefined;
+  // Match the single-line condition in sessionRow because row height depends on it.
+  const single = shadow || !activityOf(summary);
   return {
     key: `${sub?.level ? 'sub' : child ? 'child' : shadow ? 'shadow' : 'row'}:${summary.id}`,
-    content: rowContent(summary, { shadow, child, chip, sub, noChip }),
+    get content() { return content ??= rowContent(summary, { shadow, child, chip, sub, noChip }); },
+    size: single ? 'single' : 'double',
+    guess: single ? 40 : 48,
+    sessionId: summary.id,
     make: () => {
       const row = sessionRow(summary, shadow, noChip);
       if (child) row.classList.add('session-branch-child');
@@ -1327,7 +1335,7 @@ function groupBlock(key: string, label: string, group: OrderedGroup, kind: 'virt
       syncHead(section, head);
       const header = section.firstElementChild;
       if (header) headerInfo.set(header, info);
-      reconcile(section.querySelector<HTMLElement>(':scope > .folder-body')!, children);
+      reconcileRows(section.querySelector<HTMLElement>(':scope > .folder-body')!, children);
     },
   };
 }
@@ -1357,6 +1365,8 @@ function setFolderSectionCollapsed(section: HTMLElement, header: HTMLElement, ke
   body.hidden = now;
   // Synchronize the content key after direct DOM changes so the next render recognizes the group and header as current.
   setCollapsedKey(section, now); setCollapsedKey(header, now);
+  // Long lists draw no rows in folded groups. Fill the range exposed by this change now.
+  rowWindow.update();
   return 'changed';
 }
 
@@ -1474,14 +1484,7 @@ function groupHeader(key: string, label: string, sessions: SessionSummary[], kin
  * Reuse elements with matching identity and content keys across positions. Create missing or changed elements and move only misplaced ones.
  * Store keys in a WeakMap to keep DOM identical to a full redraw. This helper is specific to this list.
  */
-interface Block {
-  key: string;
-  /** Key all element inputs and reuse the element when unchanged. */
-  content: string;
-  make: () => HTMLElement;
-  /** Synchronize header and children after creating or reusing the element. */
-  sync?: (element: HTMLElement) => void;
-}
+type Block = RowBlock;
 const blockCache = new WeakMap<Element, { key: string; content: string }>();
 /** Map previous block keys to elements. Clear on list type changes. */
 let blockPool = new Map<string, HTMLElement>();
@@ -1496,6 +1499,30 @@ function reconcileList(list: HTMLElement, blocks: Block[]) {
   pass.leftovers.length = 0;
   blockPool = pass.next;
 }
+
+/** Draw lists up to this many conversations in full. Longer lists keep only rows near the viewport (sidebar-virtual.ts). */
+const FULL_LIST_LIMIT = 200;
+const rowWindow = createRowWindow({
+  // Patch one body outside a full pass using the same pool, then drop rows that left the range.
+  patch(parent, blocks) {
+    pass = { next: blockPool, claimed: new Set(), leftovers: [] };
+    reconcile(parent, blocks);
+    for (const stale of pass.leftovers) {
+      if (pass.claimed.has(stale as Element)) continue;
+      const key = blockCache.get(stale as Element)?.key;
+      if (key !== undefined && blockPool.get(key) === stale) blockPool.delete(key);
+      stale.remove();
+    }
+    pass.leftovers.length = 0;
+  },
+  drawn: key => blockPool.get(key),
+  keyOf: element => blockCache.get(element)?.key,
+  // Removing a drag source loses dragend, and removing an open menu's row loses its return focus.
+  held: () => [contextMenuTarget(), attachDrag?.sourceId].filter(item => item !== null && item !== undefined),
+});
+
+/** Reconcile rows in one body, drawing only the kept range when the list is long. */
+function reconcileRows(parent: HTMLElement, rows: Block[]) { reconcile(parent, rowWindow.place(parent, rows)); }
 
 function reconcile(parent: HTMLElement, blocks: Block[]) {
   let prev: Node | null = null;
@@ -1554,7 +1581,7 @@ function setCollapsedKey(element: Element, now: boolean) {
 function labeledBody(key: string, label: string, rows: Block[]): Block[] {
   return [
     { key: `${key}:head`, content: label, make: () => node('div', 'session-date-label', label) },
-    { key: `${key}:body`, content: '', make: () => node('div', 'session-date-body'), sync: body => reconcile(body, rows) },
+    { key: `${key}:body`, content: '', make: () => node('div', 'session-date-body'), sync: body => reconcileRows(body, rows) },
   ];
 }
 
@@ -1611,7 +1638,9 @@ function restoreListAnchor(list: HTMLElement, anchor: ListAnchor) {
     // Match the same row type even for the same conversation to avoid jumping from a vanished card to a distant ordinary row.
     const row = Array.from(list.querySelectorAll<HTMLElement>('.session-item[data-session-id]')).find(item => rowKey(item) === anchor.key);
     const box = row?.getBoundingClientRect();
-    if (box && box.height > 0) next = box.top - list.getBoundingClientRect().top + list.scrollTop - (anchor.offset ?? 0);
+    // The row may lie outside the drawn range after a full redraw. Compute its position from the list model then.
+    const at = box && box.height > 0 ? box.top : anchor.key.startsWith('row:') ? rowWindow.topOf(anchor.key.slice('row:'.length)) : undefined;
+    if (at !== undefined) next = at - list.getBoundingClientRect().top + list.scrollTop - (anchor.offset ?? 0);
   }
   const target = Math.min(Math.max(0, next), Math.max(0, list.scrollHeight - list.clientHeight));
   // Avoid resetting unchanged scroll positions. Reapplying scroll every second during replies can interrupt momentum scrolling.
@@ -2138,6 +2167,7 @@ export function renderSidebar() {
     shapeRows = [];
     listKind = 'projects';
     closeContextMenuIn(list);
+    rowWindow.stop();
     list.replaceChildren();
     renderProjectList(list);
     return;
@@ -2182,20 +2212,11 @@ export function renderSidebar() {
     }
     for (const item of content?.sessions ?? []) found.set(item.sessionId, item);
     const matches = sessions.filter(summary => found.has(summary.id)).sort(byListOrder);
-    const rows = matches.map(summary => listRowBlock(summary, false, null));
-    reconcileList(list, rows);
-    // Avoid caching query-specific views, match snippets and status lines as blocks.
+    const rows = matches.map(summary => searchUnitBlock(summary, found.get(summary.id) ?? null, content?.query ?? ''));
+    rowWindow.begin(list, rows.length > FULL_LIST_LIMIT);
+    reconcileList(list, rows.length ? [{ key: 'search:body', content: '', make: () => node('div', 'session-search-body'), sync: body => reconcileRows(body, rows) }] : []);
+    // Avoid caching query-specific views and status lines as blocks.
     if (searchView) list.prepend(searchView.line());
-    for (const [index, summary] of matches.entries()) {
-      const item = found.get(summary.id);
-      if (item && content) {
-        blockPool.get(rows[index].key)!.after(hitsBlock(item, content.query, (turnId, target) => {
-          if (app.backendUnavailable) return;
-          closeSidebarAfterPick();
-          jumpToMessage(summary.id, turnId, target, content.query);
-        }));
-      }
-    }
     if (contentSearch.error) list.append(node('div', 'sidebar-search-status is-error', sidebarText('sidebar.search.failed', { reason: contentSearch.error })));
     else if (!content) list.append(node('div', 'sidebar-search-status', sidebarText('sidebar.search.searching')));
     else if (content.truncated) list.append(node('div', 'sidebar-search-status', sidebarText('sidebar.search.truncated')));
@@ -2203,6 +2224,7 @@ export function renderSidebar() {
       list.append(node('div', 'folder-empty sidebar-search-empty', sidebarText('sidebar.search.empty')));
     }
   } else {
+    rowWindow.begin(list, sessions.length > FULL_LIST_LIMIT);
     reconcileList(list, listBlocks(sessions, all, folders, scope, Boolean(snapshot)));
     // Close any context menu opened on an active card removed by collapse.
     closeContextMenuIfDetached('.session-active-card, .session-active-more');
@@ -2219,6 +2241,32 @@ export function renderSidebar() {
   }
   restoreFocus(focus);
   restoreListAnchor(list, anchor);
+  // Fill the range around the restored position. New rows already include current selection, chips and time text.
+  rowWindow.finish();
+}
+
+/** Search result row with its content matches in one element so both scroll in and out together. */
+function searchUnitBlock(summary: SessionSummary, item: SearchSession | null, query: string): Block {
+  const row = listRowBlock(summary, false, null);
+  let content: string | undefined;
+  return {
+    key: row.key,
+    get content() { return content ??= item ? JSON.stringify([row.content, query, item]) : row.content; },
+    // Match lines wrap to one or two lines, so measure each result with matches on its own.
+    size: item ? `hits:${query}:${summary.id}` : row.size,
+    guess: (row.guess ?? 0) + (item ? 6 + 26 * Math.max(1, item.hits.length) + (item.more ? 18 : 0) : 0),
+    sessionId: summary.id,
+    make: () => {
+      const unit = node('div', 'session-search-unit');
+      unit.append(row.make());
+      if (item) unit.append(hitsBlock(item, query, (turnId, target) => {
+        if (app.backendUnavailable) return;
+        closeSidebarAfterPick();
+        jumpToMessage(summary.id, turnId, target, query);
+      }));
+      return unit;
+    },
+  };
 }
 
 /** Shell terminal panes for this project or all shells without project selection. Engine terminals appear separately as conversations. */
@@ -2744,6 +2792,8 @@ export function setSidebar(open: boolean, keepSearch = false) {
     requestContentSearch('', () => {});
     renderSidebar();
   } else if (open) renderPaneDock();
+  // A list rendered while hidden has no viewport height, so its visible rows are drawn on opening.
+  if (open) rowWindow.update();
 }
 
 function blockedNotice(): boolean {

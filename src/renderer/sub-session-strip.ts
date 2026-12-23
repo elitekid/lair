@@ -172,9 +172,13 @@ function moreButton(strip: HTMLElement): HTMLButtonElement {
   return button;
 }
 
+/** Corrections after the computed count, needed when the label or dot becomes wider than measured. */
+const FIT_RETRIES = 3;
+
 /**
  * Measure layout to decide which chips to hide only after chip creation or pane resize.
- * Show all chips and use offsetTop to find chips beyond L rows. Hide additional chips individually until "+N" fits the last row.
+ * Show all chips and use offsetTop to find chips beyond L rows. If "+N" wraps past the last row, compute how many chips leave room for it
+ * from measured edges. The number of forced layouts stays constant regardless of chip count.
  */
 function fitStrip(strip: HTMLElement, host: HTMLElement): void {
   if (strip.classList.contains('hidden')) return;
@@ -187,15 +191,18 @@ function fitStrip(strip: HTMLElement, host: HTMLElement): void {
   const menuOnMore = target === more;
   const menuChip = target && strip.contains(target) ? target.closest<HTMLElement>('.sub-chip') : null;
   more.remove();
-  for (const chip of chips) chip.hidden = false;
+  for (const chip of chips) if (chip.hidden) chip.hidden = false;
+  // Stop at the first chip past the allowed rows. lastStart is the first chip on the last allowed row.
   const tops: number[] = [];
-  const rowOf = chips.map(chip => {
-    const top = chip.offsetTop;
-    let row = tops.indexOf(top);
-    if (row < 0) { tops.push(top); row = tops.length - 1; }
-    return row;
-  });
-  let visible = rowOf.findIndex(row => row >= lines);
+  let visible = -1;
+  let lastStart = 0;
+  for (let order = 0; order < chips.length; order++) {
+    const top = chips[order].offsetTop;
+    if (tops.includes(top)) continue;
+    if (tops.length === lines) { visible = order; break; }
+    tops.push(top);
+    lastStart = order;
+  }
   if (visible < 0) {
     if (target && menuChip) setContextMenuOrigin(target, menuChip);
     if (menuOnMore) closeContextMenu();
@@ -203,18 +210,27 @@ function fitStrip(strip: HTMLElement, host: HTMLElement): void {
     if (active === more || (menuOnMore && (!document.activeElement || document.activeElement === document.body))) chips[chips.length - 1]?.focus();
     return;
   }
-  // Hide overflow, append the button and check whether it fits on the final allowed row.
+  // Read the last row's right edges while every chip is still visible. Lines break on natural widths, so the edges survive hiding later chips.
   const lastTop = tops[lines - 1];
-  for (let guard = chips.length; guard >= 0; guard--) {
-    chips.forEach((chip, order) => { chip.hidden = order >= visible; });
-    const hidden = chips.slice(visible);
-    const label = `+${hidden.length}`;
-    (more.lastElementChild as HTMLElement).textContent = label;
+  const style = getComputedStyle(strip);
+  const limit = strip.getBoundingClientRect().right - (parseFloat(style.paddingRight) || 0) - (parseFloat(style.columnGap) || 0);
+  const rights = chips.slice(lastStart, visible).map(chip => chip.getBoundingClientRect().right);
+  // Hide overflow, append the button and check whether it fits on the final allowed row.
+  const show = (count: number): boolean => {
+    chips.forEach((chip, order) => { const hide = order >= count; if (chip.hidden !== hide) chip.hidden = hide; });
+    const hidden = chips.slice(count);
+    (more.lastElementChild as HTMLElement).textContent = `+${hidden.length}`;
     updateMoreDot(more, hidden);
     more.setAttribute('aria-label', sidebarText('sidebar.sub.moreAria', { n: hidden.length }));
-    strip.append(more);
-    if (visible === 0 || more.offsetTop <= lastTop) break;
-    visible--;
+    if (more.parentElement !== strip) strip.append(more);
+    return count === 0 || more.offsetTop <= lastTop;
+  };
+  if (!show(visible)) {
+    // Hiding more chips barely narrows the button (digit widths), so allow 2px and let the retries lower this upper bound.
+    const width = more.getBoundingClientRect().width;
+    let count = visible - 1;
+    while (count > lastStart && rights[count - lastStart - 1] + width > limit + 2) count--;
+    for (let retry = 0; !show(count) && count > lastStart; retry++) count = retry < FIT_RETRIES ? count - 1 : lastStart;
   }
   if (target && menuChip) setContextMenuOrigin(target, menuChip.hidden ? more : menuChip);
   if (active && (active === more || active.hidden)) more.focus();

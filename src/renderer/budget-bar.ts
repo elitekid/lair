@@ -8,6 +8,7 @@ import { closeContextMenuIn, openContextMenu, type MenuGroup, type MenuItem } fr
 import { toast } from './modals.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { flashMessage, messageOf, node } from './util.js';
+import { reviveTurns } from './turn-park.js';
 import { icon } from './icon-render.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as budgetText } from '../shared/i18n/budget.js';
@@ -284,6 +285,9 @@ function jumpToDelegation(pane: Pane, delegationId: string): void {
   let opened = false;
   const tryJump = () => {
     const find = () => pane.host?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(`delegation:${delegationId}`)}"]`);
+    // The card's request may be parked far from the viewport.
+    const item = paneSession(pane)?.delegations?.find(entry => entry.id === delegationId);
+    if (item) reviveTurns(pane, [item.turnId]);
     let card = find();
     // Successful delegations sit in a collapsed group. If missing, expand once and retry without importing delegation.ts.
     if (!card && !opened) {

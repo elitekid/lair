@@ -19,7 +19,7 @@ import { syncCancelNotice } from './send-cancel.js';
 import { engineIdOf } from './engine-label.js';
 import { displayText, foldsAsProgress, narrationOn, splitProgress, turnDisplay, type TurnDisplay } from '../logic/narration.js';
 import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, tailLine, viewedImageSlot, workFilesOpen } from './activity.js';
-import { progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, steerStateText, usageText, usageTitle } from './delegation.js';
+import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, steerStateText, usageText, usageTitle } from './delegation.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { settingsProposalCards,settingsProposalKey, settingsProposalsOf } from './settings-proposal.js';
 import { settingsStartBlock } from './settings-assistant-start.js';
@@ -32,7 +32,7 @@ import { chatRefDisplay } from './chat-ref-display.js';
 import { MCP_MENTION_SOURCE } from '../shared/mcp-mention.js';
 import { chatRefChipHtml, mcpMentionChipHtml, mcpMentionName, renderMarkdown, renderMarkdownBlocks, renderMarkdownCached } from './markdown.js';
 import { paintReadButton, pressReadButton } from './read-aloud.js';
-import { ensureReplySummaryCounts, noteReplyTurnState, releaseReplySummaries, setReplyGrowing, setReplySummaryMarkdown, summaryActionButton } from './reply-summary.js';
+import { ensureReplySummaryCounts, noteReplyTurnState, releaseReplySummaries, setReplyGrowing, setReplySummaryMarkdown, summaryActionButton, syncSummaryButton } from './reply-summary.js';
 import { decorateCitations, evidenceLine, evidenceRefCount } from './evidence.js';
 import { docStateBadge } from './sources.js';
 import { questionCard } from './question.js';
@@ -50,7 +50,8 @@ import { t as resultI18n } from '../shared/i18n/result.js';
 import { syncWorkLine, workStatusEls } from './work-status.js';
 import { attachProgress, progressKey, reportedChildren } from './work-delegation-line.js';
 import { changedFilesList, filesPartial, listedPaths } from './work-files.js';
-import { closeContextMenuIfDetached, closeContextMenuIn, openContextMenuFor, registerContextMenu } from './context-menu.js';
+import { closeContextMenuIfDetached, closeContextMenuIn, contextMenuTarget, openContextMenuFor, registerContextMenu } from './context-menu.js';
+import { bindTurnPark, parkedTurns, reviveTurns, turnsPlaced } from './turn-park.js';
 import { raiseToFullButton, raiseToFullOffered, raiseToFullRespond } from './approval-raise.js';
 import { modelLabel } from './model-picker.js';
 import { cardExpansionKey, changedFiles, limitResetLabel, resultCard } from './result-card.js';
@@ -2047,6 +2048,8 @@ export function ensureTurnShown(pane: Pane, turnId: string): boolean {
   const ids = turnIdsOf(pane, session);
   const index = ids.indexOf(turnId);
   if (index < 0) return false;
+  // Bring back a parked target now so the caller finds its elements right after this call.
+  reviveTurns(pane, [turnId]);
   // Wait for targets in pending ranges. Navigation retries until rendered, so fetch only once.
   if (pane.anchorLoading?.ids.includes(turnId)) return true;
   // Discard late history responses when navigating elsewhere before restoration.
@@ -2095,6 +2098,7 @@ export function ensureTurnShown(pane: Pane, turnId: string): boolean {
  */
 function jumpToRequestProgress(pane: Pane, turnId: string, fallbackId: string) {
   const replyId = `${turnId}:reply`;
+  reviveTurns(pane, [turnId]);
   const reply = pane.host?.querySelector(`[data-msg-id="${CSS.escape(replyId)}"]`);
   jumpToTurnMessage(pane, turnId, reply ? replyId : fallbackId);
 }
@@ -2111,6 +2115,26 @@ export function jumpToTurnMessage(pane: Pane, turnId: string, msgId: string) {
   };
   window.setTimeout(tryJump, 0);
 }
+
+/** Account opener from the last render of each pane, reused when parked requests return between renders. */
+const accountOpeners = new WeakMap<object, Parameters<typeof startChoiceRow>[1]>();
+bindTurnPark({
+  menuTarget: contextMenuTarget,
+  rebuild(target) {
+    const pane = target as Pane;
+    // Bypass the unchanged checks without clearing the key, which would discard every request fragment. Keep the session to compare against.
+    pane.renderedInputs = pane.renderedInputs ? [pane.renderedInputs[0]] : null;
+    pane.renderedKey &&= ' ';
+    const messages = pane.host?.querySelector<HTMLElement>('[data-role="messages"]');
+    const opener = accountOpeners.get(pane);
+    if (messages && opener && !pane.showingNew && messages.dataset.sessionId === paneSession(pane)?.id) {
+      renderMessages(pane, messages, opener);
+      // Kept elements missed document-wide updates while detached.
+      repaintBundleFolds();
+      ensureDelegationTicker();
+    } else scheduleRender();
+  },
+});
 
 /**
  * Render a window of the latest requests and rebuild only changed requests.
@@ -2270,15 +2294,34 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
   let lastDate = foldedDay;
   // Compute the cancellation target once per render and pass it to each request to avoid repeated session scans.
   const cancelTarget = sendCancelTarget(session);
+  accountOpeners.set(pane, openAccounts);
+  // Skip requests parked far from the viewport (turn-park.ts). The latest window and active requests always stay. History parks only once extended.
+  const latestFrom = anchor && shown.length > TURN_WINDOW ? shown.length : shown.length - TURN_WINDOW;
+  const { parked, revived } = parkedTurns(pane, shown.map((turn, index) => ({ id: turn.id, fixed: index >= latestFrom || active(turn.status) })), changedSession);
   for (const turn of shown) {
     const day = dateKey(turn.createdAt);
     const divider = day !== lastDate;
     lastDate = day;
     // If a new user request bypasses a blocked session account, show the alternative account above it using the session start component.
     if (turn.startChoice) row(`start-choice:${turn.id}`, JSON.stringify([turn.startChoice, uiLocale()]), () => startChoiceRow(turn.startChoice!, openAccounts, 'request'));
-    const entry = turnEntry(pane, session, turn, shared, divider, compactions.get(turn.id) ?? [], merged ? merged.delegationsByTurn.get(turn.id) ?? [] : delegationsOf(session, turn), pane.turnNodes.get(turn.id), cancelTarget);
-    kept.set(turn.id, entry);
-    desired.push(...entry.nodes);
+    const spacer = parked.get(turn.id);
+    if (spacer) {
+      // Touched requests keep their fragments here. turnEntry compares keys again when they return.
+      const old = pane.turnNodes.get(turn.id);
+      if (old) kept.set(turn.id, old);
+      desired.push(spacer);
+    } else {
+      const entry = turnEntry(pane, session, turn, shared, divider, compactions.get(turn.id) ?? [], merged ? merged.delegationsByTurn.get(turn.id) ?? [] : delegationsOf(session, turn), pane.turnNodes.get(turn.id), cancelTarget);
+      kept.set(turn.id, entry);
+      desired.push(...entry.nodes);
+      if (revived.has(turn.id)) for (const item of entry.nodes) {
+        for (const message of [item, ...Array.from(item.querySelectorAll<HTMLElement>('.message'))]) {
+          message.classList.add('no-enter');
+          if (message.matches('.message.assistant[data-reply-turn]')) syncSummaryButton(message, session.id, turn.id);
+        }
+        item.querySelectorAll<HTMLElement>('[data-act="read"]').forEach(paintReadButton);
+      }
+    }
     for (const item of moves.get(turn.id) ?? []) row(`relocation:${item.id}`, JSON.stringify(item), () => relocationRow(item));
     for (const item of restores.get(turn.id) ?? []) row(`restore:${item.id}`, JSON.stringify([item, restoreBusy(session.id), app.backendUnavailable, app.restarting]), () => restoreRow(session, item));
   }
@@ -2363,6 +2406,7 @@ export function renderMessages(pane: Pane, messages: HTMLElement, openAccounts: 
     }
   }
   const changed = reconcile(messages, desired);
+  turnsPlaced(pane);
   // Close menus from detached app cards, destination rows, inline path links and result file rows.
   closeContextMenuIfDetached('.laa-card, .laa-sent, a.md-path, .rc-file, .work-file-name, .message.user, .message.assistant, .lair-import-card, .ld-bundle, .request-source');
   if (scroller && readingTop !== undefined) {

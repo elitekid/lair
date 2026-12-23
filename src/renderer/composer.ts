@@ -55,6 +55,7 @@ import { remoteViewOnly, targetOf } from './first-run.js';
 import { openStartBoard } from './start-view.js';
 import { pickLocalFiles } from './pick-files.js';
 import { isWebClient } from './web-notify.js';
+import { restoreSnapshot, snapshotKnownOf } from './snapshot-diff.js';
 import { ACCEPTED_IMAGE_TYPES, prepareBoardImage } from './board-images.js';
 import { guestConnected, inputBlockReason, inputOpen, onInputOpenChange, remoteGuestWindow, wireViewOnly } from './view-only.js';
 import { uiLanguage } from '../shared/i18n/core.js';
@@ -609,11 +610,14 @@ async function sendAttempt(stillValid: ((sessionId: string) => boolean) | undefi
     replyMark = pane.draftMark;
     // Stops after submission also reach the backend via stopRequest.
     attempt.issued = true;
+    // Local windows get only the list rows that changed since this baseline.
+    const base = isWebClient() || remoteGuestWindow() ? null : app.snapshot;
     const value = await window.lair.request({ kind: 'send', sessionId: session.id, requestId: request.requestId, text: request.text,
       attachmentIds: request.attachmentIds, draftRevision: request.draftRevision,
       ...(request.budgetSize ? { budgetSize: request.budgetSize } : {}),
-      ...(request.omitMissingFolders ? { omitMissingFolders: true as const } : {}) });
-    reply = value;
+      ...(request.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
+      ...(base ? { known: snapshotKnownOf(base, undefined) } : {}) });
+    reply = restoreSnapshot(value, base, undefined) ?? undefined;
     if (!app.backendUnavailable && value.session?.id === session.id && value.draft) drafts.receive(session.id, value.draft);
     outcome = { ...outcome, accepted: true };
     clearPending(session.id, request.requestId);

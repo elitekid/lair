@@ -74,6 +74,7 @@ import { themeMotionSettings, themeMotionState } from './theme-motion.js';
 import { changeThemeMotion } from './theme-picker.js';
 import { VIEW_COMMAND_HANDLERS } from './screen-ai-views.js';
 import { CHAT_CARD_HANDLERS } from './screen-ai-chat-cards.js';
+import { reviveTurns } from './turn-park.js';
 import { freshenHiddenPane } from './screen-ai-fresh-pane.js';
 
 
@@ -356,6 +357,7 @@ const answerWorkToggle: Handler = async (args, pane) => {
   const wanted = str(args, 'turnId');
   const turn = wanted === undefined ? session?.turns[session.turns.length - 1] : session?.turns.find(item => item.id === wanted);
   if (!session || !turn) return invalid('turnId');
+  if (pane) reviveTurns(pane, [turn.id]);
   const group = pane?.turnNodes.get(turn.id)?.reply.nodes[0]?.querySelector<HTMLElement>('.work-group');
   const view = group && progressViews.get(group);
   if (view) {

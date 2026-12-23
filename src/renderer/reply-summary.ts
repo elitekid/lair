@@ -93,7 +93,7 @@ function bindSummaryClicks(): void {
 }
 
 /** Update a single rendered reply button to match the count, creating if missing and removing at zero without redrawing chat. */
-function syncButton(message: HTMLElement, sessionId: string, turnId: string): void {
+export function syncSummaryButton(message: HTMLElement, sessionId: string, turnId: string): void {
   const actions = actionsOf(message);
   if (!actions) return;
   const existing = actions.querySelector<HTMLButtonElement>(':scope > [data-act="summary"]');
@@ -118,7 +118,7 @@ function syncButton(message: HTMLElement, sessionId: string, turnId: string): vo
 /** Update only reply elements for this turn, including both instances across two panes. */
 function syncTurnButtons(sessionId: string, turnId: string): void {
   const found = document.querySelectorAll<HTMLElement>(`.message.assistant[data-reply-session="${esc(sessionId)}"][data-reply-turn="${esc(turnId)}"]`);
-  for (const message of Array.from(found)) syncButton(message, sessionId, turnId);
+  for (const message of Array.from(found)) syncSummaryButton(message, sessionId, turnId);
 }
 
 function setCount(sessionId: string, turnId: string, n: number): void {
@@ -147,7 +147,7 @@ export function ensureReplySummaryCounts(session: { id: string; temporary?: bool
     // Attach buttons only to rendered replies with summaries using one query per chat.
     for (const message of Array.from(document.querySelectorAll<HTMLElement>(`.message.assistant[data-reply-session="${esc(sessionId)}"][data-reply-turn]`))) {
       const turnId = message.dataset.replyTurn ?? '';
-      if (turns.has(turnId)) syncButton(message, sessionId, turnId);
+      if (turns.has(turnId)) syncSummaryButton(message, sessionId, turnId);
     }
   }, () => { /* Leave buttons absent without retry on unsupported hosts. */ });
 }

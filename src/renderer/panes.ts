@@ -7,6 +7,7 @@ import { engineDisplayName } from './engine-label.js';
 import { engineIdOf } from './engine-label.js';
 import { turnDisplay } from '../logic/narration.js';
 import { revealScrolling } from './reply-reveal.js';
+import { wireTurnPark } from './turn-park.js';
 import { BOTTOM_GAP, compactionRow, ensureTurnShown, leftBottom, renderMessages, restoreTurnAnchor, runningTurn, showRecent } from './chat.js';
 import { wireChatFolds } from './chat-folds.js';
 import { renderRestartTail } from './restart-tail.js';
@@ -537,6 +538,7 @@ function paneHost(pane: Pane): HTMLElement {
   const scroller = host.querySelector<HTMLElement>('.chat-container')!;
   const messages = host.querySelector<HTMLElement>('[data-role="messages"]')!;
   const stopFolds = wireChatFolds(messages, scroller, () => { pane.follow = false; });
+  const stopPark = wireTurnPark(pane, messages, scroller);
   // First disable following if scrolling above the last followed position (pane.followTop) left the bottom (leftBottom).
   // Otherwise enable and update position at the actual bottom (gap below BOTTOM_GAP). If still following elsewhere, only sync the actual position.
   // Resume following only on reaching the bottom again or clicking jump-to-latest to avoid pulling back upward wheel scrolls near the bottom.
@@ -596,6 +598,7 @@ function paneHost(pane: Pane): HTMLElement {
     announcers.delete(pane.id);
     indicatorClocks.delete(pane.id);
     stopFolds();
+    stopPark();
     stopFollow(); releaseSentPin(pane, false); cancelAnimationFrame(scrollFrame); scrollFrame = 0; untrackBack(); untrackForward();
     clearTimeout(whereTimer);
     // Release browser card and image observers when closing the pane.

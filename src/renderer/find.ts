@@ -13,6 +13,7 @@ import { editorFind } from './edit-drafts.js';
 import { focusSettingsSearch, settingsActive, settingsOpen } from './settings-view.js';
 import { startBlocked } from './start-gate.js';
 import { openTerminalSearch } from './terminal.js';
+import { reviveAllTurns } from './turn-park.js';
 
 /** Match count limit. */
 const LIMIT = 1000;
@@ -447,6 +448,8 @@ function observeMessages(state: FindState, messages: HTMLElement) {
   state.body = undefined;
   state.messages.classList.remove('is-finding');
   state.messages = messages;
+  // Counting and navigation read text from the DOM, so requests parked far away must return first.
+  reviveAllTurns(state.pane);
   // Render offscreen bubbles at actual height to prevent shifts after jumping to matches.
   messages.classList.add('is-finding');
   const attributeFilter = ['class', 'style', 'hidden', 'open'];
