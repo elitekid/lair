@@ -96,6 +96,15 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     deps.changed();
   }
 
+  /** Delegated screen work that went to the trash along with this conversation. What was deleted earlier by itself is left out. */
+  function trashedWith(sessionId: string): Session[] {
+    const found = screenWorkOf(sessionId, parent => [...trash.sessions.values()].filter(item => item.parent?.sessionId === parent));
+    // Emptying the trash asks for every conversation, and most have none.
+    if (!found.length) return found;
+    const movedAt = new Map(trash.list().map(item => [item.id, item.movedAt]));
+    return found.filter(item => movedAt.get(item.id)! >= movedAt.get(sessionId)!);
+  }
+
   return {
     trash,
     /** Imports skip these. Holds conversations in the trash and those deleted for good. */
@@ -125,9 +134,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     },
     /** Delegated screen work that went to the trash along with the conversation comes back with it. */
     async restore(sessionId: string): Promise<Snapshot> {
-      const movedAt = new Map(trash.list().map(item => [item.id, item.movedAt]));
-      const together = screenWorkOf(sessionId, parent => [...trash.sessions.values()].filter(item => item.parent?.sessionId === parent))
-        .filter(item => movedAt.get(item.id)! >= movedAt.get(sessionId)!);
+      const together = trashedWith(sessionId);
       await restoreOne(sessionId);
       for (const { id } of together) {
         // What cannot come back stays in the trash, where it can be restored by itself.
@@ -137,10 +144,10 @@ export function createSessionTrash(deps: SessionTrashDeps) {
       return deps.snapshot();
     },
     view,
-    /** Only the user deletes for good, or time running out. */
+    /** Only the user deletes for good, or time running out. Screen work that came along with a conversation goes with it. */
     async purge(sessionIds: readonly string[]): Promise<TrashView> {
       if (deps.aiCall()) throw new WireError(wire('wireWork.trash.userOnly'));
-      await trash.purge(sessionIds);
+      await trash.purge([...new Set(sessionIds.flatMap(id => [id, ...trashedWith(id).map(item => item.id)]))]);
       return view();
     },
     setKeepDays(days: number | null): TrashView {
