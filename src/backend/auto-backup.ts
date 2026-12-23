@@ -58,7 +58,8 @@ async function scan(folder: string): Promise<Candidate[]> {
       const database = manifest.database as { integrity?: unknown; matchesSource?: unknown };
       const restorable = database.integrity === 'ok' && database.matchesSource === true;
       const archive = manifest.archive as { size: number } | undefined;
-      let bytes = archive?.size ?? 0;
+      // The manifest lists the copied files, not the database itself.
+      let bytes = (archive?.size ?? 0) + (await lstat(join(path, 'lair.sqlite'))).size;
       for (const item of manifest.files) {
         if (typeof item.path !== 'string' || !Number.isSafeInteger(item.size) || item.size < 0 || !/^[a-f0-9]{64}$/.test(item.sha256)) {
           bytes = NaN;
