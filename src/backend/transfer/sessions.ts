@@ -18,6 +18,7 @@ import type { TransferManifest, TransferSession } from '../../shared/requests/tr
 import { createConversationTagRequests, type ConversationTagDraft } from '../requests/conversation-tags';
 import type { SessionStore } from '../store';
 import type { Origin, UndoRow } from '../store-transfer';
+import { screenWorkOf } from '../sub-sessions';
 import { directory, safeId, type CollectedSessions } from './package';
 import { ID, plainFileName, transferFileName } from './schema';
 import { copyTitle } from './i18n';
@@ -489,7 +490,8 @@ function createdTurns(row: UndoRow): Set<string> {
 
 /**
  * Undo appended turns and their delegations and delete newly created sessions. Preserve created tags and return the number of items undone.
- * Validate everything first. If any session is active or a new session contains turns added later by users or another transfer,
+ * Validate everything first. If any session is active, delegated screen work of a new session is active,
+ * or a new session contains turns added later by users or another transfer,
  * reject with 'transfer-undo-blocked' without changes. Undo appends only by the turn IDs added in this transfer.
  */
 export function undoSessions(store: SessionTransferStore, deps: TransferSessionDeps, undoId: string, rows: readonly UndoRow[], changed: (sessionId: string) => void): { restored: number; sessions: number } {
@@ -505,12 +507,14 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
   for (const sessionId of turns.keys()) {
     if (deps.session(sessionId) && deps.busy(sessionId)) throw new Error('transfer-undo-blocked');
   }
+  const children = deps.childIndex();
   for (const row of rows) {
     if (row.local_kind !== 'session') continue;
     const session = deps.session(row.local_id);
     if (!session) continue;
     const inserted = createdTurns(row);
-    if (deps.busy(row.local_id) || session.turns.some(turn => !inserted.has(turn.id))) throw new Error('transfer-undo-blocked');
+    if (deps.busy(row.local_id) || session.turns.some(turn => !inserted.has(turn.id))
+      || screenWorkOf(row.local_id, id => children.get(id) ?? []).some(item => deps.busy(item.id))) throw new Error('transfer-undo-blocked');
   }
   const touched = new Set<string>(turns.keys());
   for (const [sessionId, ids] of turns) {
