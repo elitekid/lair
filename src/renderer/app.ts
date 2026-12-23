@@ -87,7 +87,7 @@ import { watchExperiments } from './experiments.js';
 import { startUiZoom } from './ui-zoom.js';
 import {
   dropPaneReplies, app, peekPane, isFocusedPane, drafts, flushLayoutSave, focusedPane, isSplit, refreshAll, refreshAllAndWait, refreshFailureCount, refreshSession, rememberDraft, setWorkspaceAttention, switchWorkspace,
-  newPaneNoFolder, paneSession, restorePanes, scheduleLayoutSave, scheduleRender, setBackendState, setBusy, setLastChatId, setRenderHooks, showNewChat, toggleSplit, unsavedTexts, type Pane,
+  newPaneNoFolder, paneSession, restorePanes, scheduleLayoutSave, scheduleRender, setBackendState, setBusy, setLastChatId, setRenderHooks, openNewChat, toggleSplit, unsavedTexts, type Pane,
 } from './state.js';
 import { openTerminalSearch, setTerminalFileHandler, wireTerminals } from './terminal.js';
 import { closeContextMenu, wireContextMenu } from './context-menu.js';
@@ -279,7 +279,7 @@ function renderDraftState() {
 
 function goHome() {
   if (app.backendUnavailable) return;
-  showNewChat();
+  openNewChat();
   focusComposer();
 }
 

@@ -5,13 +5,30 @@ import { preferSetOnClick } from './experiments.js';
 import { icon } from './icon-render.js';
 import { MODALS, toast } from './modals.js';
 import { currentSetId, heldInOtherSet, onSetsChange, revealInOtherSet } from './pane-sets.js';
-import { app, beginPeek, endPeek, focusedPane, focusPane, growPane, hasNewChatInput, onLayoutChanged, openSession, paneShowing, paneTargetSession, peekPane, placeTerminalSession, scheduleRender, type Pane } from './state.js';
+import { app, beginNewPeek, beginPeek, endPeek, focusedPane, focusPane, growPane, hasNewChatInput, newChatInput, onLayoutChanged, openSession, paneShowing, paneTargetSession, peekPane, placeNewChatInput, placeTerminalSession, scheduleRender, type Pane, type PeekControls } from './state.js';
 import { setPeekBack } from './session-history.js';
 import { node } from './util.js';
 
 const widthKey = 'lair.setPeek.width';
 
 export type PeekMode = 'sidebar' | 'attention' | 'open';
+type PaneHosts = { paneHost: (pane: Pane) => HTMLElement; forgetPaneView: (pane: Pane) => void };
+type PeekStart = {
+  title: string;
+  begin(controls: PeekControls): Pane;
+  /** Mode for previewing the chat that continues this one. */
+  followMode: PeekMode;
+  keepOnBlur?: boolean;
+  full?: boolean;
+};
+
+/** Preview an unsent new chat without touching the set. A set with one pane opens it full size. */
+export function openNewPeek(open: Parameters<typeof beginNewPeek>[0], hosts: PaneHosts): boolean {
+  if (!currentSetId()) return false;
+  // renderPane replaces the empty title with the new chat or temporary chat label.
+  showPeek({ title: '', begin: controls => beginNewPeek(open, controls), followMode: 'attention', full: app.panes.length < 2 }, hosts);
+  return true;
+}
 
 export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: Pane) => HTMLElement, forgetPaneView: (pane: Pane) => void, keepOnBlur = false): boolean {
   const fromSidebar = mode === 'sidebar';
@@ -36,6 +53,11 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
     }
   }
 
+  showPeek({ title: summary.title, begin: controls => beginPeek(summary, controls), followMode: mode === 'attention' ? 'attention' : 'open', keepOnBlur }, { paneHost, forgetPaneView });
+  return true;
+}
+
+function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, full: startFull = false }: PeekStart, { paneHost, forgetPaneView }: PaneHosts): void {
   const main = document.getElementById('main')!;
   const input = document.getElementById('input-area')!;
   const existing = peekPane && input.closest<HTMLElement>('.set-peek-layer');
@@ -52,8 +74,8 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   }
   const grip = node('div', 'set-peek-grip');
   const header = node('div', 'set-peek-header');
-  const title = node('strong', 'pane-title', summary.title);
-  title.title = summary.title;
+  const title = node('strong', 'pane-title', initialTitle);
+  title.title = initialTitle;
   const add = node('button', 'set-peek-action');
   const full = node('button', 'set-peek-action', t('panes.peek.full'));
   const close = node('button', 'icon-btn');
@@ -65,11 +87,10 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   drawer.setAttribute('aria-label', t('panes.peek.label'));
   const isFull = () => layer.classList.contains('is-full');
   let inSet: boolean | undefined;
-  const terminal = Boolean(summary.terminal);
-  const pane = beginPeek(summary, {
+  const pane = begin({
     keepOnBlur,
     close: hide, expand, insert, updateAction, full: isFull,
-    follow(id) { openSetPeek(id, mode === 'attention' ? 'attention' : 'open', paneHost, forgetPaneView); },
+    follow(id) { openSetPeek(id, followMode, paneHost, forgetPaneView); },
     rename(value) {
       if (title.title !== value) title.textContent = title.title = value;
     },
@@ -79,6 +100,11 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
     },
     size: () => ({ full: isFull(), width: drawer.offsetWidth }),
   });
+  // A new chat gets its ID on the first send, so read it each time. endPeek clears terminal, so remember that here.
+  const terminal = Boolean(pane.terminal);
+  const currentId = () => paneTargetSession(pane) || undefined;
+  const held = () => { const id = currentId(); return id !== undefined && heldInOtherSet(id); };
+  const shownInSet = () => { const id = currentId(); return id !== undefined && Boolean(paneShowing(id)); };
   const host = paneHost(pane);
   if (existing) {
     host.classList.add('set-peek-swapped');
@@ -91,7 +117,7 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   const unsubscribe = onSetsChange(updateAction);
   const stopLayout = onLayoutChanged(() => {
     // Preserve drawer input if automatic placement opens the same conversation behind it. Prevent only duplicate insertion.
-    const shown = Boolean(paneShowing(sessionId));
+    const shown = shownInSet();
     if (add.disabled === shown) return;
     add.disabled = shown;
     if (shown) closeContextMenuIn(header);
@@ -99,7 +125,7 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   const replaceable = (target: Pane) => !target.terminal && !(target.showingNew && target.newText?.trim());
   const stopMenu = registerContextMenu({
     selector: '.set-peek-header',
-    build: () => add.disabled ? null : heldInOtherSet(sessionId) ? [[{ label: t('panes.peek.move'), run: () => { revealInOtherSet(sessionId, 'human'); } }]] : [
+    build: () => add.disabled ? null : held() ? [[{ label: t('panes.peek.move'), run: reveal }]] : [
       [{ label: t('panes.peek.new'), run: () => { insert(); } }],
       app.panes.flatMap((candidate, i) => !replaceable(candidate) ? [] : [{
         label: t('panes.peek.replace', { n: i + 1 }), run: () => { insert(candidate); },
@@ -170,28 +196,36 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   }, { capture: true, signal });
   window.addEventListener('pagehide', () => hide(), { signal });
 
+  function reveal() {
+    const id = currentId();
+    if (id !== undefined) revealInOtherSet(id, 'human');
+  }
   function insert(target?: Pane): boolean {
-    if (signal.aborted || (target && (!app.panes.includes(target) || !replaceable(target)))
-      || !app.snapshot?.sessions.some(item => item.id === sessionId) || paneShowing(sessionId)) return false;
-    if (heldInOtherSet(sessionId)) return false;
+    if (signal.aborted || (target && (!app.panes.includes(target) || !replaceable(target)))) return false;
+    const sessionId = currentId();
+    // While the first send creates the chat, wait for its ID instead of moving text that is already on its way.
+    if (sessionId === undefined ? app.creating : !app.snapshot?.sessions.some(item => item.id === sessionId) || shownInSet() || held()) return false;
     if (!target && growPane({ carry: false }) !== 'ok') {
       toast(t('panes.peek.short'));
       return false;
     }
+    // Before the first send, move the written input itself into the set pane.
+    const input = sessionId === undefined ? newChatInput(pane) : undefined;
     hide();
+    if (input) return placeNewChatInput(target ?? focusedPane(), input);
     // Reattach the engine terminal pane to the shell detached by preview without closing and reopening it.
-    if (terminal) return placeTerminalSession(sessionId, target ?? focusedPane()) !== null;
-    return openSession(sessionId, target ?? focusedPane(), 'human').sessionId === sessionId;
+    if (terminal) return placeTerminalSession(sessionId!, target ?? focusedPane()) !== null;
+    return openSession(sessionId!, target ?? focusedPane(), 'human').sessionId === sessionId;
   }
   function updateAction() {
-    const held = heldInOtherSet(sessionId);
-    if (held === inSet) return;
+    const elsewhere = held();
+    if (elsewhere === inSet) return;
     if (inSet !== undefined) closeContextMenuIn(drawer);
-    inSet = held;
-    if (held) {
+    inSet = elsewhere;
+    if (elsewhere) {
       add.textContent = t('panes.peek.move');
       add.removeAttribute('aria-haspopup');
-      add.onclick = () => { revealInOtherSet(sessionId, 'human'); };
+      add.onclick = reveal;
     } else {
       add.textContent = t('panes.peek.add') + ' ▾';
       add.setAttribute('aria-haspopup', 'menu');
@@ -205,7 +239,7 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
     full.onclick = () => hide();
     scheduleRender();
   }
-  if (isFull()) expand();
+  if (startFull || isFull()) expand();
   else full.onclick = expand;
 
   if (!existing) {
@@ -229,5 +263,4 @@ export function openSetPeek(sessionId: string, mode: PeekMode, paneHost: (pane: 
   function saveWidth() {
     try { localStorage.setItem(widthKey, String(drawer.offsetWidth)); } catch { /* Apply this time only. */ }
   }
-  return true;
 }

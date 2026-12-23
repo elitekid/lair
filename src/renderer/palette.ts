@@ -160,7 +160,7 @@ function paletteCommands() {
   }
   visible.delete('command-palette');
   if (HANDLERS.board?.checked?.()) visible.delete('board');
-  if (visible.has('temporary-chat') && temporaryChatBlock(focusedPane())) visible.delete('temporary-chat');
+  if (visible.has('temporary-chat') && temporaryChatBlock()) visible.delete('temporary-chat');
   merge('new-chat', 'go-home');
   if (app.creating) visible.delete('go-home');
   if (visible.has('go-home')) labels.set('go-home', commandLabel('new-chat'));

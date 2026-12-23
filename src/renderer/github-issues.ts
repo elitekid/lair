@@ -9,7 +9,7 @@ import { hostSupports } from './host-features.js';
 import { dismissModal, isTopModal, onModalDismiss, openModal, toast } from './modals.js';
 import { fillComposer, focusComposer, syncComposer } from './composer.js';
 import { deepestProject } from './project-paths.js';
-import { app, focusedPane, openSession, paneSession, setPaneDest, newChatText, setNewChatIssue, setNewChatText, showNewChat } from './state.js';
+import { app, focusedPane, openSession, paneSession, setPaneDest, newChatText, setNewChatIssue, setNewChatText, openNewChat } from './state.js';
 import { formatRelativeTime, messageOf, node } from './util.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { t } from '../shared/i18n/work-git.js';
@@ -95,9 +95,8 @@ function recipientFor(folder: string): SessionSummary | undefined {
 
 /** Open a new chat for the folder with project membership if applicable, otherwise only its path. */
 function openNewChatFor(folder: string): boolean {
-  showNewChat();
-  const pane = focusedPane();
-  if (!pane.showingNew) return false;
+  const pane = openNewChat();
+  if (!pane) return false;
   const project = deepestProject(folder, app.snapshot?.projects ?? []);
   setPaneDest(pane, project && hostSupports(GUEST_FEATURE_SESSION_PROJECT) ? { projectId: project.id, path: folder } : { path: folder });
   return true;

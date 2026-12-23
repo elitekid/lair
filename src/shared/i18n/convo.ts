@@ -5,6 +5,7 @@ const ko = defineKo({
   // Open new menu (app.ts)
   'convo.newMenu.head': '새로 열기',
   'convo.newMenu.chat': '새 대화',
+  'convo.newMenu.chatHere': '이 칸에 새 대화',
   'convo.newMenu.temporary': '임시 대화',
   'convo.newMenu.temporaryBlocked': (p: { engine: string }) => `${p.engine} 불가`,
   'convo.newMenu.temporaryNote': '기록에 남기지 않는 대화',
@@ -146,6 +147,7 @@ const ko = defineKo({
 const en = defineEn(ko, {
   'convo.newMenu.head': 'Open new',
   'convo.newMenu.chat': 'New chat',
+  'convo.newMenu.chatHere': 'New chat in this pane',
   'convo.newMenu.temporary': 'Temporary chat',
   'convo.newMenu.temporaryBlocked': (p: { engine: string }) => `Not with ${p.engine}`,
   'convo.newMenu.temporaryNote': 'Not saved to history',

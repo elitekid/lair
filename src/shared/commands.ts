@@ -94,10 +94,10 @@ export const COMMAND_TABLE = [
   // Return a connected window to this computer via the remote menu, command list, first pill list entry or custom shortcut. No default key. Closed here because AI uses switch-computer with computer: local and a change card.
   { id: 'switch-to-local', group: 'go', runs: screen, target: win, web: false, menuLabel: 'desktop.menu.backToLocal', ai: closed },
   // Chats
-  { id: 'new-chat', group: 'chat', bind: { default: ['CmdOrCtrl+N'], web: ['CmdOrCtrl+Alt+N'] }, runs: screen, target: win, web: true, menuLabel: 'desktop.menu.newChat', ai: closed },
+  { id: 'new-chat', group: 'chat', bind: { default: ['CmdOrCtrl+N'], web: ['CmdOrCtrl+Alt+N'] }, runs: screen, target: win, web: true, menuLabel: 'desktop.menu.newChat', ai: view },
   { id: 'role-policy-session', group: 'chat', runs: screen, target: win, web: true, ai: view },
   { id: 'delegate-direct', group: 'chat', runs: screen, target: win, web: true, ai: closed },
-  { id: 'temporary-chat', group: 'chat', bind: { default: ['CmdOrCtrl+Shift+N'], web: null }, runs: screen, target: win, web: true, ai: closed },
+  { id: 'temporary-chat', group: 'chat', bind: { default: ['CmdOrCtrl+Shift+N'], web: null }, runs: screen, target: win, web: true, ai: view },
   { id: 'stop-reply', group: 'chat', bind: { default: ['CmdOrCtrl+.'] }, runs: screen, target: data, web: true, ai: closed },
   { id: 'rename-chat', group: 'chat', bind: { default: ['F2'] }, runs: screen, target: data, web: true, ai: closed },
   { id: 'copy-chat-name', group: 'chat', runs: screen, target: data, web: true, ai: closed },

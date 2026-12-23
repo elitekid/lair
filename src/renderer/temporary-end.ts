@@ -5,7 +5,7 @@ import { forgetTemporaryTurns } from './changes.js';
 import { onSessionDeleted } from './file-library.js';
 import { confirmDialog, toast } from './modals.js';
 import { closeTemporaryTabs } from './panels.js';
-import { app, drafts, endingNow, focusPane, refreshAllAndWait, scheduleRender, showNewChat } from './state.js';
+import { app, drafts, endingNow, focusPane, peekPane, refreshAllAndWait, scheduleRender, showNewChat } from './state.js';
 import { messageOf } from './util.js';
 import { t as chatText } from '../shared/i18n/chat.js';
 import { t as commonText } from '../shared/i18n/common.js';
@@ -43,6 +43,7 @@ export async function endTemporary(sessionId: string): Promise<void> {
   for (const pane of [...app.panes]) {
     if (!pane.terminal && !pane.showingNew && pane.sessionId === sessionId) showNewChat(pane);
   }
+  if (peekPane && !peekPane.showingNew && peekPane.sessionId === sessionId) peekPane.peek.close();
   // Restore the original pane if clearing panes moved focus.
   const back = app.panes.find(pane => pane.id === focused);
   if (focused !== app.focusedId && back) focusPane(back);

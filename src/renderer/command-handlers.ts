@@ -54,7 +54,7 @@ import { remoteTempOpen } from './remote-secrets.js';
 import { sessionCommands, setSidebar } from './sidebar.js';
 import { openStartBoard } from './start-view.js';
 import { computerSwitchAvailable, openComputerList, requestConnectionInfo, switchToLocal } from './remote-switcher.js';
-import { app, closePane, collapseToOne, equalizePanes, focusedPane, isSplit, openEngineTerminal, openingDest, openShellTerminal, paneSession, refreshAllAndWait, scheduleRender, setBusy, showNewChat, splitPane, splitVertically, temporaryChatBlock, type Pane } from './state.js';
+import { app, closePane, collapseToOne, equalizePanes, focusedPane, isSplit, openEngineTerminal, openingDest, openShellTerminal, paneSession, refreshAllAndWait, scheduleRender, setBusy, openNewChat, splitPane, splitVertically, temporaryChatBlock, type Pane } from './state.js';
 import { messageOf } from './util.js';
 import { hostSupports } from './host-features.js';
 import { inputBlockReason, inputOpen, } from './view-only.js';
@@ -420,12 +420,12 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   }, visible: hasChat },
   // Show direct delegation for writable conversations. directDelegationBlock applies equally to local, connected and web windows.
   'delegate-direct': { run: ifChat(summary => openDirectDelegation(summary.id)), visible: () => hasChat() && !directDelegationBlock(chatTarget()!.summary.id) },
-  'new-chat': { run: () => { showNewChat(); focusComposer(); }, visible: () => usable('new-chat-btn') },
+  'new-chat': { run: () => { openNewChat(); focusComposer(); }, visible: () => usable('new-chat-btn') },
   'temporary-chat': {
     run: () => {
-      const block = temporaryChatBlock(focusedPane());
+      const block = temporaryChatBlock();
       if (block) { toast(block, 4000); return false; }
-      showNewChat(focusedPane(), true);
+      openNewChat(true);
       focusComposer();
     },
     visible: () => usable('new-chat-btn') && remoteTempOpen(),

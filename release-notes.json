@@ -10,6 +10,11 @@
         "kind": "fixed",
         "ko": "Windows와 Linux에서는 추가할 수 없는 Antigravity ‘계정 추가’ 버튼이 보이던 문제를 고치고, 그 이유를 화면에 바로 표시합니다.",
         "en": "Fixed the Antigravity Add account button appearing on Windows and Linux where extra accounts are not supported; the reason is now shown on the page."
+      },
+      {
+        "kind": "improved",
+        "ko": "새 대화와 임시 대화는 이제 세트의 칸을 바꾸지 않고 잠깐 보기로 뜹니다. ‘세트에 넣기’를 눌러야 세트에 들어가며, 칸에서 바로 시작하려면 + 메뉴의 ‘이 칸에 새 대화’를 고르세요.",
+        "en": "New and temporary chats now open as a preview and leave the set's panes as they are. They join the set only with “Add to set”; to start in a pane, choose “New chat in this pane” in the + menu."
       }
     ]
   },

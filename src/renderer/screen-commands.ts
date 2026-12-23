@@ -16,7 +16,7 @@ import { cancelPendingDictationMicrophone, cancelPendingUiLanguage, panelOpenOf,
 import { cancelPendingImage } from './screen-ai-image.js';
 import { fail, reasonArgs, st } from './screen-ai-result.js';
 import { runAppCommand, takeRunWasAsync } from './shortcuts.js';
-import { app, equalizePanes, focusPane, paneTargetSession, paneVisible, sessionExists, type Pane } from './state.js';
+import { app, equalizePanes, focusPane, paneTargetSession, paneVisible, sessionExists, temporaryChatBlock, type Pane } from './state.js';
 
 function callerPane(sessionId: string): Pane | undefined {
   return app.panes.find(pane => paneTargetSession(pane) === sessionId);
@@ -129,8 +129,12 @@ async function execute(call: ScreenCommandCall, deadline: number, replied: Promi
   // Document viewing depends on the visible window tab. Check first so failed calls leave pane focus and solo mode unchanged.
   if (id === 'md-change-marks' && !mdChangesEnabled()) return fail('hidden', st('appActions.screen.changeMarksOff'));
   if ((id === 'md-change-next' || id === 'md-change-previous' || id === 'md-change-marks') && !handler.visible?.()) return fail('hidden', st('appActions.screen.hidden'));
-  // Global AI setting commands run even when the caller's pane is hidden.
-  if (call.sessionId && info.ai !== 'setting' && id !== 'equalize-panes' && id !== 'focus-next-region' && id !== 'focus-previous-region' && id !== 'open-start-guide') {
+  if (id === 'temporary-chat') {
+    const block = temporaryChatBlock();
+    if (block) return fail('failed', block);
+  }
+  // Global AI setting commands run even when the caller's pane is hidden. New chats open outside the set, so they need no caller pane either.
+  if (call.sessionId && info.ai !== 'setting' && id !== 'equalize-panes' && id !== 'new-chat' && id !== 'temporary-chat' && id !== 'focus-next-region' && id !== 'focus-previous-region' && id !== 'open-start-guide') {
     const pane = callerPane(call.sessionId);
     if (!pane) return fail('target-not-visible', st('appActions.screen.noTarget'));
     focusPane(pane);

@@ -313,6 +313,11 @@ export function bindGridReset(reset: typeof resetGrid) { resetGrid = reset; }
 let peekTerminal: (sessionId: string) => boolean = () => false;
 /** Bind panes.ts tryPeek for temporary engine terminal conversation previews. Return true if opened. */
 export function bindTerminalPeek(open: typeof peekTerminal) { peekTerminal = open; }
+/** How a user action opens a new chat. dest comes from a sidebar folder; keepChoice keeps the selected engine and model. */
+type NewChatOpen = { temporary: boolean; dest?: NewChatDest; keepChoice?: boolean };
+let peekNewChat: (open: NewChatOpen) => boolean = () => false;
+/** Bind the panes.ts function that previews an unsent new chat outside the set. Return true if opened. */
+export function bindNewChatPeek(open: typeof peekNewChat) { peekNewChat = open; }
 /** Whether to clear panel memory on explicit close or message navigation, or preserve it when the library hides the viewer. */
 export type FilePanelMemory = 'remember' | 'forget';
 /** Callbacks before closing or replacing the right file viewer. Panel memory captures the view immediately before hiding. */
@@ -537,7 +542,8 @@ function makePane(showingNew: boolean, id: string): Pane {
 }
 
 // Temporary previews share only queries and input. Exclude them from set pane lists and navigation history.
-export let peekPane: (Pane & { peek: {
+export let peekPane: (Pane & { peek: PeekControls }) | null = null;
+export type PeekControls = {
   keepOnBlur?: boolean;
   close(switching?: boolean): void;
   expand(): void;
@@ -548,7 +554,7 @@ export let peekPane: (Pane & { peek: {
   updateAction(): void;
   insert(target?: Pane): boolean;
   size(): { full: boolean; width: number };
-} }) | null = null;
+};
 
 /** Panes for conversation content and input. Use only app.panes for layout. */
 export function sessionPanes(): Pane[] {
@@ -563,7 +569,48 @@ export function livePane(pane: Pane): boolean {
   return pane === peekPane || app.panes.includes(pane);
 }
 
-export function beginPeek(summary: SessionSummary, peek: NonNullable<typeof peekPane>['peek']): Pane {
+/** Unsent new chat input. budget is present only when it differs from the default. */
+export type NewChatInput = { text: string; temporary: boolean; workspace: string; choice?: NewChoice; dest?: NewChatDest; budget?: BudgetSize };
+/** Input left by a closed new chat preview. Kept apart from app.newChat so new set panes never take it. */
+let heldNewChat: NewChatInput | null = null;
+export function newChatInput(pane: Pane): NewChatInput {
+  return { text: newChatText(pane), temporary: pane.newTemporary === true, workspace: app.workspace, choice: pane.newChoice, dest: pane.dest, budget: app.budgetChoice.get(budgetChoiceKey(pane)) };
+}
+function applyNewChatInput(pane: Pane, input: NewChatInput) {
+  pane.newText = input.text; pane.newChoice = input.choice;
+  // A preview reopened from another project keeps its text but starts in that project.
+  if (input.dest && input.workspace === app.workspace) pane.dest = input.dest;
+  if (input.budget !== undefined) setBudgetChoice(budgetChoiceKey(pane), input.budget);
+}
+/** Apply how the preview was opened. Written input keeps its engine, model and destination. */
+function settleNewPeek(pane: Pane, open: NewChatOpen) {
+  const written = hasNewChatInput(pane);
+  followNewChatDefault(!written && !open.temporary && !open.keepChoice, pane);
+  pane.newTemporary = open.temporary;
+  if (open.dest) pane.dest = open.dest;
+  else if (!written) pane.dest = openingDest();
+  const choice = newChoice(pane);
+  if (choice.issue && choice.issue.folder !== pane.dest?.path) choice.issue = undefined;
+  pane.renderedKey = '';
+}
+
+/** Preview a new chat before its first send, continuing input left by the last closed preview. */
+export function beginNewPeek(open: NewChatOpen, peek: PeekControls): Pane {
+  drafts.flushScheduled(focusedPane().sessionId);
+  clearMultiPanes();
+  const pane = Object.assign(makePane(true, `peek-${++paneCounter}`), { peek });
+  if (heldNewChat) applyNewChatInput(pane, heldNewChat);
+  heldNewChat = null;
+  if (!pane.newText) takeCarriedNewText(pane);
+  settleNewPeek(pane, open);
+  peekPane = pane;
+  hooks.onPeekChange();
+  hooks.syncComposer();
+  scheduleRender();
+  return pane;
+}
+
+export function beginPeek(summary: SessionSummary, peek: PeekControls): Pane {
   drafts.flushScheduled(focusedPane().sessionId);
   clearMultiPanes();
   // Distinguish drawer IDs so layouts from other windows cannot change actual pane IDs tied to budget choices.
@@ -581,6 +628,7 @@ export function beginPeek(summary: SessionSummary, peek: NonNullable<typeof peek
 export function endPeek(pane: Pane) {
   if (peekPane !== pane) return;
   drafts.flushScheduled(pane.sessionId);
+  if (pane.showingNew && !pane.terminal && hasNewChatInput(pane)) heldNewChat = newChatInput(pane);
   peekPane = null;
   hooks.onPeekChange();
   // Keep the CLI awaiting approval even after outside clicks or opening another notification.
@@ -1109,7 +1157,7 @@ export function acceptSnapshot(value: Snapshot): void {
   afterAccept();
   followNewChatDefault();
   // New panes share the focused pane's global response. Validate restored destinations once here.
-  for (const pane of app.panes) {
+  for (const pane of sessionPanes()) {
     if (!pane.showingNew || pane.terminal) continue;
     if (pane.dest && pane.destUnchecked) {
       pane.destUnchecked = false;
@@ -1133,7 +1181,8 @@ export function acceptPane(pane: Pane, value: Snapshot) {
   } else if (!pane.showingNew && pane.sessionId && !value.session) {
     // With multiple panes, close panes for deleted conversations even if never loaded or in reopened sets. Apply normal layout and focus rules for closure.
     // Reduced permissions can also leave temporary chats without a session. Do not infer deletion. Preserve focus unless closing the focused pane.
-    if (app.panes.length > 1 && !isTemporarySession(pane.sessionId) && closePane(pane, { keepFocus: true }) === 'ok') return;
+    // A preview always closes, leaving the set behind it untouched.
+    if ((pane === peekPane || (app.panes.length > 1 && !isTemporarySession(pane.sessionId))) && closePane(pane, { keepFocus: true }) === 'ok') return;
     // Convert the last remaining pane to a new chat and save the layout.
     noteNewEnded(pane);
     pane.showingNew = true; pane.newTemporary = false; pane.dest = openingDest(); pane.sessionId = undefined; pane.session = null; pane.lockReason = ''; pane.run = null; pane.relocatable = false; pane.handoffPlan = null; pane.renderedKey = ''; resetWindow(pane);
@@ -1185,10 +1234,17 @@ export function setCarriedNewChoice(saved: { engine: EngineId; model: string; ac
 /** Independent input draft for each new conversation pane. */
 export function newChatText(pane: Pane): string { return pane.newText ?? ''; }
 export function setNewChatText(text: string, pane: Pane = focusedPane()) { pane.newText = text; }
-/** All unsaved new conversation text, including every new pane draft and text left by closed panes. */
+/** All unsaved new conversation text, including every new pane draft and text left by closed panes and previews. */
 export function newChatTexts(): string[] {
-  return [app.newChat.text, ...allPanes().filter(pane => pane.showingNew && !pane.terminal).map(pane => pane.newText ?? '')].filter(item => item.trim());
+  return [app.newChat.text, heldNewChat?.text ?? '', ...sessionPanes().filter(pane => pane.showingNew && !pane.terminal).map(pane => pane.newText ?? '')].filter(item => item.trim());
 }
+/** New chat text outside the layout, for the reload snapshot: text from closed panes, the open preview and the last closed preview. */
+export function looseNewChatText(): string {
+  const preview = peekPane?.showingNew && !peekPane.terminal ? newChatText(peekPane) : '';
+  return [app.newChat.text, heldNewChat?.text ?? '', preview].filter(item => item.trim()).join('\n\n');
+}
+/** Leave text restored after a reload for the next new chat. */
+export function carryRestoredNewText(text: string) { if (!app.newChat.text) app.newChat.text = text; }
 /** Pass closed pane text to the next new chat pane so closing and reopening a sole pane preserves text. */
 function takeCarriedNewText(pane: Pane) {
   if (!app.newChat.text) return;
@@ -2051,7 +2107,7 @@ function focusOpenPane(owner: Pane): Pane {
 /** Use default engine and model unless explicitly selected. reset discards explicit choices and restores defaults. */
 export function followNewChatDefault(reset = false, only?: Pane) {
   applyNewChatDefault(app.newChat, reset);
-  for (const pane of only ? [only] : app.panes) if (pane.newChoice) applyNewChatDefault(pane.newChoice, reset);
+  for (const pane of only ? [only] : sessionPanes()) if (pane.newChoice) applyNewChatDefault(pane.newChoice, reset);
 }
 
 function applyNewChatDefault(target: NewChoice, reset: boolean) {
@@ -2121,13 +2177,16 @@ export function createAccountField(chat: { engine: EngineId; account?: string; a
 export function finishNewChat(sent: string, pane: Pane) {
   const target = newChoice(pane);
   if (pane.newText === sent) pane.newText = '';
+  // The preview closed while its chat was being created. The text now lives in that chat.
+  if (pane !== peekPane && !app.panes.includes(pane) && heldNewChat?.text === sent) heldNewChat = null;
   target.issue = undefined;
   applyNewChatDefault(target, true);
 }
 
 export function adoptCreatedSession(pane: Pane, session: Session) {
   attachSession(pane, session.id, session);
-  setFocusedId(pane.id);
+  // Previews stay outside the layout, so the selected set pane must not change.
+  if (app.panes.includes(pane)) setFocusedId(pane.id);
   finishPaneChange(pane);
 }
 
@@ -2217,28 +2276,63 @@ function applyPaneDest(pane: Pane, dest: NewChatDest) {
   noteDestChanged(pane);
 }
 
-/** Open an unassigned new pane from a sidebar folder with the folder destination limited to that pane. */
-export function showNewChatInFolder(dest: { folderId: string; path: string }) {
-  const before = focusedPane();
-  showNewChat(before);
+/** The new chat that openNewChat reuses instead of opening a preview: an open new chat preview, or a sole pane already showing a new chat. */
+function reusableNewChat(): Pane | undefined {
+  if (peekPane?.showingNew && !peekPane.terminal) return peekPane;
+  const sole = app.panes.length === 1 && !peekPane ? app.panes[0] : undefined;
+  return sole?.showingNew && !sole.terminal ? sole : undefined;
+}
+
+/**
+ * Open a new chat from a user action without changing the current set. It opens as a preview and joins the set only through "Add to set".
+ * showNewChat remains the way to clear one specific pane. Return the pane showing the new chat, or null if none could open.
+ */
+export function openNewChat(temporary = false, options: Omit<NewChatOpen, 'temporary'> = {}): Pane | null {
+  const open = { temporary, ...options };
+  const reused = reusableNewChat();
+  if (reused && reused === peekPane) {
+    settleNewPeek(reused, open);
+    noteDestChanged(reused);
+    hooks.syncComposer();
+    scheduleRender();
+    return reused;
+  }
+  if (!reused && peekNewChat(open)) return peekPane;
+  const held = reused && !hasNewChatInput(reused) ? heldNewChat : null;
+  if (held) heldNewChat = null;
+  showNewChat(reused, temporary, options.keepChoice, held ? { input: held } : undefined);
   const pane = focusedPane();
-  if (pane.showingNew) {
-    pane.dest = { path: dest.path, folderId: dest.folderId };
-    if (pane.newChoice?.issue && pane.newChoice.issue.folder !== dest.path) pane.newChoice.issue = undefined;
-    pane.renderedKey = ''; scheduleRender(); scheduleLayoutSave(); noteDestChanged(pane); }
+  if (!pane.showingNew) return null;
+  if (options.dest) applyPaneDest(pane, options.dest);
+  return pane;
+}
+
+/** "Add to set" before the first send: turn this pane into a new chat holding the preview's input. */
+export function placeNewChatInput(target: Pane, input: NewChatInput): boolean {
+  // Closing the preview also held this input.
+  heldNewChat = null;
+  showNewChat(target, input.temporary, true, { input });
+  const pane = focusedPane();
+  if (input.dest && pane.showingNew) applyPaneDest(pane, input.dest);
+  return pane.showingNew;
 }
 
 /** Resolve the reason Grok cannot run in temporary chats in the current UI language at use time. */
 export function temporaryGrokNote(): string { return workMiscText('workMisc.state.temporaryGrok'); }
 
-/** Block temporary chats when the selected new chat engine is Grok. Return empty text if allowed. */
-export function temporaryChatBlock(pane: Pane): string {
+/** Block temporary chats when the selected new chat engine is Grok. Return empty text if allowed. Without a pane, check what openNewChat would open. */
+export function temporaryChatBlock(pane?: Pane): string {
+  if (!pane) {
+    const reused = reusableNewChat();
+    const choice = reused && (hasNewChatInput(reused) || !heldNewChat) ? newChoice(reused) : heldNewChat?.choice ?? app.newChat;
+    return choice.engine === 'grok' ? temporaryGrokNote() : '';
+  }
   // Check the actual target (chatPaneFor for terminals). Use its choices for an existing new pane, otherwise the choices it would inherit.
   const opened = pane.terminal ? existingChatPane() : pane;
   return (opened?.showingNew ? newChoice(opened) : app.newChat).engine === 'grok' ? temporaryGrokNote() : '';
 }
 
-export function showNewChat(target = focusedPane(), temporary = false, keepChoice = false, options?: { keepFocus?: boolean }) {
+export function showNewChat(target = focusedPane(), temporary = false, keepChoice = false, options?: { keepFocus?: boolean; input?: NewChatInput }) {
   const pane = chatPaneFor(target);
   if (!pane) return;
   // Inactive panes cleared after switching sets never take composer input or closed panes' drafts and choices.
@@ -2254,7 +2348,7 @@ export function showNewChat(target = focusedPane(), temporary = false, keepChoic
   if (background) {
     newChoice(pane, false);
   } else {
-    takeCarriedNewText(pane);
+    if (options?.input) applyNewChatInput(pane, options.input); else takeCarriedNewText(pane);
     // Opening another destination also clears the pending issue for issue-based chats.
     const choice = newChoice(pane);
     if (choice.issue && choice.issue.folder !== pane.dest?.path) choice.issue = undefined;

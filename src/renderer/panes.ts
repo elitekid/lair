@@ -49,9 +49,9 @@ import {
 } from '../logic/pane-layout-tree.js';
 import {
   allPanes, app, peekPane, isFocusedPane, clearMultiPanes, closePane, executionBlock, focusPane, focusedPane, isNoFolderPathShape, listedSessions, newChoice, paneSession, paneVisible, runningCompaction, scheduleRender,
-  endingNow, paneDest, paneLockNotice, temporaryEnding, setPaneDestPath, setPaneDestTarget, setPaneDestNoFolder, setNewChatProjectPath, splitPane, splitVertically, bindGridReset, bindTerminalPeek, setSoloPane, setDisplayWidth, resizeAutoLayout, markDisplayReset, applyDisplayFit, setTurnWindow, type Pane, type PaneScrollMemory,
+  endingNow, paneDest, paneLockNotice, temporaryEnding, setPaneDestPath, setPaneDestTarget, setPaneDestNoFolder, setNewChatProjectPath, splitPane, splitVertically, bindGridReset, bindNewChatPeek, bindTerminalPeek, setSoloPane, setDisplayWidth, resizeAutoLayout, markDisplayReset, applyDisplayFit, setTurnWindow, type Pane, type PaneScrollMemory,
 } from './state.js';
-import { openSetPeek, type PeekMode } from './set-peek.js';
+import { openNewPeek, openSetPeek, type PeekMode } from './set-peek.js';
 import { openProjectPanel, projectFolder } from './project-panel.js';
 import { endTemporary } from './temporary-end.js';
 import { focusTerminal, mountTerminal, restartTerminal, terminalStatusText, terminalTitle } from './terminal.js';
@@ -245,7 +245,7 @@ function welcomeScreen(): HTMLElement {
   if (app.snapshot && localGuideOpen(app.snapshot) && !starting) screen.append(setupBanner());
   // Existing styles reveal welcome elements by ID alongside the welcome screen. Assign those IDs only here.
   // Pane rows lack the reveal wrapper and would remain transparent. Multiple new chat panes would also duplicate IDs.
-  const folder = folderBanner(focusedPane());
+  const folder = folderBanner(app.panes[0]);
   folder.id = 'welcome-banner';
   // After deferring setup, the pending row above the composer already explains the issue. Omit the duplicate warning linking to settings.
   if (!((starting || setupPending()) && folder.classList.contains('danger'))) screen.append(folder);
@@ -1059,6 +1059,7 @@ function observeWidth(container: HTMLElement) {
 let gridKey = '';
 bindGridRebuild(renderPanes);
 bindTerminalPeek(sessionId => tryPeek(sessionId, 'attention', true));
+bindNewChatPeek(open => openNewPeek(open, { paneHost, forgetPaneView }));
 // Equalizing or restoring sizes preserves structure and grid key. Rebuild once next render to apply ratios including divider segment positions.
 bindGridReset(fresh => {
   if (!fresh) { gridKey = ''; return; }
@@ -1081,12 +1082,13 @@ window.addEventListener('pagehide', event => { if (!event.persisted) stopHistory
 export function renderPanes() {
   const container = document.getElementById('view-container')!;
   observeWidth(container);
-  const focused = focusedPane();
   const tree = displayTree();
-  const welcome = app.panes.length === 1 && focused.showingNew;
+  // Only the sole set pane decides the welcome screen. A new chat preview above it draws in its own host.
+  const sole = app.panes[0];
+  const welcome = app.panes.length === 1 && sole.showingNew;
   // Rerender the welcome screen only on list, working folder, execution availability or onboarding progress changes to preserve button focus.
-  const key = welcome ? `welcome:${JSON.stringify([app.snapshot?.sessions, app.snapshot?.workspace, scopeShape(), app.newChat.projectPath, focused.dest, app.snapshot?.folders, app.creating, placeKey(focused.dest?.path || app.newChat.projectPath || app.snapshot?.workspace.path || ''),
-    app.backendUnavailable, executionBlock(), app.snapshot?.firstRun, startGateClosed(), focused.id])}`
+  const key = welcome ? `welcome:${JSON.stringify([app.snapshot?.sessions, app.snapshot?.workspace, scopeShape(), app.newChat.projectPath, sole.dest, app.snapshot?.folders, app.creating, placeKey(sole.dest?.path || app.newChat.projectPath || app.snapshot?.workspace.path || ''),
+    app.backendUnavailable, executionBlock(), app.snapshot?.firstRun, startGateClosed(), sole.id])}`
     : `grid:${app.soloId ? 'solo:' : ''}${shape(tree)}`;
   const multi = !welcome && tree.type === 'split';
   const solo = !welcome && Boolean(app.soloId) && !multi;
@@ -1109,7 +1111,7 @@ export function renderPanes() {
       if (shown && fresh && shownScreen && shownScreen.className === next.className && sameStartRow(shown, fresh)) fresh.replaceWith(shown);
       else closeStartMenu();
       // Assign a pane ID so sidebar conversation drops recognize the welcome screen as that pane (pane-drop-target.ts).
-      next.dataset.paneId = focused.id;
+      next.dataset.paneId = sole.id;
       container.replaceChildren(next);
     } else {
       closeStartMenu();
@@ -1351,9 +1353,14 @@ function renderPane(pane: Pane, bottoms?: BottomScroll[]) {
   }
   badge.classList.toggle('is-replying', summary ? isRowWorking(summary) : false);
   const title = host.querySelector<HTMLElement>('[data-role="pane-title"]')!;
-  if (pane === peekPane && (summary || session)) peekPane.peek.rename((summary ?? session)!.title);
   const namedSession = session ?? (pane.loadFailed ? undefined : summary);
   const temporary = pane.showingNew ? pane.newTemporary === true : namedSession?.temporary === true;
+  if (pane === peekPane) {
+    // Temporary chats have no title of their own, before or after sending.
+    if (temporary) peekPane.peek.rename(panesText('panes.host.temporary'));
+    else if (pane.showingNew) peekPane.peek.rename(panesText('panes.host.newChat'));
+    else if (summary || session) peekPane.peek.rename((summary ?? session)!.title);
+  }
   if (temporary) {
     // Replace temporary conversation titles with a small icon and temporary chat label matching header chips.
     if (!title.querySelector('.pane-temp-chip')) {

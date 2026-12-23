@@ -7,7 +7,7 @@ import { settingsPageNow, openSettings, type SettingsPage } from './settings-vie
 import { toast } from './modals.js';
 import { t } from '../shared/i18n/shell.js';
 import type { EngineId } from '../shared/contracts.js';
-import { app, allPanes, chooseNewChatTarget, flushLayoutSave, newChatTexts, newChoice, focusedPane, focusPane, isTemporarySession, openSession, refreshPane, scheduleRender, setCarriedNewChoice, setNewChatIssue, setNewChatProjectPath, setNewChatText, setNewTemporary, setTurnWindow, rememberDraft, TURN_WINDOW, type NewChoice, type Pane } from './state.js';
+import { app, allPanes, carryRestoredNewText, chooseNewChatTarget, flushLayoutSave, looseNewChatText, newChatTexts, newChoice, focusedPane, focusPane, isTemporarySession, openSession, refreshPane, scheduleRender, setCarriedNewChoice, setNewChatIssue, setNewChatProjectPath, setNewChatText, setNewTemporary, setTurnWindow, rememberDraft, TURN_WINDOW, type NewChoice, type Pane } from './state.js';
 
 const KEY = 'lair.reloadSnapshot';
 const VERSION = 3;
@@ -91,7 +91,7 @@ export function saveReloadSnapshot(): void {
       } else if (pane.showingNew) newPanes.push({ paneId: pane.id, temporary: pane.newTemporary === true, ...(pane.newText?.trim() ? { text: pane.newText } : {}), ...(pane.newChoice ? { choice: savedChoice(pane.newChoice) } : {}) });
     });
     const chat = app.newChat;
-    const snapshot: Snapshot = { version: VERSION, savedAt: Date.now(), layout: layoutSignature(paneKeys()), panes, newPanes, terminals, settingsPage: settingsPageNow(), newChatText: chat.text,
+    const snapshot: Snapshot = { version: VERSION, savedAt: Date.now(), layout: layoutSignature(paneKeys()), panes, newPanes, terminals, settingsPage: settingsPageNow(), newChatText: looseNewChatText(),
       newChat: { projectPath: chat.projectPath, ...savedChoice(chat) } };
     text = JSON.stringify(snapshot);
     // If oversized, reduce the snapshot by dropping text only when no input needs preservation. Never omit required input.
@@ -168,9 +168,10 @@ export function restoreReloadSnapshot(): void {
       if (item.choice) restoreChoice(pane, item.choice, Boolean(item.text));
     }
   }
-  // Restore orphan text from closed panes or older formats only into an empty focused new conversation pane.
+  // Restore text from closed panes, previews or older formats into an empty focused new conversation pane. Otherwise the next new chat takes it.
   const target = focusedPane();
   if (snapshot.newChatText && target.showingNew && !target.terminal && !target.newText) setNewChatText(snapshot.newChatText, target);
+  else if (snapshot.newChatText) carryRestoredNewText(snapshot.newChatText);
   // Apply selections without pane mappings from old formats or closed panes once to the focused new conversation pane.
   if (saved) {
     if (target.showingNew && !target.terminal && !snapshot.newPanes.some(item => item.paneId === target.id && item.choice)) restoreChoice(target, saved, Boolean(snapshot.newChatText));
