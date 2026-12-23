@@ -93,7 +93,7 @@ export function createArchive(deps: ArchiveDeps) {
       await store.prepare(id);
       if (store.problem(id) !== before) deps.changed(id);
     },
-    /** Archive the candidates one at a time, asking for them again after each one. Returns false when a backup or closing the app stopped it before the end. */
+    /** Archive the candidates one at a time, asking for them again after each one. Returns false when a backup, closing the app or a missing folder stopped it before the end. */
     async run(candidates: () => string[], options: { root: string | null; compress: boolean }): Promise<boolean> {
       const { root } = options;
       const tried = new Set<string>();
@@ -106,7 +106,7 @@ export function createArchive(deps: ArchiveDeps) {
         tried.add(id);
         // The folder is never created here. Without it nothing is archived until it is back.
         if (root !== null) {
-          if (!await rootAnswers(root)) { store.rootAvailable(root); finished = true; break; }
+          if (!await rootAnswers(root)) { store.rootAvailable(root); break; }
           await packing.exclusive(() => packing.sweepChosen(root)).catch(error => logLine('backend', `archive: leftovers kept: ${error}`));
         }
         if (await packing.exclusive(() => archiveOne(id, options))) count++;
