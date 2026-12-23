@@ -855,14 +855,17 @@ export function renderAccountDetail(): void {
   const pressed = active && box.contains(active) && active.dataset.accountAction ? { action: active.dataset.accountAction, id: active.dataset.accountId ?? '' } : undefined;
   const label = ENGINE_LABELS[engine];
   const disabled = Boolean(busy) || app.backendUnavailable;
-  actions.innerHTML = button(busy?.action === 'add' ? t('engines.acct.btn.adding') : t('engines.acct.btn.add'), 'add', engine, disabled, false, 'primary');
+  // Outside macOS the host refuses extra agy accounts, so show the reason instead of the add button.
+  const splitUnsupported = engine === 'agy' && window.lair.hostPlatform !== 'darwin';
+  actions.innerHTML = splitUnsupported ? '' : button(busy?.action === 'add' ? t('engines.acct.btn.adding') : t('engines.acct.btn.add'), 'add', engine, disabled, false, 'primary');
   const v2 = accountsV2();
   const refNone = defaultRef(engine).kind === 'none';
-  const notes = v2 && refNone ? `<p class="lair-setup-error eng-detail-note" role="status">${escapeHtml(t('engines.acct2.noDefaultBanner'))}</p>` : '';
+  const notes = (v2 && refNone ? `<p class="lair-setup-error eng-detail-note" role="status">${escapeHtml(t('engines.acct2.noDefaultBanner'))}</p>` : '')
+    + (splitUnsupported ? `<p class="eng-detail-note sv2-entry-note" role="note">${escapeHtml(wireLocal({ key: 'wireEngine.agy.accountSplitUnsupported' }, ''))}</p>` : '');
   // Footer strip with help and Add connection (formerly in the header). Hide the link for unsupported engines such as agy.
   const linkAddShown = engine !== 'agy' && keyStatus && !linkRemote();
   const linkAddBlocked = disabled || Boolean(draft) || !inputOpen();
-  const foot = `<div class="sv2-foot"><span>${escapeHtml(t(!linkAddShown ? 'engines.acct2.footLoginOnly' : LOCAL_MODELS_PUBLIC ? 'engines.acct2.foot' : 'engines.acct2.footNoLocal'))}</span>`
+  const foot = splitUnsupported ? '' : `<div class="sv2-foot"><span>${escapeHtml(t(!linkAddShown ? 'engines.acct2.footLoginOnly' : LOCAL_MODELS_PUBLIC ? 'engines.acct2.foot' : 'engines.acct2.footNoLocal'))}</span>`
     + `${linkAddShown ? `<button type="button" class="sv2-link" data-account-action="link-open" data-account-id="${engine}"${linkAddBlocked ? ' disabled' : ''}${inputOpen() ? '' : ` title="${escapeHtml(inputBlockReason())}"`}>${escapeHtml(t('engines.acct.btn.linkAdd'))}</button>` : ''}</div>`;
   const limitsNote = `<p class="eng-detail-note sv2-entry-note">${escapeHtml(recoveryText('recovery.accounts.multiAccountTerms'))}</p>`;
   list.classList.add('sv2-card');
