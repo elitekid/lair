@@ -105,6 +105,15 @@ pub fn sl_heads(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
   return sl_read(db,"SELECT coalesce(id,'') FROM sessions ORDER BY rowid",1,0,"","",-1,0);
 }
 
+// Stored totals per conversation, for one id or for all when it is empty: turns, open, unknown, completed replies, last turn, last ended turn, values of the last turn, usage and delegation count.
+pub fn sl_stats(inout s: SessionDb, a: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let columns: str = "SELECT session_id,json_array(turns,open_turns,unknown_turns,replies,scheduled_turns,CASE WHEN last_id IS NOT NULL THEN json_array(last_id,last_status,last_at) END,CASE WHEN ended_id IS NOT NULL THEN json_array(ended_id,ended_status,ended_at) END,json(tail),json(usage),(SELECT count(*) FROM delegations WHERE delegations.session_id=session_stats.session_id)) FROM session_stats";
+  if len(a) == 0 { return sl_read(db,columns,2,0,"","",-1,0); }
+  let one: String = sn_add(string_from(columns)," WHERE session_id=?1");
+  return sl_read(db,one,2,1,a,"",-1,0);
+}
+
 // Scan headers without pending messages or legacy engine ids once. Return an empty result on any mismatch to defer to the SQL below.
 fn sl_head_plain(book: RuleBook, db: SqConn, a: str) -> Sl_Rows ! fs, alloc {
   let mut cells: Vec<String> = vec_new::<String>();

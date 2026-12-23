@@ -75,7 +75,7 @@ fn sb_candidate(db: SqConn) -> StoreResult ! fs, alloc {
 
 pub fn sb_compact(inout s: SessionDb, path: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_apply(db,"PRAGMA page_size=65536");
+  let mut out: StoreResult = st_apply(db,"PRAGMA page_size=65536; PRAGMA auto_vacuum=INCREMENTAL");
   sn_step(db,inout out,"VACUUM INTO ?1",path,1,0);
   if out.code != 0 { return move out; }
   let Some(copy) = sq_create(path) else { return st_failure(14); };

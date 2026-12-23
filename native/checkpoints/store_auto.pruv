@@ -581,6 +581,15 @@ pub fn sa_auto_done(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   return move out;
 }
 
+// Marked turns whose automatic save never finished. The WHERE text matches the turns_memory_auto index.
+pub fn sa_auto_pending(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json_array(session_id,id)) FROM turns WHERE CASE WHEN json_valid(record) THEN record->>'$.memoryAuto' END=1 AND NOT EXISTS(SELECT 1 FROM memory_candidate_decisions WHERE turn_id=turns.id AND key='_auto')",args,0,false,true);
+  return move out;
+}
+
 pub fn sa_mark_auto_done(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);

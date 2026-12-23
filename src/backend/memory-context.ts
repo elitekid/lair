@@ -26,8 +26,6 @@ export interface MemoryContextDeps {
   project(id: string): Pick<Project, 'name'> | undefined;
   /** One conversation (sessions.get). */
   session(id: string): Session | undefined;
-  /** Conversations (sessions.values). */
-  sessionList(): Iterable<Session>;
   /** Language of engine input (conversation-language.ts). */
   engineLanguageOf(session: Pick<Session, 'instructionLanguage'> | undefined): InstructionLanguage;
   /** Report errors (reportError). */
@@ -240,9 +238,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
   function recoverAutoSave(): void {
     purgeOrphanMemory();
     try {
-      for (const session of deps.sessionList()) {
-        for (const turn of session.turns) if (turn.memoryAuto && turn.memoryCandidates?.length && !deps.tables.autoDone(turn.id)) autoSaveCandidates(session.id, turn.id);
-      }
+      for (const [sessionId, turnId] of deps.tables.autoPending()) autoSaveCandidates(sessionId, turnId);
     } catch (error) { deps.reportError(`기억 후보 자동 저장을 이어 하지 못했어. ${message(error)}`, wire('wireWork.notice.memoryAutoSaveResumeFailed', wireReason(error))); }
   }
 

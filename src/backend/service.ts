@@ -1083,7 +1083,6 @@ export class SessionService {
       hasProject: id => this.projects.has(id),
       project: id => this.projects.get(id),
       session: id => this.sessions.get(id),
-      sessionList: () => this.sessions.values(),
       engineLanguageOf: this.languages.engineLanguageOf,
       reportError: (text, i18n) => this.reportError(text, i18n),
       candidateBlocked: (session, turn) => this.commonMemoryRequests.candidateBlocked(session, turn),

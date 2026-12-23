@@ -1026,11 +1026,11 @@ export class SessionStore {
   }
 }
 
-export const STORE_VERSION = 68;
+export const STORE_VERSION = 69;
 /** Error kind for history newer than this release can open. The main process recovery dialog checks this backend fatal code. */
 export const NEWER_FORMAT_CODE = 'store-newer-format';
 /**
- * Last bulk rewrite migration (49 moved three turn fields to side tables and switched to 64 KB pages). Run VACUUM once on migrated databases to fix scattered pages.
+ * Last bulk rewrite migration (49 moved three turn fields to side tables and switched to 64 KB pages; 69 switched to incremental auto-vacuum so deleted space can return to the disk). Run VACUUM once on migrated databases to fix scattered pages.
  * Advance only this value for future migrations of that kind.
  */
-export const BULK_MIGRATION_FORMAT = 49;
+export const BULK_MIGRATION_FORMAT = 69;

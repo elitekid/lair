@@ -1,0 +1,140 @@
+// Per-conversation facts (format 69). Triggers keep them equal to a full recount on every write path.
+// Rows moved into a package (packed_sessions.cleanup_pending) leave the facts as they were.
+// These texts are stored in the schema, so changing one needs a new format.
+
+// '#' becomes the facts of one turn row, '^' what the last turn adds to a list row, '@' the row name (NEW or OLD) and '~' the sign.
+fn st_text(template: str, row: str, sign: i64) -> String ! alloc {
+  let mut out: String = string_new();
+  let b: ref [u8] = str_bytes(template);
+  for i in 0..len(b) {
+    if b[i] == 35 { let facts: String = st_text_row(row); out = sn_add(move out,facts); }
+    else if b[i] == 64 { out = sn_add(move out,row); }
+    else if b[i] == 94 { let tail: str = st_tail(); out = sn_add(move out,tail); }
+    else if b[i] == 126 { out = sn_addc(move out,sign); }
+    else { out = sn_addc(move out,b[i]); }
+  }
+  return move out;
+}
+
+fn st_join(take a: String, b: String) -> String ! alloc { return sn_add(move a,b); }
+
+// Open questions, open browser hand-offs, the sender and the child results the last turn carried.
+fn st_tail() -> str {
+  return "json_object('asks',ifnull(json_array_length(r,'$.asyncQuestions'),0),'waits',(SELECT count(*) FROM json_each(r,'$.browser.waits') WHERE value->>'$.state'='waiting'),'from',r->'$.sentFrom','children',r->'$.delivery.childIds')";
+}
+
+fn st_text_row(row: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let b: ref [u8] = str_bytes("SELECT r,ifnull(r->>'$.status','') st,ifnull(r->>'$.completedAt',r->>'$.createdAt') at,CASE WHEN json_type(r,'$.execution.engine')='text' AND json_type(r,'$.copiedFrom') IS NULL AND ifnull(r->>'$.dispatch','')<>'pending' AND ifnull(r->>'$.interruption','')<>'app-exit' AND ifnull(r->>'$.status','') NOT IN ('running','waiting-approval','stopping') AND r->>'$.execution.engine' NOT GLOB '*[^a-z0-9-]*' THEN r->>'$.execution.engine' END eng FROM (SELECT CASE WHEN json_valid(@.record) THEN @.record ELSE '{}' END r)");
+  for i in 0..len(b) {
+    if b[i] == 64 { out = sn_add(move out,row); } else { out = sn_addc(move out,b[i]); }
+  }
+  return move out;
+}
+
+// Usage counts the same turns as usageRowOf in delegation/usage.ts.
+// A finished turn with an instruction still being sent counts as open, because startup has to settle it.
+fn st_turn_change(row: str, sign: i64) -> String ! alloc {
+  return st_text("UPDATE session_stats SET save_seq=save_seq+1,turns=turns~1,open_turns=open_turns~(st IN ('running','waiting-approval','stopping') OR EXISTS(SELECT 1 FROM json_each(r,'$.steers') WHERE value->>'$.status'='sending')),unknown_turns=unknown_turns~(st='unknown' AND ifnull(r->>'$.unknownResolvedAt','')=''),replies=replies~(st='completed' AND ifnull(r->>'$.imported',0)=0),scheduled_turns=scheduled_turns~(r->>'$.sentFrom.via' IS 'local' AND json_type(r,'$.sentFrom.scheduled') IS 'true'),turn_bytes=turn_bytes~octet_length(@.record),attachments=attachments~ifnull(json_array_length(r,'$.attachments'),0),attachment_bytes=attachment_bytes~(SELECT ifnull(sum(value->>'$.size'),0) FROM json_each(r,'$.attachments') WHERE value->>'$.mode'='copy'),usage=CASE WHEN eng IS NULL THEN usage ELSE json_set(usage,'$.\"'||eng||'\"',json_object('requests',ifnull(usage->eng->>'$.requests',0)~1,'known',ifnull(usage->eng->>'$.known',0)~(json_type(r,'$.usage') IS 'object'),'input',ifnull(usage->eng->>'$.input',0)~ifnull(r->>'$.usage.inputTokens',0),'cached',ifnull(usage->eng->>'$.cached',0)~ifnull(r->>'$.usage.cachedInputTokens',0),'output',ifnull(usage->eng->>'$.output',0)~ifnull(r->>'$.usage.outputTokens',0),'costMicros',ifnull(usage->eng->>'$.costMicros',0)~CAST(round(ifnull(r->>'$.costUsd',0)*1000000) AS INTEGER),'costKnown',ifnull(usage->eng->>'$.costKnown',0)~(json_type(r,'$.costUsd') IS NOT NULL))) END FROM (#) WHERE session_id=@.session_id;",row,sign);
+}
+
+fn st_turn_last() -> String ! alloc {
+  return st_text("UPDATE session_stats SET last_position=@.position,last_id=@.id,last_status=st,last_at=at,tail=^ FROM (#) WHERE session_id=@.session_id AND @.position>=ifnull(last_position,-1);\nUPDATE session_stats SET ended_position=@.position,ended_id=@.id,ended_status=st,ended_at=at FROM (#) WHERE session_id=@.session_id AND @.position>=ifnull(ended_position,-1) AND st IN ('completed','failed','unknown','interrupted');","NEW",43);
+}
+
+fn st_trigger(db: SqConn, name: str, event: str, row: str, body: str) -> StoreResult ! fs, alloc {
+  let mut sql: String = sn_add(string_from("CREATE TRIGGER IF NOT EXISTS "),name);
+  sql = sn_add(move sql," AFTER ");
+  sql = sn_add(move sql,event);
+  sql = st_join(move sql,st_text(" WHEN NOT EXISTS(SELECT 1 FROM packed_sessions WHERE session_id=@.session_id AND cleanup_pending=1) BEGIN ",row,43));
+  sql = sn_add(move sql,body);
+  sql = sn_add(move sql," END;");
+  return st_apply(db,sql);
+}
+
+fn st_stats_triggers(db: SqConn) -> StoreResult ! fs, alloc {
+  // The conversation record itself does not count as a save: marking everything read would make the whole index old.
+  // A deleted conversation can be restored, so numbering starts from the clock and never repeats an old save number.
+  let heads: StoreResult = st_apply(db,"CREATE TRIGGER IF NOT EXISTS stats_session_insert AFTER INSERT ON sessions BEGIN INSERT OR IGNORE INTO session_stats(session_id,save_seq) VALUES (NEW.id,CAST(unixepoch('subsec')*1000 AS INTEGER)); END;\nCREATE TRIGGER IF NOT EXISTS stats_session_delete AFTER DELETE ON sessions BEGIN DELETE FROM session_stats WHERE session_id=OLD.id; END;");
+  if heads.code != 0 { return move heads; }
+  let added_body: String = st_join(st_turn_change("NEW",43),st_turn_last());
+  let added: StoreResult = st_trigger(db,"stats_turn_insert","INSERT ON turns","NEW",added_body);
+  if added.code != 0 { return move added; }
+  let mut body: String = st_join(st_turn_change("OLD",45),st_turn_change("NEW",43));
+  body = st_join(move body,st_turn_last());
+  body = st_join(move body,st_text("UPDATE session_stats SET (ended_position,ended_id,ended_status,ended_at)=(SELECT position,id,record->>'$.status',ifnull(record->>'$.completedAt',record->>'$.createdAt') FROM turns WHERE session_id=@.session_id AND CASE WHEN json_valid(record) THEN record->>'$.status' IN ('completed','failed','unknown','interrupted') END ORDER BY position DESC LIMIT 1) WHERE session_id=@.session_id AND ended_position=@.position AND (SELECT st FROM (#)) NOT IN ('completed','failed','unknown','interrupted');","NEW",43));
+  let changed: StoreResult = st_trigger(db,"stats_turn_update","UPDATE ON turns","NEW",body);
+  if changed.code != 0 { return move changed; }
+  let gone_body: String = st_join(st_turn_change("OLD",45),st_text("UPDATE session_stats SET (last_position,last_id,last_status,last_at,tail)=(SELECT position,id,ifnull(r->>'$.status',''),ifnull(r->>'$.completedAt',r->>'$.createdAt'),^ FROM (SELECT position,id,CASE WHEN json_valid(record) THEN record ELSE '{}' END r FROM turns WHERE session_id=@.session_id ORDER BY position DESC LIMIT 1)) WHERE session_id=@.session_id AND last_position=@.position;UPDATE session_stats SET (ended_position,ended_id,ended_status,ended_at)=(SELECT position,id,record->>'$.status',ifnull(record->>'$.completedAt',record->>'$.createdAt') FROM turns WHERE session_id=@.session_id AND CASE WHEN json_valid(record) THEN record->>'$.status' IN ('completed','failed','unknown','interrupted') END ORDER BY position DESC LIMIT 1) WHERE session_id=@.session_id AND ended_position=@.position;","OLD",43));
+  let gone: StoreResult = st_trigger(db,"stats_turn_delete","DELETE ON turns","OLD",gone_body);
+  if gone.code != 0 { return move gone; }
+  let detail: StoreResult = st_trigger(db,"stats_detail_insert","INSERT ON turn_details","NEW","UPDATE session_stats SET save_seq=save_seq+1,detail_bytes=detail_bytes+octet_length(NEW.record) WHERE session_id=NEW.session_id;");
+  if detail.code != 0 { return move detail; }
+  let detail_changed: StoreResult = st_trigger(db,"stats_detail_update","UPDATE ON turn_details","NEW","UPDATE session_stats SET save_seq=save_seq+1,detail_bytes=detail_bytes-octet_length(OLD.record)+octet_length(NEW.record) WHERE session_id=NEW.session_id;");
+  if detail_changed.code != 0 { return move detail_changed; }
+  let detail_gone: StoreResult = st_trigger(db,"stats_detail_delete","DELETE ON turn_details","OLD","UPDATE session_stats SET save_seq=save_seq+1,detail_bytes=detail_bytes-octet_length(OLD.record) WHERE session_id=OLD.session_id;");
+  if detail_gone.code != 0 { return move detail_gone; }
+  let delegations: StoreResult = st_seq_triggers(db,"stats_delegation","delegations");
+  if delegations.code != 0 { return move delegations; }
+  return st_seq_triggers(db,"stats_compaction","session_compactions");
+}
+
+fn st_seq_trigger(db: SqConn, name: str, table: str, event: str, row: str) -> StoreResult ! fs, alloc {
+  let title: String = sn_add(sn_add(string_from(name),"_"),event);
+  let target: String = sn_add(sn_add(string_from(event)," ON "),table);
+  let body: String = st_text("UPDATE session_stats SET save_seq=save_seq+1 WHERE session_id=@.session_id;",row,43);
+  return st_trigger(db,title,target,row,body);
+}
+
+fn st_seq_triggers(db: SqConn, name: str, table: str) -> StoreResult ! fs, alloc {
+  let added: StoreResult = st_seq_trigger(db,name,table,"INSERT","NEW");
+  if added.code != 0 { return move added; }
+  let changed: StoreResult = st_seq_trigger(db,name,table,"UPDATE","NEW");
+  if changed.code != 0 { return move changed; }
+  return st_seq_trigger(db,name,table,"DELETE","OLD");
+}
+
+// Count before the older migrations run. Turns and attachments of formats before 9 still sit inside the conversation record.
+fn st_count_before(db: SqConn, version: i64) -> StoreResult ! fs, alloc {
+  let made: StoreResult = st_apply(db,"CREATE TEMP TABLE st_before(sessions INTEGER, turns INTEGER, files INTEGER)");
+  if made.code != 0 { return move made; }
+  if version < 9 { return st_apply(db,"INSERT INTO st_before SELECT count(*),NULL,NULL FROM sessions"); }
+  return st_apply(db,"INSERT INTO st_before SELECT (SELECT count(*) FROM sessions),count(*),ifnull(sum(CASE WHEN json_valid(record) THEN json_array_length(record,'$.attachments') END),0) FROM turns");
+}
+
+// A mismatch returns a format error, which rolls the whole upgrade back.
+fn st_stats_fill(db: SqConn) -> StoreResult ! fs, alloc {
+  let r0: StoreResult = st_apply(db,"CREATE TEMP TABLE st_facts AS SELECT session_id sid,position pos,id,bytes,st,at,eng,st='unknown' AND ifnull(r->>'$.unknownResolvedAt','')='' unk,(st='completed' AND ifnull(r->>'$.imported',0)=0) reply,(st IN ('running','waiting-approval','stopping') OR EXISTS(SELECT 1 FROM json_each(r,'$.steers') WHERE value->>'$.status'='sending')) open,(r->>'$.sentFrom.via' IS 'local' AND json_type(r,'$.sentFrom.scheduled') IS 'true') sched,ifnull(json_array_length(r,'$.attachments'),0) files,(SELECT ifnull(sum(value->>'$.size'),0) FROM json_each(r,'$.attachments') WHERE value->>'$.mode'='copy') file_bytes,json_type(r,'$.usage') IS 'object' known,ifnull(r->>'$.usage.inputTokens',0) i,ifnull(r->>'$.usage.cachedInputTokens',0) c,ifnull(r->>'$.usage.outputTokens',0) o,CAST(round(ifnull(r->>'$.costUsd',0)*1000000) AS INTEGER) m,json_type(r,'$.costUsd') IS NOT NULL mk FROM (SELECT session_id,position,id,bytes,r,ifnull(r->>'$.status','') st,ifnull(r->>'$.completedAt',r->>'$.createdAt') at,CASE WHEN json_type(r,'$.execution.engine')='text' AND json_type(r,'$.copiedFrom') IS NULL AND ifnull(r->>'$.dispatch','')<>'pending' AND ifnull(r->>'$.interruption','')<>'app-exit' AND ifnull(r->>'$.status','') NOT IN ('running','waiting-approval','stopping') AND r->>'$.execution.engine' NOT GLOB '*[^a-z0-9-]*' THEN r->>'$.execution.engine' END eng FROM (SELECT session_id,position,id,octet_length(record) bytes,CASE WHEN json_valid(turns.record) THEN turns.record ELSE '{}' END r FROM turns));");
+  if r0.code != 0 { return move r0; }
+  let r1: StoreResult = st_apply(db,"DELETE FROM session_stats;\nINSERT INTO session_stats(session_id,save_seq,turns,open_turns,unknown_turns,replies,scheduled_turns,turn_bytes,attachments,attachment_bytes,last_position,ended_position) SELECT s.id,1,count(f.pos),ifnull(sum(open),0),ifnull(sum(unk),0),ifnull(sum(reply),0),ifnull(sum(sched),0),ifnull(sum(bytes),0),ifnull(sum(files),0),ifnull(sum(file_bytes),0),max(f.pos),max(CASE WHEN st IN ('completed','failed','unknown','interrupted') THEN f.pos END) FROM sessions s LEFT JOIN st_facts f ON f.sid=s.id GROUP BY s.id;");
+  if r1.code != 0 { return move r1; }
+  let r2: StoreResult = st_apply(db,"CREATE UNIQUE INDEX temp.st_facts_at ON st_facts(sid,pos);");
+  if r2.code != 0 { return move r2; }
+  let r3: StoreResult = st_apply(db,"UPDATE session_stats SET (last_id,last_status,last_at)=(SELECT id,st,at FROM st_facts WHERE sid=session_id AND pos=last_position),(ended_id,ended_status,ended_at)=(SELECT id,st,at FROM st_facts WHERE sid=session_id AND pos=ended_position);");
+  if r3.code != 0 { return move r3; }
+  let last_row: String = st_text("UPDATE session_stats SET tail=(SELECT ^ FROM (SELECT CASE WHEN json_valid(record) THEN record ELSE '{}' END r FROM turns WHERE turns.session_id=session_stats.session_id AND position=last_position)) WHERE last_position IS NOT NULL;","NEW",43);
+  let last: StoreResult = st_apply(db,last_row);
+  if last.code != 0 { return move last; }
+  let r4: StoreResult = st_apply(db,"UPDATE session_stats SET usage=u.usage FROM (SELECT sid,json_group_object(eng,json(row) ORDER BY first) usage FROM (SELECT sid,eng,min(pos) first,json_object('requests',count(*),'known',sum(known),'input',sum(i),'cached',sum(c),'output',sum(o),'costMicros',sum(m),'costKnown',sum(mk)) row FROM st_facts WHERE eng IS NOT NULL GROUP BY sid,eng) GROUP BY sid) u WHERE session_id=u.sid;");
+  if r4.code != 0 { return move r4; }
+  let r5: StoreResult = st_apply(db,"UPDATE session_stats SET detail_bytes=d.bytes FROM (SELECT session_id sid,sum(octet_length(record)) bytes FROM turn_details GROUP BY session_id) d WHERE session_id=d.sid;");
+  if r5.code != 0 { return move r5; }
+  let same: StoreResult = st_scalar(db,"SELECT b.sessions=(SELECT count(*) FROM sessions) AND b.sessions=(SELECT count(*) FROM session_stats) AND ifnull(b.turns,f.turns)=f.turns AND ifnull(b.files,f.files)=f.files FROM st_before b,(SELECT count(*) turns,ifnull(sum(files),0) files FROM st_facts) f",false);
+  if same.code != 0 { return move same; }
+  if same.value == 0 { return st_status(4,4); }
+  return st_apply(db,"DROP TABLE temp.st_facts");
+}
+
+fn st_stats_tables(db: SqConn) -> StoreResult ! fs, alloc {
+  return st_apply(db,"CREATE INDEX IF NOT EXISTS turns_memory_auto ON turns(session_id,id) WHERE CASE WHEN json_valid(record) THEN record->>'$.memoryAuto' END=1;\nCREATE TABLE IF NOT EXISTS session_stats (session_id TEXT PRIMARY KEY, save_seq INTEGER NOT NULL, turns INTEGER NOT NULL DEFAULT 0, open_turns INTEGER NOT NULL DEFAULT 0, unknown_turns INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0, scheduled_turns INTEGER NOT NULL DEFAULT 0, last_position INTEGER, last_id TEXT, last_status TEXT, last_at TEXT, tail TEXT, ended_position INTEGER, ended_id TEXT, ended_status TEXT, ended_at TEXT, usage TEXT NOT NULL DEFAULT '{}', turn_bytes INTEGER NOT NULL DEFAULT 0, detail_bytes INTEGER NOT NULL DEFAULT 0, attachments INTEGER NOT NULL DEFAULT 0, attachment_bytes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\nCREATE TABLE IF NOT EXISTS packed_sessions (session_id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('archived','trashed')), moved_at INTEGER NOT NULL, delete_at INTEGER, location TEXT, sha256 TEXT, bytes INTEGER, tables TEXT, cleanup_pending INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\nCREATE TABLE IF NOT EXISTS packed_files (sha256 TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (sha256, session_id)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS packed_files_session ON packed_files (session_id);");
+}
+
+fn st_stats(db: SqConn) -> StoreResult ! fs, alloc {
+  let tables: StoreResult = st_stats_tables(db);
+  if tables.code != 0 { return move tables; }
+  let filled: StoreResult = st_stats_fill(db);
+  if filled.code != 0 { return move filled; }
+  let dropped: StoreResult = st_apply(db,"DROP TABLE temp.st_before");
+  if dropped.code != 0 { return move dropped; }
+  return st_stats_triggers(db);
+}

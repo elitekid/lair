@@ -61,6 +61,7 @@ interface Native {
   saRevisionText(db: SessionDb, args: string): StoreResult;
   saDecision(db: SessionDb, args: string): StoreResult;
   saDecisionsFor(db: SessionDb, args: string): StoreResult;
+  saAutoPending(db: SessionDb, args: string): StoreResult;
   saAutoDone(db: SessionDb, args: string): StoreResult;
   saMarkAutoDone(db: SessionDb, args: string): StoreResult;
   saFindSame(db: SessionDb, args: string, text: string): StoreResult;

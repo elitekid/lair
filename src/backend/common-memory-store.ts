@@ -138,6 +138,10 @@ export class CommonMemoryTables {
   decisionsFor(turnIds: string[]): Map<string, MemoryDecision> {
     return new Map(autoCall<[string, MemoryDecision][]>(this.db, 'saDecisionsFor', { turnIds }));
   }
+  /** Turns marked for automatic saving without a completion record, as [conversation, turn]. */
+  autoPending(): [string, string][] {
+    return autoCall(this.db, 'saAutoPending', {});
+  }
   autoDone(turnId: string): boolean {
     return autoCall(this.db, 'saAutoDone', { turnId });
   }

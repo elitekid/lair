@@ -2,7 +2,7 @@
 
 // Code 0 means success, 1 a newer format, 2 a SQLite error and 4 a storage format error.
 // value holds the format version (0 or 1 for index checks) or the SQLite error number for code 2.
-// For code 4, value 1 identifies sessionFormat, 2 projectFormat and 3 worktreeRecordFormat.
+// For code 4, value 1 identifies sessionFormat, 2 projectFormat and 3 worktreeRecordFormat, 4 a count mismatch after the upgrade.
 pub struct StoreResult { code: i64, value: i64, message: String, missing: bool }
 // book holds the shape.pruv rules for correcting rows on read and save. Backup and auxiliary connections use an empty table.
 // Cache the last draft this connection wrote so the next save for that conversation can compare the on-disk text without parsing it again.
@@ -274,6 +274,10 @@ fn st_schema(db: SqConn) -> i64 ! fs, alloc {
 fn st_upgrade_body(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, alloc {
   let mut err: i64 = st_schema(db);
   if err != 0 { return st_db_failure(db,err); }
+  if version < 69 {
+    let counted: StoreResult = st_count_before(db,version);
+    if counted.code != 0 { return move counted; }
+  }
   if version < 62 {
     let expiry: StoreResult = st_memory_expiry(db);
     if expiry.code != 0 { return move expiry; }
@@ -304,6 +308,10 @@ fn st_upgrade_body(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, 
     err = sq_exec(db,"CREATE INDEX IF NOT EXISTS github_prs_head ON github_prs(\n          lower(json_extract(record, '$.host')), lower(json_extract(record, '$.headRepo')), json_extract(record, '$.headBranch')\n        ) WHERE json_valid(record);\n        CREATE INDEX IF NOT EXISTS github_prs_folder ON github_prs(json_extract(record, '$.folder')) WHERE json_valid(record);");
     if err != 0 { return st_db_failure(db,err); }
   }
+  if version < 69 {
+    let stats: StoreResult = st_stats(db);
+    if stats.code != 0 { return move stats; }
+  }
   let needed: StoreResult = st_needs_start(db);
   if needed.code != 0 { return move needed; }
   if needed.value != 0 {
@@ -315,13 +323,13 @@ fn st_upgrade_body(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, 
     }
   }
   // Rewriting the same version dirties the first page. A delete matching no rows tests write access so read-only files fail here.
-  err = sq_exec(db,if version == 68 { "DELETE FROM app_settings WHERE 0; COMMIT;" } else { "PRAGMA user_version=68; COMMIT;" });
+  err = sq_exec(db,if version == 69 { "DELETE FROM app_settings WHERE 0; COMMIT;" } else { "PRAGMA user_version=69; COMMIT;" });
   if err != 0 { return st_db_failure(db,err); }
-  return st_status(0,68);
+  return st_status(0,69);
 }
 
 fn st_upgrade_from(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, alloc {
-  if version > 68 { return st_status(1,version); }
+  if version > 69 { return st_status(1,version); }
   let err: i64 = sq_exec(db,"BEGIN IMMEDIATE;");
   if err != 0 { return st_db_failure(db,err); }
   let answer: StoreResult = st_upgrade_body(db,version,now_iso);
@@ -342,11 +350,11 @@ pub fn store_upgrade(inout s: SessionDb, now_iso: str) -> StoreResult ! fs, allo
 }
 
 fn st_initialize(db: SqConn, upgrade: bool, now_iso: str) -> StoreResult ! fs, alloc {
-  let err: i64 = sq_exec(db,"PRAGMA page_size=65536; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;");
+  let err: i64 = sq_exec(db,"PRAGMA page_size=65536; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;");
   if err != 0 { return st_db_failure(db,err); }
   let current: StoreResult = st_version_of(db);
   if current.code != 0 { return move current; }
-  if current.value > 68 { return st_status(1,current.value); }
+  if current.value > 69 { return st_status(1,current.value); }
   if upgrade { return st_upgrade_from(db,current.value,now_iso); }
   return move current;
 }
