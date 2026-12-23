@@ -165,8 +165,9 @@ function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, 
       (active.matches('input, textarea') || active.closest('.xterm') || (active instanceof HTMLElement && active.isContentEditable))) return;
     // In login terminal previews, pass internal Esc to the terminal's login menus. Close via the close button or Esc with outside focus.
     if (keepOnBlur && document.activeElement?.closest('.xterm') && drawer.contains(document.activeElement)) return;
-    // Window capture runs before the enlarged view's document handler. Closing visuals never block the next Esc.
-    if (document.fullscreenElement || document.querySelector(`${MODALS}, dialog[open], .lightbox:not(.is-closing), .rsplit-focus`)) return;
+    // Window capture runs before the document handlers of the enlarged view and of settings, which cover the preview.
+    // Closing visuals never block the next Esc.
+    if (document.fullscreenElement || document.querySelector(`${MODALS}, dialog[open], .lightbox:not(.is-closing), .rsplit-focus, #settings-panel:not(.hidden)`)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     hide();
