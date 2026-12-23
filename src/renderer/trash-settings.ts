@@ -243,16 +243,18 @@ async function purge(items: readonly TrashItem[], role: string): Promise<void> {
   const ids = items.map(item => item.id);
   const trail = trailOf(role);
   const all = role === PURGE_ALL;
+  // Emptying lists screen work as rows of its own; deleting one row takes its screen work too.
+  const screenWork = all ? 0 : items[0]!.screenWork ?? 0;
   const ok = await confirmDialog({
     title: t(all ? 'settings.trash.emptyTitle' : 'settings.trash.purgeTitle'),
-    body: all ? t('settings.trash.emptyBody', { n: ids.length }) : t('settings.trash.purgeBody', { title: items[0]!.title }),
+    body: all ? t('settings.trash.emptyBody', { n: ids.length }) : t('settings.trash.purgeBody', { title: items[0]!.title, screenWork }),
     confirmLabel: t(all ? 'settings.trash.emptyConfirm' : 'settings.trash.purge'), danger: true, defaultCancel: true,
   });
   if (!ok || blockReason()) return;
   begin(role, trail);
   try {
     for (let at = 0; at < ids.length; at += TRASH_PURGE_MAX) take(await ask({ kind: 'purge-trash', sessionIds: ids.slice(at, at + TRASH_PURGE_MAX) }));
-    toast(t('settings.trash.purged', { n: ids.length }), 3000);
+    toast(t('settings.trash.purged', { n: ids.length + screenWork }), 3000);
   } catch (reason) {
     toast(t('settings.trash.purgeFailed', { detail: messageOf(reason) }), 6000);
     await refresh();

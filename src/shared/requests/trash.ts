@@ -16,6 +16,8 @@ export interface TrashItem {
   deleteAt: number | null;
   /** Size on disk, known once the conversation is packed. */
   bytes?: number;
+  /** Conversations of delegated screen work that are deleted for good along with this one. */
+  screenWork?: number;
 }
 
 export interface TrashView { items: TrashItem[]; keepDays: number | null }

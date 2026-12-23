@@ -77,7 +77,17 @@ export function createSessionTrash(deps: SessionTrashDeps) {
   const removedImports = store.readRemovedImports();
   for (const session of trash.sessions.values()) { const origin = originOf(session); if (origin) removedImports.add(origin); }
 
-  const view = (): TrashView => ({ items: trash.list(), keepDays: deps.keepDays() });
+  function view(): TrashView {
+    const items = trash.list();
+    const along = trashedWith(items);
+    return {
+      items: items.map(item => {
+        const screenWork = along(item.id).length;
+        return screenWork ? { ...item, screenWork } : item;
+      }),
+      keepDays: deps.keepDays(),
+    };
+  }
 
   async function restoreOne(sessionId: string): Promise<void> {
     deps.refuseRestore();
@@ -98,13 +108,18 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     deps.changed();
   }
 
-  /** Delegated screen work that went to the trash along with this conversation. What was deleted earlier by itself is left out. */
-  function trashedWith(sessionId: string): Session[] {
-    const found = screenWorkOf(sessionId, parent => [...trash.sessions.values()].filter(item => item.parent?.sessionId === parent));
-    // Emptying the trash asks for every conversation, and most have none.
-    if (!found.length) return found;
-    const movedAt = new Map(trash.list().map(item => [item.id, item.movedAt]));
-    return found.filter(item => movedAt.get(item.id)! >= movedAt.get(sessionId)!);
+  /** Delegated screen work that went to the trash along with a conversation. What was deleted earlier by itself is left out. */
+  function trashedWith(items = trash.list()): (sessionId: string) => Session[] {
+    const work = new Map<string, Session[]>();
+    for (const session of trash.sessions.values()) {
+      if (!session.parent?.role) continue;
+      const found = work.get(session.parent.sessionId);
+      if (found) found.push(session);
+      else work.set(session.parent.sessionId, [session]);
+    }
+    const movedAt = new Map(work.size ? items.map(item => [item.id, item.movedAt]) : []);
+    return sessionId => screenWorkOf(sessionId, parent => work.get(parent) ?? [])
+      .filter(item => movedAt.get(item.id)! >= movedAt.get(sessionId)!);
   }
 
   return {
@@ -136,7 +151,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     },
     /** Delegated screen work that went to the trash along with the conversation comes back with it. */
     async restore(sessionId: string): Promise<Snapshot> {
-      const together = trashedWith(sessionId);
+      const together = trashedWith()(sessionId);
       await restoreOne(sessionId);
       for (const { id } of together) {
         // What cannot come back stays in the trash, where it can be restored by itself.
@@ -149,7 +164,8 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     /** Only the user deletes for good, or time running out. Screen work that came along with a conversation goes with it. */
     async purge(sessionIds: readonly string[]): Promise<TrashView> {
       if (deps.aiCall()) throw new WireError(wire('wireWork.trash.userOnly'));
-      await trash.purge([...new Set(sessionIds.flatMap(id => [id, ...trashedWith(id).map(item => item.id)]))]);
+      const along = trashedWith();
+      await trash.purge([...new Set(sessionIds.flatMap(id => [id, ...along(id).map(item => item.id)]))]);
       return view();
     },
     setKeepDays(days: number | null): TrashView {
