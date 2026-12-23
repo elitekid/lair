@@ -127,8 +127,6 @@ export function createAccountRequests(deps: AccountDeps) {
     async create(engineId: EngineId, rawName: string, rawProvider?: unknown): Promise<Snapshot> {
       const label = ENGINE_LABELS[engineId];
       assertAccountEngine(engineId);
-      // Outside macOS, agy shares one OS credential store. Block additional accounts except connected accounts.
-      if (engineId === 'agy' && rawProvider === undefined && process.platform !== 'darwin') throw new WireError(wire('wireEngine.agy.accountSplitUnsupported'));
       // Additional accounts and engine login aliases share naming rules.
       const checked = checkAccountName(engineId, rawName, deps.accounts(), deps.accountSettings().engineLogins);
       if ('error' in checked) throw new WireError(checked.errorI18n, checked.error);

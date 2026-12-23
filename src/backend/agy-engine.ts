@@ -12,7 +12,7 @@ import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { attachmentNotice, takesImage } from './engine-images';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
 import { appRulesText } from './app-rules-delivery';
-import { agyMcpKey, agyRulePath, agyStoreEnvironment, findAgyBinary, findAgyBinaryForRun, prepareAgyHome, readAgyLoginStore, removeAgyMcp, rulesFor, type AgyLoginStore, type AgyRuleKind } from './agy-home';
+import { agyMcpKey, agyRulePath, agyStoreEnvironment, findAgyBinary, findAgyBinaryForRun, fixedAgyLoginStore, prepareAgyHome, readAgyLoginStore, removeAgyMcp, rulesFor, type AgyLoginStore, type AgyRuleKind } from './agy-home';
 import { deniedNote, launchAgy } from './agy-stream';
 import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, agyFailed, agyUsage, runAgyWorker } from './agy-worker';
 import { wire, wireKo, wireOf, WireError } from '../shared/i18n/wire';
@@ -124,7 +124,7 @@ async function logoutAgy(dataDir: string, account?: Parameters<typeof prepareAgy
   const prepared = await prepareAgyHome(dataDir, account);
   const done = await runAgyCommand(binary, ['logout'], prepared.env, prepared.home, 30_000);
   if (done.code !== 0) throw new WireError(wire('wireEngine.login.agyLogoutFailed'), 'Antigravity 로그아웃에 실패했습니다.');
-  const store = await readAgyLoginStore(prepared.home);
+  const store = fixedAgyLoginStore(account) ?? await readAgyLoginStore(prepared.home);
   // On logout there is no new login to preserve. Clear the file store even if keychain setup failed since it needs no prompt.
   if (store) await forgetAgyOtherStore(binary, { home: prepared.home, env: prepared.env, keychainFailure: store === 'file' ? prepared.keychainFailure : undefined }, store);
 }
@@ -145,8 +145,6 @@ async function inspectAgy(dataDir: string, signal?: AbortSignal, account?: Param
   let prepared: { home: string; env: NodeJS.ProcessEnv };
   try { prepared = await prepareAgyHome(dataDir, account); }
   catch (error) {
-    // Show the original reason when the OS cannot isolate additional account logins.
-    if (error instanceof WireError && error.i18n.key === 'wireEngine.agy.accountSplitUnsupported') return info('unknown', error.message, { detailI18n: error.i18n });
     // Include both languages for directory errors. Older records use a separate key with {reason} in English.
     // Pass a variable to retain reasonEn without triggering excess property checks on a fresh literal.
     const reasons = wireReason(error);

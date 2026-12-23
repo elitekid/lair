@@ -104,13 +104,21 @@ export function agyStoreEnvironment(env: NodeJS.ProcessEnv, store: AgyLoginStore
   return env;
 }
 
-async function applyAgyLoginStore(env: NodeJS.ProcessEnv, home: string): Promise<void> {
-  const store = await readAgyLoginStore(home);
+/**
+ * Outside macOS the OS credential store has a single agy entry per user, shared by every HOME.
+ * Keep additional accounts in their own file there, even before the first sign-in, so the default login never shows through.
+ */
+export function fixedAgyLoginStore(account?: AccountRef): AgyLoginStore | undefined {
+  return account && process.platform !== 'darwin' ? 'file' : undefined;
+}
+
+async function applyAgyLoginStore(env: NodeJS.ProcessEnv, home: string, account?: AccountRef): Promise<void> {
+  const store = fixedAgyLoginStore(account) ?? await readAgyLoginStore(home);
   if (store) agyStoreEnvironment(env, store);
 }
 
 /** Remove markers from the agent session that launched the app and set HOME (also USERPROFILE on Windows) to the account directory. */
-async function agyEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
+async function agyEnvironment(home: string, account?: AccountRef): Promise<NodeJS.ProcessEnv> {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (/^LAIR_(SESSION_ID|PARENT_SESSION_ID|DELEG_.*)$/.test(key) || key === 'CLAUDECODE' || key === 'CLAUDE_CODE_ENTRYPOINT') delete env[key];
@@ -122,7 +130,7 @@ async function agyEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
   if (process.platform === 'win32') env.USERPROFILE = home;
   if (hasGitconfig && !env.GIT_CONFIG_GLOBAL) env.GIT_CONFIG_GLOBAL = gitconfig;
   agyCommonEnvironment(env);
-  await applyAgyLoginStore(env, home);
+  await applyAgyLoginStore(env, home, account);
   // agy bypasses engine-path.ts. Once ready, prepend the shell delegation guidance directory to PATH without duplicates.
   const guard = shellGuardFolder();
   if (guard) {
@@ -134,11 +142,9 @@ async function agyEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
 
 /**
  * Prepare the app's agy directory and environment for each request and status check. Use the additional account directory when account is set.
- * Outside macOS, a shared OS credential store prevents login isolation, so block additional accounts.
- * Connected provider accounts are exempt.
+ * Outside macOS, additional accounts always use file storage (fixedAgyLoginStore).
  */
 export async function prepareAgyHome(dataDir: string, account?: AccountRef): Promise<{ home: string; env: NodeJS.ProcessEnv; keychainFailure?: string }> {
-  if (account && !account.provider && process.platform !== 'darwin') throw new WireError(wire('wireEngine.agy.accountSplitUnsupported'));
   const base = join(dataDir, 'engine-homes');
   await ensureFolder(base);
   await ensureFolder(join(base, 'agy'));
@@ -146,7 +152,7 @@ export async function prepareAgyHome(dataDir: string, account?: AccountRef): Pro
   await ensureFolder(home);
   if (process.platform !== 'win32') await chmod(home, 0o700);
   const keychainFailure = process.platform === 'darwin' ? await ensureAgyKeychain(home) : undefined;
-  return { home, env: await agyEnvironment(home), ...(keychainFailure ? { keychainFailure } : {}) };
+  return { home, env: await agyEnvironment(home, account), ...(keychainFailure ? { keychainFailure } : {}) };
 }
 
 /** Run /usr/bin/security with the account HOME to confine keychain settings to its Library/Preferences. */

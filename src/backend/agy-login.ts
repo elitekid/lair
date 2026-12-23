@@ -4,7 +4,7 @@
 // Locally, agy opens the default browser and listens on 127.0.0.1. Remote mode (SSH_*) prompts for a code from the browser.
 // Verify completion via `agy models` (check). Serialize checks triggered by output changes, code submission or the timer.
 import type { AccountRef } from './engine-contract';
-import { AGY_SSH_MARKS, agyStoreEnvironment, findAgyBinary, prepareAgyHome, saveAgyLoginStore, type AgyLoginStore } from './agy-home';
+import { AGY_SSH_MARKS, agyStoreEnvironment, findAgyBinary, fixedAgyLoginStore, prepareAgyHome, saveAgyLoginStore, type AgyLoginStore } from './agy-home';
 import { startHiddenPty, type HiddenPtyExit } from './hidden-pty';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 // The main process (src/desktop/login-pages.ts) reopens only URLs matching this same login pattern.
@@ -122,7 +122,7 @@ export async function startAgyLogin(options: { dataDir: string; account?: Accoun
   if (signal?.aborted) throw aborted();
 
   // Keep the prepared PTY environment. Clear SSH_*, override any previous store choice and add three SSH markers only for remote login.
-  const store: AgyLoginStore = remote ? 'file' : 'keyring';
+  const store: AgyLoginStore = fixedAgyLoginStore(account) ?? (remote ? 'file' : 'keyring');
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(agyStoreEnvironment({ ...prepared.env }, store))) if (typeof value === 'string' && !key.toUpperCase().startsWith('SSH_')) env[key] = value;
   env.TERM = 'xterm-256color';

@@ -7,9 +7,9 @@
         "en": "Fixed Lair taking minutes to start, including after updates, once chats had many past requests."
       },
       {
-        "kind": "fixed",
-        "ko": "Windows와 Linux에서는 추가할 수 없는 Antigravity ‘계정 추가’ 버튼이 보이던 문제를 고치고, 그 이유를 화면에 바로 표시합니다.",
-        "en": "Fixed the Antigravity Add account button appearing on Windows and Linux where extra accounts are not supported; the reason is now shown on the page."
+        "kind": "new",
+        "ko": "Windows와 Linux에서도 Antigravity 계정을 추가할 수 있습니다. 추가 계정의 로그인은 계정마다 따로 저장되고 기본 계정 로그인은 그대로 유지됩니다.",
+        "en": "You can now add Antigravity accounts on Windows and Linux. Each extra account keeps its own sign-in, and the default account's sign-in stays as it is."
       },
       {
         "kind": "improved",
