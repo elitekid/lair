@@ -190,7 +190,6 @@ export function createTrash(deps: TrashDeps) {
       await files.removeAttachments(directory, session.id);
       await deps.purged(session);
     }
-    await giveBackPages();
   }
 
   /** Once per start: finish interrupted work and delete leftovers. */
@@ -242,7 +241,10 @@ export function createTrash(deps: TrashDeps) {
     },
     purge(ids: readonly string[]): Promise<void> {
       if (packing && ids.includes(packing.id)) packing.abort.abort();
-      return exclusive(async () => { refuseBusy(); await purgeNow(ids); });
+      const done = exclusive(async () => { refuseBusy(); await purgeNow(ids); });
+      // The chats are gone by then, so the answer does not wait for the file to shrink.
+      void exclusive(giveBackPages).catch(error => logLine('backend', `trash: free pages kept: ${error}`));
+      return done;
     },
     list(): TrashItem[] {
       return store.rows().flatMap(row => {
