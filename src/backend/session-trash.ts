@@ -87,6 +87,8 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     // If the folder or project is gone, only the grouping is lost. Never infer it again from the path.
     if (session.folderId !== undefined && !deps.folders.has(session.folderId)) { delete session.folderId; detached = true; }
     if (session.projectId !== undefined && !deps.projects.has(session.projectId)) { delete session.projectId; detached = true; }
+    // Screen work brought back without its conversation becomes its own, so it is no longer deleted along with that one.
+    if (session.parent?.role && !sessions.has(session.parent.sessionId)) { delete session.parent.role; detached = true; }
     deps.cleanup.cancel(sessionId);
     sessions.set(sessionId, session);
     const origin = originOf(session);
