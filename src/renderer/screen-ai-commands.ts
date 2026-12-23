@@ -31,7 +31,7 @@ import { paneGestureActive } from './pane-drag.js';
 import { closeInSetOf } from './pane-place.js';
 import { currentSetId, heldInOtherSet, listSets, paneKeysOfSet, removeNumberedFromSet, revealInOtherSet } from './pane-sets.js';
 import { leaves, type DockEdge } from '../logic/pane-layout-tree.js';
-import { app, peekPane, closePane, paneSession, paneTargetSession, paneVisible, refreshFailureCount, movePanes, refreshPane, restorePaneSizes, splitPane, swapPanes, undoPaneMoveById, type Pane } from './state.js';
+import { app, peekPane, closePane, livePane, paneSession, paneTargetSession, paneVisible, refreshFailureCount, movePanes, refreshPane, restorePaneSizes, splitPane, swapPanes, undoPaneMoveById, type Pane } from './state.js';
 import { isDockCollapsed, isHistoryCollapsed, isWorkingExpanded, setDockCollapsed, setHistoryCollapsed, setWorkingExpanded } from './sidebar-fold.js';
 import { saveTerminalSettings, TERMINAL_LOOK_IDS, TERMINAL_THEME_IDS, terminalSettings, terminalShells } from './terminal.js';
 import { browserClearData, browserClose, browserNavHistory, browserNavigate, browserOpen, browserTabs } from './screen-ai-browser.js';
@@ -395,7 +395,7 @@ const readAloudStart: Handler = async (args, pane) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), 3000); });
     const got = await Promise.race([refreshPane(target, true).then(() => 'ok' as const, () => 'late' as const), limit]).finally(() => clearTimeout(timer));
-    if (!app.panes.includes(target) || target.sessionId !== sessionId || target.showingNew) return noTarget();
+    if (!livePane(target) || target.sessionId !== sessionId || target.showingNew) return noTarget();
     if (got === 'late' || app.backendUnavailable || refreshFailureCount() !== failures) return fail('failed', st('appActions.screen.readAloudStale'));
     const now = readingState();
     if (now && now.paneId === target.id && now.sessionId === sessionId && now.turnId === turnId) return done({ started: true, already: true });

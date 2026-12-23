@@ -9,7 +9,7 @@ import { conversationItems, findConversationImage, imageDisplayUrl, openConversa
 import { viewerControl as controlViewer, viewerSnapshot, type ViewerControlAction } from './image-viewer.js';
 import { joinFolder } from './panels/viewer.js';
 import { done, fail, invalid, noTarget, num, shown, reasonArgs, str, type Handler, st } from './screen-ai-result.js';
-import { app, paneSession, type Pane } from './state.js';
+import { livePane, paneSession, type Pane } from './state.js';
 
 const ACTIONS: readonly ViewerControlAction[] = SCREEN_AI_COMMANDS['image-viewer-control'].args.action.values;
 
@@ -129,7 +129,7 @@ export const imageViewerOpen: Handler = async (args, pane) => {
 /** Check whether target pane, session or folder changed while reading. */
 function recheck(pane: Pane, sessionId: string, folder: string | undefined) {
   const after = paneSession(pane);
-  if (!app.panes.includes(pane) || pane.terminal || !after || after.id !== sessionId || after.projectPath !== folder) return noTarget();
+  if (!livePane(pane) || pane.terminal || !after || after.id !== sessionId || after.projectPath !== folder) return noTarget();
   return null;
 }
 

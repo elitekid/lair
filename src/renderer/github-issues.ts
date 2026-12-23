@@ -9,7 +9,7 @@ import { hostSupports } from './host-features.js';
 import { dismissModal, isTopModal, onModalDismiss, openModal, toast } from './modals.js';
 import { fillComposer, focusComposer, syncComposer } from './composer.js';
 import { deepestProject } from './project-paths.js';
-import { app, focusedPane, openSession, paneSession, setPaneDest, newChatText, setNewChatIssue, setNewChatText, openNewChat } from './state.js';
+import { app, focusedPane, openSession, paneSession, paneTargetSession, peekPane, setPaneDest, newChatText, setNewChatIssue, setNewChatText, openNewChat } from './state.js';
 import { formatRelativeTime, messageOf, node } from './util.js';
 import { inputBlockReason, inputOpen } from './view-only.js';
 import { t } from '../shared/i18n/work-git.js';
@@ -127,7 +127,8 @@ export async function insertForFolder(folder: string, text: string): Promise<boo
     toast(t('workGit.gh.insertedNewChat'));
     return true;
   }
-  openSession(target.id, undefined, 'human');
+  // Opening a chat that is already previewed would move it into the set.
+  if (!peekPane || paneTargetSession(peekPane) !== target.id) openSession(target.id, undefined, 'human');
   // Briefly await missing drafts in newly opened panes and recheck conversation and folder immediately before insertion.
   for (let tries = 0; tries < 20 && !drafts.get(target.id); tries++) await new Promise(resolve => setTimeout(resolve, 100));
   const again = app.snapshot?.sessions.find(item => item.id === target.id);

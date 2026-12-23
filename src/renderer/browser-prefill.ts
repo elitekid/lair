@@ -4,7 +4,7 @@ import { composerOpen, createSessionFor, focusComposerEnd, promptLocked, syncCom
 import { DRAFT_MAX } from './drafts.js';
 import { toast } from './modals.js';
 import {
-  app, clearMultiPanes, drafts, executionBlock, focusedPane, openSession, paneSession, refreshSession, sessionPanes,
+  app, clearMultiPanes, drafts, executionBlock, focusedPane, openSession, paneSession, peekPane, refreshSession, sessionPanes,
   scheduleRender, setAttachmentBusy, type Pane,
 } from './state.js';
 
@@ -31,7 +31,7 @@ export async function receiveBrowserPrefill(
   }
   // New conversations appear in panes before the list. Temporary conversations also retain the current pane settings.
   const pane = !target ? (last?.showingNew && !last.terminal ? last : newPane())
-    : request.op === 'append' ? shown : openSession(target, undefined, 'human');
+    : request.op === 'append' || (shown && shown === peekPane) ? shown : openSession(target, undefined, 'human');
   if (!pane || pane.terminal) return;
   const id = target ?? (await createSessionFor(pane))?.id;
   if (!id || !await waitDraft(id) || !live()) return;

@@ -10,7 +10,7 @@ import { KEYS } from './keys.js';
 import { toast } from './modals.js';
 import { folderMissing } from './projects.js';
 import { remoteTempOpen } from './remote-secrets.js';
-import { app, focusPane, isFocusedPane, livePane, openEngineTerminal, openingDest, openNewChat, openShellTerminal, showNewChat, temporaryChatBlock, type Pane } from './state.js';
+import { app, focusPane, isFocusedPane, livePane, openEngineTerminal, openingDest, openNewChat, openShellTerminal, peekPane, sessionPanes, showNewChat, temporaryChatBlock, type Pane } from './state.js';
 import { inputBlockReason, inputOpen, onInputOpenChange } from './view-only.js';
 
 /** Current header or empty pane button menu, or null. */
@@ -21,8 +21,8 @@ export function newOpenGroups(pane: Pane, anchor: HTMLElement): MenuItem[][] {
   // Do nothing if the pane closed after the menu opened.
   const onPane = (run: () => void) => () => { if (!livePane(pane)) return; run(); };
   const basics: MenuItem[] = [{ label: convoText('convo.newMenu.chat'), icon: 'plus', shortcut: KEYS.newChat || undefined, run: onPane(() => { openNewChat(); focusComposer(); }) },
-    // Only this item turns the target pane itself into a new chat.
-    { label: convoText('convo.newMenu.chatHere'), icon: 'chat-circle', run: onPane(() => { showNewChat(pane); focusComposer(); }) }];
+    // Only this item turns the target pane itself into a new chat. A preview is not a set pane, so it has no such item.
+    ...(pane === peekPane ? [] : [{ label: convoText('convo.newMenu.chatHere'), icon: 'chat-circle' as const, run: onPane(() => { showNewChat(pane); focusComposer(); }) }])];
   // Temporary conversations leave no history. Disable for Grok and show the reason on the item.
   // Omit temporary creation in read-only mode, older connections and phones where unavailable.
   // Show the same options locally and on remote connections supporting temporary views.
@@ -112,7 +112,7 @@ registerContextMenu({
   longPress: true,
   build: (el): MenuGroup[] | null => {
     const id = el.closest<HTMLElement>('.pane-host[data-pane-id]')?.dataset.paneId;
-    const pane = id ? app.panes.find(item => item.id === id) : undefined;
+    const pane = id ? sessionPanes().find(item => item.id === id) : undefined;
     if (!pane || !pane.showingNew || pane.terminal) return null;
     if (el.querySelector('[data-role="pane-wait"]')) return null;
     return newOpenGroups(pane, el as HTMLElement);

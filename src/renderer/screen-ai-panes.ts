@@ -13,7 +13,7 @@ import { currentSetId, layoutOfSet, paneKeysOfSet, setsSettled } from './pane-se
 import { hiddenPaneNotice } from './pane-hidden-notice.js';
 import { confirmedOutcome, keyedSet, resizeInSet, revOfSet, waitWithin } from './screen-ai-pane-layout.js';
 import { SCREEN_AI_COMMANDS } from '../shared/screen-ai-commands.js';
-import { isTemporarySession, app, focusedPane, paneVisible, refreshPane, sessionExists, splitPane, type Pane, flushPendingLayoutSave } from './state.js';
+import { isTemporarySession, app, focusedPane, paneTargetSession, paneVisible, peekPane, refreshPane, sessionExists, splitPane, type Pane, flushPendingLayoutSave } from './state.js';
 
 const RESIZE_AXES = SCREEN_AI_COMMANDS['pane-resize'].args.axis.values;
 const SPLIT_DIRECTIONS: readonly string[] = SCREEN_AI_COMMANDS['terminal-pane-split'].args.direction.values;
@@ -103,8 +103,8 @@ export const paneOpenSession: Handler = async (args, _pane, context) => {
   if (!sessionExists(id)) await refreshPane(focusedPane());
   if (!sessionExists(id)) return fail('failed', st('appActions.screen.openSessionNone'), PANE_LOOKUP);
   if (named && paneKey) return openNamed(args, paneKey, id, context);
-  const caller = callerPane(context?.sessionId);
-  // Open in the current set if it contains the caller or no caller was supplied.
+  const caller = callerPane(context?.sessionId) ?? (peekPane && paneTargetSession(peekPane) === context?.sessionId ? peekPane : undefined);
+  // Open in the current set if it or the preview over it contains the caller, or no caller was supplied.
   // If the caller is open only elsewhere, use that set's vacancy without switching. Reject if absent from every set.
   const notice = hiddenPaneNotice(context?.windowHidden);
   const placed = !context?.sessionId || caller ? openQuietHere(id) : openInSetOf(context.sessionId, id);

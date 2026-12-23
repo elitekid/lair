@@ -16,11 +16,17 @@ import { cancelPendingDictationMicrophone, cancelPendingUiLanguage, panelOpenOf,
 import { cancelPendingImage } from './screen-ai-image.js';
 import { fail, reasonArgs, st } from './screen-ai-result.js';
 import { runAppCommand, takeRunWasAsync } from './shortcuts.js';
-import { app, equalizePanes, focusPane, paneTargetSession, paneVisible, sessionExists, temporaryChatBlock, type Pane } from './state.js';
+import { app, equalizePanes, focusPane, hasNewChatInput, paneTargetSession, paneVisible, reusableNewChat, sessionExists, sessionPanes, temporaryChatBlock, type Pane } from './state.js';
 
-function callerPane(sessionId: string): Pane | undefined {
-  return app.panes.find(pane => paneTargetSession(pane) === sessionId);
+/** Caller's pane, preferring a set pane over the preview. Commands that arrange set panes never use the preview. */
+function callerPane(sessionId: string, command: string): Pane | undefined {
+  return (SET_PANE_ONLY.has(command) ? app.panes : sessionPanes()).find(pane => paneTargetSession(pane) === sessionId);
 }
+
+const SET_PANE_ONLY: ReadonlySet<string> = new Set<ScreenAiCommandId | ScreenCommandId>([
+  'pane-split', 'pane-close', 'pane-focus-left', 'pane-focus-right', 'pane-focus-up', 'pane-focus-down',
+  'pane-swap-left', 'pane-swap-right', 'pane-swap-up', 'pane-swap-down', 'pane-zoom', 'pane-last',
+]);
 
 const has = (table: object, key: string): boolean => Object.prototype.hasOwnProperty.call(table, key);
 
@@ -77,7 +83,7 @@ async function executeAi(call: ScreenCommandCall, aiId: ScreenAiCommandId | null
   // Explicit set and pane IDs target that pane independently of the caller. Skip pane lookup and focus changes for pane-close.
   const closeByNumber = aiId === 'pane-close' && (call.args?.set !== undefined || call.args?.pane !== undefined);
   const callerSession = level === 'setting' ? undefined : call.sessionId;
-  const currentPane = callerSession ? callerPane(callerSession) : undefined;
+  const currentPane = callerSession ? callerPane(callerSession, call.command) : undefined;
   // Explicit pane-open-session arguments (setKey, paneKey, rev) target that pane. As with byTarget, check only that the calling conversation still exists.
   const namedOpen = aiId === 'pane-open-session' && (call.args?.setKey !== undefined || call.args?.paneKey !== undefined || call.args?.rev !== undefined);
   // terminal-create with targetSessionId targets that conversation. The handler chooses placement without moving focus.
@@ -133,9 +139,12 @@ async function execute(call: ScreenCommandCall, deadline: number, replied: Promi
     const block = temporaryChatBlock();
     if (block) return fail('failed', block);
   }
+  // Reusing the new chat the user is writing would switch whether it is kept in the history.
+  const writing = id === 'new-chat' || id === 'temporary-chat' ? reusableNewChat() : undefined;
+  if (writing && hasNewChatInput(writing) && (writing.newTemporary === true) !== (id === 'temporary-chat')) return fail('failed', st('appActions.screen.newChatInUse'));
   // Global AI setting commands run even when the caller's pane is hidden. New chats open outside the set, so they need no caller pane either.
   if (call.sessionId && info.ai !== 'setting' && id !== 'equalize-panes' && id !== 'new-chat' && id !== 'temporary-chat' && id !== 'focus-next-region' && id !== 'focus-previous-region' && id !== 'open-start-guide') {
-    const pane = callerPane(call.sessionId);
+    const pane = callerPane(call.sessionId, id);
     if (!pane) return fail('target-not-visible', st('appActions.screen.noTarget'));
     focusPane(pane);
   }

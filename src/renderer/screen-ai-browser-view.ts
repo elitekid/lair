@@ -10,7 +10,7 @@ import { groupCollapsed, toggleGroup } from './browser-tab-strip.js';
 import { viewerTabCount, browserEnlarged, setBrowserEnlarged, openQuietly, openOverViewer, viewerParkable } from './panels/viewer.js';
 import { chromeTabs, currentTabs, callerOf, listedTab, tabGone, type Caller } from './screen-ai-browser.js';
 import { done, fail, invalid, isFailure, pagedData, str, type Failure, type Handler, type HandlerContext, st } from './screen-ai-result.js';
-import { app, focusedPane, paneFolder, paneSession, paneVisible } from './state.js';
+import { app, focusedPane, livePane, paneFolder, paneSession, paneVisible } from './state.js';
 
 /** Detached windows require a local desktop bridge. Exclude web relay workspaces and remote windows. */
 function windowOpenable(): boolean {
@@ -96,7 +96,7 @@ export const browserTabShow: Handler = async (args, pane, context) => {
   if (isFailure(tab)) return tab;
   // Recheck after awaiting tabs because the pane may close or switch conversations. Fall back to pinned display without a pane if invalid. Never await between this check and pinTab.
   // observeTab on an unfocused pane would move focus and redirect typing from another composer. Pin without a pane instead.
-  const target = pane && !pane.terminal && app.panes.includes(pane) && paneSession(pane)?.id === caller.sessionId && paneVisible(pane) && focusedPane() === pane ? pane : undefined;
+  const target = pane && !pane.terminal && livePane(pane) && paneSession(pane)?.id === caller.sessionId && paneVisible(pane) && focusedPane() === pane ? pane : undefined;
   // Park file tabs when switching a closed panel to browser mode. If detached, only the detached window changes.
   if (browserSurface() === 'panel' && app.panel !== 'browser') {
     const blocked = unparkableBlock();
