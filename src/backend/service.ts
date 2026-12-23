@@ -31,7 +31,7 @@ import { homedir, release } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFirst, COMMAND_LONG_SECONDS, ENGINE_IDS, ENGINE_LABELS, LAIR_ORIGIN, TURN_WINDOW, type ElicitationRequest, type ElicitationValue, type AppRequest,
   type ApprovalMode, type EngineAccount, type Approval, type Attachment, type AttachmentScene, type AttentionEvent, type AttentionItem, type QueuedRequest,
-  type Compaction, type HandoffPlan, type RestartAsk, type RestartDocument, type Draft, type EngineId, type EngineInfo, type FileExport, type Handoff, type FileInfo, type FilePreview, type FileTarget, type FirstRunState, type RecordsBackup, type ThumbnailSource, type AppRequestResult, type ChatFolderProjectsInspection, type ReceiptTarget, type RequestReceiptView, type TrustedHostContext,
+  type Compaction, type HandoffPlan, type RestartAsk, type RestartDocument, type Draft, type EngineId, type EngineInfo, type FileExport, type Handoff, type FileInfo, type FilePreview, type FirstRunState, type RecordsBackup, type ThumbnailSource, type AppRequestResult, type ChatFolderProjectsInspection, type ReceiptTarget, type RequestReceiptView, type TrustedHostContext,
   type Delegation, type EngineThread, type LairImportPreview, type LairImportResult, type ResultFile, type Project, type ChangesResult, type GithubAction, type GithubVerifyItem, type GithubPrRecord, type GithubChecksSummary, type WorktreeView, type ProjectFilesResult, type Session, type SessionFileCount, type SessionFileItem, type SessionFileList, type SessionFolder, type FolderPlace, type WorkspaceState, type SessionState, type SessionSummary, type Snapshot, type Turn, type TurnStatus,
   type DelegateTargetInput, type EngineModel, type UnusedCleanup, type WorkspaceListing, type WorktreePrepResult, type WorktreeRecord, type BranchResult, type BaseChanges, type BaseChangeEntry, type BaseFileView, type WorktreeMergePreview, type WorktreeCleanPreview, type WorktreeMergeResult, type CopyApplyPreview, type CopyCleanPreview, type CopyChangeResult, type FolderStatus, WRITE_TIMEOUT_MAX, WRITE_OPS_MAX, type DelegationApplyOp, type DelegationApplyPreview, type DelegationAttempt, type DelegationChangeResult, type DelegationWrite } from '../shared/contracts';
 import { createDataRetention } from './data-retention';
@@ -238,7 +238,8 @@ import { ARCHIVE_FILES, DocumentsClient } from './documents';
 import { extractorVersionFor } from '../documents/versions';
 import { DOC_LIMITS, type DocOwner, type DocStatus } from '../documents/types';
 import { ACTIVITY_DETAIL_LIMITS, applySourceSummary, buildSourceBundle, SourceAborted, SOURCES_TITLE, type SourceBundle, type SourceBundleDeps } from './source-bundle';
-import { hashFile, projectSourceViews, recordProjectRead, type DocRead, type ProjectReadRecordDeps, type ProjectSourceViewsDeps } from './project-source-state';
+import { createSourceViews } from './source-view';
+import { projectSourceViews, recordProjectRead, type DocRead, type ProjectReadRecordDeps, type ProjectSourceViewsDeps } from './project-source-state';
 import { findCitations, uniqueCitations } from '../shared/evidence';
 import { docStateView, normalizeEvidence, pickExcerpt, sentenceBefore } from './evidence';
 import { chatRefPlain, hasChatRef, parseChatRefs } from '../shared/chat-ref';
@@ -256,8 +257,8 @@ import { skipText } from './schedules';
 import { autoApproves, effectiveApproval } from './session-approval';
 import { TERMINATE_CAP_MS } from './schedule-precheck';
 import { checkElicitationContent, checkElicitationResponse, sameElicitationContent } from '../logic/elicitation';
-import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocLocView, type DocStateView, type DocTarget, type DocumentView, type EvidenceCite,
-  type EvidenceOpen, type EvidenceSource, type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
+import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocStateView, type EvidenceCite,
+  type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
 import type { ProjectSourceRecord } from './store';
 import { samePath, withinPath } from './path-compare';
 import { createApprovalRoute } from './approval-route';
@@ -818,6 +819,7 @@ export class SessionService {
   };
   /** Document reader. Start the worker on first read and close it on shutdown. */
   private readonly documents: DocumentsClient;
+  private readonly sourceViews: ReturnType<typeof createSourceViews>;
   private readonly projectSourceAdd: ReturnType<typeof createProjectSourceAdd>;
   private readonly approvalRoute: ReturnType<typeof createApprovalRoute>;
   /** Transient read indicators, reads starting, job IDs to keys, fixed source bundles per request, and project sources starting reads. */
@@ -996,6 +998,15 @@ export class SessionService {
     this.tempArea = new TempArea(store.directory, randomUUID());
     this.documents = new DocumentsClient({ cacheDir: join(store.directory, 'documents'), onStatus: status => this.onDocStatus(status),
       log: line => this.reportError(`문서 읽기: ${line}`) });
+    this.sourceViews = createSourceViews({
+      targets: this.fileTargetDeps, documents: this.documents,
+      readProjectSources: id => this.store.readProjectSources(id),
+      projectSourceFile: record => this.projectSourceFile(record),
+      tempDocumentsDir: id => this.tempDocumentsDir(id),
+      isTemporary: id => this.store.isTemporary(id),
+      hasProject: id => this.projects.has(id),
+      projectSourceList: (id, kick) => this.projectSourceList(id, kick),
+    });
     this.projectSourceAdd = createProjectSourceAdd({
       readProjectSources: projectId => this.store.readProjectSources(projectId),
       saveProjectSource: (record, options) => this.store.saveProjectSource(record, options),
@@ -4146,7 +4157,7 @@ export class SessionService {
     if (request.kind === 'worktree-merge-view') return this.mergeView(request);
     if (request.kind === 'copy-view') return this.copyView(request);
     if (request.kind === 'restore-plan') return this.fileRestore.plan(request.sessionId, request.turnId, request.opId, request.applyTurnId);
-    if (request.kind === 'source-view') return this.sourceView(request, remote);
+    if (request.kind === 'source-view') return this.sourceViews.sourceView(request, remote);
     if (this.closing) throw new WireError(wire('wireRequests.service.appClosingNoNew'), '앱 종료를 준비하고 있어. 새 요청은 받지 않아.');
     if (request.kind === 'source-change') return this.sourceChange(request, remote);
     if (request.kind === 'worktree-prep') return this.prepChange(request);
@@ -6873,158 +6884,6 @@ export class SessionService {
     return this.projectSourceList(project.id, false);
   }
 
-  // ---- Opening evidence and viewing documents ----
-
-  /** Find an attachment by ID in this session and its request ID if no longer pending. */
-  private findAttachment(session: Session, attachmentId: string): { file: Attachment; turnId?: string } | undefined {
-    for (const turn of session.turns) {
-      const file = turn.attachments?.find(item => item.id === attachmentId);
-      if (file) return { file, turnId: turn.id };
-    }
-    const pending = session.pendingAttachments?.find(item => item.id === attachmentId);
-    return pending ? { file: pending } : undefined;
-  }
-
-  /** Resolve source, location, and excerpt for evidence ID s-c, searching this request then earlier ones in reverse order. */
-  private findEvidence(session: Session, turn: Turn, s: number, c: number): { source: EvidenceSource; loc: DocLocView; excerpt?: string; excerptAt?: EvidenceCite['excerptAt']; definedIn: string; recordedIn: string } | undefined {
-    const at = session.turns.findIndex(item => item.id === turn.id);
-    const turns = session.turns.slice(0, at < 0 ? undefined : at + 1).reverse();
-    let loc: DocLocView | undefined;
-    let recordedIn = '';
-    let excerpt: string | undefined;
-    let excerptAt: EvidenceCite['excerptAt'];
-    for (const item of turns) {
-      const evidence = item.evidence;
-      if (!evidence) continue;
-      const cite = evidence.cited.find(entry => entry.s === s && entry.c === c);
-      const placed = evidence.items.find(entry => entry.s === s && entry.c === c);
-      if (!loc && (cite || placed)) { loc = cite?.loc ?? placed?.loc; recordedIn = item.id; }
-      if (!excerpt && cite?.excerpt) { excerpt = cite.excerpt; excerptAt = cite.excerptAt; }
-      if (loc && excerpt) break;
-    }
-    for (const item of turns) {
-      const source = item.evidence?.sources.find(entry => entry.n === s);
-      if (source && loc) return { source, loc, ...(excerpt ? { excerpt, ...(excerptAt ? { excerptAt } : {}) } : {}), definedIn: item.id, recordedIn };
-    }
-    return undefined;
-  }
-
-  private async evidenceOpen(request: Extract<AppRequest, { kind: 'source-view'; action: 'evidence' }>): Promise<EvidenceOpen> {
-    const session = this.sessions.get(request.sessionId);
-    if (!session) throw new WireError(wire('wireRequests.comments.sessionNotFound'), '대화를 찾을 수 없어.');
-    const turn = session.turns.find(item => item.id === request.turnId);
-    if (!turn?.evidence) throw new WireError(wire('wireRequests.service.evidenceNone'), '이 요청에는 근거 기록이 없어.');
-    const found = this.findEvidence(session, turn, request.s, request.c);
-    if (!found) throw new WireError(wire('wireRequests.service.evidenceNumberMissing'), '이 번호는 근거 기록에 없어.');
-    const { source, loc, definedIn } = found;
-    let excerpt = found.excerpt;
-    const base = { s: request.s, c: request.c, name: source.name, kind: source.kind, origin: source.origin, loc, definedIn, sourceVersion: source.sourceVersion };
-    // Fall back to stored chunks for missing excerpts. Leave empty if unavailable.
-    const stored = async (): Promise<string | undefined> => {
-      if (excerpt) return excerpt;
-      try {
-        const root = session.temporary ? await this.tempDocumentsDir(session.id) : undefined;
-        const chunk = await this.documents.chunk({ version: source.version, ...(root ? { root } : {}) }, request.c);
-        return chunk?.text.slice(0, EVIDENCE_LIMITS.excerpt).replace(/[\uD800-\uDBFF]$/, '') || undefined;
-      } catch { return undefined; }
-    };
-    const withExcerpt = async <T extends object>(value: T): Promise<T & { excerpt?: string; excerptAt?: EvidenceCite['excerptAt'] }> => {
-      excerpt = await stored();
-      return excerpt ? { ...value, excerpt, ...(found.excerpt && found.excerptAt ? { excerptAt: found.excerptAt } : {}) } : value;
-    };
-    try {
-      if (source.origin === 'project') {
-        const record = this.store.readProjectSources(source.projectId!).find(item => item.id === source.sourceId);
-        if (!record) return await withExcerpt({ ...base, match: false, reason: 'removed' as const, reasonText: '이 자료는 프로젝트에서 빠졌어.' });
-        const file = await this.projectSourceFile(record).catch(() => null);
-        if (!file) return await withExcerpt({ ...base, match: false, reason: 'missing' as const, reasonText: '자료 파일이 없어졌어.' });
-        const target: DocTarget = { projectId: record.projectId, sourceId: record.id };
-        if (await hashFile(file.path) === source.sourceVersion) return request.excerpt ? await withExcerpt({ ...base, match: true, target }) : { ...base, match: true, target };
-        return await withExcerpt({ ...base, match: false, reason: 'changed' as const, reasonText: '이 근거를 뽑은 뒤 파일이 바뀌었어.', current: target });
-      }
-      const located = this.findAttachment(session, source.attachmentId!);
-      if (!located) return await withExcerpt({ ...base, match: false, reason: 'removed' as const, reasonText: '이 첨부를 찾을 수 없어.' });
-      const target: FileTarget = located.turnId ? { sessionId: session.id, turnId: located.turnId, attachmentId: located.file.id } : { sessionId: session.id, attachmentId: located.file.id };
-      let sha: string | undefined;
-      try { sha = (await this.filesFor(session.id).currentSha256(attachmentRoot(this.fileTargetDeps, session.id), session.id, located.file)).sha256; } catch { sha = undefined; }
-      if (!sha) return await withExcerpt({ ...base, match: false, reason: 'missing' as const, reasonText: '첨부 파일이 없어졌거나 열 수 없어.' });
-      if (sha === source.sourceVersion) return request.excerpt ? await withExcerpt({ ...base, match: true, target }) : { ...base, match: true, target };
-      return await withExcerpt({ ...base, match: false, reason: 'changed' as const, reasonText: '이 근거를 뽑은 뒤 파일이 바뀌었어.', current: target });
-    } catch (error) {
-      return await withExcerpt({ ...base, match: false, reason: 'unavailable' as const, reasonText: `원본을 확인하지 못했어. ${message(error)}` });
-    }
-  }
-
-  /** Resolve document targets with existing file boundary, real path, and link checks. Use IDs for project sources and standard file targets for attachments, results, and workspace files. */
-  private async resolveDocTarget(target: DocTarget): Promise<{ path: string; name: string; sessionId?: string; temporary: boolean; owner: DocOwner; outside?: true }> {
-    if ('projectId' in target) {
-      const record = this.store.readProjectSources(target.projectId).find(item => item.id === target.sourceId);
-      if (!record) throw new WireError(wire('wireRequests.service.sourceNotFound'), '프로젝트 자료를 찾을 수 없어.');
-      const file = await this.projectSourceFile(record);
-      return { path: file.path, name: record.name, temporary: false, owner: { projectId: record.projectId, sourceId: record.id } };
-    }
-    // Resolve documents in read-only view mode so view-only answer paths and inline images can open even for docx, tables, and large text.
-    const { sessionId, file, root } = await resolvedTarget(this.fileTargetDeps, target, true);
-    const info = await this.filesFor(sessionId).info(root ?? this.fileRoot(file), sessionId, file);
-    const temporary = sessionId !== null && this.store.isTemporary(sessionId);
-    return { path: info.path, name: info.name, ...(sessionId ? { sessionId } : {}), temporary, owner: { ...(sessionId ? { sessionId } : {}), ...(temporary ? { temporary: true } : {}) },
-      ...(info.outside ? { outside: true as const } : {}) };
-  }
-
-  private async documentView(request: Extract<AppRequest, { kind: 'source-view'; action: 'document' }>, remote = false): Promise<DocumentView> {
-    if (this.closing) throw new WireError(wire('wireRequests.service.appClosing'), '앱 종료를 준비하고 있어.');
-    const resolved = await this.resolveDocTarget(request.target);
-    // Allow remote viewing of external documents only when the main process supplies an enabled remote setting. Log each opening.
-    // Reject if the value is absent, including server paths that omit it.
-    if (remote && resolved.outside) {
-      const marked = request as { remoteOutsideOk?: unknown; byDevice?: unknown };
-      if (marked.remoteOutsideOk !== true) throw new WireError(wire('wireWork.fileNote.outsideRemoteOff'), '원격에서 작업 폴더 밖 파일 보기가 꺼져 있어.');
-    }
-    const { name, path } = resolved;
-    const view = request.view;
-    try {
-      if (view.kind === 'sheet') {
-        const result = await this.documents.sheetWindow({ path, name, ...(view.sheet !== undefined ? { sheet: view.sheet } : {}), ...(view.row !== undefined ? { row: view.row } : {}),
-          ...(view.col !== undefined ? { col: view.col } : {}), ...(view.rows !== undefined ? { rows: view.rows } : {}), ...(view.cols !== undefined ? { cols: view.cols } : {}),
-          ...(request.expectSource ? { expectSource: request.expectSource } : {}) });
-        return { kind: 'sheet', ok: result.ok, ...(result.reason ? { reason: result.reason } : {}), ...(result.reasonI18n ? { reasonI18n: result.reasonI18n } : {}), name, ...(result.sourceVersion ? { sourceVersion: result.sourceVersion } : {}),
-          sheets: result.sheets, sheet: result.sheet, row: result.row, col: result.col, rowCount: result.rowCount, colCount: result.colCount, totalRows: result.totalRows, totalCols: result.totalCols,
-          cells: result.cells, cut: result.cut };
-      }
-      if (view.kind === 'text') {
-        const result = await this.documents.textAround({ path, line: view.line, ...(view.before !== undefined ? { before: view.before } : {}), ...(view.after !== undefined ? { after: view.after } : {}),
-          ...(request.expectSource ? { expectSource: request.expectSource } : {}) });
-        return { kind: 'text', ok: result.ok, ...(result.reason ? { reason: result.reason } : {}), ...(result.reasonI18n ? { reasonI18n: result.reasonI18n } : {}), name, ...(result.sourceVersion ? { sourceVersion: result.sourceVersion } : {}),
-          totalLines: result.totalLines, from: result.from, to: result.to, target: result.target, text: result.text, truncated: result.truncated,
-          ...(result.targetTruncated ? { targetTruncated: true } : {}) };
-      }
-      // Build docx previews from the stored extraction's location map. Read first if missing, reusing stored identical bytes.
-      const tempDir = resolved.temporary && resolved.sessionId ? await this.tempDocumentsDir(resolved.sessionId) : undefined;
-      const job = this.documents.read({ path, name, owner: resolved.owner, ...(tempDir ? { tempDir } : {}) });
-      const status = await Promise.race([job.done, new Promise<DocStatus | undefined>(done => setTimeout(() => done(undefined), 60_000).unref())]);
-      if (!status) return { kind: 'docx', ok: false, reason: '문서를 읽는 데 시간이 걸려 미리보기를 만들지 못했어. 잠시 뒤 다시 열어 줘.', reasonI18n: wire('wireWork.documents.preview.pending'), name, html: '', blocks: 0 };
-      if (request.expectSource && status.sourceVersion && status.sourceVersion !== request.expectSource) return { kind: 'docx', ok: false, reason: 'changed', name, html: '', blocks: 0 };
-      if (!status.ref) return { kind: 'docx', ok: false, reason: status.reason ?? '이 문서를 읽지 못했어.', ...(status.reason ? (status.reasonI18n ? { reasonI18n: status.reasonI18n } : {}) : { reasonI18n: wire('wireWork.documents.preview.unreadable') }), name, html: '', blocks: 0 };
-      const preview = await this.documents.docxPreview(status.ref);
-      return { kind: 'docx', ok: preview.ok, ...(preview.reason ? { reason: preview.reason } : {}), ...(preview.reasonI18n ? { reasonI18n: preview.reasonI18n } : {}), name, html: preview.html, blocks: preview.blocks };
-    } catch (error) {
-      const reason = message(error);
-      const reasonI18n = wireOf(error);
-      if (view.kind === 'sheet') return { kind: 'sheet', ok: false, reason, ...(reasonI18n ? { reasonI18n } : {}), name, sheets: [], sheet: '', row: 1, col: 1, rowCount: 0, colCount: 0, totalRows: 0, totalCols: 0, cells: [], cut: [] };
-      if (view.kind === 'text') return { kind: 'text', ok: false, reason, ...(reasonI18n ? { reasonI18n } : {}), name, totalLines: 0, from: 0, to: 0, target: view.line, text: '', truncated: false };
-      return { kind: 'docx', ok: false, reason, ...(reasonI18n ? { reasonI18n } : {}), name, html: '', blocks: 0 };
-    }
-  }
-
-  private async sourceView(request: Extract<AppRequest, { kind: 'source-view' }>, remote = false): Promise<ProjectSourceList | EvidenceOpen | DocumentView> {
-    if (request.action === 'list') {
-      if (!this.projects.has(request.projectId)) throw new WireError(wire('wireRequests.skills.projectNotFound'), '프로젝트를 찾을 수 없어.');
-      return this.projectSourceList(request.projectId, true);
-    }
-    if (request.action === 'evidence') return this.evidenceOpen(request);
-    return this.documentView(request, remote);
-  }
-
   // ---- Source preparation ----
 
   /**
@@ -7244,7 +7103,7 @@ export class SessionService {
           continue;
         }
         // If an omitted chunk's ID occurs earlier in the session, reference that earlier record. Identical sources share IDs.
-        const prev = this.findEvidence(session, turn, cite.s, cite.c);
+        const prev = this.sourceViews.findEvidence(session, turn, cite.s, cite.c);
         if (!prev || prev.recordedIn === turn.id) { if (unknown.length < EVIDENCE_LIMITS.unknown) unknown.push(`S${cite.s}-${cite.c}`); continue; }
         if (cited.length >= EVIDENCE_LIMITS.cited) { dropped += 1; continue; }
         let excerpt = prev.excerpt;
