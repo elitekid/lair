@@ -18,7 +18,7 @@ interface Native {
   sbHealth(db: SessionDb): StoreResult;
   sbCompactNeeded(db: SessionDb, before: number, threshold: number): StoreResult;
   sbCompact(db: SessionDb, path: string): StoreResult;
-  sbSnapshot(db: SessionDb, src: string, dest: string): StoreResult;
+  sbSnapshotAsync(flag: Stop, src: string, dest: string): Promise<StoreResult>;
   sbBackupArchiveAsync(src: string, dest: string): Promise<StoreResult>;
   sbCheckArchiveAsync(path: string, readOnly: boolean): Promise<StoreResult>;
   sbInspectAsync(flag: Stop, path: string, backup: boolean, expected: string): Promise<StoreResult>;
@@ -68,10 +68,11 @@ export function installLock(path: string): () => void {
   return () => { native.storeClose(db); };
 }
 
-export function snapshotTo(db: SessionDb, directory: string, path: string): boolean {
+/** Copy the database beside the running app. Resolves to whether the copy equals one moment of the original. */
+export async function snapshotTo(directory: string, path: string, signal?: AbortSignal): Promise<boolean> {
   if (!isAbsolute(path) || path.includes('\0')) throw new WireError(wire('wireRecords.store.backupPathInvalid'), '백업할 DB 사본 경로를 확인해 줘.');
   closeSync(openSync(path, 'wx', 0o600));
-  return checked(backupNative().sbSnapshot(db, join(directory, 'lair.sqlite'), path)).value === 1;
+  return checked(await cancellable([signal], flag => backupNative().sbSnapshotAsync(flag, join(directory, 'lair.sqlite'), path))).value === 1;
 }
 
 export function health(db: SessionDb, directory: string) {

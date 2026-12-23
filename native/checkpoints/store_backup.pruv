@@ -83,7 +83,7 @@ pub fn sb_compact(inout s: SessionDb, path: str) -> StoreResult ! fs, alloc {
   return sb_close(move copy,move answer);
 }
 
-fn sb_compare(db: SqConn) -> StoreResult ! fs, alloc {
+fn sb_compare(flag: Stop, db: SqConn) -> StoreResult ! fs, alloc {
   let v: StoreResult = st_version_of(db);
   if v.code != 0 { return move v; }
   let c: StoreResult = st_scalar(db,"PRAGMA lair_backup_check.user_version",false);
@@ -92,6 +92,7 @@ fn sb_compare(db: SqConn) -> StoreResult ! fs, alloc {
   let names: Sl_Rows = sl_read(db,"SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' UNION SELECT name FROM lair_backup_check.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",1,0,"","",-1,0);
   if names.code != 0 { return st_db_failure(db,names.value); }
   for i in 0..len(names.cells) {
+    if cancelled(flag) { return st_failure(9); }
     let mut out: StoreResult = st_status(0,0);
     sn_step(db,inout out,"SELECT CASE WHEN (SELECT json_group_array(name ORDER BY cid) FROM pragma_table_info(?1,'main'))=(SELECT json_group_array(name ORDER BY cid) FROM pragma_table_info(?1,'lair_backup_check')) THEN printf('SELECT (SELECT count(*) FROM main.\"%w\")=(SELECT count(*) FROM lair_backup_check.\"%w\") AND NOT EXISTS(SELECT * FROM main.\"%w\" EXCEPT SELECT * FROM lair_backup_check.\"%w\")',?1,?1,?1,?1) ELSE 'SELECT 0' END",vec_get::<String>(names.cells,i),1,1);
     if out.code != 0 { return move out; }
@@ -101,16 +102,32 @@ fn sb_compare(db: SqConn) -> StoreResult ! fs, alloc {
   return st_status(0,1);
 }
 
-pub fn sb_snapshot(inout s: SessionDb, src: str, dest: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let err: i64 = sb_backup_file(src,dest,256);
+// Hold one view of the source, copy it in a single step and compare the copy with that view.
+fn sb_copy_view(flag: Stop, db: SqConn, src: str, dest: str) -> StoreResult ! fs, alloc {
+  let begun: i64 = sq_exec(db,"BEGIN");
+  if begun != 0 { return st_failure(begun); }
+  let view: StoreResult = st_version_of(db);
+  if view.code != 0 { return move view; }
+  let err: i64 = sb_backup_file(src,dest,2147483647);
   if err != 0 { return st_failure(err); }
+  if cancelled(flag) { return st_failure(9); }
   let mut attached: StoreResult = st_status(0,0);
   sn_step(db,inout attached,"ATTACH DATABASE ?1 AS lair_backup_check",dest,1,0);
   if attached.code != 0 { return move attached; }
-  let answer: StoreResult = sb_compare(db);
-  let ignored: i64 = sq_exec(db,"DETACH DATABASE lair_backup_check");
-  return move answer;
+  return sb_compare(flag,db);
+}
+
+// Runs beside the app. A save that lands between the view and the copy makes them differ, so try again.
+pub fn sb_snapshot_async(flag: Stop, src: str, dest: str) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_status(0,0);
+  for attempt in 0..3 {
+    if cancelled(flag) { return st_failure(9); }
+    let Some(db) = sq_read(src) else { return st_failure(14); };
+    let answer: StoreResult = sb_copy_view(flag,db,src,dest);
+    out = sb_close(move db,move answer);
+    if out.code != 0 || out.value == 1 { break; }
+  }
+  return move out;
 }
 
 pub fn sb_backup_archive_async(src: str, dest: str) -> StoreResult ! fs, alloc {
@@ -225,6 +242,15 @@ fn sb_digest(flag: Stop, db: SqConn) -> StoreResult ! fs, alloc {
   return move out;
 }
 
+// Conversations in packs. Their attachments are checked through the list of the pack.
+fn sb_packed_ids(db: SqConn) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='packed_sessions'",false);
+  if out.code != 0 { return move out; }
+  if out.value == 0 { return StoreResult { code: 0, value: 0, message: string_from("[]"), missing: false }; }
+  sn_step(db,inout out,"SELECT json_group_array(session_id) FROM packed_sessions WHERE location IS NOT NULL","",0,1);
+  return move out;
+}
+
 fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
   let mut out: StoreResult = st_status(0,0);
   if cancelled(flag) { return st_failure(9); }
@@ -244,15 +270,6 @@ fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
   sn_step(db,inout out,"SELECT json_object('digest',json(?1),'copies',json(?2),'projectCopies',json('[]'))",digest,2,1);
   let projects: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_sources'",false);
   if projects.code != 0 { return move projects; }
-// Conversations in packs. Their attachments are checked through the list of the pack.
-fn sb_packed_ids(db: SqConn) -> StoreResult ! fs, alloc {
-  let mut out: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='packed_sessions'",false);
-  if out.code != 0 { return move out; }
-  if out.value == 0 { return StoreResult { code: 0, value: 0, message: string_from("[]"), missing: false }; }
-  sn_step(db,inout out,"SELECT json_group_array(session_id) FROM packed_sessions WHERE location IS NOT NULL","",0,1);
-  return move out;
-}
-
   if projects.value > 0 {
     if cancelled(flag) { return st_failure(9); }
     sn_step(db,inout out,"WITH RECURSIVE p(pid,id,r,name) AS (SELECT project_id,id,record,replace(record->>'path',char(92),'/') FROM project_sources WHERE record->>'mode'='copy' AND json_type(record,'$.path')='text' UNION ALL SELECT pid,id,r,substr(name,instr(name,'/')+1) FROM p WHERE instr(name,'/')>0) SELECT json_set(?2,'$.projectCopies',json_group_array(json_patch(json_object('projectId',pid,'id',id,'name',name),json_object('size',case when json_type(r,'$.size') in ('integer','real') then r->>'size' end,'sha256',case when json_type(r,'$.sourceVersion')='text' then r->>'sourceVersion' end)) ORDER BY pid,id)) FROM p WHERE instr(name,'/')=0","",2,1);

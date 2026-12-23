@@ -415,7 +415,7 @@ export class SessionStore {
   }
   private stopTurnIndex(): void { loading.stopTurnIndex(this.db, this.state); }
   close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); backupStore.close(this.db); }
-  snapshotTo(path: string): boolean { return backupStore.snapshotTo(this.db, this.directory, path); }
+  snapshotTo(path: string, signal?: AbortSignal): Promise<boolean> { return backupStore.snapshotTo(this.directory, path, signal); }
   health() { return backupStore.health(this.db, this.directory); }
   relocateProjectRows(input: RelocateRowsInput): void { places.relocateRows(this.db, this.state, input); }
 

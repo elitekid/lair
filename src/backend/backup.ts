@@ -427,8 +427,10 @@ async function removeAborted(job: BackupJob, folder: string, parent: string, ide
 
 async function fillBackup(store: SessionStore, dataDirectory: string, parent: string, folder: string, job?: BackupJob, updateJob?: string, previous?: string): Promise<RecordsBackup> {
   job?.checkpoint();
-  const matchesSource = store.snapshotTo(join(folder, 'lair.sqlite'));
-  // Read in the same turn as the snapshot, so both describe the same packs.
+  let matchesSource: boolean;
+  try { matchesSource = await store.snapshotTo(join(folder, 'lair.sqlite'), job?.signal); }
+  finally { job?.checkpoint(); }
+  // The trash is paused during a backup, so the packs are still those of the snapshot.
   const packed = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
   const expected: AbsentFile[] = [
     ...packed.map(row => ({ path: `packs/${row.location}`, sha256: row.sha256 ?? '' })),
@@ -476,13 +478,13 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     const path = `attachments/${item.sessionId}/${item.id}/${item.name}`;
     if (lost.has(path)) absent.push({ path, sha256: item.sha256 });
   }
-  const manifest = {
-    packs, absent,
   const lostSources = new Set(missingSources);
   for (const item of copy.projectCopies) {
     const path = `project-sources/${item.projectId}/${item.id}/${item.name}`;
     if (lostSources.has(path)) absent.push({ path, sha256: item.sha256 ?? '' });
   }
+  const manifest = {
+    packs, absent,
     format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
     ...(updateJob ? { updateJob } : {}),
     database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
