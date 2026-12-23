@@ -5,6 +5,7 @@ import type { ROW_PREVIEW_KINDS } from '../shared/schedule-lists';
 import { wire, wireKo, type WireKey, type WireText } from '../shared/i18n/wire';
 import { displayText, narrationOn, turnDisplay } from '../logic/narration';
 import { firstLine } from './requests/common';
+import { lastTurn, unreadFacts, type TurnFacts } from './turn-facts';
 
 /** Preview row kind. The mobile contract's ROW_PREVIEW_KINDS is authoritative and generates src/shared/schedule-lists.ts. */
 export type RowPreviewKind = (typeof ROW_PREVIEW_KINDS)[number];
@@ -54,13 +55,32 @@ function runningPreview(turn: Turn): RowPreview {
   return keyed('working', wire('wireWork.rowPreview.working'));
 }
 
+/** Previews of conversations whose turns are not in memory. The totals are replaced whenever the turns are read or change. */
+const previews = new WeakMap<TurnFacts, RowPreview>();
+
+/** Whether the preview is ready without reading a turn. */
+export function hasPreview(session: Session): boolean {
+  const facts = unreadFacts(session);
+  return !facts || previews.has(facts);
+}
+
 /**
  * One-line list preview for mobile clients.
  * Use the last answer's first line, the current stage before an answer (approval, subtask, active tool or progress), or the error on failure. previewKind identifies the branch and previewI18n carries the wire key.
  * Hide incoming delimiters in streaming answers like the UI. Engine terminal conversations use the last prompt's first line.
  */
 export function previewOf(session: Session, attention: AttentionItem[]): RowPreview {
-  const turn = session.turns.at(-1);
+  const facts = unreadFacts(session);
+  const known = facts && previews.get(facts);
+  if (known) return known;
+  const turn = lastTurn(session);
+  const preview = turnPreview(session, turn, attention);
+  // Still unread: only the last turn was taken from a pack.
+  if (facts && turn && unreadFacts(session) === facts) previews.set(facts, preview);
+  return preview;
+}
+
+function turnPreview(session: Session, turn: Turn | undefined, attention: AttentionItem[]): RowPreview {
   if (!turn) return { preview: session.terminal?.lastPrompt ? firstLine(session.terminal.lastPrompt, 120) : '', previewKind: 'prompt' };
   // Later delimiters cannot affect the first line of completed plain text. Still apply redaction and length limits.
   if (turn.status === 'completed' && turn.reply && !narrationOn(turn)) {

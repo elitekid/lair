@@ -1,6 +1,7 @@
 // Connects the archive with the running app: which conversations are archived, which requests bring one back, and what is loaded before a read.
 import { realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import type { AppRequest, Schedule, Session } from '../shared/contracts';
 import { REQUEST_POLICY } from '../shared/request-policy';
 import { ARCHIVE_CHATS_MAX, type ArchiveChat, type ArchiveSettings, type ArchiveView } from '../shared/requests/archive';
@@ -10,6 +11,7 @@ import { hasOpenWait } from './browser-wait';
 import { chosenRoot, packRoot, rootAnswers } from './pack-root';
 import { PackUnreadable, type PackPlace } from './pack-reader';
 import type { Packing } from './packing';
+import { hasPreview, previewOf } from './session-preview';
 import type { SessionStore } from './store';
 import { fileLocation } from './trash-files';
 import { hasUnknownTurn, turnCount, unreadFacts } from './turn-facts';
@@ -17,6 +19,8 @@ import { hasUnknownTurn, turnCount, unreadFacts } from './turn-facts';
 const DAY_MS = 24 * 60 * 60_000;
 /** A request can work on a conversation after its handler returned or while it waits. Leave the conversation alone for this long. */
 const IN_USE_MS = 60 * 60_000;
+/** Work done at a time while the previews of a list are read. */
+const SLICE_MS = 10;
 
 type Kind = AppRequest['kind'];
 
@@ -244,6 +248,19 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     return archived.length ? each(archived, restore) : undefined;
   }
 
+  /** Read the previews a phone list shows, in small steps. Each takes only the end of its pack. */
+  async function warmPreviews(list: Session[]): Promise<void> {
+    await store.trash.checkRoots();
+    let started = performance.now();
+    for (const session of list) {
+      if (!archive.has(session.id) || store.trash.problem(session.id)) continue;
+      previewOf(session, []);
+      if (performance.now() - started < SLICE_MS) continue;
+      await setImmediate();
+      started = performance.now();
+    }
+  }
+
   /**
    * Before a read: load the turns of the archived conversations it names, so the synchronous reads behind it do not hold up the app.
    * Undefined when none is archived. Requests that change something pass `beforeChange` instead.
@@ -254,6 +271,10 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     const kind = action?.kind ?? request.kind;
     if (typeof kind !== 'string' || NEEDS_NO_TURNS.has(kind)) return undefined;
     if (Object.hasOwn(REQUEST_POLICY, kind) && REQUEST_POLICY[kind as Kind].access === 'change') return undefined;
+    if (kind === 'remote-rows') {
+      const list = [...sessions.values()].filter(session => archive.has(session.id) && !hasPreview(session));
+      return list.length ? warmPreviews(list) : undefined;
+    }
     const archived = [request.sessionId, request.target?.sessionId, action?.sessionId].filter((id): id is string => typeof id === 'string' && archive.has(id));
     if (!archived.length) return undefined;
     // The app's own window shows the problem next to an empty conversation. An AI and a phone have no place for it.

@@ -27,7 +27,9 @@ export interface TurnFacts {
 }
 
 /** Copies of one conversation share this, so they also share the turn array once it is read. */
-interface Unread { facts: TurnFacts; read(): Turn[] | undefined; turns?: Turn[] }
+interface Unread { facts: TurnFacts; read(): Turn[] | undefined; readLast?: LastTurnReader; turns?: Turn[] }
+/** The last turn alone. Undefined when it has to be read with the others. */
+type LastTurnReader = () => { turn: Turn | undefined } | undefined;
 const unread = new WeakMap<Session, Unread>();
 
 // Share one accessor pair across conversations. Per-conversation accessors force V8 into slow dictionary mode.
@@ -50,8 +52,8 @@ function keepTurns(session: Session, turns: Turn[]): void {
 }
 
 /** Leave the turns in the database or in a pack until something touches `session.turns`. A failed read stays unread and can be retried. `read` returns undefined when the pack cannot be reached. */
-export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[] | undefined): void {
-  unread.set(session, { facts, read });
+export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[] | undefined, readLast?: LastTurnReader): void {
+  unread.set(session, { facts, read, readLast });
   Object.defineProperty(session, 'turns', TURNS_ACCESSOR);
 }
 
@@ -64,6 +66,13 @@ export function unreadFacts(session: Session): TurnFacts | undefined {
 /** Whether the conversation has turns that cannot be read now, because its pack is missing or damaged. */
 export function turnsMissing(session: Session): boolean {
   return session.turns.length === 0 && (unreadFacts(session)?.count ?? 0) > 0;
+}
+
+/** The last turn. Of an archived conversation it is read without the others, and is undefined when the pack cannot be read. */
+export function lastTurn(session: Session): Turn | undefined {
+  const entry = unread.get(session);
+  const last = entry?.turns ? undefined : entry?.readLast?.();
+  return last ? last.turn : session.turns.at(-1);
 }
 
 export function turnCount(session: Session): number {

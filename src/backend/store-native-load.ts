@@ -31,6 +31,7 @@ interface Native {
   slDetails(db: SessionDb, a: string, b: string): Rows;
   slDetailsById(db: SessionDb, a: string, b: string): Rows;
   slRange(db: SessionDb, a: string, b: string): Rows;
+  sxTurns(db: SessionDb, a: string, b: string): Rows;
   slDelivery(db: SessionDb, a: string, b: string): Rows;
   slDelegationText(db: SessionDb, a: string, b: string): Rows;
   slDelegationTask(db: SessionDb, a: string, b: string): Rows;
@@ -298,6 +299,20 @@ function readUnread(db: SessionDb, state: LoadState, id: string): Turn[] | undef
   }
 }
 
+/** The last turn from the end of a pack, without unpacking the rest. Undefined when the turns are in the database. */
+function readLastPacked(state: LoadState, id: string, count: number): { turn: Turn | undefined } | undefined {
+  const { packs } = state;
+  if (!packs.has(id)) return undefined;
+  if (packs.problem(id)) return { turn: undefined };
+  try {
+    const { cells } = checked(storeNative<Native>().sxTurns(packs.slice(id, count - 1), id, JSON.stringify([count - 1, 1])));
+    return { turn: JSON.parse(cells[2]) as Turn };
+  } catch (error) {
+    packs.failed(id, error);
+    return { turn: undefined };
+  } finally { packs.sliceDone(); }
+}
+
 interface StoredFacts { facts: TurnFacts; delegations: number }
 function storedFacts(db: SessionDb, id = ''): Map<string, StoredFacts> {
   const { cells } = checked(storeNative<Native>().slStats(db, id));
@@ -332,7 +347,7 @@ export function loadsWithoutTurns(db: SessionDb, id: string): boolean {
 export function leaveUnread(db: SessionDb, state: LoadState, session: Session): void {
   const { id } = session;
   const stat = storedFacts(db, id).get(id);
-  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id));
+  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => readLastPacked(state, id, stat.facts.count));
 }
 
 /** Fingerprints of released turns that something still holds. */
@@ -360,7 +375,7 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
       current[i] = releasedPrints.get(turn)!;
     });
     return list.deref() ?? fresh;
-  });
+  }, () => readLastPacked(state, id, stat.facts.count));
   state.written.delete(id);
   state.packs.release(id);
   return true;
@@ -462,7 +477,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
         if (boot.compare) partial.add(id);
       }
-      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id));
+      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => readLastPacked(state, id, stat.facts.count));
       else attachTurnRows(db, state, session, stored);
       sessions.set(id, session);
     }
