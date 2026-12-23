@@ -14,7 +14,7 @@ import { t as sidebarText } from '../shared/i18n/sidebar.js';
 import { t as attentionText } from '../shared/i18n/attention.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 
-type AnswerKind = Extract<AttentionItem['kind'], 'question' | 'approval' | 'browser-wait'>;
+type AnswerKind = Extract<AttentionItem['kind'], 'question' | 'approval' | 'browser-wait' | 'delegation'>;
 
 /** Chip dot class (sidebar sdot-* or neutral fallback) and short label. */
 interface ChipState { dot: string; text: string }
@@ -45,7 +45,7 @@ function attentionIndex(items: AttentionItem[]): Map<string, Set<AnswerKind>> {
   if (!index) {
     index = new Map();
     for (const item of items) {
-      if (!item.sessionId || (item.kind !== 'question' && item.kind !== 'approval' && item.kind !== 'browser-wait')) continue;
+      if (!item.sessionId || (item.kind !== 'question' && item.kind !== 'approval' && item.kind !== 'browser-wait' && item.kind !== 'delegation')) continue;
       const kinds = index.get(item.sessionId);
       if (kinds) kinds.add(item.kind); else index.set(item.sessionId, new Set([item.kind]));
     }
@@ -107,13 +107,14 @@ export function chipState(summary: SessionSummary): ChipState {
     return { dot: 'sdot-warn', text: sidebarText('sidebar.row.browserWait') };
   }
   if (kinds?.has('question')) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.askWait') };
-  if (kinds?.has('approval')) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.approvalWait') };
+  // Delegated screen work has no row of its own, so a command it delegated that waits for approval shows here.
+  if (kinds?.has('approval') || (summary.parentRole === 'screen' && kinds?.has('delegation'))) return { dot: 'sdot-warn', text: sidebarText('sidebar.row.approvalWait') };
   if (summary.compacting) return { dot: 'sdot-live', text: sidebarText(summary.summarizing ? 'sidebar.row.compactSummary' : 'sidebar.row.compactContext') };
   if (summary.status === 'running') return { dot: 'sdot-live', text: sidebarText('sidebar.row.replying') };
   if (summary.status === 'stopping') return { dot: 'sdot-live', text: sidebarText('sidebar.row.stopping') };
   if (summary.delegating) return { dot: 'sdot-live', text: sidebarText('sidebar.row.delegPlain', { n: summary.delegating }) };
   if (summary.queued) return { dot: 'sdot-info', text: sidebarText('sidebar.sub.chipQueued') };
-  if (summary.held) return { dot: 'sdot-info', text: attentionText('attention.kind.held') };
+  if (summary.held) return { dot: summary.parentRole === 'screen' ? 'sdot-warn' : 'sdot-info', text: attentionText('attention.kind.held') };
   if (summary.status === 'failed') return { dot: 'sdot-danger', text: sidebarText('sidebar.row.failed') };
   if (summary.status === 'unknown') return { dot: 'sdot-danger', text: sidebarText('sidebar.row.unknown') };
   if (summary.status === 'interrupted') return { dot: '', text: sidebarText('sidebar.row.stopped') };
