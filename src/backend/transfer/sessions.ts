@@ -51,6 +51,10 @@ export interface TransferSessionDeps {
   /** Matching organizational folder ID or undefined without creating a folder. */
   folderIdByName(name: string): string | undefined;
   folderNameOf(id: string): string | undefined;
+  /** Where the copy of an attachment lies while its conversation is archived. */
+  copyPath?(sessionId: string, attachmentId: string, name: string): string | undefined;
+  /** Bring an archived conversation back before its turns change. */
+  restore?(sessionId: string): Promise<void>;
 }
 
 /** Service values and functions used to build TransferSessionDeps. */
@@ -68,6 +72,8 @@ export interface TransferSessionInputs {
   remove: (id: string) => void;
   changed: () => void;
   snapshot: () => Snapshot;
+  copyPath?: TransferSessionDeps['copyPath'];
+  restore?: TransferSessionDeps['restore'];
 }
 
 export function transferSessionDeps(input: TransferSessionInputs): TransferSessionDeps {
@@ -103,6 +109,7 @@ export function transferSessionDeps(input: TransferSessionInputs): TransferSessi
     tagOf: id => input.tags().find(tag => tag.id === id),
     folderIdByName: name => [...input.folders.values()].find(folder => folder.name === name)?.id,
     folderNameOf: id => input.folders.get(id)?.name,
+    copyPath: input.copyPath, restore: input.restore,
   };
 }
 
@@ -187,7 +194,7 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
       // Sanitize local-only names containing characters such as ?, * or : for other operating systems. Read files using original names.
       const sent = transferFileName(attachment.name);
       const name = `${session.id}/${attachment.id}/${sent}`;
-      const path = join(store.directory, 'attachments', session.id, attachment.id, attachment.name);
+      const path = deps.copyPath?.(session.id, attachment.id, attachment.name) ?? join(store.directory, 'attachments', session.id, attachment.id, attachment.name);
       if (!ID.test(session.id) || !ID.test(attachment.id) || !plainFileName(sent) || attachment.name.length > 255 || attachment.name.includes('/')
         || (nameOf.get(attachment.id) ?? sent) !== sent || (!fileNames.has(name) && !existsSync(path))) {
         attachment.mode = 'reference';

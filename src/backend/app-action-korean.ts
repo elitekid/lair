@@ -1974,6 +1974,17 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
       keep: '남길 백업 수. 2·3·5·7·14 가운데 하나',
     },
   },
+  'request.read-archive': {
+    doc: '옛 대화 보관 설정과 대화별 크기를 읽는다(bytes 는 바이트, archivedAt 은 epoch 밀리초).',
+  },
+  'request.set-archive': {
+    doc: '옛 대화 보관의 기간·압축·위치를 바꾼다. 셋을 모두 준다.',
+    args: {
+      afterDays: '마지막으로 쓴 뒤 보관할 때까지의 날 수(1~3650). null 이면 보관하지 않는다',
+      compress: '압축해서 보관할지',
+      folder: '새로 보관할 대화를 둘 폴더의 절대 경로. null 이면 앱 데이터 폴더',
+    },
+  },
   'request.read-trash': {
     doc: '휴지통 목록과 보관 기간을 읽는다(times 는 epoch 밀리초).',
   },

@@ -88,6 +88,7 @@ import type { SessionContextRequest, SessionWebPolicy } from './requests/session
 export type { SessionWebPolicy } from './requests/session-context';
 import type { TrashRequest, TrashView } from './requests/trash';
 import type { AutoBackupRequest, AutoBackupView } from './requests/auto-backup';
+import type { ArchiveRequest, ArchiveView, ArchivedState } from './requests/archive';
 import type { AnswerDetailFields, AnswerDetailRequest } from './requests/answer-detail';
 import type { AppSettingRequest } from './requests/view-options';
 import type { WorktreeReadRequest } from './requests/worktrees';
@@ -267,27 +268,9 @@ export interface RestoreLeftover { name: string; kind: 'old' | 'staging'; create
 export interface SessionFileCount { sessionId: string; title: string; count: number; lastAt: string }
 export type { FileExport };
 
-/** Diagnostic sections. on marks defaults. The UI dictionary and src/backend/diagnostics.ts provide labels. */
-export type DiagnosticsSection = 'app' | 'engines' | 'storage' | 'failures' | 'errors' | 'settings' | 'workspace' | 'log';
-export const DIAGNOSTICS_SECTIONS: ReadonlyArray<{ id: DiagnosticsSection; on: boolean }> = [
-  { id: 'app', on: true },
-  { id: 'engines', on: true },
-  { id: 'storage', on: true },
-  { id: 'failures', on: true },
-  { id: 'errors', on: true },
-  { id: 'settings', on: true },
-  { id: 'workspace', on: false },
-  // Keep the long log tail last.
-  { id: 'log', on: true },
-];
-
-/** Runtime diagnostic report. Saving by ID writes this exact text. Redactions are counted by category. */
-export interface Diagnostics {
-  id: string;
-  text: string;
-  sections: DiagnosticsSection[];
-  redactions: { secrets: number; emails: number; paths: number };
-}
+import type { Diagnostics, DiagnosticsSection } from './diagnostics-types';
+export type { Diagnostics, DiagnosticsSection } from './diagnostics-types';
+export { DIAGNOSTICS_SECTIONS } from './diagnostics-types';
 
 export type { Activity } from './session-run';
 
@@ -1673,9 +1656,9 @@ export interface Snapshot extends SnapshotDiffFields, TurnDiffFields, AnswerDeta
 
 /**
  * Chat state sent to one pane on reply fragment notifications. Uses the same rules as the chat portion of full state.
- * session is null if the chat disappeared.
+ * session is null if the chat disappeared. archived is present only for archived chats, in full state too.
  */
-export type SessionState = Pick<Snapshot, 'session' | 'olderTurns' | 'directDelegations' | 'usage' | 'sessionLockReason' | 'sessionRelocatable' | 'handoffPlan' | 'steerable' | 'sessionRun' | 'documents'> & TurnDiffFields;
+export type SessionState = Pick<Snapshot, 'session' | 'olderTurns' | 'directDelegations' | 'usage' | 'sessionLockReason' | 'sessionRelocatable' | 'handoffPlan' | 'steerable' | 'sessionRun' | 'documents'> & TurnDiffFields & { archived?: ArchivedState };
 
 /** Host-trusted ID and current startup generation. Clients cannot choose hostId. */
 export interface TrustedHostContext { hostId: string; bootGeneration: number }
@@ -1771,7 +1754,7 @@ export interface EvidenceOpen {
 export type AppRequestResult =
   | FileFavorites
   | SetFileFavoriteResult
-  | TrashView | AutoBackupView
+  | TrashView | AutoBackupView | ArchiveView
   | SettingsSnapshot | SettingsApplyItem[] | TransferExportResult | TransferPreview | TransferApplyResult | TransferSkillCandidate[] | { restored: number } | Snapshot | ResetCreditResult | FolderScopeInfo | RelocatePlan | EnginePathResult | DelegationApplyPreview | DelegationChangeResult | RequestReceiptView | RequestReceiptView[] | PreparedChangeResult | SessionImageItem[] | SubSessionChild[] | ReportToParentResult | LocalHandoffDraft | StagedFile[] | MultiSendResult | ProviderModelsResult | LocalModelScanResult | ImportedFoldersInspection | ImportedFoldersMapResult | ChatFolderProjectsInspection | WorktreeStatus | WorktreePrepResult | BranchResult | WorktreeMergePreview | WorktreeCleanPreview | WorktreeMergeResult | CopyApplyPreview | CopyCleanPreview | CopyChangeResult | RestorePlan | RestoreRunResult | FolderStatus | ProjectSourceList | EvidenceOpen | DocumentView | McpServerConfig | McpImportCandidates | SkillsView | SkillBody | SkillTranslatePlan | SkillTranslateResult | LairCustomSkillsView | SkillOff[] | McpLoginStart | McpCallList | { precheck?: SchedulePrecheck } | ScheduleListResult | ScheduleFinishResult | ScheduleLocalLog | TaskActionRequestResult | BrowserOriginsResult | CommandAllowList | CliOverview | EngineImportSourcesResult | EngineImportListResult | EngineImportOpenResult | MigrateResult | { port: number } | null | { dataUrl: string } | { text: string; blocks: number; missing?: true } | McpMentionableResult | ReplySummaryResult | PaneSetResult | SystemResourcesReply | SystemResourcesCleanupResult | { ok: boolean } | NewChatDefaultSnapshot | RolePolicyReadResult | AutoCompactReadResult | RecoveryReadResult | EngineAutoUpdateState;
 
 export type AppRequest =
@@ -1979,6 +1962,7 @@ export type AppRequest =
   | { kind: 'end-temporary'; sessionId: string; stop?: true }
   | TrashRequest
   | AutoBackupRequest
+  | ArchiveRequest
   | SessionParentRequest
   | MultiSendRequest
   | { kind: 'mark-all-seen' }
@@ -2152,6 +2136,7 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
   request(request: BrowserOriginsRequest): Promise<BrowserOriginsResult>;
   request(request: Extract<CommandAllowRequest, { kind: 'command-allows-list' }>): Promise<CommandAllowList>;
   request<R extends Exclude<TrashRequest, { kind: 'undo-delete-session' }> | AutoBackupRequest>(request: R): Promise<R extends AutoBackupRequest ? AutoBackupView : TrashView>;
+  request(request: ArchiveRequest): Promise<ArchiveView>;
   request(request: Extract<AppRequest, { kind: 'engine-import-sources' }>): Promise<EngineImportSourcesResult>;
   request(request: Extract<AppRequest, { kind: 'engine-import-list' }>): Promise<EngineImportListResult>;
   request(request: Extract<AppRequest, { kind: 'engine-import-open' }>): Promise<EngineImportOpenResult>;

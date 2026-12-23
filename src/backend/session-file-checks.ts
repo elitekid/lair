@@ -13,7 +13,9 @@ import { mapLimit } from './engine-import';
 /** Bound concurrent disk checks (lstat, access, realpath) even for thousands of candidates. */
 const SESSION_FILE_CHECK_CONCURRENCY = 32;
 
-export async function checkSessionFileItems(items: SessionFileItem[], deps: { root: string | undefined | null; forRestart: boolean | undefined; dataDir: string; outsideProject: (path: string) => unknown }): Promise<void> {
+export async function checkSessionFileItems(items: SessionFileItem[], deps: { root: string | undefined | null; forRestart: boolean | undefined; dataDir: string; outsideProject: (path: string) => unknown;
+  /** Where the file is when it is not at its recorded path. */
+  storedAt?: (item: SessionFileItem) => string | undefined }): Promise<void> {
   const root = deps.root;
   // Cache per-path checks only within this call. Each subsequent query checks disk afresh.
   const memo = <T>(cache: Map<string, Promise<T>>, path: string, read: () => Promise<T>): Promise<T> => {
@@ -36,7 +38,8 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
     // For restart confirmation, check only existence for files in this session's history even outside the root (such as /tmp). Preserve open and preview boundaries.
     // External files can also open if regular, outside sensitive locations and free of links. The outside-workspace label is informational.
     const outside = !deps.forRestart && !(item.kind === 'attachment' && item.mode === 'copy') && !(root && (within(root, item.path) || deps.outsideProject(item.path)));
-    const { info, code: failedCode } = await memo(stats, item.path, async () => await parentMissing(item.path) ? { info: null, code: 'ENOENT' } : lstat(item.path).then(found => ({ info: found }), (error: NodeJS.ErrnoException) => ({ info: null, code: error?.code })));
+    const at = deps.storedAt?.(item) ?? item.path;
+    const { info, code: failedCode } = await memo(stats, at, async () => await parentMissing(at) ? { info: null, code: 'ENOENT' } : lstat(at).then(found => ({ info: found }), (error: NodeJS.ErrnoException) => ({ info: null, code: error?.code })));
     const failed = { code: failedCode };
     item.available = Boolean(info?.isFile() && !info.isSymbolicLink());
     // Classify permission failures as denied and absent paths as missing. Leave other errors unclassified for preview to explain on open.
@@ -46,7 +49,7 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
     }
     // Mark unreadable regular files (such as mode 000) unavailable even if lstat succeeds. Include archived copies. Still check sensitive locations below.
     if (item.available) {
-      const code = await memo(reads, item.path, () => access(item.path, fsConstants.R_OK).then(() => undefined, (error: NodeJS.ErrnoException) => error?.code));
+      const code = await memo(reads, at, () => access(at, fsConstants.R_OK).then(() => undefined, (error: NodeJS.ErrnoException) => error?.code));
       if (code === 'EACCES' || code === 'EPERM') { item.available = false; item.problem = 'denied'; }
     }
     if (info) item.modifiedAt = info.mtime.toISOString();

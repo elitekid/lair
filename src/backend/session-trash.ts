@@ -1,10 +1,11 @@
 // Connects the trash with the running app: what leaves memory on deletion, what comes back, and what is cleaned up at the very end.
-import type { Project, Session, SessionFolder, Snapshot } from '../shared/contracts';
+import type { Project, Session, SessionFolder, Snapshot, Turn } from '../shared/contracts';
 import { TRASH_KEEP_DEFAULT, type TrashView } from '../shared/requests/trash';
 import { wire, WireError } from '../shared/i18n/wire';
 import { branchCheckpoints, checkpointsBeforePacking, type BranchCheckpointDeps } from './branch-checkpoints';
 import type { SessionRemovalCleanup } from './session-removal-cleanup';
 import type { AppSettings, SessionStore } from './store';
+import type { TrashRow } from './store-trash';
 import { createTrash } from './trash';
 
 export interface SessionTrashDeps {
@@ -39,9 +40,28 @@ export function createSessionTrash(deps: SessionTrashDeps) {
   const { store, sessions } = deps;
   /** Live conversations and those in the trash. Every cleanup of files must protect both. */
   const protectedSessions = (): Session[] => [...sessions.values(), ...trash.sessions.values()];
+  /** Branch points that were read from packs. A cleanup must not open a pack each time, and needs them while a drive is away. */
+  const packedPoints = new Map<string, Turn>();
   const branches: BranchCheckpointDeps = {
-    sessions: protectedSessions, storedTurn: (id, turnId) => store.storedTurn(id, turnId), readRestoreOp: id => store.readRestoreOp(id),
+    sessions: protectedSessions, readRestoreOp: id => store.readRestoreOp(id),
+    storedTurn(id, turnId) {
+      const key = `${id}/${turnId}`;
+      if (!store.trash.readsPack(id)) { packedPoints.delete(key); return store.storedTurn(id, turnId); }
+      const turn = packedPoints.get(key) ?? store.storedTurn(id, turnId);
+      if (turn) packedPoints.set(key, turn);
+      return turn;
+    },
   };
+  /** A branch made from an archived conversation needs checkpoints its pack was not recorded with. Note them, so they stay known without the pack. */
+  function notePackedPoints(rows: readonly TrashRow[]): void {
+    const sources = new Set(protectedSessions().flatMap(session => session.branch ? [session.branch.fromSessionId] : []));
+    for (const row of rows) {
+      if (!row.location || !sources.has(row.sessionId) || !store.trash.readsPack(row.sessionId)) continue;
+      const known = new Set(row.tables?.checkpoints);
+      const ids = branchCheckpoints({ ...branches, sessions: () => protectedSessions().filter(session => session.id === row.sessionId || session.branch?.fromSessionId === row.sessionId) });
+      if (ids.some(id => !known.has(id))) store.trash.noteCheckpoints(row.sessionId, ids);
+    }
+  }
   const trash = createTrash({
     directory: store.directory, store: store.trash, keepDays: deps.keepDays, busy: deps.busy,
     removeRows: session => store.remove(session.id, [], null, originOf(session)),
@@ -63,7 +83,12 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     removedImports: removedImports as ReadonlySet<string>,
     protectedSessions,
     /** Checkpoints of branches, including what was noted before the rows of a conversation went into a pack. */
-    branchCheckpoints: (): string[] => [...branchCheckpoints(branches), ...store.trash.packed().flatMap(row => row.tables?.checkpoints ?? [])],
+    branchCheckpoints(): string[] {
+      const rows = store.trash.packed();
+      const ids = branchCheckpoints(branches);
+      notePackedPoints(rows);
+      return [...ids, ...rows.flatMap(row => row.tables?.checkpoints ?? [])];
+    },
     /** Conversations in the trash that use this account. */
     accountUsers(id: string): number {
       let count = 0;

@@ -566,6 +566,11 @@
 .sv-page[data-page="data-backup"] .lair-setup-side > input.lair-input { flex: none; width: 280px; max-width: 100%; box-sizing: border-box; }
 .sv-page[data-page="data-backup"] .lair-setup-side:has(> input.lair-input) { flex-wrap: wrap; justify-content: flex-end; }
 .sv-page[data-page="data-backup"] .cv-card > .sp-row:has(> .lair-setup-side > input.lair-input) { align-items: center; }
+/* Put the chosen archive folder and its notice on their own line below the location buttons. */
+.sv-page[data-page="data-backup"] .lair-archive-folder { flex: 1 0 100%; min-width: 0; max-width: 100%; }
+.sv-page[data-page="data-backup"] .lair-archive-folder > .lair-folder-row { margin-top: 0; }
+.sv-page[data-page="data-backup"] .lair-archive-folder > .cv-warn-line { margin: 8px 0 0; }
+.sv-page[data-page="data-backup"] #archive-list > .sp-row { padding-block: 10px; }
 .sv-page[data-page="data-about"] #row-report .lair-setup-side { flex-wrap: wrap; max-width: 100%; }
 /* Place diagnostic labels above checkboxes that wrap within the row. */
 .sv-page[data-page="data-about"] #row-diag-items { gap: 10px; }

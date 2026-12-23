@@ -1,5 +1,7 @@
 import { rmSync } from 'node:fs';
+import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb, type StoreResult } from './store-native';
+import { readDelegationTasks } from './store-native-load';
 
 interface Rows { code: number; value: number; message: string; cells: string[] }
 interface IndexNative {
@@ -46,16 +48,27 @@ function rowsOf(cells: string[], width: number): string[][] {
   return rows;
 }
 
-/** Reads of the records database that fill the index (native/checkpoints/store_index.pruv). */
-export function contentRows(db: SessionDb) {
+/**
+ * Reads of the records database that fill the index (native/checkpoints/store_index.pruv). The turns of an archived conversation come from its
+ * pack, one block at a time, and a pack that cannot be read throws PackUnreadable.
+ */
+export function contentRows(db: SessionDb, packs: PackReader) {
   const native = storeNative<IndexNative>();
   return {
     /** Save number of every stored conversation. It changes with each write to its turns, delegations or summaries, not to its title or read mark. */
     seqs: () => new Map(JSON.parse(checked(native.sxSeqs(db)).cells[0]) as Array<[string, number]>),
     /** Position, id and record of the turns from a position on, up to about this many bytes. */
-    turns: (session: string, from: number, bytes: number) => rowsOf(checked(native.sxTurns(db, session, JSON.stringify([from, bytes]))).cells, 3),
-    /** Id and full instruction of the delegations. */
-    delegations: (session: string) => rowsOf(checked(native.sxDelegations(db, session)).cells, 2),
+    turns: (session: string, from: number, bytes: number) => rowsOf(checked(native.sxTurns(packs.has(session) ? packs.slice(session, from) : db, session,
+      JSON.stringify([from, bytes]))).cells, 3),
+    /** Id and full instruction of the delegations. The last read of a conversation. */
+    delegations: (session: string) => {
+      const rows = rowsOf(checked(native.sxDelegations(db, session)).cells, 2);
+      if (!packs.has(session)) return rows;
+      // Of an archived conversation only the long instructions are in the pack. They follow the preview, as in the query.
+      const tasks = readDelegationTasks(packs.sliceTasks(session), session);
+      packs.sliceDone();
+      return rows.map(([id, text]) => [id, text + (tasks.get(id) ?? '')]);
+    },
   };
 }
 export type ContentRows = ReturnType<typeof contentRows>;

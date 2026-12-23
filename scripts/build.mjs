@@ -127,6 +127,8 @@ await writeThemeTokenCopies();
     'src/shared/requests/project-groups.ts',
     // Remote requests and responses for quick answer summaries.
     'src/shared/requests/reply-summary.ts',
+    // Remote archive requests and the archived mark on session state, and diagnostic report types extracted from contracts.
+    'src/shared/requests/archive.ts', 'src/shared/diagnostics-types.ts',
     // Remote MCP request variants extracted from contracts.
     'src/shared/requests/mcp.ts',
     // Remote worktree requests, including the worktree-list view request.

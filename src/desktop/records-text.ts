@@ -38,6 +38,7 @@ export function backupMessage(result: RecordsBackup): { type: 'info' | 'warning'
         found: result.attachmentCopies - result.attachmentsMissing, total: result.attachmentCopies,
       }),
       t('desktopSystem.records.excluded', { list: result.excluded.map((name, index) => wireLocal(result.excludedI18n?.[index], name)).join(', ') }),
+      ...(result.external?.count ? [t('desktopSystem.records.backupExternal', { count: result.external.count, size: sizeText(result.external.bytes) })] : []),
       t('desktopSystem.records.backupOpenHint'),
     ].join('\n'),
   };

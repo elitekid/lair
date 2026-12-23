@@ -15,6 +15,10 @@ fn sp_table(i: i64) -> str {
   return "session_compactions";
 }
 
+// The pack of an archived conversation holds all six tables, but the rows of these two stay in the database, where head saves can change them.
+// packed_sessions.tables has 'archivedAt' for every such conversation, also while it is in the trash.
+fn sp_stays(tbl: str) -> bool { return tbl == "delegations" || tbl == "session_compactions"; }
+
 fn sp_one(db: SqConn, sql: str, a: str, b: str) -> StoreResult ! fs, alloc {
   let Some(q) = sq_prepare(db,sql) else { return st_db_failure(db,1); };
   let first: bool = sq_bind_text(inout q,1,a);
@@ -314,7 +318,7 @@ fn sp_invalid(reason: str) -> StoreResult ! alloc {
 }
 
 // mode 0 checks the pack alone. Mode 1 also compares the rows in the database, mode 2 the same without the save number,
-// because the head may have been saved after packing.
+// because the head may have been saved after packing. Mode 3 is mode 2 for an archived conversation: the rows that stayed in the database win.
 fn sp_check(pack: SqConn, db: SqConn, id: str, mode: i64) -> StoreResult ! fs, alloc {
   if stopped() { return st_failure(9); }
   let err: i64 = sq_exec(pack,"BEGIN");
@@ -335,7 +339,7 @@ fn sp_check(pack: SqConn, db: SqConn, id: str, mode: i64) -> StoreResult ! fs, a
     if expected.code != 0 || cols.code != 0 || cols.value < 1 { return sp_invalid("table metadata"); }
     let blocks: StoreResult = sp_blocks(pack,id,tbl,inout seq);
     if blocks.code != 0 || blocks.value != expected.value || blocks.message != expected.message { return sp_invalid(tbl); }
-    if mode != 0 {
+    if mode != 0 && !(mode == 3 && sp_stays(tbl)) {
       let scan: StoreResult = sp_scan(db,pack,id,tbl,cols.message,false,0);
       if scan.code != 0 || scan.value != expected.value || scan.message != expected.message { return sp_invalid(tbl); }
     }
@@ -355,7 +359,7 @@ fn sp_compare(pack: SqConn, id: str, path: str, mode: i64) -> StoreResult ! fs, 
 }
 
 pub fn sp_verify_async(flag: Stop, pack_path: str, session_id: str, db_path: str, mode: i64) -> StoreResult ! fs, alloc {
-  if mode < 0 || mode > 2 { return st_failure(25); }
+  if mode < 0 || mode > 3 { return st_failure(25); }
   let Some(pack) = sq_read(pack_path) else { return st_failure(14); };
   let scope: CancelScope = enter_cancel(flag);
   let out: StoreResult = sp_compare(pack,session_id,db_path,mode);
@@ -377,6 +381,7 @@ fn sp_clear(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, al
     let tbl: str = sp_table(i);
     let mut sql: String = sn_add(string_from("DELETE FROM "),tbl);
     sql = sn_add(move sql," WHERE session_id=?1");
+    if sp_stays(tbl) { sql = sn_add(move sql," AND NOT EXISTS(SELECT 1 FROM packed_sessions p WHERE p.session_id=?1 AND p.tables->>'archivedAt' IS NOT NULL)"); }
     let err: i64 = sw_run(db,args,0,1,sql,false,inout out);
     if err != 0 { return err; }
   }
@@ -384,8 +389,8 @@ fn sp_clear(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, al
 }
 
 fn sp_commit_rows(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
-  if len(args) != 7 { return 25; }
-  let mut err: i64 = sw_run(db,args,0,2,"SELECT NULL,EXISTS(SELECT 1 FROM packed_sessions JOIN session_stats USING(session_id) WHERE session_id=?1 AND location IS NULL AND save_seq=?2)",true,inout out);
+  if len(args) != 8 { return 25; }
+  let mut err: i64 = sw_run(db,args,0,8,"SELECT NULL,EXISTS(SELECT 1 FROM packed_sessions JOIN session_stats USING(session_id) WHERE session_id=?1 AND location IS NULL AND save_seq=?2 AND state=?8)",true,inout out);
   if err != 0 || out.decision == 0 { return err; }
   for i in 0..6 {
     let tbl: str = sp_table(i);
@@ -442,12 +447,14 @@ fn sp_read_block(pack: SqConn, seq: i64, inout tbl: String, inout raw: [u8]) -> 
   return st_status(0,n);
 }
 
-fn sp_put(pack: SqConn, db: SqConn, id: str, seq: i64) -> StoreResult ! fs, alloc {
+// With archived set, blocks of the tables whose rows stayed in the database are skipped.
+fn sp_put(pack: SqConn, db: SqConn, id: str, seq: i64, archived: bool) -> StoreResult ! fs, alloc {
   let mut raw: [u8] = alloc(0,0);
   let mut tbl: String = string_new();
   let block: StoreResult = sp_read_block(pack,seq,inout tbl,inout raw);
   if block.code != 0 || block.value == 0 { return move block; }
   if !sp_known(tbl) { return st_failure(11); }
+  if archived && sp_stays(tbl) { return st_status(0,1); }
   let cols: StoreResult = sp_one(pack,"SELECT tables->?1->'columns',1 FROM meta WHERE id=1 AND ?2=''",tbl,"");
   if cols.code != 0 { return move cols; }
   let insert: StoreResult = sp_sql(db,tbl,cols.message,true);
@@ -461,8 +468,10 @@ fn sp_restore_rows(db: SqConn, args: Vec<String>, seq: i64, inout out: Sw_Result
   if len(args) != 2 { return 25; }
   let err: i64 = sp_restore_open(db,args,inout out);
   if err != 0 { return err; }
+  let archived: StoreResult = sp_one(db,"SELECT '',EXISTS(SELECT 1 FROM packed_sessions WHERE session_id=?1 AND tables->>'archivedAt' IS NOT NULL) WHERE ?2=''",vec_get::<String>(args,0),"");
+  if archived.code != 0 { return 11; }
   let Some(pack) = sq_read(vec_get::<String>(args,1)) else { return 14; };
-  let result: StoreResult = sp_put(pack,db,vec_get::<String>(args,0),seq);
+  let result: StoreResult = sp_put(pack,db,vec_get::<String>(args,0),seq,archived.value == 1);
   let closed: bool = sq_close(move pack);
   if !closed || result.code != 0 { return 11; }
   out.decision = result.value;
@@ -543,8 +552,28 @@ pub fn sp_list(inout s: SessionDb) -> Sw_Result ! fs, alloc {
   return sp_statement(inout s,args,0,"SELECT json_object('sessionId',session_id,'state',state,'movedAt',moved_at,'deleteAt',delete_at,'location',location,'sha256',sha256,'bytes',bytes,'tables',json(tables),'cleanupPending',json(iif(cleanup_pending,'true','false'))),0 FROM packed_sessions",true);
 }
 
+// An archived conversation goes to the trash as it is. Its pack is not written again.
 pub fn sp_mark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO NOTHING",false);
+  return sp_statement(inout s,args,3,"INSERT INTO packed_sessions(session_id,state,moved_at,delete_at) SELECT id,'trashed',?2,nullif(?3,'') FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO UPDATE SET state='trashed',moved_at=excluded.moved_at,delete_at=excluded.delete_at WHERE packed_sessions.state='archived'",false);
+}
+
+pub fn sp_mark_archived(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,2,"INSERT INTO packed_sessions(session_id,state,moved_at) SELECT id,'archived',?2 FROM sessions WHERE id=?1 ON CONFLICT(session_id) DO NOTHING",false);
+}
+
+// Only a mark without a pack goes. A conversation deleted meanwhile keeps its place in the trash.
+pub fn sp_unmark_archived(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"DELETE FROM packed_sessions WHERE session_id=?1 AND location IS NULL AND state='archived'",false);
+}
+
+// Take a conversation that was archived before it was deleted back from the trash.
+pub fn sp_archived_again(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,1,"UPDATE packed_sessions SET state='archived',moved_at=tables->>'archivedAt',delete_at=NULL WHERE session_id=?1 AND state='trashed' AND location IS NOT NULL AND tables->>'archivedAt' IS NOT NULL",false);
+}
+
+// Checkpoints that a later branch needs. The second argument is a JSON array.
+pub fn sp_note_checkpoints(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_statement(inout s,args,2,"UPDATE packed_sessions SET tables=json_set(tables,'$.checkpoints',json((SELECT json_group_array(value) FROM (SELECT value FROM json_each(tables,'$.checkpoints') UNION SELECT value FROM json_each(?2))))) WHERE session_id=?1 AND location IS NOT NULL",false);
 }
 
 pub fn sp_unmark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
@@ -559,8 +588,46 @@ pub fn sp_delay_deletion(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! f
   return sp_statement(inout s,args,1,"UPDATE packed_sessions SET delete_at=?1 WHERE state='trashed' AND delete_at<CAST(?1 AS INTEGER)",false);
 }
 
+// Attachments are kept once per root, so only packs in the same root count. The third argument is empty for the data folder.
 pub fn sp_files_used(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_statement(inout s,args,2,"SELECT DISTINCT value,0 FROM json_each(?2) WHERE EXISTS(SELECT 1 FROM packed_files WHERE sha256=value AND session_id<>?1)",true);
+  return sp_statement(inout s,args,3,"SELECT DISTINCT value,0 FROM json_each(?2) WHERE EXISTS(SELECT 1 FROM packed_files f JOIN packed_sessions p ON p.session_id=f.session_id WHERE f.sha256=value AND f.session_id<>?1 AND coalesce(p.tables->>'root','')=?3)",true);
+}
+
+// Scratch tables in memory for reading one archived conversation. Same columns as in the records database, so blocks go in through sp_put
+// and the usual reads work on them. values holds the same rules as in store_open.
+pub fn sp_scratch_open(id: str, values: str) -> SessionDb ! fs, alloc {
+  let Some(db) = sq_create(":memory:") else { return sd_unopened(); };
+  let mut out: StoreResult = st_apply(db,"CREATE TABLE sessions (id TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE turns (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turn_details (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)); CREATE TABLE turns_start (session_id TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, position)) WITHOUT ROWID; CREATE TABLE delegation_texts (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id)); CREATE TABLE delegation_tasks (session_id TEXT NOT NULL, delegation_id TEXT NOT NULL, task TEXT NOT NULL, PRIMARY KEY (session_id, delegation_id))");
+  sn_step(db,inout out,"INSERT INTO sessions(id,record) VALUES (?1,'{}')",id,1,0);
+  if out.code != 0 { return sd_hold(move db,move out,0); }
+  return SessionDb { db: Some::<SqConn>(move db), version: 1, opened: move out, book: rb_open(values), kept: dk_none() };
+}
+
+// Block numbers of a pack with their table and row range: a JSON array of [seq,tbl,first,last].
+pub fn sp_pack_index(path: str, id: str) -> StoreResult ! fs, alloc {
+  let Some(pack) = sq_read(path) else { return st_failure(14); };
+  let out: StoreResult = sp_one(pack,"SELECT (SELECT json_group_array(json_array(seq,tbl,first,last) ORDER BY seq) FROM blocks),1 FROM meta WHERE id=1 AND format=1 AND session_id=?1 AND ?2=''",id,"");
+  return sb_close(move pack,move out);
+}
+
+// Copy one block into the scratch tables. Its hash is checked on the way.
+pub fn sp_scratch_put(inout s: SessionDb, path: str, id: str, seq: i64) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let Some(pack) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = st_apply(db,"BEGIN");
+  if out.code == 0 {
+    out = sp_put(pack,db,id,seq,true);
+    if out.code == 0 && out.value != 1 { out = st_failure(11); }
+    if out.code == 0 { out = st_apply(db,"COMMIT"); }
+    if out.code != 0 { let ignored: i64 = sq_exec(db,"ROLLBACK"); }
+  }
+  return sb_close(move pack,move out);
+}
+
+// Position of the first turn with this id, or -1.
+pub fn sp_scratch_position(inout s: SessionDb, id: str, turn: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return sp_one(db,"SELECT '',coalesce((SELECT min(position) FROM turns WHERE session_id=?1 AND id=?2),-1)",id,turn);
 }
 
 pub fn sp_vacuum(inout s: SessionDb, pages: i64) -> StoreResult ! fs, alloc {

@@ -66,7 +66,7 @@ const BRIDGE = [
 ];
 // List readable top-level fields from backend snapshot(), excluding update markers and deltas. Add new Snapshot fields here.
 const SNAPSHOT_PARTS = [
-  'about', 'answerDetail', 'answerLanguage', 'appActionsEnabled', 'appInstructions', 'approvalConsented', 'attention', 'autoCompact', 'autoCompactTokens',
+  'about', 'answerDetail', 'answerLanguage', 'appActionsEnabled', 'appInstructions', 'approvalConsented', 'archived', 'attention', 'autoCompact', 'autoCompactTokens',
   'budgetUnit', 'claudeUserMcp', 'commonMemoryEdges', 'commonMemoryStamp', 'delegation', 'directDelegations', 'documents', 'draft', 'engine',
   'engineEnabled', 'engineLogins', 'engineUpdates', 'engines', 'firstRun', 'folderRoot', 'folderStatus', 'folders', 'handoffPlan',
   'localProviders', 'mcp', 'newChatDefault', 'notifications', 'olderTurns', 'outputFolderOff', 'outputRoot', 'projectFilters', 'projectGroups',

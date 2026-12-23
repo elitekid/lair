@@ -15,6 +15,7 @@ import { NOTE_CHANNELS } from '../shared/requests/notes';
 import { BOARD_CHANNELS, BOARD_THUMB_CHANNELS } from '../shared/requests/boards';
 import { APP_SETTING_CHANNELS, CAPTURE_APP_CHANNELS, OUTPUT_APP_CHANNELS, RESTORE_LEFTOVER_CHANNELS } from '../shared/requests/app-setting-actions';
 import { HISTORY_CHANNELS } from '../shared/requests/history-actions';
+import type { ArchiveView } from '../shared/requests/archive';
 import { HOST_ADMIN_ACTIONS, type HostAdminKind } from '../shared/host-admin';
 
 /** Request origins and gate refusals. */
@@ -477,6 +478,12 @@ export function createRequestGate(deps: RequestGateDeps) {
     }
     // User-selected output and new worktree locations each require a folder-root pick. Clearing a location with null or an empty string needs none.
     if (candidate?.kind === 'set-save-locations' && [(candidate as { outputRoot?: unknown }).outputRoot, (candidate as { worktreeRoot?: unknown }).worktreeRoot].some(path => typeof path === 'string' && path && !pickedBy(path, 'folder-root'))) {
+      throw new WireError(wire('wireDoor.gate.chooseFolderRoot'));
+    }
+    // set-archive always carries the folder. Require a folder-root pick unless it is the folder already in use.
+    const archiveFolder = candidate?.kind === 'set-archive' ? (candidate as { folder?: unknown }).folder : undefined;
+    if (typeof archiveFolder === 'string' && !pickedBy(archiveFolder, 'folder-root')
+      && (await deps.callBackend({ kind: 'read-archive' }) as ArchiveView).folder !== archiveFolder) {
       throw new WireError(wire('wireDoor.gate.chooseFolderRoot'));
     }
     if (candidate?.kind === 'add-project' && !pickedBy(String(candidate.path), 'project')) {

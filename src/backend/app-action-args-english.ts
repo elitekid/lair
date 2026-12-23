@@ -282,4 +282,7 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '자동 백업을 할지': 'Whether to make automatic backups',
   '1 은 매일, 7 은 매주': '1 is every day, 7 is every week',
   '남길 백업 수. 2·3·5·7·14 가운데 하나': 'Number of backups to keep. One of 2, 3, 5, 7 or 14',
+  '마지막으로 쓴 뒤 보관할 때까지의 날 수(1~3650). null 이면 보관하지 않는다': 'Days without activity before a conversation is archived (1 to 3650). null turns archiving off',
+  '압축해서 보관할지': 'Whether to compress archived conversations',
+  '새로 보관할 대화를 둘 폴더의 절대 경로. null 이면 앱 데이터 폴더': 'Absolute path of the folder for newly archived conversations. null uses the app data folder',
 };

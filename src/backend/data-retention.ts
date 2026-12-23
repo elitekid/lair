@@ -43,6 +43,8 @@ export interface RetentionDeps {
   trashed(): Iterable<Session>;
   /** Pack or delete conversations in the trash. */
   trashTick(): Promise<void>;
+  /** Archive conversations without activity for a long time. False when a backup stopped it before the end. */
+  archiveRun(): Promise<boolean>;
   /** Start an automatic backup when one is due. Does not wait for it. */
   backupTick(): void;
   writeLocks: Set<string>;
@@ -262,6 +264,9 @@ export function createDataRetention(deps: RetentionDeps): DataRetention {
   let current: Promise<unknown> | undefined;
   let periodic: NodeJS.Timeout | undefined;
   let sweeping: Promise<void> | undefined;
+  /** Today's archive pass has not reached its end. A backup that starts with it holds it up, so later sweeps go on with it. */
+  let archiveDue = false;
+  let archiving = false;
   // Keep protecting delegation IDs the loader could not read even after the first sweep.
   const dropped = new Set<string>();
   const sweepNow = async (): Promise<void> => {
@@ -274,6 +279,11 @@ export function createDataRetention(deps: RetentionDeps): DataRetention {
     await sweepPlaces(deps.store.directory, sets.live, sets.roots, sets.known, sets.released,
       { startedAt, busy: deps.closing, writeRunActive: deps.writeRunActive });
   };
+  const archive = async (): Promise<void> => {
+    if (!archiveDue || archiving) return;
+    archiving = true;
+    try { if (await deps.archiveRun()) archiveDue = false; } finally { archiving = false; }
+  };
   const sweep = (): Promise<void> => {
     if (sweeping) return sweeping;
     sweeping = sweepNow().catch(error => logLine('backend', `place sweep failed: ${error}`)).finally(() => {
@@ -281,13 +291,18 @@ export function createDataRetention(deps: RetentionDeps): DataRetention {
       if (deps.closing()) return;
       deps.pruneCheckpoints();
       // Startup recovery waits for this sweep, so packing a large conversation must not hold it up.
-      void deps.trashTick().then(() => { if (!deps.closing()) deps.backupTick(); });
+      void deps.trashTick().then(() => {
+        if (deps.closing()) return;
+        deps.backupTick();
+        return archive();
+      }).catch(error => logLine('backend', `archive pass failed: ${error}`));
     });
     return sweeping;
   };
   const runOnce = (): Promise<RetentionReport> => {
     const report: RetentionReport = { claudeFolders: 0, codexFiles: 0, bytes: 0 };
     if (current || deps.closing()) return Promise.resolve(report);
+    archiveDue = true;
     const run = (async (): Promise<RetentionReport> => {
       const steps: Array<() => void | Promise<void>> = [
         sweep,

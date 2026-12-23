@@ -54,6 +54,12 @@ type OpenedPackage = ReturnType<typeof openPackage>;
 /** Reuse and close an open package to read its header only once. */
 async function apply(store: TransferStore, pkg: OpenedPackage, request: Extract<TransferRequest, { kind: 'transfer-apply' }>, language: string, sessions?: TransferSessionDeps, paneSets?: PaneSetAccess): Promise<TransferApplyResult> {
   try {
+    if (sessions?.restore && (pkg.manifest.kind === 'sessions' || pkg.manifest.kind === 'pane-sets')) {
+      const choices = new Map(request.choices.map(entry => [entry.key, entry.choice]));
+      for (const item of previewPackage(store, pkg.manifest, request.packageId, pkg.size, language, undefined, sessions, paneSets).items) {
+        if (item.itemKind === 'session' && item.existing && (choices.get(item.key) ?? item.defaultChoice) === 'append') await sessions.restore(item.existing.id);
+      }
+    }
     await pkg.stage(); // Stop yielding here. Recompute the preview and finish import synchronously.
     const shown = previewPackage(store, pkg.manifest, request.packageId, pkg.size, language, undefined, sessions, paneSets);
     const preview = request.boardTarget === undefined ? shown : previewPackage(store, pkg.manifest, request.packageId, pkg.size, language, request.boardTarget, sessions, paneSets);
@@ -310,6 +316,9 @@ export function createTransferRequests(store: TransferStore, language: () => str
       return await run();
     } catch (error) {
       if (error instanceof Error && error.message === 'transfer-undo-blocked') throw transferUndoBlockedError(language());
+      // An archived conversation could not be read or brought back. The user can do something about that reason.
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code === 'string' && code.startsWith('archive-')) throw error;
       throw transferError(language());
     }
   }
@@ -365,6 +374,8 @@ export function createTransferRequests(store: TransferStore, language: () => str
       return null;
     }),
     'transfer-undo': request => guard(async () => {
+      const rows = store.transfer.undoRows(safeId(request.undoId)).filter(row => row.local_kind === 'session' || row.local_kind === 'turn');
+      for (const id of new Set(rows.map(row => row.local_id.split('/')[0]))) if (sessions?.session(id)) await sessions.restore?.(id);
       const files = await undoFolderFiles(store, workRoot, request.undoId);
       const rest = undo(store, request.undoId, sessions, paneSets);
       return { restored: rest.restored + files, restoredSets: rest.restoredSets, restoredSessions: rest.restoredSessions, changes: rest.changes };

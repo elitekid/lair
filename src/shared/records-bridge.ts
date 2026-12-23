@@ -19,6 +19,8 @@ export interface RecordsBackup {
   attachmentsMissing: number;
   excluded: string[];
   excludedI18n?: WireText[];
+  /** Archived conversations stored in another folder, not copied into this backup. */
+  external?: { count: number; bytes: number };
 }
 
 export interface RecordsBridge {

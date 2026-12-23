@@ -151,6 +151,8 @@ export const REQUEST_POLICY = {
   'purge-trash': { access: 'change', direct: true, receipt: true, long: true, sentFrom: false },
   'read-auto-backup': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
   'set-auto-backup': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
+  'read-archive': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },
+  'set-archive': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'set-trash-keep': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'session-detach-parent': { access: 'change', direct: true, receipt: true, long: false, sentFrom: false },
   'session-children': { access: 'view', direct: true, receipt: false, long: false, sentFrom: false },

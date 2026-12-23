@@ -35,6 +35,11 @@
         "kind": "improved",
         "ko": "저장이 끝난 답의 임시 기록 파일을 지워 디스크를 덜 쓰고, 오래 쓰지 않은 대화의 내용은 메모리에서 내려 둡니다.",
         "en": "Lair now uses less disk by removing temporary answer files once they are safely saved, and less memory by unloading chats you have not used for a while."
+      },
+      {
+        "kind": "new",
+        "ko": "90일 동안 쓰지 않은 대화를 보관해 디스크를 아낍니다. 목록에는 그대로 있고 새 메시지를 보내면 돌아옵니다. 설정에서 기간과 위치를 바꾸고 대화별 크기를 볼 수 있습니다.",
+        "en": "Chats unused for 90 days are archived to save disk space. They stay in the list and come back on a new message. In settings, change when and where, and see each chat's size."
       }
     ]
   },

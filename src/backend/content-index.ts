@@ -6,6 +6,7 @@ import { UI_LANGUAGES } from '../shared/i18n/core';
 import { foldText } from './fold-text';
 import { searchFields } from './requests/search';
 import { turnFileItems } from './session-file-items';
+import { PackUnreadable } from './pack-reader';
 import { openIndex, type ContentRows, type FileQuery, type IndexDoc, type IndexFileStore } from './store-native-index';
 import { unreadFacts } from './turn-facts';
 
@@ -118,6 +119,8 @@ export function createContentIndex(deps: ContentIndexDeps) {
           return prints.get(key) === print ? [] : [{ key, turn: '', print, text: indexed(task), files: [] }];
         }));
       } catch (error) {
+        // The archive drive is not connected. Keep what the index has and read the conversation on a later pass.
+        if (error instanceof PackUnreadable && error.problem === 'folder-missing') continue;
         console.warn('Lair search index skipped a conversation', error);
         unreadable.set(id, seq);
         continue;

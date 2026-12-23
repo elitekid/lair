@@ -1,8 +1,10 @@
-// Files of the trash: packs and the attachments of packed conversations. Never follows links, never leaves the data folder.
+// Files of the trash and the archive: packs and the attachments of packed conversations. Never follows links, never leaves the data folder
+// and the root of the pack.
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
+import { chmod, copyFile, lstat, open, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { folders, packsFolder, regular, type PackRoot } from './pack-root';
 import { syncDirectory } from './save-commit';
 
 /** An attachment of a packed conversation. `path` is `<attachment id>/<name>`. */
@@ -14,9 +16,8 @@ const PACK = /^([0-9a-f-]{36})\.(\d+)\.pack$/i;
 /** Lies in `packs` after a backup was restored, until the trash has moved its deletion times. */
 export const RESTORED_MARK = '.restored';
 
-export const packsFolder = (directory: string): string => join(directory, 'packs');
-export const chatPacks = (directory: string): string => join(directory, 'packs', 'chats');
-const storedFile = (directory: string, sha: string): string => join(directory, 'packs', 'files', sha.slice(0, 2), sha);
+export const chatPacks = (root: PackRoot): string => join(root.path, 'chats');
+const storedFile = (root: PackRoot, sha: string): string => join(root.path, 'files', sha.slice(0, 2), sha);
 const originals = (directory: string, id: string): string => join(directory, 'attachments', id);
 
 export async function hashOf(path: string): Promise<string> {
@@ -24,26 +25,6 @@ export async function hashOf(path: string): Promise<string> {
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   for await (const chunk of file.createReadStream()) hash.update(chunk as Buffer);
   return hash.digest('hex');
-}
-
-/** The regular file at this path, or undefined when it is missing. A link or another kind of entry throws. */
-async function regular(path: string) {
-  const info = await lstat(path).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; });
-  if (info && !info.isFile()) throw new Error(`not a regular file: ${path}`);
-  return info;
-}
-
-/** Create the folders below the data folder and refuse a link in their place. */
-async function folders(directory: string, ...parts: string[]): Promise<string> {
-  let path = directory;
-  for (const part of parts) {
-    const parent = path;
-    path = join(path, part);
-    const made = await mkdir(path, { mode: 0o700 }).then(() => true, error => { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; });
-    if (!(await lstat(path)).isDirectory()) throw new Error(`not a folder: ${path}`);
-    if (made) await syncDirectory(parent);
-  }
-  return path;
 }
 
 export async function syncFile(path: string): Promise<void> {
@@ -70,24 +51,24 @@ function attachmentParts(path: string): [string, string] {
   return parts as [string, string];
 }
 
-export async function preparePacks(directory: string): Promise<string> { return folders(directory, 'packs', 'chats'); }
+export async function preparePacks(root: PackRoot): Promise<string> { return folders(root.base, ...root.parts, 'chats'); }
 
-/** Copy every attachment into the shared store and return the list. Links and unexpected entries stay where they are. */
-export async function packAttachments(directory: string, id: string, signal: AbortSignal): Promise<PackedFile[]> {
-  const root = originals(directory, id);
-  const info = await lstat(root).catch(() => undefined);
+/** Copy every attachment into the shared store of this root and return the list. Links and unexpected entries stay where they are. */
+export async function packAttachments(directory: string, root: PackRoot, id: string, signal: AbortSignal): Promise<PackedFile[]> {
+  const from = originals(directory, id);
+  const info = await lstat(from).catch(() => undefined);
   if (!info?.isDirectory()) return [];
   const files: PackedFile[] = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
+  for (const entry of await readdir(from, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    for (const item of await readdir(join(root, entry.name), { withFileTypes: true })) {
+    for (const item of await readdir(join(from, entry.name), { withFileTypes: true })) {
       signal.throwIfAborted();
       if (!item.isFile()) continue;
-      const source = join(root, entry.name, item.name);
+      const source = join(from, entry.name, item.name);
       const sha256 = await hashOf(source);
-      const target = storedFile(directory, sha256);
+      const target = storedFile(root, sha256);
       if (!await regular(target) || await hashOf(target) !== sha256) {
-        await folders(directory, 'packs', 'files', sha256.slice(0, 2));
+        await folders(root.base, ...root.parts, 'files', sha256.slice(0, 2));
         await place(source, target, sha256);
       }
       files.push({ path: `${entry.name}/${item.name}`, sha256, bytes: (await lstat(target)).size });
@@ -120,21 +101,21 @@ export async function removeOriginals(directory: string, id: string, files: read
 }
 
 /** Put the attachments back. An original that is already there with the same content is left alone. */
-export async function restoreAttachments(directory: string, id: string, files: readonly PackedFile[]): Promise<void> {
+export async function restoreAttachments(directory: string, root: PackRoot, id: string, files: readonly PackedFile[]): Promise<void> {
   for (const file of files) {
     const [folder, name] = attachmentParts(file.path);
     const path = join(originals(directory, id), folder, name);
     if (await regular(path) && await hashOf(path) === file.sha256) continue;
     await folders(directory, 'attachments', id, folder);
-    await place(storedFile(directory, file.sha256), path, file.sha256);
+    await place(storedFile(root, file.sha256), path, file.sha256);
   }
 }
 
 /** Replace a damaged file with a good copy that was found elsewhere. */
-export async function repair(directory: string, location: string, source: string, sha: string): Promise<void> {
+export async function repair(root: PackRoot, location: string, source: string, sha: string): Promise<void> {
   const parts = location.split('/');
-  await folders(directory, 'packs', ...parts.slice(0, -1));
-  await place(source, join(packsFolder(directory), ...parts), sha);
+  await folders(root.base, ...root.parts, ...parts.slice(0, -1));
+  await place(source, join(root.path, ...parts), sha);
 }
 
 export async function wasRestored(directory: string): Promise<boolean> { return !!await regular(join(packsFolder(directory), RESTORED_MARK)); }
@@ -142,8 +123,8 @@ export async function clearRestored(directory: string): Promise<void> { await rm
 
 export const fileLocation = (sha: string): string => `files/${sha.slice(0, 2)}/${sha}`;
 
-export async function removeStored(directory: string, shas: Iterable<string>): Promise<void> {
-  for (const sha of shas) if (SHA.test(sha)) await rm(storedFile(directory, sha), { force: true });
+export async function removeStored(root: PackRoot, shas: Iterable<string>): Promise<void> {
+  for (const sha of shas) if (SHA.test(sha)) await rm(storedFile(root, sha), { force: true });
 }
 
 /** Delete every attachment of a conversation that is gone for good. */
@@ -155,18 +136,18 @@ export async function removeAttachments(directory: string, id: string): Promise<
  * Delete leftovers of interrupted work. `keepPack` decides about each pack, `usedFile` about each stored attachment.
  * Unknown names stay.
  */
-export async function sweepPacks(directory: string, keepPack: (id: string, name: string) => boolean, usedFile: (sha: string) => boolean): Promise<void> {
+export async function sweepPacks(root: PackRoot, keepPack: (id: string, name: string) => boolean, usedFile: (sha: string) => boolean): Promise<void> {
   const entries = async (path: string) => {
     if (!(await lstat(path).catch(() => undefined))?.isDirectory()) return [];
     return readdir(path, { withFileTypes: true });
   };
-  const chats = chatPacks(directory);
+  const chats = chatPacks(root);
   for (const entry of await entries(chats)) {
     if (!entry.isFile()) continue;
     const id = PACK.exec(entry.name)?.[1];
     if (/\.part(-journal|-wal|-shm)?$/.test(entry.name) || (id && !keepPack(id.toLowerCase(), entry.name))) await rm(join(chats, entry.name), { force: true });
   }
-  const files = join(packsFolder(directory), 'files');
+  const files = join(root.path, 'files');
   for (const folder of await entries(files)) {
     if (!folder.isDirectory()) continue;
     for (const entry of await entries(join(files, folder.name))) {

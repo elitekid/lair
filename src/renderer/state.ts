@@ -29,6 +29,7 @@ import { t as panesText } from '../shared/i18n/panes.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import type { BudgetSize } from '../shared/request-budget.js';
+import type { ArchiveProblem } from '../shared/requests/archive.js';
 import { ATTACHMENTS_PER_REQUEST, type SessionRun, type SessionRunBlock } from '../shared/session-run.js';
 import { hostScoped } from './storage-scope.js';
 import { withoutReloadPreserved } from './reload-intent.js';
@@ -168,6 +169,8 @@ export interface Pane extends PaneDisplay {
   anchorLoading: { ids: string[]; ticket: number; veil?: boolean } | null;
   /** Conversation load failure reason, or null if loading has not failed. */
   loadFailed: string | null;
+  /** Why this archived conversation cannot be read. Absent otherwise. */
+  archiveProblem?: ArchiveProblem;
   /** Total usage for this conversation reported in received state. */
   usage: SessionUsage | null;
   /** Document read status by attachment ID from Snapshot.documents. Transient display state. */
@@ -747,7 +750,7 @@ function resetWindow(pane: Pane) {
   pane.stamp = undefined;
   pane.turnLimit = TURN_WINDOW; pane.turnNodes.clear(); pane.rowNodes.clear(); pane.olderTurnIds = []; pane.usage = null;
   // Also clear load failures and window expansion indicators on conversation switch or transition to a new chat or terminal pane.
-  pane.turnsWait = 0; pane.loadFailed = null;
+  pane.turnsWait = 0; pane.loadFailed = null; pane.archiveProblem = undefined;
   closeAnchor(pane);
 }
 
@@ -1464,6 +1467,7 @@ function unpackOlderIds(value: SessionState) {
 function applySession(pane: Pane, session: Session, value: SessionState) {
   pane.session = session;
   pane.loadFailed = null; // Receiving conversation state clears the load failure overlay.
+  pane.archiveProblem = value.archived?.problem;
   pane.lockReason = value.sessionLockReason || '';
   pane.relocatable = Boolean(value.sessionRelocatable);
   pane.handoffPlan = value.handoffPlan ?? null;

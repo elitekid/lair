@@ -442,29 +442,33 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
       const request = envelope.request ?? {};
       const answer = (value: unknown) => next.postMessage({ id: envelope.id, value });
       const fail = (error: unknown) => next.postMessage({ id: envelope.id, error: error instanceof Error ? error.message : String(error), ...errorCode(error) });
-      try {
-        const kind = typeof request.kind === 'string' && doorReads.has(request.kind) ? request.kind : '';
-        // Mobile search is expensive. Yield between steps within its budget and answer other reads immediately.
-        if (kind === 'search-sessions') { service.search.searchSessionsSliced(request.query, request.budgetMs).then(answer, fail); return; }
-        if (kind === 'find-in-session') { service.search.findInSessionSliced(request.sessionId, request.query, request.budgetMs).then(answer, fail); return; }
-        // This channel is always remote. Treat temporary IDs as missing. The service filters remote-rows, remote-open, remote-meta and remote-find-requests.
-        if (['session-turns', 'read-handoff', 'read-compaction', 'read-delegation', 'read-delivery', 'attention-pending'].includes(kind)
-          && typeof request.sessionId === 'string' && store.isTemporary(request.sessionId)) throw new WireError(wire('wireRequests.comments.sessionNotFound'), '대화를 찾을 수 없어.');
-        const value = kind === 'remote-rows' ? service.remoteRows(request.sessionIds)
-          : kind === 'remote-open' ? service.remoteOpen(request.sessionId, request.turnLimit, request.recordScope === 'view' ? 'view' : undefined)
-          : kind === 'remote-meta' ? service.remoteMeta()
-          : kind === 'remote-find-requests' ? service.remoteFindRequests(request.items)
-          : kind === 'session-turns' ? service.sessionTurns(request.sessionId, request.turnIds, request.withRecords === true)
-          : kind === 'read-handoff' ? service.readHandoff(request.sessionId, request.turnId)
-          : kind === 'read-compaction' ? service.readCompaction(request.sessionId, request.compactionId)
-          : kind === 'read-delegation' ? service.readDelegation(request.sessionId, request.delegationId, true)
-          : kind === 'read-delivery' ? service.readTurnText(request.sessionId, request.turnId, 'delivery')
-          : kind === 'attention-pending' ? service.attentionPending(request.sessionId, request.query)
-          : (() => { throw new WireError(wire('wireRequests.runtime.doorRequestUnsupported'), '원격 문 통로에서 받지 않는 부탁이야.'); })();
-        answer(value);
-      } catch (error) {
-        fail(error);
-      }
+      const serve = () => {
+        try {
+          const kind = typeof request.kind === 'string' && doorReads.has(request.kind) ? request.kind : '';
+          // Mobile search is expensive. Yield between steps within its budget and answer other reads immediately.
+          if (kind === 'search-sessions') { service.search.searchSessionsSliced(request.query, request.budgetMs).then(answer, fail); return; }
+          if (kind === 'find-in-session') { service.search.findInSessionSliced(request.sessionId, request.query, request.budgetMs).then(answer, fail); return; }
+          // This channel is always remote. Treat temporary IDs as missing. The service filters remote-rows, remote-open, remote-meta and remote-find-requests.
+          if (['session-turns', 'read-handoff', 'read-compaction', 'read-delegation', 'read-delivery', 'attention-pending'].includes(kind)
+            && typeof request.sessionId === 'string' && store.isTemporary(request.sessionId)) throw new WireError(wire('wireRequests.comments.sessionNotFound'), '대화를 찾을 수 없어.');
+          const value = kind === 'remote-rows' ? service.remoteRows(request.sessionIds)
+            : kind === 'remote-open' ? service.remoteOpen(request.sessionId, request.turnLimit, request.recordScope === 'view' ? 'view' : undefined)
+            : kind === 'remote-meta' ? service.remoteMeta()
+            : kind === 'remote-find-requests' ? service.remoteFindRequests(request.items)
+            : kind === 'session-turns' ? service.sessionTurns(request.sessionId, request.turnIds, request.withRecords === true)
+            : kind === 'read-handoff' ? service.readHandoff(request.sessionId, request.turnId)
+            : kind === 'read-compaction' ? service.readCompaction(request.sessionId, request.compactionId)
+            : kind === 'read-delegation' ? service.readDelegation(request.sessionId, request.delegationId, true)
+            : kind === 'read-delivery' ? service.readTurnText(request.sessionId, request.turnId, 'delivery')
+            : kind === 'attention-pending' ? service.attentionPending(request.sessionId, request.query)
+            : (() => { throw new WireError(wire('wireRequests.runtime.doorRequestUnsupported'), '원격 문 통로에서 받지 않는 부탁이야.'); })();
+          answer(value);
+        } catch (error) {
+          fail(error);
+        }
+      };
+      const opening = service.archive.beforeRead(request);
+      if (opening) opening.then(serve, fail); else serve();
     });
     next.onClose(() => { if (doorPort === next) doorPort = null; });
     next.start();
@@ -543,6 +547,9 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
           // read-version-bytes is absent from the gateway allowlist. Remote devices can only use the main process remote:version-copy endpoint.
           // versionBytes applies identical scope checks regardless of origin.
           if (envelope.remote === true && typeof envelope.request?.kind === 'string' && (envelope.request.kind.startsWith('maintenance-') || envelope.request.kind === 'ops-summary' || envelope.request.kind === 'stage-files')) throw new WireError(wire('wireRequests.service.notAllowedRequest'), '허용되지 않은 요청이야.');
+          // The one place where reads of an archived conversation wait for its pack. Undefined for every other conversation.
+          const opening = service.archive.beforeRead(envelope.request);
+          if (opening) await opening;
           const appActionAttach = envelope.appAction === true && envelope.remote !== true;
           // Mark AI attachment origins as ai even for remote calls. Exclude remote calls only from lean responses.
           const aiOrigin = <T>(run: () => Promise<T>): Promise<T> => (envelope.appAction === true ? aiCallScope.run(true, run) : run());

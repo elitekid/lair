@@ -12,7 +12,8 @@ import type { DelegationMemory, DelegationSettled } from './store-delegations';
 import type { CompactionMemory } from './store-compactions';
 import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
-import { listPacked } from './store-native-pack';
+import { PackUnreadable, type PackReader } from './pack-reader';
+import { listPacked, scratchPosition } from './store-native-pack';
 
 interface Status { code: number; value: number; message: string }
 interface Rows extends Status { cells: string[] }
@@ -22,6 +23,7 @@ interface Native {
   slHeads(db: SessionDb): Rows;
   slHead(db: SessionDb, a: string): Rows;
   slStats(db: SessionDb, a: string): Rows;
+  stSizes(db: SessionDb): Rows;
   slStartup(db: SessionDb, a: string, retained: number): Boot;
   slDelegations(db: SessionDb, a: string, refs: string, review: boolean): Rows;
   slCompactions(db: SessionDb, a: string): Rows;
@@ -111,6 +113,18 @@ export function storedTurn(db: SessionDb, sessionId: string, turnId: string): Tu
   return { ...turn, ...rest, ...(turn.delivery && delivery ? { delivery: { ...turn.delivery, ...delivery } } : {}) };
 }
 
+/** The database that holds this turn in full now: the records database or the tables of a pack. Undefined when the pack cannot be read. */
+export function turnSource(db: SessionDb, packs: PackReader, sessionId: string, turnId: string): SessionDb | undefined {
+  if (!packs.has(sessionId)) return db;
+  try {
+    const position = scratchPosition(packs.turns(sessionId), sessionId, turnId);
+    return packs.details(sessionId, position < 0 ? [] : [position]);
+  } catch (error) {
+    if (error instanceof PackUnreadable) return undefined;
+    throw error;
+  }
+}
+
 /** The turn SQLite holds in full, or undefined when it is absent or can still take an archived result. */
 export function finishedTurn(db: SessionDb, sessionId: string, turnId: string): Turn | undefined {
   const turn = storedTurn(db, sessionId, turnId);
@@ -124,6 +138,8 @@ const OUTCOME_OPEN: ReadonlySet<Turn['status']> = new Set(['running', 'waiting-a
 type Missing = string[];
 export interface IndexState { indexTimer?: NodeJS.Timeout }
 export interface DetailState {
+  /** Archived conversations, whose turns and texts are read from their packs. */
+  packs: PackReader;
   written: Map<string, string[]>;
   viewDetails: Map<DeferredDetail, { reply: string; activity?: Turn['activity']; approvals?: Turn['approvals']; chars: number }>;
   viewChars: number;
@@ -131,7 +147,8 @@ export interface DetailState {
 
 export interface LoadState extends IndexState {
   outcomeDirectory: string;
-  /** Conversations in the trash. A packed one has its head and guard only. */
+  packs: PackReader;
+  /** Conversations in the trash. A packed one has its head and guard only, unless it was archived before: that one reads its turns from the pack. */
   trash: Map<string, Session>;
   /** Conversations that must take no late write. */
   removed: Set<string>;
@@ -248,22 +265,37 @@ function readTurnRows(db: SessionDb, id: string, missing: Missing, retained: num
 
 function attachTurnRows(db: SessionDb, state: LoadState, session: Pick<Session, 'id' | 'turns'>, stored: StoredTurns): void {
   for (const item of stored.meta) if (item.marks & MARKED) markDeferred(session.turns[item.position], session.id, item.id!, item.position);
-  deferReplies(db, session, stored.lazy);
+  deferReplies(db, session, stored.lazy, state.packs);
   state.written.set(session.id, stored.prints);
 }
 
-/** Read the turns of a conversation that startup left in the database. Nothing in it was running. */
+/** The database that holds the turns of this conversation now. It changes while they are in memory when the conversation is archived or comes back. */
+const turnsDb = (db: SessionDb, packs: PackReader | undefined, id: string): SessionDb => packs?.has(id) ? packs.turns(id) : db;
+
+/** Read the turns of a conversation that startup left in the database, or that are in a pack. Nothing in it was running. */
 function readLater(db: SessionDb, state: LoadState, id: string): Turn[] {
   const missing: Missing = [];
-  const stored = readTurnRows(db, id, missing, 0);
+  const archived = state.packs.has(id);
+  const stored = readTurnRows(turnsDb(db, state.packs, id), id, missing, 0);
   const session = { id, turns: stored.turns };
   attachTurnRows(db, state, session, stored);
   if (!stored.calm) applyTurnPatches(session.turns, recoveryOf(db, { turns: session.turns }, {}).turns);
   // Startup clears a stored save error from the turns it reads. These turns were left unread then.
   for (const turn of session.turns) if (turn.persistenceError) delete turn.persistenceError;
   reserveResolvedAt(session.turns);
-  if (missing.length && !state.indexTimer) scheduleTurnIndex(db, missing, turnDataVersion(db), state);
+  // The startup index is for rows of the database. An archived conversation has none.
+  if (missing.length && !archived && !state.indexTimer) scheduleTurnIndex(db, missing, turnDataVersion(db), state);
   return session.turns;
+}
+
+/** Undefined when the turns are in a pack that cannot be read now. The reader keeps the reason. */
+function readUnread(db: SessionDb, state: LoadState, id: string): Turn[] | undefined {
+  try { return readLater(db, state, id); }
+  catch (error) {
+    if (!state.packs.has(id)) throw error;
+    state.packs.failed(id, error);
+    return undefined;
+  }
 }
 
 interface StoredFacts { facts: TurnFacts; delegations: number }
@@ -282,14 +314,32 @@ function storedFacts(db: SessionDb, id = ''): Map<string, StoredFacts> {
   return found;
 }
 
+/** Bytes of every stored conversation: its rows and the attachments copied for it. Reads the stored totals only. */
+export function sessionSizes(db: SessionDb): Map<string, number> {
+  return new Map(decoded<Array<[string, number]>>(storeNative<Native>().stSizes(db)));
+}
+
 /** The delegation list drops old rows only above this count, and needs the turns to choose them. */
 const DELEGATIONS_KEPT = 50;
+
+/** Whether startup can load this conversation without its turns. Only such a conversation can be archived. */
+export function loadsWithoutTurns(db: SessionDb, id: string): boolean {
+  const stat = storedFacts(db, id).get(id);
+  return !!stat && stat.facts.count > 0 && !stat.facts.open && stat.delegations <= DELEGATIONS_KEPT;
+}
+
+/** Let the next access read the turns, whatever this object holds as its turns now. */
+export function leaveUnread(db: SessionDb, state: LoadState, session: Session): void {
+  const { id } = session;
+  const stat = storedFacts(db, id).get(id);
+  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id));
+}
 
 /** Fingerprints of released turns that something still holds. */
 const releasedPrints = new WeakMap<Turn, string>();
 
 /**
- * Leave the turns of a loaded conversation in the database again. The caller has checked that they equal the stored rows.
+ * Leave the turns of a loaded conversation in the database, or in its pack, again. The caller has checked that they equal the stored rows.
  * Code may still hold the array or a turn, so the next read hands back whatever is still alive instead of a second copy.
  */
 export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Session): boolean {
@@ -300,7 +350,8 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
   const list = new WeakRef(turns);
   const held = turns.map((turn, i) => { releasedPrints.set(turn, prints[i]); return new WeakRef(turn); });
   leaveTurnsUnread(session, stat.facts, () => {
-    const fresh = readLater(db, state, id);
+    const fresh = readUnread(db, state, id);
+    if (!fresh) return undefined;
     const current = state.written.get(id)!;
     held.forEach((ref, i) => {
       const turn = ref.deref();
@@ -311,11 +362,12 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
     return list.deref() ?? fresh;
   });
   state.written.delete(id);
+  state.packs.release(id);
   return true;
 }
 
 /**
- * Load every conversation. Those in the trash go to `state.trash` instead of the result.
+ * Load every conversation. Those in the trash go to `state.trash` instead of the result. Archived ones are loaded with their turns unread.
  * With `only`, load that one conversation again after its rows came back from a pack.
  */
 export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, only?: string): Map<string, Session> {
@@ -331,7 +383,9 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
   const version = turnDataVersion(db);
   const missing: Missing = [];
   let retained = 0;
-  const trashed = new Map(only ? [] : listPacked(db).map(row => [row.sessionId, row] as const));
+  const rows = only ? [] : listPacked(db);
+  for (const row of rows) state.packs.put(row);
+  const trashed = new Map(rows.filter(row => row.state === 'trashed').map(row => [row.sessionId, row] as const));
   const files = readdirSync(state.outcomeDirectory);
   const archived = new Set(files.map(name => name.slice(0, SESSION_ID_LENGTH)));
   // Keep only IDs in the full list. Release raw text and comparison arrays after reading each conversation.
@@ -345,7 +399,8 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       const { head: value } = JSON.parse(record) as { head: Record<string, unknown> };
       const { rolePolicy, rolePolicyState, rolePolicyRaw, ...fields } = value;
       const packed = trashed.get(id);
-      if (packed?.location) {
+      const inPack = state.packs.has(id);
+      if (packed?.location && !inPack) {
         // The rows are in the pack. Reading or recovering this conversation here would look like an empty one.
         state.trash.set(id, { ...fields, ...state.readScopedRolePolicyFields({ id, rolePolicy }), turns: [], delegations: packed.tables?.guard } as unknown as Session);
         state.removed.add(id);
@@ -355,8 +410,9 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       if ((packed || only) && fields.folderId !== undefined && !folders.has(fields.folderId as string)) delete fields.folderId;
       const compacted = head.compacted ? grouped(native.slCompactions(db, id), state) : NO_ROWS;
       const stat = stats.get(id);
-      const later = !!stat && !stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
-        && !(fields.queue as unknown[] | undefined)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running');
+      // An archived conversation had nothing open, and its turns are not in the database.
+      const later = !!stat && (inPack || (!stat.facts.open && stat.delegations <= DELEGATIONS_KEPT && !head.review && !archived.has(id)
+        && !(fields.queue as unknown[] | undefined)?.length && !(compacted.records as Partial<Session>).compactions?.some(item => item.status === 'running')));
       const measured = missing.length;
       const stored = later ? NO_TURNS : readTurnRows(db, id, missing, retained);
       for (let i = measured + 3; i < missing.length; i += 4) retained += missing[i].length;
@@ -368,7 +424,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
       Object.assign(session, delegated.records, compacted.records);
       if (delegated.order.length) state.delegations.set(id, { prints: delegated.prints, maxSeq: delegated.maxSeq });
       if (compacted.order.length) state.compactions.set(id, { prints: compacted.prints, order: compacted.order, maxSeq: compacted.maxSeq });
-      if (head.review) {
+      if (head.review && !inPack) {
         const review = decoded<{ restore: [number, string][]; keep: number[] }>(native.slBootReviews(db, JSON.stringify({
           queue: session.queue?.map((entry, index) => ({
             keys: head.keys[index], text: entry.text, state: entry.state, delivery: entry.delivery,
@@ -406,7 +462,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
         if (boot.compare) partial.add(id);
       }
-      if (later) leaveTurnsUnread(session, stat.facts, () => readLater(db, state, id));
+      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id));
       else attachTurnRows(db, state, session, stored);
       sessions.set(id, session);
     }
@@ -529,8 +585,8 @@ interface Recovery {
   turns: { at: number; approvals: Patches; steers: Patches; split: number; patch: Partial<Turn> }[];
 }
 
-/** Pending list for one conversation with deferred replies. Positions reflect startup or cloning. */
-interface ReplyGroup { db: SessionDb; sessionId: string; last: number; waiting: Map<number, Turn>; replies: Map<number, KeptReply> }
+/** Pending list for one conversation with deferred replies. Positions reflect startup or cloning. `source` is where the turns are at the time of the read. */
+interface ReplyGroup { db: SessionDb; source(): SessionDb; sessionId: string; last: number; waiting: Map<number, Turn>; replies: Map<number, KeptReply> }
 /** A reply that was read. It points at its own list only, so keeping it recent does not keep the turns. */
 interface KeptReply { text: string; position: number; list: Map<number, KeptReply> }
 interface RecentReplies { kept: Set<KeptReply>; chars: number }
@@ -562,7 +618,8 @@ const REPLY_ACCESSOR: PropertyDescriptor & ThisType<Turn> = {
   enumerable: true, configurable: true,
   get() {
     const mark = deferredOf(this)!;
-    const { db, sessionId, last, waiting, replies } = replyGroup(mark)!;
+    const group = replyGroup(mark)!;
+    const { db, sessionId, last, waiting, replies } = group;
     const { position } = mark;
     // Read-only replies still match the source. Exclude them from comparisons during subsequent full saves too.
     const read = replies.get(position);
@@ -572,7 +629,7 @@ const REPLY_ACCESSOR: PropertyDescriptor & ThisType<Turn> = {
       return read.text;
     }
     // Avoid fetching earlier bodies for each conversation when a remote list reads only the last reply.
-    const rows = checked(storeNative<Native>().slLazy(db, sessionId, JSON.stringify({ last, size: TURN_WINDOW, position })));
+    const rows = checked(storeNative<Native>().slLazy(group.source(), sessionId,JSON.stringify({ last, size: TURN_WINDOW, position })));
     const added: KeptReply[] = [];
     for (const cell of rows.cells) {
       const [at, id, reply] = JSON.parse(cell) as [number, string, string | null];
@@ -606,8 +663,9 @@ function replyGroup(mark: DeferredDetail): ReplyGroup | undefined {
 }
 
 /** Load marked replies on first access. Replace affected turns with fresh objects in the same key order. */
-export function deferReplies(db: SessionDb, session: Pick<Session, 'id' | 'turns'>, deferred: Set<number>): void {
-  const group: ReplyGroup = { db, sessionId: session.id, last: session.turns.length - 1, waiting: new Map(), replies: new Map() };
+export function deferReplies(db: SessionDb, session: Pick<Session, 'id' | 'turns'>, deferred: Set<number>, packs?: PackReader): void {
+  const { id } = session;
+  const group: ReplyGroup = { db, source: () => turnsDb(db, packs, id), sessionId: id, last: session.turns.length - 1, waiting: new Map(), replies: new Map() };
   for (const position of deferred) {
     const source = session.turns[position] as unknown as Record<string, unknown>;
     const turn: Record<string, unknown> = {};
@@ -638,10 +696,25 @@ const FILL_CHARS = 8 * 1024 * 1024;
 // Preserve database order. JavaScript manages only the lifetime of source objects and lazy accessors.
 // One native call per batch handles lookup, format validation and merging. On format errors populate preceding turns before throwing.
 export function fillTurnDetails(db: SessionDb, state: DetailState, turns: readonly Turn[], session?: Session): void {
+  const live: Turn[] = [];
+  const packed = new Map<string, Turn[]>();
+  // A branch can carry marks of the conversation it was copied from, so the mark decides where the details are.
+  for (const turn of turns) {
+    const mark = deferredOf(turn);
+    if (!mark) continue;
+    if (!state.packs.has(mark.sessionId)) live.push(turn);
+    else if (packed.has(mark.sessionId)) packed.get(mark.sessionId)!.push(turn);
+    else packed.set(mark.sessionId, [turn]);
+  }
+  if (live.length) fillFrom(db, state, live, session);
+  for (const [id, part] of packed) fillFrom(state.packs.details(id, part.map(turn => deferredOf(turn)!.position)), state, part, session);
+}
+
+function fillFrom(db: SessionDb, state: DetailState, turns: readonly Turn[], session?: Session): void {
   let batch: Turn[] = [];
   let bodies: string[] = [];
   let chars = 0;
-  for (const turn of turns.filter(item => deferredOf(item))) {
+  for (const turn of turns) {
     const { turn: body, lazy } = memory(turn);
     const text = JSON.stringify({ body, lazy });
     if (batch.length && chars + text.length > FILL_CHARS) {
@@ -678,12 +751,15 @@ function fillBatch(db: SessionDb, state: DetailState, marked: readonly Turn[], b
 }
 
 export function rangeCopies(db: SessionDb, state: DetailState, turns: readonly Turn[], first: DeferredDetail): Turn[] | undefined {
-  return rangeRows(db, turns, first)?.copies;
+  return rangeRows(db, state, turns, first)?.copies;
 }
 
 // Send only JSON.stringify-visible key names and four merge values for in-memory turns. Fill other values here using placeholders in the merged result.
 // Per-turn slots contain [merged result, view cache size (-1 uses slCache), placeholder keys].
-function rangeRows(db: SessionDb, turns: readonly Turn[], first: DeferredDetail & { session?: string }): { copies: Turn[]; chars: number[] } | undefined {
+function rangeRows(db: SessionDb, state: DetailState, turns: readonly Turn[], first: DeferredDetail & { session?: string }): { copies: Turn[]; chars: number[] } | undefined {
+  // The range is refused unless every mark belongs to the conversation of the first one.
+  const source = !state.packs.has(first.sessionId) ? db
+    : state.packs.details(first.sessionId, turns.flatMap(turn => { const mark = deferredOf(turn); return mark?.sessionId === first.sessionId ? mark.position : []; }));
   const marks = turns.map(turn => {
     const mark = deferredOf(turn);
     if (!mark) return { id: turn.id };
@@ -692,7 +768,7 @@ function rangeRows(db: SessionDb, turns: readonly Turn[], first: DeferredDetail 
     const keys = Object.keys(full).filter(key => full[key as keyof Turn] !== undefined);
     return { id: turn.id, mark, keys, body: { reply, activity, approvals, delivery }, lazy, had: !!turn.delivery };
   });
-  const { cells } = checked(storeNative<Native>().slViewRange(db, JSON.stringify(marks), JSON.stringify(first)));
+  const { cells } = checked(storeNative<Native>().slViewRange(source, JSON.stringify(marks), JSON.stringify(first)));
   if (!cells.length) return;
   const copies: Turn[] = [];
   const chars: number[] = [];
@@ -740,6 +816,19 @@ export function dropViewDetails(state: DetailState, sessionId: string): void {
   }
 }
 
+/** A turn as far as memory holds it, for showing only. */
+function bareCopy(turn: Turn): Turn {
+  let reply: string;
+  try { reply = turn.reply; }
+  catch (error) {
+    if (!(error instanceof PackUnreadable)) throw error;
+    reply = '';
+  }
+  const copy = withReply(turn, reply);
+  delete copy[DEFERRED_DETAIL_KEY];
+  return copy as unknown as Turn;
+}
+
 /** Read-only turn to clone immediately before transmission. Skip caching delivery bodies because the UI omits them. */
 export function viewTurns(db: SessionDb, state: DetailState, session: Session, turns: Turn[]): Turn[] {
   if (!turns.some(turn => deferredOf(turn))) return turns;
@@ -767,8 +856,17 @@ export function viewTurns(db: SessionDb, state: DetailState, session: Session, t
   });
   if (!missing.length) return result;
   const first = deferredOf(missing[0]);
-  const range = first ? rangeRows(db, missing, { ...first, session: session.id }) : undefined;
-  const filled = range?.copies ?? singleCopies(db, state, missing);
+  let range: ReturnType<typeof rangeRows>;
+  let filled: Turn[];
+  try {
+    range = first ? rangeRows(db, state, missing, { ...first, session: session.id }) : undefined;
+    filled = range?.copies ?? singleCopies(db, state, missing);
+  } catch (error) {
+    if (!(error instanceof PackUnreadable)) throw error;
+    // The drive went away while the conversation was open. Show what is in memory instead of failing the whole view.
+    missing.forEach((turn, index) => { result[positions[index]] = bareCopy(turn); });
+    return result;
+  }
   // A count limit alone allows a few windows with large tool results to consume hundreds of MB.
   const native = storeNative<Native>();
   filled.forEach((copy, index) => {
@@ -796,13 +894,28 @@ export function viewTurns(db: SessionDb, state: DetailState, session: Session, t
   return result;
 }
 
-export function deliveryTexts(db: SessionDb, turns: readonly Turn[]): Map<string, string> {
-  const args = turns.map(turn => ({ id: turn.id, delivery: turn.delivery && {}, text: turn.delivery?.text, mark: deferredOf(turn) }));
-  return new Map(decoded<[string, string][]>(storeNative<Native>().slDeliveryTexts(db, JSON.stringify(args))));
+export function deliveryTexts(db: SessionDb, state: DetailState, turns: readonly Turn[]): Map<string, string> {
+  const live: Turn[] = [];
+  const packed = new Map<string, Turn[]>();
+  for (const turn of turns) {
+    const mark = turn.delivery && turn.delivery.text === undefined ? deferredOf(turn) : undefined;
+    if (!mark || !state.packs.has(mark.sessionId)) live.push(turn);
+    else if (packed.has(mark.sessionId)) packed.get(mark.sessionId)!.push(turn);
+    else packed.set(mark.sessionId, [turn]);
+  }
+  const read = (source: SessionDb, part: readonly Turn[]) => decoded<[string, string][]>(storeNative<Native>().slDeliveryTexts(source, JSON.stringify(
+    part.map(turn => ({ id: turn.id, delivery: turn.delivery && {}, text: turn.delivery?.text, mark: deferredOf(turn) })))));
+  const texts = new Map(read(db, live));
+  for (const [id, part] of packed) {
+    try { for (const [turnId, text] of read(state.packs.details(id, part.map(turn => deferredOf(turn)!.position)), part)) texts.set(turnId, text); }
+    catch (error) { if (!(error instanceof PackUnreadable)) throw error; }
+  }
+  return texts;
 }
 
-/** For one-time reads such as exports, return a conversation copy populated only for marked turns without mutating memory. Return the original if unmarked. */
+/** For one-time reads such as exports, return a conversation copy populated only for marked turns without mutating memory. Return the original if unmarked. Throws when the pack of an archived conversation cannot be read: an export without its turns would look complete. */
 export function withDetails(db: SessionDb, state: DetailState, session: Session): Session {
+  if (state.packs.has(session.id)) state.packs.turns(session.id);
   if (!session.turns.some(turn => deferredOf(turn))) return session;
   return { ...session, turns: filledCopies(db, state, session, session.turns) };
 }

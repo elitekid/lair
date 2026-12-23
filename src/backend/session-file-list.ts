@@ -8,6 +8,7 @@ import { copyKey } from './inputs/session-files';
 import { checkSessionFileItems, placeFileItems } from './session-file-checks';
 import { turnFileItems, waitingFileItems } from './session-file-items';
 import type { FileQuery } from './store-native-index';
+import { turnsMissing } from './turn-facts';
 
 interface KeptFiles { files: Attachment[] }
 interface LooseCopy { sessionId: string; attachmentId: string; name: string; path: string; size: number; modifiedAt: string }
@@ -28,6 +29,8 @@ interface SessionFilesDeps {
   workspacePath(): string | undefined | null;
   dataDir(): string;
   outsideProject(path: string): unknown;
+  /** Where the copy of an attachment lies while its conversation is archived. */
+  copyPath?(sessionId: string, attachmentId: string, name: string): string | undefined;
 }
 
 /** Files returned by one listing. */
@@ -84,10 +87,17 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     return keys;
   }
 
+  /** Whether the conversation is archived in a pack that cannot be read now. Any of its copies can be in use then. */
+  function unreadable(sessionId: string): boolean {
+    const wanted = sessionId.toLowerCase();
+    for (const session of deps.sessions.values()) if (session.id.toLowerCase() === wanted) return turnsMissing(session);
+    return false;
+  }
+
   /** Whether a request, a waiting attachment or a deleted conversation's record refers to this copy. */
   function recordedCopy(sessionId: string, attachmentId: string): boolean {
     const key = copyKey(sessionId, attachmentId);
-    if (usedCopies([sessionId]).has(key)) return true;
+    if (unreadable(sessionId) || usedCopies([sessionId]).has(key)) return true;
     const keys = new Set<string>();
     for (const [id, kept] of deps.kept) addCopies(keys, id, kept.files);
     return keys.has(key);
@@ -115,14 +125,16 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     const items = keptItems();
     if (deps.importing()) return items;
     const recorded = recordedCopies();
-    const loose = await deps.scanCopies((sessionId, attachmentId) => deps.preparing.has(sessionId) || deps.trashed(sessionId) || recorded.has(copyKey(sessionId, attachmentId)));
+    const loose = (await deps.scanCopies((sessionId, attachmentId) => deps.preparing.has(sessionId) || deps.trashed(sessionId) || recorded.has(copyKey(sessionId, attachmentId))))
+      .filter(copy => !unreadable(copy.sessionId));
     return items.concat(loose.map(copy => ({ sessionId: copy.sessionId, sessionTitle: '', kind: 'attachment' as const, attachmentId: copy.attachmentId,
       name: copy.name, path: copy.path, mode: 'copy' as const, size: copy.size, createdAt: copy.modifiedAt, available: false, loose: true,
       key: fileItemKey('unused', copy.sessionId, copy.attachmentId, 'loose') })));
   }
 
   const check = (items: SessionFileItem[], filter: SessionFileFilter) => checkSessionFileItems(items, { root: deps.workspacePath(), forRestart: filter.forRestart,
-    dataDir: deps.dataDir(), outsideProject: path => deps.outsideProject(path) });
+    dataDir: deps.dataDir(), outsideProject: path => deps.outsideProject(path),
+    storedAt: item => item.kind === 'attachment' && item.mode === 'copy' && item.attachmentId ? deps.copyPath?.(item.sessionId, item.attachmentId, item.name) : undefined });
 
   const place = (shown: SessionFileItem[], sessions: Session[]) => placeFileItems(shown, sessions.map(session => ({ id: session.id, projectPath: session.projectPath })));
 
@@ -243,5 +255,5 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     return rows.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
   }
 
-  return { list, listAll, counts, usedCopies, recordedCopy };
+  return { list, listAll, counts, usedCopies, unreadable, recordedCopy };
 }

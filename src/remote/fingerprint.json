@@ -1,6 +1,6 @@
 {
-  "version": 67,
-  "fingerprint": "095dbab6489fbfbd",
+  "version": 68,
+  "fingerprint": "ddc3fbb811e18342",
   "files": [
     "src/shared/contracts.ts",
     "src/shared/evidence-types.ts",
@@ -71,6 +71,8 @@
     "src/shared/requests/conversation-tags.ts",
     "src/shared/requests/project-groups.ts",
     "src/shared/requests/reply-summary.ts",
+    "src/shared/requests/archive.ts",
+    "src/shared/diagnostics-types.ts",
     "src/shared/requests/mcp.ts",
     "src/shared/requests/worktrees.ts",
     "src/shared/requests/attachment-clips.ts",

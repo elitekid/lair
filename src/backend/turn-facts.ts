@@ -27,7 +27,7 @@ export interface TurnFacts {
 }
 
 /** Copies of one conversation share this, so they also share the turn array once it is read. */
-interface Unread { facts: TurnFacts; read(): Turn[]; turns?: Turn[] }
+interface Unread { facts: TurnFacts; read(): Turn[] | undefined; turns?: Turn[] }
 const unread = new WeakMap<Session, Unread>();
 
 // Share one accessor pair across conversations. Per-conversation accessors force V8 into slow dictionary mode.
@@ -37,6 +37,7 @@ const TURNS_ACCESSOR: PropertyDescriptor & ThisType<Session> = {
     const entry = unread.get(this);
     if (!entry) throw new Error('turns: no reader'); // Internal invariant. The accessor exists only with an entry.
     const turns = entry.turns ??= entry.read();
+    if (!turns) return []; // The pack of an archived conversation cannot be read now. Stay unread, so it works again once it can.
     keepTurns(this, turns);
     return turns;
   },
@@ -48,8 +49,8 @@ function keepTurns(session: Session, turns: Turn[]): void {
   Object.defineProperty(session, 'turns', { value: turns, enumerable: true, configurable: true, writable: true });
 }
 
-/** Leave the turns in the database until something touches `session.turns`. A failed read stays unread and can be retried. */
-export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[]): void {
+/** Leave the turns in the database or in a pack until something touches `session.turns`. A failed read stays unread and can be retried. `read` returns undefined when the pack cannot be reached. */
+export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[] | undefined): void {
   unread.set(session, { facts, read });
   Object.defineProperty(session, 'turns', TURNS_ACCESSOR);
 }
@@ -58,6 +59,11 @@ export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () =>
 export function unreadFacts(session: Session): TurnFacts | undefined {
   const entry = unread.get(session);
   return entry?.turns ? undefined : entry?.facts;
+}
+
+/** Whether the conversation has turns that cannot be read now, because its pack is missing or damaged. */
+export function turnsMissing(session: Session): boolean {
+  return session.turns.length === 0 && (unreadFacts(session)?.count ?? 0) > 0;
 }
 
 export function turnCount(session: Session): number {

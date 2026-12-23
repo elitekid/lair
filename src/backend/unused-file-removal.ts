@@ -10,7 +10,7 @@ export interface UnusedFileRemovalDeps {
   /** Throw while files must not be deleted. */
   refuse(): void;
   files: Pick<FileAccess, 'removeCopy'>;
-  sessionFiles: Pick<ReturnType<typeof createSessionFiles>, 'usedCopies'>;
+  sessionFiles: Pick<ReturnType<typeof createSessionFiles>, 'usedCopies' | 'unreadable'>;
   sessions: ReadonlyMap<string, Session>;
   /** Copies of a conversation in the trash belong to it. */
   trashed(sessionId: string): boolean;
@@ -40,7 +40,7 @@ export function createUnusedFileRemoval(deps: UnusedFileRemovalDeps) {
         const keptFiles = [...deps.kept].find(([sessionId]) => sessionId.toLowerCase() === target.sessionId.toLowerCase());
         const record = keptFiles?.[1].files.find(file => file.id.toLowerCase() === target.attachmentId.toLowerCase());
         const name = record?.name ?? target.name;
-        if (used.has(copyKey(target.sessionId, target.attachmentId)) || deps.trashed(target.sessionId)) { result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.inUse')))); continue; }
+        if (used.has(copyKey(target.sessionId, target.attachmentId)) || deps.trashed(target.sessionId) || deps.sessionFiles.unreadable(target.sessionId)) { result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.inUse')))); continue; }
         if ([...deps.preparing].some(id => id.toLowerCase() === target.sessionId.toLowerCase())) {
           result.failed.push(unusedFailure(name, new WireError(wire('wireWork.unused.preparing'))));
           continue;

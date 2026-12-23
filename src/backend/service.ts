@@ -37,7 +37,7 @@ import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFi
 import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
 import { createTurnRelease } from './turn-release';
-import { copySession, hasOpenTurn, hasUnknownTurn, unreadFacts } from './turn-facts';
+import { copySession, hasOpenTurn, hasUnknownTurn, turnsMissing, unreadFacts } from './turn-facts';
 import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
@@ -140,6 +140,9 @@ import { autoBackupHandlers, type AutoBackupKind } from './requests/auto-backup'
 import { autoBackupFolder, goodCopy, runAutoBackup } from './auto-backup';
 import { AUTO_BACKUP_DEFAULT } from '../shared/requests/auto-backup';
 import { trashHandlers, type TrashKind } from './requests/trash';
+import { createSessionArchive, type SessionArchive } from './session-archive';
+import { archiveHandlers, type ArchiveKind } from './requests/archive';
+import { ARCHIVE_DEFAULT } from '../shared/requests/archive';
 import { createUnusedFileRemoval } from './unused-file-removal';
 import { removeSessionFolder, type SessionFolderRemoveDeps } from './session-folder-remove';
 import { reorderSessionFolders, sortedFolders } from './session-folder-order';
@@ -338,6 +341,7 @@ interface LairOrganization { folders: Map<string, { name: string; rank: number }
 /** Shape of a direct delegation record (Delegation.direct). */
 type DirectInfo = NonNullable<Delegation['direct']>;
 export class SendReceiptPendingError extends Error {}
+const stillPreparing = (): Error => new SendReceiptPendingError('첨부 파일을 확인하고 있어. 같은 요청 번호를 유지하고 완료 뒤 다시 확인해 줘.');
 /** Unsuccessful terminal outcomes that allow a follow-up to replace the first request. */
 
 const RETRYABLE = new Set<TurnStatus | 'missing'>(['failed', 'interrupted', 'unknown', 'missing']);
@@ -404,6 +408,8 @@ export class SessionService {
   private readonly fileEventSeq = new Map<string, number>();
   /** Conversations in the trash and everything that moves in and out of it (session-trash.ts). */
   readonly trash: SessionTrash;
+  /** Old conversations kept in packs (session-archive.ts). */
+  readonly archive: SessionArchive;
   private readonly autoBackups: AutoBackups;
   /** Cleanup after a conversation moved to the trash or was deleted for good (session-removal-cleanup.ts). */
   private readonly removalCleanup = createSessionRemovalCleanup({
@@ -921,7 +927,7 @@ export class SessionService {
   /** Skill listing, translation, and user skills (src/backend/requests/skills.ts). Owns the list cache and cancellation state. Created once in the constructor. */
   private readonly skills: ReturnType<typeof createSkillRequests>;
   /** Validated app request handlers looked up by kind in handleRequestCore. */
-  private readonly appRequests: AppRequestHandlers<TransferKind | SettingsCompareKind | SkillKind | EngineKind | ScheduleKind | McpKind | AppSettingKind | AccountKind | AccountStatusKind | AccountAuthKind | LocalProviderKind | DelegationPolicyKind | DelegationSteerTextKind | SettingsHelperKind | BrowserOriginsKind | CommandAllowKind | ProjectFolderKind | PaneSetKind | ProjectRelocateKind | SessionApprovalKind | AutoCompactLayerKind | RecoverySettingsKind | 'budget-decide' | CliKind | EngineImportKind | MigrateKind | ImportSummaryKind | FileFavoriteKind | ConversationTagKind | ReplySummaryKind | AttachmentClipKind | ProjectGroupKind | SystemResourcesKind | TrashKind | AutoBackupKind>;
+  private readonly appRequests: AppRequestHandlers<TransferKind | SettingsCompareKind | SkillKind | EngineKind | ScheduleKind | McpKind | AppSettingKind | AccountKind | AccountStatusKind | AccountAuthKind | LocalProviderKind | DelegationPolicyKind | DelegationSteerTextKind | SettingsHelperKind | BrowserOriginsKind | CommandAllowKind | ProjectFolderKind | PaneSetKind | ProjectRelocateKind | SessionApprovalKind | AutoCompactLayerKind | RecoverySettingsKind | 'budget-decide' | CliKind | EngineImportKind | MigrateKind | ImportSummaryKind | FileFavoriteKind | ConversationTagKind | ReplySummaryKind | AttachmentClipKind | ProjectGroupKind | SystemResourcesKind | TrashKind | AutoBackupKind | ArchiveKind>;
   private readonly cliDeps: CliDeps = { sessionList: () => this.sessions.values(), isTemporary: id => this.store.isTemporary(id) };
   /** File target resolution inputs (src/backend/file-targets.ts). Arrows read values on demand. */
   private readonly fileTargetDeps: FileTargetDeps = { sessionList: this.cliDeps.sessionList, workspacePath: () => this.workspace.path, session: id => this.sessions.get(id), kept: id => this.kept.get(id),
@@ -1101,6 +1107,16 @@ export class SessionService {
       busy: () => this.closing || this.backingUp || this.importing || this.unusedFiles.cleaning() || Boolean(this.storage.error),
       run: keep => this.withBackup(job => runAutoBackup(store, job, keep)),
     });
+    this.archive = createSessionArchive({
+      store, packing: this.trash.trash.packing, sessions: this.sessions,
+      settings: () => this.settings.archive ?? ARCHIVE_DEFAULT,
+      save: next => commitSettings(draft => { draft.archive = next; }),
+      running: id => this.subSessionDeps.isRunning(id),
+      occupied: session => this.sessionDeleteBlocker(session) !== undefined || this.subSessionDeps.mainApplyReserved(session)
+        || [this.sendPreparing, this.restarting, this.planning, this.turnEnding, this.ending, this.preparingReceipts].some(held => held.has(session.id)),
+      changed: id => this.changed(id),
+    });
+    this.files.packedCopy = this.archive.openCopy;
     this.rules = createRuleRequests({
       files: this.files,
       session: id => this.sessions.get(id),
@@ -1159,6 +1175,7 @@ export class SessionService {
       sessions: this.sessions, kept: this.kept, index: this.contentIndex, preparing: this.preparing, importing: () => Boolean(this.importing),
       copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known), trashed: id => this.trash.has(id),
       workspacePath: () => this.workspace.path, dataDir: () => this.store.directory, outsideProject: path => this.outsideProject(path),
+      copyPath: this.archive.copyPath,
     });
     this.unusedFiles = createUnusedFileRemoval({
       refuse: () => this.refuseUnusedFileRemoval(), files: this.files, sessionFiles: this.sessionFiles, sessions: this.sessions,
@@ -1552,11 +1569,11 @@ export class SessionService {
       ...systemResourcesHandlers({ dataDirectory: () => this.store.directory, localProviders: () => this.settings.localProviders,
         sessions: this.sessions, running: id => this.active.has(id),
         delegationRuns: () => this.delegationRuns.values() }),
-      ...createTransferRequests(store, () => this.newChatLanguage(), { sessions: this.sessions, folders: this.folders, projects: this.projects, workRoot: () => this.workspace.path, tags: () => this.settings.tags ?? [], commitSettings, busy: id => this.syncBusy(id), trusted: () => this.trusted(), create: (request, seed) => this.creator.createSessionFrom(request, undefined, undefined, seed), commit: (id, mutate) => { const session = this.sessions.get(id); if (!session) throw new Error('transfer-missing-target'); this.saveSession(session, mutate); this.changed(id); }, remove: id => { this.deleteSession.remove(id); }, changed: () => this.changed(), snapshot: () => this.snapshot(), paneSets: request => this.appRequests[request.kind](request as never, false, false) }, transferExtras({ projects: () => [...this.projects.values()], visibleEngines: () => visibleEngineIds(this.engineInfo, undefined, engineEnabledMap(this.settings.engineEnabled)), skills: this.skills, mcp: this.mcpRequests, servers: () => this.mcpRequests.servers() })),
+      ...createTransferRequests(store, () => this.newChatLanguage(), { sessions: this.sessions, folders: this.folders, projects: this.projects, workRoot: () => this.workspace.path, tags: () => this.settings.tags ?? [], commitSettings, busy: id => this.syncBusy(id), copyPath: this.archive.copyPath, restore: this.archive.restore, trusted: () => this.trusted(), create: (request, seed) => this.creator.createSessionFrom(request, undefined, undefined, seed), commit: (id, mutate) => { const session = this.sessions.get(id); if (!session) throw new Error('transfer-missing-target'); this.saveSession(session, mutate); this.changed(id); }, remove: id => { this.deleteSession.remove(id); }, changed: () => this.changed(), snapshot: () => this.snapshot(), paneSets: request => this.appRequests[request.kind](request as never, false, false) }, transferExtras({ projects: () => [...this.projects.values()], visibleEngines: () => visibleEngineIds(this.engineInfo, undefined, engineEnabledMap(this.settings.engineEnabled)), skills: this.skills, mcp: this.mcpRequests, servers: () => this.mcpRequests.servers() })),
       ...settingsCompareHandlers(createSettingsCompareRequests({ settings: () => this.settings, commitSettings, engineReady: engine => Boolean(engineEnabledMap(this.settings.engineEnabled)[engine] && this.engineInfo[engine]?.available), replySummaryModels: () => store.replySummaries.models(), setReplySummaryModels: models => store.replySummaries.setModels(models), subSessionLimitChanged: () => wakeFolderWaiters(this.folderWakeDeps), changed: () => this.changed() })),
       ...replySummaryHandlers(createReplySummaryRequests({ session: id => this.sessions.get(id), storage: this.store.replySummaries, directory: () => this.store.directory, targetOf: session => this.targetOf(session), filledCopies: (session, turns) => store.filledCopies(session, turns), summarizer: engine => this.engines[engine].capabilities.summary ? this.engines[engine].summarize?.bind(this.engines[engine]) : undefined, accountModels: (engine, account) => (account ? this.accountStatus.state(account).models : engineModels(this.engineInfo[engine].models, this.engines[engine].fallbackModels))?.map(model => model.id), defaultModel: engine => this.engines[engine].defaultModel, accountRef: account => this.refOf(account), ...this.languages })),
       ...paneSetHandlers(this.paneSetRequests),
-      ...trashHandlers(this.trash), ...autoBackupHandlers(this.autoBackups),
+      ...trashHandlers(this.trash), ...autoBackupHandlers(this.autoBackups), ...archiveHandlers(this.archive),
       ...projectGroupHandlers(createProjectGroupRequests({ groups: () => this.settings.projectGroups ?? [], filters: () => this.settings.projectFilters ?? [], commitSettings, project: id => this.projects.get(id), projects: () => this.projects.values(),
         commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, changed: () => this.changed(), snapshot: () => this.snapshot() })),
       ...attachmentClipHandlers(createAttachmentClipRequests({ refuseNewWork: () => { this.refuseUnsaved(); this.refuseRestartWait(); }, session: id => this.sessions.get(id), requireFileMutation: session => this.requireFileMutation(session), commitPending: (sessionId, build) => this.commitPendingAttachments(sessionId, build), commitComposer: (sessionId, build) => commitComposerAttachments(this.pendingDeps(), sessionId, build), snapshot: id => this.snapshot(id) })) };
@@ -1564,7 +1581,7 @@ export class SessionService {
     this.settingsHelper.recover();
     this.retention = createDataRetention({ store, closing: () => this.closing, writeRunActive: () => [...this.delegationRuns.values()].some(run => run.write),
       pruneCheckpoints: () => this.pruneCheckpoints(),
-      sessions: () => this.sessions, trashed: () => this.trash.trash.sessions.values(), trashTick: () => this.trash.trash.tick(), backupTick: () => { void this.autoBackups.tick(); },
+      sessions: () => this.sessions, trashed: () => this.trash.trash.sessions.values(), trashTick: () => this.trash.trash.tick(), archiveRun: () => this.archive.run(), backupTick: () => { void this.autoBackups.tick(); },
       writeLocks: this.writeLocks, mutateWrite: (s, d, fn) => this.mutateWrite(s, d, fn), worktrees: { allRecords: () => this.worktrees.allRecords(), forget: records => this.worktrees.forget(records) }, changed: () => this.changed() });
     this.retention.start();
     // After loading settings and projects, honor autosave for candidates whose archive outcomes were finalized by startup recovery.
@@ -1662,6 +1679,7 @@ export class SessionService {
   }
 
   async initialize(): Promise<void> {
+    void this.archive.recover();
     sweepTransferPackages(this.store.directory);
     // Prepare an empty neutral directory for folderless sessions and register it as broad scope to disable Git and file views even before the first request.
     // After data relocation, update old neutral paths so child creation and rewind use the current path.
@@ -4035,8 +4053,9 @@ export class SessionService {
       ...bodylessParts(chosen, scoped),
     } : chosen;
     const locked = chosen ? this.lockReasonOf(chosen) : undefined, steer = chosen ? this.steerTarget(chosen) : undefined;
+    const archived = chosen && this.archive.state(chosen.id);
     const state: SessionState = structuredClone({
-      session: selected ?? null, ...(chosen ? { usage: usageOf(chosen) } : {}), ...(scoped ? { recordScope: scoped.counts } : {}),
+      session: selected ?? null, ...(archived ? { archived } : {}), ...(chosen ? { usage: usageOf(chosen) } : {}), ...(scoped ? { recordScope: scoped.counts } : {}),
       ...(older.length ? { olderTurns: { ids: older.map(turn => turn.id),
         files: older.some(turn => Boolean(turn.attachments?.length || turn.resultFiles?.length)) } } : {}),
       sessionLockReason: locked?.text, sessionRelocatable: chosen ? this.relocatable(chosen) : false,
@@ -4124,6 +4143,8 @@ export class SessionService {
   private async handleRequestCore(value: unknown, remote: boolean, tempVisible = false, sentFrom?: SentFrom, scheduled?: NonNullable<Turn['requestSource']>['message']): Promise<AppRequestResult> {
     const read = readAppRequest(value, this.requestInput);
     if (remote) this.assertRemoteVisible(read, tempVisible);
+    const archived = this.archive.beforeChange(read, leanScope.active());
+    if (archived) await archived;
     // Full-access remote owners can use MCP and skills subject to gateway permissions. Remote replies cannot permanently allow a tool.
     if (remote && read.kind === 'respond-approval') delete read.remember;
     assertTemporaryAllowed(read, id => this.store.isTemporary(id));
@@ -4393,6 +4414,13 @@ export class SessionService {
   /** Accept and start manual sends and automatic queued runs. Remove queued entries in the same save. */
   private async startTurn(session: Session, spec: TurnStartSpec): Promise<Snapshot> {
     if (this.maintenance) throw new WireError(wire('wireWork.schedule.maintenance'), MAINTENANCE_TEXT);
+    if (this.archive.has(session.id)) {
+      // Counts as preparing, so a second start does not run beside this one.
+      if (this.preparing.has(session.id)) throw stillPreparing();
+      this.preparing.add(session.id);
+      try { await this.archive.restore(session.id); } finally { this.donePreparing(session.id); }
+      session = this.sessions.get(session.id) ?? session;
+    }
     const locked = this.lockFault(session);
     if (locked) throw locked;
     this.refuseEnding(session.id);
@@ -4413,7 +4441,7 @@ export class SessionService {
       throw new WireError(wire('wireWork.sessionApproval.noConsent'));
     }
     if (!session.noFolder) this.checkedProject(session.projectPath);
-    if (this.preparing.has(session.id)) throw new SendReceiptPendingError('첨부 파일을 확인하고 있어. 같은 요청 번호를 유지하고 완료 뒤 다시 확인해 줘.');
+    if (this.preparing.has(session.id)) throw stillPreparing();
     // Resolve the request budget. If stopped, hold the queue without starting. Recovery timers, queue wakeups, result delivery, and continuation all pass here.
     const budgetRef = this.budget.startRef(session, spec);
     if (this.budget.budgets.isHalted(budgetRef)) { this.budget.holdForHalt(session, budgetRef, spec); this.changed(); return this.snapshot(session.id); }
@@ -5885,7 +5913,7 @@ export class SessionService {
       const receipt = this.store.readReceipt(receiptRef.hostId, receiptRef.requestId);
       if (receipt && receipt.sessionId === session.id && receipt.state !== 'prepared') return this.snapshot(session.id);
     }
-    if (this.preparing.has(session.id)) throw new SendReceiptPendingError('첨부 파일을 확인하고 있어. 같은 요청 번호를 유지하고 완료 뒤 다시 확인해 줘.');
+    if (this.preparing.has(session.id)) throw stillPreparing();
     const attachments = selectedAttachments(session, request.attachmentIds, request.requestId, this.sharedAttachments);
     const active = this.active.get(session.id)!;
     const turn = session.turns.find(item => item.id === active.turnId);
@@ -6239,7 +6267,8 @@ export class SessionService {
   /** Hold all unstarted items. Block automatic runs even if saving fails. Post an attention notice if announce is set. */
   private holdQueue(session: Session, reason: string, announce = true, heldFor?: string, reasonI18n?: WireText): void {
     if (!(session.queue ?? []).some(item => item.state === 'pending')) return;
-    const next = this.store.copyForSave(session);
+    // Only the queue changes. A full copy would need the pack of an archived conversation, and a missing folder can be the reason for the hold.
+    const next = this.archive.has(session.id) ? copySession(session, { queue: structuredClone(session.queue) }) : this.store.copyForSave(session);
     // heldFor identifies the failed chain's origin. Release only those items when continuation finishes.
     for (const item of next.queue ?? []) if (item.state === 'pending') { item.state = 'held'; item.heldReason = reason; if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n; if (heldFor) item.heldFor = heldFor; }
     try { this.store.save(next); }
@@ -6965,6 +6994,7 @@ export class SessionService {
       const other = this.sessions.get(target.id);
       if (!other) { records.push({ ...base, missing: 'not-found' }); return; }
       if (other.temporary) { records.push({ ...base, missing: 'temporary' }); return; }
+      if (turnsMissing(other)) { records.push({ ...base, missing: 'not-found' }); return; } // Its pack cannot be read. An empty excerpt would look complete.
       const title = (other.title || target.title).slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
       let excerpt = this.chatRefExcerpt(other, loadedCount + 1, title, this.languages.engineLanguageOf(session));
       let trimmed = false;
@@ -9028,7 +9058,8 @@ export class SessionService {
       await this.mainApplies.runs.get(session.id)?.catch(() => undefined);
       await this.checkpointTurn(session, turn, 'after').catch(error => { if (turn.checkpoint) { turn.checkpoint.afterMissing = message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''); delete turn.checkpoint.afterMissingI18n; } });
     } finally { this.turnEnding.delete(session.id); }
-    try { noteCrossEdits({ session: id => this.sessions.get(id), pendingResult: key => this.pendingResults.has(key), save: next => this.store.save(next), saveFailed: error => this.storage.set(error), changed: id => this.changed(id) }, session, turn); } catch { /* Optional notice failures leave request completion intact. */ }
+    // The turns of an archived conversation take no notice, and a refused save would stop the app.
+    try { noteCrossEdits({ session: id => this.archive.has(id) ? undefined : this.sessions.get(id), pendingResult: key => this.pendingResults.has(key), save: next => this.store.save(next), saveFailed: error => this.storage.set(error), changed: id => this.changed(id) }, session, turn); } catch { /* Optional notice failures leave request completion intact. */ }
     this.expireApprovals(turn);
     this.collectMentionedFiles(turn, session.noFolder);
     session.updatedAt = new Date().toISOString();

@@ -77,6 +77,10 @@ import { tagOfSession, paintPaneColor } from './conversation-color.js';
 import { t as startText } from '../shared/i18n/start.js';
 import { canNav, onNavChange, requestNav, type NavDir } from './session-history.js';
 import { wireSessionHistoryInput } from './session-history-input.js';
+import type { ArchiveProblem } from '../shared/requests/archive.js';
+
+/** Reasons shown in place of the requests of an archived conversation that cannot be read. */
+const ARCHIVE_PROBLEM_TEXT = { 'folder-missing': 'panes.wait.archiveFolder', damaged: 'panes.wait.archiveDamaged' } as const satisfies Record<ArchiveProblem, string>;
 
 /** Write only changed values. Repeated identical writes on every streaming render trigger mutation records and observers. */
 function setIf<K extends 'disabled' | 'title', T extends Record<K, unknown>>(target: T, key: K, value: T[K]) {
@@ -1404,11 +1408,13 @@ function renderPane(pane: Pane, bottoms?: BottomScroll[]) {
   renderBarControls(pane, host);
   // Show a three-dot loading overlay or failure overlay inside the placeholder. Hide conversation rows while either is visible.
   const waiting = !app.backendUnavailable && !pane.showingNew && pane.sessionId && !session;
-  const wait = !pane.showingNew && pane.sessionId && !session && pane.loadFailed ? 'failed' as const
+  // An archived conversation that cannot be read arrives without requests. Use the failure overlay in place of the empty list.
+  const archiveProblem = !pane.showingNew && session && !session.turns.length ? pane.archiveProblem : undefined;
+  const wait = archiveProblem || (!pane.showingNew && pane.sessionId && !session && pane.loadFailed) ? 'failed' as const
     : waiting ? 'chat' as const
     : !app.backendUnavailable && !pane.showingNew && session && (pane.anchorLoading?.veil || pane.turnsWait) ? 'turns' as const
     : null;
-  const veiled = syncPaneWait(pane, host, wait, { failedReason: pane.loadFailed ?? undefined, changed: scheduleRender });
+  const veiled = syncPaneWait(pane, host, wait, { failedReason: archiveProblem ? panesText(ARCHIVE_PROBLEM_TEXT[archiveProblem]) : pane.loadFailed ?? undefined, changed: scheduleRender });
   host.querySelector('[data-role="pane-placeholder"]')!.classList.toggle('hidden', !pane.showingNew && !veiled);
   const openMore = host.querySelector<HTMLButtonElement>('[data-role="pane-open-more"]')!;
   setIf(openMore, 'disabled', !inputOpen());

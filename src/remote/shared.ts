@@ -124,8 +124,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 65. Added set-file-favorite, file-favorites, file-favorite-seen and rejection keys for the shared web and desktop client UI only.
  * 66. Removed request modes, plan approval, dismissal and revision actions and associated notices and wire text.
  * 67. Deleting a conversation moves it to the trash. Added read-trash, purge-trash, set-trash-keep, read-auto-backup and set-auto-backup.
+ * 68. Old conversations are archived. Added read-archive, set-archive, optional archived on conversation state and optional external on backup results. Kept the minimum since older hosts reject only the new requests and older views ignore the fields.
  */
-export const REMOTE_VERSION = 67;
+export const REMOTE_VERSION = 68;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.

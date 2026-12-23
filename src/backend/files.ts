@@ -477,6 +477,8 @@ export class FileAccess {
   private readonly directoryIdentity: BigIntStats;
   /** App data directory for sensitive location checks (engine-homes, secrets and remote). Temporary storage is supplied separately. */
   private readonly dataDir: string;
+  /** Where the copy of an archived conversation is stored. Undefined for every other one. Rejects with the reason when its folder is missing. */
+  packedCopy?: (sessionId: string, attachmentId: string, name: string) => Promise<string> | undefined;
 
   constructor(directory: string, dataDir?: string) {
     if (!isAbsolute(directory)) throw new WireError(wire('wireWork.file.storageAbsolutePathRequired'), '첨부 저장소의 전체 경로가 필요해.');
@@ -909,7 +911,9 @@ export class FileAccess {
       }
     } else throw new WireError(wire('wireWork.file.storageModeUnknown'));
     // Open stored copies relative to the current data directory. Recheck contents with SHA-256 below.
-    const file = await openRegular(attachment.mode === 'copy'
+    // A packed copy is named by its hash. Name and type still come from the attachment record.
+    const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, attachment.name) : undefined;
+    const file = await openRegular(packed ? await packed : attachment.mode === 'copy'
       ? join(this.directory, 'attachments', sessionId, attachment.id, attachment.name) : attachment.path);
     if (outside) file.outside = true;
     try {

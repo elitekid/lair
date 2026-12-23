@@ -129,6 +129,12 @@ fn st_stats_tables(db: SqConn) -> StoreResult ! fs, alloc {
   return st_apply(db,"CREATE INDEX IF NOT EXISTS turns_memory_auto ON turns(session_id,id) WHERE CASE WHEN json_valid(record) THEN record->>'$.memoryAuto' END=1;\nCREATE TABLE IF NOT EXISTS session_stats (session_id TEXT PRIMARY KEY, save_seq INTEGER NOT NULL, turns INTEGER NOT NULL DEFAULT 0, open_turns INTEGER NOT NULL DEFAULT 0, unknown_turns INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0, scheduled_turns INTEGER NOT NULL DEFAULT 0, last_position INTEGER, last_id TEXT, last_status TEXT, last_at TEXT, tail TEXT, ended_position INTEGER, ended_id TEXT, ended_status TEXT, ended_at TEXT, usage TEXT NOT NULL DEFAULT '{}', turn_bytes INTEGER NOT NULL DEFAULT 0, detail_bytes INTEGER NOT NULL DEFAULT 0, attachments INTEGER NOT NULL DEFAULT 0, attachment_bytes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\nCREATE TABLE IF NOT EXISTS packed_sessions (session_id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('archived','trashed')), moved_at INTEGER NOT NULL, delete_at INTEGER, location TEXT, sha256 TEXT, bytes INTEGER, tables TEXT, cleanup_pending INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\nCREATE TABLE IF NOT EXISTS packed_files (sha256 TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (sha256, session_id)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS packed_files_session ON packed_files (session_id);");
 }
 
+// Bytes of every conversation: its turns, their details and the attachments copied for it.
+pub fn st_sizes(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT json_group_array(json_array(session_id,turn_bytes+detail_bytes+attachment_bytes)) FROM session_stats",1,0,"","",-1,0);
+}
+
 fn st_stats(db: SqConn) -> StoreResult ! fs, alloc {
   let tables: StoreResult = st_stats_tables(db);
   if tables.code != 0 { return move tables; }

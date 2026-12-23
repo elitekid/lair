@@ -22,12 +22,24 @@ interface Native {
   spDelayDeletion(db: SessionDb, args: string[]): Rows;
   spFilesUsed(db: SessionDb, args: string[]): Rows;
   spVacuum(db: SessionDb, pages: number): StoreResult;
+  spMarkArchived(db: SessionDb, args: string[]): Rows;
+  spUnmarkArchived(db: SessionDb, args: string[]): Rows;
+  spArchivedAgain(db: SessionDb, args: string[]): Rows;
+  spNoteCheckpoints(db: SessionDb, args: string[]): Rows;
+  spScratchOpen(id: string, values: string): SessionDb;
+  spPackIndex(path: string, id: string): StoreResult;
+  spScratchPut(db: SessionDb, path: string, id: string, seq: number): StoreResult;
+  spScratchPosition(db: SessionDb, id: string, turn: string): StoreResult;
 }
 
 export type PackTables = Record<'turns' | 'turn_details' | 'delegations' | 'delegation_texts' | 'delegation_tasks' | 'session_compactions',
   { rows: number; sha256: string; columns: string[] }>;
-/** What `packed_sessions.tables` holds: the packed rows, the attachments, and what cleanup still needs to know. */
-export type PackContents = PackTables & { files?: PackedFile[]; guard?: Delegation[]; checkpoints?: string[] };
+/**
+ * What `packed_sessions.tables` holds: the packed rows, the attachments, and what cleanup still needs to know.
+ * `archivedAt` marks a conversation that was archived, also while it is in the trash: its delegations and compactions are still in the database.
+ * Without `root` the pack is in the data folder.
+ */
+export type PackContents = PackTables & { files?: PackedFile[]; guard?: Delegation[]; checkpoints?: string[]; archivedAt?: number; root?: string };
 export interface PackInfo { saveSeq: number; tables: PackTables }
 export type PackVerification = ({ ok: true } & PackInfo) | ({ ok: false; reason: string } & Partial<PackInfo>);
 export interface PackCommit {
@@ -38,6 +50,8 @@ export interface PackCommit {
   sha256: string;
   bytes: number;
   files: readonly string[];
+  /** The mark this pack was made for. The commit is refused when the conversation has another one by now. */
+  state: PackedRow['state'];
 }
 
 export interface PackedRow {
@@ -56,9 +70,11 @@ export async function writePack(dbPath: string, sessionId: string, partPath: str
   return decoded(await cancellable(signals, flag => storeNative<Native>().spWriteAsync(flag, dbPath, sessionId, partPath, level)));
 }
 
-/** Compare a pack with the rows in the database: as they were packed (`live`) or as they came back (`restored`). */
-export async function verifyPack(packPath: string, sessionId: string, dbPath: string, against: 'live' | 'restored', signals: Signals): Promise<PackVerification> {
-  return decoded(await cancellable(signals, flag => storeNative<Native>().spVerifyAsync(flag, packPath, sessionId, dbPath, against === 'live' ? 1 : 2)));
+const VERIFY_MODE = { live: 1, restored: 2, unarchived: 3 } as const;
+
+/** Compare a pack with the rows in the database: as they were packed (`live`), as they came back (`restored`), or without those that never left (`unarchived`). */
+export async function verifyPack(packPath: string, sessionId: string, dbPath: string, against: keyof typeof VERIFY_MODE, signals: Signals): Promise<PackVerification> {
+  return decoded(await cancellable(signals, flag => storeNative<Native>().spVerifyAsync(flag, packPath, sessionId, dbPath, VERIFY_MODE[against])));
 }
 
 function decision(result: Rows): boolean {
@@ -69,7 +85,7 @@ function decision(result: Rows): boolean {
 export function commitPack(db: SessionDb, input: PackCommit): boolean {
   return decision(storeNative<Native>().spCommit(db, [
     input.sessionId, String(input.saveSeq), input.location, input.sha256, String(input.bytes),
-    JSON.stringify(input.tables), JSON.stringify(input.files),
+    JSON.stringify(input.tables), JSON.stringify(input.files), input.state,
   ]));
 }
 
@@ -101,6 +117,50 @@ export function unmarkTrashed(db: SessionDb, id: string): boolean {
   return decision(storeNative<Native>().spUnmark(db, [id]));
 }
 
+export function markArchived(db: SessionDb, id: string, at: number): boolean {
+  return decision(storeNative<Native>().spMarkArchived(db, [id, String(at)]));
+}
+
+/** Drop the mark of a conversation that was not packed after all. */
+export function unmarkArchived(db: SessionDb, id: string): void {
+  checked(storeNative<Native>().spUnmarkArchived(db, [id]));
+}
+
+/** Out of the trash and back to the archive. False when it was not archived before. */
+export function archivedAgain(db: SessionDb, id: string): boolean {
+  return decision(storeNative<Native>().spArchivedAgain(db, [id]));
+}
+
+export function noteCheckpoints(db: SessionDb, id: string, ids: readonly string[]): void {
+  checked(storeNative<Native>().spNoteCheckpoints(db, [id, JSON.stringify(ids)]));
+}
+
+/** Block number, table and the range of rows in table order. */
+export type PackBlock = [seq: number, table: keyof PackTables, first: number, last: number];
+
+export function packIndex(path: string, id: string): PackBlock[] {
+  return decoded(storeNative<Native>().spPackIndex(path, id));
+}
+
+/** Tables in memory for reading one archived conversation. `rules` is the text the records database was opened with. */
+export function openScratch(id: string, rules: string): SessionDb {
+  const native = storeNative<Native>();
+  const db = native.spScratchOpen(id, rules);
+  try { checked(native.storeOpenResult(db)); }
+  catch (error) { native.storeClose(db); throw error; }
+  return db;
+}
+
+export function closeScratch(db: SessionDb): void { storeNative<Native>().storeClose(db); }
+
+export function scratchBlock(db: SessionDb, path: string, id: string, seq: number): void {
+  checked(storeNative<Native>().spScratchPut(db, path, id, seq));
+}
+
+export function scratchPosition(db: SessionDb, id: string, turnId: string): number {
+  return checked(storeNative<Native>().spScratchPosition(db, id, turnId)).value;
+}
+
 export function packCleaned(db: SessionDb, id: string): void {
   checked(storeNative<Native>().spCleaned(db, [id]));
 }
@@ -114,8 +174,9 @@ export function delayDeletion(db: SessionDb, until: number): void {
   checked(storeNative<Native>().spDelayDeletion(db, [String(until)]));
 }
 
-export function filesUsedElsewhere(db: SessionDb, id: string, shas: readonly string[]): string[] {
-  const result = storeNative<Native>().spFilesUsed(db, [id, JSON.stringify(shas)]);
+/** Files that packs of other conversations in the same root use. */
+export function filesUsedElsewhere(db: SessionDb, id: string, shas: readonly string[], root: string | undefined): string[] {
+  const result = storeNative<Native>().spFilesUsed(db, [id, JSON.stringify(shas), root ?? '']);
   checked(result);
   return result.rows;
 }

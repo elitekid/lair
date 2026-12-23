@@ -37,6 +37,7 @@ import { contentRows, type ContentRows } from './store-native-index';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
+import { createPackReader, PackUnreadable, type PackReader } from './pack-reader';
 import { createTrashStore, type TrashStore } from './store-trash';
 import * as checkpoints from './store-native-checkpoints';
 import * as settings from './store-native-settings';
@@ -309,8 +310,9 @@ export class SessionStore {
   /** Monitoring task action settings, purchase conditions, events and payment ledger (format 65). */
   readonly actions: ActionStore;
   readonly transfer: TransferTables;
-  /** Conversations in the trash and their packs. */
+  /** Conversations in the trash and in the archive, and their packs. */
   readonly trash: TrashStore;
+  private readonly packs: PackReader;
 
   readonly favorites: ReturnType<typeof places.createFavorites>;
   renameFavorites(from: string, to: string): number {
@@ -342,11 +344,13 @@ export class SessionStore {
     this.outcomeDirectory = join(directory, 'outcomes');
     mkdirSync(this.outcomeDirectory, { recursive: true, mode: 0o700 });
     const native = storeNative();
-    this.db = native.storeOpen(join(directory, 'lair.sqlite'), options.upgrade !== false, new Date().toISOString(), storeRuleValues({
+    const rules = storeRuleValues({
       STORED_PATH_MAX, CHANGES_LIMIT, MAX_RESTART_DOCUMENTS, DELIVERY_IDS_MAX, DELIVERY_TEXT_MAX,
       ACTIVITY_KINDS, ACTIVITY_STATUS, CHANGE_KINDS, STEER_STATUS, COMPACTION_STATUS, NATIVE_STATES, CHAT_REF_MISSING, FAILURE_KINDS, RECOVERY_ENDS, RECOVERY_KINDS,
       RULE_KINDS, ASK_STATES, BUDGET_ORIGINS, DOC_KINDS, ATTEMPT_STATUS, DELEGATION_STATUS, FILE_CHANGE_KINDS, OP_STAGES, OP_RESULTS, TERMINAL,
-    }));
+    });
+    this.db = native.storeOpen(join(directory, 'lair.sqlite'), options.upgrade !== false, new Date().toISOString(), rules);
+    this.packs = createPackReader(directory, rules);
     try { storeValue(native.storeOpenResult(this.db)); }
     catch (error) { native.storeClose(this.db); throw error; }
     this.favorites = places.createFavorites(this.db);
@@ -358,12 +362,15 @@ export class SessionStore {
     this.transfer = createTransferTables(this.db);
     this.outcomeCleanup = createOutcomeCleanup({
       directory: this.outcomeDirectory, walPath: join(directory, 'lair.sqlite-wal'),
-      finishedTurn: (sessionId, turnId) => loading.finishedTurn(this.db, sessionId, turnId),
+      finishedTurn: (sessionId, turnId) => {
+        const source = loading.turnSource(this.db, this.packs, sessionId, turnId);
+        return source && loading.finishedTurn(source, sessionId, turnId);
+      },
       matches: (raw, sessionId, turn) => saving.outcomeMatches(this.db, raw, sessionId, turn),
     });
     this.state = {
       temporaryIds: this.temporaryIds, endedTemporaryIds: this.endedTemporaryIds, temporaryLedger: this.temporaryLedger,
-      removed: this.removed, trash: new Map(),
+      removed: this.removed, trash: new Map(), packs: this.packs, leaveUnread: session => loading.leaveUnread(this.db, this.state, session),
       written: this.written, delegations: this.delegations, compactions: this.compactions, recoveredOutcomes: this.recoveredOutcomes,
       firstPositions: new WeakMap(), settledQueue: [], viewDetails: new Map(), viewChars: 0,
       outcomeDirectory: this.outcomeDirectory, TemporaryWriteError, readScopedRolePolicyFields,
@@ -377,7 +384,11 @@ export class SessionStore {
       saveTurn: (session, id, recovery) => this.saveTurn(session, id, recovery),
       saveHead: (session, fresh) => this.saveHead(session, fresh),
     };
-    this.trash = createTrashStore(this.db, this.state, directory, id => loading.load(this.db, false, this.state, id).get(id));
+    this.trash = createTrashStore(this.db, this.state, directory, {
+      load: id => loading.load(this.db, false, this.state, id).get(id),
+      loadsWithoutTurns: id => loading.loadsWithoutTurns(this.db, id),
+      release: session => this.releaseTurns(session),
+    });
   }
 
   private readonly state: places.PlacesState & loading.LoadState & loading.DetailState & checkpoints.CheckpointState & settings.TemporaryState;
@@ -398,7 +409,10 @@ export class SessionStore {
   takeDroppedWriteIds(): string[] { return droppedWriteIds.splice(0); }
   private readonly outcomeCleanup: OutcomeCleanup;
   sweepOutcomes(closing: () => boolean): Promise<void> { return this.outcomeCleanup.sweep(closing); }
-  storedTurn(sessionId: string, turnId: string): Turn | undefined { return loading.storedTurn(this.db, sessionId, turnId); }
+  storedTurn(sessionId: string, turnId: string): Turn | undefined {
+    const source = loading.turnSource(this.db, this.packs, sessionId, turnId);
+    return source && loading.storedTurn(source, sessionId, turnId);
+  }
   holdOutcomes(): () => void { return this.outcomeCleanup.hold(); }
   private syncOutcomeDirectory(): void {
     // Windows lacks directory handle fsync. Retain file fsync and SQLite FULL.
@@ -414,7 +428,7 @@ export class SessionStore {
     return backupStore.compactAfterBulkMigration(this.db, this.directory, BULK_MIGRATION_FORMAT, versionBefore, onStart);
   }
   private stopTurnIndex(): void { loading.stopTurnIndex(this.db, this.state); }
-  close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); backupStore.close(this.db); }
+  close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); this.packs.close(); backupStore.close(this.db); }
   snapshotTo(path: string, signal?: AbortSignal): Promise<boolean> { return backupStore.snapshotTo(this.directory, path, signal); }
   health() { return backupStore.health(this.db, this.directory); }
   relocateProjectRows(input: RelocateRowsInput): void { places.relocateRows(this.db, this.state, input); }
@@ -444,7 +458,7 @@ export class SessionStore {
   }
 
   deliveryTexts(turns: readonly Turn[]): Map<string, string> {
-    return loading.deliveryTexts(this.db, turns);
+    return loading.deliveryTexts(this.db, this.state, turns);
   }
 
   withDetails(session: Session): Session {
@@ -459,11 +473,24 @@ export class SessionStore {
     return saving.saveHeads(this.db, this.state, sessions, inside);
   }
 
-  /** Drop the turns from memory if they equal the stored rows. The next read of `session.turns` loads them again. */
+  /** Drop the turns from memory if they equal the stored rows. The next read of `session.turns` loads them again, from the pack when the conversation is archived. */
   releaseTurns(session: Session): boolean { return saving.releaseTurns(this.db, this.state, session); }
 
+  /** Bytes of every stored conversation, for the archive settings. */
+  sessionSizes(): Map<string, number> { return loading.sessionSizes(this.db); }
+
   /** Reads that fill the search index. */
-  contentRows(): ContentRows { return contentRows(this.db); }
+  contentRows(): ContentRows { return contentRows(this.db, this.packs); }
+
+  /** Where the delegation texts or instructions of a conversation are now. Undefined when its pack cannot be read. */
+  private coldDb(sessionId: string, table: 'delegation_texts' | 'delegation_tasks'): SessionDb | undefined {
+    if (!this.packs.has(sessionId)) return this.db;
+    try { return this.packs.table(sessionId, table); }
+    catch (error) {
+      if (error instanceof PackUnreadable) return undefined;
+      throw error;
+    }
+  }
 
   saveHead(session: Session, withTurns: boolean, currentTurnId?: string): void {
     return saving.saveHead(this.db, this.state, session, withTurns, currentTurnId);
@@ -474,15 +501,18 @@ export class SessionStore {
   }
 
   readDelegationText(sessionId: string, delegationId: string): DelegationTextRecord | undefined {
-    return loading.readDelegationText(this.db, sessionId, delegationId);
+    const source = this.coldDb(sessionId, 'delegation_texts');
+    return source && loading.readDelegationText(source, sessionId, delegationId);
   }
 
   readDelegationTask(sessionId: string, delegationId: string): string | undefined {
-    return loading.readDelegationTask(this.db, sessionId, delegationId);
+    const source = this.coldDb(sessionId, 'delegation_tasks');
+    return source && loading.readDelegationTask(source, sessionId, delegationId);
   }
 
   readDelegationTasks(sessionId: string): Map<string, string> {
-    return loading.readDelegationTasks(this.db, sessionId);
+    const source = this.coldDb(sessionId, 'delegation_tasks');
+    return source ? loading.readDelegationTasks(source, sessionId) : new Map();
   }
 
   removeDelegationTexts(sessionId: string): void {

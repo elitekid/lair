@@ -44,6 +44,7 @@ import { renderDiagnostics, wireDiagnostics } from '../diagnostics.js';
 import { refreshRestoreLeftovers } from '../restore-leftovers.js';
 import { enterTrashSettings, renderTrashSettings, wireTrashSettings } from '../trash-settings.js';
 import { enterAutoBackupSettings, renderAutoBackupSettings, wireAutoBackupSettings } from '../auto-backup-settings.js';
+import { enterArchiveSettings, renderArchiveSettings, wireArchiveSettings } from '../archive-settings.js';
 import { openImportedFolders } from '../imported-folders.js';
 export { newChatMemoryOff, newChatWeb, afterLeavingSettings, onSettingsPageVisibility, onSettingsShown, onSettingsClose, openSettings, settingsPageNow, settingsPageVisible, registerSettingsDraft };
 import { wireInstructions } from '../common-rules.js';
@@ -277,6 +278,7 @@ export function renderSettings() {
     importFolders.disabled = false;
     lockWhy(importFolders);
     renderAutoBackupSettings();
+    renderArchiveSettings();
     renderTrashSettings();
   }
   // acp-engines-view renders engine summaries, other engines and details. accounts-view renders account details.
@@ -1111,7 +1113,9 @@ export function wireSettingsOpen() {
   onSettingsPageFirstShown('data-backup', () => { void refreshRestoreLeftovers(); });
   wireAutoBackupSettings();
   wireTrashSettings();
-  onSettingsPageEntered('data-backup', () => { void enterAutoBackupSettings(); enterTrashSettings(); });
+  // Both sections go right below the backup group, so the archive wired last ends up above the trash.
+  wireArchiveSettings();
+  onSettingsPageEntered('data-backup', () => { void enterAutoBackupSettings(); void enterArchiveSettings(); enterTrashSettings(); });
   // Retry failed shell list reads once on settings reopen before rendering below.
   onSettingsOpen(() => { if (terminalShellsState === 'failed') terminalShellsState = 'idle'; });
   // Render skipped settings once on opening or page visibility via renderPanels.

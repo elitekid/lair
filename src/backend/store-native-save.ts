@@ -1,4 +1,5 @@
 import { archivedOutcome, deferReplies, finishedTurn, leaveStoredTurns, recordText, type LoadState } from './store-native-load';
+import type { PackReader } from './pack-reader';
 import { sqliteError, type SessionDb } from './store-native';
 import { type Session, type Turn, type EngineId, type Draft, type Delegation, type SessionFolder, type Project, type WorktreeRecord } from '../shared/contracts';
 import type { TemporaryLedger } from './temp-ledger';
@@ -21,6 +22,8 @@ function idValue(value: unknown): string { return typeof value === 'string' ? va
 function countValue(value: unknown): string { return typeof value === 'number' ? String(value) : '?'; }
 interface HeadMemory { delegations: DelegationMemory; compactions: CompactionMemory }
 export interface SaveState {
+  /** Archived conversations. Their heads are saved as always, their turns never. */
+  packs: PackReader;
   removed: Set<string>;
   endedTemporaryIds: Set<string>;
   temporaryLedger: TemporaryLedger;
@@ -35,6 +38,7 @@ export interface SaveState {
   refuseEndedTemporary(id: string): void;
   fillDetails(session: Session, turns: readonly Turn[]): void;
   filledText(session: Session, position: number): string;
+  leaveUnread(session: Session): void;
   forget(id: string): void;
   syncOutcomeDirectory(): void;
   outcomeSettled(path: string): void;
@@ -64,7 +68,14 @@ function check<T extends Pick<Result, 'code' | 'value' | 'message' | 'draft'>>(r
   }
 }
 
+const archivedError = () => new WireError(wire('wireWork.archive.readOnly'), undefined, 'archive-read-only');
+
+/** The rows of these turns are in a pack. Writing them here would leave two halves of one conversation. */
+function refuseArchived(ctx: SaveState, id: string): void { if (ctx.packs.has(id)) throw archivedError(); }
+
 export function copyForSave(db: SessionDb, ctx: SaveState, session: Session): Session {
+  // A pack that cannot be read shows no turns. A copy must not take that for an empty conversation.
+  if (ctx.packs.has(session.id) && unreadFacts(session)) ctx.packs.turns(session.id);
   const deferred = new Set<number>();
   const turns = session.turns.map((turn, position) => {
     const mark = deferredOf(turn);
@@ -79,7 +90,7 @@ export function copyForSave(db: SessionDb, ctx: SaveState, session: Session): Se
     for (const turn of structuredClone(turns.slice(at, at + CLONE_TURNS))) copy.turns.push(turn);
   }
   // Rebind getters on the copy because original getters retain the original turns and pending list.
-  if (deferred.size) deferReplies(db, copy, deferred);
+  if (deferred.size) deferReplies(db, copy, deferred, ctx.packs);
   return copy;
 }
 
@@ -158,16 +169,31 @@ function changedTurns(db: SessionDb, session: Session, before: string[]) {
   return check(swNative().swChangedTurns(db, session.id, texts, before, marks, true));
 }
 
-/** Leave the turns to the database again when memory holds exactly the stored rows. Returns false and changes nothing otherwise. */
-export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session: Session): boolean {
+/** Whether the turns are exactly the stored rows. Unread ones always are. */
+function turnsAsStored(db: SessionDb, ctx: SaveState, session: Session): boolean {
+  if (unreadFacts(session)) return true;
+  // A copy made while the pack could not be read got an empty list. An archived conversation always has turns, so leave them unread in the copy too.
+  if (!session.turns.length && ctx.packs.has(session.id)) { ctx.leaveUnread(session); return true; }
   const before = ctx.written.get(session.id);
-  if (!before || before.length !== session.turns.length || ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return false;
-  if (changedTurns(db, session, before).rows.length) return false;
-  return leaveStoredTurns(db, ctx, session);
+  return !!before && before.length === session.turns.length && !changedTurns(db, session, before).rows.length;
+}
+
+/** Leave the turns to the database, or to the pack, again when memory holds exactly the stored rows. Returns false and changes nothing otherwise. */
+export function releaseTurns(db: SessionDb, ctx: SaveState & LoadState, session: Session): boolean {
+  if (ctx.isTemporary(session.id) || ctx.removed.has(session.id)) return false;
+  if (unreadFacts(session)) { ctx.packs.release(session.id); return true; }
+  return turnsAsStored(db, ctx, session) && leaveStoredTurns(db, ctx, session);
 }
 
 export function writeSession(db: SessionDb, ctx: SaveState, session: Session, mode: boolean | 'import', _delegationId?: string, batch?: SaveRows): void {
   const fresh = mode !== false;
+  if (ctx.packs.has(session.id)) {
+    if (fresh || !turnsAsStored(db, ctx, session)) throw archivedError();
+    const rows = batch ?? new SaveRows();
+    planHead(db, ctx, rows, session);
+    if (!batch) commitSessions(db, ctx, rows, () => swNative().swWriteSession(db, ...rows.sessionValues()));
+    return;
+  }
   const { turns, ...head } = session;
   const before = fresh ? undefined : ctx.written.get(session.id);
   const plan = changedTurns(db, session, before ?? []);
@@ -214,6 +240,7 @@ export function save(db: SessionDb, ctx: SaveState, session: Session, inside?: (
 
 export function saveTurn(db: SessionDb, ctx: SaveState, session: Session, turnId: string, withHead = false, batch?: SaveRows): void {
   if (ctx.isTemporary(session.id)) return;
+  if (!ctx.removed.has(session.id)) refuseArchived(ctx, session.id);
   const position = firstPosition(db, ctx, session.turns, turnId);
   const scope = saveScope(db, ctx, session, false, position);
   if (!scope) return;
@@ -268,6 +295,8 @@ export function saveHead(db: SessionDb, ctx: SaveState, session: Session, withTu
 
 export function putDelegationTexts(db: SessionDb, ctx: SaveState, sessionId: string, items: Array<{ delegationId: string; record?: DelegationTextRecord; task?: string }>): void {
   if (ctx.isTemporary(sessionId)) throw new ctx.TemporaryWriteError();
+  // These texts are in the pack too. Rows written here would collide with it when the conversation comes back.
+  refuseArchived(ctx, sessionId);
   if (!swNative().swValidIds(db, [idValue(sessionId), ...items.map(item => idValue(item.delegationId))])) throw new Error('delegation_texts: invalid id'); // Internal invariant. Callers supply only recorded IDs. This message is internal.
   check(swNative().swPutDelegationTexts(db, [sessionId, JSON.stringify(items)]));
 }
@@ -364,6 +393,7 @@ function retract(db: SessionDb, ctx: SaveState, session: Session, action: 'withd
 
 export function withdrawTurn(db: SessionDb, ctx: SaveState, session: Session, turnId: string, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
   discarded?: { hostId: string; requestIds: string[] }): boolean {
+  if (!ctx.removed.has(session.id)) refuseArchived(ctx, session.id);
   const ready = swNative().swRetractReady(db, ctx.removed.has(session.id), idValue(draftText),
     typeof draftText === 'string' ? countValue(expectedRevision) : '', turnId ?? '', session.turns.map(turn => turn.id));
   if (!ready) return false;
@@ -381,6 +411,7 @@ export function withdrawTurn(db: SessionDb, ctx: SaveState, session: Session, tu
 
 export function cancelSentTurn(db: SessionDb, ctx: SaveState, next: Session, removedTurnId: string | undefined, draftText: string, expectedRevision: number, receipts: Array<{ hostId: string; requestId: string }>,
   tombstones?: { hostId: string; requestIds: string[] }): boolean {
+  if (!ctx.removed.has(next.id)) refuseArchived(ctx, next.id);
   const ready = swNative().swRetractReady(db, ctx.removed.has(next.id), idValue(draftText),
     typeof draftText === 'string' ? countValue(expectedRevision) : '', removedTurnId ?? '', next.turns.map(turn => turn.id));
   if (!ready) return false;
@@ -408,6 +439,7 @@ export function accept(db: SessionDb, ctx: SaveState, session: Session, draftRev
   }
   if (ready === 27) throw new WireError(wire('wireRecords.store.sendDraftRevisionInvalid'), '전송할 초안의 저장 버전을 확인할 수 없어.');
   if (ready === 28) throw new WireError(wire('wireRecords.store.requestSessionRemoved'), '삭제한 대화라 요청을 받지 않았어.');
+  refuseArchived(ctx, session.id);
   const revision = String(draftRevision ?? '');
   const rows = new SaveRows();
   if (currentTurnId === undefined) writeSession(db, ctx, session, false, undefined, rows);
@@ -500,6 +532,7 @@ export function remove(db: SessionDb, ctx: SaveState, sessionId: string, turnIds
     [sessionId, rawKept], [importedOrigin ?? '', now])));
   ctx.removed.add(sessionId);
   ctx.forget(sessionId);
+  ctx.packs.drop(sessionId);
 }
 
 /** Delete the result files of a removed conversation. Call only once its removal outlasts a power loss. */
@@ -531,6 +564,7 @@ export function finish(db: SessionDb, ctx: SaveState, session: Session, turn: Tu
   const temporarySession = ctx.isTemporary(session.id);
   if (temporarySession) ctx.refuseEndedTemporary(session.id);
   else if (!saveScope(db, ctx, session)) return;
+  else refuseArchived(ctx, session.id); // Before the result file is written. The caller keeps the result and tries again.
   const binding = session.engineThreads?.[threadSlot((turn.execution?.engine ?? session.engine ?? 'codex') as EngineId, turn.execution?.account?.id)];
   const outcome = archivedOutcome(db, JSON.stringify({ sessionId: session.id, turn, threadId: binding?.threadId,
     costTotalUsd: binding?.threadId ? binding.costTotalUsd : undefined }));

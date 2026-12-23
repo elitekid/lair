@@ -11,6 +11,7 @@ import { wireReason } from './wire-reason';
 import { inspectCopy, type CopyCheck } from './record-digest';
 import { backupNative, cancellable, checked, decoded } from './store-native-backup';
 import type { SessionStore } from './store';
+import type { TrashRow } from './store-trash';
 import { fileLocation } from './trash-files';
 import { within } from './workspace';
 
@@ -55,6 +56,8 @@ export async function readManifestObject(file: string): Promise<Record<string, u
 type CopiedFile = { path: string; size: number; sha256: string };
 /** A file the records refer to that this backup does not hold with that content. */
 export interface AbsentFile { path: string; sha256: string }
+/** A pack or packed attachment in a folder the user chose outside the data folder. The backup names it but does not hold or check it. */
+export interface ExternalFile { path: string; sha256: string; bytes: number }
 /** Conversations can be packed from this storage format on. */
 const PACKED_FORMAT = 69;
 type Reuse = { previous: string; expected: Map<string, string>; recovered: string[] };
@@ -349,6 +352,19 @@ async function copyArchiveFiles(sourceRoot: string, targetRoot: string, backupRo
   return missing;
 }
 
+/** Files of packs outside the data folder. Attachments are kept once per folder. */
+function externalFiles(rows: readonly TrashRow[]): ExternalFile[] {
+  const files = new Map<string, ExternalFile>();
+  for (const row of rows) {
+    const root = row.tables?.root;
+    if (root === undefined) continue;
+    const add = (location: string, sha256: string, bytes: number) => { const path = join(root, ...location.split('/')); files.set(path, { path, sha256, bytes }); };
+    add(row.location!, row.sha256 ?? '', row.bytes ?? 0);
+    for (const file of row.tables?.files ?? []) add(fileLocation(file.sha256), file.sha256, file.bytes);
+  }
+  return [...files.values()];
+}
+
 /**
  * Create a backup folder under destination with the database copy, stored attachments, saved results and manifest.
  * Report ok as false on any failed check and leave the folder available for inspection.
@@ -430,8 +446,10 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   let matchesSource: boolean;
   try { matchesSource = await store.snapshotTo(join(folder, 'lair.sqlite'), job?.signal); }
   finally { job?.checkpoint(); }
-  // The trash is paused during a backup, so the packs are still those of the snapshot.
-  const packed = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
+  // The trash and the archive are paused during a backup, so the packs are still those of the snapshot.
+  const rows = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
+  const external = externalFiles(rows);
+  const packed = rows.filter(row => row.tables?.root === undefined);
   const expected: AbsentFile[] = [
     ...packed.map(row => ({ path: `packs/${row.location}`, sha256: row.sha256 ?? '' })),
     ...Array.from(new Set(packed.flatMap(row => row.tables?.files?.map(file => file.sha256) ?? [])), sha256 => ({ path: `packs/${fileLocation(sha256)}`, sha256 })),
@@ -484,7 +502,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     if (lostSources.has(path)) absent.push({ path, sha256: item.sha256 ?? '' });
   }
   const manifest = {
-    packs, absent,
+    packs, absent, ...(external.length ? { external } : {}),
     format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
     ...(updateJob ? { updateJob } : {}),
     database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
@@ -513,6 +531,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     // Count the archive DB copy as one file. Its separate manifest field excludes it from files.
     files: files.length + (archive.entry ? 1 : 0), bytes: files.reduce((sum, file) => sum + file.size, 0) + (archive.entry?.size ?? 0),
     attachmentCopies: copy.copies.length, attachmentsMissing: missing.length, excluded, excludedI18n,
+    ...(external.length ? { external: { count: external.length, bytes: external.reduce((sum, file) => sum + file.bytes, 0) } } : {}),
   };
 }
 
