@@ -228,7 +228,9 @@ fn sb_digest(flag: Stop, db: SqConn) -> StoreResult ! fs, alloc {
 fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
   let mut out: StoreResult = st_status(0,0);
   if cancelled(flag) { return st_failure(9); }
-  sn_step(db,inout out,"WITH input(sid,ord,record) AS (SELECT id,0,record FROM sessions WHERE instr(record,'\"copy\"')>0), t AS (SELECT sid,ord,j.key k,j.value v FROM input,json_each(record,'$.turns') j), files AS (SELECT sid,ord,k,0 g,0 z,f.key n,f.value a FROM t,json_each(v,'$.attachments') f UNION ALL SELECT sid,ord,k,1,s.key,f.key,f.value FROM t,json_each(v,'$.steers') s,json_each(s.value,'$.attachments') f UNION ALL SELECT sid,ord,2147483647,2,0,f.key,f.value FROM input,json_each(record,'$.pendingAttachments') f UNION ALL SELECT sid,ord,2147483647,3,0,f.key,f.value FROM input,json_each(record,'$.excludedScenes') f) SELECT json_group_array(json_object('sessionId',sid,'id',cast(a->>'id' as text),'name',cast(a->>'name' as text),'size',cast(a->>'size' as integer),'sha256',cast(a->>'sha256' as text)) ORDER BY sid,ord,k,g,z,n) FROM files WHERE a->>'mode'='copy'","",0,1);
+  let packed: StoreResult = sb_packed_ids(db);
+  if packed.code != 0 { return move packed; }
+  sn_step(db,inout out,"WITH input(sid,ord,record) AS (SELECT id,0,record FROM sessions WHERE instr(record,'\"copy\"')>0 AND id NOT IN (SELECT value FROM json_each(?1))), t AS (SELECT sid,ord,j.key k,j.value v FROM input,json_each(record,'$.turns') j), files AS (SELECT sid,ord,k,0 g,0 z,f.key n,f.value a FROM t,json_each(v,'$.attachments') f UNION ALL SELECT sid,ord,k,1,s.key,f.key,f.value FROM t,json_each(v,'$.steers') s,json_each(s.value,'$.attachments') f UNION ALL SELECT sid,ord,2147483647,2,0,f.key,f.value FROM input,json_each(record,'$.pendingAttachments') f UNION ALL SELECT sid,ord,2147483647,3,0,f.key,f.value FROM input,json_each(record,'$.excludedScenes') f) SELECT json_group_array(json_object('sessionId',sid,'id',cast(a->>'id' as text),'name',cast(a->>'name' as text),'size',cast(a->>'size' as integer),'sha256',cast(a->>'sha256' as text)) ORDER BY sid,ord,k,g,z,n) FROM files WHERE a->>'mode'='copy'",packed.message,1,1);
   let sessions: String = string_from(out.message);
   let split: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='turns'",false);
   if split.code != 0 { return move split; }
@@ -242,6 +244,15 @@ fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
   sn_step(db,inout out,"SELECT json_object('digest',json(?1),'copies',json(?2),'projectCopies',json('[]'))",digest,2,1);
   let projects: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_sources'",false);
   if projects.code != 0 { return move projects; }
+// Conversations in packs. Their attachments are checked through the list of the pack.
+fn sb_packed_ids(db: SqConn) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='packed_sessions'",false);
+  if out.code != 0 { return move out; }
+  if out.value == 0 { return StoreResult { code: 0, value: 0, message: string_from("[]"), missing: false }; }
+  sn_step(db,inout out,"SELECT json_group_array(session_id) FROM packed_sessions WHERE location IS NOT NULL","",0,1);
+  return move out;
+}
+
   if projects.value > 0 {
     if cancelled(flag) { return st_failure(9); }
     sn_step(db,inout out,"WITH RECURSIVE p(pid,id,r,name) AS (SELECT project_id,id,record,replace(record->>'path',char(92),'/') FROM project_sources WHERE record->>'mode'='copy' AND json_type(record,'$.path')='text' UNION ALL SELECT pid,id,r,substr(name,instr(name,'/')+1) FROM p WHERE instr(name,'/')>0) SELECT json_set(?2,'$.projectCopies',json_group_array(json_patch(json_object('projectId',pid,'id',id,'name',name),json_object('size',case when json_type(r,'$.size') in ('integer','real') then r->>'size' end,'sha256',case when json_type(r,'$.sourceVersion')='text' then r->>'sourceVersion' end)) ORDER BY pid,id)) FROM p WHERE instr(name,'/')=0","",2,1);
