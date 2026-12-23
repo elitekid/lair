@@ -347,7 +347,7 @@ export function loadsWithoutTurns(db: SessionDb, id: string): boolean {
 export function leaveUnread(db: SessionDb, state: LoadState, session: Session): void {
   const { id } = session;
   const stat = storedFacts(db, id).get(id);
-  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => readLastPacked(state, id, stat.facts.count));
+  if (stat) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
 }
 
 /** Fingerprints of released turns that something still holds. */
@@ -375,7 +375,7 @@ export function leaveStoredTurns(db: SessionDb, state: LoadState, session: Sessi
       current[i] = releasedPrints.get(turn)!;
     });
     return list.deref() ?? fresh;
-  }, () => readLastPacked(state, id, stat.facts.count));
+  }, () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
   state.written.delete(id);
   state.packs.release(id);
   return true;
@@ -477,7 +477,7 @@ export function load(db: SessionDb, resumeAfterCrash = false, state: LoadState, 
         if (boot.missing) throw new WireError(wire('wireRecords.store.sessionFolderMissing'), '대화에 연결된 분류 폴더가 없어. 원본을 보존하고 시작을 멈췄어.');
         if (boot.compare) partial.add(id);
       }
-      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => readLastPacked(state, id, stat.facts.count));
+      if (later) leaveTurnsUnread(session, stat.facts, () => readUnread(db, state, id), () => state.written.delete(id), () => readLastPacked(state, id, stat.facts.count));
       else attachTurnRows(db, state, session, stored);
       sessions.set(id, session);
     }

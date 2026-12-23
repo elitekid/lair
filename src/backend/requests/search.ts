@@ -6,7 +6,7 @@ import { wire, WireError } from '../../shared/i18n/wire';
 import type { FindDetailResult, FindItem } from '../../shared/session-search';
 import type { Delegation, FindResult, SearchHit, SearchResult, SearchSession, SearchWhere, Session, Turn } from '../../shared/contracts';
 import { redactProviderKeys } from '../provider-accounts';
-import { turnsMissing } from '../turn-facts';
+import { turnsMissing, turnsOnce } from '../turn-facts';
 import { clipChars } from './ai-result';
 
 /** Truncate delegation and child names so each AI result fits the response budget. */
@@ -272,7 +272,7 @@ export function createSearchRequests(deps: SearchDeps) {
       if (skipping && titleMatch) { skipped++; continue; }
       // Leave the requests of sessions without the text in the database.
       const indexed = mayContain ? mayContain(session) : 'unknown';
-      const turns = indexed ? session.turns : [];
+      const turns = indexed === 'unknown' ? turnsOnce(session) : indexed ? session.turns : [];
       // The pack of an archived conversation is out of reach. The index still knows that it holds the words, not where.
       const unreadMatch = indexed === 'indexed' && turnsMissing(session);
       const delegations = delegationsByTurn(session);

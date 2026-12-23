@@ -27,7 +27,7 @@ export interface TurnFacts {
 }
 
 /** Copies of one conversation share this, so they also share the turn array once it is read. */
-interface Unread { facts: TurnFacts; read(): Turn[] | undefined; readLast?: LastTurnReader; turns?: Turn[] }
+interface Unread { facts: TurnFacts; read(): Turn[] | undefined; forget(): void; readLast?: LastTurnReader; turns?: Turn[] }
 /** The last turn alone. Undefined when it has to be read with the others. */
 type LastTurnReader = () => { turn: Turn | undefined } | undefined;
 const unread = new WeakMap<Session, Unread>();
@@ -51,9 +51,9 @@ function keepTurns(session: Session, turns: Turn[]): void {
   Object.defineProperty(session, 'turns', { value: turns, enumerable: true, configurable: true, writable: true });
 }
 
-/** Leave the turns in the database or in a pack until something touches `session.turns`. A failed read stays unread and can be retried. `read` returns undefined when the pack cannot be reached. */
-export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[] | undefined, readLast?: LastTurnReader): void {
-  unread.set(session, { facts, read, readLast });
+/** Leave the turns in the database or in a pack until something touches `session.turns`. A failed read stays unread and can be retried. `read` returns undefined when the pack cannot be reached. `forget` drops what storage notes about turns that were read but not kept. */
+export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[] | undefined, forget: () => void, readLast?: LastTurnReader): void {
+  unread.set(session, { facts, read, forget, readLast });
   Object.defineProperty(session, 'turns', TURNS_ACCESSOR);
 }
 
@@ -61,6 +61,14 @@ export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () =>
 export function unreadFacts(session: Session): TurnFacts | undefined {
   const entry = unread.get(session);
   return entry?.turns ? undefined : entry?.facts;
+}
+
+/** The turns for a pass over many conversations. Unread ones stay unread, so the pass does not fill memory and the index still covers them. Read only. */
+export function turnsOnce(session: Session): readonly Turn[] {
+  const entry = unread.get(session);
+  if (!entry || entry.turns) return session.turns;
+  try { return entry.read() ?? []; }
+  finally { entry.forget(); }
 }
 
 /** Whether the conversation has turns that cannot be read now, because its pack is missing or damaged. */

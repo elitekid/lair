@@ -8,7 +8,7 @@ import { copyKey } from './inputs/session-files';
 import { checkSessionFileItems, placeFileItems } from './session-file-checks';
 import { turnFileItems, waitingFileItems } from './session-file-items';
 import type { FileQuery } from './store-native-index';
-import { turnsMissing } from './turn-facts';
+import { turnsMissing, turnsOnce, unreadFacts, type TurnFacts } from './turn-facts';
 
 interface KeptFiles { files: Attachment[] }
 interface LooseCopy { sessionId: string; attachmentId: string; name: string; path: string; size: number; modifiedAt: string }
@@ -47,13 +47,38 @@ function matchesFilter(item: SessionFileItem, filter: SessionFileFilter): boolea
     && (!filter.kind || fileKind(item.name) === filter.kind) && (matchesFileName(item.name, filter.query) || matchesFileName(item.path, filter.query));
 }
 
+/** Other requests get their turn after this long while conversations are read. */
+const READ_MS = 20;
+
+/** What the list needs from the turns of one conversation. */
+interface TurnFiles { items: SessionFileItem[]; states: string[] }
+
 /** Session attachments and results for the all-files view. Conversations the index covers are never read from the database. */
 export function createSessionFiles(deps: SessionFilesDeps) {
-  const itemsOf = (session: Session, hideCopies = false): SessionFileItem[] => [
-    // In global scope skip copied requests whose originals remain to prevent duplicate files.
-    ...session.turns.flatMap((turn, at) => hideCopies && deps.copyKept(turn) ? [] : turnFileItems(session, turn, at)),
-    ...waitingFileItems(session),
-  ];
+  const itemsOf = (session: Session): SessionFileItem[] => [...turnsOnce(session).flatMap((turn, at) => turnFileItems(session, turn, at)), ...waitingFileItems(session)];
+
+  const statesOf = (turns: readonly Turn[]) => turns.map(turn => `${turn.id}:${turn.status}:${turn.completedAt ?? ''}`);
+
+  /** For all conversations. Skips copied requests whose originals remain to prevent duplicate files. */
+  function turnFilesOf(session: Session): TurnFiles {
+    const turns = turnsOnce(session);
+    return { items: turns.flatMap((turn, at) => deps.copyKept(turn) ? [] : turnFileItems(session, turn, at)), states: statesOf(turns) };
+  }
+
+  /** Read the unread conversations the index does not cover in short steps. Stored totals are replaced whenever turns are read or saved, so they tell whether an entry still holds. */
+  async function readAhead(sessions: Session[], covers?: (session: Session) => boolean): Promise<Map<TurnFacts, TurnFiles>> {
+    const read = new Map<TurnFacts, TurnFiles>();
+    let mark = performance.now();
+    for (const session of sessions) {
+      const facts = unreadFacts(session);
+      if (!facts || covers?.(session)) continue;
+      read.set(facts, turnFilesOf(session));
+      if (performance.now() - mark < READ_MS) continue;
+      await new Promise(resolve => setImmediate(resolve));
+      mark = performance.now();
+    }
+    return read;
+  }
 
   /** Attachment copies retained from deleted sessions without titles or request text. */
   const keptItems = (): SessionFileItem[] => [...deps.kept].flatMap(([sessionId, kept]) => kept.files.map(file => ({ sessionId, sessionTitle: '', kind: 'attachment' as const,
@@ -64,7 +89,7 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     for (const file of list ?? []) if (file.mode === 'copy') keys.add(copyKey(sessionId, file.id));
   };
   const addTurnCopies = (keys: Set<string>, session: Session) => {
-    for (const turn of session.turns) {
+    for (const turn of turnsOnce(session)) {
       addCopies(keys, session.id, turn.attachments);
       for (const steer of turn.steers ?? []) addCopies(keys, session.id, steer.attachments);
     }
@@ -160,9 +185,8 @@ export function createSessionFiles(deps: SessionFilesDeps) {
   /** Fingerprint records before filtering. On a match with the UI's previous fingerprint report unchanged without disk checks.
    * Include change to detect classifications added after request completion.
    * Include event sequence, request state, and completion time to detect repeat edits even when path records stay identical. */
-  function stampOf(items: SessionFileItem[], sessions: Session[], indexed = ''): string {
-    const events = sessions.map(session => [session.id, deps.eventSeq(session.id),
-      ...session.turns.map(turn => `${turn.id}:${turn.status}:${turn.completedAt ?? ''}`)].join('\u0003')).join('\n');
+  function stampOf(items: SessionFileItem[], sessions: Array<{ id: string; states: string[] }>, indexed = ''): string {
+    const events = sessions.map(({ id, states }) => [id, deps.eventSeq(id), ...states].join('\u0003')).join('\n');
     return createHash('sha1').update(items.map(itemStamp).join('\n')).update('\u0004').update(events).update(indexed).digest('hex').slice(0, 16);
   }
 
@@ -177,12 +201,14 @@ export function createSessionFiles(deps: SessionFilesDeps) {
 
   /** Files of one conversation, or copies no conversation uses. */
   async function list(session: Session | null, filter: SessionFileFilter, from: number): Promise<SessionFileList> {
+    // An open conversation is asked for again and again, so its turns stay in memory.
+    const turns = session?.turns ?? [];
     const listed = session ? itemsOf(session) : await unusedItems();
-    const stamp = session ? stampOf(listed, [session]) : undefined;
+    const stamp = session ? stampOf(listed, [{ id: session.id, states: statesOf(turns) }]) : undefined;
     // Include the latest request only for single-session queries. IDs, states, and completion times in the fingerprint already detect new and updated requests.
-    const lastEntry = session?.turns[session.turns.length - 1];
+    const lastEntry = turns[turns.length - 1];
     const lastTurn = session && lastEntry
-      ? { lastTurn: { id: lastEntry.id, index: session.turns.length, status: lastEntry.status, createdAt: lastEntry.createdAt, prompt: asyncReplyDisplay(lastEntry.prompt).slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') } }
+      ? { lastTurn: { id: lastEntry.id, index: turns.length, status: lastEntry.status, createdAt: lastEntry.createdAt, prompt: asyncReplyDisplay(lastEntry.prompt).slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') } }
       : {};
     if (stamp && filter.since === stamp) return { items: [], total: 0, broken: 0, unchanged: true, stamp, listed: listed.length, at: new Date().toISOString(), ...lastTurn };
     // Filter before limiting to the latest 1,000 so older files remain searchable across the full scope.
@@ -194,11 +220,18 @@ export function createSessionFiles(deps: SessionFilesDeps) {
 
   /** Files of every conversation except temporary ones. */
   async function listAll(filter: SessionFileFilter, from: number, useIndex = true): Promise<SessionFileList> {
-    const sessions = [...deps.sessions.values()].filter(session => !session.temporary);
+    const listable = () => [...deps.sessions.values()].filter(session => !session.temporary);
+    const ahead = await readAhead(listable(), useIndex ? deps.index.view()?.covers : undefined);
+    const sessions = listable();
     const indexed = useIndex ? indexedFiles(filter) : undefined;
-    const direct = indexed ? sessions.filter(session => !indexed.covers(session)) : sessions;
-    const reading = new Set(direct);
-    const own = sessions.flatMap(session => reading.has(session) ? itemsOf(session, true) : waitingFileItems(session));
+    const direct: Array<{ id: string; states: string[] }> = [];
+    const own = sessions.flatMap(session => {
+      if (indexed?.covers(session)) return waitingFileItems(session);
+      const facts = unreadFacts(session);
+      const { items, states } = (facts && ahead.get(facts)) ?? turnFilesOf(session);
+      direct.push({ id: session.id, states });
+      return items.concat(waitingFileItems(session));
+    });
     const stamp = stampOf(own, direct, indexed?.stamp);
     const listed = own.length + (indexed?.listed ?? 0);
     if (filter.since === stamp) return { items: [], total: 0, broken: 0, unchanged: true, stamp, listed, at: new Date().toISOString() };
