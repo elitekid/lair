@@ -9,9 +9,11 @@ interface Rows extends StoreResult { rows: string[]; decision: number }
 
 interface Native {
   spWriteAsync(flag: Stop, dbPath: string, sessionId: string, partPath: string, level: number): Promise<StoreResult>;
-  spVerifyAsync(flag: Stop, packPath: string, sessionId: string, dbPath: string): Promise<StoreResult>;
+  spVerifyAsync(flag: Stop, packPath: string, sessionId: string, dbPath: string, mode: number): Promise<StoreResult>;
   spCommit(db: SessionDb, args: string[]): Rows;
-  spRestore(db: SessionDb, args: string[]): Rows;
+  spRestoreStart(db: SessionDb, args: string[]): Rows;
+  spRestoreBlock(db: SessionDb, args: string[], seq: number): Rows;
+  spRestoreFinish(db: SessionDb, args: string[]): Rows;
   spList(db: SessionDb): Rows;
   spMark(db: SessionDb, args: string[]): Rows;
   spUnmark(db: SessionDb, args: string[]): Rows;
@@ -54,8 +56,9 @@ export async function writePack(dbPath: string, sessionId: string, partPath: str
   return decoded(await cancellable(signals, flag => storeNative<Native>().spWriteAsync(flag, dbPath, sessionId, partPath, level)));
 }
 
-export async function verifyPack(packPath: string, sessionId: string, dbPath: string | null, signals: Signals): Promise<PackVerification> {
-  return decoded(await cancellable(signals, flag => storeNative<Native>().spVerifyAsync(flag, packPath, sessionId, dbPath ?? '')));
+/** Compare a pack with the rows in the database: as they were packed (`live`) or as they came back (`restored`). */
+export async function verifyPack(packPath: string, sessionId: string, dbPath: string, against: 'live' | 'restored', signals: Signals): Promise<PackVerification> {
+  return decoded(await cancellable(signals, flag => storeNative<Native>().spVerifyAsync(flag, packPath, sessionId, dbPath, against === 'live' ? 1 : 2)));
 }
 
 function decision(result: Rows): boolean {
@@ -70,8 +73,18 @@ export function commitPack(db: SessionDb, input: PackCommit): boolean {
   ]));
 }
 
-export function restorePack(db: SessionDb, sessionId: string, packPath: string): void {
-  checked(storeNative<Native>().spRestore(db, [sessionId, packPath]));
+/** Begin putting rows back. Until `finishRestore`, the pack stays the only valid copy. */
+export function startRestore(db: SessionDb, sessionId: string): void {
+  checked(storeNative<Native>().spRestoreStart(db, [sessionId]));
+}
+
+/** Put block `seq` back in its own transaction. False when there is no such block. */
+export function restoreBlock(db: SessionDb, sessionId: string, packPath: string, seq: number): boolean {
+  return decision(storeNative<Native>().spRestoreBlock(db, [sessionId, packPath], seq));
+}
+
+export function finishRestore(db: SessionDb, sessionId: string): void {
+  checked(storeNative<Native>().spRestoreFinish(db, [sessionId]));
 }
 
 export function listPacked(db: SessionDb): PackedRow[] {

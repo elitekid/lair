@@ -96,13 +96,12 @@ export async function packAttachments(directory: string, id: string, signal: Abo
   return files;
 }
 
-/** The first file whose stored copy is missing or differs. */
-export async function damagedFile(directory: string, files: readonly PackedFile[]): Promise<PackedFile | undefined> {
-  for (const file of files) {
-    const path = storedFile(directory, file.sha256);
-    if (!await regular(path) || await hashOf(path) !== file.sha256) return file;
-  }
-  return undefined;
+/** The original of a packed attachment, when it is still there with the same content. */
+export async function originalOf(directory: string, id: string, file: PackedFile): Promise<string | undefined> {
+  const [folder, name] = attachmentParts(file.path);
+  if (!(await lstat(join(originals(directory, id), folder)).catch(() => undefined))?.isDirectory()) return undefined;
+  const path = join(originals(directory, id), folder, name);
+  return await regular(path) && await hashOf(path) === file.sha256 ? path : undefined;
 }
 
 /** Delete originals whose content equals a stored copy that was just read back. Anything else stays. */

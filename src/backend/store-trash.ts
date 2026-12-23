@@ -1,6 +1,7 @@
 // Storage side of the trash: marks, packs and the one disk sync that must precede every deletion of an original.
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import type { Session } from '../shared/contracts';
 import type { SessionDb } from './store-native';
 import { TemporaryWriteError } from './store-native-settings-calls';
@@ -39,8 +40,7 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
       return session;
     },
     writePack: (id: string, part: string, level: number, signal: AbortSignal) => pack.writePack(file, id, part, level, [signal]),
-    /** Compare the pack with itself, and with the rows in the database when `live` is set. */
-    verifyPack: (path: string, id: string, live: boolean, signal: AbortSignal) => pack.verifyPack(path, id, live ? file : null, [signal]),
+    verifyPack: (path: string, id: string, signal: AbortSignal) => pack.verifyPack(path, id, file, 'live', [signal]),
     /** Record the pack and delete the rows in one transaction. False when the conversation changed meanwhile. */
     commitPack(input: pack.PackCommit, guard: Session['delegations']): boolean {
       if (!pack.commitPack(db, input)) return false;
@@ -52,9 +52,16 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
       state.forget(input.sessionId);
       return true;
     },
-    /** Put the rows of a pack back and drop the mark in one transaction, then read the conversation. */
-    restorePack(id: string, path: string): Session {
-      pack.restorePack(db, id, path);
+    /**
+     * Put the rows of a pack back block by block and compare them with the pack. Only then drop the mark and read the conversation.
+     * After a failure `packCleaned` deletes the rows that came back.
+     */
+    async restorePack(id: string, path: string): Promise<Session> {
+      pack.startRestore(db, id);
+      for (let seq = 1; pack.restoreBlock(db, id, path, seq); seq++) await setImmediate();
+      const checked = await pack.verifyPack(path, id, file, 'restored', []);
+      if (!checked.ok) throw new Error(`restored rows differ: ${checked.reason}`);
+      pack.finishRestore(db, id);
       state.trash.delete(id);
       state.removed.delete(id);
       state.forget(id);
@@ -64,10 +71,12 @@ export function createTrashStore(db: SessionDb, state: TrashState, directory: st
     },
     /** Forget a conversation that was deleted for good. Late writes stay refused. */
     drop(id: string): void { state.trash.delete(id); },
+    /** The originals are gone. Also deletes rows left by an interrupted restore. */
     packCleaned: (id: string) => pack.packCleaned(db, id),
     setDeleteAt: (days: number | null) => pack.setDeleteAt(db, days),
     delayDeletion: (until: number) => pack.delayDeletion(db, until),
     filesUsedElsewhere: (id: string, shas: string[]) => pack.filesUsedElsewhere(db, id, shas),
+    /** Give free pages back to the disk. Returns how many are left. */
     vacuumPages: (pages: number) => pack.vacuumPages(db, pages),
     /**
      * Resolve once every commit so far outlasts a power loss. Throws when that is not certain.

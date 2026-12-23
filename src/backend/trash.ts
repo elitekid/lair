@@ -37,11 +37,11 @@ export interface TrashDeps {
   purged(session: Session): Promise<void>;
   /** A good copy of a pack file in an automatic backup. `location` is relative to `packs`. */
   goodCopy(location: string, sha256: string): Promise<string | null>;
+  /** Checkpoints that must stay while the rows of this conversation are in a pack. */
+  checkpointsOf(session: Session): string[];
   changed(): void;
 }
 
-  /** Checkpoints that must stay while the rows of this conversation are in a pack. */
-  checkpointsOf(session: Session): string[];
 const attachedOf = (row: TrashRow): files.PackedFile[] => row.tables?.files ?? [];
 
 export function createTrash(deps: TrashDeps) {
@@ -87,7 +87,7 @@ export function createTrash(deps: TrashDeps) {
     try {
       const written = await store.writePack(id, part, PACK_LEVEL, signal);
       await files.syncFile(part);
-      const checked = await store.verifyPack(part, id, true, signal);
+      const checked = await store.verifyPack(part, id, signal);
       if (!checked.ok || checked.saveSeq !== written.saveSeq) throw new Error(`pack check failed: ${checked.ok ? 'changed' : checked.reason}`);
       const attached = await files.packAttachments(directory, id, signal);
       const sha256 = await files.hashOf(part);
@@ -100,6 +100,7 @@ export function createTrash(deps: TrashDeps) {
       const session = store.sessions.get(id);
       if (!session || signal.aborted) return;
       const guard = guardOf(session);
+      const checkpoints = deps.checkpointsOf(session);
       recorded = store.commitPack({
         sessionId: id, saveSeq: written.saveSeq, location: `chats/${name}`, sha256, bytes: size,
         tables: { ...written.tables, files: attached, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) },
@@ -116,26 +117,26 @@ export function createTrash(deps: TrashDeps) {
   async function clean(id: string): Promise<void> {
     await store.syncLog();
     const row = rowOf(id);
-      const checkpoints = deps.checkpointsOf(session);
     if (!row?.location || !row.cleanupPending) return;
     const attached = attachedOf(row);
     if (await files.hashOf(join(files.packsFolder(directory), row.location)) !== row.sha256) throw new Error(`pack differs: ${row.location}`);
-    const damaged = await files.damagedFile(directory, attached);
-    if (damaged) throw new Error(`packed file differs: ${damaged.sha256}`);
+    for (const file of attached) if (!await intactFile(id, file)) throw new Error(`packed file differs: ${file.sha256}`);
     await files.removeOriginals(directory, id, attached);
     store.packCleaned(id);
   }
 
-  /** Make sure this file is intact, taking a good copy from an automatic backup when it is not. */
-  async function intact(location: string, sha256: string): Promise<boolean> {
+  /** Make sure this file is intact, taking a good copy from the original or an automatic backup when it is not. */
+  async function intact(location: string, sha256: string, original?: () => Promise<string | undefined>): Promise<boolean> {
     const path = join(files.packsFolder(directory), location);
     if (await files.hashOf(path).catch(() => '') === sha256) return true;
-    const source = await deps.goodCopy(location, sha256);
+    const source = await original?.() ?? await deps.goodCopy(location, sha256);
     if (!source) return false;
     await files.repair(directory, location, source, sha256);
-    logLine('backend', `trash: replaced a damaged file from a backup: ${location}`);
+    logLine('backend', `trash: replaced a damaged file with a good copy: ${location}`);
     return true;
   }
+  const intactFile = (id: string, file: files.PackedFile): Promise<boolean> =>
+    intact(files.fileLocation(file.sha256), file.sha256, () => files.originalOf(directory, id, file));
 
   async function dropPack(row: TrashRow): Promise<void> {
     const shas = [...new Set(attachedOf(row).map(file => file.sha256))];
@@ -154,13 +155,16 @@ export function createTrash(deps: TrashDeps) {
       return session;
     }
     const attached = attachedOf(row);
-    const wanted: Array<[string, string]> = [[row.location, row.sha256], ...attached.map(file => [files.fileLocation(file.sha256), file.sha256] as [string, string])];
-    for (const [location, sha] of wanted) if (!await intact(location, sha)) throw new WireError(wire('wireWork.trash.damaged', { file: location }));
-    const path = join(files.packsFolder(directory), row.location);
-    const checked = await store.verifyPack(path, id, false, new AbortController().signal);
-    if (!checked.ok) throw new WireError(wire('wireWork.trash.damaged', { file: row.location }));
+    if (!await intact(row.location, row.sha256)) throw new WireError(wire('wireWork.trash.damaged', { file: row.location }));
+    for (const file of attached) if (!await intactFile(id, file)) throw new WireError(wire('wireWork.trash.damaged', { file: files.fileLocation(file.sha256) }));
     await files.restoreAttachments(directory, id, attached);
-    const session = store.restorePack(id, path);
+    let session: Session;
+    try { session = await store.restorePack(id, join(files.packsFolder(directory), row.location)); }
+    catch (error) {
+      logLine('backend', `trash: conversation stays packed: ${error}`);
+      await clean(id).catch(reason => logLine('backend', `trash: cleanup left for the next start: ${reason}`));
+      throw new WireError(wire('wireWork.trash.damaged', { file: row.location }));
+    }
     // Keep the pack when the sync is not certain. The next start removes packs nobody refers to.
     void exclusive(async () => { await store.syncLog(); await dropPack(row); })
       .catch(error => logLine('backend', `trash: restored pack kept: ${error}`));

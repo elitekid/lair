@@ -282,7 +282,7 @@ fn sp_block(row: SqRow, seq: i64, first: i64, inout raw: [u8]) -> i64 ! fs, allo
   return n;
 }
 
-fn sp_blocks(pack: SqConn, db: SqConn, id: str, tbl: str, sql: str, inout seq: i64) -> StoreResult ! fs, alloc {
+fn sp_blocks(pack: SqConn, id: str, tbl: str, inout seq: i64) -> StoreResult ! fs, alloc {
   // CAST exposes the stored bytes to text_bytes without transcoding in a UTF-8 pack.
   let Some(q) = sq_prepare(pack,"SELECT seq,first,last,rows,method,size,sha256,CAST(body AS TEXT) FROM blocks WHERE tbl=? AND typeof(body)='blob' ORDER BY seq") else { return st_db_failure(pack,1); };
   if !sq_bind_text(inout q,1,tbl) { sq_finalize(move q); return st_failure(25); }
@@ -297,7 +297,7 @@ fn sp_blocks(pack: SqConn, db: SqConn, id: str, tbl: str, sql: str, inout seq: i
     let n: i64 = sp_block(row,seq,count,inout raw);
     sq_release(move row);
     if n <= 0 || n > 30 || count < 0 || count > MAX_LEN-n || seq < 1 || seq > MAX_LEN { err = 11; break; }
-    if !sp_lines(db,sql,id,raw,n) { err = 11; break; }
+    if !sp_lines(pack,"",id,raw,n) { err = 11; break; }
     sl_update(inout h,raw);
     count = count+n;
     seq = seq+1;
@@ -313,7 +313,9 @@ fn sp_invalid(reason: str) -> StoreResult ! alloc {
   return StoreResult { code: 4, value: 11, message: string_from(reason), missing: false };
 }
 
-fn sp_check(pack: SqConn, db: SqConn, id: str, live: bool, restore: bool) -> StoreResult ! fs, alloc {
+// mode 0 checks the pack alone. Mode 1 also compares the rows in the database, mode 2 the same without the save number,
+// because the head may have been saved after packing.
+fn sp_check(pack: SqConn, db: SqConn, id: str, mode: i64) -> StoreResult ! fs, alloc {
   if stopped() { return st_failure(9); }
   let err: i64 = sq_exec(pack,"BEGIN");
   if err != 0 { return st_failure(err); }
@@ -321,8 +323,7 @@ fn sp_check(pack: SqConn, db: SqConn, id: str, live: bool, restore: bool) -> Sto
   if integrity.code != 0 || integrity.message != "ok" { return sp_invalid("integrity_check"); }
   let meta: StoreResult = sp_one(pack,"SELECT tables,save_seq FROM meta WHERE id=1 AND format=1 AND session_id=?1 AND json_type(tables)='object' AND (SELECT count(*) FROM meta)=1 AND (SELECT count(*) FROM json_each(tables))=6 AND ?2=''",id,"");
   if meta.code != 0 { return sp_invalid("metadata"); }
-  // The rows come back even if the head was saved after packing.
-  if live && !restore {
+  if mode == 1 {
     let current: StoreResult = sp_seq(db,id);
     if current.code != 0 || current.value != meta.value { return sp_invalid("save_seq"); }
   }
@@ -332,14 +333,9 @@ fn sp_check(pack: SqConn, db: SqConn, id: str, live: bool, restore: bool) -> Sto
     let expected: StoreResult = sp_one(pack,"SELECT value->>'sha256',value->>'rows' FROM json_each(?1) WHERE key=?2",meta.message,tbl);
     let cols: StoreResult = sp_one(pack,"SELECT t.value->'columns',count(*) FROM json_each(?1) t JOIN json_each(t.value,'$.columns') c WHERE t.key=?2 AND json_type(t.value,'$.columns')='array' AND c.type='text' GROUP BY t.key HAVING count(DISTINCT c.value)=json_array_length(t.value,'$.columns') AND max(c.value='session_id')=1",meta.message,tbl);
     if expected.code != 0 || cols.code != 0 || cols.value < 1 { return sp_invalid("table metadata"); }
-    let mut insert: StoreResult = st_status(0,0);
-    if restore {
-      insert = sp_sql(db,tbl,cols.message,true);
-      if insert.code != 0 { return sp_invalid("columns"); }
-    }
-    let blocks: StoreResult = sp_blocks(pack,db,id,tbl,insert.message,inout seq);
+    let blocks: StoreResult = sp_blocks(pack,id,tbl,inout seq);
     if blocks.code != 0 || blocks.value != expected.value || blocks.message != expected.message { return sp_invalid(tbl); }
-    if live {
+    if mode != 0 {
       let scan: StoreResult = sp_scan(db,pack,id,tbl,cols.message,false,0);
       if scan.code != 0 || scan.value != expected.value || scan.message != expected.message { return sp_invalid(tbl); }
     }
@@ -349,19 +345,20 @@ fn sp_check(pack: SqConn, db: SqConn, id: str, live: bool, restore: bool) -> Sto
   return sd_word(pack,"SELECT json_object('ok',json('true'),'saveSeq',save_seq,'tables',json(tables)) FROM meta WHERE id=1");
 }
 
-fn sp_compare(pack: SqConn, id: str, path: str) -> StoreResult ! fs, alloc {
-  if len(path) == 0 { return sp_check(pack,pack,id,false,false); }
+fn sp_compare(pack: SqConn, id: str, path: str, mode: i64) -> StoreResult ! fs, alloc {
+  if mode == 0 { return sp_check(pack,pack,id,0); }
   let Some(db) = sq_read(path) else { return st_failure(14); };
   let err: i64 = sq_exec(db,"BEGIN");
   let mut out: StoreResult = st_failure(err);
-  if err == 0 { out = sp_check(pack,db,id,true,false); }
+  if err == 0 { out = sp_check(pack,db,id,mode); }
   return sb_close(move db,move out);
 }
 
-pub fn sp_verify_async(flag: Stop, pack_path: str, session_id: str, db_path: str) -> StoreResult ! fs, alloc {
+pub fn sp_verify_async(flag: Stop, pack_path: str, session_id: str, db_path: str, mode: i64) -> StoreResult ! fs, alloc {
+  if mode < 0 || mode > 2 { return st_failure(25); }
   let Some(pack) = sq_read(pack_path) else { return st_failure(14); };
   let scope: CancelScope = enter_cancel(flag);
-  let out: StoreResult = sp_compare(pack,session_id,db_path);
+  let out: StoreResult = sp_compare(pack,session_id,db_path,mode);
   leave_cancel(move scope);
   if cancelled(flag) { return sb_close(move pack,st_failure(9)); }
   if out.code == 0 { return sb_close(move pack,move out); }
@@ -408,32 +405,100 @@ fn sp_commit_rows(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! 
   return err;
 }
 
-fn sp_restore_rows(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
-  if len(args) != 2 { return 25; }
-  let mut err: i64 = sw_run(db,args,0,1,"UPDATE packed_sessions SET cleanup_pending=1 WHERE session_id=?1 AND location IS NOT NULL",false,inout out);
+// While a conversation comes back, its pack stays the only valid copy. Rows without the last step are deleted by sp_cleaned.
+fn sp_restore_open(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let err: i64 = sw_run(db,args,0,1,"UPDATE packed_sessions SET cleanup_pending=1 WHERE session_id=?1 AND location IS NOT NULL",false,inout out);
   if err != 0 { return err; }
   if out.value != 1 { return 11; }
-  err = sp_clear(db,args,inout out);
+  return 0;
+}
+
+fn sp_known(tbl: str) -> bool {
+  for i in 0..6 {
+    let listed: str = sp_table(i);
+    if tbl == listed { return true; }
+  }
+  return false;
+}
+
+// value is the number of rows in the block, 0 when there is no such block.
+fn sp_read_block(pack: SqConn, seq: i64, inout tbl: String, inout raw: [u8]) -> StoreResult ! fs, alloc {
+  let Some(q) = sq_prepare(pack,"SELECT seq,first,last,rows,method,size,sha256,CAST(body AS TEXT),tbl FROM blocks WHERE seq=? AND typeof(body)='blob'") else { return st_db_failure(pack,1); };
+  if !sq_bind_int(inout q,1,seq) { sq_finalize(move q); return st_failure(25); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut n: i64 = 0;
+  let mut err: i64 = 0;
+  for once in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    n = -1;
+    if let Some(name) = sq_text(row,8) { tbl = string_from(name); }
+    if let Some(first) = sq_int(row,1) { n = sp_block(row,seq,first,inout raw); }
+    sq_release(move row);
+    if n <= 0 { err = 11; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(pack,err); }
+  return st_status(0,n);
+}
+
+fn sp_put(pack: SqConn, db: SqConn, id: str, seq: i64) -> StoreResult ! fs, alloc {
+  let mut raw: [u8] = alloc(0,0);
+  let mut tbl: String = string_new();
+  let block: StoreResult = sp_read_block(pack,seq,inout tbl,inout raw);
+  if block.code != 0 || block.value == 0 { return move block; }
+  if !sp_known(tbl) { return st_failure(11); }
+  let cols: StoreResult = sp_one(pack,"SELECT tables->?1->'columns',1 FROM meta WHERE id=1 AND ?2=''",tbl,"");
+  if cols.code != 0 { return move cols; }
+  let insert: StoreResult = sp_sql(db,tbl,cols.message,true);
+  if insert.code != 0 { return move insert; }
+  if !sp_lines(db,insert.message,id,raw,block.value) { return st_failure(11); }
+  return st_status(0,1);
+}
+
+// One block per transaction, so the app keeps answering while a large conversation comes back.
+fn sp_restore_rows(db: SqConn, args: Vec<String>, seq: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if len(args) != 2 { return 25; }
+  let err: i64 = sp_restore_open(db,args,inout out);
   if err != 0 { return err; }
   let Some(pack) = sq_read(vec_get::<String>(args,1)) else { return 14; };
-  let result: StoreResult = sp_check(pack,db,vec_get::<String>(args,0),true,true);
+  let result: StoreResult = sp_put(pack,db,vec_get::<String>(args,0),seq);
   let closed: bool = sq_close(move pack);
   if !closed || result.code != 0 { return 11; }
-  err = sw_run(db,args,0,1,"DELETE FROM packed_files WHERE session_id=?1",false,inout out);
+  out.decision = result.value;
+  return 0;
+}
+
+fn sp_restore_end(db: SqConn, args: Vec<String>, inout out: Sw_Result) -> i64 ! fs, alloc {
+  let mut err: i64 = sp_restore_open(db,args,inout out);
+  if err == 0 { err = sw_run(db,args,0,1,"DELETE FROM packed_files WHERE session_id=?1",false,inout out); }
   if err == 0 { err = sw_run(db,args,0,1,"DELETE FROM packed_sessions WHERE session_id=?1",false,inout out); }
   if err == 0 { err = sw_run(db,args,0,1,"UPDATE session_stats SET save_seq=save_seq+1 WHERE session_id=?1",false,inout out); }
   if err == 0 { out.decision = 1; }
   return err;
 }
 
-fn sp_transaction(inout s: SessionDb, args: Vec<String>, restore: bool) -> Sw_Result ! fs, alloc {
+// step: 0 record a pack, 1 start a restore, 2 put one block back, 3 finish a restore, 4 finish cleaning up.
+fn sp_step(db: SqConn, args: Vec<String>, step: i64, seq: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
+  if step == 0 { return sp_commit_rows(db,args,inout out); }
+  if step == 2 { return sp_restore_rows(db,args,seq,inout out); }
+  if step == 3 { return sp_restore_end(db,args,inout out); }
+  let mut err: i64 = sp_restore_open(db,args,inout out);
+  if err != 0 { return err; }
+  err = sp_clear(db,args,inout out);
+  if err != 0 { return err; }
+  if step == 4 { err = sw_run(db,args,0,1,"UPDATE packed_sessions SET cleanup_pending=0 WHERE session_id=?1",false,inout out); }
+  if err == 0 { out.decision = 1; }
+  return err;
+}
+
+fn sp_transaction(inout s: SessionDb, args: Vec<String>, step: i64, seq: i64) -> Sw_Result ! fs, alloc {
   let mut out: Sw_Result = sw_empty();
   let Some(db) = inout s.db else { out.code = 2; out.value = 21; out.message = sq_error_text(21); return move out; };
   let mut err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   let started: bool = err == 0;
   if started {
-    if restore { err = sp_restore_rows(db,args,inout out); }
-    else { err = sp_commit_rows(db,args,inout out); }
+    err = sp_step(db,args,step,seq,inout out);
     if err == 0 {
       if out.decision == 1 { err = sq_exec(db,"COMMIT"); }
       else { err = sq_exec(db,"ROLLBACK"); }
@@ -444,11 +509,24 @@ fn sp_transaction(inout s: SessionDb, args: Vec<String>, restore: bool) -> Sw_Re
 }
 
 pub fn sp_commit(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_transaction(inout s,args,false);
+  return sp_transaction(inout s,args,0,0);
 }
 
-pub fn sp_restore(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_transaction(inout s,args,true);
+pub fn sp_restore_start(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,1,0);
+}
+
+pub fn sp_restore_block(inout s: SessionDb, args: Vec<String>, seq: i64) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,2,seq);
+}
+
+pub fn sp_restore_finish(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,3,0);
+}
+
+// Rows left by an interrupted restore go too. The caller has read the whole pack back.
+pub fn sp_cleaned(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
+  return sp_transaction(inout s,args,4,0);
 }
 
 fn sp_statement(inout s: SessionDb, args: Vec<String>, n: i64, sql: str, query: bool) -> Sw_Result ! fs, alloc {
@@ -471,10 +549,6 @@ pub fn sp_mark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
 
 pub fn sp_unmark(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
   return sp_statement(inout s,args,1,"DELETE FROM packed_sessions WHERE session_id=?1 AND location IS NULL",false);
-}
-
-pub fn sp_cleaned(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
-  return sp_statement(inout s,args,1,"UPDATE packed_sessions SET cleanup_pending=0 WHERE session_id=?1",false);
 }
 
 pub fn sp_delete_at(inout s: SessionDb, args: Vec<String>) -> Sw_Result ! fs, alloc {
