@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { lstat, mkdir, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { basename, dirname, join, parse, sep } from 'node:path';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -9,7 +10,9 @@ import { AUTO_NAME, COPIED_FOLDERS, createRecordsBackup, matchingBackupFile, rea
 const SPARE_BYTES = 1024 ** 3;
 
 export function autoBackupFolder(dataDirectory: string): string {
-  return join(dirname(dataDirectory), `${basename(dataDirectory)} 자동 백업`);
+  // Backups are listed by their real path, and a parent of the data folder can be a link.
+  const data = realpathSync.native(dataDirectory);
+  return join(dirname(data), `${basename(data)} 자동 백업`);
 }
 
 /** `lastAt` is the time of the newest finished backup. A failed attempt is repeated after six hours. */
