@@ -42,6 +42,8 @@ import { clearRowSave, paintRowSaves, runRowSave, settleRowSave, type RowSaveOpt
 import { descNodes } from '../frame.js';
 import { renderDiagnostics, wireDiagnostics } from '../diagnostics.js';
 import { refreshRestoreLeftovers } from '../restore-leftovers.js';
+import { enterTrashSettings, renderTrashSettings, wireTrashSettings } from '../trash-settings.js';
+import { enterAutoBackupSettings, renderAutoBackupSettings, wireAutoBackupSettings } from '../auto-backup-settings.js';
 import { openImportedFolders } from '../imported-folders.js';
 export { newChatMemoryOff, newChatWeb, afterLeavingSettings, onSettingsPageVisibility, onSettingsShown, onSettingsClose, openSettings, settingsPageNow, settingsPageVisible, registerSettingsDraft };
 import { wireInstructions } from '../common-rules.js';
@@ -274,6 +276,8 @@ export function renderSettings() {
     const importFolders = el<HTMLButtonElement>('records-import-folders');
     importFolders.disabled = false;
     lockWhy(importFolders);
+    renderAutoBackupSettings();
+    renderTrashSettings();
   }
   // acp-engines-view renders engine summaries, other engines and details. accounts-view renders account details.
   // Grok engine-login now sits in the engine login row under Grok account details. Capabilities and permissions moved into collapsed details.
@@ -1052,6 +1056,19 @@ function onSettingsPageFirstShown(page: NonNullable<ReturnType<typeof settingsPa
   window.addEventListener('pagehide', () => { stopOpen(); stopShown(); }, { once: true });
 }
 
+/** Call run each time the page becomes visible, including returns from another page. */
+function onSettingsPageEntered(page: NonNullable<ReturnType<typeof settingsPageNow>>, run: () => void): void {
+  let inside = false;
+  const check = () => {
+    const now = settingsPageVisible() && settingsPageNow() === page;
+    const entered = now && !inside;
+    inside = now;
+    if (entered) run();
+  };
+  const stops = [onSettingsShown(check), onSettingsPageVisibility(check), onSettingsClose(check)];
+  window.addEventListener('pagehide', event => { if (!event.persisted) for (const stop of stops) stop(); });
+}
+
 export function wireSettingsControls() {
   wireDefaultPicker();
   wireSaveLocations();
@@ -1092,6 +1109,9 @@ export function wireSettingsOpen() {
   el('records-import-folders').addEventListener('click', () => { void openImportedFolders(); });
   // Recursively scan old record folders after restoration only on first Data and Backup page visibility per opening.
   onSettingsPageFirstShown('data-backup', () => { void refreshRestoreLeftovers(); });
+  wireAutoBackupSettings();
+  wireTrashSettings();
+  onSettingsPageEntered('data-backup', () => { void enterAutoBackupSettings(); enterTrashSettings(); });
   // Retry failed shell list reads once on settings reopen before rendering below.
   onSettingsOpen(() => { if (terminalShellsState === 'failed') terminalShellsState = 'idle'; });
   // Render skipped settings once on opening or page visibility via renderPanels.

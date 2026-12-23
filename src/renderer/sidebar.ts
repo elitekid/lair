@@ -42,6 +42,7 @@ import {
   allPanes, app, drafts, focusPane, focusedPane, byListOrder, listedSessions, metadata, editSessions, metadataBlocked, openSession, paneFolder, paneSession, paneShowing, paneTargetSession, refreshAllAfter, runningCompaction, setSearch, setSidebarOpen, openNewChat, swapPanes, temporarySessions, type Pane,
 } from './state.js';
 import { endTemporary } from './temporary-end.js';
+import { trashStay } from './trash-settings.js';
 import { modelLabel } from './model-picker.js';
 import { gitFolder, openWorktreeSettings, projectWorktrees, toggleWorktreeList, worktreeForFolder, worktreeListCollapsed, worktreeRow } from './worktree-ui.js';
 import { graphHistoryRow } from './changes.js';
@@ -520,7 +521,7 @@ const deleteBusy = new Map<string, Busy>();
 async function deleteSessionFlow(summary: SessionSummary, step: BusyStep) {
   // Skip confirmation for empty conversations with no turns, attachments, queue, excluded scenes, draft, children, worktree or conversation folder.
   // Stored drafts may be absent from the UI, but undo restores them too.
-  const { count, empty } = await step('', window.lair.sessionState(summary.id, 1)
+  const [{ count, empty }, stay] = await step('', Promise.all([window.lair.sessionState(summary.id, 1)
     .then(state => {
       const session = state.session;
       if (!session) return { count: null, empty: false };
@@ -533,11 +534,14 @@ async function deleteSessionFlow(summary: SessionSummary, step: BusyStep) {
         && !(app.snapshot?.sessions ?? []).some(item => item.parentId === summary.id);
       return { count, empty };
     })
-    .catch(() => ({ count: null, empty: false })));
-  // Deletion can be undone, so avoid permanent deletion warnings.
+    .catch(() => ({ count: null, empty: false })), trashStay()]));
+  // The conversation goes to the trash, so avoid permanent deletion warnings. Older connected computers offer only the undo button.
+  const old = stay === 'none';
+  const note = stay === 'none' ? sidebarText('sidebar.delete.undoNote') : stay === null ? sidebarText('sidebar.delete.trashKept')
+    : stay === undefined ? sidebarText('sidebar.delete.trashNote') : sidebarText('sidebar.delete.trashDays', { n: stay });
   const detail = count === null ? '' : count === 0 ? `${sidebarText('sidebar.delete.empty')}\n` : `${sidebarText('sidebar.delete.count', { n: count })}\n`;
-  const body = `${sidebarText('sidebar.delete.name', { title: summary.title.slice(0, 60).replace(/[\uD800-\uDBFF]$/, '') })}\n\n${detail}${sidebarText('sidebar.delete.undoNote')}\n`
-    + sidebarText('sidebar.delete.keptRecords', { engines: (Object.keys(ENGINE_LABELS) as EngineId[]).filter(id => isEngineOn(id, app.snapshot?.engineEnabled)).map(engineDisplayName).join(uiLanguage() === 'en' ? ', ' : '·') })
+  const body = `${sidebarText('sidebar.delete.name', { title: summary.title.slice(0, 60).replace(/[\uD800-\uDBFF]$/, '') })}\n\n${detail}${note}\n`
+    + sidebarText(old ? 'sidebar.delete.keptRecords' : 'sidebar.delete.keptFiles', { engines: (Object.keys(ENGINE_LABELS) as EngineId[]).filter(id => isEngineOn(id, app.snapshot?.engineEnabled)).map(engineDisplayName).join(uiLanguage() === 'en' ? ', ' : '·') })
     // Worktree history remains independent of conversation deletion.
     + (summary.worktreeId ? `\n${sidebarText('sidebar.delete.keptWorktree')}` : '')
     + (summary.chatFolderPath ? `\n${sidebarText('sidebar.delete.keptChatFolder', { path: summary.chatFolderPath })}` : '');
@@ -548,10 +552,10 @@ async function deleteSessionFlow(summary: SessionSummary, step: BusyStep) {
   if (!deleted) return;
   // Fetch after switching panes to new chat so the follow scope avoids querying the deleted conversation again.
   onSessionDeleted();
-  toast(sidebarText('sidebar.delete.done', { title: summary.title.slice(0, 40).replace(/[\uD800-\uDBFF]$/, '') }), UNDO_TOAST_MS, undefined, { label: sidebarText('sidebar.delete.undo'), run: () => { void undoDelete(summary.id, shown); } });
+  toast(sidebarText(old ? 'sidebar.delete.done' : 'sidebar.delete.trashed', { title: summary.title.slice(0, 40).replace(/[\uD800-\uDBFF]$/, '') }), UNDO_TOAST_MS, undefined, { label: sidebarText('sidebar.delete.undo'), run: () => { void undoDelete(summary.id, shown); } });
 }
 
-/** Undo notice duration. The backend accepts undo for two additional seconds. */
+/** Undo notice duration. Afterward the conversation can still be restored from the trash in Data settings. */
 const UNDO_TOAST_MS = 10_000;
 
 /** Restore the recently deleted conversation and reopen in its previous pane if still showing new chat. */

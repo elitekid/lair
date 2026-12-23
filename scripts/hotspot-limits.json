@@ -1,6 +1,6 @@
 {
-  "src/backend/service.ts": 10690,
-  "src/shared/contracts.ts": 2461,
+  "src/backend/service.ts": 10630,
+  "src/shared/contracts.ts": 2460,
   "src/desktop/main.ts": 1273,
   "src/desktop/preview-browser.ts": 4678,
   "src/renderer/browser-panel.ts": 2807

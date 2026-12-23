@@ -17,6 +17,16 @@
         "en": "New and temporary chats now open as a preview and leave the set's panes as they are. They join the set only with “Add to set”; to start in a pane, choose “New chat in this pane” in the + menu."
       },
       {
+        "kind": "new",
+        "ko": "지운 대화는 휴지통으로 갑니다. 30일 안에는 설정의 데이터·백업에서 첨부와 함께 되살릴 수 있고, 보관 기간을 바꾸거나 바로 영구 삭제할 수도 있습니다.",
+        "en": "Deleted chats now go to the trash. For 30 days you can restore them with their attachments under Data and backup in settings, change how long they are kept, or delete them permanently."
+      },
+      {
+        "kind": "new",
+        "ko": "대화 기록을 매일 자동으로 백업합니다. 백업은 데이터 폴더 옆에 최근 3개까지 남으며, 설정에서 주기와 개수를 바꾸거나 끌 수 있습니다.",
+        "en": "Lair now backs up your history every day. The latest three backups are kept next to the data folder, and you can change how often and how many, or turn it off, in settings."
+      },
+      {
         "kind": "improved",
         "ko": "대화가 수천 개로 늘어도 앱 켜기, 사이드바 스크롤, 긴 대화 열기, 검색이 느려지지 않게 했습니다. 업데이트 뒤 처음 켤 때 저장 파일을 한 번 정리하므로 그때만 조금 더 걸릴 수 있습니다.",
         "en": "Starting, scrolling the sidebar, opening long chats and searching stay fast with thousands of chats. The first start after this update reorganizes saved data once and may take longer."

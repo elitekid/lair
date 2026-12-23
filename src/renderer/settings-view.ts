@@ -102,7 +102,7 @@ type SearchKey = 'theme' | 'themeMotion' | 'themeMotionBattery' | 'themeVideo' |
   | 'terminalShell' | 'terminalLook' | 'terminalTheme' | 'terminalFont' | 'terminalComposer' | 'speechRunner' | 'speechMicrophone' | 'speechLanguage' | 'speechModel' | 'readVoice' | 'readRate'
   | 'remoteDoor' | 'remoteCheck' | 'remoteOutside' | 'remotePair' | 'remoteDevices' | 'remoteAddress' | 'remoteName' | 'remotePassword' | 'remoteTailscale' | 'remoteCloudflare' | 'remoteScreen'
   | 'remoteLogin' | 'remoteSleep' | 'remoteRestart' | 'remoteHosts' | 'remoteConnectCard' | 'remoteConnected' | 'remoteHostsDevice'
-  | 'remoteConnectCardDevice' | 'remoteReturn' | 'notifyOs' | 'notifyHost' | 'phonePush' | 'backup' | 'restore' | 'import' | 'restoreLeftovers' | 'diagnostics' | 'about' | 'update'
+  | 'remoteConnectCardDevice' | 'remoteReturn' | 'notifyOs' | 'notifyHost' | 'phonePush' | 'backup' | 'autoBackup' | 'trash' | 'restore' | 'import' | 'restoreLeftovers' | 'diagnostics' | 'about' | 'update'
   | 'privacy' | 'terms' | 'support' | 'moreAbout' | 'aboutDevice' | 'updateDevice' | 'deviceLogs'
   | 'uiLanguage' | 'closeBehavior' | 'statusBar' | 'captureShortcut' | 'folderRoot' | 'outputRoot' | 'worktreeRoot' | 'newChatApproval' | 'browser' | 'migrate';
 type TitledKey = Exclude<SearchKey, 'codex' | 'claude' | 'grok'>;
@@ -258,6 +258,8 @@ const INDEX: IndexItem[] = [
   { page: 'notify', row: 'row-phone-push', k: 'phonePush' },
   { page: 'data-backup', row: 'row-backup', k: 'backup' },
   { page: 'data-backup', row: 'row-restore', k: 'restore' },
+  { page: 'data-backup', row: 'row-auto-backup', k: 'autoBackup' },
+  { page: 'data-backup', row: 'row-trash-keep', k: 'trash' },
   { page: 'data-backup', row: 'row-import', k: 'import' },
   { page: 'data-backup', row: 'restore-leftovers-card', k: 'restoreLeftovers' },
   { page: 'data-about', row: 'row-about', k: 'about' },
@@ -990,8 +992,8 @@ export function setSettingsHostName(name: string): void {
 
 let results: IndexItem[] = [];
 
-/** Exclude potentially hidden close behavior and capture shortcut rows from search to avoid missing-item notices. */
-const MAYBE_HIDDEN_ROWS = new Set(['row-close-behavior', 'row-capture-shortcut', 'restore-leftovers-card']);
+/** Exclude potentially hidden rows from search to avoid missing-item notices. Older connected computers have no trash or automatic backups. */
+const MAYBE_HIDDEN_ROWS = new Set(['row-close-behavior', 'row-capture-shortcut', 'restore-leftovers-card', 'row-auto-backup', 'row-trash-keep']);
 /** Check hidden attributes from the row through ancestors immediately under .sv-page. Ignore page-level hiding above. */
 function rowHidden(row: string | undefined): boolean {
   if (!row || !MAYBE_HIDDEN_ROWS.has(row)) return false;

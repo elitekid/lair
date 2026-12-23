@@ -37,7 +37,8 @@ import { renderMarkdown, wireCodeCopy } from './markdown.js';
 import { setArchiveMarkdown } from './migrate-archive.js';
 import { wireMdTables } from './md-table.js';
 import { MODALS, toast } from './modals.js';
-import { onFocusPaneChanged, toggleFileLibrary, wireFileLibrary } from './file-library.js';
+import { onFocusPaneChanged, onSessionDeleted, toggleFileLibrary, wireFileLibrary } from './file-library.js';
+import { onTrashRestored } from './trash-settings.js';
 import { wireWorkMaterials } from './work-materials.js';
 import { closePanels, closePreview, previewOpen, renderPanels, unsavedRuleFiles, wirePanels } from './panels.js';
 import { wireBrowserSettings } from './settings-browser.js';
@@ -441,6 +442,7 @@ function start() {
   wireVoiceChat();
   wirePanels();
   wireFileLibrary();
+  onTrashRestored(onSessionDeleted);
   wireWorkMaterials();
   wireAttention();
   wireSchedulePanel();
