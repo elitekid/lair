@@ -1,7 +1,7 @@
 /** Cases where deletion could let ongoing work resurrect records or lose results. */
 import type { Attachment, Session } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
-import { RUNNING } from './requests/common';
+import { hasOpenTurn, unreadFacts } from './turn-facts';
 
 export function deleteBlocker(session: Session, state: { backingUp: boolean; importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
   if (state.backingUp) return new WireError(wire('wireRequests.deleteBlock.backup'), '기록 백업이 끝난 뒤 다시 지워 줘.');
@@ -13,7 +13,7 @@ export function deleteBlocker(session: Session, state: { backingUp: boolean; imp
     if (running.kind === 'summary') return new WireError(wire('wireRequests.deleteBlock.handoffSummary'), '넘길 요약을 만드는 중이야. 끝난 뒤 다시 지워 줘.');
     return new WireError(wire('wireRequests.deleteBlock.compacting'), '문맥을 줄이는 중이야. 끝난 뒤 다시 지워 줘.');
   }
-  if (state.active || session.turns.some(turn => RUNNING.has(turn.status))) return new WireError(wire('wireRequests.deleteBlock.running'), '진행 중인 요청을 멈춘 뒤 지울 수 있어.');
+  if (state.active || hasOpenTurn(session)) return new WireError(wire('wireRequests.deleteBlock.running'), '진행 중인 요청을 멈춘 뒤 지울 수 있어.');
   if ((session.delegations ?? []).some(item => item.status === 'running')
     || state.delegationRunning()) return new WireError(wire('wireRequests.deleteBlock.delegation'), '뒤에서 도는 위임을 멈춘 뒤 지울 수 있어.');
   if (state.pendingResult()) return new WireError(wire('wireRequests.deleteBlock.pendingResult'), '저장하지 못한 결과가 있어. 저장을 다시 시도한 뒤 지워 줘.');
@@ -23,6 +23,8 @@ export function deleteBlocker(session: Session, state: { backingUp: boolean; imp
 const scheduledTurnChecks = new WeakMap<Session['turns'], { length: number; onlyScheduled: boolean }>();
 
 function onlyScheduledTurns(session: Session): boolean {
+  const facts = unreadFacts(session);
+  if (facts) return facts.scheduled === facts.count;
   const { turns } = session;
   const checked = scheduledTurnChecks.get(turns);
   // Sending or answering approvals leaves existing turn origins unchanged. New turns replace the array or append to it.

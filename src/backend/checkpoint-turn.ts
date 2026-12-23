@@ -10,6 +10,7 @@ import { excludedAt } from './file-restore';
 import { NAME_STATUS_KIND } from './git-changes';
 import { holdAbove } from './run-record';
 import type { SessionStore } from './store';
+import { unreadFacts } from './turn-facts';
 import { within } from './workspace';
 
 /** One concurrent run history entry matching the request checkpoint's concurrent items. */
@@ -321,12 +322,15 @@ export function protectedTurnCheckpoints(sessions: Iterable<Session>, active: Re
   const recent = Date.now() - 60 * 60_000;
   for (const session of sessions) {
     const running = active.get(session.id);
-    const turn = running && session.turns.find(item => item.id === running.turnId);
+    const facts = unreadFacts(session);
+    const stale = !running && facts && !(facts.ended && Date.parse(facts.ended.at) >= recent);
+    const turns = stale ? [] : session.turns;
+    const turn = running && turns.find(item => item.id === running.turnId);
     // In addition to active requests, protect both snapshots of the last reversible request within the past hour.
     let previous: Turn['checkpoint'];
     let incomplete: Turn['checkpoint'];
-    for (let i = session.turns.length - 1; i >= 0; i--) {
-      const item = session.turns[i];
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const item = turns[i];
       if (!item.completedAt) continue;
       if (Date.parse(item.completedAt) < recent) break;
       if (!item.checkpoint?.before) continue;

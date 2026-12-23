@@ -27,6 +27,7 @@ import { excludedAt, placeSnapshotFiles, snapshotReason } from './file-restore';
 import { gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
+import { copySession } from './turn-facts';
 import { gitTop, reproduceStartState } from './worktrees';
 
 /** Total unified diff character limit and per-candidate file line and worker reply limits in result text */
@@ -1000,18 +1001,20 @@ export async function reconcileInterrupted(deps: { vault: CheckpointVault; root:
 export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMap<string, Session>, recent: (sessionId: string) => string[], persist: (session: Session) => void, changed: () => void): Promise<void> {
   for (const session of sessions.values()) {
     if (session.temporary) continue;
-    const known = new Set(session.turns.map(turn => turn.id));
+    // Read the turns only for a delegation that is ready to expire.
+    let turns: Set<string> | undefined;
+    const known = (id: string) => (turns ??= new Set(session.turns.map(turn => turn.id))).has(id);
     const expired: Array<{ item: Delegation; before: string }> = [];
     for (const item of session.delegations ?? []) {
       const write = item.write;
-      if (!write || write.undoExpiredAt || (!known.has(item.turnId) && item.direct?.requestId !== item.turnId) || !write.attempts.length) continue;
+      if (!write || write.undoExpiredAt || !write.attempts.length) continue;
       // Siblings failing before copy creation lack release records. Check that their directories are absent too.
       const released = (attempt: DelegationAttempt) => releasedCheckpointAttempt(item, attempt, Date.now(), RELEASED_HOLD_MS)
         || Boolean(write.outcome && settledWrite(item, Date.now(), RELEASED_HOLD_MS)
           && ['failed', 'stopped', 'timeout'].includes(attempt.status) && !attempt.place && !attempt.placeRemoved
           && !attempt.workerStarted && !attempt.startCheckpoint && !attempt.afterCheckpoint && !attempt.files?.length && !attempt.ignoredNew?.length
           && Date.parse(attempt.completedAt ?? '') <= Date.now() - RELEASED_HOLD_MS);
-      if (!write.attempts.every(released)) continue;
+      if (!write.attempts.every(released) || (item.direct?.requestId !== item.turnId && !known(item.turnId))) continue;
       const before = JSON.stringify(write);
       let missing = true;
       for (const attempt of write.attempts) {
@@ -1039,7 +1042,7 @@ export async function expireDelegationUndo(dataDir: string, sessions: ReadonlyMa
       const delegations = session.delegations?.map(item => ids.has(item.id) && item.write
         ? { ...item, write: { ...item.write, undoExpiredAt: at } }
         : item);
-      persist({ ...session, delegations });
+      persist(copySession(session, { delegations }));
       for (const { item } of ready) item.write!.undoExpiredAt = at;
       changed();
     }

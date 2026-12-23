@@ -32,7 +32,7 @@ export interface RequestBudgetDeps {
   /** Release held items for this budget. Return true if any were released. */
   releaseHeld(session: BudgetSession, budgetId: string): boolean;
   /** In non-owner conversations, retarget held and pending items from the old budget to the new one. Release held items to pending and wake them. */
-  carryHeld(owner: BudgetSession, oldBudgetId: string, newRef: BudgetRef): void;
+  carryHeld(owner: BudgetSession, old: RequestBudget, newRef: BudgetRef): void;
   /** Queue a continuation with the extended counter (reason) and usage/limit. Wake if requested. A null reason only wakes without adding text. */
   queueContinue(session: BudgetSession, budgetId: string, reason: BudgetCounter | null, wake: boolean): void;
   /** Delete held items for this budget. */
@@ -197,7 +197,7 @@ export class RequestBudgets {
       if (origin === 'schedule') return ref;
       if (session.budget) session.budget.follows = budget.id;
       // Move and release other conversations' queued items on the old budget because the user continued the request.
-      this.deps.carryHeld(session, budget.id, ref);
+      this.deps.carryHeld(session, budget, ref);
       return ref;
     }
     return this.attach(session, origin, size);

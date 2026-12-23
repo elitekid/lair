@@ -15,8 +15,9 @@ import type { EmptyPaneOpen } from '../../shared/requests/view-options';
 import { randomUUID } from 'node:crypto';
 import type { RolePolicy, PresetId } from '../../shared/role-policy';
 import { fillPreset } from '../../logic/role-policy-core';
+import { hasOpenTurn } from '../turn-facts';
 import type { AppSettings } from '../store';
-import { message, RUNNING, TEMPORARY_UNAVAILABLE } from './common';
+import { message, TEMPORARY_UNAVAILABLE } from './common';
 import { wire, WireError } from '../../shared/i18n/wire';
 import { uiLanguage, setUiLanguage, languageFromPreferred } from '../../shared/i18n/core';
 import { t as settingsAiText } from '../../shared/i18n/settings-ai';
@@ -369,7 +370,7 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
     }
     if (source && (source.temporary || deps.isTemporary(source.id))) throw new WireError(wire('wireRequests.service.temporaryUnavailable'), TEMPORARY_UNAVAILABLE);
     const reused = [...deps.sessions()].filter(s => s.settingsAssistant && s.settingsAssistant.fromSessionId === fromSessionId
-      && !s.temporary && !deps.busy(s.id) && !s.turns.some(t => RUNNING.has(t.status))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      && !s.temporary && !deps.busy(s.id) && !hasOpenTurn(s)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
     if (reused) {
       // Reopening restores the remaining setup options on this last turn.
       const last = reused.turns.at(-1);

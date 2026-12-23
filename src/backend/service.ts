@@ -35,7 +35,9 @@ import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFi
   type Delegation, type EngineThread, type LairImportPreview, type LairImportResult, type ResultFile, type Project, type ChangesResult, type GithubAction, type GithubVerifyItem, type GithubPrRecord, type GithubChecksSummary, type WorktreeView, type ProjectFilesResult, type Session, type SessionFileCount, type SessionFileItem, type SessionFileList, type SessionFolder, type FolderPlace, type WorkspaceState, type SessionState, type SessionSummary, type Snapshot, type Turn, type TurnStatus,
   type DelegateTargetInput, type EngineModel, type UnusedCleanup, type WorkspaceListing, type WorktreePrepResult, type WorktreeRecord, type BranchResult, type BaseChanges, type BaseChangeEntry, type BaseFileView, type WorktreeMergePreview, type WorktreeCleanPreview, type WorktreeMergeResult, type CopyApplyPreview, type CopyCleanPreview, type CopyChangeResult, type FolderStatus, WRITE_TIMEOUT_MAX, WRITE_OPS_MAX, type DelegationApplyOp, type DelegationApplyPreview, type DelegationAttempt, type DelegationChangeResult, type DelegationWrite } from '../shared/contracts';
 import { createDataRetention } from './data-retention';
-import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, mainApplyOutcome, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
+import { createMainApplies } from './main-applies';
+import { copySession, hasOpenTurn, hasUnknownTurn, unreadFacts } from './turn-facts';
+import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
 import { createBrowserExchange, type BrowserWait } from './browser-exchange';
@@ -177,7 +179,7 @@ import {
 } from './codex-home';
 import { splitReply } from '../logic/reply-blocks';
 import { displayText, turnDisplay } from '../logic/narration';
-import { previousAnswerLanguage } from '../logic/answer-language';
+import { latestAnswerLanguage, previousAnswerLanguage } from '../logic/answer-language';
 import { delegationStatusLabels } from '../shared/delivery-text';
 import type { RemoteMeta, RemoteOpen, RemoteRow, RemoteRows } from '../remote/shared';
 import { readRemoteOpen, readRemoteRows, type RemoteRowsDeps } from './remote-rows';
@@ -531,10 +533,6 @@ export class SessionService {
   /** Pending approvals tied to delegation cards for verification and command retries. Snapshot only, never persisted. Ask one at a time per delegation. */
   readonly delegationApprovals = new Map<string, DelegationApprovalEntry>();
   private readonly delegationViewLookups: DelegationViewLookups = { progress: id => this.delegationActivity.progress(id), pendingApproval: id => this.delegationApprovals.get(id)?.pending };
-  /** Sessions running scheduled main applies. Do not start their queues meanwhile. */
-  private readonly mainApplying = new Set<string>();
-  /** Main apply promises by session until completion. Request finalization awaits them before the post-turn checkpoint. */
-  private readonly mainApplyRuns = new Map<string, Promise<void>>();
   /** Sessions taking post-turn checkpoints. Do not start new main applies meanwhile. */
   private readonly turnEnding = new Set<string>();
   /** Redeliver only the apply outcome for delegations whose candidate results were already delivered. The flag is in memory, so restart includes candidate results again. */
@@ -569,7 +567,7 @@ export class SessionService {
     storageError: () => this.storage.error,
     deleting: id => this.ending.has(id),
     recoveryReserved: session => Boolean(session.recovery) || this.planning.has(session.id),
-    mainApplyReserved: session => this.mainApplying.has(session.id) || (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled'),
+    mainApplyReserved: session => this.mainApplies.applying.has(session.id) || (session.delegations ?? []).some(item => item.mainApply?.state === 'scheduled'),
     ...this.languages,
     saveHeads: (sessions, inside) => this.sessions.saveHeads(sessions, () => this.store.saveHeads(sessions, inside)),
     childPane: this.paneSetRequests.childPane,
@@ -587,7 +585,7 @@ export class SessionService {
     unavailable: () => this.closing || this.maintenance !== null, currentEngine: session => this.engineOf(session),
     budget: ref => this.budget.budgets.current(ref), record: (ref, record) => this.budget.recordAutoContinue(ref, record),
     delegationApprovalPending: id => [...this.delegationApprovals.values()].some(entry => entry.sessionId === id && (entry.pending !== undefined || entry.waiting > 0)), childRunning: id => childrenOf(id, this.subSessionDeps).some(child => this.subSessionDeps.isRunning(child.id)),
-    mainApplying: id => this.mainApplying.has(id), start: (session, spec) => this.startTurn(session, spec), log: text => logLine('backend', text),
+    mainApplying: id => this.mainApplies.applying.has(id), start: (session, spec) => this.startTurn(session, spec), log: text => logLine('backend', text),
   };
   /** Dependencies for restarting at the context cap (src/backend/context-cap.ts). */
   private readonly capRestartDeps: CapRestartDeps = {
@@ -666,7 +664,7 @@ export class SessionService {
   private readonly afterCancelDeps: AfterSendCancelDeps = {
     session: id => this.sessions.get(id),
     closing: () => this.closing,
-    cancelMainApplies: live => this.cancelMainApplies(live),
+    cancelMainApplies: live => this.mainApplies.cancel(live),
     hold: live => this.holdQueue(live, stoppedHold().text, false, undefined, stoppedHold().i18n),
     report: id => checkReport(id, this.subSessionDeps),
     closeBudget: live => this.budget.maybeClose(live),
@@ -682,6 +680,17 @@ export class SessionService {
   private readonly wakeSkipped = new Set<string>();
   /** Sessions whose queue start or scheduled apply was skipped during preparation. Wake on the next tick after preparation. */
   private readonly preparingSkipped = new Set<string>();
+  private readonly mainApplies = createMainApplies({
+    session: id => this.sessions.get(id), sessions: () => this.sessions.values(), writeLocks: this.writeLocks, stopped: () => this.closing || Boolean(this.maintenance),
+    preparing: id => this.preparing.has(id), active: id => this.active.has(id), restarting: id => this.restarting.has(id), turnEnding: this.turnEnding,
+    preparingSkipped: this.preparingSkipped, applyOnlyDelivery: this.applyOnlyDelivery, runningFolders: () => this.runningFolders(),
+    folderBusy: (root, running, own) => Boolean(this.branchBlocked(root, running, undefined, undefined, own)),
+    mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
+    delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
+    textLanguageOf: this.languages.textLanguageOf, settleBatch: (session, id) => this.deliveryBatches.settle(session, id),
+    steerDeliveries: session => this.steerDeliveries(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
+    drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
+  });
   private readonly setupRuns = new Map<string, { run: CommandRun; timer: NodeJS.Timeout; reason?: 'timeout' | 'closing' }>();
   /** In-memory worktree and rollback notices to append when the first request queued behind management operations starts. */
   private readonly pendingNotices = new Map<string, { title: string; i18n?: WireText }>();
@@ -1458,7 +1467,7 @@ export class SessionService {
       dataDirectory: () => this.store.directory,
       sessions: this.sessions,
       delegationRuns: this.delegationRuns,
-      mainApplying: this.mainApplying,
+      mainApplying: this.mainApplies.applying,
       writeLocks: this.writeLocks,
       writeHolds: this.writeHolds,
       active: this.active,
@@ -1534,7 +1543,7 @@ export class SessionService {
     this.relocateCommit.recover();
     // After reconciling interrupted writes, wake remaining schedules and migrated pending results.
     void this.recoverWriteDelegations()
-      .then(() => this.settleAllMainApplies())
+      .then(() => this.mainApplies.settleAll())
       .then(() => resumeWriteReviews(reviewSessions,
         (sessionId, delegationId, attemptId) => this.delegationView({ kind: 'delegation-view', action: 'apply', sessionId, delegationId, attemptId, skipConflicts: true }, true),
         session => this.drain(session)))
@@ -2396,7 +2405,7 @@ export class SessionService {
     if (cardRefused) return refuse(cardRefused);
     // For continue, validate the previous delegation and inherit mode, folder, role, and target (delegation/followup.ts). Rejection creates no record.
     const prepared = args.continue === undefined ? undefined : await prepareFollowup({ language: this.languages.engineLanguageOf(session), direct: Boolean(direct), session: () => this.sessions.get(sessionId),
-      applying: item => this.mainApplying.has(sessionId) || item.mainApply?.state === 'scheduled' || this.delegationRuns.has(item.id), recheckUnknown: () => this.checkUnknownCommands(),
+      applying: item => this.mainApplies.applying.has(sessionId) || item.mainApply?.state === 'scheduled' || this.delegationRuns.has(item.id), recheckUnknown: () => this.checkUnknownCommands(),
       readBody: item => readDelegationBody(this.sessions, this.textTable, this.languages.engineLanguageOf, sessionId, item.id).result,view: item => viewDelegation(this.textTable, sessionId, item).item, carry: carryReport }, args);
     if (prepared && 'refuse' in prepared) return refuse(prepared.refuse);
     const followup = prepared?.plan;
@@ -2633,7 +2642,7 @@ export class SessionService {
     // For unknown outcomes promptly check and record supervisor and shell presence. Release claims if gone and retain them if alive or unverifiable.
     if (item.status === 'unknown') void this.checkUnknownCommands();
     // Run main applies waiting for this command before starting the queue.
-    if (deliver) this.settleAllMainApplies();
+    if (deliver) this.mainApplies.settleAll();
     if (deliver) { this.steerDeliveries(session); this.drain(session); }
     this.budget.delegationDone(sessionId, id);
   }
@@ -2882,7 +2891,7 @@ export class SessionService {
     try { this.store.save(session, { delegationId: id }); }
     catch (reason) { this.storage.set(reason); this.reportError(`위임 결과를 저장하지 못했어. ${message(reason)}`, wire('wireWork.notice.delegationResultNotSaved', { reason: message(reason) })); }
     this.changed();
-    if (deliver && item.mode === 'check') this.settleAllMainApplies();
+    if (deliver && item.mode === 'check') this.mainApplies.settleAll();
     // On save errors the queue holds the result. Resume after retrying the save to deliver once.
     if (deliver) { this.steerDeliveries(session); this.drain(session); }
     this.budget.delegationDone(sessionId, id);
@@ -2938,7 +2947,7 @@ export class SessionService {
       if (item.mainApply.state !== 'scheduled') return { text: A.existing(item.mainApply.attempt, A.state[item.mainApply.state]) };
       // Include the reason for pending waits.
       // An apply already running under the delegation lock or in this session is not waiting.
-      const waiting = !this.writeLocks.has(item.id) && !this.mainApplying.has(session.id) && !this.mainApplyReady(session).some(ready => ready.id === item.id);
+      const waiting = !this.writeLocks.has(item.id) && !this.mainApplies.applying.has(session.id) && !this.mainApplies.ready(session).some(ready => ready.id === item.id);
       return { text: waiting ? `${A.alreadyScheduled(item.mainApply.attempt)} ${A.waitingOther}` : A.alreadyScheduled(item.mainApply.attempt) };
     }
     if (write.outcome?.kind === 'applied') return { text: A.userApplied(write.attempts.find(attempt => attempt.id === (write.outcome as { attemptId: string }).attemptId)?.index ?? number) };
@@ -2951,126 +2960,8 @@ export class SessionService {
     try { this.mutateWrite(sessionId, item.id, (_write, target) => { target.mainApply = { attempt: number, at: new Date().toISOString(), state: 'scheduled' }; }); }
     catch (error) { return refuse(A.saveFailed(message(error))); }
     // Run immediately even mid-request.
-    this.settleMainApplies(session);
+    this.mainApplies.settle(session);
     return { text: A.scheduled };
-  }
-
-  /** Runnable scheduled applies. Return none while commands, verification workers, or other session runs can write to the folder. */
-  private mainApplyReady(session: Session): Delegation[] {
-    // Exclude delegations locked for apply, undo, or discard-all. delegationChange retries after unlocking.
-    const scheduled = (session.delegations ?? []).filter(item => item.mode === 'write' && item.write && item.mainApply?.state === 'scheduled' && !this.writeLocks.has(item.id));
-    if (!scheduled.length || this.closing || this.maintenance) return [];
-    if (this.preparing.has(session.id) && !this.active.has(session.id)) this.preparingSkipped.add(session.id);
-    if (this.preparing.has(session.id) || this.restarting.has(session.id) || this.mainApplying.has(session.id)) return [];
-    // Return none during post-turn checkpoints. afterRun retries schedules afterward.
-    if (this.turnEnding.has(session.id)) return [];
-    // Check app-wide write claims including other sessions' commands and verification workers, plus other active requests using the folder.
-    // Main and automatic schedules skip this session's request claims and runs so they can proceed mid-request.
-    const running = this.runningFolders();
-    return scheduled.filter(item => !this.branchBlocked(item.write!.root, running, undefined, undefined, session.id));
-  }
-
-  /** If the request ends unsuccessfully, withdraw unapplied main schedules for possible rescheduling. Keep user and automatic schedules regardless of outcome. */
-  private cancelMainApplies(session: Session): void {
-    for (const item of session.delegations ?? []) {
-      if (item.mode !== 'write' || item.mainApply?.state !== 'scheduled' || item.mainApply.by === 'user' || item.mainApply.by === 'auto') continue;
-      try { this.mutateWrite(session.id, item.id, (_write, target) => { delete target.mainApply; }); } catch { /* Persist on next save. */ }
-    }
-  }
-
-  /** On claim release check whether other sessions' main applies waiting for this folder can run. */
-  private settleAllMainApplies(except?: string): void {
-    for (const session of [...this.sessions.values()]) if (session.id !== except) this.settleMainApplies(session);
-  }
-
-  /** When command or verification helpers finish, run remaining schedules if idle. Call before queue start. */
-  private settleMainApplies(live: Session): void {
-    const session = this.sessions.get(live.id);
-    if (!session || !this.mainApplyReady(session).length) return;
-    const run: Promise<void> = this.runMainApplies(session)
-      .catch(error => { logLine('backend', `메인 적용을 돌리지 못했어. ${message(error)}`); return new Set<string>(); })
-      .then(handled => {
-        if (this.mainApplyRuns.get(live.id) === run) this.mainApplyRuns.delete(live.id);
-        const current = this.sessions.get(live.id);
-        if (!current) return;
-        // Rerun for schedules received during apply without waiting for request end.
-        // Leave just-processed entries still scheduled after save failure for the next trigger. Do not automatically rerun them now.
-        if (this.mainApplyReady(current).some(ready => !handled.has(ready.id))) this.settleMainApplies(current);
-        else this.drain(current);
-      });
-    this.mainApplyRuns.set(live.id, run);
-  }
-
-  /** Run scheduled applies sequentially and queue results for delivery. Block this session's queue start meanwhile. */
-  private async runMainApplies(live: Session): Promise<Set<string>> {
-    const handled = new Set<string>();
-    const session = this.sessions.get(live.id);
-    if (!session) return handled;
-    const items = this.mainApplyReady(session);
-    if (!items.length) return handled;
-    this.mainApplying.add(session.id);
-    // Return delegation IDs processed in this run.
-    try { for (const item of items) { handled.add(item.id); await this.executeMainApply(session.id, item.id); } }
-    finally { this.mainApplying.delete(session.id); this.changed(); }
-    return handled;
-  }
-
-  private async executeMainApply(sessionId: string, id: string): Promise<void> {
-    const found = this.writeItem(sessionId, id);
-    const plan = found?.item.mainApply;
-    if (!found || !plan || plan.state !== 'scheduled') return;
-    const A = engineText(ENGINE_TEXT.applyTool, this.languages.textLanguageOf(this.sessions.get(sessionId)));
-    const attempt =found.write.attempts.find(candidate => candidate.index === plan.attempt);
-    let conflicts = 0;
-    let state: NonNullable<Delegation['mainApply']>['state'] = 'failed';
-    let detail = A.resultFailed;
-    const sessionNow = this.sessions.get(sessionId);
-    if (!attempt) detail = `${A.resultHead(plan.attempt)} ${A.attemptMissing(plan.attempt, found.write.attempts.length)}`;
-    else if ((found.write.ops ?? []).some(op => op.kind === 'undo' && op.stage === 'done')) detail = `${A.resultHead(plan.attempt)} ${A.userUndone}`;
-    else {
-      const head = A.resultHead(plan.attempt);
-      try {
-        // Report conflicts remaining after auto-merge to the main session.
-        const skipArg = { skipConflicts: true as const };
-        const view = () => this.delegationView({ kind: 'delegation-view', action: 'apply', sessionId, delegationId: id, attemptId: attempt.id, ...skipArg }, true);
-        const change = (version: string) => this.delegationChange({ kind: 'delegation-change', action: 'apply', sessionId, delegationId: id, attemptId: attempt.id, version, ...skipArg }, 'main', { merge: true });
-        // Write nothing if the schedule was canceled or replaced while awaiting preview.
-        const planned = () => { const current = this.writeItem(sessionId, id)?.item.mainApply; return Boolean(current) && current!.state === 'scheduled' && current!.attempt === plan.attempt; };
-        let preview = await view();
-        if (!planned()) return;
-        if (preview.error || preview.blocked) { state = 'failed'; detail = `${head} ${A.resultBlocked(preview.error ?? preview.blocked ?? '')}`; }
-        else {
-          let result = await change(preview.version);
-          // If the folder changed after preview, restart from preview only once for main and automatic schedules.
-          if (result.outcome === 'stale') {
-            const again = await view();
-            if (!planned()) return;
-            if (!again.error && !again.blocked) { preview = again; result = await change(again.version); }
-          }
-          const placeDirNow = this.writeItem(sessionId, id)?.write.attempts.find(candidate => candidate.id === attempt.id)?.place?.dir;
-          ({ state, detail, conflicts } = mainApplyOutcome(A, head, preview, result, placeDirNow, this.languages.textLanguageOf(sessionNow)));
-        }
-      } catch (error) { state = 'failed'; detail = `${head} ${A.resultFailed} ${message(error)}`; }
-    }
-    // If candidate results were already received, resend only the apply result. Save records together.
-    const current = this.writeItem(sessionId, id);
-    if (!current) return;
-    const wasDelivered = Boolean(current.item.deliveredTurnId);
-    try {
-      this.mutateWrite(sessionId, id, (_write, item) => {
-        item.mainApply = { attempt: plan.attempt, at: new Date().toISOString(), state, ...(conflicts ? { conflicts } : {}), detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(plan.by ? { by: plan.by } : {}) };
-        delete item.deliveredTurnId;
-      });
-    } catch (error) { this.reportError(`메인 적용 결과를 저장하지 못했어. ${message(error)}`); return; }
-    const session = this.sessions.get(sessionId);
-    if (!session) return;
-    if (wasDelivered) this.applyOnlyDelivery.add(id); else this.applyOnlyDelivery.delete(id);
-    // Check batching for undelivered candidate results. Otherwise queue only the apply result immediately.
-    if (wasDelivered) queueDelivery(session, [id], 'pending'); else this.deliveryBatches.settle(session, id);
-    // Attach results immediately if the active request's engine supports follow-ups.
-    this.steerDeliveries(session);
-    this.saveSessionQuietly(session);
-    this.changed();
   }
 
   /**
@@ -4919,6 +4810,7 @@ export class SessionService {
     change(nextItem.write!, nextItem);
     this.store.save(next);
     change(found.write, found.item);
+    this.mainApplies.note(found.session);
     this.changed();
   }
 
@@ -4970,7 +4862,7 @@ export class SessionService {
     finally { this.writeLocks.delete(request.delegationId); this.changed(); }
     // Run eligible schedules immediately after unlocking because preview rejects busy targets while locked.
     const live = this.sessions.get(request.sessionId);
-    if (live) this.settleMainApplies(live);
+    if (live) this.mainApplies.settle(live);
     return result;
   }
 
@@ -5028,7 +4920,7 @@ export class SessionService {
     if (request.action === 'schedule-apply') {
       // Record consent even if blocked now. After the session finishes, the existing main apply path rechecks conflicts before applying.
       // Cannot change a running scheduled apply. Otherwise replace any schedule, including the main session's, with the user's selected candidate.
-      if (this.mainApplying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중입니다. 끝난 뒤 다시 확인하세요.', messageI18n: wire('wireWork.change.scheduleRunning') };
+      if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중입니다. 끝난 뒤 다시 확인하세요.', messageI18n: wire('wireWork.change.scheduleRunning') };
       const fixed = applyProblem(item, write, attempt!);
       if (fixed) return { outcome: 'blocked', ...fixed };
       if (attempt!.status !== 'completed') return { outcome: 'blocked', message: '끝난 후보만 적용을 예약할 수 있습니다.', messageI18n: wire('wireWork.change.onlyCompleted') };
@@ -5044,7 +4936,7 @@ export class SessionService {
     if (request.action === 'cancel-schedule') {
       const plan = item.mainApply;
       if (plan?.state !== 'scheduled' || !aiCallScope.active()) return { outcome: 'blocked', message: '취소할 적용 예약이 없습니다.', messageI18n: wire('wireWork.change.noSchedule') };
-      if (this.mainApplying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
+      if (this.mainApplies.applying.has(session.id)) return { outcome: 'blocked', message: '예약한 적용을 이미 돌리는 중이라 취소할 수 없습니다.', messageI18n: wire('wireWork.change.scheduleRunningCancel') };
       try {
         this.mutateWrite(session.id, item.id, (_write, target) => {
           delete target.mainApply;
@@ -5245,7 +5137,7 @@ export class SessionService {
       if (!session || this.closing || this.active.has(sessionId)) return;
       // If another preparation has begun, restore the flag for its donePreparing.
       if (this.preparing.has(sessionId)) { this.preparingSkipped.add(sessionId); return; }
-      if (this.mainApplyReady(session).length) this.settleMainApplies(session);
+      if (this.mainApplies.ready(session).length) this.mainApplies.settle(session);
       else this.drain(session);
     }, 0);
   }
@@ -5263,7 +5155,7 @@ export class SessionService {
     if (wake) wakeFolderWaiters(this.folderWakeDeps);
     // mainApplying makes mainApplyReady empty during application to prevent duplicate runs.
     // For request claims, leave this session's schedules to afterRun, which orders cancellation and application.
-    this.settleAllMainApplies(hold?.kind === 'request' ? hold.sessionId : undefined);
+    this.mainApplies.settleAll(hold?.kind === 'request' ? hold.sessionId : undefined);
   }
 
   /**
@@ -6191,11 +6083,11 @@ export class SessionService {
   private afterRun(session: Session, turn: Turn): void {
     this.deliveryBatches.runEnded(session, turn); // Check this request's delegation batches before releasing or holding queued items.
     // Run scheduled applies before queue processing so the next request receives results. Withdraw schedules if the main request failed to complete.
-    if (turn.status !== 'completed') this.cancelMainApplies(session);
+    if (turn.status !== 'completed') this.mainApplies.cancel(session);
     // Recheck other sessions' applies after folder release. Run this session's schedules first below and skip active applies to prevent duplicates.
-    for (const other of [...this.sessions.values()]) if (other.id !== session.id) this.settleMainApplies(other);
-    if (this.mainApplyReady(session).length) {
-      void this.runMainApplies(session).catch(error => logLine('backend', `메인 적용을 돌리지 못했어. ${message(error)}`))
+    this.mainApplies.settleAll(session.id);
+    if (this.mainApplies.ready(session).length) {
+      void this.mainApplies.run(session).catch(error => logLine('backend', `메인 적용을 돌리지 못했어. ${message(error)}`))
         .then(() => { const live = this.sessions.get(session.id); if (live) this.afterRunCore(live, turn); });
       return;
     }
@@ -6257,7 +6149,7 @@ export class SessionService {
     // Pause automatic sends during maintenance without changing the queue. cancelMaintenance wakes it on release.
     if (!session || this.closing || this.maintenance || this.ending.has(session.id) || this.active.has(session.id)) return;
     if (this.preparing.has(session.id)) { this.preparingSkipped.add(session.id); return; }
-    if (this.restarting.has(session.id) || this.mainApplying.has(session.id)) return;
+    if (this.restarting.has(session.id) || this.mainApplies.applying.has(session.id)) return;
     // Start nothing in sessions with scheduled continuation. Preserve queued items.
     if (session.recovery || this.planning.has(session.id)) return;
     // Drop delegation result entries already delivered in full.
@@ -8115,7 +8007,7 @@ export class SessionService {
     }
     if (this.closing) return;
     // Compaction released the slot. Run pending applies first. drain skips applying sessions and settleMainApplies drains after completion.
-    this.settleAllMainApplies();
+    this.mainApplies.settleAll();
     if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, undefined, stopped.i18n); }
     else if (!restartAfterCompaction(this.sessions.get(session.id) ?? session, record, this.capRestartDeps)) this.drain(session, session.turns.some(t => t.id === record.afterTurnId && this.budget.segmentEnded(t))); // Restart before queue processing if context remains at the cap after auto-compaction.
     this.budget.afterCompaction(this.autoContinueDeps, this.sessions.get(session.id) ?? session, record.afterTurnId); // Evaluate interrupted turn continuation and close the budget held by compaction if no work remains.
@@ -8758,7 +8650,7 @@ export class SessionService {
     }
     if (this.closing) return;
     // Summary slot released. Run pending applies first. drain below skips applying sessions.
-    this.settleAllMainApplies();
+    this.mainApplies.settleAll();
     if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, undefined, stopped.i18n); }
     else this.drain(session);
     checkReport(session.id, this.subSessionDeps);
@@ -9082,6 +8974,8 @@ export class SessionService {
         const found: GithubVerifyItem[] = [];
         for (const session of sessions) {
           if (folders.get(session.id) !== real) continue;
+          const last = unreadFacts(session)?.last;
+          if (last && Date.parse(last.at) <= after) continue; // Every stored turn ended before the range.
           for (const turn of session.turns) {
             const finished = turn.completedAt ? Date.parse(turn.completedAt) : NaN;
             const verified = turn.report?.verified ?? [];
@@ -9424,7 +9318,7 @@ export class SessionService {
     this.turnEnding.add(session.id);
     this.attentionCounts.mark(session.id);
     try {
-      await this.mainApplyRuns.get(session.id)?.catch(() => undefined);
+      await this.mainApplies.runs.get(session.id)?.catch(() => undefined);
       await this.checkpointTurn(session, turn, 'after').catch(error => { if (turn.checkpoint) { turn.checkpoint.afterMissing = message(error).slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''); delete turn.checkpoint.afterMissingI18n; } });
     } finally { this.turnEnding.delete(session.id); }
     try { noteCrossEdits({ session: id => this.sessions.get(id), pendingResult: key => this.pendingResults.has(key), save: next => this.store.save(next), saveFailed: error => this.storage.set(error), changed: id => this.changed(id) }, session, turn); } catch { /* Optional notice failures leave request completion intact. */ }
@@ -9653,7 +9547,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       active: this.active, preparing: this.preparing,
       checkedProject: path => this.checkedProject(path), projects: () => this.projects,
       noFolder: { path: sessionId => noFolderPath(this.store.directory, sessionId), is: path => isNoFolderPath(this.store.directory, path) },
-      sessions: this.sessions, delegationRuns: this.delegationRuns, mainApplying: this.mainApplying, writeLocks: this.writeLocks, writeHolds: this.writeHolds,
+      sessions: this.sessions, delegationRuns: this.delegationRuns, mainApplying: this.mainApplies.applying, writeLocks: this.writeLocks, writeHolds: this.writeHolds,
       saveHead: next => this.saveHead(next), changed: () => this.changed(), snapshot: id => this.snapshot(id),
       notifyFailed: (text, i18n) => this.reportError(text, i18n)
     };
@@ -10112,6 +10006,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.store.restore(slot.session, slot.draft, slot.keptInserted, slot.origin);
     this.undoable = null;
     this.removalCleanup.cancel(sessionId);
+    this.mainApplies.note(slot.session);
     this.sessions.set(sessionId, slot.session);
     for (const child of childrenOf(sessionId, this.subSessionDeps)) checkReport(child.id, this.subSessionDeps);
     if (slot.session.recovery) this.armRecovery(slot.session);
@@ -10140,7 +10035,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     }
     if (isRetiredEngine(session.engine)) return { code: 'engine-retired', text: 'Gemini CLI 는 Google 이 개인 요금제 지원을 끝내 더는 실행하지 않습니다. 기록은 그대로 남아 있습니다.', i18n: wire('wireWork.lock.engineRetired') };
     if (!this.engineOf(session)) return { code: 'engine-unknown', text: '이 앱 버전이 모르는 엔진의 대화라 보낼 수 없어. 앱을 업데이트해 줘.', i18n: wire('wireWork.lock.engineUnknown') };
-    if (session.turns.some(turn => turn.status === 'unknown' && !turn.unknownResolvedAt)) {
+    if (hasUnknownTurn(session)) {
       return { code: 'result-unknown', text: '이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 "확인했어"를 누르면 이어서 보낼 수 있어.', i18n: wire('wireWork.lock.resultUnknown') };
     }
     return undefined;
@@ -10191,6 +10086,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
    */
   private clearStalePersistenceErrors(): void {
     for (const session of this.sessions.values()) {
+      if (unreadFacts(session)) continue; // Only turns in memory can carry this message.
       for (const turn of session.turns) if (turn.persistenceError && !this.pendingResults.has(`${session.id}:${turn.id}`)) delete turn.persistenceError;
     }
   }
@@ -10216,7 +10112,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       this.clearStalePersistenceErrors();
       // Retry failed approval and interruption saves by persisting the confirmed state again without calling the model.
       // finishCommand and finishDelegation already finalized results in memory even on save failure. This loop persists them without rerunning commands or engines.
-      for (const session of this.sessions.values()) if (!session.temporary) this.store.save(session);
+      for (const session of this.sessions.values()) if (!session.temporary) { if (unreadFacts(session)) this.store.saveHead(session, false); else this.store.save(session); }
       this.storage.set('');
       for (const id of [...this.sessions.keys()]) checkReport(id, this.subSessionDeps);
     } catch (error) {
@@ -10664,9 +10560,12 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   /** Mark only read-dismissible failures, unknown outcomes, and new results as read. Keep approvals and stopped queues. */
   private markAllSeen(): Snapshot {
     const now = new Date().toISOString();
-    for (const session of this.sessions.values()) {
-      if (!this.attentionOf(session).some(item => item.kind === 'result' || item.kind === 'failed' || item.kind === 'unknown')) continue;
-      this.saveHead({ ...session, seenAt: now });
+    const unseen = [...this.sessions.values()].filter(session => this.attentionOf(session).some(item => item.kind === 'result' || item.kind === 'failed' || item.kind === 'unknown'));
+    const busy = (session: Session) => this.active.has(session.id) || this.preparing.has(session.id) || Boolean(this.storage.error);
+    // Idle conversations share one transaction. The rest may hold unsaved turns, so each keeps the full head save.
+    this.store.saveHeads(unseen.filter(session => !busy(session)).map(session => copySession(session, { seenAt: now })));
+    for (const session of unseen) {
+      if (busy(session)) this.saveHead({ ...session, seenAt: now });
       session.seenAt = now;
     }
     this.changed();
@@ -10700,11 +10599,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const screen = screenLanguage(this.uiLocale);
     let recent: EngineLanguage | undefined;
     if (setting === 'written') {
-      let at = '';
-      for (const session of this.sessions.values()) {
-        const code = previousAnswerLanguage(session);
-        if (code && session.updatedAt >= at) { at = session.updatedAt; recent = code; }
-      }
+      recent = latestAnswerLanguage(this.sessions.values());
     }
     const current = setting === 'screen' ? screen : setting === 'written' ? recent ?? screen : setting;
     return { setting, screen: { code: screen, name: ANSWER_LANGUAGE_NAMES[screen] }, current: { code: current, name: ANSWER_LANGUAGE_NAMES[current] } };
@@ -10830,7 +10725,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     return this.active.has(sessionId) || this.preparing.has(sessionId) || this.restarting.has(sessionId) || this.ending.has(sessionId)
-      || session.turns.some(turn => RUNNING.has(turn.status)) || (session.compactions ?? []).some(item => item.status === 'running')
+      || hasOpenTurn(session) || (session.compactions ?? []).some(item => item.status === 'running')
       || (session.delegations ?? []).some(item => item.status === 'running') || [...this.delegationRuns.values()].some(run => run.sessionId === sessionId)
       || (session.queue ?? []).some(item => item.state === 'pending');
   }

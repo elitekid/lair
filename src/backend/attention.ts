@@ -6,6 +6,7 @@ import { appActionHumanName } from './app-action-descriptions';
 import { livePending } from './pending-approval';
 import { firstLine, RUNNING } from './requests/common';
 import { autoOrigin } from './run-end';
+import { unreadFacts } from './turn-facts';
 
 /**
  * Reduce completed results from automated turns when building the list.
@@ -114,6 +115,16 @@ export function noticeTextI18n(title: string, event: Pick<AttentionEvent, 'kind'
   return { titleI18n: wire(key, { title: title || 'Lair' }), detailI18n: event.bodyI18n!.args ? { key: detailKey, args: event.bodyI18n!.args } : { key: detailKey } };
 }
 
+const NO_PENDING: ReturnType<typeof livePending> = { last: undefined, approval: undefined };
+
+/** The stored totals already show that no turn has anything to list. */
+function turnsQuiet(session: Session): boolean {
+  const facts = unreadFacts(session);
+  if (!facts || facts.open || facts.waits || session.budget?.state === 'halted') return false;
+  if (facts.ended && (!session.seenAt || !(Date.parse(facts.ended.at) <= Date.parse(session.seenAt)))) return false;
+  return !session.compactions?.some(item => item.kind === 'summary' && item.status === 'failed' && item.restart?.auto);
+}
+
 function turnRequestLine(turn: Turn) {
   return turn.requestSource?.message?.title || promptLine(turn.prompt);
 }
@@ -149,7 +160,8 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
     }
     return items;
   }
-  const { last, approval } = livePending(session);
+  const quiet = turnsQuiet(session);
+  const { last, approval } = quiet ? NO_PENDING : livePending(session);
   if (last && approval?.kind === 'elicitation') {
     // Tool prompts count as questions. Open the card for a response and omit inline approval buttons.
     const server = firstLine(approval.elicitation?.serverName, 80);
@@ -199,7 +211,7 @@ export function attentionOf(session: Session, deps: AttentionDeps): AttentionIte
           ...(approval.mcp.readOnly !== undefined ? { readOnly: approval.mcp.readOnly } : {}), ...(approval.mcp.destructive ? { destructive: true as const } : {}),
           ...(approval.mcp.changed ? { changed: true as const } : {}), ...(approval.mcp.writeConfirm ? { writeConfirm: true as const } : {}), ...(approval.mcp.input ? { input: approval.mcp.input } : {}) } } : {}) } } : {}) });
   }
-  const ended = deps.latestEnded(session.turns);
+  const ended = quiet ? undefined : deps.latestEnded(session.turns);
   const endedAt = ended ? ended.completedAt ?? ended.createdAt : '';
   // Classify requests left unsent by app shutdown as failures rather than user stops.
   if (ended && (ended.status !== 'interrupted' || ended.interruption === 'app-exit')

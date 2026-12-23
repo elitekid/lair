@@ -1,0 +1,94 @@
+import type { EngineId, Session, Turn } from '../shared/contracts';
+import { RUNNING } from './requests/common';
+
+/** One turn at the end of a conversation. `at` is the completion time, or the creation time while there is none. */
+export interface TurnPoint { id: string; status: Turn['status']; at: string }
+export interface EngineTotals { requests: number; known: number; input: number; cached: number; output: number; costMicros: number; costKnown: number }
+
+/** What the stored totals (session_stats) say about the turns of one conversation. */
+export interface TurnFacts {
+  count: number;
+  /** Turns that are running, waiting for approval or stopping, or that hold an instruction still being sent. */
+  open: number;
+  /** Turns with an unknown result that nobody has settled yet. */
+  unknown: number;
+  /** Completed turns that were not imported. */
+  replies: number;
+  /** Turns started by a schedule on this computer. */
+  scheduled: number;
+  last?: TurnPoint;
+  ended?: TurnPoint;
+  /** Values carried by the last turn. */
+  asks: number;
+  waits: number;
+  from?: Turn['sentFrom'];
+  children?: string[];
+  usage: Partial<Record<EngineId, EngineTotals>>;
+}
+
+/** Copies of one conversation share this, so they also share the turn array once it is read. */
+interface Unread { facts: TurnFacts; read(): Turn[]; turns?: Turn[] }
+const unread = new WeakMap<Session, Unread>();
+
+// Share one accessor pair across conversations. Per-conversation accessors force V8 into slow dictionary mode.
+const TURNS_ACCESSOR: PropertyDescriptor & ThisType<Session> = {
+  enumerable: true, configurable: true,
+  get() {
+    const entry = unread.get(this);
+    if (!entry) throw new Error('turns: no reader'); // Internal invariant. The accessor exists only with an entry.
+    const turns = entry.turns ??= entry.read();
+    keepTurns(this, turns);
+    return turns;
+  },
+  set(turns: Turn[]) { keepTurns(this, turns); },
+};
+
+function keepTurns(session: Session, turns: Turn[]): void {
+  unread.delete(session);
+  Object.defineProperty(session, 'turns', { value: turns, enumerable: true, configurable: true, writable: true });
+}
+
+/** Leave the turns in the database until something touches `session.turns`. A failed read stays unread and can be retried. */
+export function leaveTurnsUnread(session: Session, facts: TurnFacts, read: () => Turn[]): void {
+  unread.set(session, { facts, read });
+  Object.defineProperty(session, 'turns', TURNS_ACCESSOR);
+}
+
+/** Stored totals while the turns are unread. Undefined once they are in memory, where the turns themselves are the source. */
+export function unreadFacts(session: Session): TurnFacts | undefined {
+  const entry = unread.get(session);
+  return entry?.turns ? undefined : entry?.facts;
+}
+
+export function turnCount(session: Session): number {
+  return unreadFacts(session)?.count ?? session.turns.length;
+}
+
+/** Whether any turn is still running, waiting for approval or stopping. */
+export function hasOpenTurn(session: Session): boolean {
+  const facts = unreadFacts(session);
+  return facts ? facts.open > 0 : session.turns.some(turn => RUNNING.has(turn.status));
+}
+
+/** Whether any turn still has an unknown result that nobody settled. */
+export function hasUnknownTurn(session: Session): boolean {
+  const facts = unreadFacts(session);
+  return facts ? facts.unknown > 0 : session.turns.some(turn => turn.status === 'unknown' && !turn.unknownResolvedAt);
+}
+
+/** The conversation without its turns, never reading them. */
+export function sessionHead(session: Session): Omit<Session, 'turns'> {
+  const head: Record<string, unknown> = {};
+  for (const key of Object.keys(session)) if (key !== 'turns') head[key] = session[key as keyof Session];
+  return head as unknown as Omit<Session, 'turns'>;
+}
+
+/** A shallow copy. Unread turns stay unread in both. */
+export function copySession(session: Session, changes?: Partial<Omit<Session, 'turns'>>): Session {
+  const entry = unread.get(session);
+  if (!entry) return { ...session, ...changes };
+  const copy = { ...sessionHead(session), ...changes } as Session;
+  unread.set(copy, entry);
+  Object.defineProperty(copy, 'turns', TURNS_ACCESSOR);
+  return copy;
+}

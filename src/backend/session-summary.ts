@@ -3,6 +3,7 @@ import type { WireText } from '../shared/i18n/wire';
 import type { ApprovalMode, AttentionItem, Session, SessionSummary } from '../shared/contracts';
 import { canSummarizeConversation } from './requests/conversation-summary';
 import { hasOpenQuestion, progressParentTurn } from './sub-sessions';
+import { turnCount, unreadFacts } from './turn-facts';
 
 /** Precomputed service values. Never read service or settings directly here. */
 export interface SummaryParts {
@@ -78,7 +79,8 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
   // Count directory waits as automatically queued since the app wakes and starts them.
   const queued = queue.filter(item => item.state !== 'held').length;
   const held = queue.length - queued;
-  const last = session.turns.at(-1);
+  const facts = unreadFacts(session);
+  const last = facts ? facts.last : session.turns.at(-1);
   const status = last?.status ?? 'idle';
   const parentTurnId = parts.parentLive ? progressParentTurn(session) : undefined;
   let outcome: AttentionItem | undefined;
@@ -107,13 +109,13 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
   }
   const unread = Boolean(outcome);
   const asking = attention.some(item => item.kind === 'question');
-  const openQuestion = hasOpenQuestion(session.turns.at(-1)) && !parts.running;
+  const openQuestion = (facts ? facts.asks > 0 : hasOpenQuestion(session.turns.at(-1))) && !parts.running;
   const inputs = reuse && !session.branch && !session.scheduled && !parts.locked.lockedReasonI18n ? [
     session.id, session.title, session.temporary, session.settingsAssistant, parts.ending, session.pinned, session.folderId,
     session.projectId, session.tagId, session.noFolder, session.projectPath, session.engine, session.model, session.createdAt, session.updatedAt,
     status, parts.approval, parts.locked.lockedReason, session.chatFolder?.made, session.chatFolder?.path, session.worktreeId, parts.sourceRoot,
     unread, outcome?.at, outcome?.kind, attention.length, asking, session.parent?.sessionId, parts.parentLive, parentTurnId, parentTurnId && last?.id, session.autoCompactTokens,
-    parts.effectiveAutoCompact, openQuestion, session.approvalOverride, session.turns.length,
+    parts.effectiveAutoCompact, openQuestion, session.approvalOverride, turnCount(session),
     queued, held, compacting, summarizing, workingSince, delegating,
     delegatingCommands, session.importedFrom?.source, session.terminal?.state, session.terminal?.started, session.terminal?.doneAt,
   ] : null;

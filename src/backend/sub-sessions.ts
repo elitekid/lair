@@ -17,6 +17,7 @@ import { parentUnavailable } from './inputs/common';
 import { samePath } from './path-compare';
 import { resolved } from './broad-scope';
 import { policyProject } from './role-policy-resolve';
+import { copySession, sessionHead, unreadFacts } from './turn-facts';
 import { within } from './workspace';
 import type { AppSettings } from './store';
 
@@ -80,23 +81,24 @@ export function hasOpenQuestion(turn: Turn | undefined): boolean {
 
 /** A subsession is idle if nothing needs sending or waiting. Held items await human action and count as idle. A browser tab awaiting return from a human prevents idleness. */
 export function isIdle(session: Session, deps: IdleDeps): boolean {
-  if (deps.isRunning(session.id) || hasOpenQuestion(session.turns.at(-1)) || hasOpenWait(session.turns.at(-1))) return false;
+  if (deps.isRunning(session.id)) return false;
+  const facts = unreadFacts(session);
+  if (facts ? facts.asks || facts.waits || facts.open : hasOpenQuestion(session.turns.at(-1)) || hasOpenWait(session.turns.at(-1))) return false;
   if (session.queue?.some(item => item.state === 'pending' || item.state === 'waiting')) return false;
   // Exclude direct delegations because they are human work running independently of turns.
   if (session.delegations?.some(item => item.status === 'running' && item.origin !== 'direct')) return false;
-  if (session.turns.some(turn => turn.status === 'waiting-approval')) return false;
+  if (!facts && session.turns.some(turn => turn.status === 'waiting-approval')) return false;
   return !deps.recoveryReserved(session) && !deps.mainApplyReserved(session);
 }
 
 /** Clone only header fields and retain turn references since saveHeads writes only header rows. */
 function headCopy(session: Session): Session {
-  const { turns, ...head } = session;
-  return { ...structuredClone(head), turns };
+  return Object.assign(copySession(session), structuredClone(sessionHead(session)));
 }
 
 /** Replace results and queue with new arrays. Separately clone only delegations whose timestamps queueDelivery writes directly. */
 function deliveryCopy(session: Session): Session {
-  const next = { ...session };
+  const next = copySession(session);
   if (session.delegations?.length) next.delegations = structuredClone(session.delegations);
   return next;
 }
@@ -210,9 +212,15 @@ function resultText(child: Session, link: SessionParent, turn: Turn, kind: Child
 
 // Trace follow-ups receiving grandchild results back to the instructing turn using the sending grandchild and its turn ID.
 // The initial chain ID cannot distinguish follow-up instructions. Use this only for UI attribution and preserve approval origin.
-export function progressParentTurn(session: Pick<Session, 'parent' | 'turns' | 'childResults'>): string | undefined {
+export function progressParentTurn(session: Session): string | undefined {
   const parentId = session.parent?.sessionId;
   if (!parentId) return;
+  const facts = unreadFacts(session);
+  if (facts) {
+    if (facts.from?.via !== 'ai') return;
+    if (facts.from.sessionId === parentId) return facts.from.turnId;
+    if (!facts.children?.length) return;
+  }
   let index = session.turns.length - 1;
   while (index >= 0) {
     const turn = session.turns[index];
@@ -264,6 +272,8 @@ export function checkReport(childId: string, deps: SubSessionDeps, boot = false)
   const link = live?.parent;
   if (!live || !link) return;
   const parentLive = deps.session(link.sessionId);
+  const stored = unreadFacts(live);
+  if (stored && (!stored.last || !KIND_OF[stored.last.status] || stored.last.id === link.reportedTurnId)) return;
   const last = live.turns.at(-1);
   const kind = last && KIND_OF[last.status];
   if (!parentLive || !last || !kind || last.id === link.reportedTurnId) return;
@@ -724,7 +734,8 @@ export function childrenDetail(parentId: string, deps: Pick<SubSessionDeps, 'ses
     const id = child.id;
     if (!child.parent) continue;
     const held = (child.queue ?? []).filter(item => item.state === 'held');
-    const last = child.turns.at(-1);
+    const facts = unreadFacts(child);
+    const last = facts && facts.last?.status !== 'failed' ? undefined : child.turns.at(-1);
     const state = deps.isRunning(id) ? 'running' : child.queue?.some(item => item.state === 'waiting') ? 'waiting' : held.length ? 'held' : last?.status === 'failed' ? 'failed' : 'idle';
     rows.push({ sessionId: id, title: child.title.trim(), state, ...(child.parent.reportedAt ? { lastReportedAt: child.parent.reportedAt } : {}),
       ...(child.worktreeId ? { worktreeId: child.worktreeId } : {}), ...(held.length ? { heldCount: held.length } : {}),

@@ -4,6 +4,7 @@ import type { RoleId } from '../../shared/role-policy';
 import { copiedTurn } from '../../logic/records';
 import { attemptAccount, attemptLive } from '../delegation-write';
 import { RUNNING } from '../requests/common';
+import { unreadFacts, type EngineTotals } from '../turn-facts';
 
 /** One model execution counted consistently in delegation and conversation totals. */
 type UsageExecution = { engine?: EngineId; account?: { id: string; name: string }; usage?: Usage | null; costUsd?: number };
@@ -132,7 +133,12 @@ export function directUsageOf(session: Session): Pick<SessionUsage, 'engines'> {
   // Start with cancelled and deleted request usage to preserve totals after cancellation.
   const rows = new Map<EngineId, SessionUsage['engines'][number]>();
   for (const saved of session.canceledUsage ?? []) rows.set(saved.engine, { ...saved });
-  for (const turn of session.turns) usageRowOf(turn, rows);
+  const facts = unreadFacts(session);
+  if (!facts) for (const turn of session.turns) usageRowOf(turn, rows);
+  else for (const [engine, total] of Object.entries(facts.usage) as [EngineId, EngineTotals][]) {
+    addUsageRow(rows, { engine, requests: total.requests, known: total.known, inputTokens: total.input, cachedInputTokens: total.cached, outputTokens: total.output,
+      ...(total.costKnown ? { costUsd: total.costMicros / 1e6, costKnown: total.costKnown } : {}) });
+  }
   return { engines: [...rows.values()] };
 }
 

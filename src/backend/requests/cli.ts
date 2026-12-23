@@ -3,6 +3,7 @@
 import { CLI_LIST_DEFAULT_LIMIT, CLI_LIST_MAX_LIMIT, type CliOverview, type CliOverviewLine } from '../../shared/cli-door';
 import type { Session } from '../../shared/contracts';
 import { waitingKind } from '../pending-approval';
+import { unreadFacts } from '../turn-facts';
 import { RUNNING } from './common';
 import type { AppRequestHandlers } from './types';
 
@@ -27,7 +28,8 @@ function overview(deps: CliDeps, limit: number): CliOverview {
   const lines: CliOverviewLine[] = [];
   for (const session of deps.sessionList()) {
     if (session.temporary || deps.isTemporary(session.id)) continue;
-    const status = session.turns.at(-1)?.status ?? 'idle';
+    const facts = unreadFacts(session);
+    const status = (facts ? facts.last : session.turns.at(-1))?.status ?? 'idle';
     const running = status !== 'idle' && RUNNING.has(status);
     // Use waitingKind like attentionOf for current questions and approvals. Skip past turns and GitHub events.
     const waiting = waitingKind(session);

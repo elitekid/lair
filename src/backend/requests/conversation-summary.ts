@@ -5,6 +5,7 @@ import { t } from '../../shared/i18n/reply-summary';
 import { importedSourceOf, turnUserText } from '../handoff';
 import { lazyReply } from '../turn-detail';
 import { livePending } from '../pending-approval';
+import { turnCount, unreadFacts } from '../turn-facts';
 import { splitProgress, turnDisplay } from '../../logic/narration';
 
 const MIN_REPLIES = 3;
@@ -27,9 +28,13 @@ function newWorkBoundary(session: Session): string | undefined {
 
 /** Avoid loading deferred originals in lists. Reapply the same criteria to final answer text on request. */
 export function canSummarizeConversation(session: Session): boolean {
-  const turns = session.turns;
-  if (session.temporary || session.terminal || turns.length < MIN_REPLIES) return false;
+  if (session.temporary || session.terminal || turnCount(session) < MIN_REPLIES) return false;
   const boundary = newWorkBoundary(session);
+  const facts = unreadFacts(session);
+  if (facts && facts.replies < MIN_REPLIES) return false;
+  // Unread turns count as deferred replies. Enough of them are recent when too few other turns could fill the window.
+  if (facts && !boundary && facts.count - facts.replies <= Math.max(0, Math.min(facts.count, RECENT_TURNS) - MIN_REPLIES)) return true;
+  const turns = session.turns;
   let count = 0;
   let chars = 0;
   for (let i = turns.length - 1; i >= Math.max(0, turns.length - RECENT_TURNS); i--) {

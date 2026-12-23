@@ -5,6 +5,7 @@ import type { AttentionEvent, QueuedRequest, SentFrom, Session, Snapshot, Turn }
 import type { Delegation } from '../shared/delegation-types';
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
 import { WireError, wire, wireKo, type WireText } from '../shared/i18n/wire';
+import { unreadFacts } from './turn-facts';
 import { BUDGET_SIZES } from '../shared/request-budget';
 import { WORK_CARD_STATES, WORK_CARD_VERIFY_STATUSES } from '../shared/schedule-lists';
 import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } from '../shared/request-budget';
@@ -132,7 +133,7 @@ export class BudgetWiring {
       stopAttachedTurns: ref => this.stopAttachedTurns(ref),
       holdQueued: (session, budgetId) => this.holdQueued(session as Session, { sessionId: session.id, budgetId }),
       releaseHeld: (session, budgetId) => this.releaseHeld(session as Session, budgetId),
-      carryHeld: (owner, oldBudgetId, newRef) => this.carryHeld(owner as Session, oldBudgetId, newRef),
+      carryHeld: (owner, old, newRef) => this.carryHeld(owner as Session, old, newRef),
       queueContinue: (session, budgetId, reason, wake) => this.queueContinue(session as Session, budgetId, reason, wake),
       dropHeld: (session, budgetId) => this.dropHeld(session as Session, budgetId),
       cancelRecovery: session => host.cancelRecovery(session as Session),
@@ -169,7 +170,7 @@ export class BudgetWiring {
       if (session.id === ref.sessionId) continue;
       // Mark preparing requests canceled to prevent startup. Recheck the stop immediately before acceptance too.
       const preparing = this.host.preparingBudget(session.id);
-      if (session.turns.some(turn => RUNNING.has(turn.status) && turn.budget?.budgetId === ref.budgetId && turn.budget.sessionId === ref.sessionId)
+      if (!unreadFacts(session) && session.turns.some(turn => RUNNING.has(turn.status) && turn.budget?.budgetId === ref.budgetId && turn.budget.sessionId === ref.sessionId)
         || (preparing?.budgetId === ref.budgetId && preparing.sessionId === ref.sessionId)) this.host.stopMain(session.id);
     }
   }
@@ -200,12 +201,14 @@ export class BudgetWiring {
   }
 
   /** When a human message replaces a halted budget, migrate pending and held items in other chats and wake released items. Leave the owner's queue intact. */
-  private carryHeld(owner: Session, oldBudgetId: string, newRef: BudgetRef): void {
+  private carryHeld(owner: Session, old: RequestBudget, newRef: BudgetRef): void {
+    const oldBudgetId = old.id;
     for (const session of this.host.sessions()) {
       if (session.id === owner.id) continue;
       const items = (session.queue ?? []).filter(item => (item.state === 'held' || item.state === 'pending') && item.budget?.budgetId === oldBudgetId);
       // Migrate turn and delegation references too so late child results use the new budget.
-      const turns = session.turns.filter(turn => turn.budget?.budgetId === oldBudgetId && turn.budget.sessionId === owner.id);
+      // Nothing recorded in a conversation before the budget opened can point at it.
+      const turns = unreadFacts(session) && session.updatedAt < old.openedAt ? [] : session.turns.filter(turn => turn.budget?.budgetId === oldBudgetId && turn.budget.sessionId === owner.id);
       const delegations = (session.delegations ?? []).filter(item => item.budgetId === oldBudgetId && delegationBudgetRef(session, item)?.sessionId === owner.id);
       if (!items.length && !turns.length && !delegations.length) continue;
       for (const item of items) {
