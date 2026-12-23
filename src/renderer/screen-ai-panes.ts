@@ -9,7 +9,7 @@ import { imageViewerOpen } from './image-viewer.js';
 import { setPaneSolo } from './panes.js';
 import { done, fail, invalid, noTarget, num, str, type Failure, type Handler, st } from './screen-ai-result.js';
 import { openInNamedPane, openInSetOf, openQuietHere } from './pane-place.js';
-import { currentSetId, layoutOfSet, paneKeysOfSet, setsSettled } from './pane-sets.js';
+import { currentSetId, heldInOtherSet, layoutOfSet, paneKeysOfSet, setsSettled } from './pane-sets.js';
 import { hiddenPaneNotice } from './pane-hidden-notice.js';
 import { confirmedOutcome, keyedSet, resizeInSet, revOfSet, waitWithin } from './screen-ai-pane-layout.js';
 import { SCREEN_AI_COMMANDS } from '../shared/screen-ai-commands.js';
@@ -103,9 +103,10 @@ export const paneOpenSession: Handler = async (args, _pane, context) => {
   if (!sessionExists(id)) await refreshPane(focusedPane());
   if (!sessionExists(id)) return fail('failed', st('appActions.screen.openSessionNone'), PANE_LOOKUP);
   if (named && paneKey) return openNamed(args, paneKey, id, context);
-  const caller = callerPane(context?.sessionId) ?? (peekPane && paneTargetSession(peekPane) === context?.sessionId ? peekPane : undefined);
-  // Open in the current set if it or the preview over it contains the caller, or no caller was supplied.
-  // If the caller is open only elsewhere, use that set's vacancy without switching. Reject if absent from every set.
+  const caller = callerPane(context?.sessionId)
+    ?? (peekPane && context?.sessionId && paneTargetSession(peekPane) === context.sessionId && !heldInOtherSet(context.sessionId) ? peekPane : undefined);
+  // Open in the current set if it contains the caller, the caller is only in the preview over it, or no caller was supplied.
+  // If a set elsewhere holds the caller, previewed or not, use that set's vacancy without switching. Reject if absent from every set.
   const notice = hiddenPaneNotice(context?.windowHidden);
   const placed = !context?.sessionId || caller ? openQuietHere(id) : openInSetOf(context.sessionId, id);
   if (placed.result === 'elsewhere') return fail('failed', st('appActions.screen.openTargetElsewhere'), PANE_LOOKUP);
