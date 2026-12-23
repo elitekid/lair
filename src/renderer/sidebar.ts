@@ -54,7 +54,7 @@ import { graphRowSvg, graphWidth, layoutGraph } from './history-graph.js';
 import { t as changesText } from '../shared/i18n/changes.js';
 import { basename, type DateBucketCode, DATE_BUCKET_ORDER, dateBucket, dateBucketLabel, escapeHtml, formatElapsed, formatRelativeTime, messageOf, node } from './util.js';
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
-import { rowWait } from './sub-session-strip.js';
+import { rowWait, screenWait } from './sub-session-strip.js';
 import { attachableParentIds, buildSubTree, type SubTree, hasScatteredSubs, moveBusyReason, scatteredParentIds, setParent, summaryIndex } from './sub-sessions.js';
 
 const COLLAPSE_KEY = hostScoped('lair-collapsed-folders');
@@ -232,6 +232,9 @@ function activityOf(summary: SessionSummary): { text: string; tone: string; dot?
       tone: danger ? 'danger' : 'attention', dot: danger ? 'danger' : undefined };
   }
   if (summary.terminal) return terminalActivity(summary);
+  // Delegated screen work has no row of its own, so its parent shows that it waits, whatever the parent itself is doing.
+  const screen = summary.status === 'waiting-approval' ? '' : screenWait(summary.id);
+  if (screen) return { text: screen, tone: 'attention', dot: 'warn' };
   // Use the row shimmer alone while replying, stopping or compacting context. Omit the dot.
   if (summary.compacting) return { text: sidebarText(summary.summarizing ? 'sidebar.row.compactSummary' : 'sidebar.row.compactContext'), tone: 'busy' };
   switch (summary.status) {
@@ -244,7 +247,6 @@ function activityOf(summary: SessionSummary): { text: string; tone: string; dot?
     default: break;
   }
   // Waiting for the user to return a browser tab uses the approval attention dot. Running states already returned above.
-  // Delegated screen work has no row of its own, so its parent shows that it waits.
   const waiting = rowWait(summary.id);
   if (waiting) return { text: waiting, tone: 'attention', dot: 'warn' };
   // Background delegation status
@@ -1118,6 +1120,7 @@ function activeCard(summary: SessionSummary): HTMLElement {
   item.style.setProperty('--ec', grace ? 'var(--text-tertiary)' : `var(--engine-${engineOf(summary)})`);
   item.style.setProperty('--ec-rail', `var(--engine-${engineOf(summary)})`);
   const waiting = summary.status === 'waiting-approval';
+  const screen = waiting ? '' : screenWait(summary.id);
   const deleg = delegOnly(summary);
   item.className = `session-item session-active-card${summary.id === currentSessionId() ? ' active' : ''}${waiting || grace ? '' : ' busy'}${summary.pinned ? ' favorite' : ''} ${grace ? 'work-grace' : deleg ? 'work-deleg' : 'work-turn'}`;
   // Apply dimming after assigning className to avoid clearing it.
@@ -1130,9 +1133,9 @@ function activeCard(summary: SessionSummary): HTMLElement {
   const queuedTail = summary.queued ? ` · ${sidebarText('sidebar.row.queued', { n: summary.queued })}` : '';
   // Delegation-only cards already show delegation status, so omit the trailing delegation count. Show the held count here.
   const heldTail = summary.held ? ` · ${sidebarText('sidebar.row.held', { n: summary.held })}` : '';
-  const statusText = grace ? sidebarText('sidebar.active.delegDone')
+  const statusText = screen || (grace ? sidebarText('sidebar.active.delegDone')
     : deleg ? `${delegationText(summary)}${queuedTail}${heldTail}`
-    : `${sidebarText(statusKey)}${queuedTail}${summary.delegating ? ` · ${sidebarText('sidebar.active.delegating', { n: summary.delegating })}` : ''}`;
+    : `${sidebarText(statusKey)}${queuedTail}${summary.delegating ? ` · ${sidebarText('sidebar.active.delegating', { n: summary.delegating })}` : ''}`);
   const body = node('div', 'session-active-body');
   body.tabIndex = 0; body.setAttribute('role', 'button'); body.setAttribute('aria-label', sidebarText('sidebar.row.openAria', { title }));
   body.title = [shown ? shown.title : statusText, projectNote(summary)].filter(Boolean).join(' · ');

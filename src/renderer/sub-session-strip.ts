@@ -123,15 +123,19 @@ export function chipState(summary: SessionSummary): ChipState {
   return { dot: '', text: sidebarText('sidebar.sub.chipDone') };
 }
 
-/** Text for a row whose own tab or delegated screen work waits for the user, or an empty string. */
-export function rowWait(sessionId: string): string {
-  if (hasBrowserWait(sessionId)) return sidebarText('sidebar.row.browserWait');
+/** Text for a conversation whose delegated screen work waits for the user, or an empty string. */
+export function screenWait(sessionId: string): string {
   for (const child of childIndex(app.snapshot?.sessions ?? noSessions).get(sessionId) ?? []) {
     if (child.parentRole !== 'screen') continue;
     const state = chipState(child);
     if (state.dot === 'sdot-warn') return state.text;
   }
   return '';
+}
+
+/** Text for a row whose delegated screen work or own tab waits for the user, or an empty string. */
+export function rowWait(sessionId: string): string {
+  return screenWait(sessionId) || (hasBrowserWait(sessionId) ? sidebarText('sidebar.row.browserWait') : '');
 }
 
 function chipOf(summary: SessionSummary, state: ChipState): HTMLButtonElement {
