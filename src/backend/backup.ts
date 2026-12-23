@@ -71,7 +71,7 @@ async function finishedAutoFolder(folder: string): Promise<boolean> {
 
 export async function matchingBackupFile(root: string, path: string, sha256: string, job?: BackupJob) {
   const parts = path.split('/');
-  if (!/^(attachments|packs|project-sources)\//.test(path) || parts.some(part => !part || part.startsWith('.') || /[\\:\0]/.test(part))) return null;
+  if (!/^(attachments|packs|project-sources)\//.test(path) || parts.some(part => !part || part.startsWith('.') || part.includes('\0') || (process.platform === 'win32' && /[\\:]/.test(part)))) return null;
   let file = root;
   for (const part of parts.slice(0, -1)) {
     file = join(file, part);
