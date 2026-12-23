@@ -1562,8 +1562,8 @@ export class SessionService {
     this.seedFolderRootHistory();
     // Register snapshot protection for rewind operations and branches before startup cleanup can run.
     // Also protect write delegation snapshots (base, candidate start, result, and before and after apply or undo).
-    this.checkpoints.setProtector(() => [...store.restoreProtectedCheckpoints(), ...this.branchProtectedCheckpoints(), ...delegationProtectedCheckpoints(this.trash.protectedSessions()),
-      ...protectedTurnCheckpoints(this.sessions.values(), this.active)], () => this.pruneCheckpoints());
+    this.checkpoints.setProtector(() => [...store.restoreProtectedCheckpoints(), ...this.trash.branchCheckpoints(), ...delegationProtectedCheckpoints(this.trash.protectedSessions()),
+      ...protectedTurnCheckpoints(this.trash.protectedSessions(), this.active)], () => this.pruneCheckpoints());
     // On restart mark file rewinds interrupted mid-write as incomplete.
     this.fileRestore = new RestoreService({
       store, vault: this.checkpoints,
@@ -9316,30 +9316,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   private copyKept(turn: Turn): boolean {
     const from = turn.copiedFrom;
     return Boolean(from && this.sessions.get(from.sessionId)?.turns.some(item => item.id === from.turnId));
-  }
-
-  /** Branch snapshot references include the branch point's pre-checkpoint and the before, after, and target snapshots of the rewind establishing initial file state. */
-  private branchProtectedCheckpoints(): string[] {
-    const ids = new Set<string>();
-    for (const session of this.sessions.values()) {
-      const branch = session.branch;
-      if (!branch) continue;
-      const source = this.sessions.get(branch.fromSessionId);
-      const point = (source && unreadFacts(source) ? this.store.storedTurn(source.id, branch.atTurnId) : source?.turns.find(turn => turn.id === branch.atTurnId))?.checkpoint;
-      const op = branch.startOp ? this.store.readRestoreOp(branch.startOp) : undefined;
-      for (const value of [point?.before, op?.before, op?.after, op?.target]) if (value) ids.add(value);
-      // Protect the comparison baseline, original request snapshots, and each branch request's before and after snapshots for alternate-model application.
-      if (branch.compare?.origin) ids.add(branch.compare.origin);
-      if (branch.compare?.baseline) {
-        ids.add(branch.compare.baseline);
-        if (point?.after) ids.add(point.after);
-        for (const turn of session.turns) {
-          if (copiedTurn(turn)) continue;
-          for (const value of [turn.checkpoint?.before, turn.checkpoint?.after]) if (value) ids.add(value);
-        }
-      }
-    }
-    return [...ids];
   }
 
   /** User acknowledged an unknown outcome. Unlock the session without changing status. */

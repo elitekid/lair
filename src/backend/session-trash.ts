@@ -2,12 +2,13 @@
 import type { Project, Session, SessionFolder, Snapshot } from '../shared/contracts';
 import { TRASH_KEEP_DEFAULT, type TrashView } from '../shared/requests/trash';
 import { wire, WireError } from '../shared/i18n/wire';
+import { branchCheckpoints, checkpointsBeforePacking, type BranchCheckpointDeps } from './branch-checkpoints';
 import type { SessionRemovalCleanup } from './session-removal-cleanup';
 import type { AppSettings, SessionStore } from './store';
 import { createTrash } from './trash';
 
 export interface SessionTrashDeps {
-  store: Pick<SessionStore, 'trash' | 'directory' | 'remove' | 'removeOutcomes' | 'saveHead' | 'readRemovedImports'>;
+  store: Pick<SessionStore, 'trash' | 'directory' | 'remove' | 'removeOutcomes' | 'saveHead' | 'readRemovedImports' | 'storedTurn' | 'readRestoreOp'>;
   sessions: Map<string, Session>;
   folders: ReadonlyMap<string, SessionFolder>;
   projects: ReadonlyMap<string, Project>;
@@ -36,6 +37,11 @@ const originOf = (session: Session): string | undefined => session.importedFrom?
 
 export function createSessionTrash(deps: SessionTrashDeps) {
   const { store, sessions } = deps;
+  /** Live conversations and those in the trash. Every cleanup of files must protect both. */
+  const protectedSessions = (): Session[] => [...sessions.values(), ...trash.sessions.values()];
+  const branches: BranchCheckpointDeps = {
+    sessions: protectedSessions, storedTurn: (id, turnId) => store.storedTurn(id, turnId), readRestoreOp: id => store.readRestoreOp(id),
+  };
   const trash = createTrash({
     directory: store.directory, store: store.trash, keepDays: deps.keepDays, busy: deps.busy,
     removeRows: session => store.remove(session.id, [], null, originOf(session)),
@@ -43,6 +49,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
       store.removeOutcomes(session.id);
       await deps.cleanup.finish(session);
     },
+    checkpointsOf: session => checkpointsBeforePacking(session, branches),
     goodCopy: deps.goodCopy, changed: deps.changed,
   });
   const removedImports = store.readRemovedImports();
@@ -54,8 +61,9 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     trash,
     /** Imports skip these. Holds conversations in the trash and those deleted for good. */
     removedImports: removedImports as ReadonlySet<string>,
-    /** Live conversations and those in the trash. Every cleanup of files must protect both. */
-    protectedSessions: (): Session[] => [...sessions.values(), ...trash.sessions.values()],
+    protectedSessions,
+    /** Checkpoints of branches, including what was noted before the rows of a conversation went into a pack. */
+    branchCheckpoints: (): string[] => [...branchCheckpoints(branches), ...store.trash.packed().flatMap(row => row.tables?.checkpoints ?? [])],
     protectedIds: (): Set<string> => new Set([...sessions.keys(), ...trash.sessions.keys()]),
     has: (sessionId: string): boolean => trash.sessions.has(sessionId) || trash.sessions.has(sessionId.toLowerCase()),
     move(session: Session): void {

@@ -37,6 +37,8 @@ export interface TrashDeps {
   changed(): void;
 }
 
+  /** Checkpoints that must stay while the rows of this conversation are in a pack. */
+  checkpointsOf(session: Session): string[];
 const attachedOf = (row: TrashRow): files.PackedFile[] => row.tables?.files ?? [];
 
 export function createTrash(deps: TrashDeps) {
@@ -84,7 +86,7 @@ export function createTrash(deps: TrashDeps) {
       const guard = guardOf(session);
       recorded = store.commitPack({
         sessionId: id, saveSeq: written.saveSeq, location: `chats/${name}`, sha256, bytes: size,
-        tables: { ...written.tables, files: attached, ...(guard.length ? { guard } : {}) },
+        tables: { ...written.tables, files: attached, ...(guard.length ? { guard } : {}), ...(checkpoints.length ? { checkpoints } : {}) },
         files: [...new Set(attached.map(file => file.sha256))],
       }, guard as Delegation[]);
     } finally {
@@ -98,6 +100,7 @@ export function createTrash(deps: TrashDeps) {
   async function clean(id: string): Promise<void> {
     await store.syncLog();
     const row = rowOf(id);
+      const checkpoints = deps.checkpointsOf(session);
     if (!row?.location || !row.cleanupPending) return;
     const attached = attachedOf(row);
     if (await files.hashOf(join(files.packsFolder(directory), row.location)) !== row.sha256) throw new Error(`pack differs: ${row.location}`);

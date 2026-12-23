@@ -25,7 +25,7 @@ interface Native {
 export type PackTables = Record<'turns' | 'turn_details' | 'delegations' | 'delegation_texts' | 'delegation_tasks' | 'session_compactions',
   { rows: number; sha256: string; columns: string[] }>;
 /** What `packed_sessions.tables` holds: the packed rows, the attachments, and what cleanup still needs to know. */
-export type PackContents = PackTables & { files?: PackedFile[]; guard?: Delegation[] };
+export type PackContents = PackTables & { files?: PackedFile[]; guard?: Delegation[]; checkpoints?: string[] };
 export interface PackInfo { saveSeq: number; tables: PackTables }
 export type PackVerification = ({ ok: true } & PackInfo) | ({ ok: false; reason: string } & Partial<PackInfo>);
 export interface PackCommit {
