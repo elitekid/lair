@@ -604,7 +604,7 @@ def web_files():
 
 
 WINDOWS_NATIVE_HINT = "맥에서는 npm run build 뒤 node scripts/build-windows-natives.mjs 를 실행해 줘."
-REQUIRED_NATIVES = ("processes", "checkpoints", "ocr")
+REQUIRED_NATIVES = ("processes", "checkpoints", "codex-events", "ocr")
 MAC_EXCLUDED_NATIVES = ("ocr",)
 
 

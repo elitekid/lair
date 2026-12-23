@@ -123,12 +123,12 @@ fn pruvc() -> Command {
     command
 }
 
-fn json_manifest(out: &std::path::Path, engine: &std::path::Path, module: &str) -> PathBuf {
+fn json_manifest(out: &std::path::Path, engine: &std::path::Path, names: &[&str], module: &str) -> PathBuf {
     println!("cargo:rerun-if-changed={}", engine.join("lib").display());
     // Mount the published JSON modules unchanged. The package loader
     // resolves their sibling dependencies relative to each manifest.
     let mut dependencies = Vec::new();
-    for name in ["json", "jstr", "lex", "parse", "access"] {
+    for name in names {
         let target = out.join(name);
         std::fs::create_dir_all(&target).unwrap();
         for file in ["pruv.json".to_owned(), format!("{name}.pruv")] {
@@ -231,7 +231,7 @@ fn generate(module: &str) {
             "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n#[allow(dead_code)] #[path = {strings:?}] mod strings;\n#[path = {crypto:?}] mod crypto;"
         )).unwrap();
 
-        let manifest = json_manifest(out, &engine, module);
+        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
         // The verifier has only async file entries and a synchronous signature
         // check. Let pruvc own their AbortSignal listeners and worker lifetimes.
         let read = |name: &str| {
@@ -345,7 +345,7 @@ fn generate(module: &str) {
             }
         }
         let out = output.parent().unwrap();
-        let manifest = json_manifest(out, &root.join("pkgs/engineimport"), module);
+        let manifest = json_manifest(out, &root.join("pkgs/engineimport"), &["json", "jstr", "lex", "parse", "access"], module);
         // Mount the Pruv JS regex driver (bench/l3/pkgs/regex with regress from bridge/regex) as the regex package.
         let regex = root.join("bench/l3/pkgs/regex");
         std::fs::create_dir_all(out.join("regex")).unwrap();
@@ -382,6 +382,21 @@ fn generate(module: &str) {
             .expect("run checkpoints pruvc");
         assert!(status.success(), "checkpoints pruvc: {status}");
         return;
+    } else if module == "codex_events" {
+        // Codex event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let engine = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
+        let strings = engine.join("adapter/src/lib.rs");
+        println!("cargo:rerun-if-changed={}", strings.parent().unwrap().display());
+        let out = output.parent().unwrap();
+        std::fs::write(out.join("bridges.rs"), format!("#[allow(dead_code, unused_imports)] #[path = {strings:?}] mod strings;\n")).unwrap();
+        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "select"], module);
+        let input = out.join("codex_events.pruv");
+        let source = std::fs::read_to_string("index.pruv").unwrap();
+        std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{source}")).unwrap();
+        command.arg(input).arg("--manifest").arg(manifest);
+        command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
+        command.args(["--napi-state", "State"]);
     } else {
         command.arg("index.pruv");
     }

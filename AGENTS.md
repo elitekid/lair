@@ -54,7 +54,7 @@ Rules for coding agents (and people) working in this repository. Write new code 
 
 Native modules are written in Pruv (https://github.com/pruv-lang/pruv). `native/build.mjs` uses the Pruv commit pinned in `PRUV_PIN`, from `PRUV_ROOT` or a sibling `../pruv` clone. Bridge code between Pruv and Electron or Rust libraries only converts types, ownership and errors; logic belongs in `.pruv` files.
 
-The largest Pruv areas under `native/` are `checkpoints` (conversation storage), `documents` (document reading), `processes` (process management), `assets` and `engine-import`. Do not guess Pruv syntax; read the language spec: https://github.com/pruv-lang/pruv/blob/main/SPEC.md
+The largest Pruv areas under `native/` are `checkpoints` (conversation storage), `documents` (document reading), `processes` (process management), `assets`, `engine-import` and `codex-events` (reading the Codex event stream). Do not guess Pruv syntax; read the language spec: https://github.com/pruv-lang/pruv/blob/main/SPEC.md
 
 ## Commits
 

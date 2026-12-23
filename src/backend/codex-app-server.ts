@@ -8,7 +8,6 @@ import { PATH_MAX } from './input-limits';
 import { repeatableCommand } from './command-allows';
 import { trackWorkerRun } from './worker-run';
 import { createHash } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
 import { readdir, stat } from 'node:fs/promises';
 import { fingerprintOf } from './engine-keepalive';
 import { attachmentNotice, ENGINE_IMAGE_INPUT } from './engine-images';
@@ -20,6 +19,7 @@ import { hostCodexHome, isHostCodexHome } from './codex-home';
 import { writeCodexConfirmRules } from './confirm-commands';
 import { isAbsolute, join } from 'node:path';
 import { createCodexActivity, type AppFailureText } from './codex-activity';
+import { codexEventReader, codexEvents, type CodexCuts } from './codex-events-native';
 import { codexLimitUpdate } from './limits';
 import { APP_MCP_TOOL_NAMES, EngineFailure, ExecutionUnknownError, ThreadLostError, WORKER_PARTIAL_REPLY_MAX, type AppTool, type EngineApproval, type EngineConnection, type EngineInput, type EngineLaunch, type EngineResult, type McpRelay, type SteerOutcome, type SteerRequest } from './engine-contract';
 import type { ApprovalQuestion, ElicitationRequest, FailureCause, FailureKind, RuleFile } from '../shared/contracts';
@@ -77,22 +77,12 @@ function codexUserInput(prompt: string, attachments: Attachment[], language: Ins
   }
   return userInput;
 }
-/**
- * Allow larger lines only for imageGeneration, mcpToolCall and dynamicToolCall results carrying base64 images or long text.
- * Discard parsed lines and bound retained activity and answers separately.
- * An aggregate output cap interrupted valid long runs with uncertain outcomes without limiting memory.
- */
-const MAX_LARGE_LINE = 48 * 1024 * 1024;
 /** Maximum wait in ms for close after worker exit and descendant cleanup before closing streams. */
 const CLOSE_AFTER_REAP_MS = 2000;
-const LARGE_MARK_WINDOW = 64 * 1024;
-/** Buffer diff notifications matching this prefix as raw bytes without decoding. */
-const DIFF_HEAD = '{"method":"turn/diff/updated","params":{';
-const DIFF_HEAD_BYTES = Buffer.from(DIFF_HEAD);
-const DIFF_SORTED_HEAD = Buffer.from(`${DIFF_HEAD}"diff":"`);
 /** Mark app failures in items with a symbol key that external JSON file change entries cannot supply. */
 const APP_FAILURE = Symbol('appFailure');
-const LARGE_ITEM_TYPES =['imageGeneration', 'mcpToolCall', 'dynamicToolCall'];
+/** native/codex-events allows lines above MAX_LINE, up to 48 MB, when these names appear near the start. */
+const LARGE_ITEM_TYPES = ['imageGeneration', 'mcpToolCall', 'dynamicToolCall'];
 const IMAGE_RESULT_KEYS = ['result', 'resultBase64', 'result_base64', 'base64', 'b64_json', 'imageBase64', 'image_base64'];
 
 /** Map codexErrorInfo failure categories to next actions on the result card. */
@@ -120,7 +110,6 @@ function failureCause(info: unknown): FailureCause | undefined {
   const key = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] ?? '' : '';
   return key === 'serverOverloaded' ? 'overloaded' : undefined;
 }
-const MAX_REPLY = 4 * 1024 * 1024;
 const RPC_TIMEOUT = 30_000;
 /** Disable memory, hooks, apps and plugins in temporary conversations per Codex 0.159.3 features. */
 /**
@@ -415,6 +404,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
   // Open after resolving names via config/read and before the thread request.
   let relayDoor: AppMcpHttp | undefined;
   const stopRelayDoor = () => { try { relayDoor?.stop(); } catch { /* Already closed. */ } };
+  // Fail before launching the process when the module is unavailable.
+  codexEvents();
   {
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
     try { // Translate synchronous launch errors such as ENOEXEC and EPERM into readable messages.
@@ -454,18 +445,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     const items = new Map<string, RecordValue>();
     // Store subagent file changes separately by thread ID and item ID.
     const childItems = new Map<string, RecordValue>();
-    // settled marks completed commentary moved to activity. Remove it from the body unless it is the last message.
-    type ReplyPart = { text: string; final: boolean; commentary?: boolean; settled?: boolean };
-    const replies = new Map<string, ReplyPart>();
-    let replyText = '';
-    let replyTail: ReplyPart | undefined;
     /** Track parent async question IDs and already emitted IDs. Discard matching deltas. */
     const asyncIds = new Set<string>();
     const asyncEmitted = new Set<string>();
-    let buffer = '';
-    /** Bytes buffered before newline and large-line classification for images or tool results. */
-    let bufferBytes = 0;
-    let bufferLarge = false;
     let stderr = '';
     // For forks the input ID identifies only the source. Leave the run ID empty until thread/fork returns the new ID.
     let threadId = input.forkThread ? undefined : input.threadId;
@@ -526,26 +508,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     const childUsageSum: Counter = { input: 0, output: 0, cached: 0 };
     // Record the model from the thread start or resume response as this request's actual model.
     let threadModel: string | undefined;
-    // Each notification repeats the full turn diff. Keep only the latest and summarize once at completion.
-    // For unexpected key orders keep decoded text and convert to bytes once at completion.
-    let turnDiffLine: Buffer | string | undefined;
-    // Recognize insertion and sorted key orders. Keep matching diff lines as raw bytes for a single native summary at completion.
-    let diffForms: { ordered: Buffer; sortedTail: Buffer } | undefined;
-    function refreshDiffPrefix(): void {
-      diffForms = threadId && turnId ? {
-        ordered: Buffer.from(`${DIFF_HEAD}"threadId":${JSON.stringify(threadId)},"turnId":${JSON.stringify(turnId)},"diff":"`),
-        sortedTail: Buffer.from(`","threadId":${JSON.stringify(threadId)},"turnId":${JSON.stringify(turnId)}}}`),
-      } : undefined;
-    }
-    /** Check buffered diff bytes for this turn. Escaped quotes inside strings prevent key patterns in values. Native parsing makes the final decision. */
-    function mineDiffLine(line: Buffer): boolean {
-      if (!diffForms) return false;
-      const { ordered, sortedTail } = diffForms;
-      if (line.length > ordered.length && line.compare(ordered, 0, ordered.length, 0, ordered.length) === 0) return true;
-      return line.length > DIFF_SORTED_HEAD.length + sortedTail.length
-        && line.compare(DIFF_SORTED_HEAD, 0, DIFF_SORTED_HEAD.length, 0, DIFF_SORTED_HEAD.length) === 0
-        && line.compare(sortedTail, 0, sortedTail.length, line.length - sortedTail.length) === 0;
-    }
     /** A non-retried error for this turn overrides a completed status in turn/completed. */
     let finalError: { reason: string; failure: FailureKind; cause?: FailureCause; i18n?: WireText } | undefined;
     // Activity conversion failures must never interrupt execution.
@@ -663,6 +625,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     function releaseRequest(): void {
       if (!active) return;
       active = false;
+      events.finish();
       input.signal.removeEventListener('abort', onAbort);
       activity.close();
       dropAppFailures();
@@ -782,7 +745,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       }
       const first = !threadId;
       threadId = value;
-      if (first) refreshDiffPrefix();
+      if (first && !fromReader) events.setThread(value);
       if (first) input.onEvent({ kind: 'thread', threadId });
     }
 
@@ -792,7 +755,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       }
       if (!turnId) {
         turnId = value;
-        refreshDiffPrefix();
+        if (!fromReader) events.setTurn(value);
         input.onEvent({ kind: 'turn', turnId });
         if (stopping) sendInterrupt();
         else {
@@ -860,27 +823,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         questions.push({ title: question.title.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, ''), ...(options.length ? { options } : {}) });
       }
       return questions.length ? questions : undefined;
-    }
-
-    function rebuildReply(): void {
-      const values = [...replies.values()];
-      // Before the final answer retain the latest nonempty completed commentary so empty new messages cannot blank the body.
-      // Show commentary-phase messages only in activity. Exclude them from the answer body.
-      // Messages without a phase still belong to the body.
-      const bodyValues = values.filter(value => !value.commentary);
-      const lastText = bodyValues.map(value => Boolean(value.text)).lastIndexOf(true);
-      const selected = bodyValues.some(value => value.final) ? bodyValues.filter(value => value.final)
-        : bodyValues.filter((value, index) => value.text && (!value.settled || index === lastText));
-      replyTail = selected.at(-1);
-      replyText = selected.map(value => value.text).join('\n\n');
-    }
-
-    function currentReply(): string {
-      // UTF-8 uses at most 3 bytes per UTF-16 code unit.
-      if (replyText.length > MAX_REPLY / 3 && Buffer.byteLength(replyText) > MAX_REPLY) {
-        throw new WireError(wire('wireEngine.codex.replyOverLimit'), 'Codex 답변이 처리 한도를 넘었어.');
-      }
-      return replyText;
     }
 
     function sendInterrupt(): void {
@@ -1253,7 +1195,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       }
     }
 
-    function notification(method: string, params: RecordValue, line: string): void {
+    function notification(method: string, params: RecordValue): void {
       if (method === 'thread/started') {
         const started = object(params.thread)?.id;
         // Register child starts only for model display without calling bindThread.
@@ -1336,9 +1278,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         bindTurn(turn?.id);
         const complete = () => {
           // Preserve changed files for result cards on completion, failure and interruption.
-          if (turnDiffLine && threadId && turnId) {
-            const line = turnDiffLine, thread = threadId, current = turnId;
-            turnDiffLine = undefined;
+          const line = events.takeDiff();
+          if (line.length && threadId && turnId) {
+            const thread = threadId, current = turnId;
             // Skip only the display summary for malformed diff notifications, including lines deferred by the fast path.
             track(() => {
               const patched: string[] = [];
@@ -1353,14 +1295,14 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
                   if (typeof target === 'string') patched.push(target);
                 }
               }
-              const { status, changes, dropped } = turnChangesNative(typeof line === 'string' ? Buffer.from(line) : line, thread, current, patched);
+              const { status, changes, dropped } = turnChangesNative(line, thread, current, patched);
               if (status === 'ok') input.onEvent({ kind: 'changes', changes, dropped });
             });
           }
           if (turn?.status === 'completed') {
             if (stopReason) finish(undefined, stopReason);
             else if (finalError) finish(undefined, new EngineFailure(finalError.reason, finalError.failure, finalError.cause, finalError.i18n));
-            else finish({ reply: currentReply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
+            else finish({ reply: events.reply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
           } else if (turn?.status === 'interrupted') finish(undefined, stopReason ?? abortError());
           else if (turn?.status === 'failed') {
             const error = object(turn.error);
@@ -1389,7 +1331,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (!mine(params)) return;
         const item = object(params.item);
         if (!item || typeof item.id !== 'string') throw new WireError(wire('wireEngine.codex.itemNoId'), 'Codex 항목 번호가 없어.');
-        if (items.size >= 10000 && !items.has(item.id)) throw new WireError(wire('wireEngine.codex.itemOverLimit'), 'Codex 항목 수가 처리 한도를 넘었어.');
+        checkItem(item.id);
         if (item.type === 'fileChange') {
           items.set(item.id, item);
           if (method === 'item/completed' && item.status === 'completed' && Array.isArray(item.changes)) {
@@ -1404,34 +1346,21 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (item.type === 'contextCompaction') input.onEvent({ kind: 'compacted', ...(method === 'item/completed' ? { done: {} } : {}) });
         const asyncQuestions = item.type === 'agentMessage' ? asyncQuestionsOf(item) : undefined;
         if (asyncQuestions || (item.type === 'agentMessage' && asyncIds.has(item.id))) {
-          // Exclude async questions from the body and rebuildReply final checks. If recognized only at completion, remove any buffered text.
+          // Exclude async questions from the body. If recognized only at completion, remove any buffered text.
           const known = asyncIds.has(item.id);
           asyncIds.add(item.id);
-          const removed = !known && replies.delete(item.id);
-          if (removed) rebuildReply();
+          const removed = !known && events.markAsync(item.id);
           if (asyncQuestions && method === 'item/completed' && !asyncEmitted.has(item.id)) {
             asyncEmitted.add(item.id);
             input.onEvent({ kind: 'async-question', id: item.id, text: typeof item.text === 'string' ? item.text.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') : '', questions: asyncQuestions });
           }
-          if (removed || (!known && method === 'item/completed')) input.onEvent({ kind: 'reply', text: currentReply() });
-        } else if (item.type === 'agentMessage' && typeof item.text === 'string') {
-          // Release completed commentary text to bound memory on long runs. rebuildReply excludes it and activity stores it separately.
-          const commentary = item.phase === 'commentary';
-          const settledNote = method === 'item/completed' && commentary;
-          const prior = replies.get(item.id);
-          replies.set(item.id, { text: settledNote ? '' : item.text, final: item.phase === 'final_answer', commentary,
-            settled: settledNote && Boolean(item.text.trim()) });
-          if (!commentary || (prior && !prior.commentary)) rebuildReply();
-          input.onEvent({ kind: 'reply', text: currentReply() });
+          if (removed || (!known && method === 'item/completed')) input.onEvent({ kind: 'reply', text: events.reply() });
         }
         const appFailure = method === 'item/completed' && item.type === 'dynamicToolCall' ? takeAppFailure(item.id) : undefined;
         track(() => activity.item(method, params, appFailure));
         return;
       }
-      if (method === 'item/commandExecution/outputDelta') { if (mine(params)) track(() => activity.commandOutput(params)); return; }
-      if (method === 'item/reasoning/summaryTextDelta') { if (mine(params)) track(() => activity.reasoningSummary(params)); return; }
       if (method === 'turn/plan/updated') { if (mine(params)) track(() => activity.plan(params)); return; }
-      if (method === 'turn/diff/updated') { if (mine(params) && typeof params.diff === 'string') turnDiffLine = line; return; }
       if (method === 'error') {
         if (!mine(params)) return;
         track(() => activity.retry(params));
@@ -1472,22 +1401,47 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (isChild(params)) return;
         if (!threadId || params.threadId !== threadId) belongs(params);
         if (!mine(params)) return;
+        // Native code already assembled valid fragments. Only async question fragments and malformed ones arrive here.
         if (typeof params.itemId !== 'string' || typeof params.delta !== 'string') throw new WireError(wire('wireEngine.codex.replyDeltaInvalid'), 'Codex 답변 조각이 올바르지 않아.');
-        if (asyncIds.has(params.itemId)) return;
-        const prior = replies.get(params.itemId);
-        // Join only selected final items. Reuse the string for a single-item body.
-        if (prior && prior === replyTail) {
-          const only = replyText.length === prior.text.length;
-          prior.text += params.delta;
-          replyText = only ? prior.text : replyText + params.delta;
-        } else {
-          if (prior) prior.text += params.delta;
-          else replies.set(params.itemId, { text: params.delta, final: false });
-          if (!prior?.commentary) rebuildReply();
-        }
-        input.onEvent({ kind: 'reply', text: currentReply() });
-        track(() => activity.messageDelta(params));
       }
+    }
+
+    function checkItem(id: string): void {
+      if (items.size >= 10000 && !items.has(id)) throw new WireError(wire('wireEngine.codex.itemOverLimit'), 'Codex 항목 수가 처리 한도를 넘었어.');
+    }
+
+    /** Native code (native/codex-events) splits stdout into lines, assembles the reply and keeps the last diff. Other lines come back as text. */
+    let fromReader = false;
+    const events = codexEventReader(idPrefix, threadId ?? '', {
+      retired: () => retired,
+      line: readLine,
+      oversized: id => { supplemental.delete(id); requests.take(key(id)); },
+      bound: (kind, id) => {
+        const [method, params] = kind === 'thread' ? ['thread/started', { thread: { id } }]
+          : kind === 'turn' ? ['turn/started', { threadId, turn: { id } }]
+          : ['turn/completed', { threadId, turn: { id, status: kind } }];
+        // The reader already knows this ID.
+        fromReader = true;
+        try { if (active) notification(method, params); } finally { fromReader = false; }
+      },
+      item: checkItem,
+      message: (method, { id, phase, text, startedAtMs, completedAtMs }) => track(() => activity.item(method,
+        { threadId, turnId, startedAtMs, completedAtMs, item: { type: 'agentMessage', id, phase, text } })),
+      reply: text => input.onEvent({ kind: 'reply', text }),
+      delta: (kind, params) => {
+        params.threadId = threadId;
+        params.turnId = turnId;
+        try {
+          if (kind === 'message') activity.messageDelta(params);
+          else if (kind === 'command') activity.commandOutput(params);
+          else activity.reasoningSummary(params);
+        } catch { /* Skip only the display entry. */ }
+      },
+    });
+    /** Process a final unterminated line once, avoiding duplicates during post-exit pipe cleanup. */
+    function flushLine(): void {
+      if (retired) return;
+      try { events.flush(); } catch (error) { streamFail(error); }
     }
 
     /** Deny or cancel idle server requests from previous generations or between turns. */
@@ -1509,18 +1463,18 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (total) lastTotal = total;
     }
 
-    function readLine(line: string, large = false): void {
+    function readLine(line: string, large = false, cuts?: CodexCuts): void {
       if (!line.trim() || retired) return;
-      if (!large && Buffer.byteLength(line) > MAX_LINE && !configWithin(line)) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
-      const message = object(JSON.parse(line));
+      let message = object(cuts ? cuts.parse(line) : JSON.parse(line));
       if (!message) throw new WireError(wire('wireEngine.codex.responseFormat'), 'Codex 응답 형식이 올바르지 않아.');
       if (large) {
         // Text checks grant provisional exceptions only. Enforce normal limits for ordinary items and strip imageGeneration payloads immediately after parsing.
         const item = object(object(message.params)?.item);
         if (!item || typeof item.type !== 'string' || !LARGE_ITEM_TYPES.includes(item.type)) {
-          if (Buffer.byteLength(line) > MAX_LINE && !configWithin(line)) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
-        } else if (item.type === 'imageGeneration') for (const key of IMAGE_RESULT_KEYS) delete item[key];
+          if (Buffer.byteLength(line) + (cuts?.bytes ?? 0) > MAX_LINE) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
+        } else if (item.type === 'imageGeneration') for (const key of IMAGE_RESULT_KEYS) { cuts?.drop(item[key]); delete item[key]; }
       }
+      if (cuts) message = cuts.restore(message, line);
       if (typeof message.method === 'string') {
         const params = object(message.params) ?? {};
         if (rpcId(message.id)) {
@@ -1549,7 +1503,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
             const method = message.method.replace(/[^\x20-\x7e]/g, '').slice(0, 100);
             note(`지원하지 않는 요청을 거절했어(${method})`, wire('wireEngine.codex.note.unsupportedRequest', { method }));
           }
-        } else if (active) notification(message.method, params, line);
+        } else if (active) notification(message.method, params);
         else idleNotification(message.method, params);
       } else if (rpcId(message.id)) {
         const pending = requests.take(key(message.id));
@@ -1562,140 +1516,14 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       }
     }
 
-    let discarding = false;
-    /** Recognize supplemental reads by ID format (lair:<attemptId>:<n>) even after timed-out requests leave the pending set. */
-    const supplementalId = (id: string) => id.startsWith(`${idPrefix}:`) && /^\d+$/.test(id.slice(`${idPrefix}:`.length));
     /** Use a distinct nonnumeric config/read ID to avoid silent drops under supplemental read limits. */
     const configId = `${idPrefix}:config`;
-    /** For rare complete lines over the byte cap, check whether a config/read response fits the legacy character limit. */
-    function configWithin(line: string): boolean {
-      return line.length <= MAX_LINE && /^\s*\{\s*"id"\s*:\s*"([^"]{1,200})"/.exec(line.slice(0, 512))?.[1] === configId;
-    }
-    /** For oversized supplemental responses, clear remaining pending state and return true. */
-    function dropOversized(id: string): boolean {
-      if (!supplementalId(id)) return false;
-      supplemental.delete(id);
-      requests.take(key(id));
-      return true;
-    }
-
-    // Read stdout as bytes. Buffer DIFF_HEAD lines without decoding and decode other lines incrementally.
-    const decoder = new StringDecoder('utf8');
     child.stderr.setEncoding('utf8');
-    let lineStart = true;
-    /** Unclassified prefix bytes shorter than DIFF_HEAD. */
-    let lineHead: Buffer | undefined;
-    /** Undecoded diff notification fragments. */
-    let rawLine: Buffer[] | undefined;
-    function feed(input: Buffer): void {
-      const chunk = lineHead ? Buffer.concat([lineHead, input]) : input;
-      lineHead = undefined;
-      let start = 0;
-      while (start < chunk.length) {
-        const at = chunk.indexOf(10, start);
-        const end = at === -1 ? chunk.length : at + 1;
-        if (lineStart && !discarding) {
-          const size = Math.min(end - start, DIFF_HEAD_BYTES.length);
-          if (chunk.compare(DIFF_HEAD_BYTES, 0, size, start, start + size) === 0) {
-            if (size === DIFF_HEAD_BYTES.length) rawLine = [];
-            else if (at === -1) { lineHead = chunk.subarray(start); return; }
-          }
-        }
-        lineStart = at !== -1;
-        if (rawLine) rawPart(chunk.subarray(start, at === -1 ? end : at), at !== -1);
-        else textPart(decoder.write(chunk.subarray(start, end)));
-        start = end;
-      }
-    }
-    // Apply the same limits to raw lines. Their prefix excludes "id", ruling out supplemental and configuration responses.
-    function rawPart(part: Buffer, ended: boolean): void {
-      const pieces = rawLine!;
-      if (part.length) pieces.push(part);
-      bufferBytes += part.length;
-      // Inspect the stable prefix only once when a fragment crosses the threshold.
-      if (!bufferLarge && bufferBytes > MAX_LINE / 4 && bufferBytes - part.length <= MAX_LINE / 4) {
-        const head = Buffer.concat(pieces, Math.min(bufferBytes, 4 * LARGE_MARK_WINDOW)).toString('utf8').slice(0, LARGE_MARK_WINDOW);
-        bufferLarge = LARGE_ITEM_TYPES.some(type => head.includes(`"${type}"`));
-      }
-      if (bufferBytes > (bufferLarge ? MAX_LARGE_LINE : MAX_LINE)) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
-      if (ended) rawDone();
-    }
-    function rawDone(): void {
-      const line = Buffer.concat(rawLine!, bufferBytes);
-      const large = bufferLarge;
-      rawLine = undefined;
-      bufferBytes = 0;
-      bufferLarge = false;
-      if (retired) return;
-      if (!large && active && mineDiffLine(line)) { turnDiffLine = line; return; }
-      readLine(line.toString('utf8'), large);
-    }
-    function textPart(text: string): void {
-      let rest = text;
-      while (rest) {
-        const at = rest.indexOf('\n');
-        const piece = at === -1 ? rest : rest.slice(0, at);
-        rest = at === -1 ? '' : rest.slice(at + 1);
-        if (discarding) { if (at !== -1) discarding = false; continue; }
-        buffer += piece;
-        bufferBytes += Buffer.byteLength(piece);
-        // At the normal limit check the leading ID for supplemental reads before classifying large items.
-        let dropId: string | undefined;
-        if (bufferBytes > MAX_LINE) dropId = /^\s*\{\s*"id"\s*:\s*"([^"]{1,200})"/.exec(buffer.slice(0, 512))?.[1];
-        // Apply the legacy character limit to config/read responses in place of the byte cap.
-        const configLine = dropId === configId;
-        if (configLine && buffer.length > MAX_LINE) throw new WireError(wire('wireEngine.codex.configOverLimit'), 'Codex 설정 응답이 처리 한도를 넘었어.');
-        if (!bufferLarge && bufferBytes > MAX_LINE / 4 && !(dropId && supplementalId(dropId))) {
-          const head = buffer.slice(0, LARGE_MARK_WINDOW);
-          bufferLarge = LARGE_ITEM_TYPES.some(type => head.includes(`"${type}"`));
-        }
-        // Drop supplemental responses above the ordinary limit even if earlier fragments set bufferLarge.
-        const dropSupplemental = bufferBytes > MAX_LINE && !!dropId && supplementalId(dropId);
-        if (!configLine && (dropSupplemental || bufferBytes > (bufferLarge ? MAX_LARGE_LINE : MAX_LINE))) {
-          // Discard only the oversized optional child display response and continue the parent run.
-          if (!dropId || !dropOversized(dropId)) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
-          buffer = '';
-          bufferBytes = 0;
-          bufferLarge = false;
-          discarding = at === -1;
-          continue;
-        }
-        if (at !== -1) {
-          const line = buffer;
-          const large = bufferLarge;
-          buffer = '';
-          bufferBytes = 0;
-          bufferLarge = false;
-          readLine(line, large);
-        }
-      }
-    }
-    /** Process a final unterminated line once, avoiding duplicates during post-exit pipe cleanup. */
-    function flushLine(): void {
-      if (retired) return;
-      if (lineHead) { textPart(decoder.write(lineHead)); lineHead = undefined; }
-      if (rawLine) { rawDone(); return; }
-      if (!buffer) return;
-      const line = buffer;
-      const large = bufferLarge;
-      buffer = '';
-      bufferBytes = 0;
-      bufferLarge = false;
-      readLine(line, large);
-    }
     child.stdout.on('data', (chunk: Buffer) => {
       if (retired) return;
-      try { feed(chunk); } catch (error) { streamFail(error); }
+      try { events.feed(chunk); } catch (error) { streamFail(error); }
     });
-    child.stdout.on('end', () => {
-      if (retired) return;
-      try {
-        // Flush incomplete characters as replacement characters at end of stream, matching setEncoding.
-        const tail = rawLine ? '' : decoder.end();
-        if (tail) textPart(tail);
-        flushLine();
-      } catch (error) { streamFail(error); }
-    });
+    child.stdout.on('end', () => flushLine());
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-16 * 1024).replace(/^[\uDC00-\uDFFF]/, ''); });
     child.on('error', error => streamFail((child.pid === undefined ? engineStartFailure('codex', error) : undefined) ?? error)); // Translate launch errors into readable messages.
     child.stdin.on('error', error => { if (retired) return; if (stdinGone(error)) stdinLost(error); else streamFail(error); });
@@ -1715,7 +1543,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         });
         if (closed) return;
         // Process the final buffered output line before closing streams.
-        try { flushLine(); } catch (error) { streamFail(error); }
+        flushLine();
         // Preserve deferred completion.
         if (deferredCompletion && !terminal) runDeferredCompletion();
         try { child.stdout.destroy(); } catch { /* Already closed. */ }
@@ -1751,7 +1579,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (!settle) return;
       const reject = settle.reject;
       // Include up to 20,000 characters of partialReply on worker errors. Omit unreadable oversized answers.
-      const partialReply = (): string => { try { return currentReply().slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, ''); } catch { return ''; } };
+      const partialReply = (): string => events.reply().slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '');
       const rejectFailure = (error: Error) => {
         const text = options.worker ? partialReply() : '';
         reject(options.worker
@@ -1789,9 +1617,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       elicitationCount = 0;
       items.clear();
       childItems.clear();
-      replies.clear();
-      replyText = '';
-      replyTail = undefined;
+      events.begin(threadId ?? '');
       asyncIds.clear();
       asyncEmitted.clear();
       reads.clear();
@@ -1816,8 +1642,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       childUsageSum.input = 0;
       childUsageSum.output = 0;
       childUsageSum.cached = 0;
-      turnDiffLine = undefined;
-      diffForms = undefined;
       finalError = undefined;
       // Usage baselines are zero for new threads, prior totals after resume for new connections and last observed totals on reuse.
       usageBase = reuse ? lastTotal : next.threadId ? undefined : { input: 0, output: 0, cached: 0 };
