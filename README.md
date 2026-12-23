@@ -5,7 +5,13 @@
 
 # Lair
 
+English · [한국어](README.ko.md)
+
+[Homepage](https://lair.one) · User guide: [English](https://lair.one/docs/en/), [Korean](https://lair.one/docs/)
+
 Lair is a desktop app for working with AI coding agents that are already installed on your computer, such as Codex, Claude Code, Grok and Antigravity. You keep many conversations side by side, approve what the agents are allowed to do, and pick up the same work from another computer, a browser or a phone.
+
+![Lair with a Codex chat and a Claude chat open side by side](assets/screenshots/split-view.png)
 
 ## What it does
 
@@ -16,21 +22,21 @@ Lair is a desktop app for working with AI coding agents that are already install
 
 The app UI is available in English and Korean.
 
+## Built with Pruv
+
+Conversation storage, document reading, process management and other core parts of Lair (about 64,000 lines in [`native/`](native)) are written in **[Pruv](https://github.com/pruv-lang/pruv)**, a language we are building alongside Lair. AI writes the code, and the compiler proves that it keeps its contracts.
+
+Pruv on GitHub: https://github.com/pruv-lang/pruv · [Language spec](https://github.com/pruv-lang/pruv/blob/main/SPEC.md)
+
 ## AI engines, accounts and connected devices
 
 1. **Official CLIs.** Lair runs each AI engine’s official command-line tool (CLI) on this computer as provided. Lair does not modify or redistribute these tools.
 2. **Subscription sign-in.** For Claude, ChatGPT and other subscriptions, each CLI handles sign-in and stores your credentials on this computer. Lair checks your sign-in status and passes any one-time code you paste to the CLI without keeping a copy. Lair does not collect your subscription credentials or send them to its operators.
 3. **API keys.** Lair encrypts API keys you enter in provider settings and stores them on the computer running the engine. It passes each key to the CLI and uses it only for requests to the default provider or the provider address you specify.
-4. **Connected devices.** Devices with full access can use this computer's engine accounts. Your provider's terms may prohibit account sharing, so connect only your own devices.
+4. **Connected devices.** Devices with full access can use this computer's engine accounts. Your provider's terms may prohibit account sharing, so connect only your own devices. To set up access from another device, see the [connection guide](docs/guide/connect.md) (in Korean).
 5. **Terms and usage.** Lair does not broker or resell accounts, subscriptions or usage. Each provider’s terms and usage policies apply to its engines. You are responsible for following them.
 
-## AI 엔진과 계정 및 기기 연결
-
-1. **공식 CLI** — Lair는 각 AI 엔진의 공식 명령줄 도구(CLI)를 이 컴퓨터에서 그대로 실행합니다. CLI를 수정하거나 재배포하지 않습니다.
-2. **구독 로그인** — Claude·ChatGPT 등 구독 로그인은 각 CLI가 진행하고 로그인 정보는 해당 CLI가 이 컴퓨터에 보관합니다. Lair는 로그인 상태를 확인하고, 붙여 넣은 일회용 코드는 해당 CLI에 전달한 뒤 따로 보관하지 않습니다. 구독 로그인 정보를 수집하거나 Lair 운영자에게 보내지 않습니다.
-3. **API 키** — Lair는 공급자 설정에 입력한 API 키를 엔진이 실행되는 컴퓨터에 암호화해 보관합니다. 키는 해당 CLI에 전달하며, 기본 공급자 또는 직접 지정한 공급자 주소로 요청할 때만 사용합니다.
-4. **기기 연결** — 전체 권한으로 연결한 기기에서는 이 컴퓨터의 엔진 계정으로 작업할 수 있습니다. 제공사 약관상 계정 공유가 금지될 수 있으므로 본인 기기만 연결하세요.
-5. **약관과 사용 정책** — Lair는 계정·구독·사용량을 중개하거나 되팔지 않습니다. 각 엔진에는 해당 제공사의 약관과 사용 정책이 적용되며, 이를 지킬 책임은 사용자에게 있습니다.
+For how Lair handles your data, see the [privacy policy](https://lair.one/privacy.html?lang=en).
 
 ## Install from a terminal
 
@@ -56,8 +62,6 @@ The scripts select the latest release from [lair.json](https://updates.lair.one/
 Use Lair’s built-in updater for future releases. For `.deb` installations, Lair provides a link to the new package.
 
 > **Linux `.tar.gz` installs of 0.42.0–0.43.0:** the built-in updater in these versions cannot apply updates. Applying an update closes Lair without updating, and reopening it starts the old version with your chats and settings unchanged. To move to a newer version, quit Lair, move `~/.local/opt/lair` aside (or delete it), then run the install command above again. Your data stays in `~/.config/Lair`, outside the install folder. If the command installs the `.deb` package this time, Lair moves to `/opt/lair` and later updates come as a link to the new package; `.tar.gz` installs update inside the app again.
->
-> **Linux에서 0.42.0~0.43.0을 `.tar.gz`로 설치한 경우:** 이 판의 앱 안 업데이트는 적용되지 않습니다. 업데이트를 적용하면 업데이트 없이 앱만 꺼지고, 다시 켜면 이전 판으로 뜨며 대화와 설정은 그대로입니다. 새 판으로 옮기려면 Lair를 끄고 `~/.local/opt/lair` 폴더를 다른 곳으로 옮기거나 지운 뒤 위 설치 명령을 다시 실행하세요. 데이터는 설치 폴더 밖 `~/.config/Lair`에 있어 그대로 남습니다. 이때 `.deb`로 설치되면 위치가 `/opt/lair`로 바뀌고 이후 업데이트는 새 패키지 링크로 안내합니다. `.tar.gz`로 설치되면 이후 앱 안 업데이트가 다시 정상으로 됩니다.
 
 ## Build from source
 

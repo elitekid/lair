@@ -13,7 +13,7 @@
 
 ## 2. 설치
 
-- 데스크톱 앱: 설치 파일을 열어 설치한다. 처음 켜면 엔진(Claude·Codex·Grok) 준비 화면이 나온다.
+- 데스크톱 앱: 설치 파일을 열어 설치한다. 처음 켜면 AI 준비 화면이 나온다. Claude·Codex·Grok 이 먼저 보이고, Antigravity 는 설치돼 있으면 '자세히'에 보인다.
 - 개인 서버: 서버 꾸러미(lair-server-<판>-linux-<x64|arm64>.tar.gz)를 풀고 그 폴더에서 `./bin/lair install` 을 실행한다. 이후로는 `lair` 로 부른다(~/.local/bin 이 PATH 에 있어야 한다). 그다음 데이터 폴더를 만든다.
 
 ```
