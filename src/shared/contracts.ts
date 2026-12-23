@@ -1800,7 +1800,7 @@ export type AppRequest =
   /** Save the initial screen selection. null resets to unselected. */
   | { kind: 'first-run'; action: 'route'; route: 'local' | 'remote' | null }
   /** terminal indicates an engine terminal chat. */
-  | { kind: 'create-session'; projectPath?: string; engine?: EngineId; model: string; effort?: string | null; /** Phone requests only. Reject unsupported effort levels to avoid silently using the engine default. */ effortStrict?: true; folderId?: string;
+  | { kind: 'create-session'; /** Set by a local composer: the reply carries only the new conversation and its draft. Ignored for remote and AI callers. @gatewayOnly */ brief?: true; projectPath?: string; engine?: EngineId; model: string; effort?: string | null; /** Phone requests only. Reject unsupported effort levels to avoid silently using the engine default. */ effortStrict?: true; folderId?: string;
     /** Extra account ID. Explicit 'default' selects engine login and, like omission, is never stored on the chat. Reject null. */
     account?: 'default' | string; terminal?: boolean;
     /** No explicit account selected in the composer or child creation flow. If absent, use the supplied account as on legacy requests. */

@@ -31,6 +31,7 @@ import { createViewSigCache } from './view-sig-cache';
 import { readRecordScope } from './session-record-view';
 import { DOOR_READS } from '../remote/shared';
 import type { Session, SessionState, Snapshot, UpdateStatus } from '../shared/contracts';
+import { TURN_WINDOW } from '../shared/contracts';
 import { wire, WireError, wireOf, type WireText } from '../shared/i18n/wire';
 import { createLocalDiff } from './local-diff';
 import { CHANGE_WAIT_KINDS } from '../shared/change-stamp';
@@ -81,6 +82,7 @@ interface BackendRequestEnvelope {
     requestId?: string;
     items?: unknown;
     expectedContentHash?: string;
+    brief?: unknown;
     run?: unknown;
     paths?: unknown;
     target?: unknown;
@@ -333,6 +335,11 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     }
     return applyKnownDiff(select => service.sessionView(sessionId, turnLimit, scope, select), known, records, viewSigScope(request));
   };
+  /** What a local composer needs after creating a conversation: its state and draft, without the list. */
+  const newSessionReply = (created: unknown) => {
+    const id = (created as Snapshot).session!.id;
+    return { ...service.sessionView(id, TURN_WINDOW), draft: store.readDraft(id) };
+  };
   /** Read request bodies. For marked AI reads select only required parts and mask local secrets. */
   const sessionTurnsFor = async (request: { sessionId?: unknown; turnIds?: unknown; withRecords?: unknown; aiRead?: unknown }) => {
       const result = service.sessionTurns(request.sessionId, request.turnIds, request.withRecords === true);
@@ -567,6 +574,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
           // Exclude temporary conversations even from remote reads scanning all conversations, as with forRemote.
           const hideTemporary = envelope.remote === true && !tempVisible && envelope.request?.forAi === true && historyForAi.isAiKind(requestKind);
           const sendKnown = requestKind === 'send' && envelope.remote !== true && envelope.appAction !== true ? envelope.request?.known : undefined;
+          const briefCreate = requestKind === 'create-session' && envelope.request?.brief === true && envelope.remote !== true && envelope.appAction !== true;
           const domainResult: unknown = domainHandler ? domainHandler(hideTemporary ? { ...envelope.request!, hideTemporary: true } : envelope.request!) : undefined;
           const value: unknown = domainHandler ? (domainResult instanceof Promise ? await domainResult : domainResult)
             : requestKind === 'session-edits' && !envelope.remote && !envelope.appAction
@@ -630,6 +638,8 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
             // A local window that sent its fingerprints gets the full state once, with reused list rows, instead of a fresh copy of every row.
             : sendKnown !== undefined ? (await leanScope.run(() => service.handle(envelope.request, { sentFrom: readSentFrom(envelope.sentFrom) })),
               service.snapshot(envelope.request!.sessionId, undefined, false, undefined, true))
+            // The local composer reads only the new conversation and its draft. The list row follows with the next full state.
+            : briefCreate ? newSessionReply(await leanScope.run(() => service.handle(envelope.request, { sentFrom: readSentFrom(envelope.sentFrom) })))
             // Read sentFrom and appAction only from the envelope. Ignore identically named request body fields.
             : await service.handle(envelope.request, { remote: envelope.remote === true, tempVisible, sentFrom: readSentFrom(envelope.sentFrom), appAction: envelope.appAction === true });
           // Filter direct remote responses (attachments, drafts, etc.) as in service.handle. Reapplying the filter to handle results is harmless.

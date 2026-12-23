@@ -358,7 +358,7 @@ export async function createSessionFor(pane: Pane): Promise<Session | null> {
   const place = temporary || noFolder ? undefined : placeFor(projectPath);
   setBusy('creating', true); scheduleRender();
   try {
-    const value = await window.lair.request({ kind: 'create-session', ...(noFolder ? { noFolder: true as const } : { projectPath }), ...(projectId ? { projectId } : {}), ...(dest?.folderId ? { folderId: dest.folderId } : {}),
+    const value = await window.lair.request({ kind: 'create-session', brief: true, ...(noFolder ? { noFolder: true as const } : { projectPath }), ...(projectId ? { projectId } : {}), ...(dest?.folderId ? { folderId: dest.folderId } : {}),
       engine, model, ...accountField,
       ...(effort ? { effort } : {}), ...(speed ? { speed } : {}), ...(web ? { web } : {}), ...(memoryOff && !temporary ? { memoryOff: true } : {}),
       ...(isolation ? { isolation } : {}), ...(place ? { place } : {}), ...(temporary ? { temporary: true as const } : {}) });

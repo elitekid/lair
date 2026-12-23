@@ -972,7 +972,7 @@ export class SessionService {
       workspacePath: () => this.workspace.path,
       isChatFolderRoot: path => this.chatFolders.isChatFolderRoot(path),
       sessions: () => this.sessions,
-      changed: () => this.changed(),
+      changed: id => this.changedGlobal(id),
       snapshot: id => this.snapshot(id),
       startAccount: this.startAccount,
       startFallbackOrder: parentId => startFallbackOrder(this.settings.recovery, parentId ? this.sessions.get(parentId) : undefined, this.projects),
@@ -4733,7 +4733,7 @@ export class SessionService {
       this.pendingNotices.delete(accepted.id);
       occupied = undefined;
       childSlotted = false;
-      this.changed();
+      this.changedGlobal(accepted.id);
       return this.snapshot(accepted.id);
     } catch (error) {
       if (occupied) this.releaseWrite(occupied);

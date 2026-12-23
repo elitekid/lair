@@ -39,7 +39,7 @@ export interface SessionCreateDeps {
   workspacePath(): PlaceKnown['workRoot'];
   isChatFolderRoot(path: string): boolean;
   sessions(): Pick<Map<string, Session>, 'set'>;
-  changed(): void;
+  changed(sessionId: string): void;
   snapshot(sessionId: string): Snapshot;
   startAccount: StartAccountDeps;
   startFallbackOrder(parentId: string | undefined): readonly RecoveryStep[] | undefined;
@@ -123,7 +123,7 @@ export function createSessionCreator(deps: SessionCreateDeps, allowStartCredits 
     deps.markTemporary(session.id);
     deps.sessions().set(session.id, session);
     if (choice) logTargetSwitch(session.id, choice);
-    deps.changed();
+    deps.changed(session.id);
     return deps.snapshot(session.id);
   }
 
@@ -183,7 +183,7 @@ export function createSessionCreator(deps: SessionCreateDeps, allowStartCredits 
     deps.sessions().set(session.id, session);
     if (choice) logTargetSwitch(session.id, choice);
     placement?.committed();
-    deps.changed();
+    deps.changed(session.id);
     return session;
   }
 

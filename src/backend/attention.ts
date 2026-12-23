@@ -117,11 +117,16 @@ export function noticeTextI18n(title: string, event: Pick<AttentionEvent, 'kind'
 
 const NO_PENDING: ReturnType<typeof livePending> = { last: undefined, approval: undefined };
 
+/** Whether a time is not after another. Times written by the app have one fixed UTC form that compares as text, without parsing two dates per conversation. */
+function notAfter(at: string, seen: string): boolean {
+  return at.length === 24 && seen.length === 24 && at[23] === 'Z' && seen[23] === 'Z' ? at <= seen : Date.parse(at) <= Date.parse(seen);
+}
+
 /** The stored totals already show that no turn has anything to list. */
 function turnsQuiet(session: Session): boolean {
   const facts = unreadFacts(session);
   if (!facts || facts.open || facts.waits || session.budget?.state === 'halted') return false;
-  if (facts.ended && (!session.seenAt || !(Date.parse(facts.ended.at) <= Date.parse(session.seenAt)))) return false;
+  if (facts.ended && (!session.seenAt || !notAfter(facts.ended.at, session.seenAt))) return false;
   return !session.compactions?.some(item => item.kind === 'summary' && item.status === 'failed' && item.restart?.auto);
 }
 
@@ -309,6 +314,9 @@ export class AttentionCounts {
 
   announce(id: string | undefined, sessions: ReadonlyMap<string, Session>, itemsOf: (session: Session) => AttentionItem[],
     temporary: (id: string) => boolean, extra: number, send: (counts: BadgeCounts) => void): void {
+    const added = id && !this.rebuild && !this.rows.has(id) && sessions.size === this.rows.size + 1 ? sessions.get(id) : undefined;
+    // A new conversation adds one row. Counting all the others again would grow with the number of conversations.
+    if (added && !added.scheduled) this.rows.set(added.id, { count: 0, remoteCount: 0, tempCount: 0, scheduled: false });
     if (id) this.mark(id);
     if (!id || !this.rows.has(id) || sessions.size !== this.rows.size) this.rebuild = true;
     for (const key of this.dirty) {
