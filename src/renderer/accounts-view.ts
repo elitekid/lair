@@ -883,7 +883,7 @@ export function renderAccountDetail(): void {
     policy.innerHTML = (v2 ? `<div class="eng-policy-grid">${box(t('engines.acct2.policy.deleteTitle'), [t('engines.acct2.policy.deleteBody'), t('engines.acct2.intro')])}`
         + `${box(t('engines.acct2.policy.protectTitle'), [t('engines.acct2.defaultScope'), t('engines.acct2.policy.protectBody')])}</div>` : '')
       + (cliShown ? cliGuide(engine, info) : '')
-      + (engineTexts(engine) ? collapse('folders', t('engines.acct.details.folders'), engineTexts(engine)!.note) : '')
+      + (engineTexts(engine) && !splitUnsupported ? collapse('folders', t('engines.acct.details.folders'), engineTexts(engine)!.note) : '')
       + (engine === 'agy' ? '' : collapse('links', t('engines.acct.details.links'), t('engines.acct.linkNote')));
     policy.querySelectorAll<HTMLDetailsElement>('details[data-collapse]').forEach(item => { if (opened.has(item.dataset.collapse)) item.open = true; });
   }
