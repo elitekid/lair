@@ -1355,6 +1355,7 @@ export class SessionService {
       accountRef: account => this.accountRef(account),
       accounts: engine => this.accounts(engine),
       accountUsers: id => this.accountUsers(id),
+      accountTrashed: id => this.trash.accountUsers(id),
       accountBusy: id => this.accountBusy(id),
       engineLoginBlocked: (engine, accountRef, subject) => this.engineLoginBlocked(engine, accountRef, subject),
       engineLoginBusy: engine => this.engineLoginBusy(engine),

@@ -62,6 +62,8 @@ export interface AccountAuthDeps {
   accounts(engine?: EngineId): EngineAccount[];
   /** Count conversations selecting this account via accountUsers. */
   accountUsers(id: string): number;
+  /** The same count for conversations in the trash. Taking one back needs the engine records in the account folder. */
+  accountTrashed(id: string): number;
   /** Check active requests, compaction, summaries and delegation via accountBusy. */
   accountBusy(id: string): boolean;
   /** Reason for blocking a removed or changing engine login (engineLoginBlocked). */
@@ -594,6 +596,8 @@ export function createAccountAuth(deps: AccountAuthDeps) {
       assertAccountDeleteContinues(id, deleteToken);
       const users = deps.accountUsers(id);
       if (users) throw new WireError(wire('wireEngine.account.deleteInUse', { count: users }), `이 계정을 고른 대화가 ${users}개 있어. 그 대화의 계정을 먼저 바꿔 줘.`);
+      const trashed = deps.accountTrashed(id);
+      if (trashed) throw new WireError(wire('wireEngine.account.deleteInTrash', { count: trashed }));
       if (deps.accountBusy(id)) throw new WireError(wire('wireWork.account.busyThis'), '이 계정으로 도는 작업이 있어. 끝난 뒤 다시 해 줘.');
       if (account.engine === 'codex' && isHostCodexHome(accountHome(deps.directory, account.engine, id))) {
         throw new WireError(wire('wireEngine.account.deleteHostCodex'), '기본 Codex 계정 폴더는 지우지 않아.');

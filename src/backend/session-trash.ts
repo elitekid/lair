@@ -64,6 +64,12 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     protectedSessions,
     /** Checkpoints of branches, including what was noted before the rows of a conversation went into a pack. */
     branchCheckpoints: (): string[] => [...branchCheckpoints(branches), ...store.trash.packed().flatMap(row => row.tables?.checkpoints ?? [])],
+    /** Conversations in the trash that use this account. */
+    accountUsers(id: string): number {
+      let count = 0;
+      for (const session of trash.sessions.values()) if (session.account === id) count++;
+      return count;
+    },
     protectedIds: (): Set<string> => new Set([...sessions.keys(), ...trash.sessions.keys()]),
     has: (sessionId: string): boolean => trash.sessions.has(sessionId) || trash.sessions.has(sessionId.toLowerCase()),
     move(session: Session): void {
