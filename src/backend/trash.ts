@@ -2,6 +2,7 @@
 // No original is deleted before the commit that replaces it outlasts a power loss.
 import { rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Delegation, Session } from '../shared/contracts';
 import type { TrashItem } from '../shared/requests/trash';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -18,8 +19,10 @@ const PACK_LEVEL = 6;
 const DAY_MS = 24 * 60 * 60_000;
 /** Days nothing expires after a backup was restored: the shortest keep time. */
 const RESTORED_DAYS = 7;
-/** Pages given back per pass, so one large conversation does not hold the database. */
+/** Pages (64 KiB) given back per pass, in small steps with a pause between them so the app keeps answering. */
 const VACUUM_PAGES = 2000;
+const VACUUM_STEP = 32;
+const VACUUM_PAUSE_MS = 50;
 
 export interface TrashDeps {
   directory: string;
@@ -59,6 +62,19 @@ export function createTrash(deps: TrashDeps) {
     return run;
   }
   const rowOf = (id: string): TrashRow | undefined => store.rows().find(row => row.sessionId === id);
+  /** Wait until nothing is queued, including work queued meanwhile. */
+  async function settled(): Promise<void> {
+    for (let last: Promise<unknown> | undefined; last !== queue;) { last = queue; await last; }
+  }
+  async function giveBackPages(): Promise<void> {
+    let before = Infinity;
+    for (let given = 0; given < VACUUM_PAGES && idle(); given += VACUUM_STEP) {
+      const free = store.vacuumPages(VACUUM_STEP);
+      if (!free || free >= before) return;
+      before = free;
+      await sleep(VACUUM_PAUSE_MS);
+    }
+  }
   const refuseBusy = (): void => { if (!idle()) throw new WireError(wire('wireWork.trash.busy')); };
 
   /** Pack one conversation. Every step before the commit leaves the originals untouched. */
@@ -170,7 +186,7 @@ export function createTrash(deps: TrashDeps) {
       await files.removeAttachments(directory, session.id);
       await deps.purged(session);
     }
-    store.vacuumPages(VACUUM_PAGES);
+    await giveBackPages();
   }
 
   /** Once per start: finish interrupted work and delete leftovers. */
@@ -204,7 +220,7 @@ export function createTrash(deps: TrashDeps) {
         if (!abort.signal.aborted) { skipped.add(next.sessionId); logLine('backend', `trash: conversation left unpacked: ${error}`); }
       } finally { packing = undefined; }
     }
-    if (idle()) store.vacuumPages(VACUUM_PAGES);
+    await giveBackPages();
   }
 
   return {
@@ -238,14 +254,14 @@ export function createTrash(deps: TrashDeps) {
     async pause(): Promise<() => void> {
       holds++;
       packing?.abort.abort();
-      await queue;
+      await settled();
       let released = false;
       return () => { if (!released) { released = true; holds--; } };
     },
     async stop(): Promise<void> {
       stopped = true;
       packing?.abort.abort();
-      await queue;
+      await settled();
     },
     /** Closing was refused, so work goes on. */
     resume(): void { stopped = false; },
