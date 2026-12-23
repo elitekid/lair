@@ -205,6 +205,7 @@ import { afterTurnProjectRelocation } from './project-relocate/deferred';
 import { isViewRequestKind } from './app-action-view-request';
 import type { AppActionBridgeMessage } from '../shared/app-action-wire';
 import { originLabel } from './engine-names';
+import { limitTurnActivity } from './activity-limit';
 import { addStallNotice, upsertTurnActivity } from './turn-notices';
 import { createStalledCommands } from './stalled-commands';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
@@ -9037,6 +9038,7 @@ export class SessionService {
     if (this.settings.commonMemoryAutoSave && turn.status === 'completed' && turn.memoryCandidates?.length) turn.memoryAuto = true;
     try { this.archiveDelegationTexts(session, runningTurnIdSet(this.active.values(), turn.id)); } catch { /* Keep text in the header if archival fails. finish below writes the resulting header. */ }
     this.budget.turnRunEnded(turn); // End the run interval before persistence to include elapsed time. turnEnded evaluates closure below.
+    limitTurnActivity(turn);
     const resultToSave = resultCopy(value => this.store.copyForSave(value), session, turn);
     const receipts = turn.status === 'completed' ? this.finishReceiptRefs(session.id, turn.id) : undefined;
     try {

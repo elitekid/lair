@@ -139,6 +139,8 @@ export interface AttachmentScene {
 export const ACTIVITY_READ_PATHS_MAX = 20;
 export const RESULT_PRIORITY_KINDS: readonly string[] = ['image', 'doc'];
 export const ACTIVITY_DETAIL_LIMITS = { chars: 4000, items: 30, itemRaw: 500 } as const;
+/** 200 entries of 2,000 characters can reach 400,000. Ordinary requests stay far below 200,000. */
+export const TURN_ACTIVITY_DETAIL_LIMIT = 200_000;
 /**
  * One engine-reported action during a request.
  * note describes progress, reasoning summarizes reasoning, plan lists steps, command runs a command and file-change records edits.
