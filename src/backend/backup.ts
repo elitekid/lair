@@ -71,7 +71,7 @@ async function finishedAutoFolder(folder: string): Promise<boolean> {
 
 export async function matchingBackupFile(root: string, path: string, sha256: string, job?: BackupJob) {
   const parts = path.split('/');
-  if (!/^(attachments|packs)\//.test(path) || parts.some(part => !part || part.startsWith('.') || /[\\:\0]/.test(part))) return null;
+  if (!/^(attachments|packs|project-sources)\//.test(path) || parts.some(part => !part || part.startsWith('.') || /[\\:\0]/.test(part))) return null;
   let file = root;
   for (const part of parts.slice(0, -1)) {
     file = join(file, part);
@@ -81,7 +81,8 @@ export async function matchingBackupFile(root: string, path: string, sha256: str
   const info = await lstat(file);
   if (!info.isFile() || await realpath(file) !== file) return null;
   const digest = await copyFile(file, undefined, job);
-  return digest.sha256 === sha256 ? { file, info, digest } : null;
+  // Project sources that were never read have no recorded hash. Any copy may be the only one.
+  return digest.sha256 === sha256 || (!sha256 && path.startsWith('project-sources/')) ? { file, info, digest } : null;
 }
 
 async function reuseFile(reuse: Reuse, path: string, source: string, target: string, job?: BackupJob) {
@@ -477,6 +478,11 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   }
   const manifest = {
     packs, absent,
+  const lostSources = new Set(missingSources);
+  for (const item of copy.projectCopies) {
+    const path = `project-sources/${item.projectId}/${item.id}/${item.name}`;
+    if (lostSources.has(path)) absent.push({ path, sha256: item.sha256 ?? '' });
+  }
     format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
     ...(updateJob ? { updateJob } : {}),
     database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
