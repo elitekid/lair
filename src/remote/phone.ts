@@ -992,7 +992,7 @@ export function createPhone(host: PhoneHost) {
     },
     'session.delete': async ctx => {
       await request(ctx, 'delete-session', { sessionId: ctx.args.sessionId });
-      host.notice(`${ctx.device.name}에서 대화를 지웠어. 12초 안에는 되돌릴 수 있어.`);
+      host.notice(`${ctx.device.name}에서 대화를 휴지통으로 옮겼어.`);
       return { undoUntil: new Date(Date.now() + 12_000).toISOString() };
     },
     'session.undoDelete': async ctx => none(request(ctx, 'undo-delete-session', { sessionId: ctx.args.sessionId })),
