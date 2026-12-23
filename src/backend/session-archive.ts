@@ -267,10 +267,14 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     if (!place) return undefined;
     let files = packedCopies.get(place);
     if (!files) {
-      files = new Map((packing.rowOf(sessionId)?.tables?.files ?? []).map(file => [file.path, file.sha256]));
-      packedCopies.set(place, files);
+      // One read for all of them: a list of files asks for every archived conversation in turn.
+      for (const row of store.trash.packed()) {
+        const at = store.trash.archived(row.sessionId);
+        if (at) packedCopies.set(at, new Map((row.tables?.files ?? []).map(file => [file.path, file.sha256])));
+      }
+      files = packedCopies.get(place);
     }
-    const sha = files.get(`${attachmentId}/${name}`);
+    const sha = files?.get(`${attachmentId}/${name}`);
     return sha && join(packRoot(store.directory, place.root).path, fileLocation(sha));
   }
 
