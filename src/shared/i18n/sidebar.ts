@@ -12,6 +12,7 @@ const ko = defineKo({
   'sidebar.search.where.delegation': '위임',
   'sidebar.search.where.tool': '도구 결과',
   'sidebar.search.titleMatch': '제목 일치',
+  'sidebar.search.unreadMatch': '본문 일치 · 보관 파일을 읽을 수 없음',
   // Conversation folder project organizer (chat-folder-projects.ts)
   'sidebar.folderProjects.aria': '대화 폴더 프로젝트 정리',
   'sidebar.folderProjects.title': '프로젝트 목록에서 빼시겠습니까?',
@@ -573,6 +574,7 @@ const en = defineEn(ko, {
   'sidebar.search.where.delegation': 'Delegation',
   'sidebar.search.where.tool': 'Tool result',
   'sidebar.search.titleMatch': 'Title match',
+  'sidebar.search.unreadMatch': 'Text match · archive file can’t be read',
   'sidebar.folderProjects.aria': 'Clean up chat folder projects',
   'sidebar.folderProjects.title': 'Remove from the project list?',
   'sidebar.folderProjects.intro': "The projects below share a path with a chat folder, so they may not need their own entry in the project list. Removing them keeps your folders, files, and chats, and chats stay open. You may have added some yourself, so review the list and uncheck any you want to keep.",

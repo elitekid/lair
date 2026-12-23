@@ -6,6 +6,7 @@ import { wire, WireError } from '../../shared/i18n/wire';
 import type { FindDetailResult, FindItem } from '../../shared/session-search';
 import type { Delegation, FindResult, SearchHit, SearchResult, SearchSession, SearchWhere, Session, Turn } from '../../shared/contracts';
 import { redactProviderKeys } from '../provider-accounts';
+import { turnsMissing } from '../turn-facts';
 import { clipChars } from './ai-result';
 
 /** Truncate delegation and child names so each AI result fits the response budget. */
@@ -129,8 +130,8 @@ export interface SearchDeps {
   sessionList(): Iterable<Session>;
   /** Look up a session by ID via sessions.get. */
   session(id: string): Session | undefined;
-  /** Narrow a search to the sessions that can contain the text. Undefined when every session has to be read. */
-  mayContain(text: string): ((session: Session) => boolean) | undefined;
+  /** Narrow a search to the sessions that can contain the text: 'indexed' ones hold it, 'unknown' ones have to be read. Undefined when every session has to be read. */
+  mayContain(text: string): ((session: Session) => 'indexed' | 'unknown' | false) | undefined;
   /** Whether the original of a copied request remains (copyKept). */
   copyKept(turn: Turn): boolean;
   /** Whether the session is temporary (store.isTemporary). */
@@ -270,7 +271,10 @@ export function createSearchRequests(deps: SearchDeps) {
       const skipping = skipped < skip;
       if (skipping && titleMatch) { skipped++; continue; }
       // Leave the requests of sessions without the text in the database.
-      const turns = mayContain && !mayContain(session) ? [] : session.turns;
+      const indexed = mayContain ? mayContain(session) : 'unknown';
+      const turns = indexed ? session.turns : [];
+      // The pack of an archived conversation is out of reach. The index still knows that it holds the words, not where.
+      const unreadMatch = indexed === 'indexed' && turnsMissing(session);
       const delegations = delegationsByTurn(session);
       const archivedTasks = onceTasks(() => deps.archivedTasks(session.id));
       // Search newest requests first and follow display order within each request.
@@ -297,7 +301,7 @@ export function createSearchRequests(deps: SearchDeps) {
           hits.push({ turnId: turn.id, target, where, snippet: snippet(shown, at), at: turn.createdAt });
         }
       }
-      if (count || titleMatch) {
+      if (count || titleMatch || unreadMatch) {
         if (skipped < skip) skipped++;
         else if (results.length >= 50) { truncated = true; break; }
         else results.push({ sessionId: session.id, title: hide ? redactProviderKeys(session.title) : session.title, engine: session.engine ?? 'codex', updatedAt: session.updatedAt, titleMatch, hits,

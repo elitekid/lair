@@ -187,13 +187,13 @@ export function createContentIndex(deps: ContentIndexDeps) {
     };
   }
 
-  /** Whether a conversation can contain the words. Undefined when the index cannot tell for any of them. */
-  function mayContain(text: string): ((session: Session) => boolean) | undefined {
+  /** Whether a conversation can contain the words: 'indexed' when the index found them, 'unknown' when it does not cover the conversation. Undefined when it cannot tell for any of them. */
+  function mayContain(text: string): ((session: Session) => 'indexed' | 'unknown' | false) | undefined {
     const words = lookup(text);
     const now = words && view();
     if (!now) return undefined;
     const found = new Set(store!.match(words.expression, words.range));
-    return session => !now.covers(session) || found.has(session.id);
+    return session => !now.covers(session) ? 'unknown' : found.has(session.id) && 'indexed';
   }
 
   /** Errors in the index never fail a request: drop it and read directly. */

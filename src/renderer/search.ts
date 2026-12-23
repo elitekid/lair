@@ -67,7 +67,7 @@ function marked(snippet: string, query: string): DocumentFragment {
 /** Match rows below the conversation. Click to navigate to the message via open. */
 export function hitsBlock(item: SearchSession, query: string, open: (turnId: string, target: string) => void): HTMLElement {
   const block = node('div', 'search-hits');
-  if (!item.hits.length) { block.append(node('div', 'search-hit-title', sidebarText('sidebar.search.titleMatch'))); return block; }
+  if (!item.hits.length) { block.append(node('div', 'search-hit-title', sidebarText(item.titleMatch ? 'sidebar.search.titleMatch' : 'sidebar.search.unreadMatch'))); return block; }
   for (const hit of item.hits) {
     const button = node('button', 'search-hit');
     button.type = 'button';
