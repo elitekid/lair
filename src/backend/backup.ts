@@ -16,6 +16,11 @@ import { fileLocation } from './trash-files';
 import { within } from './workspace';
 
 const CHUNK = 256 * 1024;
+/**
+ * On macOS Node syncs with F_FULLFSYNC, which empties the drive cache and costs about 4 ms per file. Write each copy through to the drive instead.
+ * The folder sync after the files, and the manifest sync before it is published, then empty that cache once for all of them.
+ */
+const WRITE_THROUGH = process.platform === 'darwin' ? constants.O_SYNC : 0;
 /** project-sources contains project material copies. Exclude the rebuildable documents store. */
 /** boards holds capture board card images. copyTree skips missing folders. */
 export const COPIED_FOLDERS = ['attachments', 'packs', 'outcomes', 'project-sources', 'boards'];
@@ -223,7 +228,7 @@ async function copyFile(source: string, target: string | undefined, job?: Backup
   try {
     const info = await input.stat();
     if (!info.isFile()) throw new WireError(wire('wireRecords.backup.notRegular', { source }));
-    const output = target ? await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600) : undefined;
+    const output = target ? await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0) | WRITE_THROUGH, 0o600) : undefined;
     const hash = createHash('sha256');
     const buffer = Buffer.allocUnsafe(CHUNK);
     let position = 0;
@@ -242,7 +247,7 @@ async function copyFile(source: string, target: string | undefined, job?: Backup
         }
         position += bytesRead;
       }
-      await output?.sync();
+      if (!WRITE_THROUGH) await output?.sync();
     } finally { await output?.close(); }
     if (position !== info.size) throw new WireError(wire('wireRecords.backup.sizeChanged', { source }));
     return { size: position, sha256: hash.digest('hex') };
