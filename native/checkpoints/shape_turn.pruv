@@ -396,20 +396,11 @@ fn t_pair_seen(ds: [u8], dt: [i64], st: Shape, a: i64, d: i64) -> bool {
   }
   return false;
 }
-// At startup (st.boot), search st.prior for earlier raw turn IDs separated by commas. UUIDs cannot contain commas.
+// At startup (st.boot), st.prior holds the raw IDs of earlier turns.
 fn t_prior(ds: [u8], dt: [i64], st: Shape, turn: i64) -> bool {
   if turn < 0 || turn >= len(dt)/6 { return false; }
-  let want: ref [u8] = sh_raw(ds,dt,turn);
-  let ps: ref str = st.prior;
-  let p: ref [u8] = str_bytes(ps);
-  let mut from: i64 = 0;
-  for i in 0..len(p)+1 invariant 0 <= from && from <= i {
-    if i == len(p) || p[i] == 44 {
-      if i > from && sh_eq(subview(p,from,i),want) { return true; }
-      from = i+1;
-    }
-  }
-  return false;
+  let Some(want) = str_from_utf8_view(sh_raw(ds,dt,turn)) else { return false; };
+  return set_contains::<String>(st.prior,want);
 }
 // readOutcome omits earlier.
 fn t_earlier(ds: [u8], dt: [i64], st: Shape, turn: i64) -> bool {

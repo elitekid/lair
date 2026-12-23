@@ -15,7 +15,7 @@ fn sp_source_fields(raw: str) -> String ! alloc {
     crate::parse::Checked::Rejected(position,reason) => { return string_new(); }
     crate::parse::Checked::Tape(dt) => {
       let marks: [i64] = alloc(len(dt)/6,0);
-      let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+      let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: set_new::<String>() };
       t_pairs(ds,dt,0,"missing","missingI18n",inout st);
       t_pairs(ds,dt,0,"notes","notesI18n",inout st);
       t_cost(ds,dt,0,"mtimeMs",inout st);

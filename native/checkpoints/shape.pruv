@@ -4,8 +4,10 @@
 
 pub struct RuleBook { text: str, tape: [i64], bad: String, keys: [i64] }
 pub struct ShapeRule { code: i64, text: String, note: String }
-// During boot, validate the turn body directly. prior holds earlier request IDs as comma-separated raw JSON strings.
-struct Shape { mark: [i64], edits: Vec<String>, spot: Vec<i64>, adds: Vec<String>, note: String, boot: bool, prior: String }
+// During boot, validate the turn body directly. prior holds the raw JSON strings of earlier request IDs.
+struct Shape { mark: [i64], edits: Vec<String>, spot: Vec<i64>, adds: Vec<String>, note: String, boot: bool, prior: HashSet<String> }
+// Raw IDs of the turns read so far.
+struct ShSeen { ids: HashSet<String> }
 struct ShText { units: i64, at: i64, blank: bool }
 
 trusted rust fn text_nfc_same(text: str) -> bool ensures true = "::pruv_text::nfc_same";
@@ -1005,7 +1007,7 @@ pub fn rb_read(inout book: RuleBook, kind: str, value: str) -> ShapeRule ! alloc
 pub fn rb_tape(book: RuleBook, r: i64, ds: [u8], dt: [i64]) -> ShapeRule ! alloc {
   let rs: ref [u8] = str_bytes(book.text);
   let marks: [i64] = alloc(len(dt)/6,0);
-  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: set_new::<String>() };
   if !sh_eval(rs,book.tape,book.keys,r,ds,dt,0,inout st,600) { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
   let m: i64 = sh_got(st,0);
   if m == 0 { return ShapeRule { code: 0, text: string_new(), note: string_from(st.note) }; }
@@ -1013,13 +1015,17 @@ pub fn rb_tape(book: RuleBook, r: i64, ds: [u8], dt: [i64]) -> ShapeRule ! alloc
   return ShapeRule { code: 1, text: sh_emit(ds,dt,st,0,string_with_capacity(len(ds)),200), note: string_from(st.note) };
 }
 
-// Like rb_tape, validate a top-level turn body at startup. earlier holds comma-separated raw IDs of preceding turns.
+// Like rb_tape, validate a top-level turn body at startup. earlier holds the raw IDs of preceding turns.
+// The set moves into the state and back, so a long conversation does not copy it for every turn.
 // Reuse the parsed tape to avoid wrapping the body in {"earlier":[..],"turn":body} and scanning again.
-fn rb_tape_boot(book: RuleBook, r: i64, ds: [u8], dt: [i64], earlier: str) -> ShapeRule ! alloc {
+fn rb_tape_boot(book: RuleBook, r: i64, ds: [u8], dt: [i64], inout earlier: ShSeen) -> ShapeRule ! alloc {
   let rs: ref [u8] = str_bytes(book.text);
   let marks: [i64] = alloc(len(dt)/6,0);
-  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: true, prior: string_from(earlier) };
-  if !sh_eval(rs,book.tape,book.keys,r,ds,dt,0,inout st,600) { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
+  let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: true, prior: replace(inout earlier.ids,set_new::<String>()) };
+  let passed: bool = sh_eval(rs,book.tape,book.keys,r,ds,dt,0,inout st,600);
+  let seen: HashSet<String> = replace(inout st.prior,set_new::<String>());
+  earlier.ids = move seen;
+  if !passed { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }
   let m: i64 = sh_got(st,0);
   if m == 0 { return ShapeRule { code: 0, text: string_new(), note: string_from(st.note) }; }
   if m == 1 { return ShapeRule { code: 2, text: string_new(), note: string_from(st.note) }; }

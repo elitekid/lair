@@ -207,14 +207,14 @@ fn sl_calm(s: [u8], t: [i64]) -> bool {
 
 // Apply rules in one pass over the body. If top-level evidence references earlier requests, check their ids on the same tape.
 // Set calm only when startup needs no action on this request. Clear it for active work, pending approval, instructions being sent or any uncertainty.
-fn sl_check(book: RuleBook, rturn: i64, raw: [u8], earlier: str, inout calm: bool) -> ShapeRule ! alloc {
+fn sl_check(book: RuleBook, rturn: i64, raw: [u8], inout earlier: ShSeen, inout calm: bool) -> ShapeRule ! alloc {
   if rturn < 0 || len(raw) > 33554432 { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
   match crate::parse::parse_json(raw) {
     crate::json::JsonParse::Failed(error) => { return ShapeRule { code: 3, text: string_new(), note: string_new() }; }
     crate::json::JsonParse::Parsed(doc) => {
       if calm { calm = sl_calm(raw,doc.tape); }
       if !rb_has_key(raw,doc.tape,"evidence") { return rb_tape(book,rturn,raw,doc.tape); }
-      return rb_tape_boot(book,rturn,raw,doc.tape,earlier);
+      return rb_tape_boot(book,rturn,raw,doc.tape,inout earlier);
     }
   }
 }
@@ -289,7 +289,7 @@ fn sl_boot_rows(book: RuleBook, db: SqConn, sql: str, a: str, whole: str, retain
   let mut ends: Vec<i64> = vec_new::<i64>();
   let mut rows: SqRows = sq_query(inout q);
   let mut total: i64 = retained;
-  let mut earlier: String = string_new();
+  let mut earlier: ShSeen = ShSeen { ids: set_new::<String>() };
   let mut changed: bool = false;
   let mut calm: bool = true;
   let mut err: i64 = 0;
@@ -318,10 +318,9 @@ fn sl_boot_rows(book: RuleBook, db: SqConn, sql: str, a: str, whole: str, retain
     ok = sl_put(inout data,inout used,str_bytes(head));
     let body: ref [u8] = if plain && preview { subview(short,0,len(short)) } else { subview(stored,0,len(stored)) };
     if ok { ok = sl_end(inout ends,used); }
-    let mut checked: ShapeRule = sl_check(book,rturn,body,earlier,inout calm);
+    let mut checked: ShapeRule = sl_check(book,rturn,body,inout earlier,inout calm);
     if checked.code >= 2 { sq_release(move row); if plain { err = -2; } else { err = -1; } break; }
-    if len(earlier) > 0 { earlier = sn_add(move earlier,","); }
-    earlier = sn_add(move earlier,checked.note);
+    if len(checked.note) > 0 && len(earlier.ids) < 2147483647 { let added: bool = set_insert::<String>(inout earlier.ids,string_from(checked.note)); }
     let mut original: bool = false;
     if checked.code == 1 {
       let fixed: ref str = checked.text;

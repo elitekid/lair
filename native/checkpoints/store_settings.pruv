@@ -522,7 +522,7 @@ fn sg_local_reason(book: RuleBook, kind: str, raw: str) -> i64 ! alloc {
         let parts: String = text_url(string_into_str(sh_string_of(sh_in(ds,dt,url))));
         if len(parts) == 0 { return 24; }
         let marks: [i64] = alloc(0,0);
-        let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: string_new() };
+        let mut st: Shape = Shape { mark: move marks, edits: vec_new::<String>(), spot: vec_new::<i64>(), adds: vec_new::<String>(), note: string_new(), boot: false, prior: set_new::<String>() };
         let ok: bool = ss_url(ds,dt,j,url,0,0,inout st);
         if !ok { return 25; }
         j = sh_next(dt,j);
