@@ -531,7 +531,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     // Count the archive DB copy as one file. Its separate manifest field excludes it from files.
     files: files.length + (archive.entry ? 1 : 0), bytes: files.reduce((sum, file) => sum + file.size, 0) + (archive.entry?.size ?? 0),
     attachmentCopies: copy.copies.length, attachmentsMissing: missing.length, excluded, excludedI18n,
-    ...(external.length ? { external: { count: external.length, bytes: external.reduce((sum, file) => sum + file.bytes, 0) } } : {}),
+    ...(external.length ? { external: { count: rows.length - packed.length, bytes: external.reduce((sum, file) => sum + file.bytes, 0) } } : {}),
   };
 }
 
