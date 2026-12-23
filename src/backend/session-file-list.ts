@@ -8,7 +8,7 @@ import { copyKey } from './inputs/session-files';
 import { checkSessionFileItems, placeFileItems } from './session-file-checks';
 import { turnFileItems, waitingFileItems } from './session-file-items';
 import type { FileQuery } from './store-native-index';
-import { turnsMissing, turnsOnce, unreadFacts, type TurnFacts } from './turn-facts';
+import { hasTurn, turnsMissing, turnsOnce, unreadFacts, type TurnFacts } from './turn-facts';
 
 interface KeptFiles { files: Attachment[] }
 interface LooseCopy { sessionId: string; attachmentId: string; name: string; path: string; size: number; modifiedAt: string }
@@ -18,7 +18,7 @@ interface SessionFilesDeps {
   /** Attachment copies retained from deleted conversations. */
   kept: ReadonlyMap<string, KeptFiles>;
   index: ContentIndex;
-  copyKept(turn: Turn): boolean;
+  copyKept(turn: Pick<Turn, 'copiedFrom'>): boolean;
   /** Counts file edits of a running request. */
   eventSeq(sessionId: string): number;
   preparing: ReadonlySet<string>;
@@ -51,7 +51,7 @@ function matchesFilter(item: SessionFileItem, filter: SessionFileFilter): boolea
 const READ_MS = 20;
 
 /** What the list needs from the turns of one conversation. */
-interface TurnFiles { items: SessionFileItem[]; states: string[] }
+interface TurnFiles { files: Array<Pick<Turn, 'copiedFrom'> & { items: SessionFileItem[] }>; states: string[] }
 
 /** Session attachments and results for the all-files view. Conversations the index covers are never read from the database. */
 export function createSessionFiles(deps: SessionFilesDeps) {
@@ -59,10 +59,10 @@ export function createSessionFiles(deps: SessionFilesDeps) {
 
   const statesOf = (turns: readonly Turn[]) => turns.map(turn => `${turn.id}:${turn.status}:${turn.completedAt ?? ''}`);
 
-  /** For all conversations. Skips copied requests whose originals remain to prevent duplicate files. */
   function turnFilesOf(session: Session): TurnFiles {
     const turns = turnsOnce(session);
-    return { items: turns.flatMap((turn, at) => deps.copyKept(turn) ? [] : turnFileItems(session, turn, at)), states: statesOf(turns) };
+    const files = turns.map((turn, at) => ({ copiedFrom: turn.copiedFrom, items: turnFileItems(session, turn, at) })).filter(({ items }) => items.length > 0);
+    return { files, states: statesOf(turns) };
   }
 
   /** Read the unread conversations the index does not cover in short steps. Stored totals are replaced whenever turns are read or saved, so they tell whether an entry still holds. */
@@ -171,7 +171,7 @@ export function createSessionFiles(deps: SessionFilesDeps) {
       const hidden = view.origins().filter(({ origin, kept }) => {
         const at = origin.indexOf('/');
         const source = deps.sessions.get(origin.slice(0, at));
-        return source && (view.covers(source) ? kept : source.turns.some(turn => turn.id === origin.slice(at + 1)));
+        return source && (view.covers(source) ? kept : hasTurn(source, origin.slice(at + 1)));
       }).map(({ origin }) => origin);
       const query: FileQuery = { skip, hidden, source: filter.source, kind: filter.kind, words: normalizeQuery(filter.query) };
       return { covers: view.covers, revision: view.revision, stamp: JSON.stringify([view.revision, skip, hidden]), ...view.fileCount(query),
@@ -228,9 +228,10 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     const own = sessions.flatMap(session => {
       if (indexed?.covers(session)) return waitingFileItems(session);
       const facts = unreadFacts(session);
-      const { items, states } = (facts && ahead.get(facts)) ?? turnFilesOf(session);
+      const { files, states } = (facts && ahead.get(facts)) ?? turnFilesOf(session);
       direct.push({ id: session.id, states });
-      return items.concat(waitingFileItems(session));
+      // Skip copied requests whose originals remain to prevent duplicate files. An original can go or return while conversations are read ahead.
+      return files.flatMap(turn => deps.copyKept(turn) ? [] : turn.items).concat(waitingFileItems(session));
     });
     const stamp = stampOf(own, direct, indexed?.stamp);
     const listed = own.length + (indexed?.listed ?? 0);

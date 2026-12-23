@@ -71,6 +71,22 @@ export function turnsOnce(session: Session): readonly Turn[] {
   finally { entry.forget(); }
 }
 
+/** Turn ids of unread conversations. Stored totals are replaced whenever the turns are read or saved, so an entry never outlives its turns. */
+const unreadIds = new WeakMap<TurnFacts, Set<string>>();
+
+/** Whether the conversation holds this turn. Unread ones stay unread. */
+export function hasTurn(session: Session, id: string): boolean {
+  const facts = unreadFacts(session);
+  if (!facts) return session.turns.some(turn => turn.id === id);
+  let ids = unreadIds.get(facts);
+  if (!ids) {
+    ids = new Set(turnsOnce(session).map(turn => turn.id));
+    // Empty when the pack could not be read, which may work next time.
+    if (ids.size) unreadIds.set(facts, ids);
+  }
+  return ids.has(id);
+}
+
 /** Whether the conversation has turns that cannot be read now, because its pack is missing or damaged. */
 export function turnsMissing(session: Session): boolean {
   return session.turns.length === 0 && (unreadFacts(session)?.count ?? 0) > 0;

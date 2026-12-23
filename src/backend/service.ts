@@ -37,7 +37,7 @@ import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFi
 import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
 import { createTurnRelease } from './turn-release';
-import { copySession, hasOpenTurn, hasUnknownTurn, turnsMissing, unreadFacts } from './turn-facts';
+import { hasTurn, copySession, hasOpenTurn, hasUnknownTurn, turnsMissing, unreadFacts } from './turn-facts';
 import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
@@ -9206,9 +9206,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   }
 
   /** Hide copied requests from global search and file listings while originals remain. Show copies after original session deletion. */
-  private copyKept(turn: Turn): boolean {
-    const from = turn.copiedFrom;
-    return Boolean(from && this.sessions.get(from.sessionId)?.turns.some(item => item.id === from.turnId));
+  private copyKept({ copiedFrom: from }: Pick<Turn, 'copiedFrom'>): boolean {
+    const source = from && this.sessions.get(from.sessionId);
+    return Boolean(source && hasTurn(source, from.turnId));
   }
 
   /** User acknowledged an unknown outcome. Unlock the session without changing status. */
