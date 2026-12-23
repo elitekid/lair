@@ -915,7 +915,7 @@ export function createPhone(host: PhoneHost) {
       let open: RemoteOpen;
       for (let attempt = 0; ; attempt++) {
         const generation = host.events.baseGeneration(sessionId);
-        open = await readCtx<RemoteOpen>(ctx, { kind: 'remote-open', sessionId, turnLimit: Number(ctx.args.turns ?? 10), ...(ctx.recordScope ? { recordScope: 'view' } : {}) });
+        open = await readCtx<RemoteOpen>(ctx, { kind: 'remote-open', sessionId, turnLimit: Number(ctx.args.turns ?? 10), showsTurns: true, ...(ctx.recordScope ? { recordScope: 'view' } : {}) });
         if (host.events.baseGeneration(sessionId) === generation || attempt >= 2) break;
       }
       if (!open.state.session || !open.row) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');

@@ -148,6 +148,8 @@ interface BackendRequestEnvelope {
     thumb?: unknown;
     /** Main-process AI app action flag and continuation fields. Return pages or summaries for forAi history requests. */
     forAi?: unknown;
+    /** Set on remote-open when the answer shows the conversation, not only its head. An archived one that cannot be read is then refused with the reason. */
+    showsTurns?: unknown;
     offset?: unknown;
     part?: unknown;
   };

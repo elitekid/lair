@@ -42,6 +42,7 @@ const PRODUCES: ReadonlySet<string> = new Set([
   'read-handoff', 'read-delivery', 'read-turn', 'read-delegation', 'session-images', 'browser-capture', 'delegation-view', 'source-view',
   'preview-file', 'thumbnail-source', 'file-info', 'import-summary-preview', 'local-handoff-draft',
   'attachment-attach', 'generated-attach', 'save-generated-image', 'save-browser-record',
+  'session-turns', 'find-in-session', 'list-session-files',
 ]);
 /** Sent on every pause while typing, and needs no turn. */
 const NEEDS_NO_TURNS: ReadonlySet<string> = new Set(['save-draft']);
@@ -248,14 +249,16 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
    * Undefined when none is archived. Requests that change something pass `beforeChange` instead.
    */
   function beforeRead(value: unknown): Promise<void> | undefined {
-    const request = (value ?? {}) as { kind?: unknown; sessionId?: unknown; target?: { sessionId?: unknown } | null; action?: { kind?: unknown; sessionId?: unknown } | null };
+    const request = (value ?? {}) as { kind?: unknown; forAi?: unknown; showsTurns?: unknown; sessionId?: unknown; target?: { sessionId?: unknown } | null; action?: { kind?: unknown; sessionId?: unknown } | null };
     const action = request.kind === 'changes' ? request.action : undefined;
     const kind = action?.kind ?? request.kind;
     if (typeof kind !== 'string' || NEEDS_NO_TURNS.has(kind)) return undefined;
     if (Object.hasOwn(REQUEST_POLICY, kind) && REQUEST_POLICY[kind as Kind].access === 'change') return undefined;
     const archived = [request.sessionId, request.target?.sessionId, action?.sessionId].filter((id): id is string => typeof id === 'string' && archive.has(id));
     if (!archived.length) return undefined;
-    return each(archived, PRODUCES.has(kind) ? readable : archive.prepare);
+    // The app's own window shows the problem next to an empty conversation. An AI and a phone have no place for it.
+    const needed = PRODUCES.has(kind) || request.showsTurns === true || (kind === 'session-state' && request.forAi === true);
+    return each(archived, needed ? readable : archive.prepare);
   }
 
   /** Where the copy of an attachment lies while its conversation is archived. Undefined when it is in the usual place. */
