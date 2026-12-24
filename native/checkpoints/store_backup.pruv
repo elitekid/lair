@@ -272,7 +272,7 @@ fn sb_copies(flag: Stop, db: SqConn, digest: str) -> StoreResult ! fs, alloc {
   if projects.code != 0 { return move projects; }
   if projects.value > 0 {
     if cancelled(flag) { return st_failure(9); }
-    sn_step(db,inout out,"WITH RECURSIVE p(pid,id,r,name) AS (SELECT project_id,id,record,replace(record->>'path',char(92),'/') FROM project_sources WHERE record->>'mode'='copy' AND json_type(record,'$.path')='text' UNION ALL SELECT pid,id,r,substr(name,instr(name,'/')+1) FROM p WHERE instr(name,'/')>0) SELECT json_set(?2,'$.projectCopies',json_group_array(json_patch(json_object('projectId',pid,'id',id,'name',name),json_object('size',case when json_type(r,'$.size') in ('integer','real') then r->>'size' end,'sha256',case when json_type(r,'$.sourceVersion')='text' then r->>'sourceVersion' end)) ORDER BY pid,id)) FROM p WHERE instr(name,'/')=0","",2,1);
+    sn_step(db,inout out,"WITH RECURSIVE p(pid,id,r,name) AS (SELECT project_id,id,record,iif(substr(record->>'path',1,1)='/',record->>'path',replace(record->>'path',char(92),'/')) FROM project_sources WHERE record->>'mode'='copy' AND json_type(record,'$.path')='text' UNION ALL SELECT pid,id,r,substr(name,instr(name,'/')+1) FROM p WHERE instr(name,'/')>0) SELECT json_set(?2,'$.projectCopies',json_group_array(json_patch(json_object('projectId',pid,'id',id,'name',name),json_object('size',case when json_type(r,'$.size') in ('integer','real') then r->>'size' end,'sha256',case when json_type(r,'$.sourceVersion')='text' then r->>'sourceVersion' end)) ORDER BY pid,id)) FROM p WHERE instr(name,'/')=0","",2,1);
   }
   return move out;
 }

@@ -60,6 +60,11 @@
         "kind": "improved",
         "ko": "‘이 대화의 지시’와 설정의 AI 지시 화면에서 입력 중인 글을 보여 주던 ‘내가 보낸 메시지’ 칸을 뺐습니다.",
         "en": "Removed the “Your message” section, which showed your unsent draft, from “Instructions for this chat” and the AI instructions settings."
+      },
+      {
+        "kind": "fixed",
+        "ko": "이름에 \\ 가 든 프로젝트 자료가 있으면 macOS·Linux에서 그 백업을 복원할 수 없던 문제를 고쳤습니다.",
+        "en": "Fixed backups that could not be restored on macOS and Linux when a project source had a backslash in its name."
       }
     ]
   },

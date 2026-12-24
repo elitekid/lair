@@ -74,7 +74,7 @@ async function hashFile(path: string): Promise<{ size: number; sha256: string }>
 
 /** Check that manifest file paths fall under attachment or result directories inside the backup. */
 function safeEntry(path: unknown, archive: boolean): path is string {
-  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || path.includes('\\') || isAbsolute(path)) return false;
+  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || (process.platform === 'win32' && path.includes('\\')) || isAbsolute(path)) return false;
   const parts = path.split('/');
   // Under archive/ require a manifest archive field and accept only archive.sqlite and files/<first two SHA characters>/<64-character SHA>.
   if (parts[0] === ARCHIVE_FOLDER) {
