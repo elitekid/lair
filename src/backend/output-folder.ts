@@ -3,7 +3,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { wire, type WireText } from '../shared/i18n/wire';
-import { inside, resolved, tooWideFolder } from './broad-scope';
+import { broadKind, inside, pseudoFilesystemOf, resolved } from './broad-scope';
 import { CHAT_FOLDER_PARENT, LEGACY_CHAT_FOLDER_PARENT } from './chat-folder';
 import { prepareOutputNative } from './checkpoint-native';
 import { pathStateSync, samePath, withinPath } from './path-compare';
@@ -30,17 +30,18 @@ export function outputFolderPath(root: string, sessionId: string, createdAt: str
  * Real location of a session output directory the user moved elsewhere, leaving a link or Windows junction in its place. Undefined if it is not such a link or is refused.
  * Same rule as followOutputLink in reply-paths.ts. Callers pass only this session's own directory at a configured root or one recorded on its turns.
  * Links above it stay refused here, links below it are refused by the usual checks on the real location.
- * Engines write here, so also refuse network, broad and sensitive locations, app data and any folder that contains the link itself.
+ * Engines write here and can replace the directory with a link themselves, so the target must keep the directory's name, which they cannot create outside it.
+ * Also refuse network, pseudo, broad, system and sensitive locations, app data and any folder that contains the link itself.
  */
 function linkedOutputFolder(folder: string, dataDirectory: string): string | undefined {
   try {
     const parent = dirname(folder);
     if (basename(parent) !== OUTPUT_FOLDER_PARENT || !lstatSync(folder).isSymbolicLink() || pathStateSync(parent) !== 'ok') return undefined;
     const real = realpathSync.native(folder);
-    if (/^[\\/]{2}/.test(real) || !statSync(real).isDirectory()) return undefined;
+    if (/^[\\/]{2}/.test(real) || !samePath(basename(real), basename(folder)) || !statSync(real).isDirectory()) return undefined;
     const data = resolved(dataDirectory);
-    if (inside(real, folder) || inside(real, data) || inside(data, real) || tooWideFolder(real)) return undefined;
-    return sensitiveFolderCheck({ dataDir: dataDirectory })(real) ? undefined : real;
+    if (inside(real, folder) || inside(real, data) || inside(data, real) || pseudoFilesystemOf(real)) return undefined;
+    return broadKind(real, dataDirectory, sensitiveFolderCheck({ dataDir: dataDirectory })) ? undefined : real;
   } catch { return undefined; }
 }
 
@@ -200,7 +201,7 @@ export function delegationBase(session: { id: string; createdAt: string; project
 
 /**
  * Pass the most recent recorded output directory as previous to prepareOutputFolder to keep outputs together after settings changes. Return an empty object if absent.
- * Skip directories not named after this session: outputs of a branch's original, and the real location of a moved directory that was also renamed.
+ * Skip directories not named after this session, such as outputs of a branch's original.
  */
 export function previousOutputFolder(session: { id: string; createdAt: string; turns: ReadonlyArray<{ execution?: { outputFolder?: string } }> }): { previous?: string } {
   const name = basename(outputFolderPath('', session.id, session.createdAt));
