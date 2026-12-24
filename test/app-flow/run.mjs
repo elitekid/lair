@@ -157,7 +157,7 @@ function launch(args) {
 /** Allow 60 seconds each for --lair-quit to exit with code 0 and the original child to exit. */
 async function quitApp(flow, label) {
   const app = current;
-  const quit = launch([repoRoot, `--data-dir=${data}`, `--work-root=${work}`, '--lair-quit']);
+  const quit = launch([repoRoot, `--data-dir=${data}`, `--work-root=${work}`, '--lair-quit', '--use-mock-keychain', '--password-store=basic']);
   const [quitWait, appWait] = await Promise.all([withTimeout(quit.exit, 60000), withTimeout(app.exit, 60000)]);
   if (quitWait.timedOut && !quit.exited) { try { quit.child.kill(); } catch { /* Already exited. */ } }
   note(flow, `${label} 종료 요청 코드`, !quitWait.timedOut && quit.code === 0, quitWait.timedOut ? '60초 안에 안 끝남' : `code=${quit.code}`);
@@ -542,7 +542,7 @@ async function main() {
     work = path.join(root, 'work');
     project = path.join(work, 'project');
     electronPath = createRequire(import.meta.url)('electron');
-    appArgs = [repoRoot, `--data-dir=${data}`, `--work-root=${work}`, `--remote-debugging-port=${opts.port}`];
+    appArgs = [repoRoot, `--data-dir=${data}`, `--work-root=${work}`, `--remote-debugging-port=${opts.port}`, '--use-mock-keychain', '--password-store=basic'];
     // The app requires data directory mode 0700 and leaves existing permissions unchanged.
     fs.mkdirSync(data, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') fs.chmodSync(data, 0o700);
