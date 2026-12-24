@@ -1,20 +1,16 @@
-// Manage shared memory for requests, including pinning, text reconstruction, candidates, automatic saves, recovery and the per-request memoryPins map.
+// Manage shared memory for requests, including pinning, text reconstruction, cleanup and the per-request memoryPins map.
 // Access service state only through narrowly scoped deps calls without importing the service.
 import { createHash } from 'node:crypto';
 import { localLightRun, type ProviderLink } from './local-context';
 import { threadSlot } from '../logic/records';
 import { pickContextBlocks } from './sent-context';
-import type { EngineId, CommonMemoryScope, MemoryCandidate, Project, Session, Snapshot, Turn } from '../shared/contracts';
+import type { EngineId, Project, Session, Snapshot, Turn } from '../shared/contracts';
 import type { NewChatPreview } from '../shared/rules-types';
 import type { CommonMemoryTables } from './common-memory-store';
-import { candidateUsageKey, type CommonMemoryRequests } from './requests/common-memory';
-import type { AppSettings } from './store';
-import { CANDIDATE_LINE, COMMON_MEMORY_LIMITS, MEMORY_CANDIDATES_MAX, memoryChars, normalizeMemoryText, sensitiveReason } from '../shared/common-memory';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import { message } from './requests/common';
-import { wireReason } from './wire-reason';
-import { parseExpiry, withExpiryNote } from './expiry';
+import { withExpiryNote } from './expiry';
 
 /** The service constructor supplies arrow wrappers for just the required fields. Call them at point of use. */
 export interface MemoryContextDeps {
@@ -30,12 +26,6 @@ export interface MemoryContextDeps {
   engineLanguageOf(session: Pick<Session, 'instructionLanguage'> | undefined): InstructionLanguage;
   /** Report errors (reportError). */
   reportError(text: string, i18n?: WireText): void;
-  /** Reason a shared memory candidate is blocked (candidateBlocked). */
-  candidateBlocked: CommonMemoryRequests['candidateBlocked'];
-  /** Current shared memory candidate state (candidateView). */
-  candidateView: CommonMemoryRequests['candidateView'];
-  /** Current settings.commonMemoryAutoSave value. */
-  autoSave(): AppSettings['commonMemoryAutoSave'];
   /** Signal memory changes by incrementing memoryStamp and calling changed. */
   memoryChanged(): void;
   /** Save only the conversation header (saveHead). */
@@ -60,14 +50,17 @@ export function createMemoryContext(deps: MemoryContextDeps) {
   /** Shared memory text and registered project ID pinned per request. Clear on completion. */
   const memoryPins = new Map<string, { text?: string; projectId?: string }>();
 
-  function delivery(session: Session | undefined, projectId?: string) {
+  /** One list item. Continuation lines are indented so they stay inside the item. */
+  const listed = (text: string, expiresAt?: string | null): string => withExpiryNote(text, expiresAt).replace(/\n(?=[^\n])/g, '\n  ');
+
+  function delivery(session: Session | undefined, projectId: string | undefined, engine: EngineId | undefined) {
     // Filter expired memories only here via SQL so injection and version hashing use the same list. Skip expiry filtering during recovery (memoryTextFor).
-    const { global, project, own } = deps.tables.forDelivery(session?.id ?? '', projectId, Date.now());
+    const { global, project, own } = deps.tables.forDelivery(session?.id ?? '', projectId, Date.now(), engine);
     const picked = [...global, ...project, ...own];
 
     if (!picked.length) return { picked, text: undefined, version: undefined };
-    const version = createHash('sha256').update(JSON.stringify(picked.map(item => [item.id, item.rev, item.scope, item.text]))).digest('hex').slice(0, 12);
-    const noted = (item: { text: string; expiresAt?: string | null }): string => withExpiryNote(item.text, item.expiresAt);
+    const version = createHash('sha256').update(JSON.stringify(picked.map(item => [item.id, item.scope, item.text, item.expiresAt]))).digest('hex').slice(0, 12);
+    const noted = (item: { text: string; expiresAt?: string | null }): string => listed(item.text, item.expiresAt);
     const text = engineText(ENGINE_TEXT.commonMemory, deps.engineLanguageOf(session)).block(version, global.map(noted),
       projectId ? { name: deps.project(projectId)!.name, items: project.map(noted) } : undefined, own.map(noted));
     return { picked, text, version };
@@ -76,7 +69,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
   function previewMemory(session: Session | undefined, engine: EngineId, newChat?: NewChatPreview, config?: ProviderLink['config']) {
     const source = session ?? newChat;
     const projectId = source?.projectId && deps.hasProject(source.projectId) ? source.projectId : undefined;
-    const { picked, text } = delivery(session, projectId);
+    const { picked, text } = delivery(session, projectId, engine);
     const off = source?.temporary || source?.memoryOff || !picked.length;
     const light = config && localLightRun({ config, model: source?.model });
     const memory = off ? (session?.turns.some(turn => turn.memory?.state === 'sent')
@@ -100,7 +93,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
       };
       if (session.temporary) return stop('temporary');
       if (session.memoryOff) return stop('session-off');
-      const { picked, version, text } = delivery(session, projectId);
+      const { picked, version, text } = delivery(session, projectId, turn.execution?.engine ?? session.engine);
       if (!picked.length) return stop('empty');
       pin.text = text;
       turn.memory = { state: 'sent', version, items: picked.map(item => ({ id: item.id, rev: item.rev, scope: item.scope })),
@@ -133,7 +126,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
         const found = deps.tables.revisionText(item.id, item.rev);
         if (!found) continue;
         // Reconstruct the original text with that version's expiration time, even if it has passed.
-        const noted = withExpiryNote(found.text, found.expiresAt);
+        const noted = listed(found.text, found.expiresAt);
         if (found.scope === 'global') global.push(noted);
         else if (found.scope === 'session') own.push(noted);
         else { project.push(noted); projectId ??= found.projectId; }
@@ -145,72 +138,6 @@ export function createMemoryContext(deps: MemoryContextDeps) {
       deps.reportError(`공통 기억 글을 다시 만들지 못해 이번 요청에는 싣지 않아. ${message(error)}`);
       return undefined;
     }
-  }
-
-  /**
-   * Parse a memory block line only with a global, project or conversation prefix. The scope word may be followed by `[~expiration]` before the colon.
-   * Discard empty or oversized items without truncation. Reject invalid expiration times to prevent permanent storage. Treat expiring rules as memory candidates.
-   * Keep past expiration times so the card can flag them.
-   */
-  function parseCandidateLine(line: string): { scope: CommonMemoryScope; text: string; rule?: true; expiresAt?: string } | undefined {
-    const found = CANDIDATE_LINE.exec(line);
-    if (!found) return undefined;
-    const rule = /^(규칙|rules)$/i.test(found[1]);
-    const scope: CommonMemoryScope = rule || /^(프로젝트|project)$/i.test(found[1]) ? 'project' : /^(이 대화|대화|session|conversation)$/i.test(found[1]) ? 'session' : 'global';
-    const text = normalizeMemoryText(found[3]);
-    if (!text || memoryChars(text) > COMMON_MEMORY_LIMITS.item) return undefined;
-    const expiresAt = found[2] === undefined ? undefined : parseExpiry(found[2]);
-    if (found[2] !== undefined && !expiresAt) return undefined;
-    // Rule files cannot store expiration times. Clear rule and treat expiring rules as project memory candidates.
-    return { scope, text, ...(rule && !expiresAt ? { rule: true as const } : {}), ...(expiresAt ? { expiresAt } : {}) };
-  }
-
-  /** Parse raw candidate lines from the final memory block into the turn record up to MEMORY_CANDIDATES_MAX. Skip temporary or memory-disabled conversations. Include the registered project ID pinned at launch even for conversation candidates. The scope chosen at save time determines ownership. */
-  function setMemoryCandidates(session: Session, turn: Turn, lines: string[]): void {
-    if (!lines.length || session.temporary || session.memoryOff || turn.memory?.reason === 'session-off' || turn.memory?.reason === 'temporary') return;
-    const found: Array<{ scope: CommonMemoryScope; text: string; rule?: true; expiresAt?: string }> = [];
-    for (const line of lines) {
-      const item = parseCandidateLine(line);
-      if (item && found.length < MEMORY_CANDIDATES_MAX) found.push(item);
-    }
-    if (!found.length) return;
-    const projectId = memoryPins.get(turn.id)?.projectId;
-    turn.memoryCandidates = found.map((item, at): MemoryCandidate => {
-      const sensitive = sensitiveReason(item.text);
-      return { key: `m${at + 1}`, text: item.text, scope: item.scope, ...(projectId ? { projectId } : {}), ...(sensitive ? { sensitive } : {}), ...(item.rule ? { rule: true as const } : {}),
-        ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}) };
-    });
-  }
-
-  /**
-   * After successful result persistence, save eligible pending candidates for turns marked Turn.memoryAuto. Use decision table keys for at-most-once saves and never throw.
-   * Record completion in the decision table to prevent startup reprocessing. Never auto-save unmarked older turns even if enabled later.
-   */
-  function autoSaveCandidates(sessionId: string, turnId: string): void {
-    try {
-      const session = deps.session(sessionId);
-      const turn = session?.turns.find(item => item.id === turnId);
-      if (!session || !turn?.memoryAuto || !turn.memoryCandidates?.length || turn.status !== 'completed') return;
-      const blocked = deps.candidateBlocked(session, turn);
-      // Retry after the result is saved. Leave processing unmarked.
-      if (blocked === 'unsaved-result' || deps.tables.autoDone(turnId)) return;
-      let saved = false;
-      // Finish without saving if automatic saving or conversation memory was disabled in the meantime.
-      if (deps.autoSave() && !blocked) {
-        // Cache character counts by scope across candidates. After saving, invalidate only that scope so the next read also excludes newly expired memories.
-        const usage = new Map<string, number>();
-        for (const candidate of turn.memoryCandidates) {
-          if (candidate.rule) continue; // Never auto-save rule candidates because they write files.
-          const view = deps.candidateView(session, turn, candidate, deps.tables.decision(turnId, candidate.key), undefined, usage);
-          if (view.state !== 'pending' || view.autoSkipped || view.expired) continue; // Never auto-save expired candidates.
-          const result = deps.tables.saveCandidate(turnId, candidate.key, { scope: candidate.scope, ...(candidate.scope === 'project' && candidate.projectId ? { projectId: candidate.projectId } : {}),
-            ...(candidate.scope === 'session' ? { sessionId } : {}), text: candidate.text, how: 'auto', source: { sessionId, turnId }, ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}) });
-          if (result.ok) { saved = true; usage.delete(candidateUsageKey(sessionId, candidate)); }
-        }
-      }
-      deps.tables.markAutoDone(turnId);
-      if (saved) deps.memoryChanged();
-    } catch (error) { deps.reportError(`기억 후보를 자동으로 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.memoryAutoSaveFailed', wireReason(error))); }
   }
 
   /** Purge conversation-scoped memory including historical text. Notify on deletion and never throw. */
@@ -234,14 +161,6 @@ export function createMemoryContext(deps: MemoryContextDeps) {
     if (copied > 0) deps.memoryChanged();
   }
 
-  /** At startup, resume only marked auto-saves without completion records. Also purge conversation memory lacking a conversation header. */
-  function recoverAutoSave(): void {
-    purgeOrphanMemory();
-    try {
-      for (const [sessionId, turnId] of deps.tables.autoPending()) autoSaveCandidates(sessionId, turnId);
-    } catch (error) { deps.reportError(`기억 후보 자동 저장을 이어 하지 못했어. ${message(error)}`, wire('wireWork.notice.memoryAutoSaveResumeFailed', wireReason(error))); }
-  }
-
   /** memoryOff disables both shared and conversation-specific memory for this conversation. */
   function setSessionMemory(session: Session, off: boolean): Snapshot {
     if (session.temporary) throw new WireError(wire('wireWork.memory.sessionTemporary'), '임시 대화는 공통 기억을 쓰지 않아.');
@@ -258,7 +177,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
     memoryPins.delete(turnId);
   }
 
-  return { previewMemory, pinCommonMemory, memoryTextFor, setMemoryCandidates, autoSaveCandidates, recoverAutoSave, forgetPin, purgeSessionMemory, saveBranch, setSessionMemory };
+  return { previewMemory, pinCommonMemory, memoryTextFor, purgeOrphanMemory, forgetPin, purgeSessionMemory, saveBranch, setSessionMemory };
 }
 
 export type MemoryContext = ReturnType<typeof createMemoryContext>;

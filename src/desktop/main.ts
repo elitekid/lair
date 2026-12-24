@@ -822,7 +822,7 @@ function startInstance(): void {
       if (lifecycle.quitting()) throw new Error(t('desktop.quitting'));
       return callBackend({ kind: 'memory', action });
     });
-    // List and save shared Lair memory and process candidates. The backend checks shape, version and limits.
+    // List and save Lair memory. The backend checks shape, version and limits.
     ipc.handle('lair:common-memory', async (_event, action: unknown) => {
       if (lifecycle.quitting()) throw new Error(t('desktop.quitting'));
       return callBackend({ kind: 'common-memory', action });

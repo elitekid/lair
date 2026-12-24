@@ -24,7 +24,7 @@ function relocationNotice(turn: Turn, language: InstructionLanguage): string | u
 export interface EngineInputDeps {
   chatRefContext(turn: Turn, session: Session): string | undefined;
   sourceText(turnId: string): string | undefined;
-  commonRules(engine: EngineId, folder: string, account?: string): Promise<{
+  commonRules(engine: EngineId, folder: string, account?: string, memoryOff?: boolean): Promise<{
     text: string | undefined;
     active: ReadonlyMap<EngineId, string[]>;
   } | undefined>;
@@ -53,7 +53,7 @@ export interface EngineInputRequest {
 /** Build the engine run prompt and context. Invoke context callbacks only as needed. */
 export async function engineRequestText(deps: EngineInputDeps, input: EngineInputRequest): Promise<{ prompt: string; context: string | undefined; appToolsContext: string | undefined }> {
   const { session, turn, language, appTools, reattached } = input;
-  const common = turn.execution ? await deps.commonRules(turn.execution.engine, turn.execution.projectPath, turn.execution.account?.id) : undefined;
+  const common = turn.execution ? await deps.commonRules(turn.execution.engine, turn.execution.projectPath, turn.execution.account?.id, session.memoryOff) : undefined;
   const answerLine = turn.answerLanguage ? answerLanguageLine(turn.answerLanguage, language) : undefined;
   // Tell child conversations about their parent and forwarding status on every request. Include reporting only when its app channel is enabled.
   const childT = session.parent && deps.appActionsOn() ? engineText(ENGINE_TEXT.childLine, language) : undefined;

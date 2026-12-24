@@ -769,16 +769,19 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'common-memory.add': {
     args: {
       expiresAt: '끝나는 시각(UTC ISO).',
-    },
-  },
-  'common-memory.candidate-save': {
-    args: {
-      expiresAt: '안 주면 후보의 끝나는 시각을 쓰고, null 이면 없애고, 문자열이면 바꾼다.',
-      rules: '참이면 대화 작업 폴더의 AGENTS.md(없으면 CLAUDE.md) 끝에 한 줄로 덧붙이고 두 파일이 모두 없으면 파일을 만들지 않고 프로젝트 기억으로 저장한다(등록한 프로젝트의 대화여야 한다).',
+      engines: '받을 엔진. 더할 때 생략하면 모든 엔진, 고칠 때 생략하면 그대로, null 이면 모든 엔진.',
+      enabled: 'false 면 지우지 않고 끈다.',
+      title: '목록에 보이는 짧은 이름. 엔진에는 보내지 않는다.',
     },
   },
   'common-memory.edit': {
     doc: 'expiresAt: 안 주면 그대로, null 이면 없앤다, 문자열이면 바꾼다(이미 지난 시각이면 거절).',
+    args: {
+      text: '생략하면 글을 그대로 둔다.',
+      engines: '받을 엔진. 더할 때 생략하면 모든 엔진, 고칠 때 생략하면 그대로, null 이면 모든 엔진.',
+      enabled: 'false 면 지우지 않고 끈다.',
+      title: '목록에 보이는 짧은 이름. 엔진에는 보내지 않는다.',
+    },
   },
   'common-memory.expire': {
     doc: '지금 시각으로 끝낸다(지우지 않는다, 판이 오른다).',
@@ -787,16 +790,13 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '끝나는 시각을 바꾼다(연장·되살리기).',
   },
   'common-memory.list': {
-    doc: '공통 기억 목록(결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
+    doc: '기억 목록(결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
     args: {
       offset: '항목 위치; 결과의 nextOffset 값을 그대로 넣는다',
     },
   },
-  'common-memory.list-candidates': {
-    doc: 'turnIds 를 주면 그 요청들의 후보만 싣는다(화면은 붙은 상자의 요청만 묻는다).',
-  },
   'common-memory.list-log': {
-    doc: '공통 기억 변경 기록(최근 limit 개 안에서, 결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
+    doc: '기억 변경 기록(최근 limit 개 안에서, 결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
     args: {
       offset: '항목 위치; 결과의 nextOffset 값을 그대로 넣는다',
     },
@@ -1142,7 +1142,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
       speed: '새 대화 칸에서 고른 속도 등급 id.',
       place: '작업 위치: 앱 작업 루트에서 연 대화를 대화 폴더로 돌릴지(\'chat-folder\', 없으면 기본) 루트 그대로(\'here\') 둘지.',
       web: '새 대화 칸에서 미리 고른 웹 검색 설정.',
-      memoryOff: '새 대화 칸에서 미리 고른 공통 기억 끔.',
+      memoryOff: '새 대화 칸에서 미리 고른 기억 끔.',
       temporary: '임시 대화로 만든다.',
       noFolder: '작업 폴더 없이(엔진은 빈 중립 폴더에서 돈다) 만든다.',
       projectId: '이 프로젝트의 새 대화로 만든다.',
@@ -1315,13 +1315,13 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: 'migrate-mcp-scan: 훑기의 폴더 줄 하나에서 Lair 로 가져올 수 있는 MCP 서버 후보를 다른 도구 설정에서 찾아 돌려준다.',
   },
   'request.migrate-memory-apply': {
-    doc: 'migrate-memory-apply: 고른 후보(items, 최대 60)를 다시 읽어 키로 찾아 공통 기억에 더하고 원장에 남긴다.',
+    doc: 'migrate-memory-apply: 고른 후보(items, 최대 60)를 다시 읽어 키로 찾아 기억에 더하고 원장에 남긴다.',
   },
   'request.migrate-memory-paste': {
     doc: 'migrate-memory-paste: 다른 앱(ChatGPT·Claude·Gemini 등)에서 복사해 온 기억 글을 항목으로 나눠 후보로 돌려준다(읽기만, 모델을 부르지 않고 저장하지 않음, 글자 256 KiB까지).',
   },
   'request.migrate-memory-scan': {
-    doc: 'migrate-memory-scan: 훑기의 폴더 줄 하나에서 다른 도구의 기억 파일(Claude Code·Codex·Qwen·Gemini·Grok)을 읽어 공통 기억으로 옮길 후보를 돌려준다(읽기만, 저장하지 않음, 파일을 바꾸지 않음).',
+    doc: 'migrate-memory-scan: 훑기의 폴더 줄 하나에서 다른 도구의 기억 파일(Claude Code·Codex·Qwen·Gemini·Grok)을 읽어 기억으로 옮길 후보를 돌려준다(읽기만, 저장하지 않음, 파일을 바꾸지 않음).',
   },
   'request.migrate-rules-apply': {
     doc: 'migrate-rules-apply: 고른 후보(keys, 최대 60)를 다시 훑어 키로 찾아 쓰고 원장에 남긴다.',
@@ -1333,7 +1333,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'request.migrate-rules-scan': {
-    doc: 'migrate-rules-scan: 훑기의 폴더 줄 하나에서 다른 도구 규칙·이 폴더 엔진이 못 읽는 규칙·내 규칙의 공통 규칙 후보를 찾아 돌려준다.',
+    doc: 'migrate-rules-scan: 훑기의 폴더 줄 하나에서 다른 도구 규칙·이 폴더 엔진이 못 읽는 규칙·내 규칙의 기억 후보를 찾아 돌려준다.',
   },
   'request.migrate-run-cancel': {
     doc: 'migrate-run-cancel: 도는 옮기기 실행을 멈춘다.',
@@ -1658,7 +1658,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 대화에서 앱 MCP 서버 하나를 끄거나 켠다.',
   },
   'request.set-session-memory': {
-    doc: '이 대화의 공통 기억을 끄거나 켠다.',
+    doc: '이 대화의 기억을 끄거나 켠다.',
   },
   'request.set-session-model': {
     doc: '만든 대화의 엔진·모델·계정을 바꾼다.',

@@ -170,6 +170,71 @@ fn st_ensure(db: SqConn, names: HashSet<String>, sql: str) -> i64 ! fs, alloc {
   return 0;
 }
 
+// Separate functions keep the schema proof within the solver limits.
+fn st_memory_columns(db: SqConn) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut common_memories: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"common_memories",inout common_memories);
+  if err != 0 { return err; }
+  if !set_contains::<String>(common_memories,"session_id") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN session_id TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"expires_at") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN expires_at TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"engines") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN engines TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"enabled") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"title") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN title TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"place") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN place TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memories,"pos") {
+    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN pos INTEGER;");
+    if err != 0 { return err; }
+  }
+  return 0;
+}
+
+fn st_memory_log_columns(db: SqConn) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut common_memory_log: HashSet<String> = set_new::<String>();
+  err = st_columns(db,"common_memory_log",inout common_memory_log);
+  if err != 0 { return err; }
+  if !set_contains::<String>(common_memory_log,"session_id") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN session_id TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memory_log,"expires_at") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN expires_at TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memory_log,"engines") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN engines TEXT;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memory_log,"enabled") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;");
+    if err != 0 { return err; }
+  }
+  if !set_contains::<String>(common_memory_log,"title") {
+    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN title TEXT;");
+    if err != 0 { return err; }
+  }
+  return 0;
+}
+
 fn st_schema(db: SqConn) -> i64 ! fs, alloc {
   let mut names: HashSet<String> = set_new::<String>();
   let mut err: i64 = st_objects(db,inout names);
@@ -233,29 +298,10 @@ fn st_schema(db: SqConn) -> i64 ! fs, alloc {
     if err != 0 { return err; }
   }
 
-  let mut common_memories: HashSet<String> = set_new::<String>();
-  err = st_columns(db,"common_memories",inout common_memories);
+  err = st_memory_columns(db);
   if err != 0 { return err; }
-  if !set_contains::<String>(common_memories,"session_id") {
-    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN session_id TEXT;");
-    if err != 0 { return err; }
-  }
-  if !set_contains::<String>(common_memories,"expires_at") {
-    err = sq_exec(db,"ALTER TABLE common_memories ADD COLUMN expires_at TEXT;");
-    if err != 0 { return err; }
-  }
-
-  let mut common_memory_log: HashSet<String> = set_new::<String>();
-  err = st_columns(db,"common_memory_log",inout common_memory_log);
+  err = st_memory_log_columns(db);
   if err != 0 { return err; }
-  if !set_contains::<String>(common_memory_log,"session_id") {
-    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN session_id TEXT;");
-    if err != 0 { return err; }
-  }
-  if !set_contains::<String>(common_memory_log,"expires_at") {
-    err = sq_exec(db,"ALTER TABLE common_memory_log ADD COLUMN expires_at TEXT;");
-    if err != 0 { return err; }
-  }
   err = st_ensure(db,names,"CREATE INDEX IF NOT EXISTS common_memories_scope_session ON common_memories (scope, session_id); DROP INDEX IF EXISTS common_memories_expires;\nCREATE INDEX IF NOT EXISTS common_memories_live ON common_memories (scope, ifnull(expires_at, '~'));\nCREATE INDEX IF NOT EXISTS common_memories_live_project ON common_memories (scope, project_id, ifnull(expires_at, '~'));\nCREATE INDEX IF NOT EXISTS common_memories_live_session ON common_memories (scope, session_id, ifnull(expires_at, '~'));");
   if err != 0 { return err; }
 
@@ -323,13 +369,13 @@ fn st_upgrade_body(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, 
     }
   }
   // Rewriting the same version dirties the first page. A delete matching no rows tests write access so read-only files fail here.
-  err = sq_exec(db,if version == 69 { "DELETE FROM app_settings WHERE 0; COMMIT;" } else { "PRAGMA user_version=69; COMMIT;" });
+  err = sq_exec(db,if version == 70 { "DELETE FROM app_settings WHERE 0; COMMIT;" } else { "PRAGMA user_version=70; COMMIT;" });
   if err != 0 { return st_db_failure(db,err); }
-  return st_status(0,69);
+  return st_status(0,70);
 }
 
 fn st_upgrade_from(db: SqConn, version: i64, now_iso: str) -> StoreResult ! fs, alloc {
-  if version > 69 { return st_status(1,version); }
+  if version > 70 { return st_status(1,version); }
   let err: i64 = sq_exec(db,"BEGIN IMMEDIATE;");
   if err != 0 { return st_db_failure(db,err); }
   let answer: StoreResult = st_upgrade_body(db,version,now_iso);
@@ -354,7 +400,7 @@ fn st_initialize(db: SqConn, upgrade: bool, now_iso: str) -> StoreResult ! fs, a
   if err != 0 { return st_db_failure(db,err); }
   let current: StoreResult = st_version_of(db);
   if current.code != 0 { return move current; }
-  if current.value > 69 { return st_status(1,current.value); }
+  if current.value > 70 { return st_status(1,current.value); }
   if upgrade { return st_upgrade_from(db,current.value,now_iso); }
   return move current;
 }

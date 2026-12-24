@@ -1,7 +1,7 @@
 // Developer instructions sent to the engine must use the parser delimiters from src/shared/reply-blocks.ts.
 // A mismatch leaves blocks in the reply body and the chips and report empty.
 // The UI displays these app instructions verbatim.
-import { MEMORY_DELIM, NEXT_DELIM, REPORT_DELIM } from '../shared/reply-blocks.js';
+import { NEXT_DELIM, REPORT_DELIM } from '../shared/reply-blocks.js';
 import { engineText, ENGINE_TEXT, type EngineLanguage } from '../shared/engine-text.js';
 import type { EngineId } from '../shared/core-types.js';
 
@@ -19,7 +19,7 @@ import type { EngineId } from '../shared/core-types.js';
 
 /**
  * Build the instructions used by desktop and mobile views and by instruction version and length calculations.
- * Join sections with blank lines in order of report, memory candidates, follow-ups, questions, web sources, everyday replies,
+ * Join sections with blank lines in order of report, memory, follow-ups, questions, web sources, everyday replies,
  * @ paths, mid-task feedback, appData and newWork (always included), app actions, sub-sessions, process lifetime, narration and reply language.
  * Only explicit false flags omit app actions and sub-sessions together, memory or web sources. Callers pass their existing settings.
  * With guides enabled (default when appActions is enabled), use *Core for memory, questions, new work, app actions, sub-sessions
@@ -37,7 +37,7 @@ export function appInstructions(language: EngineLanguage, options?: { appActions
   // Use a single compact core text where available. Assemble sections if web, memory or app actions are disabled.
   const slim = core && options?.memory !== false && options?.web !== false ? rules.coreBody(options?.engine === 'codex' ? rules.nextCodex(NEXT_DELIM) : rules.next(NEXT_DELIM)) : '';
   if (slim) return slim;
-  return [rules.report(REPORT_DELIM), ...(options?.memory === false ? [] : [core ? rules.memoryCore : rules.memory(MEMORY_DELIM)]), options?.engine === 'codex' ? rules.nextCodex(NEXT_DELIM) : rules.next(NEXT_DELIM),
+  return [rules.report(REPORT_DELIM), ...(options?.memory === false ? [] : [options?.appActions === false ? rules.memoryManual : core ? rules.memoryCore : rules.memory()]), options?.engine === 'codex' ? rules.nextCodex(NEXT_DELIM) : rules.next(NEXT_DELIM),
     core ? rules.questionCore : rules.question(), ...(options?.web === false ? [] : [rules.web()]), everydayRule(rules.everyday, options?.web !== false, options?.memory !== false), rules.mention(), rules.feedback(), rules.appData(), core ? rules.newWorkCore : rules.newWork(),
     ...(options?.appActions === false ? [] : core ? [rules.appActionsCore, rules.subSessionsCore] : [rules.appActions(), rules.subSessions()]),
     core ? rules.processLifetimeCore : rules.processLifetime(), rules.narration(), rules.answerLanguage()].join('\n\n');

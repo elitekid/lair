@@ -1149,9 +1149,6 @@ export function turnOf(turn: Turn, context?: TurnContext, structured = false, mo
     if (turn.memory.items) memory.count = turn.memory.items.length;
     out.memory = memory;
   }
-  if (turn.memoryCandidates?.length) {
-    out.memoryCandidates = turn.memoryCandidates.map(item => { const entry: Json = { key: item.key, text: item.text, scope: item.scope }; put(entry, 'projectId', item.projectId); put(entry, 'sensitive', item.sensitive); put(entry, 'expiresAt', item.expiresAt); return entry; });
-  }
   if (turn.memoryAuto === true) out.memoryAuto = true;
   if (turn.rules) {
     const rules: Json = { app: { version: turn.rules.app.version, chars: turn.rules.app.chars } };
@@ -1389,7 +1386,6 @@ export function memorySessionIds(result: CommonMemoryResult): string[] {
   if (result.kind === 'list-log') return result.entries.flatMap(memorySessionIdsOf);
   if (result.kind === 'changed') return result.memory ? memorySessionIdsOf(result.memory) : [];
   if (result.kind === 'read-revisions') return result.items.flatMap(item => item.sessionId !== undefined ? [item.sessionId] : []);
-  if (result.kind === 'list-candidates') return result.items.flatMap(item => item.ownerSessionId !== undefined ? [item.ownerSessionId] : []);
   return [];
 }
 
@@ -1406,7 +1402,9 @@ export function memoryResultOf(result: CommonMemoryResult, hidden: ReadonlySet<s
   if (result.kind === 'list') {
     const out: Json = { ok: true, kind: 'list', memories: result.memories.map(item => memoryItemOf(item, hidden)),
       projects: result.projects.map(item => ({ id: item.id, name: item.name, registered: item.registered })),
-      usage: { global: result.usage.global, projects: { ...result.usage.projects } }, limits: { item: result.limits.item, scope: result.limits.scope }, autoSave: result.autoSave };
+      usage: { global: result.usage.global, projects: { ...result.usage.projects } }, limits: { item: result.limits.item, scope: result.limits.scope },
+      // Older phones require this field.
+      autoSave: false };
     put(out, 'currentProjectId', result.currentProjectId);
     if (result.session) out.session = { id: result.session.id, usage: result.session.usage };
     return out;
@@ -1428,19 +1426,6 @@ export function memoryResultOf(result: CommonMemoryResult, hidden: ReadonlySet<s
       put(entry, 'scope', item.scope);
       if (!ownedByHidden(item.scope, item.sessionId, hidden)) { put(entry, 'text', item.text); put(entry, 'expiresAt', item.expiresAt); }
       if (item.deleted) entry.deleted = true;
-      return entry;
-    }) };
-  }
-  if (result.kind === 'list-candidates') {
-    return { ok: true, kind: 'list-candidates', items: result.items.map(item => {
-      const entry: Json = { turnId: item.turnId, key: item.key, state: item.state };
-      // Omit ID, revision and current text for memory now owned by a hidden session. An ID could expose the text through a move.
-      const owned = ownedByHidden('session', item.ownerSessionId, hidden);
-      for (const key of ['memoryId', 'rev', 'how', 'undoable', 'blocked', 'autoSkipped', 'shownText', 'edited'] as const) {
-        if (!owned || (key !== 'memoryId' && key !== 'rev' && key !== 'shownText' && key !== 'undoable')) put(entry, key, item[key]);
-      }
-      if (item.removed) entry.removed = true;
-      put(entry, 'expired', item.expired);
       return entry;
     }) };
   }

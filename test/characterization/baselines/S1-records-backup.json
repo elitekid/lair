@@ -129,7 +129,7 @@
   "integrity": "ok",
   "copies": [],
   "projectCopies": [],
-  "userVersion": 69,
+  "userVersion": 70,
   "tables": {
     "app_settings": 1,
     "auto_deliveries": 0,

@@ -119,16 +119,17 @@ export interface PhoneHost {
  * Advertise supported features during handshake. Exclude credentials, emergency-lock and security.
  * Phones hide controls and screens for unadvertised features.
  */
+/** Answer for older phones that still send memory suggestion requests. */
+const MEMORY_SUGGESTIONS_GONE = { ok: false as const, code: 'invalid' as const, error: /* i18n-keep: Fallback for older clients without errorI18n */ '이제 기억을 제안하지 않아.', errorI18n: wire('wireDoor.refuse.memorySuggestionsGone') };
+
 /**
  * Adapt shared memory for phones and remote windows without common-memory-expiry. Usage already counts active memory only.
- * Omit expired memories from lists but retain candidate rows. Map expired pending candidates to discarded and expired saved memories to deleted.
- * Removing rows leaves older cards loading indefinitely, while unchanged rows suggest they will apply on the next request.
+ * Omit expired memories from lists.
  */
 export function withoutMemoryExpiry(raw: CommonMemoryResult): CommonMemoryResult {
   if (!raw.ok) return raw;
   if (raw.kind === 'list') return { ...raw, memories: raw.memories.filter(item => !item.expired) };
-  if (raw.kind !== 'list-candidates') return raw;
-  return { ...raw, items: raw.items.map(({ expired, changesAt: _next, ...item }) => !expired ? item : item.state === 'pending' ? { ...item, state: 'dismissed' as const } : { ...item, removed: true as const }) };
+  return raw;
 }
 
 export const PHONE_FEATURES = [...BASE_FEATURES, 'files', 'upload', 'media', 'canvas', 'dictation', 'push', 'login', 'accounts', 'terminal', 'projects', 'git',
@@ -824,7 +825,9 @@ export function createPhone(host: PhoneHost) {
   async function commonMemory(ctx: Ctx, action: Json): Promise<unknown> {
     // Older phones may treat expired memories as active. Reject edits and moves as missing, as in remote windows.
     const raw = await main(ctx, 'lair:common-memory', ctx.more?.memoryExpiry || action === null || typeof action !== 'object' ? action : { ...action, liveOnly: true }) as CommonMemoryResult;
-    const result: CommonMemoryResult = ctx.more?.memoryExpiry ? raw : withoutMemoryExpiry(raw);
+    // Phones show rules in their own list.
+    const plain: CommonMemoryResult = raw.ok && raw.kind === 'list' ? { ...raw, memories: raw.memories.filter(item => !item.place) } : raw;
+    const result: CommonMemoryResult = ctx.more?.memoryExpiry ? plain : withoutMemoryExpiry(plain);
     // Conflict current bypasses markExpired. Populate expired using the same isExpired check as the list.
     const marked: CommonMemoryResult = !result.ok && result.current && result.current.expired === undefined
       ? { ...result, current: { ...result.current, expired: isExpired(result.current.expiresAt, Date.now()) } } : result;
@@ -1859,7 +1862,8 @@ export function createPhone(host: PhoneHost) {
     'commonMemory.candidates': async ctx => {
       const sessionId = String(ctx.args.sessionId);
       if ((await hiddenSessions(ctx, [sessionId])).has(sessionId)) throw refuseWire(404, 'not-found', wire('wireDoor.refuse.sessionNotFound'), '대화를 찾을 수 없어.');
-      return commonMemory(ctx, { kind: 'list-candidates', sessionId });
+      // Lair no longer suggests memories. Older phones still ask for the cards.
+      return { ok: true, kind: 'list-candidates', items: [] };
     },
     'commonMemory.revisions': async ctx => commonMemory(ctx, { kind: 'read-revisions', items: ctx.args.items }),
     'commonMemory.add': async ctx => {
@@ -1890,12 +1894,10 @@ export function createPhone(host: PhoneHost) {
       await refuseHiddenMemory(ctx, ctx.args.id, ctx.args.rev);
       return commonMemory(ctx, { kind: 'delete', id: ctx.args.id, rev: ctx.args.rev });
     },
-    'commonMemory.setAutoSave': async ctx => commonMemory(ctx, { kind: 'set-auto-save', on: ctx.args.on }),
-    'commonMemory.candidateSave': async ctx => commonMemory(ctx, { kind: 'candidate-save', sessionId: ctx.args.sessionId, turnId: ctx.args.turnId, key: ctx.args.key, scope: ctx.args.scope,
-      ...(ctx.args.text !== undefined ? { text: ctx.args.text } : {}), ...(ctx.args.confirmSensitive !== undefined ? { confirmSensitive: ctx.args.confirmSensitive } : {}),
-      ...(ctx.args.expiresAt !== undefined ? { expiresAt: ctx.args.expiresAt } : {}) }),
-    'commonMemory.candidateDismiss': async ctx => commonMemory(ctx, { kind: 'candidate-dismiss', sessionId: ctx.args.sessionId, turnId: ctx.args.turnId, key: ctx.args.key }),
-    'commonMemory.candidateUndo': async ctx => commonMemory(ctx, { kind: 'candidate-undo', sessionId: ctx.args.sessionId, turnId: ctx.args.turnId, key: ctx.args.key }),
+    'commonMemory.setAutoSave': async () => MEMORY_SUGGESTIONS_GONE,
+    'commonMemory.candidateSave': async () => MEMORY_SUGGESTIONS_GONE,
+    'commonMemory.candidateDismiss': async () => MEMORY_SUGGESTIONS_GONE,
+    'commonMemory.candidateUndo': async () => MEMORY_SUGGESTIONS_GONE,
     'session.setMemory': async ctx => none(request(ctx, 'set-session-memory', { sessionId: ctx.args.sessionId, off: ctx.args.off })),
     'appInstructions.read': async ctx => {
       const { appInstructions: current, appActionsEnabled } = (await readCtx<RemoteMeta>(ctx, { kind: 'remote-meta' })).settings;

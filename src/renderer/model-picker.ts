@@ -32,7 +32,6 @@ import { parseSites } from '../shared/web-sources.js';
 import { WEB_SITES_HELP } from './evidence.js';
 import { engineStateBadge, engineStateLabel } from './first-run.js';
 import { limitLevel, limitNotes, limitsHead, olderNote, passed, percentLabel, refreshLimits, sortedWindows, subscription, topWindow, windowLabel, windowText } from './limits-view.js';
-import { refreshCandidates } from './common-memory.js';
 import { chooseFolder } from './host-folder.js';
 import { hostSupports, onHostFeaturesChange } from './host-features.js';
 import { confirmDialog, toast } from './modals.js';
@@ -819,7 +818,7 @@ async function saveMemory(off: boolean) {
     if (running(session)) toast(modelsText('models.toast.memoryNext'), 3000);
   } catch (reason) {
     toast(modelsText('models.error.memory', { reason: messageOf(reason) }), 5000);
-  } finally { saving = false; await refreshAllAndWait(); refreshCandidates(session.id); renderedKey = ''; renderPopover(); scheduleRender(); }
+  } finally { saving = false; await refreshAllAndWait(); renderedKey = ''; renderPopover(); scheduleRender(); }
 }
 
 /** Web search row with switch, site scope, engine capabilities and backend refusal. Keep disabled with a reason when capabilities are unreported. */

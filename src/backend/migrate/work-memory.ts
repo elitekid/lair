@@ -8,7 +8,8 @@ import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { EngineImportEngine } from '../../shared/engine-import';
-import { COMMON_MEMORY_LIMITS, memoryChars, normalizeMemoryText, sensitiveReason } from '../../shared/common-memory';
+import { COMMON_MEMORY_LIMITS, SHORT_MEMORY_LIMIT, memoryChars, sensitiveReason } from '../../shared/common-memory';
+import { singleLineMemory } from '../../logic/memory-line';
 import {
   MIGRATE_RUN_LIMITS,
   type CheckupMemoryMove, type MemoryApplyCode, type MemoryApplyOutcome, type MemoryCandidateNote, type MemoryGuide, type MemoryPasteApp, type MemoryScopeUsage, type MemoryToolId,
@@ -114,16 +115,17 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
   const home = homedir();
   const claudeHome = (): string => deps.env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
   const codexHome = (): string => deps.env.CODEX_HOME?.trim() || join(home, '.codex');
-  const limits = { item: COMMON_MEMORY_LIMITS.item, scope: COMMON_MEMORY_LIMITS.scope };
+  const limits = { item: SHORT_MEMORY_LIMIT, scope: COMMON_MEMORY_LIMITS.scope };
 
   function snapshot(): Snapshot {
     const sets = new Map<string, Set<string>>();
     const used = new Map<string, number>();
     for (const memory of deps.tables.list(Date.now())) { // Exclude expired memories from quota and duplicate checks.
+      if (memory.place) continue; // Rules have their own size limit.
       const owner = memory.scope === 'project' ? memory.projectId ?? '' : GLOBAL;
       let set = sets.get(owner);
       if (!set) { set = new Set(); sets.set(owner, set); }
-      set.add(normalizeMemoryText(memory.text) ?? '');
+      if (!memory.engines && memory.enabled !== false) set.add(singleLineMemory(memory.text) ?? '');
       used.set(owner, (used.get(owner) ?? 0) + memoryChars(memory.text));
     }
     return { sets, used };
@@ -145,7 +147,7 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
     const inUse = (input.usage.usedBy?.length ?? 0) > 0;
     return {
       key: keyOf(input.id, input.origin.display ?? PASTE_DISPLAY, text), text, chars, origin: input.origin,
-      state: already ? 'already' : chars > COMMON_MEMORY_LIMITS.item ? 'too-long' : 'ready',
+      state: already ? 'already' : chars > SHORT_MEMORY_LIMIT ? 'too-long' : 'ready',
       group: input.noise ? 'noise' : inUse ? 'in-use' : 'candidate',
       ...(input.usage.usedBy?.length ? { usedBy: input.usage.usedBy } : {}),
       ...(input.usage.usedUnknown?.length ? { usedUnknown: input.usage.usedUnknown } : {}),
@@ -258,9 +260,9 @@ export function createWorkMemory(deps: WorkMemoryDeps) {
       doneKeys.add(item.key);
       const candidate = byKey.get(item.key);
       if (!candidate) { fail(item.key, 'memory-stale'); continue; }
-      const text = item.text === undefined ? candidate.text : normalizeMemoryText(item.text);
+      const text = item.text === undefined ? candidate.text : singleLineMemory(item.text);
       if (text === undefined) { fail(item.key, 'empty'); continue; }
-      if (memoryChars(text) > COMMON_MEMORY_LIMITS.item) { fail(item.key, 'too-long'); continue; }
+      if (memoryChars(text) > SHORT_MEMORY_LIMIT) { fail(item.key, 'too-long'); continue; }
       const projectId = item.scope === 'project' ? item.projectId : undefined;
       if (item.scope === 'project' && (!projectId || !registered.has(projectId))) { fail(item.key, 'project-unregistered'); continue; }
       if (sensitiveReason(text) !== undefined && item.confirmSensitive !== true) { fail(item.key, 'sensitive', 'needs_action'); continue; }

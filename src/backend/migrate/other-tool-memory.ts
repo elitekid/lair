@@ -14,7 +14,8 @@
 //   Windsurf files at ~/.codeium/windsurf/memories/*.pb are binary. Show one notice without reading them. https://www.reddit.com/r/Codeium/comments/1id4ih8/
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { COMMON_MEMORY_LIMITS, memoryChars, normalizeMemoryText } from '../../shared/common-memory';
+import { SHORT_MEMORY_LIMIT, memoryChars } from '../../shared/common-memory';
+import { singleLineMemory } from '../../logic/memory-line';
 import type { MemoryGuide, MemoryToolId } from '../../shared/requests/migrate';
 import { claudeProjectName, NAME_PREFIX, qwenGlobalDir, qwenProjectName, qwenRuntimeDir } from '../engine-import';
 import { samePath, withinPath } from '../path-compare';
@@ -215,8 +216,8 @@ export function topicItems(raw: string): { items: MemorySplitItem[]; more: boole
   const name = typeof nameValue === 'string' && nameValue.trim() ? clip(nameValue.trim(), 80) : undefined;
   const body = split.body;
   if (body.trim() === '') return { items: [], more: false };
-  const flat = normalizeMemoryText(clip(body, COMMON_MEMORY_LIMITS.item * 4));
-  if (flat !== undefined && memoryChars(flat) <= COMMON_MEMORY_LIMITS.item && body.length <= COMMON_MEMORY_LIMITS.item * 4) return { items: [{ text: flat, ...(name ? { section: name } : {}) }], more: false };
+  const flat = singleLineMemory(clip(body, SHORT_MEMORY_LIMIT * 4));
+  if (flat !== undefined && memoryChars(flat) <= SHORT_MEMORY_LIMIT && body.length <= SHORT_MEMORY_LIMIT * 4) return { items: [{ text: flat, ...(name ? { section: name } : {}) }], more: false };
   const result = splitMemoryText(body);
   return { items: result.items.map(item => (item.section || !name ? item : { ...item, section: name })), more: result.more };
 }

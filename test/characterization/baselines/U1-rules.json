@@ -1345,7 +1345,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙은 32 KiB까지 적을 수 있습니다.",
+        "error": "기억 하나는 32,768자까지, 한 범위의 기억은 모두 합쳐 40,000자까지 저장할 수 있습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommonSize"
         },
@@ -1367,7 +1367,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 글에는 구역 표식을 넣을 수 없습니다.",
+        "error": "기억 글에는 구역 표식을 넣을 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommonMarker"
         },
@@ -1389,7 +1389,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 글에는 구역 표식을 넣을 수 없습니다.",
+        "error": "기억 글에는 구역 표식을 넣을 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommonMarker"
         },
@@ -1453,7 +1453,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1475,7 +1475,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1496,7 +1496,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1516,7 +1516,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1536,7 +1536,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1553,7 +1553,7 @@
         }
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1567,7 +1567,7 @@
         "action": "read-all"
       },
       "response": {
-        "error": "공통 규칙 요청을 확인할 수 없습니다.",
+        "error": "기억 요청을 확인할 수 없습니다.",
         "i18n": {
           "key": "wireWork.rules.reqCommon"
         },
@@ -1724,7 +1724,7 @@
         }
       },
       "response": {
-        "error": "그사이 workspace 공통 규칙이 바뀌었습니다. 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
+        "error": "그사이 기억의 규칙이 바뀌었습니다(workspace). 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
         "code": "rules-conflict",
         "i18n": {
           "key": "wireWork.rules.conflict",
@@ -1748,7 +1748,7 @@
         }
       },
       "response": {
-        "error": "그사이 workspace 공통 규칙이 바뀌었습니다. 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
+        "error": "그사이 기억의 규칙이 바뀌었습니다(workspace). 지금 버전은 152401179263336입니다. 다시 읽은 뒤 저장하세요.",
         "code": "rules-conflict",
         "i18n": {
           "key": "wireWork.rules.conflict",
@@ -2028,7 +2028,7 @@
         }
       },
       "response": {
-        "error": "그사이 user 공통 규칙이 바뀌었습니다. 지금 버전은 93553137069690입니다. 다시 읽은 뒤 저장하세요.",
+        "error": "그사이 기억의 규칙이 바뀌었습니다(user). 지금 버전은 93553137069690입니다. 다시 읽은 뒤 저장하세요.",
         "code": "rules-conflict",
         "i18n": {
           "key": "wireWork.rules.conflict",
@@ -3230,26 +3230,12 @@
         {
           "commonRules": {
             "workspace": {
-              "blocks": [
-                {
-                  "text": "공통 규칙 마지막",
-                  "engines": [
-                    "claude"
-                  ],
-                  "enabled": true
-                }
-              ],
+              "blocks": [],
               "updatedAt": "<time>",
               "revision": 10
             },
             "user": {
-              "blocks": [
-                {
-                  "text": "",
-                  "engines": [],
-                  "enabled": true
-                }
-              ],
+              "blocks": [],
               "updatedAt": "<time>",
               "revision": 2
             }
@@ -3293,26 +3279,12 @@
         {
           "commonRules": {
             "workspace": {
-              "blocks": [
-                {
-                  "text": "공통 규칙 마지막",
-                  "engines": [
-                    "claude"
-                  ],
-                  "enabled": true
-                }
-              ],
+              "blocks": [],
               "updatedAt": "<time>",
               "revision": 10
             },
             "user": {
-              "blocks": [
-                {
-                  "text": "",
-                  "engines": [],
-                  "enabled": true
-                }
-              ],
+              "blocks": [],
               "updatedAt": "<time>",
               "revision": 2
             }

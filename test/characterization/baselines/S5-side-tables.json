@@ -411,21 +411,14 @@
       {
         "id": 1,
         "record": {
-          "localProviders": null,
-          "quickSetup": {
-            "answered": [
-              "work-style"
-            ]
+          "releaseNotes": {
+            "seen": ""
           },
           "osNotifications": false,
-          "newChat": {
-            "engine": "codex",
-            "models": {},
-            "approval": "workspace"
-          },
           "folderRootHistory": [
             "<root>/home/LairWork"
           ],
+          "localProviders": null,
           "tags": [
             {
               "id": "<id-2>",
@@ -433,8 +426,15 @@
               "name": "조사"
             }
           ],
-          "releaseNotes": {
-            "seen": ""
+          "newChat": {
+            "engine": "codex",
+            "models": {},
+            "approval": "workspace"
+          },
+          "quickSetup": {
+            "answered": [
+              "work-style"
+            ]
           }
         }
       }
@@ -520,7 +520,12 @@
         "source_session_id": null,
         "source_turn_id": null,
         "session_id": null,
-        "expires_at": "<t>"
+        "expires_at": "<t>",
+        "engines": null,
+        "enabled": 1,
+        "title": null,
+        "place": null,
+        "pos": null
       }
     ],
     "common_memory_log": [
@@ -537,7 +542,10 @@
         "source_turn_id": null,
         "at": "<t>",
         "session_id": null,
-        "expires_at": null
+        "expires_at": null,
+        "engines": null,
+        "enabled": 1,
+        "title": null
       },
       {
         "seq": 2,
@@ -552,7 +560,10 @@
         "source_turn_id": null,
         "at": "<t>",
         "session_id": null,
-        "expires_at": "<t>"
+        "expires_at": "<t>",
+        "engines": null,
+        "enabled": 1,
+        "title": null
       }
     ],
     "schedules": [

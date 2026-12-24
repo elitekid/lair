@@ -39,7 +39,6 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '앞 결과의 nextOffset 을 넣으면 시험 결과 글의 뒤를 읽는다(생략하면 처음부터)': 'pass nextOffset from the previous result to read the rest of the test run text (omit to start from the beginning)',
   '참이면 등록하고 거짓이면 해제합니다.': 'true to register, false to unregister',
   '보낼 대화 번호들': 'ids of conversations to copy',
-  '참이면 대화 작업 폴더의 AGENTS.md(없으면 CLAUDE.md) 끝에 한 줄로 덧붙이고 두 파일이 모두 없으면 파일을 만들지 않고 프로젝트 기억으로 저장한다(등록한 프로젝트의 대화여야 한다).': 'if true, one line is appended to AGENTS.md (or CLAUDE.md) in the chat working folder; if neither exists no file is created and it is saved as a project memory (the chat must be in a registered project)',
   '하위 대화도 함께': 'include child conversations',
   '항목별 고르기(key 는 미리보기 key, choice 는 create·copy·append·skip)': 'item choices (key from the preview; choice is create, copy, append or skip)',
   "받는 쪽 프로젝트 번호 또는 'none'(앱 기본 작업 폴더).": "destination project id or 'none' (the default app working folder)",
@@ -167,7 +166,7 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '추가 계정 번호.': 'additional account number.',
   "작업 위치: 앱 작업 루트에서 연 대화를 대화 폴더로 돌릴지('chat-folder', 없으면 기본) 루트 그대로('here') 둘지.": "work location: whether a chat opened in the app work root moves to a chat folder ('chat-folder', the default if absent) or stays in the root as is ('here').",
   '새 대화 칸에서 미리 고른 웹 검색 설정.': 'web search setting preselected in the new chat field.',
-  '새 대화 칸에서 미리 고른 공통 기억 끔.': 'shared memory off, preselected in the new chat field.',
+  '새 대화 칸에서 미리 고른 기억 끔.': 'memory off, preselected in the new chat field.',
   '임시 대화로 만든다.': 'create it as a temporary chat.',
   '이 프로젝트의 새 대화로 만든다.': 'create it as a new chat of this project.',
   '첫 실행 요청을 보낼 때 projectPath 의 저장소에서 새 작업트리를 만든다.': 'when the first run request is sent, create a new worktree from the repository at projectPath.',
@@ -254,7 +253,10 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '작업 폴더 없이(엔진은 빈 중립 폴더에서 돈다) 옮긴다.': 'move to no working folder (the engine runs in an empty neutral folder)',
   // Shared memory expiration (expiresAt)
   '끝나는 시각(UTC ISO).': 'end time (UTC ISO)',
-  '안 주면 후보의 끝나는 시각을 쓰고, null 이면 없애고, 문자열이면 바꾼다.': "if omitted, the candidate's end time is used; null removes it; a string replaces it",
+  '받을 엔진. 더할 때 생략하면 모든 엔진, 고칠 때 생략하면 그대로, null 이면 모든 엔진.': 'engines that receive it; omitted means every engine when adding and no change when editing; null means every engine',
+  'false 면 지우지 않고 끈다.': 'false turns it off without deleting it',
+  '목록에 보이는 짧은 이름. 엔진에는 보내지 않는다.': 'short name shown in the list; not sent to the engine',
+  '생략하면 글을 그대로 둔다.': 'if omitted, the text stays as it is',
   // AI pagination fields for PR check logs, queued instructions, rules and memory
   '활동 줄 목록 위치(처음 0); 이 목록의 nextOffset 은 여기에 넣는다(긴 title·detail 은 길이만 온다)': 'position in the activity line list (start at 0); pass its nextOffset here (long title and detail come as lengths)',
   '요청 하나의 요청 글(prompt)·답(answer)을 글로 읽는다(turnIds 하나); 이어 읽기는 nextOffset 을 offset 에 넣는다': "reads one turn's prompt or answer as text (one turn id); continue by passing nextOffset as offset",

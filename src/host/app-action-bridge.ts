@@ -503,7 +503,7 @@ export function createAppActionBridge(deps: AppActionBridgeDeps) {
       case 'project-rules': {
         // Paginate rule and memory reads and lists only for AI calls. withoutGateFields already stripped any model-supplied forAi.
         const action = { ...body, kind: call.kind, forAi: true,
-          ...((call.channel === 'common-memory' || call.channel === 'common-rules') && (call.kind === 'add' || call.kind === 'save')
+          ...((call.channel === 'common-memory' || call.channel === 'common-rules') && (call.kind === 'add' || call.kind === 'edit' || call.kind === 'save')
             ? { aiSource: { sessionId: call.sessionId, turnId: call.turnId } } : {}) };
         deps.assertChannel(origin, `lair:${call.channel}`, [action]);
         return deps.callBackend({ kind: call.channel, action }, options);

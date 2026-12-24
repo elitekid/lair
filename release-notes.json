@@ -5,6 +5,21 @@
         "kind": "fixed",
         "ko": "답에 넣은 2MiB 넘는 GIF·WebP 그림이 글자로만 남던 문제를 고쳤습니다. 그림을 보여 줄 수 없으면 이유와 파일 열기 버튼이 나옵니다.",
         "en": "GIF and WebP images over 2 MiB now show in replies instead of only their label. When an image cannot be shown, the reply gives the reason and an Open file button."
+      },
+      {
+        "kind": "new",
+        "ko": "설정의 '내 규칙'과 '공통 기억'을 '기억' 한 목록으로 합쳤습니다. 항목마다 범위, 엔진, 끝나는 때를 고를 수 있고 긴 글도 넣을 수 있습니다. 저장한 규칙과 기억은 그대로 옮겨집니다.",
+        "en": "My rules and Shared memory in settings are now one Memory list. Choose the scope, engines, and end time for each item, and add longer text. Your saved rules and memory carry over."
+      },
+      {
+        "kind": "improved",
+        "ko": "AI가 답 끝에 기억을 제안하지 않습니다. 기억하라고 말하면 바로 저장하고, 답 아래 표시된 줄에서 되돌릴 수 있습니다.",
+        "en": "The AI no longer suggests memories after a reply. Ask it to remember something and it saves right away, with an undo under the reply."
+      },
+      {
+        "kind": "improved",
+        "ko": "'이 대화의 기억'을 끄면 규칙으로 저장했던 항목도 그 대화의 요청에 붙지 않습니다.",
+        "en": "Turning off memory in a chat now also leaves out items you had saved as rules."
       }
     ]
   },

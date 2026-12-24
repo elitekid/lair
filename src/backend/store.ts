@@ -1073,7 +1073,7 @@ export class SessionStore {
   }
 }
 
-export const STORE_VERSION = 69;
+export const STORE_VERSION = 70;
 /** Error kind for history newer than this release can open. The main process recovery dialog checks this backend fatal code. */
 export const NEWER_FORMAT_CODE = 'store-newer-format';
 /**

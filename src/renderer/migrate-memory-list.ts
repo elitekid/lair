@@ -2,7 +2,8 @@
 // Accept candidates, scopes, limits and a save callback without knowing the source. Avoid importing migrate-view.ts to prevent cycles.
 // Insert all text via textContent (node). Create no images, links, timers or subscriptions. Select messages solely by state, group, notes and code.
 // Checkboxes, scope selections and edits update only the changed row and footer. Footer calculations scan selected items only.
-import { memoryChars, normalizeMemoryText, sensitiveReason } from '../shared/common-memory.js';
+import { memoryChars, sensitiveReason } from '../shared/common-memory.js';
+import { singleLineMemory } from '../logic/memory-line.js';
 import { ENGINE_LABELS } from '../shared/contracts.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t } from '../shared/i18n/migrate.js';
@@ -136,7 +137,7 @@ export function createMemoryList(input: MemoryListInput): MemoryList {
   /** Text this row would upload, using edited text while editing */
   function effective(row: Row): { chars: number; edited: boolean; ok: boolean; why: 'empty' | 'over' | '' } {
     if (!row.editing) return { chars: row.c.chars, edited: false, ok: row.c.state === 'ready', why: '' };
-    const norm = normalizeMemoryText(row.draft);
+    const norm = singleLineMemory(row.draft);
     const chars = norm ? memoryChars(norm) : 0;
     const why = chars === 0 ? 'empty' : chars > itemMax ? 'over' : '';
     return { chars, edited: row.draft !== row.c.text, ok: why === '', why };
@@ -145,7 +146,7 @@ export function createMemoryList(input: MemoryListInput): MemoryList {
   /** Could the upload contain sensitive information? Check edited text if present, otherwise use the candidate flag. */
   function sensitiveNow(row: Row): boolean {
     if (!row.editing || row.draft === row.c.text) return row.c.notes.includes('sensitive');
-    return sensitiveReason(normalizeMemoryText(row.draft) ?? '') !== undefined;
+    return sensitiveReason(singleLineMemory(row.draft) ?? '') !== undefined;
   }
 
   /** Update only this row's controls and deselect it if no longer selectable. */
@@ -435,7 +436,7 @@ export function createMemoryList(input: MemoryListInput): MemoryList {
         // The user selected a row after seeing its warning chip. For edits, the warning reflects the edited text.
         ...(sensitiveNow(row) ? { confirmSensitive: true as const } : {}),
       });
-      snapshot.set(key, { title: snippet(eff.edited ? (normalizeMemoryText(row.draft) ?? '') : row.c.text, 80), scope: option.name });
+      snapshot.set(key, { title: snippet(eff.edited ? (singleLineMemory(row.draft) ?? '') : row.c.text, 80), scope: option.name });
     }
     failure = '';
     setBusy(true);

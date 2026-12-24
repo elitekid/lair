@@ -25,30 +25,30 @@
 #eng-detail .eng-detail-install .lair-setup-text { font-size: 12px; color: var(--sv2-muted); }
 
 /* Account cards */
-:is(#eng-detail, #ai-rules) .eng-detail-list.sv2-card { padding: 0; overflow: hidden; }
-:is(#eng-detail, #ai-rules) .eng-detail-list .eng-detail-note { margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--sv2-line); font-size: 12px; line-height: 1.6; }
-:is(#eng-detail, #ai-rules) .eng-acct-list { display: flex; flex-direction: column; min-width: 0; }
-:is(#eng-detail, #ai-rules) .eng-acct-list > .sp-ap-link-form { margin: 0; padding: 20px; border: 0; border-bottom: 1px solid var(--sv2-line); }
-:is(#eng-detail, #ai-rules) .eng-acct-row {
+#eng-detail .eng-detail-list.sv2-card { padding: 0; overflow: hidden; }
+#eng-detail .eng-detail-list .eng-detail-note { margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--sv2-line); font-size: 12px; line-height: 1.6; }
+#eng-detail .eng-acct-list { display: flex; flex-direction: column; min-width: 0; }
+#eng-detail .eng-acct-list > .sp-ap-link-form { margin: 0; padding: 20px; border: 0; border-bottom: 1px solid var(--sv2-line); }
+#eng-detail .eng-acct-row {
   display: flex; flex-direction: column; gap: 13px; margin: 0; padding: 23px 20px; border: 0; border-top: 1px solid var(--sv2-line); min-width: 0;
 }
-:is(#eng-detail, #ai-rules) .eng-acct-list > .eng-acct-row:first-child { padding-top: 23px; border-top: 0; }
-:is(#eng-detail, #ai-rules) .eng-acct-main { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 13px; min-width: 0; }
-:is(#eng-detail, #ai-rules) .eng-acct-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-:is(#eng-detail, #ai-rules) .eng-acct-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; font-size: 14px; line-height: 1.35; font-weight: 650; letter-spacing: -.2px; color: var(--sv2-ink); }
-:is(#eng-detail, #ai-rules) .eng-acct-name { min-width: 0; overflow-wrap: anywhere; }
-:is(#eng-detail, #ai-rules) .eng-acct-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 7px; margin: 0; font-size: 11px; line-height: 1.5; color: var(--sv2-muted); }
-:is(#eng-detail, #ai-rules) .eng-acct-sub > span + span::before { content: "·"; margin-right: 7px; color: var(--sv2-faint); }
-:is(#eng-detail, #ai-rules) .eng-acct-state { font-weight: 550; }
-:is(#eng-detail, #ai-rules) .eng-acct-state.is-ok { color: var(--sv2-green); }
-:is(#eng-detail, #ai-rules) .eng-acct-state.is-warn { color: var(--sv2-warn-fg); }
-:is(#eng-detail, #ai-rules) .eng-acct-state.is-danger { color: var(--sv2-danger); }
-:is(#eng-detail, #ai-rules) .eng-acct-state.is-muted { color: var(--sv2-muted); }
-:is(#eng-detail, #ai-rules) .eng-acct-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 3px; flex: none; max-width: 100%; margin: 0 0 0 auto; padding: 0; }
+#eng-detail .eng-acct-list > .eng-acct-row:first-child { padding-top: 23px; border-top: 0; }
+#eng-detail .eng-acct-main { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 13px; min-width: 0; }
+#eng-detail .eng-acct-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+#eng-detail .eng-acct-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; font-size: 14px; line-height: 1.35; font-weight: 650; letter-spacing: -.2px; color: var(--sv2-ink); }
+#eng-detail .eng-acct-name { min-width: 0; overflow-wrap: anywhere; }
+#eng-detail .eng-acct-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 7px; margin: 0; font-size: 11px; line-height: 1.5; color: var(--sv2-muted); }
+#eng-detail .eng-acct-sub > span + span::before { content: "·"; margin-right: 7px; color: var(--sv2-faint); }
+#eng-detail .eng-acct-state { font-weight: 550; }
+#eng-detail .eng-acct-state.is-ok { color: var(--sv2-green); }
+#eng-detail .eng-acct-state.is-warn { color: var(--sv2-warn-fg); }
+#eng-detail .eng-acct-state.is-danger { color: var(--sv2-danger); }
+#eng-detail .eng-acct-state.is-muted { color: var(--sv2-muted); }
+#eng-detail .eng-acct-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 3px; flex: none; max-width: 100%; margin: 0 0 0 auto; padding: 0; }
 /* Indent expanded input and login fields to align with the name after the 38px avatar and 13px gap. */
-:is(#eng-detail, #ai-rules) .eng-acct-row > :not(.eng-acct-main) { margin-left: 51px; min-width: 0; }
-:is(#eng-detail, #ai-rules) .eng-acct-row .sp-ap-rename .sp-ap-actions,
-:is(#eng-detail, #ai-rules) .eng-acct-row .sp-ap-device { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+#eng-detail .eng-acct-row > :not(.eng-acct-main) { margin-left: 51px; min-width: 0; }
+#eng-detail .eng-acct-row .sp-ap-rename .sp-ap-actions,
+#eng-detail .eng-acct-row .sp-ap-device { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 
 /* Sign-in prompt atop the card when no account is usable and guidance for setting a default after login. */
 #eng-detail .sv2-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 20px; border-bottom: 1px solid var(--sv2-line); min-width: 0; }
@@ -60,8 +60,8 @@
 #eng-detail .eng-acct-row .sp-ap-entry-done .sp-ap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 
 /* Add connection link in the strip below the card. */
-:is(#eng-detail, #ai-rules) .eng-detail-list .sv2-foot { border-top: 1px solid var(--sv2-line); border-radius: 0; }
-:is(#eng-detail, #ai-rules) .eng-acct-list:empty + .sv2-foot { border-top: 0; }
+#eng-detail .eng-detail-list .sv2-foot { border-top: 1px solid var(--sv2-line); border-radius: 0; }
+#eng-detail .eng-acct-list:empty + .sv2-foot { border-top: 0; }
 .sv2-link:disabled { opacity: .5; cursor: not-allowed; text-decoration: none; }
 
 /* Two-column policy box and collapsible details. */
@@ -84,11 +84,11 @@
 @media (max-width: 600px) {
   #eng-detail .eng-detail-title { font-size: 23px; }
   #eng-detail .eng-detail-logo, #eng-detail .eng-detail-logo > * { width: 24px; height: 24px; }
-  :is(#eng-detail, #ai-rules) .eng-acct-row { padding: 20px 16px; }
+  #eng-detail .eng-acct-row { padding: 20px 16px; }
   #eng-detail .sv2-entry { padding: 18px 16px; }
   #eng-detail .sv2-entry-actions { flex-wrap: wrap; width: 100%; }
-  :is(#eng-detail, #ai-rules) .eng-acct-actions { flex: 1 1 100%; margin-left: 0; }
-  :is(#eng-detail, #ai-rules) .eng-acct-row > :not(.eng-acct-main) { margin-left: 0; }
+  #eng-detail .eng-acct-actions { flex: 1 1 100%; margin-left: 0; }
+  #eng-detail .eng-acct-row > :not(.eng-acct-main) { margin-left: 0; }
 }
 
 /* Style and reorder only delete and removal dialogs containing .eng-confirm using CSS, leaving modals.ts unchanged. */

@@ -105,8 +105,6 @@ export interface AppSettings {
     /** Memory only. Keep raw policy regardless of status and any non-ok read status. Save the original under policy and omit these fields. Expose only status to UI and remote clients. */
     policyRaw?: unknown; policyState?: 'retired' | 'unknown' };
   /** Include progress guidance by default. Store only false. */
-  /** Candidate autosave defaults to disabled. Store only true. Format 16. */
-  commonMemoryAutoSave?: boolean;
   /** Include user Claude Code MCP servers. Defaults to disabled. */
   claudeUserMcp?: boolean;
   /** Up to 32 MCP connections. Secret fields contain only secret:true without a value. Optional field requires no storage format bump. */

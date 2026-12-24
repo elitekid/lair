@@ -1,13 +1,9 @@
 // Pure shared memory helpers for the UI and runner. Avoid Node-only modules.
 
 /** Character limits per item and per scope (global and each project separately). */
-export const COMMON_MEMORY_LIMITS = { item: 500, scope: 2000 } as const;
-
-/** Maximum turns per list-candidates query. The UI splits larger batches. */
-export const CANDIDATE_TURNS_MAX = 500;
-
-/** Candidate limit per reply shared by engine guidance and candidate parsing. */
-export const MEMORY_CANDIDATES_MAX = 1;
+export const COMMON_MEMORY_LIMITS = { item: 32768, scope: 40000 } as const;
+/** Limit for one memory written by an AI or taken from another tool's memory list. */
+export const SHORT_MEMORY_LIMIT = 500;
 
 /** Maximum setTimeout delay in milliseconds (signed 32-bit integer) shared by backend and UI timers. */
 export const EXPIRY_TIMER_MAX_DELAY_MS = 2147483647;
@@ -15,12 +11,12 @@ export const EXPIRY_TIMER_MAX_DELAY_MS = 2147483647;
 /** Count Unicode code points instead of code units. */
 export const memoryChars = (text: string): number => [...text].length;
 
-/** Trim whitespace, replace line breaks with a space and strip control characters. Return undefined for empty text. */
+/** Trim whitespace and strip control characters but keep line breaks and tabs. Return undefined for empty text. */
 export function normalizeMemoryText(text: string): string | undefined {
   const clean = text
-    .replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
     .trim();
   return clean || undefined;
 }

@@ -132,8 +132,11 @@ export interface AppActionDisplay {
  * action uses route.kind such as changes.commit, summary is a display line and auto indicates execution without a card.
  */
 export interface AppActionRecord { id: string; action: string; summary: string; at: string; ok: boolean; auto: boolean;
-  /** Window-local undo ID for pane layout commands. Hide the button in other windows and after reloads. */
-  undo?: { kind: 'layout'; id: string };
+  /**
+   * layout holds a window-local undo ID for pane layout commands. Hide its button in other windows and after reloads.
+   * memory names the memory revision this action saved. detail holds the saved text.
+   */
+  undo?: { kind: 'layout'; id: string } | { kind: 'memory'; id: string; rev: number; scope: 'global' | 'project' | 'session' };
   display?: AppActionDisplay;
   /** Searchable refusal code such as closed or invalid. Absent on success. */
   code?: string }

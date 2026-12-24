@@ -29,10 +29,9 @@
             "projects": {}
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
+            "item": 32768,
+            "scope": 40000
+          }
         }
       }
     },
@@ -62,10 +61,9 @@
             "projects": {}
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
+            "item": 32768,
+            "scope": 40000
+          }
         }
       }
     },
@@ -2517,12 +2515,12 @@
           "memory": {
             "id": "<id-5>",
             "scope": "project",
-            "projectId": "<id-1>",
             "text": "이 프로젝트는 테스트를 먼저 돌려",
             "rev": 1,
             "createdAt": "<time>",
             "updatedAt": "<time>",
             "how": "manual",
+            "projectId": "<id-1>",
             "expired": false
           }
         }
@@ -2677,23 +2675,28 @@
       }
     },
     {
-      "step": "add-text-over-20000",
+      "step": "add-text-over-item",
       "request": {
         "kind": "common-memory",
         "action": {
           "kind": "add",
           "scope": "global",
-          "text": "<20001 chars>"
+          "text": "<32769 chars>"
         }
       },
       "response": {
         "value": {
           "ok": false,
-          "code": "invalid",
-          "error": "기억할 글과 범위를 확인해 줘.",
+          "code": "limit",
+          "error": "한 항목은 32768자까지야. 지금 32769자야.",
           "errorI18n": {
-            "key": "wireWork.memory.badTextScope"
-          }
+            "key": "wireWork.memory.itemLimit",
+            "args": {
+              "limit": 32768,
+              "chars": 32769
+            }
+          },
+          "usage": 20
         }
       }
     },
@@ -2798,40 +2801,14 @@
       }
     },
     {
-      "step": "add-item-over-500",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "add",
-          "scope": "global",
-          "text": "<501 chars>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "limit",
-          "error": "한 항목은 500자까지야. 지금 501자야.",
-          "errorI18n": {
-            "key": "wireWork.memory.itemLimit",
-            "args": {
-              "limit": 500,
-              "chars": 501
-            }
-          },
-          "usage": 63
-        }
-      }
-    },
-    {
-      "step": "add-item-exact-500-project",
+      "step": "add-item-exact-limit-project",
       "request": {
         "kind": "common-memory",
         "action": {
           "kind": "add",
           "scope": "project",
           "projectId": "<id-1>",
-          "text": "<500 chars>"
+          "text": "<32768 chars>"
         }
       },
       "response": {
@@ -2841,14 +2818,60 @@
           "memory": {
             "id": "<id-8>",
             "scope": "project",
-            "projectId": "<id-1>",
-            "text": "<500 chars>",
+            "text": "<32768 chars>",
             "rev": 1,
             "createdAt": "<time>",
             "updatedAt": "<time>",
             "how": "manual",
+            "projectId": "<id-1>",
             "expired": false
           }
+        }
+      }
+    },
+    {
+      "step": "add-over-scope",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "add",
+          "scope": "project",
+          "projectId": "<id-1>",
+          "text": "<8000 chars>"
+        }
+      },
+      "response": {
+        "value": {
+          "ok": false,
+          "code": "limit",
+          "error": "이 범위 기억은 40,000자까지야. 지금 32,786자를 쓰고 있어서 8,000자를 더하면 넘어.",
+          "errorI18n": {
+            "key": "wireWork.memory.scopeLimit",
+            "args": {
+              "limit": "40,000",
+              "used": "32,786",
+              "extra": "8,000"
+            }
+          },
+          "usage": 32786
+        }
+      }
+    },
+    {
+      "step": "delete-long",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "delete",
+          "id": "<id-8>",
+          "rev": 1
+        }
+      },
+      "response": {
+        "value": {
+          "ok": true,
+          "kind": "changed",
+          "removedId": "<id-8>"
         }
       }
     },
@@ -3074,12 +3097,12 @@
           "current": {
             "id": "<id-3>",
             "scope": "project",
-            "projectId": "<id-1>",
             "text": "답은 한국어로 짧게 해 줘",
             "rev": 3,
             "createdAt": "<time>",
             "updatedAt": "<time>",
-            "how": "manual"
+            "how": "manual",
+            "projectId": "<id-1>"
           }
         }
       }
@@ -3216,12 +3239,12 @@
             {
               "id": "<id-5>",
               "scope": "project",
-              "projectId": "<id-1>",
               "text": "이 프로젝트는 테스트를 먼저 돌려",
               "rev": 1,
               "createdAt": "<time>",
               "updatedAt": "<time>",
               "how": "manual",
+              "projectId": "<id-1>",
               "expired": false
             },
             {
@@ -3243,17 +3266,6 @@
               "updatedAt": "<time>",
               "how": "manual",
               "expired": false
-            },
-            {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
             }
           ],
           "projects": [
@@ -3266,14 +3278,13 @@
           "usage": {
             "global": 66,
             "projects": {
-              "<id-1>": 518
+              "<id-1>": 18
             }
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
+            "item": 32768,
+            "scope": 40000
+          }
         }
       }
     },
@@ -3439,17 +3450,6 @@
               "updatedAt": "<time>",
               "how": "manual",
               "expired": false
-            },
-            {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
             }
           ],
           "projects": [
@@ -3461,15 +3461,12 @@
           ],
           "usage": {
             "global": 66,
-            "projects": {
-              "<id-1>": 500
-            }
+            "projects": {}
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
+            "item": 32768,
+            "scope": 40000
+          }
         }
       }
     },
@@ -3487,45 +3484,55 @@
           "kind": "list-log",
           "entries": [
             {
-              "seq": 10,
+              "seq": 11,
               "memoryId": "<id-5>",
               "rev": 2,
               "action": "delete",
               "how": "manual",
               "scope": "project",
-              "projectId": "<id-1>",
-              "at": "<time>"
+              "at": "<time>",
+              "projectId": "<id-1>"
             },
             {
-              "seq": 9,
+              "seq": 10,
               "memoryId": "<id-3>",
               "rev": 4,
               "action": "move",
               "how": "manual",
               "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "답은 한국어로 짧게 해 줘"
             },
             {
-              "seq": 8,
+              "seq": 9,
               "memoryId": "<id-3>",
               "rev": 3,
               "action": "move",
               "how": "manual",
               "scope": "project",
+              "at": "<time>",
               "projectId": "<id-1>",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
+              "text": "답은 한국어로 짧게 해 줘"
             },
             {
-              "seq": 7,
+              "seq": 8,
               "memoryId": "<id-3>",
               "rev": 2,
               "action": "edit",
               "how": "manual",
               "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "답은 한국어로 짧게 해 줘"
+            },
+            {
+              "seq": 7,
+              "memoryId": "<id-8>",
+              "rev": 2,
+              "action": "delete",
+              "how": "manual",
+              "scope": "project",
+              "at": "<time>",
+              "projectId": "<id-1>"
             },
             {
               "seq": 6,
@@ -3534,9 +3541,8 @@
               "action": "add",
               "how": "manual",
               "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "at": "<time>"
+              "at": "<time>",
+              "projectId": "<id-1>"
             },
             {
               "seq": 5,
@@ -3545,8 +3551,8 @@
               "action": "add",
               "how": "manual",
               "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "답은 한국어로 해 줘"
             },
             {
               "seq": 4,
@@ -3555,8 +3561,8 @@
               "action": "add",
               "how": "manual",
               "scope": "global",
-              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야"
             },
             {
               "seq": 3,
@@ -3565,8 +3571,8 @@
               "action": "add",
               "how": "manual",
               "scope": "project",
-              "projectId": "<id-1>",
-              "at": "<time>"
+              "at": "<time>",
+              "projectId": "<id-1>"
             },
             {
               "seq": 2,
@@ -3575,8 +3581,8 @@
               "action": "add",
               "how": "manual",
               "scope": "global",
-              "text": "중복 확인용 기억",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "중복 확인용 기억"
             },
             {
               "seq": 1,
@@ -3585,8 +3591,8 @@
               "action": "add",
               "how": "manual",
               "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "답은 한국어로 해 줘"
             }
           ]
         }
@@ -3607,24 +3613,24 @@
           "kind": "list-log",
           "entries": [
             {
-              "seq": 10,
+              "seq": 11,
               "memoryId": "<id-5>",
               "rev": 2,
               "action": "delete",
               "how": "manual",
               "scope": "project",
-              "projectId": "<id-1>",
-              "at": "<time>"
+              "at": "<time>",
+              "projectId": "<id-1>"
             },
             {
-              "seq": 9,
+              "seq": 10,
               "memoryId": "<id-3>",
               "rev": 4,
               "action": "move",
               "how": "manual",
               "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
+              "at": "<time>",
+              "text": "답은 한국어로 짧게 해 줘"
             }
           ]
         }
@@ -3720,242 +3726,231 @@
     },
     {
       "step": "stamp-after-edits",
-      "commonMemoryStamp": 10
-    },
-    {
-      "step": "auto-save-on",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "set-auto-save",
-          "on": true
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "stamp-after-auto-on",
       "commonMemoryStamp": 11
     },
     {
-      "step": "list-auto-on",
+      "step": "add-engines",
       "request": {
         "kind": "common-memory",
         "action": {
-          "kind": "list"
+          "kind": "add",
+          "scope": "global",
+          "text": "이 엔진에만 붙는 기억",
+          "engines": [
+            "codex"
+          ],
+          "title": "코덱스 전용"
         }
       },
       "response": {
         "value": {
           "ok": true,
-          "kind": "list",
-          "memories": [
-            {
-              "id": "<id-3>",
-              "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "rev": 4,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-4>",
-              "scope": "global",
-              "text": "중복 확인용 기억",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-6>",
-              "scope": "global",
-              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-7>",
-              "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            }
-          ],
-          "projects": [
-            {
-              "id": "<id-1>",
-              "name": "proj",
-              "registered": true
-            }
-          ],
-          "usage": {
-            "global": 66,
-            "projects": {
-              "<id-1>": 500
-            }
-          },
-          "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": true
+          "kind": "changed",
+          "memory": {
+            "id": "<id-9>",
+            "scope": "global",
+            "text": "이 엔진에만 붙는 기억",
+            "rev": 1,
+            "createdAt": "<time>",
+            "updatedAt": "<time>",
+            "how": "manual",
+            "engines": [
+              "codex"
+            ],
+            "title": "코덱스 전용",
+            "expired": false
+          }
         }
       }
     },
     {
-      "step": "auto-save-off",
+      "step": "add-engines-unknown",
       "request": {
         "kind": "common-memory",
         "action": {
-          "kind": "set-auto-save",
-          "on": false
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "stamp-after-auto-off",
-      "commonMemoryStamp": 12
-    },
-    {
-      "step": "list-auto-off",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list",
-          "memories": [
-            {
-              "id": "<id-3>",
-              "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "rev": 4,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-4>",
-              "scope": "global",
-              "text": "중복 확인용 기억",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-6>",
-              "scope": "global",
-              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-7>",
-              "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "manual",
-              "expired": false
-            }
-          ],
-          "projects": [
-            {
-              "id": "<id-1>",
-              "name": "proj",
-              "registered": true
-            }
-          ],
-          "usage": {
-            "global": 66,
-            "projects": {
-              "<id-1>": 500
-            }
-          },
-          "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
-        }
-      }
-    },
-    {
-      "step": "auto-save-not-boolean",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "set-auto-save",
-          "on": "yes"
+          "kind": "add",
+          "scope": "global",
+          "text": "모르는 엔진",
+          "engines": [
+            "nope"
+          ]
         }
       },
       "response": {
         "value": {
           "ok": false,
           "code": "invalid",
-          "error": "자동 저장 값을 확인해 줘.",
+          "error": "엔진과 이름을 확인해 줘.",
           "errorI18n": {
-            "key": "wireWork.memory.badAutoSave"
+            "key": "wireWork.memory.badOptions"
           }
         }
       }
     },
     {
-      "step": "auto-save-missing",
+      "step": "edit-turn-off",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "edit",
+          "id": "<id-9>",
+          "rev": 1,
+          "enabled": false
+        }
+      },
+      "response": {
+        "value": {
+          "ok": true,
+          "kind": "changed",
+          "memory": {
+            "id": "<id-9>",
+            "scope": "global",
+            "text": "이 엔진에만 붙는 기억",
+            "rev": 2,
+            "createdAt": "<time>",
+            "updatedAt": "<time>",
+            "how": "manual",
+            "engines": [
+              "codex"
+            ],
+            "enabled": false,
+            "title": "코덱스 전용",
+            "expired": false
+          }
+        }
+      }
+    },
+    {
+      "step": "edit-all-engines",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "edit",
+          "id": "<id-9>",
+          "rev": 2,
+          "enabled": true,
+          "engines": null
+        }
+      },
+      "response": {
+        "value": {
+          "ok": true,
+          "kind": "changed",
+          "memory": {
+            "id": "<id-9>",
+            "scope": "global",
+            "text": "이 엔진에만 붙는 기억",
+            "rev": 3,
+            "createdAt": "<time>",
+            "updatedAt": "<time>",
+            "how": "manual",
+            "title": "코덱스 전용",
+            "expired": false
+          }
+        }
+      }
+    },
+    {
+      "step": "list-after-engines",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "list"
+        }
+      },
+      "response": {
+        "value": {
+          "ok": true,
+          "kind": "list",
+          "memories": [
+            {
+              "id": "<id-3>",
+              "scope": "global",
+              "text": "답은 한국어로 짧게 해 줘",
+              "rev": 4,
+              "createdAt": "<time>",
+              "updatedAt": "<time>",
+              "how": "manual",
+              "expired": false
+            },
+            {
+              "id": "<id-4>",
+              "scope": "global",
+              "text": "중복 확인용 기억",
+              "rev": 1,
+              "createdAt": "<time>",
+              "updatedAt": "<time>",
+              "how": "manual",
+              "expired": false
+            },
+            {
+              "id": "<id-6>",
+              "scope": "global",
+              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야",
+              "rev": 1,
+              "createdAt": "<time>",
+              "updatedAt": "<time>",
+              "how": "manual",
+              "expired": false
+            },
+            {
+              "id": "<id-7>",
+              "scope": "global",
+              "text": "답은 한국어로 해 줘",
+              "rev": 1,
+              "createdAt": "<time>",
+              "updatedAt": "<time>",
+              "how": "manual",
+              "expired": false
+            },
+            {
+              "id": "<id-9>",
+              "scope": "global",
+              "text": "이 엔진에만 붙는 기억",
+              "rev": 3,
+              "createdAt": "<time>",
+              "updatedAt": "<time>",
+              "how": "manual",
+              "title": "코덱스 전용",
+              "expired": false
+            }
+          ],
+          "projects": [
+            {
+              "id": "<id-1>",
+              "name": "proj",
+              "registered": true
+            }
+          ],
+          "usage": {
+            "global": 78,
+            "projects": {}
+          },
+          "limits": {
+            "item": 32768,
+            "scope": 40000
+          }
+        }
+      }
+    },
+    {
+      "step": "old-list-candidates",
+      "request": {
+        "kind": "common-memory",
+        "action": {
+          "kind": "list-candidates"
+        }
+      },
+      "response": {
+        "value": {
+          "ok": true,
+          "kind": "list-candidates",
+          "items": []
+        }
+      }
+    },
+    {
+      "step": "old-set-auto-save",
       "request": {
         "kind": "common-memory",
         "action": {
@@ -3966,962 +3961,77 @@
         "value": {
           "ok": false,
           "code": "invalid",
-          "error": "자동 저장 값을 확인해 줘.",
+          "error": "공통 기억 요청을 확인할 수 없어.",
           "errorI18n": {
-            "key": "wireWork.memory.badAutoSave"
+            "key": "wireWork.memory.badRequest"
           }
         }
       }
     },
     {
-      "step": "stamp-after-restart-1",
-      "commonMemoryStamp": null
-    },
-    {
-      "step": "cand-list-bad-session",
+      "step": "old-candidate-save",
       "request": {
         "kind": "common-memory",
         "action": {
-          "kind": "list-candidates",
-          "sessionId": "nope"
+          "kind": "candidate-save"
         }
       },
       "response": {
         "value": {
           "ok": false,
           "code": "invalid",
-          "error": "대화 번호를 확인해 줘.",
+          "error": "공통 기억 요청을 확인할 수 없어.",
           "errorI18n": {
-            "key": "wireWork.memory.badSessionId"
+            "key": "wireWork.memory.badRequest"
           }
         }
       }
     },
     {
-      "step": "cand-list-session-missing",
+      "step": "old-candidate-dismiss",
       "request": {
         "kind": "common-memory",
         "action": {
-          "kind": "list-candidates"
+          "kind": "candidate-dismiss"
         }
       },
       "response": {
         "value": {
           "ok": false,
           "code": "invalid",
-          "error": "대화 번호를 확인해 줘.",
+          "error": "공통 기억 요청을 확인할 수 없어.",
           "errorI18n": {
-            "key": "wireWork.memory.badSessionId"
+            "key": "wireWork.memory.badRequest"
           }
         }
       }
     },
     {
-      "step": "cand-list-unknown-session",
+      "step": "old-candidate-undo",
       "request": {
         "kind": "common-memory",
         "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-2>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "not-found",
-          "error": "대화를 찾을 수 없어.",
-          "errorI18n": {
-            "key": "wireWork.memory.sessionNotFound"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-list-a",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-9>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-10>",
-              "key": "m1",
-              "state": "pending"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m2",
-              "state": "pending"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m3",
-              "state": "pending",
-              "similar": {
-                "id": "<id-6>",
-                "scope": "global",
-                "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야"
-              }
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m1",
-              "state": "pending"
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m2",
-              "state": "duplicate"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "cand-list-b",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-12>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-13>",
-              "key": "m1",
-              "state": "pending"
-            },
-            {
-              "turnId": "<id-13>",
-              "key": "m2",
-              "state": "pending"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "cand-list-c",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-14>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-15>",
-              "key": "m1",
-              "blocked": "session-off",
-              "state": "pending"
-            },
-            {
-              "turnId": "<id-15>",
-              "key": "m2",
-              "blocked": "session-off",
-              "state": "pending"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "cand-save-global",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed",
-          "memory": {
-            "id": "<id-16>",
-            "scope": "global",
-            "text": "답 끝에 요약 한 줄을 붙여 줘",
-            "rev": 1,
-            "createdAt": "<time>",
-            "updatedAt": "<time>",
-            "how": "candidate",
-            "source": {
-              "sessionId": "<id-9>",
-              "turnId": "<id-10>"
-            },
-            "expired": false
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-again",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m1",
-          "scope": "global"
+          "kind": "candidate-undo"
         }
       },
       "response": {
         "value": {
           "ok": false,
           "code": "invalid",
-          "error": "이미 처리한 후보야.",
+          "error": "공통 기억 요청을 확인할 수 없어.",
           "errorI18n": {
-            "key": "wireWork.memory.candidateDecided"
+            "key": "wireWork.memory.badRequest"
           }
         }
       }
     },
     {
-      "step": "cand-save-project-edited",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m2",
-          "scope": "project",
-          "text": "이 프로젝트는 린트와 테스트를 돌려"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed",
-          "memory": {
-            "id": "<id-17>",
-            "scope": "project",
-            "projectId": "<id-1>",
-            "text": "이 프로젝트는 린트와 테스트를 돌려",
-            "rev": 1,
-            "createdAt": "<time>",
-            "updatedAt": "<time>",
-            "how": "candidate",
-            "source": {
-              "sessionId": "<id-9>",
-              "turnId": "<id-10>"
-            },
-            "expired": false
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-sensitive-stop",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m3",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "sensitive",
-          "error": "민감한 정보처럼 보여. 기억은 매 요청 엔진에 실려 모델 공급자에게 가.",
-          "errorI18n": {
-            "key": "wireWork.memory.sensitive"
-          },
-          "sensitive": "키처럼 보여"
-        }
-      }
-    },
-    {
-      "step": "cand-save-sensitive-confirmed",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m3",
-          "scope": "global",
-          "confirmSensitive": true
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed",
-          "memory": {
-            "id": "<id-18>",
-            "scope": "global",
-            "text": "임시 토큰은 ghp_FAKEFAKEFAKEFAKEFAKE 이야",
-            "rev": 1,
-            "createdAt": "<time>",
-            "updatedAt": "<time>",
-            "how": "candidate",
-            "source": {
-              "sessionId": "<id-9>",
-              "turnId": "<id-10>"
-            },
-            "expired": false
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-unknown-key",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m9",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "not-found",
-          "error": "그 기억 후보를 찾을 수 없어.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateNotFound"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-unknown-turn",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-2>",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "not-found",
-          "error": "그 기억 후보를 찾을 수 없어.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateNotFound"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-unknown-session",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-2>",
-          "turnId": "<id-10>",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "not-found",
-          "error": "그 기억 후보를 찾을 수 없어.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateNotFound"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-bad-turn-id",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "nope",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "후보를 확인해 줘.",
-          "errorI18n": {
-            "key": "wireWork.memory.badCandidate"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-key-not-string",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": 1,
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "후보를 확인해 줘.",
-          "errorI18n": {
-            "key": "wireWork.memory.badCandidate"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-scope-bad",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1",
-          "scope": "workspace"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "기억할 글과 범위를 확인해 줘.",
-          "errorI18n": {
-            "key": "wireWork.memory.badTextScope"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-text-blank",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1",
-          "scope": "global",
-          "text": "  "
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "기억할 글과 범위를 확인해 줘.",
-          "errorI18n": {
-            "key": "wireWork.memory.badTextScope"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-duplicate",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m2",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "이미 있는 기억이야.",
-          "errorI18n": {
-            "key": "wireWork.memory.alreadyExists"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-project-no-id",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-12>",
-          "turnId": "<id-13>",
-          "key": "m2",
-          "scope": "project"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "등록한 프로젝트의 대화가 아니라 프로젝트로 저장할 수 없어. 전역으로 저장해 줘.",
-          "errorI18n": {
-            "key": "wireWork.memory.projectNeedsGlobal"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-outside-as-global",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-12>",
-          "turnId": "<id-13>",
-          "key": "m2",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed",
-          "memory": {
-            "id": "<id-19>",
-            "scope": "global",
-            "text": "밖 대화의 프로젝트 후보",
-            "rev": 1,
-            "createdAt": "<time>",
-            "updatedAt": "<time>",
-            "how": "candidate",
-            "source": {
-              "sessionId": "<id-12>",
-              "turnId": "<id-13>"
-            },
-            "expired": false
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-dismiss-ok",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-dismiss",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "cand-dismiss-again",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-dismiss",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "cand-dismiss-saved",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-dismiss",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "이미 기억에 저장한 후보야.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateAlreadySaved"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-dismiss-unknown",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-dismiss",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m9"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "not-found",
-          "error": "그 기억 후보를 찾을 수 없어.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateNotFound"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-after-dismiss",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "이미 처리한 후보야.",
-          "errorI18n": {
-            "key": "wireWork.memory.candidateDecided"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-undo-manual",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-9>",
-          "turnId": "<id-10>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-undo-dismissed",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-9>",
-          "turnId": "<id-11>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-undo-pending",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-12>",
-          "turnId": "<id-13>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-session-off",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-14>",
-          "turnId": "<id-15>",
-          "key": "m1",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "blocked",
-          "error": "이 대화는 공통 기억을 꺼 뒀어.",
-          "errorI18n": {
-            "key": "wireWork.memory.sessionOff"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-dismiss-session-off",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-dismiss",
-          "sessionId": "<id-14>",
-          "turnId": "<id-15>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "cand-undo-session-off",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-14>",
-          "turnId": "<id-15>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-save-session-off-2",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-save",
-          "sessionId": "<id-14>",
-          "turnId": "<id-15>",
-          "key": "m2",
-          "scope": "global"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "blocked",
-          "error": "이 대화는 공통 기억을 꺼 뒀어.",
-          "errorI18n": {
-            "key": "wireWork.memory.sessionOff"
-          }
-        }
-      }
-    },
-    {
-      "step": "cand-list-a-after",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-9>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-10>",
-              "key": "m1",
-              "state": "saved",
-              "memoryId": "<id-16>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m2",
-              "state": "saved",
-              "memoryId": "<id-17>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false,
-              "shownText": "이 프로젝트는 린트와 테스트를 돌려",
-              "edited": "at-save"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m3",
-              "state": "saved",
-              "memoryId": "<id-18>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m2",
-              "state": "duplicate"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "cand-list-b-after",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-12>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-13>",
-              "key": "m1",
-              "state": "pending",
-              "similar": {
-                "id": "<id-19>",
-                "scope": "global",
-                "text": "밖 대화의 프로젝트 후보"
-              }
-            },
-            {
-              "turnId": "<id-13>",
-              "key": "m2",
-              "state": "saved",
-              "memoryId": "<id-19>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "cand-list-c-after",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-14>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-15>",
-              "key": "m1",
-              "blocked": "session-off",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-15>",
-              "key": "m2",
-              "blocked": "session-off",
-              "state": "pending"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "stamp-after-candidates",
-      "commonMemoryStamp": 7
-    },
-    {
-      "step": "list-after-candidates",
+      "step": "list-after-old-suggestion",
       "request": {
         "kind": "common-memory",
         "action": {
           "kind": "list",
-          "sessionId": "<id-9>"
+          "sessionId": "<id-10>"
         }
       },
       "response": {
@@ -4970,71 +4080,14 @@
               "expired": false
             },
             {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
+              "id": "<id-9>",
+              "scope": "global",
+              "text": "이 엔진에만 붙는 기억",
+              "rev": 3,
               "createdAt": "<time>",
               "updatedAt": "<time>",
               "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-16>",
-              "scope": "global",
-              "text": "답 끝에 요약 한 줄을 붙여 줘",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-17>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "이 프로젝트는 린트와 테스트를 돌려",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-18>",
-              "scope": "global",
-              "text": "임시 토큰은 ghp_FAKEFAKEFAKEFAKEFAKE 이야",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-19>",
-              "scope": "global",
-              "text": "밖 대화의 프로젝트 후보",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-12>",
-                "turnId": "<id-13>"
-              },
+              "title": "코덱스 전용",
               "expired": false
             }
           ],
@@ -5046,461 +4099,19 @@
             }
           ],
           "usage": {
-            "global": 130,
-            "projects": {
-              "<id-1>": 519
-            }
+            "global": 78,
+            "projects": {}
           },
           "session": {
-            "id": "<id-9>",
+            "id": "<id-10>",
             "usage": 0
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": false
-        }
-      }
-    },
-    {
-      "step": "auto-save-on-again",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "set-auto-save",
-          "on": true
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed"
-        }
-      }
-    },
-    {
-      "step": "stamp-after-restart-auto",
-      "commonMemoryStamp": 1
-    },
-    {
-      "step": "auto-cand-list",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-9>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-10>",
-              "key": "m1",
-              "state": "saved",
-              "memoryId": "<id-16>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m2",
-              "state": "saved",
-              "memoryId": "<id-17>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false,
-              "shownText": "이 프로젝트는 린트와 테스트를 돌려",
-              "edited": "at-save"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m3",
-              "state": "saved",
-              "memoryId": "<id-18>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m2",
-              "state": "duplicate"
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m1",
-              "state": "saved",
-              "memoryId": "<id-21>",
-              "rev": 1,
-              "how": "auto",
-              "undoable": true
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m2",
-              "state": "pending",
-              "similar": {
-                "id": "<id-6>",
-                "scope": "global",
-                "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야"
-              },
-              "autoSkipped": "sensitive"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "auto-undo",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-9>",
-          "turnId": "<id-20>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "changed",
-          "removedId": "<id-21>"
-        }
-      }
-    },
-    {
-      "step": "auto-undo-again",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-9>",
-          "turnId": "<id-20>",
-          "key": "m1"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
+            "item": 32768,
+            "scope": 40000
           }
         }
       }
-    },
-    {
-      "step": "auto-undo-skipped",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "candidate-undo",
-          "sessionId": "<id-9>",
-          "turnId": "<id-20>",
-          "key": "m2"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": false,
-          "code": "invalid",
-          "error": "되돌릴 수 있는 자동 저장이 아니야.",
-          "errorI18n": {
-            "key": "wireWork.memory.notUndoable"
-          }
-        }
-      }
-    },
-    {
-      "step": "auto-cand-list-after-undo",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-9>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-10>",
-              "key": "m1",
-              "state": "saved",
-              "memoryId": "<id-16>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m2",
-              "state": "saved",
-              "memoryId": "<id-17>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false,
-              "shownText": "이 프로젝트는 린트와 테스트를 돌려",
-              "edited": "at-save"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m3",
-              "state": "saved",
-              "memoryId": "<id-18>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m2",
-              "state": "duplicate"
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m2",
-              "state": "pending",
-              "similar": {
-                "id": "<id-6>",
-                "scope": "global",
-                "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야"
-              },
-              "autoSkipped": "sensitive"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "auto-log",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-log"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-log",
-          "entries": [
-            {
-              "seq": 16,
-              "memoryId": "<id-21>",
-              "rev": 2,
-              "action": "delete",
-              "how": "auto",
-              "scope": "global",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-20>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 15,
-              "memoryId": "<id-21>",
-              "rev": 1,
-              "action": "add",
-              "how": "auto",
-              "scope": "global",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-20>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 14,
-              "memoryId": "<id-19>",
-              "rev": 1,
-              "action": "add",
-              "how": "candidate",
-              "scope": "global",
-              "text": "밖 대화의 프로젝트 후보",
-              "source": {
-                "sessionId": "<id-12>",
-                "turnId": "<id-13>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 13,
-              "memoryId": "<id-18>",
-              "rev": 1,
-              "action": "add",
-              "how": "candidate",
-              "scope": "global",
-              "text": "임시 토큰은 ghp_FAKEFAKEFAKEFAKEFAKE 이야",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 12,
-              "memoryId": "<id-17>",
-              "rev": 1,
-              "action": "add",
-              "how": "candidate",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "이 프로젝트는 린트와 테스트를 돌려",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 11,
-              "memoryId": "<id-16>",
-              "rev": 1,
-              "action": "add",
-              "how": "candidate",
-              "scope": "global",
-              "text": "답 끝에 요약 한 줄을 붙여 줘",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "at": "<time>"
-            },
-            {
-              "seq": 10,
-              "memoryId": "<id-5>",
-              "rev": 2,
-              "action": "delete",
-              "how": "manual",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "at": "<time>"
-            },
-            {
-              "seq": 9,
-              "memoryId": "<id-3>",
-              "rev": 4,
-              "action": "move",
-              "how": "manual",
-              "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
-            },
-            {
-              "seq": 8,
-              "memoryId": "<id-3>",
-              "rev": 3,
-              "action": "move",
-              "how": "manual",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
-            },
-            {
-              "seq": 7,
-              "memoryId": "<id-3>",
-              "rev": 2,
-              "action": "edit",
-              "how": "manual",
-              "scope": "global",
-              "text": "답은 한국어로 짧게 해 줘",
-              "at": "<time>"
-            },
-            {
-              "seq": 6,
-              "memoryId": "<id-8>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "at": "<time>"
-            },
-            {
-              "seq": 5,
-              "memoryId": "<id-7>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "at": "<time>"
-            },
-            {
-              "seq": 4,
-              "memoryId": "<id-6>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "global",
-              "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야",
-              "at": "<time>"
-            },
-            {
-              "seq": 3,
-              "memoryId": "<id-5>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "at": "<time>"
-            },
-            {
-              "seq": 2,
-              "memoryId": "<id-4>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "global",
-              "text": "중복 확인용 기억",
-              "at": "<time>"
-            },
-            {
-              "seq": 1,
-              "memoryId": "<id-3>",
-              "rev": 1,
-              "action": "add",
-              "how": "manual",
-              "scope": "global",
-              "text": "답은 한국어로 해 줘",
-              "at": "<time>"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "step": "stamp-after-auto-undo",
-      "commonMemoryStamp": 2
     },
     {
       "step": "bad-kind",
@@ -5628,7 +4239,7 @@
         "kind": "common-memory",
         "action": {
           "kind": "list",
-          "sessionId": "<id-9>"
+          "sessionId": "<id-10>"
         }
       },
       "response": {
@@ -5677,71 +4288,14 @@
               "expired": false
             },
             {
-              "id": "<id-8>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "<500 chars>",
-              "rev": 1,
+              "id": "<id-9>",
+              "scope": "global",
+              "text": "이 엔진에만 붙는 기억",
+              "rev": 3,
               "createdAt": "<time>",
               "updatedAt": "<time>",
               "how": "manual",
-              "expired": false
-            },
-            {
-              "id": "<id-16>",
-              "scope": "global",
-              "text": "답 끝에 요약 한 줄을 붙여 줘",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-17>",
-              "scope": "project",
-              "projectId": "<id-1>",
-              "text": "이 프로젝트는 린트와 테스트를 돌려",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-18>",
-              "scope": "global",
-              "text": "임시 토큰은 ghp_FAKEFAKEFAKEFAKEFAKE 이야",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-9>",
-                "turnId": "<id-10>"
-              },
-              "expired": false
-            },
-            {
-              "id": "<id-19>",
-              "scope": "global",
-              "text": "밖 대화의 프로젝트 후보",
-              "rev": 1,
-              "createdAt": "<time>",
-              "updatedAt": "<time>",
-              "how": "candidate",
-              "source": {
-                "sessionId": "<id-12>",
-                "turnId": "<id-13>"
-              },
+              "title": "코덱스 전용",
               "expired": false
             }
           ],
@@ -5753,93 +4307,17 @@
             }
           ],
           "usage": {
-            "global": 130,
-            "projects": {
-              "<id-1>": 519
-            }
+            "global": 78,
+            "projects": {}
           },
           "session": {
-            "id": "<id-9>",
+            "id": "<id-10>",
             "usage": 0
           },
           "limits": {
-            "item": 500,
-            "scope": 2000
-          },
-          "autoSave": true
-        }
-      }
-    },
-    {
-      "step": "cand-list-after-restart",
-      "request": {
-        "kind": "common-memory",
-        "action": {
-          "kind": "list-candidates",
-          "sessionId": "<id-9>"
-        }
-      },
-      "response": {
-        "value": {
-          "ok": true,
-          "kind": "list-candidates",
-          "items": [
-            {
-              "turnId": "<id-10>",
-              "key": "m1",
-              "state": "saved",
-              "memoryId": "<id-16>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m2",
-              "state": "saved",
-              "memoryId": "<id-17>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false,
-              "shownText": "이 프로젝트는 린트와 테스트를 돌려",
-              "edited": "at-save"
-            },
-            {
-              "turnId": "<id-10>",
-              "key": "m3",
-              "state": "saved",
-              "memoryId": "<id-18>",
-              "rev": 1,
-              "how": "candidate",
-              "undoable": false
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-11>",
-              "key": "m2",
-              "state": "duplicate"
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m1",
-              "state": "dismissed"
-            },
-            {
-              "turnId": "<id-20>",
-              "key": "m2",
-              "state": "pending",
-              "similar": {
-                "id": "<id-6>",
-                "scope": "global",
-                "text": "임시 키는 sk-FAKEFAKEFAKEFAKE0000 이야"
-              },
-              "autoSkipped": "sensitive"
-            }
-          ]
+            "item": 32768,
+            "scope": 40000
+          }
         }
       }
     },
@@ -5847,13 +4325,5 @@
       "step": "stamp-after-restart-final",
       "commonMemoryStamp": null
     }
-  ],
-  "tables": {
-    "beforeRestart": [
-      true
-    ],
-    "afterRestart": [
-      true
-    ]
-  }
+  ]
 }

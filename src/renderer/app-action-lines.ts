@@ -148,7 +148,8 @@ function lineOf(entry: Entry): HTMLElement {
  * Merge consecutive identical rows in one pass.
  */
 export function appActionLines(turn: Turn, simple = false): HTMLElement | null {
-  const list = turn.appActions;
+  // Memories saved at the user's word have their own line (memorySavedLines).
+  const list = turn.appActions?.filter(item => !(item.ok && item.undo?.kind === 'memory'));
   if (!list?.length) return null;
   ensureContextMenus();
   const entries: Entry[] = [];

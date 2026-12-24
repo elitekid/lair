@@ -1,7 +1,6 @@
 // Rule files, project instructions, shared rules and engine file memory.
 // Avoid service and runtime imports. Read only commonRules and update it via commitSettings. The runtime calls ruleHandlers.
 import { createHash } from 'node:crypto';
-import { createCandidateRuleWriter, type CandidateRuleResult } from '../candidate-rule';
 import { access, lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -22,7 +21,12 @@ import { previousAnswerLanguage } from '../../logic/answer-language';
 import { answerLanguageLine, resolveAnswerLanguage } from '../../shared/engine-text';
 import { appInstructionsInfo, appRulesPending, codexRulesBody, appRulesText } from '../app-rules-delivery';
 import { canReadMoreOn } from '../delivery-queue';
-import { COMMON_RULES_LIMIT, RULES_END, findBlock, removeBlock } from '../common-rules';
+import { saveRuleRows, settingsWithRules, type RuleBlock } from '../rule-rows';
+import type { CommonMemoryTables, MemoryEdit } from '../common-memory-store';
+import type { CommonMemory } from '../../shared/common-memory-types';
+import { RULES_END, findBlock, removeBlock, rulesOverLimit } from '../common-rules';
+import { SHORT_MEMORY_LIMIT, memoryChars, sensitiveReason } from '../../shared/common-memory';
+import { memoryWriteStop } from '../memory-consent';
 import type { AppRulesDelivery } from '../engine-contract';
 import { hasAgentsLink, outsideFences } from '../migrate/rule-targets';
 import { ruleFolderFiles } from '../migrate/work-checkup';
@@ -212,7 +216,9 @@ export interface RuleRequestDeps {
   storageError(): string;
   /** App workspace (workspace.path) or null before selection. */
   workspacePath(): WorkspaceState['path'];
-  /** Read current commonRules. */
+  /** Shared memory tables, which also hold the rules. */
+  memories: CommonMemoryTables;
+  /** Read current settings. Their commonRules hold only links and the revision. */
   rulesSettings(): Readonly<Pick<AppSettings, RuleSettingKey>>;
   /** Copy the latest settings, edit only this field and save before updating memory (src/backend/settings-commit.ts). Preserve memory on failure. */
   commitSettings(edit: (draft: Pick<AppSettings, RuleSettingKey>) => void): void;
@@ -308,6 +314,8 @@ function requireTarget(allowed: unknown): asserts allowed {
 }
 
 export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts) {
+  /** Linked files and revisions from settings with the rules stored in the memory table. */
+  const rulesNow = () => settingsWithRules(deps.rulesSettings(), deps.memories).commonRules;
   /** Track real paths of rule files being saved to prevent concurrent saves to one file. */
   const ruleWrites = new Set<string>();
   /**
@@ -488,8 +496,8 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
   }
 
   // Use current file contents for runs and previews. Skip file access for runs without settings.
-  async function commonRulesText(engine: EngineId, folder: string, preview?: InstructionPreview, accountHome?: string, worker = false, account?: string, selection?: Accounts): Promise<string | undefined> {
-    const settings = deps.rulesSettings().commonRules;
+  async function commonRulesText(engine: EngineId, folder: string, preview?: InstructionPreview, accountHome?: string, worker = false, account?: string, selection?: Accounts, memoryOff = false): Promise<string | undefined> {
+    const settings = rulesNow();
     if (!settings && !preview) return undefined;
     const active = selection ?? activeAccounts();
     if (!active.get(engine)?.includes(account ?? 'default')) return undefined;
@@ -498,7 +506,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const parts: { scope: RuleScope; index: number; text: string }[] = [];
     for (const scope of RULE_SCOPES) {
       const setting = settings?.[scope];
-      if (!setting || (scope === 'workspace' && (!folder || !root || !within(root, folder)))) continue;
+      if (memoryOff || !setting || (scope === 'workspace' && (!folder || !root || !within(root, folder)))) continue;
       setting.blocks.filter(block => visibleBlock(block, active)).forEach((block, index) => {
         if (block.projectId) {
           const project = deps.project(block.projectId);
@@ -616,7 +624,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       preview.linkEngines = ids.filter((_, index) => allowed[index]);
       if (!preview.linkEngines.includes(engine)) delete preview.link;
     }
-    const common = await commonRulesText(engine, folder, preview, accountHome, false, accountId, active);
+    const common = await commonRulesText(engine, folder, preview, accountHome, false, accountId, active, source?.memoryOff);
     const pathToCreate = preview.link ?? preview.globalPath;
     const parent = await realpath(dirname(pathToCreate)).catch(() => undefined);
     if (parent) preview.creationPath = join(parent, basename(pathToCreate));
@@ -760,7 +768,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     if (deps.closing()) throw new WireError(wire('wireWork.rules.closing'));
     if (deps.storageError()) throw new WireError(wire('wireWork.rules.storageStopped', { detail: deps.storageError() }));
     const { scope, expectedRevision } = action;
-    const current = deps.rulesSettings().commonRules?.[scope];
+    const current = rulesNow()?.[scope];
     const saved = current?.revision ?? 0;
     const revision = viewRevision(saved, active);
     if (expectedRevision !== null && expectedRevision !== revision) {
@@ -775,7 +783,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         else delete links[engine];
       }
     }
-    const originals = current?.blocks ?? [];
+    const originals: RuleBlock[] = current?.blocks ?? [];
     let blocks = originals;
     if (!action.link) {
       const visible = active ? originals.filter(block => visibleBlock(block, active)) : originals;
@@ -802,8 +810,10 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
           if (prior) previous.delete(prior);
           return { block, engines, prior };
         });
-        const next = rows.map(({ block, engines, prior }) => prior ?? {
-          ...block, engines, ...(source ? { sourceSessionId: source, imported: undefined } : {}),
+        // With the same number of rows, an edited row keeps the identity, and so the end time, of the row it replaced.
+        const replaced = (index: number): Pick<RuleBlock, 'id'> => rows.length === visible.length && previous.has(visible[index]) ? { id: visible[index].id } : {};
+        const next = rows.map(({ block, engines, prior }, index) => prior ?? {
+          ...block, ...replaced(index), engines, ...(source ? { sourceSessionId: source, imported: undefined } : {}),
         });
         const onlyRemoved = rows.length < visible.length && rows.every(row => row.prior);
         let index = 0;
@@ -824,15 +834,53 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
         for (; index < next.length; index++) blocks.push(next[index]);
       }
     }
-    if (blocks.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0) > COMMON_RULES_LIMIT) throw new WireError(wire('wireWork.rules.reqCommonSize'));
-    const setting = { blocks, ...(Object.keys(links).length ? { links } : {}), updatedAt: new Date().toISOString(), revision: saved + 1 };
-    deps.commitSettings(draft => { draft.commonRules = { ...draft.commonRules, [scope]: setting }; });
+    if (!action.link && rulesOverLimit(blocks)) throw new WireError(wire('wireWork.rules.reqCommonSize'));
+    bumpRules(scope, 1, links);
+    if (!action.link) saveRuleRows(deps.memories, scope, blocks);
     touch();
   }
 
+  /** Raise a scope's revision so a screen that read the old rules cannot save over the new ones. */
+  function bumpRules(scope: RuleScope, by: number, links = deps.rulesSettings().commonRules?.[scope]?.links): void {
+    const setting = { blocks: [], ...(Object.keys(links ?? {}).length ? { links } : {}), updatedAt: new Date().toISOString(), revision: (deps.rulesSettings().commonRules?.[scope]?.revision ?? 0) + by };
+    deps.commitSettings(draft => { draft.commonRules = { ...draft.commonRules, [scope]: setting }; });
+  }
+
+  /** How the memory list treats entries limited to some engines. Engines the user is not signed in to stay hidden, as in the rule list. */
+  function memoryView() {
+    const active = activeAccounts();
+    const hiddenOf = (row: { engines?: EngineId[] }) => (row.engines ?? []).filter(id => !active.has(id));
+    return {
+      /** The entry without hidden engines and text, or undefined when all of it is hidden. */
+      show<T extends { text?: string; engines?: EngineId[] }>(row: T): T | undefined {
+        if (!row.engines) return row;
+        const text = row.text ?? '';
+        if (!visibleBlock({ text, engines: row.engines, enabled: true }, active)) return undefined;
+        return { ...row, ...(row.text === undefined ? {} : { text: instructionFileText(text, active) }), engines: row.engines.filter(id => active.has(id)) };
+      },
+      /** Only engines the user can see may be chosen. */
+      allowed: (engines: readonly EngineId[]) => engines.every(id => active.has(id)),
+      /** Put the hidden engines and text of the stored entry back into an edit. */
+      merge(row: CommonMemory, change: MemoryEdit): MemoryEdit {
+        if (!row.engines) return change;
+        const pieces = instructionPieces(row.text, active, true);
+        return { ...change, text: change.text === instructionFileText(row.text, active) ? row.text : pieces.length ? [change.text, ...pieces].join('\n') : change.text,
+          ...(change.engines ? { engines: [...change.engines, ...hiddenOf(row)] } : {}) };
+      },
+      /** What must stay after the visible part is deleted. */
+      rest(row: CommonMemory): Pick<MemoryEdit, 'text' | 'engines'> | undefined {
+        const hidden = hiddenOf(row);
+        if (hidden.length) return { text: row.text, engines: hidden };
+        const pieces = row.engines ? instructionPieces(row.text, active, true) : [];
+        return pieces.length ? { text: pieces.join('') } : undefined;
+      },
+    };
+  }
+
   function commonScopeSetting(scope: RuleScope, active?: Accounts): Omit<CommonRulesView['scopes'][RuleScope], 'targets'> {
-    const setting = deps.rulesSettings().commonRules?.[scope];
-    const blocks = !active ? setting?.blocks ?? [] : (setting?.blocks ?? []).filter(block => visibleBlock(block, active))
+    const setting = rulesNow()?.[scope];
+    const stored = (setting?.blocks ?? []).map(({ id: _id, ...block }: RuleBlock): CommonRuleBlock => block);
+    const blocks = !active ? stored : stored.filter(block => visibleBlock(block, active))
       .map(block => ({ ...block, text: instructionFileText(block.text, active), engines: block.engines.filter(id => active.has(id)) }));
     return { blocks: blocks.map(block => !block.imported && /^<!-- from [^\n]+ -->\r?\n/.test(block.text) ? { ...block, imported: true } : block), text: blocks[0]?.text ?? '', engines: blocks[0]?.engines ?? (active ? [...active.keys()] : [...ENGINE_IDS]),
       ...(setting ? { updatedAt: setting.updatedAt } : {}), revision: viewRevision(setting?.revision ?? 0, active) };
@@ -852,7 +900,21 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       return { scope: action.scope, ...summary(action.scope) };
     }
     if (action.kind === 'save') {
-      const id = (value as { aiSource?: { sessionId?: string } }).aiSource?.sessionId;
+      const { sessionId: id, turnId } = (value as { aiSource?: { sessionId?: string; turnId?: string } }).aiSource ?? {};
+      if (!action.link) {
+        const session = id ? deps.session(id) : undefined;
+        const stop = memoryWriteStop(session, session?.turns.find(turn => turn.id === turnId), other => deps.session(other));
+        if (stop) throw new WireError(stop.errorI18n);
+        const current = commonScopeSetting(action.scope, active).blocks;
+        const kept = new Set(current.flatMap(block => [block.text, block.title]));
+        const written = 'blocks' in action ? action.blocks.flatMap(block => [block.text, block.title]) : [action.text];
+        if (written.some(text => text && !kept.has(text) && sensitiveReason(text))) throw new WireError(wire('wireWork.memory.sensitive'));
+        // An AI writes short items. It may still shorten a long item that a person wrote.
+        const texts = 'blocks' in action ? action.blocks.map(block => block.text) : [action.text];
+        const limit = Math.max(SHORT_MEMORY_LIMIT, ...current.filter(block => !texts.includes(block.text)).map(block => memoryChars(block.text)));
+        const long = texts.find(text => !kept.has(text) && memoryChars(text) > limit);
+        if (long !== undefined) throw new WireError(wire('wireWork.memory.itemLimit', { limit: SHORT_MEMORY_LIMIT, chars: memoryChars(long) }));
+      }
       saveRules(action, deps.rulesChanged, active, id);
       return { scope: action.scope, ...summary(action.scope) };
     }
@@ -1053,22 +1115,12 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
   }
 
   // The runtime calls five handlers via ruleHandlers and three AI variants (forAi). Keep remaining functions private.
-  const candidateRule = createCandidateRuleWriter({ files: deps.files, checkedProject: deps.checkedProject });
-  /** The memory candidate card's project rule action appends a line to the workspace rule file and bumps the rule marker on change. */
-  async function appendCandidateRule(folderPath: string, text: string): Promise<CandidateRuleResult> {
-    const active = activeAccounts();
-    const result = await candidateRule.appendRule(folderPath, text, path => allowedPath(path, active)
-      && (basename(path) !== 'AGENTS.md' || [...active.keys()].some(id => ENGINE_RULE_FILES[id].files.includes('AGENTS.md') || ENGINE_RULE_FILES[id].fallback.includes('AGENTS.md'))));
-    if (result.ok) deps.rulesChanged();
-    return result;
-  }
-
   return {
     activeAccounts,
-    async requestRules(engine: EngineId, folder: string, home?: string, account?: string) {
+    async requestRules(engine: EngineId, folder: string, home?: string, account?: string, memoryOff?: boolean) {
       if (!deps.rulesSettings().commonRules) return undefined;
       const active = activeAccounts();
-      const text = await commonRulesText(engine, folder, undefined, home, false, account, active);
+      const text = await commonRulesText(engine, folder, undefined, home, false, account, active, memoryOff);
       return { text, active };
     },
     migration: { files: deps.files, commonRules, selection() {
@@ -1078,13 +1130,15 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     readRuleFile,
     writeRuleFile,
     commonRules,
+    memoryView,
+    /** The memory list changed a rule. An expired rule also counts in the revision, so step past it. */
+    ruleEdited(place: RuleScope) { bumpRules(place, 2); deps.rulesChanged(); },
     memory,
     projectRules,
     commonRulesForAi,
     commonRulesText,
     memoryForAi,
     projectRulesForAi,
-    appendCandidateRule,
   };
 }
 

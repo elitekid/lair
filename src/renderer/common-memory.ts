@@ -1,7 +1,7 @@
-// Lair shared memory UI covering the memory panel, candidate box and delivery history in applied rules.
+// Lair shared memory UI covering the memory panel, saved lines below replies and delivery history in applied rules.
 // Reuse Claude auto memory panel components and classes (memory.ts) for the shell, rows and buttons. Use confirmDialog for confirmation.
-import { COMMON_MEMORY_LIMITS, CANDIDATE_TURNS_MAX, memoryChars } from '../shared/common-memory.js';
-import type { CommonMemory, CommonMemoryAction, CommonMemoryLogEntry, CommonMemoryResult, CommonMemoryScope, MemoryCandidate, MemoryCandidateView, Session, Turn } from '../shared/contracts.js';
+import { COMMON_MEMORY_LIMITS, memoryChars } from '../shared/common-memory.js';
+import type { AppActionRecord, CommonMemory, CommonMemoryAction, CommonMemoryLogEntry, CommonMemoryResult, CommonMemoryScope, Session, Turn } from '../shared/contracts.js';
 import { closeContextMenuIn, type MenuGroup } from './context-menu.js';
 import { originText } from './migrate-memory-list.js';
 import { confirmDialog, toast } from './modals.js';
@@ -11,7 +11,8 @@ export { openInstructions } from './panels.js';
 import { openListedSession } from './sidebar.js';
 import { app, scheduleRender, sessionExists } from './state.js';
 import { messageOf, node } from './util.js';
-import { afterTyping, armExpiryTimer, clearExpiryTimer, dropWatchGroup, noteHostNow, sweepFeatureWatches, typingInForm, expirySupported, expiredFold, expiryField, expiryRequestValue, extendBox, isExpired, isTimed, newExpiryState, rowTitle, untilText, watchExpiry, type ExpiryState, type MemoryGroup } from './expiry-ui.js';
+import { afterTyping, armExpiryTimer, clearExpiryTimer, noteHostNow, sweepFeatureWatches, typingInForm, expirySupported, expiredFold, expiryField, expiryRequestValue, extendBox, isExpired, isTimed, newExpiryState, rowTitle, searchText, untilText, type ExpiryState, type MemoryGroup } from './expiry-ui.js';
+import { engineNames, memoryOptionFields, memoryOptionsSupported, newMemoryOptions, sameEngines, type MemoryOptions } from './memory-fields.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as settingsText } from '../shared/i18n/settings.js';
@@ -29,7 +30,7 @@ const count = (value: number) => value.toLocaleString(uiLocale());
 const HOW_KEY = { manual: 'start.memory.how.manual', candidate: 'start.memory.how.candidate', auto: 'start.memory.how.auto', imported: 'start.memory.how.imported' } as const;
 const ACTION_KEY = { add: 'start.memory.action.add', edit: 'start.memory.action.edit', move: 'start.memory.action.move', delete: 'start.memory.action.delete' } as const;
 /** Failure text categories used to build failure and limit message keys. */
-type What = 'toggle' | 'save' | 'move' | 'delete' | 'undo' | 'dismiss';
+type What = 'save' | 'move' | 'delete' | 'undo';
 /** Engine product names stay outside the UI dictionary. */
 const CLAUDE_NAME = 'Claude';
 
@@ -73,7 +74,7 @@ interface PanelCtx { opener: HTMLElement; sessionId?: string; ticket: number; da
  * Keep edit drafts, initial versions for detecting save conflicts and selected durations (key, date, time) across renders.
  * saving holds submitted text and duration as JSON. sync updates the current editor button lock even if a list redraw rebuilt the editor.
  */
-let editing = new Map<string, { text: string; rev: number; until?: ExpiryState; changed?: boolean; saving?: string; sync?: () => void }>();
+let editing = new Map<string, { text: string; rev: number; until?: ExpiryState; options?: MemoryOptions; changed?: boolean; saving?: string; sync?: () => void }>();
 /** Open memory panel. Refresh on shared memory snapshot changes. */
 let openPanel: { opener: HTMLElement; sessionId?: string; ticket: number; status?: string; toSession?: boolean; projectId?: string } | undefined;
 let logOpen = false;
@@ -89,13 +90,15 @@ let addScope: string | undefined;
 const foldOpen = { others: false, removed: false, expired: false };
 /** Preserve the add form expiration selection across redraws. */
 let addExpiry: ExpiryState = newExpiryState();
+/** Name and engines chosen in the add form across redraws. */
+let addOptions: MemoryOptions = newMemoryOptions();
 /** Controls to open, clear and sync buttons on the current add form. Absent during loading. */
 let addControl: { form: HTMLElement; open: () => void; reset: () => void; sync: () => void } | undefined;
 /** Update current navigation and refilter displayed items without fetching. Shared by clear filters and successful additions. */
 let showView: ((seg: MemorySeg) => void) | undefined;
 /** Pending addition text, scope and duration as JSON. Keep outside the form so redraws cannot reenable Save. */
 let addSaving: string | undefined;
-const addSnapshot = () => JSON.stringify([addDraft, addScope, addExpiry]);
+const addSnapshot = () => JSON.stringify([addDraft, addScope, addExpiry, addOptions]);
 
 /** Open memory with a one-line status from the previous action. toSession filters by conversation and defaults additions to this conversation across redraws. */
 type MemoryPlace = { opener: HTMLElement; sessionId?: string; status?: string; toSession?: boolean };
@@ -107,13 +110,14 @@ export function openCommonMemory(opener: HTMLElement, sessionId?: string, status
 
 let sequence = 0;
 const textPanelCurrent = (ticket: number) => openPanel?.ticket === ticket && !app.backendUnavailable;
-export const memoryEditing = () => Boolean(addDraft || [...editing.values()].some(item => item.changed) || openExtends.size);
+export const memoryEditing = () => Boolean(addDraft || addOptions.title || [...editing.values()].some(item => item.changed) || openExtends.size);
 export const memorySaving = () => Boolean(addSaving || [...editing.values()].some(item => item.saving) || [...openExtends.values()].some(item => item.busy));
 export function unmountMemory() {
   clearExpiryTimer();
   editing.clear();
   openExtends.clear();
   addDraft = '';
+  addOptions = newMemoryOptions();
   replaceContent();
 }
 
@@ -131,9 +135,9 @@ export async function mountMemory(opener: HTMLElement, sessionId?: string, statu
   foldOpen.removed = false;
   foldOpen.expired = false;
   addExpiry = newExpiryState();
+  addOptions = newMemoryOptions();
   clearExpiryTimer();
   if (toSession) { memoryView.seg = 'session'; memoryView.query = ''; }
-  else if (projectId) memoryView.seg = 'project';
   const ticket = ++sequence;
   replaceContent(node('p', 'lair-preview-notice', startText('start.memory.loading')));
   openPanel = { opener, projectId, ...(sessionId ? { sessionId } : {}), ticket, ...(status ? { status } : {}), ...(toSession ? { toSession } : {}) };
@@ -157,6 +161,8 @@ function focusSpot(): { selector: string; start: number | null; end: number | nu
   if (row?.dataset.id) {
     const head = `.lair-cm-row[data-id="${CSS.escape(row.dataset.id)}"] `;
     if (active instanceof HTMLTextAreaElement) selector = `${head}textarea`;
+    else if (active.classList.contains('lair-cm-name')) selector = `${head}.lair-cm-name`;
+    else if (active.classList.contains('cron-card-toggle')) selector = `${head}.cron-card-toggle`;
     else if (active.classList.contains('pk-more')) selector = `${head}.pk-more`;
     else if (active.classList.contains('pk-act')) selector = `${head}.pk-act:not(.pk-more)`;
     else selector = `${head}.pk-main`;
@@ -169,6 +175,7 @@ function focusSpot(): { selector: string; start: number | null; end: number | nu
     }
   } else if (active.closest('.lair-cm-add')) {
     if (active instanceof HTMLTextAreaElement) selector = '.lair-cm-add textarea';
+    else if (active.classList.contains('lair-cm-name')) selector = '.lair-cm-add .lair-cm-name';
     else if (active instanceof HTMLSelectElement) selector = '.lair-cm-add select';
     else if (!active.closest('.lair-cm-add[hidden]')) selector = '.lair-cm-add textarea';
   }
@@ -313,7 +320,7 @@ function panelNodes(ctx: PanelCtx, status?: string): HTMLElement[] {
     const head = node('div', 'pk-group');
     head.append(node('span', '', title), node('span', 'pk-usage', startText('start.memory.usage', { used: count(used), max: count(data.limits.scope) })));
     el.append(head);
-    const rows = items.map(item => ({ item, text: searchKey(item.text) }));
+    const rows = items.map(item => ({ item, text: searchKey(searchText(item)) }));
     if (!items.length) {
       el.append(node('p', 'lair-preview-notice', startText('start.memory.empty')));
       return { el, seg, rows };
@@ -452,7 +459,6 @@ function panelNodes(ctx: PanelCtx, status?: string): HTMLElement[] {
   const nav = panelNav({
     search: { placeholder: startText('start.memory.search'), label: startText('start.memory.search'), value: memoryView.query, onInput: query => { memoryView.query = query; apply(); } },
     seg: { label: startText('start.memory.segLabel'), value: memoryView.seg, options: segOptions, onChange: value => { memoryView.seg = value as MemorySeg; apply(); } },
-    trailing: autoSaveSwitch(ctx),
   });
   showView = seg => { memoryView.query = ''; memoryView.seg = seg; nav.setQuery(''); nav.setSeg(seg); apply(); };
   const add = button(startText('start.memory.add'), 'sv2-link');
@@ -476,30 +482,6 @@ function folded(title: string, body: HTMLElement[], open = false): HTMLDetailsEl
   box.open = open;
   box.append(node('summary', 'lair-rules-heading', title), ...body);
   return box;
-}
-
-/** Autosave switch at the end of navigation. Lock during requests and revert on failure. */
-function autoSaveSwitch(ctx: PanelCtx): HTMLElement {
-  const row = node('label', 'pk-switch');
-  row.title = startText('start.memory.autoNote');
-  const wrap = node('span', 'cron-card-toggle-wrap');
-  const box = node('input', 'cron-card-toggle') as HTMLInputElement;
-  box.type = 'checkbox';
-  box.setAttribute('aria-label', startText('start.memory.autoSave'));
-  box.checked = ctx.data.autoSave;
-  box.addEventListener('change', () => {
-    void (async () => {
-      box.disabled = true;
-      try {
-        const result = await call({ kind: 'set-auto-save', on: box.checked });
-        if (!result.ok) { box.checked = !box.checked; failureToast(result, 'toggle'); }
-      } catch (reason) { box.checked = !box.checked; toast(failedText('toggle', reason), 5000); }
-      finally { box.disabled = false; }
-    })();
-  });
-  wrap.append(box, node('span', 'cron-card-toggle-slider'));
-  row.append(document.createTextNode(startText('start.memory.autoSaveShort')), wrap);
-  return row;
 }
 
 /** Current conversation value in the add scope picker, distinct from project IDs. */
@@ -548,10 +530,11 @@ function addForm(ctx: PanelCtx): HTMLElement {
   const save = button(startText('start.memory.addButton'), 'btn btn-primary');
   const sync = () => {
     const trimmed = text.value.trim();
-    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(COMMON_MEMORY_LIMITS.item) });
-    length.classList.toggle('is-over', memoryChars(text.value) > COMMON_MEMORY_LIMITS.item);
-    save.disabled = addSaving !== undefined || !trimmed || memoryChars(text.value) > COMMON_MEMORY_LIMITS.item || !until.valid();
+    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(ctx.data.limits.item) });
+    length.classList.toggle('is-over', memoryChars(text.value) > ctx.data.limits.item);
+    save.disabled = addSaving !== undefined || !trimmed || memoryChars(text.value) > ctx.data.limits.item || !until.valid() || !options.valid();
   };
+  const options = memoryOptionFields(addOptions, { onChange: () => sync() });
   const until = expiryField(addExpiry, { allowKeep: false, onChange: () => sync() });
   text.addEventListener('input', () => { addDraft = text.value; sync(); });
   sync();
@@ -561,7 +544,9 @@ function addForm(ctx: PanelCtx): HTMLElement {
     addScope = undefined;
     // Clear the object held by the form in place so the form and save handler read the same selection.
     Object.assign(addExpiry, newExpiryState());
+    Object.assign(addOptions, newMemoryOptions());
     until.refresh();
+    options.refresh();
     text.value = '';
     sync();
     if (document.activeElement instanceof HTMLElement && form.contains(document.activeElement)) document.activeElement.blur();
@@ -587,7 +572,8 @@ function addForm(ctx: PanelCtx): HTMLElement {
       const picked = expiryRequestValue(addExpiry);
       if (picked === 'invalid') { sync(); return; }
       // Omit expiresAt for no expiration (null). Include only for limited durations.
-      const base = { kind: 'add' as const, ...target, text: text.value, ...(typeof picked === 'string' ? { expiresAt: picked } : {}) };
+      const base = { kind: 'add' as const, ...target, text: text.value, ...(typeof picked === 'string' ? { expiresAt: picked } : {}),
+        ...(memoryOptionsSupported() ? { ...(addOptions.title.trim() ? { title: addOptions.title.trim() } : {}), ...(addOptions.engines ? { engines: addOptions.engines } : {}) } : {}) };
       if (addSaving !== undefined) return;
       // Keep Save locked despite deadline or text edits during submission. Rebuilt forms also check addSaving. Clear only drafts matching submitted values on response.
       addDraft = text.value;
@@ -604,7 +590,7 @@ function addForm(ctx: PanelCtx): HTMLElement {
         if (!textPanelCurrent(ctx.ticket)) return;
         // Clear the current form in place only if the draft stayed unchanged during submission. Refresh the list via the change counter.
         if (addSnapshot() === sent) {
-          if (addControl?.form.isConnected) addControl.reset(); else { adding = false; addDraft = ''; addScope = undefined; Object.assign(addExpiry, newExpiryState()); }
+          if (addControl?.form.isConnected) addControl.reset(); else { adding = false; addDraft = ''; addScope = undefined; Object.assign(addExpiry, newExpiryState()); Object.assign(addOptions, newMemoryOptions()); }
           // Clear only UI filters so search and filters cannot hide the saved memory. Refresh once via the counter.
           const seg = memoryView.seg !== 'all' && target.scope !== memoryView.seg ? 'all' : memoryView.seg;
           if (memoryView.query || seg !== memoryView.seg) { if (showView) showView(seg); else { memoryView.query = ''; memoryView.seg = seg; } }
@@ -615,7 +601,7 @@ function addForm(ctx: PanelCtx): HTMLElement {
     })();
   });
   bar.append(length, cancel, save);
-  form.append(scope, text, until.el, bar);
+  form.append(options.title, scope, text, options.engines, until.el, bar);
   return form;
 }
 
@@ -675,15 +661,18 @@ function memoryRow(ctx: PanelCtx, item: CommonMemory, currentProjectId: string |
     if (open) openRows.add(item.id); else openRows.delete(item.id);
     setRowOpen(target, open);
   };
+  const only = engineNames(item.engines);
+  const notes = [only, item.place === 'workspace' && !item.projectId ? startText('start.memory.workFolderOnly') : null].filter(note => note !== null);
   const row = panelRow({
     tag: 'li',
-    cls: 'lair-rules-file lair-cm-row',
+    cls: `lair-rules-file lair-cm-row${item.enabled === false ? ' is-off' : ''}`,
     key: item.id,
     title: rowTitle(item),
-    meta: item.source?.turnId && (item.how === 'manual' || item.how === 'auto')
+    meta: [item.source?.turnId && (item.how === 'manual' || item.how === 'auto')
       ? settingsText('settings.ai.byAi', { chat: sessionTitleOf(item.source.sessionId) || item.source.sessionId })
-      : startText(HOW_KEY[item.how]),
+      : startText(HOW_KEY[item.how]), ...notes].join(' · '),
     primary: { icon: 'pencil-simple', label: startText('start.memory.editAria'), run: beginEdit },
+    ...(memoryOptionsSupported() && !isExpired(item) ? { control: enabledSwitch(ctx, item) } : {}),
     onOpen: toggleOpen,
     expanded: wasOpen,
     more: { label: commonText('common.moreActions') },
@@ -787,6 +776,35 @@ function handleFailure(ctx: PanelCtx, result: Failed, what: What, drop?: () => v
   failureToast(result, what);
 }
 
+/** On/off switch of a row. A write refreshes the list through the change counter, so only failures restore the switch here. */
+function enabledSwitch(ctx: PanelCtx, item: CommonMemory): HTMLElement {
+  const wrap = node('label', 'cron-card-toggle-wrap');
+  const input = node('input', 'cron-card-toggle') as HTMLInputElement;
+  input.type = 'checkbox';
+  input.checked = item.enabled !== false;
+  input.setAttribute('aria-label', startText('start.memory.enabledAria', { name: item.title || item.text.slice(0, 60) }));
+  input.addEventListener('change', () => {
+    void (async () => {
+      const enabled = input.checked;
+      input.disabled = true;
+      try {
+        const result = await call({ kind: 'edit', id: item.id, rev: item.rev, enabled });
+        if (result.ok) {
+          // An open draft of this row continues on the version this switch just wrote.
+          const draft = editing.get(item.id);
+          if (draft?.rev === item.rev && result.kind === 'changed' && result.memory) draft.rev = result.memory.rev;
+          return;
+        }
+        input.checked = !enabled;
+        handleFailure(ctx, result, 'save');
+      } catch (reason) { input.checked = !enabled; toast(failedText('save', reason), 5000); }
+      finally { input.disabled = false; }
+    })();
+  });
+  wrap.append(input, node('span', 'cron-card-toggle-slider'));
+  return wrap;
+}
+
 const EDIT_BOX = '.lair-cm-editbox:not(.lair-cm-extend)';
 
 function showEditor(ctx: PanelCtx, row: HTMLElement, item: CommonMemory) {
@@ -808,26 +826,34 @@ function showEditor(ctx: PanelCtx, row: HTMLElement, item: CommonMemory) {
   // Default to keeping current settings. Other choices send expiresAt (null for no expiration). Store with the draft across redraws.
   entry.until ??= newExpiryState('keep');
   const untilState = entry.until;
+  entry.options ??= newMemoryOptions(item);
+  const optionState = entry.options;
+  /** Send only what changed so engines hidden from this list stay as saved. */
+  const optionEdits = () => !memoryOptionsSupported() ? {} : {
+    ...(optionState.title.trim() !== (item.title ?? '') ? { title: optionState.title.trim() } : {}),
+    ...(sameEngines(optionState.engines, item.engines) ? {} : { engines: optionState.engines }),
+  };
   const sync = () => {
     entry.text = text.value;
-    const changed = text.value !== item.text || untilState.key !== 'keep';
+    const changed = text.value !== item.text || untilState.key !== 'keep' || Object.keys(optionEdits()).length > 0;
     entry.changed = changed;
     dirty.textContent = changed ? startText('start.memory.unsaved') : '';
-    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(COMMON_MEMORY_LIMITS.item) });
-    length.classList.toggle('is-over', memoryChars(text.value) > COMMON_MEMORY_LIMITS.item);
-    save.disabled = entry.saving !== undefined || !changed || !text.value.trim() || memoryChars(text.value) > COMMON_MEMORY_LIMITS.item || !until.valid();
+    length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(ctx.data.limits.item) });
+    length.classList.toggle('is-over', memoryChars(text.value) > ctx.data.limits.item);
+    save.disabled = entry.saving !== undefined || !changed || !text.value.trim() || memoryChars(text.value) > ctx.data.limits.item || !until.valid() || !options.valid();
   };
   entry.sync = sync;
+  const options = memoryOptionFields(optionState, { saved: item.engines, onChange: () => sync() });
   const until = expiryField(untilState, { allowKeep: true, onChange: () => sync() });
   text.addEventListener('input', sync);
   cancel.addEventListener('click', () => { editing.delete(item.id); box.remove(); sweepFeatureWatches(); });
-  const snapshot = () => JSON.stringify([entry.text, entry.until]);
+  const snapshot = () => JSON.stringify([entry.text, entry.until, entry.options]);
   save.addEventListener('click', () => {
     void (async () => {
       if (entry.saving !== undefined) return;
       const expiresAt = expiryRequestValue(untilState);
       if (expiresAt === 'invalid') { sync(); return; }
-      const base = { kind: 'edit' as const, id: item.id, rev: entry.rev, text: text.value, ...(expiresAt !== undefined ? { expiresAt } : {}) };
+      const base = { kind: 'edit' as const, id: item.id, rev: entry.rev, text: text.value, ...(expiresAt !== undefined ? { expiresAt } : {}), ...optionEdits() };
       const sent = snapshot();
       entry.saving = sent;
       sync();
@@ -849,7 +875,7 @@ function showEditor(ctx: PanelCtx, row: HTMLElement, item: CommonMemory) {
     })();
   });
   bar.append(dirty, length, cancel, save);
-  box.append(text, until.el, bar);
+  box.append(options.title, text, options.engines, until.el, bar);
   row.append(box);
   sync();
   text.focus();
@@ -920,6 +946,8 @@ function logList(data: Listed, entries: CommonMemoryLogEntry[]): HTMLElement {
     row.append(node('span', 'lair-rules-tokens', new Date(entry.at).toLocaleString(uiLocale())), node('span', 'lair-rules-kind', startText(ACTION_KEY[entry.action])),
       scopeEl, node('span', 'lair-rules-tokens', startText(HOW_KEY[entry.how])),
       node('span', `lair-cm-text${entry.text === undefined ? ' is-dim' : ''}`, entry.text ?? startText('start.memory.logRemoved')));
+    const engines = engineNames(entry.engines);
+    if (engines) row.append(node('span', 'lair-rules-tokens', engines));
     // Show expiration recorded in that version or indicate removal in the version that cleared it.
     const until = entry.expiresAt ? untilText(entry.expiresAt) : cleared.has(entry) ? startText('start.expiry.logCleared') : null;
     if (until) row.append(node('span', 'lair-cm-expiry', until));
@@ -950,24 +978,19 @@ function renameLogRows(list: HTMLElement) {
   });
 }
 
-// Candidate boxes
+// Saved lines below replies
 
-/**
- * Per-conversation candidate state. boxes tracks mounted boxes in this document via immediate attachment and detachment notifications.
- * Drop state and stop watching when the last box detaches on pane close, pane set switch or navigation away from candidates. Fetch afresh on return.
- */
-/** Look up views by turn and candidate uiKey. asked tracks last requested or pending turns until all their boxes detach. Request again on reattachment. */
-/** settling indicates one reconciliation of mounted turns scheduled after this DOM batch to avoid per-box scans. */
-interface CandidateState { views: Map<string, MemoryCandidateView>; asked: Set<string>; inflight: boolean; dirty: boolean; failed?: string; boxes: Set<CandidateBox>; settling?: boolean }
-interface CandidateUi { scope?: CommonMemoryScope; rules?: boolean; editing?: boolean; draft?: string; busy?: boolean; error?: string }
-const candidateStates = new Map<string, CandidateState>();
-const candidateUi = new Map<string, CandidateUi>();
+/** Latest known revision per memory saved by an AI. undefined marks a deleted memory. Ask again after a shared memory change. */
+const savedLatest = new Map<string, number | undefined>();
+const savedBoxes = new Set<SavedLines>();
+let savedChecking = false;
+let savedDirty = false;
 /** Last processed change counter. null forces refresh on next render because a restarted remote host counts from one again and may reuse a value. */
 let seenStamp: number | undefined | null;
 
 /**
- * After a new remote handshake skip one counter comparison and refresh candidates and panel on the next render.
- * Recover candidate and list reads failed during disconnection here alone to avoid duplicate reads on open and handshake.
+ * After a new remote handshake skip one counter comparison and refresh saved lines and panel on the next render.
+ * Recover saved line and list reads failed during disconnection here alone to avoid duplicate reads on open and handshake.
  */
 export function forgetCommonMemoryStamp() {
   if (seenStamp !== undefined) seenStamp = null;
@@ -976,7 +999,7 @@ export function forgetCommonMemoryStamp() {
 }
 
 /** Subtract automatic expiration boundaries from the snapshot counter for the write counter. Modern windows handle expiration locally without refetching. Subtract zero for older hosts missing this field. */
-const writeStamp = () => (app.snapshot?.commonMemoryStamp ?? 0) - (app.snapshot?.commonMemoryEdges ?? 0);
+const writeStamp = () => (app.snapshot?.commonMemoryStamp ?? 0) - (app.snapshot?.commonMemoryEdges ?? 0) + (app.snapshot?.rulesStamp ?? 0);
 
 /** Last name-synced conversation list reference. Renames leave memory counters unchanged, so update only open history and panel titles on list changes. */
 let namedFor: unknown;
@@ -993,7 +1016,7 @@ function syncNames() {
 }
 
 /**
- * On shared memory snapshot changes (commonMemoryStamp), refresh candidates for conversations with mounted boxes and the open memory panel.
+ * On shared memory snapshot changes (commonMemoryStamp), refresh mounted saved lines and the open memory panel.
  * Called on every render. Fetch only on changes to avoid repeated requests while streaming.
  */
 export function syncCommonMemoryStamp() {
@@ -1003,355 +1026,93 @@ export function syncCommonMemoryStamp() {
   if (stamp === seenStamp) return;
   seenStamp = stamp;
   logCache = undefined;
-  for (const [sessionId, state] of candidateStates) {
-    state.asked.clear();
-    if (state.boxes.size) void fetchCandidates(sessionId); else candidateStates.delete(sessionId);
-  }
+  savedLatest.clear();
+  if (savedBoxes.size) void checkSaved();
   // Refresh the open panel once per counter change from any window or phone. If already fetching, follow up once afterward.
   refreshPanel();
 }
 
-/** Refresh candidates immediately after toggling conversation memory, or on next attachment if no boxes are mounted. */
-export function refreshCandidates(sessionId: string) {
-  const state = candidateStates.get(sessionId);
-  if (!state) return;
-  state.asked.clear();
-  if (state.boxes.size) void fetchCandidates(sessionId); else releaseSession(sessionId);
-}
+type SavedUndo = Extract<NonNullable<AppActionRecord['undo']>, { kind: 'memory' }>;
+const savedRecords = (turn: Turn) => (turn.appActions ?? []).flatMap(item => item.ok && item.undo?.kind === 'memory' ? [{ item, undo: item.undo }] : []);
 
-const BLOCKED_KEY = {
-  'unsaved-result': 'start.candidate.blocked.unsavedResult',
-  temporary: 'start.candidate.blocked.temporary',
-  'session-off': 'start.candidate.blocked.sessionOff',
-} as const;
-const SKIPPED_KEY = { sensitive: 'start.candidate.skipped.sensitive', limit: 'start.candidate.skipped.limit', scope: 'start.candidate.skipped.scope' } as const;
-
-function stateOf(sessionId: string): CandidateState {
-  let state = candidateStates.get(sessionId);
-  if (!state) { state = { views: new Map(), asked: new Set(), inflight: false, dirty: false, boxes: new Set() }; candidateStates.set(sessionId, state); }
-  return state;
-}
-
-/**
- * Refresh only turns with mounted boxes. If another request becomes necessary mid-fetch, discard the response and fetch once more.
- * Fetch and apply only for registered state with mounted boxes so late operations and responses cannot revive discarded conversations.
- */
-async function fetchCandidates(sessionId: string): Promise<void> {
-  const state = candidateStates.get(sessionId);
-  if (!state || !state.boxes.size) return;
-  const live = () => candidateStates.get(sessionId) === state && state.boxes.size > 0;
-  if (state.inflight) { state.dirty = true; return; }
-  state.inflight = true;
+/** Read the latest revisions of memories shown by mounted lines. A change during a read repeats it once more. */
+async function checkSaved(): Promise<void> {
+  if (savedChecking) { savedDirty = true; return; }
+  savedChecking = true;
   try {
     do {
-      state.dirty = false;
-      const turnIds = [...new Set([...state.boxes].map(box => box.turn.id))];
-      for (const id of turnIds) state.asked.add(id);
-      const sent = Date.now();
-      let failed: string | undefined;
-      try {
-        // Split oversized requests and update atomically only if all succeed. Treat any failure as overall failure.
-        const parts: string[][] = [];
-        for (let at = 0; at < turnIds.length; at += CANDIDATE_TURNS_MAX) parts.push(turnIds.slice(at, at + CANDIDATE_TURNS_MAX));
-        const results = await Promise.all(parts.map(part => call({ kind: 'list-candidates', sessionId, turnIds: part })));
-        const bad = results.find(result => !result.ok || result.kind !== 'list-candidates');
-        if (bad) failed = bad.ok ? startText('start.candidate.stateFailed') : reasonOf(bad);
-        else if (!state.dirty && live()) {
-          const views = new Map<string, MemoryCandidateView>();
-          let now: number | undefined;
-          for (const result of results) if (result.ok && result.kind === 'list-candidates') {
-            if (result.now !== undefined) now = Math.max(now ?? result.now, result.now);
-            for (const view of result.items) views.set(uiKey(view.turnId, view.key), view);
-          }
-          if (now !== undefined) noteHostNow(now, sent);
-          state.views = views;
-          delete state.failed;
-        }
-      } catch (reason) { failed = messageOf(reason); }
-      if (failed !== undefined && !state.dirty) { state.failed = failed; state.views = new Map(); state.asked.clear(); }
-    } while (state.dirty && live());
-  } finally { state.inflight = false; }
-  if (!live()) return;
-  watchBoxes(sessionId, state);
-  paintBoxes(sessionId);
+      savedDirty = false;
+      const items = new Map<string, { id: string; rev: number }>();
+      for (const box of savedBoxes) for (const { undo } of savedRecords(box.turn)) if (!savedLatest.has(undo.id)) items.set(`${undo.id}:${undo.rev}`, { id: undo.id, rev: undo.rev });
+      if (!items.size) break;
+      const result = await call({ kind: 'read-revisions', items: [...items.values()].slice(0, 500) });
+      if (savedDirty) continue;
+      if (!result.ok || result.kind !== 'read-revisions') break;
+      for (const entry of result.items) {
+        if (entry.deleted) savedLatest.set(entry.id, undefined);
+        else if (entry.latest) savedLatest.set(entry.id, entry.rev);
+      }
+    } while (savedDirty);
+  } catch { /* Keep the undo button hidden until the state is known. */ }
+  finally { savedChecking = false; }
+  for (const box of savedBoxes) box.paint();
 }
 
-/** Watch only the earliest automatic change among mounted cards using backend changesAt. Stop watching if none have one. */
-function watchBoxes(sessionId: string, state: CandidateState) {
-  let next: string | undefined;
-  for (const box of state.boxes) for (const candidate of box.turn.memoryCandidates ?? []) {
-    const at = state.views.get(uiKey(box.turn.id, candidate.key))?.changesAt;
-    if (at && (next === undefined || Date.parse(at) < Date.parse(next))) next = at;
-  }
-  watchExpiry(sessionId, next, () => refreshAtExpiry(sessionId));
-}
-
-/**
- * After box attachment or detachment reconcile mounted turns once per conversation at the end of this DOM batch.
- * Drop state if empty, forget detached turns in asked and fetch newly mounted unrequested turns. Otherwise watch the earliest remaining deadline.
- * A move within one render (immediate reattachment) also needs just this reconciliation.
- */
-function settleBoxes(sessionId: string, state: CandidateState) {
-  if (state.settling) return;
-  state.settling = true;
-  queueMicrotask(() => {
-    state.settling = false;
-    if (candidateStates.get(sessionId) !== state) return;
-    if (!state.boxes.size) { releaseSession(sessionId); return; }
-    const attached = new Set<string>();
-    for (const box of state.boxes) attached.add(box.turn.id);
-    for (const id of state.asked) if (!attached.has(id)) state.asked.delete(id);
-    let missing = false;
-    for (const id of attached) if (!state.asked.has(id)) { missing = true; break; }
-    if (missing) void fetchCandidates(sessionId);
-    else if (!state.inflight) watchBoxes(sessionId, state);
-  });
-}
-
-/** Stop watching and drop state for conversations without mounted boxes. Fetch on reattachment to avoid stale buttons for candidates expired while hidden. */
-function releaseSession(sessionId: string) {
-  dropWatchGroup(sessionId);
-  candidateStates.delete(sessionId);
-}
-
-function paintBoxes(sessionId: string) {
-  const state = candidateStates.get(sessionId);
-  if (state) for (const box of state.boxes) paintBox(box, state);
-}
-
-/**
- * The browser reports candidate element attachment and detachment, avoiding pane and box scans on each render.
- * Defer detachment checks by a microtask to preserve state across moves within one render when reusing request fragments.
- */
-class CandidateBox extends HTMLElement {
-  sessionId = '';
+/** The browser reports attachment, so detached replies are neither read nor repainted. */
+class SavedLines extends HTMLElement {
   turn!: Turn;
-  rows = new Map<string, { sig: string; el: HTMLElement }>();
+  sessionId = '';
   connectedCallback() {
     if (!this.turn) return;
-    const state = stateOf(this.sessionId);
-    state.boxes.add(this);
-    // Compare each box's last rendered row signatures (sig in rows) with current state. Update only changed rows. If hidden state was dropped or another box refreshed,
-    // replace stale Save buttons with loading or the new state.
-    paintBox(this, state);
-    settleBoxes(this.sessionId, state);
+    savedBoxes.add(this);
+    this.paint();
+    if (savedRecords(this.turn).some(({ undo }) => !savedLatest.has(undo.id))) void checkSaved();
   }
-  disconnectedCallback() {
-    const state = candidateStates.get(this.sessionId);
-    if (!state?.boxes.delete(this)) return;
-    settleBoxes(this.sessionId, state);
+  disconnectedCallback() { savedBoxes.delete(this); }
+  paint() {
+    this.replaceChildren(...savedRecords(this.turn).map(({ item, undo }) => {
+      const line = node('p', 'lair-inline-note');
+      line.append(node('span', '', startText(savedLatest.has(undo.id) && !savedLatest.get(undo.id) ? 'start.saved.deleted' : undo.rev > 1 ? 'start.saved.edited' : 'start.saved.added', { text: item.display?.detail ?? '', scope: startText(`start.memory.scope.${undo.scope}`) })));
+      if (savedLatest.get(undo.id) === undo.rev) {
+        const back = button(startText('start.saved.undo'));
+        back.addEventListener('click', () => { back.disabled = true; void undoSaved(undo).finally(() => { back.disabled = false; }); });
+        line.append(' ', back);
+      }
+      const see = button(startText('start.saved.open'));
+      see.addEventListener('click', () => { void openCommonMemory(see, this.sessionId); });
+      line.append(' ', see);
+      return line;
+    }));
   }
 }
-if (!customElements.get('lair-memory-candidates')) customElements.define('lair-memory-candidates', CandidateBox);
+if (!customElements.get('lair-memory-saved')) customElements.define('lair-memory-saved', SavedLines);
 
-/** Show candidate boxes only for completed requests with candidates. Skip streaming replies. Fetch when mounted. */
-export function memoryCandidateBox(session: Session, turn: Turn): HTMLElement | null {
-  const items = turn.memoryCandidates;
-  if (!items?.length) return null;
-  if (turn.status === 'running' || turn.status === 'waiting-approval' || turn.status === 'stopping') return null;
+/** Show what an AI saved to memory in this request at the user's word, with undo while the memory is unchanged. */
+export function memorySavedLines(session: Session, turn: Turn): HTMLElement | null {
+  if (!savedRecords(turn).length) return null;
   syncCommonMemoryStamp();
-  const el = document.createElement('lair-memory-candidates') as CandidateBox;
-  el.className = 'lair-memory-candidates';
-  el.setAttribute('aria-label', startText('start.candidate.box'));
-  el.sessionId = session.id;
+  const el = document.createElement('lair-memory-saved') as SavedLines;
   el.turn = turn;
-  const head = node('div', 'lair-mc-head');
-  head.append(node('span', 'lair-mc-title', startText('start.candidate.box')), node('span', 'lair-rules-tokens', startText('start.candidate.hint')));
-  el.append(head);
-  const state = candidateStates.get(session.id);
-  if (state) paintBox(el, state);
+  el.sessionId = session.id;
   return el;
 }
 
-const uiKey = (turnId: string, key: string) => `${turnId}:${key}`;
-function uiOf(turnId: string, key: string): CandidateUi {
-  const id = uiKey(turnId, key);
-  let ui = candidateUi.get(id);
-  if (!ui) { ui = {}; candidateUi.set(id, ui); }
-  return ui;
-}
-
-/** Compare only values affecting row appearance and replace changed rows alone to preserve active fields and cursors when other candidates expire. */
-function paintBox(box: CandidateBox, state: CandidateState) {
-  const { sessionId, turn } = box;
-  for (const candidate of turn.memoryCandidates ?? []) {
-    const view = state.views.get(uiKey(turn.id, candidate.key));
-    const ui = uiOf(turn.id, candidate.key);
-    const sig = JSON.stringify([view ?? null, view ? null : state.failed ?? null, ui.scope, ui.rules, ui.editing, ui.busy, ui.error]);
-    const old = box.rows.get(candidate.key);
-    if (old && old.sig === sig) continue;
-    const el = candidateRow(sessionId, turn, candidate, view, state);
-    if (old) old.el.replaceWith(el); else box.append(el);
-    box.rows.set(candidate.key, { sig, el });
-  }
-}
-
-/** Refresh candidates when the conversation's cards are due to change. Drop state without mounted boxes. */
-function refreshAtExpiry(sessionId: string) {
-  if (candidateStates.get(sessionId)?.boxes.size) void fetchCandidates(sessionId); else releaseSession(sessionId);
-}
-
-function candidateRow(sessionId: string, turn: Turn, candidate: MemoryCandidate, view: MemoryCandidateView | undefined, state: CandidateState): HTMLElement {
-  const ui = uiOf(turn.id, candidate.key);
-  const row = node('div', 'lair-mc-row');
-  // Redraw visible conversation boxes so updates survive detachment of this row during an operation.
-  const redraw = () => paintBoxes(sessionId);
-  const changed = view?.state === 'saved' && !view.removed && view.shownText !== undefined ? view : undefined;
-  const textLine = node('p', 'lair-mc-text', changed?.shownText ?? candidate.text);
-  row.append(textLine);
-  if (!view) {
-    row.append(node('p', 'lair-rules-note', state.failed ? startText('start.candidate.stateFailedWith', { reason: state.failed }) : startText('start.candidate.stateLoading')));
-    if (state.failed) {
-      const retry = node('button', 'btn btn-ghost', commonText('common.retry')) as HTMLButtonElement;
-      retry.type = 'button';
-      retry.addEventListener('click', () => refreshCandidates(sessionId));
-      row.append(retry);
-    }
-    return row;
-  }
-  if (view.state === 'dismissed') { row.classList.add('is-dim'); row.append(node('p', 'lair-rules-note', startText('start.candidate.dismissed'))); return row; }
-  if (view.state === 'duplicate') { row.append(node('p', 'lair-rules-note', startText('start.candidate.duplicate'))); return row; }
-  if (view.state === 'saved' && view.removed) {
-    row.classList.add('is-dim');
-    row.append(node('p', 'lair-rules-note', startText('start.candidate.savedRemoved')));
-    return row;
-  }
-  if (view.state === 'saved') {
-    if (view.how === 'rules') { row.append(node('p', 'lair-rules-note', `${startText('start.candidate.savedRules')} `)); return row; }
-    const line = node('p', 'lair-rules-note', `${[
-      ...(changed ? [startText(changed.edited === 'later' ? 'start.candidate.savedEditedLater' : 'start.candidate.savedEdited')] : []),
-      startText(view.how === 'auto' ? 'start.candidate.savedAuto' : 'start.candidate.savedManual'), view.expired === true ? startText('start.candidate.savedExpired') : startText('start.candidate.appliesNext')].join(' · ')} `);
-    const see = button(startText('start.candidate.openMemory'));
-    see.addEventListener('click', () => { void openCommonMemory(see, sessionId); });
-    line.append(see);
-    if (view.undoable) {
-      const undo = button(startText('start.candidate.undo'));
-      undo.addEventListener('click', () => { void act(sessionId, turn, candidate, ui, redraw, { kind: 'candidate-undo', sessionId, turnId: turn.id, key: candidate.key }, 'undo'); });
-      line.append(undo);
-    }
-    row.append(line);
-    if (changed) {
-      const original = node('details', 'lair-rules-note');
-      original.append(node('summary', '', startText('start.candidate.original')), node('p', 'lair-mc-text', candidate.text));
-      row.append(original);
-    }
-    if (ui.error) row.append(node('p', 'lair-inline-error', ui.error));
-    return row;
-  }
-  // pending
-  const blocked = view.blocked ? startText(BLOCKED_KEY[view.blocked]) : '';
-  if (candidate.sensitive) row.append(node('p', 'lair-rule-dirty', startText('start.candidate.sensitive', { reason: candidate.sensitive })));
-  if (view.autoSkipped) row.append(node('p', 'lair-rules-note', startText(SKIPPED_KEY[view.autoSkipped])));
-  // For expired candidates show plain guidance and disable Save while keeping Discard. Trust only the backend expired flag.
-  const past = view.expired === true;
-  if (past) row.append(node('p', 'lair-rules-note', startText('start.candidate.expired')));
-  if (view.similar) {
-    const line = node('p', 'lair-rules-note', `${startText('start.candidate.similar', { scope: startText(`start.memory.scope.${view.similar.scope}`), text: view.similar.text })} `);
-    const see = button(startText('start.candidate.similarOpen'));
-    // Clear residual search and scope filters before opening so the indicated memory remains visible.
-    see.addEventListener('click', () => { memoryView.query = ''; memoryView.seg = 'all'; void openCommonMemory(see, sessionId); });
-    line.append(see);
-    row.append(line);
-  }
-  // Default to candidate scope. Fall back to this conversation (session) for project candidates without a registered projectId.
-  const defaultScope: CommonMemoryScope = candidate.scope === 'project' && !candidate.projectId ? 'session' : candidate.scope;
-  const scope = ui.scope ?? defaultScope;
-  // Default rows labeled as rules to project rules. Explicit user selections take precedence.
-  // Candidates with expirations cannot become project rules because rule files cannot store deadlines.
-  const timed = candidate.expiresAt !== undefined;
-  const rules = !timed && (ui.rules ?? candidate.rule === true);
-  const ruleScope = (value: CommonMemoryScope) => !rules && scope === value;
-  const picker = node('div', 'skills-model-options ux-seg lair-mc-scope');
-  picker.setAttribute('role', 'group');
-  picker.setAttribute('aria-label', startText('start.candidate.scopeAria'));
-  const pick = (value: CommonMemoryScope, label: string, disabled: boolean) => {
-    const option = button(label, `se-opt${ruleScope(value) ? ' active' : ''}`);
-    option.setAttribute('aria-pressed', String(ruleScope(value)));
-    option.disabled = disabled || Boolean(blocked) || ui.busy === true;
-    option.addEventListener('click', () => { ui.scope = value; ui.rules = false; redraw(); });
-    picker.append(option);
-  };
-  pick('global', startText('start.memory.scope.global'), false);
-  pick('project', startText('start.candidate.thisProject'), !candidate.projectId);
-  pick('session', startText('start.candidate.thisSession'), false);
-  const ruleOption = button(startText('start.candidate.projectRules'), `se-opt${rules ? ' active' : ''}`);
-  ruleOption.setAttribute('aria-pressed', String(rules));
-  ruleOption.disabled = Boolean(blocked) || ui.busy === true || timed;
-  ruleOption.addEventListener('click', () => { ui.rules = true; redraw(); });
-  picker.append(ruleOption);
-  row.append(picker);
-  if (timed) {
-    const endAt = new Date(candidate.expiresAt!);
-    if (!Number.isNaN(endAt.getTime())) row.append(node('p', 'lair-rules-note', startText('start.expiry.sumAt', { when: endAt.toLocaleString(uiLocale(), { dateStyle: 'medium', timeStyle: 'short' }), zone: Intl.DateTimeFormat().resolvedOptions().timeZone })));
-    row.append(node('p', 'lair-rules-note', startText('start.candidate.rulesNoExpiry')));
-  }
-  if (rules) row.append(node('p', 'lair-rules-note', startText(candidate.projectId ? 'start.candidate.rulesHint' : 'start.candidate.rulesNeedProject')));
-  else if (!candidate.projectId) row.append(node('p', 'lair-rules-note', startText('start.candidate.notRegistered')));
-  if (blocked) row.append(node('p', 'lair-rules-note', blocked));
-  if (ui.error) row.append(node('p', 'lair-inline-error', ui.error));
-  const off = Boolean(blocked) || ui.busy === true;
-  if (ui.editing) {
-    const text = node('textarea', 'lair-rule-editor lair-cm-editor') as HTMLTextAreaElement;
-    text.value = ui.draft ?? candidate.text;
-    text.rows = 3;
-    text.setAttribute('aria-label', startText('start.candidate.editAria'));
-    const bar = node('div', 'lair-rule-editbar');
-    const length = node('span', 'lair-cm-count');
-    const cancel = button(commonText('common.cancel'), 'btn btn-ghost');
-    const save = button(startText('start.candidate.editSave'), 'btn btn-primary');
-    const sync = () => {
-      ui.draft = text.value;
-      length.textContent = startText('start.memory.counter', { used: count(memoryChars(text.value)), max: count(COMMON_MEMORY_LIMITS.item) });
-      length.classList.toggle('is-over', memoryChars(text.value) > COMMON_MEMORY_LIMITS.item);
-      save.disabled = off || past || !text.value.trim() || memoryChars(text.value) > COMMON_MEMORY_LIMITS.item;
-    };
-    text.addEventListener('input', sync);
-    cancel.addEventListener('click', () => { ui.editing = false; delete ui.draft; redraw(); });
-    save.addEventListener('click', () => { void act(sessionId, turn, candidate, ui, redraw, { kind: 'candidate-save', sessionId, turnId: turn.id, key: candidate.key, scope, text: text.value, ...(rules ? { rules: true as const } : {}) }, 'save'); });
-    bar.append(length, cancel, save);
-    row.append(text, bar);
-    sync();
-    return row;
-  }
-  const actions = node('div', 'lair-mc-actions');
-  const save = button(commonText('common.save'), 'btn btn-primary');
-  save.disabled = off || past;
-  save.addEventListener('click', () => { void act(sessionId, turn, candidate, ui, redraw, { kind: 'candidate-save', sessionId, turnId: turn.id, key: candidate.key, scope, ...(rules ? { rules: true as const } : {}) }, 'save'); });
-  const fix = button(startText('start.candidate.editSave'), 'btn btn-ghost');
-  fix.disabled = off || past;
-  fix.addEventListener('click', () => { ui.editing = true; ui.draft = candidate.text; redraw(); });
-  const drop = button(commonText('common.discard'), 'btn btn-ghost');
-  drop.disabled = off;
-  drop.addEventListener('click', () => { void act(sessionId, turn, candidate, ui, redraw, { kind: 'candidate-dismiss', sessionId, turnId: turn.id, key: candidate.key }, 'dismiss'); });
-  actions.append(save, fix, drop);
-  row.append(actions);
-  return row;
-}
-
-/** Perform one candidate action. Confirm and resubmit if sensitive, then refresh state on completion. */
-async function act(sessionId: string, turn: Turn, candidate: MemoryCandidate, ui: CandidateUi, redraw: () => void, action: CommonMemoryAction, what: What) {
-  if (app.backendUnavailable || app.restarting || ui.busy) return;
-  // Conversation state at submission. If all boxes detached and state was recreated before response, skip refreshing since the new state already fetches.
-  const sentState = candidateStates.get(sessionId);
-  ui.busy = true; delete ui.error; redraw();
+/** Delete a memory added by the request or restore the text before its edit. The revision check rejects memories changed since. */
+async function undoSaved({ id, rev }: SavedUndo): Promise<void> {
+  if (app.backendUnavailable || app.restarting) return;
   try {
-    let result = await call(action);
-    if (!result.ok && result.code === 'sensitive' && action.kind === 'candidate-save') {
-      if (await confirmSensitive(result.sensitive ?? candidate.sensitive)) result = await call({ ...action, confirmSensitive: true });
-      else { ui.busy = false; redraw(); return; }
+    let result: CommonMemoryResult;
+    if (rev === 1) result = await call({ kind: 'delete', id, rev });
+    else {
+      const read = await call({ kind: 'read-revisions', items: [{ id, rev: rev - 1 }] });
+      const before = read.ok && read.kind === 'read-revisions' ? read.items[0] : undefined;
+      if (!before?.text) { toast(startText('start.saved.undoMissing'), 4000); return; }
+      result = await call({ kind: 'edit', id, rev, text: before.text, expiresAt: before.expiresAt ?? null, engines: before.engines ?? null, enabled: before.enabled !== false, title: before.title ?? '', confirmSensitive: true });
     }
-    if (!result.ok) {
-      if (result.code === 'limit') {
-        const used = result.usage !== undefined ? ` ${startText('start.memory.limitUsed', { used: count(result.usage) })}` : '';
-        ui.error = `${startText(`start.memory.limit.${what}`)}${used} ${startText('start.memory.limitScope', { scope: count(COMMON_MEMORY_LIMITS.scope) })}`;
-      } else if (result.code === 'stale' && action.kind === 'candidate-undo') {
-        ui.error = `${startText('start.memory.staleUndo')}${result.current ? ` ${startText('start.memory.staleCurrent', { text: result.current.text })}` : ''}`;
-      } else ui.error = startText(`start.memory.fail.${what}`, { reason: reasonOf(result) });
-    } else { ui.editing = false; delete ui.draft; }
-  } catch (reason) { ui.error = failedText(what, reason); }
-  ui.busy = false;
-  if (sentState && candidateStates.get(sessionId) === sentState) await fetchCandidates(sessionId);
-  redraw();
+    if (result.ok) toast(startText('start.saved.undone'), 2500);
+    else if (result.code === 'stale' || result.code === 'not-found') toast(startText('start.saved.undoChanged'), 4000);
+    else failureToast(result, 'undo');
+  } catch (reason) { toast(failedText('undo', reason), 5000); }
 }
 
 // Delivery history in the applied rules panel

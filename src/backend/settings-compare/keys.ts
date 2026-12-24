@@ -15,7 +15,7 @@ import { recoverySettingOf, recoverySettingsOf, type AppSettings } from '../stor
 import { runningLimitOf } from '../sub-sessions';
 
 /** Only the settings fields needed for reads. */
-export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'commonMemoryAutoSave' | 'appActionsEnabled' | 'newChat'>>;
+export type SettingsReadView = Readonly<Pick<AppSettings, 'osNotifications' | 'answerLanguage' | 'answerDetail' | 'changeMarks' | 'emptyPaneOpen' | 'subSessionRunning' | 'autoCompactTokens' | 'outputFolderOff' | 'requestBudget' | 'recovery' | 'releaseNotes' | 'appActionsEnabled' | 'newChat'>>;
 type Stored = SettingsReadView;
 type StringMap = Record<string, string>;
 
@@ -117,7 +117,6 @@ export const SETTING_KEYS: Readonly<Record<string, SettingKeySpec>> = {
       if (Object.keys(next).length) d.releaseNotes = next; else delete d.releaseNotes;
     },
   },
-  commonMemoryAutoSave: { group: 'app', read: s => s.commonMemoryAutoSave === true, parse: bool, write: (d, v) => { if (v) d.commonMemoryAutoSave = true; else delete d.commonMemoryAutoSave; } },
   appActionsEnabled: { group: 'app', read: s => s.appActionsEnabled !== false, parse: bool, write: (d, v) => { if (v) delete d.appActionsEnabled; else d.appActionsEnabled = false; } },
   'newChat.engine': {
     group: 'newChat', read: s => s.newChat?.engine ?? null, parse: value => (value === null ? null : oneOf<EngineId>(ENGINE_IDS)(value)),

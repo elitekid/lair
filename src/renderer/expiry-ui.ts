@@ -40,10 +40,10 @@ const nowMs = () => Date.now() + skew;
 
 // Selection
 
-/** Expiry fields awaiting capabilities and their callbacks. Share one subscription while fields wait and release everything on leaving memory. */
+/** Memory form fields awaiting capabilities and their callbacks. Share one subscription while fields wait and release everything on leaving memory. */
 const featureWaits = new Map<HTMLElement, () => void>();
 let featureOff: (() => void) | undefined;
-function waitFeatures(box: HTMLElement, run: () => void) {
+export function waitFeatures(box: HTMLElement, run: () => void) {
   featureWaits.set(box, run);
   if (featureOff) return;
   // Reevaluate all waiting fields on first receipt and unsubscribe.
@@ -220,18 +220,26 @@ export function untilText(iso: string): string | null {
 /** Visible countdown fields for time-limited entries only. The timer updates just the text at display boundaries. */
 const labels = new Map<HTMLElement, CommonMemory>();
 
-/** Row title with memory text followed by a plain colored suffix without a badge. */
+/** Row title with the optional name, memory text and a plain colored suffix without a badge. */
 export function rowTitle(item: CommonMemory): HTMLElement {
   const wrap = node('span', 'lair-cm-titlewrap');
-  wrap.append(node('span', 'pk-clamp lair-cm-text', item.text));
-  const text = expiryText(item);
-  if (text) {
-    const label = node('span', `lair-cm-expiry${isExpired(item) ? ' is-past' : ''}`, text);
+  const text = node('span', 'pk-clamp lair-cm-text', item.text);
+  if (item.title) {
+    const named = node('span', 'lair-cm-named');
+    named.append(node('strong', 'pk-name', item.title), text);
+    wrap.append(named);
+  } else wrap.append(text);
+  const until = expiryText(item);
+  if (until) {
+    const label = node('span', `lair-cm-expiry${isExpired(item) ? ' is-past' : ''}`, until);
     if (isTimed(item)) labels.set(label, item);
     wrap.append(label);
   }
   return wrap;
 }
+
+/** Search covers the name and the text. */
+export const searchText = (item: CommonMemory): string => item.title ? `${item.title}\n${item.text}` : item.text;
 
 // Expired entries
 
@@ -264,14 +272,14 @@ export function expiredFold(items: CommonMemory[], scopeOf: (item: CommonMemory)
       byKey.set(scope.key, slot);
       el.append(grp);
     }
-    slot.rows.push({ item, text: searchKey(item.text) });
+    slot.rows.push({ item, text: searchKey(searchText(item)) });
   }
   return { el, title, groups: [...byKey.values()] };
 }
 
 // Refresh timer
 
-/** Use one timer for the earliest panel expiry, countdown boundary or candidate card transition. Release panel events on exit and conversation events when all its cards disappear. Stop when idle. */
+/** Use one timer for the earliest panel expiry or countdown boundary. Release panel events on exit. Stop when idle. */
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Active time-limited panel entries watched by the timer. armedAt records when this list was registered. */
 let armed: CommonMemory[] = [];
@@ -281,8 +289,6 @@ let panelRefresh: (() => void) | undefined;
 /** Call once on panel exit to release references to rendered DOM. */
 let panelLeave: (() => void) | undefined;
 /** Remove the file viewer exit hook installed only while panel events are armed. */
-/** Track one next automatic candidate transition per conversation, updated on each candidate state response instead of per card row. */
-const watches = new Map<string, { at: number; armedAt: number; refresh: () => void }>();
 /** Wake slightly late so the backend also considers the deadline passed. */
 const MARGIN_MS = 500;
 const MINUTE = 60_000;
@@ -330,7 +336,7 @@ function dropPanel() {
   dropAfterTyping();
 }
 
-/** On leaving or reopening memory, release panel events and reschedule only candidates if the panel used the timer. Avoid touching it on unrelated file opens. */
+/** On leaving or reopening memory, release panel events and stop the timer if the panel used it. Avoid touching it on unrelated file opens. */
 export function clearExpiryTimer() {
   const had = armed.length > 0 || panelRefresh !== undefined;
   dropPanel();
@@ -344,14 +350,13 @@ const isDue = (at: number, since: number, woke: number) => at <= woke && (at > s
 
 function schedule() {
   if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
-  if (!armed.length && !watches.size) return;
+  if (!armed.length) return;
   const now = nowMs();
   let next = Infinity;
   for (const item of armed) {
     const at = Date.parse(expiresAtOf(item)!);
     next = Math.min(next, at > armedAt ? nextTextChange(at, now) : due(at, armedAt));
   }
-  for (const watch of watches.values()) next = Math.min(next, due(watch.at, watch.armedAt));
   timer = setTimeout(wake, Math.min(EXPIRY_TIMER_MAX_DELAY_MS, Math.max(1000, next - now + MARGIN_MS)));
 }
 
@@ -359,8 +364,6 @@ function wake() {
   timer = undefined;
   const woke = nowMs();
   if (armed.length && panelShown && !panelShown()) dropPanel();
-  const dueWatches = [...watches].filter(([, watch]) => isDue(watch.at, watch.armedAt, woke));
-  for (const [key] of dueWatches) watches.delete(key);
   // During input, the renderer defers list replacement and fetches once when editing ends.
   // Unwatch triggered deadlines to avoid refetching every 30 seconds during editing. Rearm from the single post-edit fetch.
   // Separate expired and remaining entries in one pass even for simultaneous expiries.
@@ -373,24 +376,7 @@ function wake() {
       if (label.textContent !== text) label.textContent = text;
     }
   }
-  for (const [, watch] of dueWatches) watch.refresh();
   schedule();
-}
-
-/** Replace the conversation group's single candidate deadline on the shared timer or remove it without iso. Call refresh once when due. */
-export function watchExpiry(group: string, iso: string | undefined, refresh: () => void) {
-  const at = iso === undefined ? Number.NaN : Date.parse(iso);
-  if (Number.isNaN(at)) { dropWatchGroup(group); return; }
-  const prev = watches.get(group);
-  // For an unchanged deadline replace only the handler and leave the timer alone.
-  if (prev && prev.at === at) { prev.refresh = refresh; return; }
-  watches.set(group, { at, armedAt: nowMs(), refresh });
-  schedule();
-}
-
-/** Remove this conversation group's candidate watch and stop the timer if no watches remain. */
-export function dropWatchGroup(group: string) {
-  if (watches.delete(group)) schedule();
 }
 
 /** Next expiryText change occurs by minute below one hour, by hour below three hours or at midnight for dates. Expiry is the final boundary. */

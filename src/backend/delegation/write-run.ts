@@ -156,7 +156,7 @@ export interface WriteRunDeps {
   /** Bound engine worker function, or undefined if unavailable. */
   findWorker: (engine: EngineId) => WorkerRunner | undefined;
   /** Bound engine worker function. Throw if unavailable. */
-  bindWorker: (engine: EngineId, projectPath: string) => WorkerRunner;
+  bindWorker: (engine: EngineId, projectPath: string, memoryOff?: boolean) => WorkerRunner;
   /** Whether the engine supports write workers. */
   writeSupported: (engine: EngineId) => boolean;
   store: Pick<SessionStore, 'save' | 'readCheckpoint' | 'directory'>;
@@ -448,7 +448,7 @@ export class WriteRunner {
     // Use candidate speed alone to preserve an absent speed even when the delegation has one.
     let speed = first.attempt.speed;
     let account: { id: string; name: string } | undefined = attemptAccount(first.item, first.attempt);
-    let runner = this.deps.bindWorker(engine, first.item.directory ?? first.session.projectPath);
+    let runner = this.deps.bindWorker(engine, first.item.directory ?? first.session.projectPath, first.session.memoryOff);
     let error: unknown;
     let status: DelegationStatus = 'failed';
     let reapFailed = false;
@@ -581,7 +581,7 @@ export class WriteRunner {
         this.deps.changed();
         if (place) await removePlace(this.deps.store.directory, place, live.write.root).catch(() => undefined);
         engine = next.engine; model = next.model; effort = next.effort; speed = next.speed; account = next.account;
-        runner = this.deps.bindWorker(next.engine, live.item.directory ?? live.session.projectPath);
+        runner = this.deps.bindWorker(next.engine, live.item.directory ?? live.session.projectPath, live.session.memoryOff);
         rerun = true;
         continue;
       }

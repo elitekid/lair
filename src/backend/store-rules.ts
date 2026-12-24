@@ -24,7 +24,7 @@ import { CROSS_EDIT_LIMIT } from './checkpoint-size-policy';
 import { ELICITATION_FIELDS, ELICITATION_OPTIONS } from './approval-shapes';
 import { ID_TEXT, SCOPES, VERSION } from './common-memory-store';
 import { MAX_EXPIRY_MS, MIN_EXPIRY_MS } from './expiry';
-import { COMMON_MEMORY_LIMITS } from '../shared/common-memory';
+import { SHORT_MEMORY_LIMIT } from '../shared/common-memory';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -193,7 +193,7 @@ export function storeRuleValues(local: LocalRules): string {
     mIdMax: repeat(ID_TEXT, /,(\d+)\}/), mVersionLength: repeat(VERSION, /\{(\d+)\}/), mScopes: SCOPES,
     mKeys: Array.from({ length: 99 }, (_, i) => 'm' + (i + 1)),
     mStates: ['sent', 'withdrawn', 'off'], mReasons: ['temporary', 'session-off', 'empty'],
-    mTextCheck: { o: {}, fn: 'm-text-' + COMMON_MEMORY_LIMITS.item },
+    mTextCheck: { o: {}, fn: 'm-text-' + SHORT_MEMORY_LIMIT },
     mExpiryCheck: { o: {}, fn: 'm-expiry-' + cachedZoneTable() },
     ...settingsRuleValues(),
   });

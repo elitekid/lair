@@ -395,9 +395,9 @@ fn sw_do_trim(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i6
 }
 
 fn sw_do_memory(db: SqConn, args: Vec<String>, i: i64, inout out: Sw_Result) -> i64 ! fs, alloc {
-  let e0: i64 = sw_run(db,args,i,8,"INSERT INTO common_memories(id,scope,project_id,session_id,text,rev,created_at,updated_at,how,source_session_id,source_turn_id,expires_at) VALUES (?1,'session',NULL,?2,?3,1,?4,?4,?5,?6,nullif(?7,''),nullif(?8,''))",false,inout out);
+  let e0: i64 = sw_run(db,args,i,12,"INSERT INTO common_memories(id,scope,project_id,session_id,text,rev,created_at,updated_at,how,source_session_id,source_turn_id,expires_at,engines,enabled,title) VALUES (?1,'session',NULL,?2,?3,1,?4,?4,?5,?6,nullif(?7,''),nullif(?8,''),nullif(?10,''),CAST(?11 AS INTEGER),nullif(?12,''))",false,inout out);
   if e0 != 0 { return e0; }
-  let e1: i64 = sw_run(db,args,i,9,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at) VALUES (?1,1,'add',?5,'session',NULL,?2,?3,?6,nullif(?7,''),?9,nullif(?8,''))",false,inout out);
+  let e1: i64 = sw_run(db,args,i,12,"INSERT INTO common_memory_log(memory_id,rev,action,how,scope,project_id,session_id,text,source_session_id,source_turn_id,at,expires_at,engines,enabled,title) VALUES (?1,1,'add',?5,'session',NULL,?2,?3,?6,nullif(?7,''),?9,nullif(?8,''),nullif(?10,''),CAST(?11 AS INTEGER),nullif(?12,''))",false,inout out);
   if e1 != 0 { return e1; }
   return 0;
 }
@@ -960,7 +960,7 @@ pub fn sw_save(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Vec<Stri
   if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
-      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if i % 12 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
       if err != 0 || out.code != 0 { break; }
     }
   }
@@ -1022,7 +1022,7 @@ pub fn sw_save_heads(inout s: SessionDb, head_rows: Vec<String>, notice_rows: Ve
   if err == 0 && out.code == 0 { err = sw_sessions(db,head_rows,notice_rows,cold_del_rows,cold_compact_rows,turn_rows,trim_rows,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
-      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if i % 12 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
       if err != 0 || out.code != 0 { break; }
     }
   }
@@ -1065,7 +1065,7 @@ pub fn sw_save_worktree(inout s: SessionDb, head_rows: Vec<String>, notice_rows:
   if err == 0 && out.code == 0 { err = sw_do_worktree(db,worktree_rows,0,inout out); }
   if err == 0 && out.code == 0 {
     for i in 0..len(memory_rows) {
-      if i % 9 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
+      if i % 12 == 0 { err = sw_do_memory(db,memory_rows,i,inout out); }
       if err != 0 || out.code != 0 { break; }
     }
   }

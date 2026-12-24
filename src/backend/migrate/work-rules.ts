@@ -12,8 +12,9 @@ import type {
   RuleApplyOutcome, RuleCandidate, RuleCandidateKind, RuleCandidateWrite, RuleCommonView, RuleCondition, RuleNote, RuleRefuseCode, RuleScanProblem,
   RuleToolId, RuleWriteAction, RuleWritePreview, WorkScanRow,
 } from '../../shared/requests/migrate';
+import { sensitiveReason } from '../../shared/common-memory';
 import type { CommonRulesView } from '../../shared/rules-types';
-import { COMMON_RULES_LIMIT, RULES_END, findBlock, normalizeBody, removeBlock } from '../common-rules';
+import { COMMON_RULES_LIMIT, RULES_END, findBlock, normalizeBody, removeBlock, rulesOverLimit } from '../common-rules';
 import type { FileAccess } from '../files';
 import { samePath, withinPath } from '../path-compare';
 import type { MigrateLedger } from '../store-migrate';
@@ -67,6 +68,8 @@ export interface LastRulesScan {
   candidates: RuleCandidate[];
   /** First 2,000 added characters by candidate key. */
   added: Map<string, string>;
+  /** Keys of candidates whose full memory text looks sensitive. */
+  sensitive: Set<string>;
   /** Current user shared rule state for displaying actual shared file paths on the approval card. */
   common?: RuleCommonView;
 }
@@ -258,7 +261,6 @@ export function createWorkRules(deps: WorkRulesDeps) {
     };
     let commonView: CommonRulesView['scopes']['user'] | undefined;
     try { commonView = (await deps.commonRules({ kind: 'read' })).scopes.user; } catch { commonView = undefined; }
-    const otherBytes = commonView?.blocks.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0) ?? 0;
     const commonRevision = commonView?.revision ?? 0;
     const commonTargetsKey = (commonView?.targets ?? []).map(item => `${item.engine}:${item.realPath ?? ''}:${item.state}:${String(item.consented)}`).join('|');
     const codexLine = lineEngines.includes('codex');
@@ -344,7 +346,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
         const after = appendPiece('', src.display, src.body);
         const covered = new Set(commonView?.blocks.flatMap(block => block.enabled && contains(block.text, src.body) ? block.engines : []));
         if (!covered.has('claude') || !covered.has('codex')) allAlready = false;
-        if (!allAlready && otherBytes + Buffer.byteLength(after, 'utf8') > COMMON_RULES_LIMIT) refused = 'common-too-large';
+        if (!allAlready && rulesOverLimit([...commonView?.blocks ?? [], { text: after }])) refused = 'common-too-large';
         else commonPlan = { before: '', after, revision: commonRevision, covered };
       }
       if (codexLine && codexBytes !== undefined && facts.codexAbove + codexBytes > COMMON_RULES_LIMIT) notes.push({ code: 'codex-limit' });
@@ -746,7 +748,6 @@ export function createWorkRules(deps: WorkRulesDeps) {
       try { current = (await deps.commonRules({ kind: 'read' })).scopes.user; } catch { return failAll('rule-stale'); }
       const revision = userPlans[0].common?.revision ?? 0;
       if (current.revision !== revision) return failAll('rule-stale');
-      let size = current.blocks.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0);
       const blocks = current.updatedAt ? [...current.blocks] : [];
       const kept: Plan[] = [];
       for (const plan of userPlans) {
@@ -755,9 +756,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
         const currentSelection = deps.selection();
         if (!engines.every(currentSelection.enabled)) { fail(plan, 'rule-stale'); continue; }
         const text = plan.common.after;
-        const bytes = Buffer.byteLength(text);
-        if (size + bytes > COMMON_RULES_LIMIT) { fail(plan, 'common-too-large'); continue; }
-        size += bytes;
+        if (rulesOverLimit([...blocks, { text }])) { fail(plan, 'common-too-large'); continue; }
         blocks.push({ text, engines, enabled: true, imported: true });
         kept.push(plan);
       }
@@ -809,7 +808,8 @@ export function createWorkRules(deps: WorkRulesDeps) {
       if (!line) return { gone: true, candidates: [], problems: [], more: false };
       const found = await findPlans(line);
       const candidates = found.plans.map(plan => plan.candidate);
-      lastScan = { scanId, rowId, candidates, added: new Map(found.plans.map(plan => [plan.candidate.key, plan.added])), ...(found.common ? { common: found.common } : {}) };
+      lastScan = { scanId, rowId, candidates, added: new Map(found.plans.map(plan => [plan.candidate.key, plan.added])),
+        sensitive: new Set(found.plans.filter(plan => plan.common && sensitiveReason(plan.common.after)).map(plan => plan.candidate.key)), ...(found.common ? { common: found.common } : {}) };
       return { candidates, problems: found.problems, more: found.more, ...(found.common ? { common: found.common } : {}) };
     },
 

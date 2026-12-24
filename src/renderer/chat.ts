@@ -56,7 +56,7 @@ import { bindTurnPark, parkedTurns, reviveTurns, turnsPlaced } from './turn-park
 import { raiseToFullButton, raiseToFullOffered, raiseToFullRespond } from './approval-raise.js';
 import { modelLabel } from './model-picker.js';
 import { cardExpansionKey, changedFiles, limitResetLabel, resultCard } from './result-card.js';
-import { memoryCandidateBox } from './common-memory.js';
+import { memorySavedLines } from './common-memory.js';
 import { compactionSummary, handoffSummary, openCompaction, openHandoff, fileRefMenuGroup, openPreview, sourceBoth, tokenLabel as compactTokens, type PreviewContext } from './panels.js';
 import { confirmDialog, toast } from './modals.js';
 import { makeImageOpenable, openConversationImage, openResultImages, openViewer, previewImageUrl, viewerCopy } from './image-gallery.js';
@@ -1277,9 +1277,9 @@ function assistantMessage(pane: Pane, session: Session, turn: Turn, movedNotes =
     body.prepend(work);
   }
   if (card && !cardInWork && !(work && turn.status === 'failed')) body.append(card);
-  // Place memory candidates below the result card or directly below the answer if absent. Skip streaming answers.
-  const memoryBox = memoryCandidateBox(session, turn);
-  if (memoryBox) body.append(memoryBox);
+  // Show memories saved at the user's word below the result card, or directly below the answer without one.
+  const savedMemory = memorySavedLines(session, turn);
+  if (savedMemory) body.append(savedMemory);
   // For successful headerless cards put elapsed time and progress controls at bottom left.
   const tail = (!card || card.classList.contains('is-headless')) && !running && !work ? tailLine(pane.id, session, turn, Boolean(card)) : null;
   if (turn.persistenceError) {

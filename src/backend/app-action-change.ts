@@ -21,7 +21,7 @@ import { validateRenameName } from './project-relocate/rename';
 import { lastRulesScan } from './migrate/work-rules';
 import { lastMemoryScan, pasteItemsOf } from './migrate/work-memory';
 import { archiveSourceFact } from './migrate/archive-facts';
-import { normalizeMemoryText } from '../shared/common-memory';
+import { singleLineMemory } from '../logic/memory-line';
 import { MEMORY_PASTE_APPS, type MemoryPasteApp } from '../shared/requests/migrate';
 
 const BUDGET_KEYS = ['timeMinutes', 'delegations', 'commands', 'reviews', 'checks'] as const;
@@ -336,7 +336,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
           if (item.action === 'strip') return `${item.display} ${ko ? /* i18n-keep: Approval card text selected by language. */ '이 파일에서 글을 뺌' : 'text removed'} -${item.removedLines}${unit}`;
           return `${item.display} +${item.addedLines}${unit}`;
         });
-        if (candidate.common) targets.push(`${ko ? /* i18n-keep: Approval card text selected by language. */ '공통 규칙' : 'common rules'} +${candidate.common.addedLines}${ko ? /* i18n-keep: Approval card text selected by language. */ '줄' : ' lines'}`);
+        if (candidate.common) targets.push(`${ko ? /* i18n-keep: Approval card text selected by language. */ '기억' : 'memory'} +${candidate.common.addedLines}${ko ? /* i18n-keep: Approval card text selected by language. */ '줄' : ' lines'}`);
         const marks: string[] = [];
         if (candidate.condition !== 'always') marks.push(ko ? /* i18n-keep: Approval card text selected by language. */ '조건 사라짐' : 'condition lost');
         const hidden = candidate.notes.find(note => note.code === 'hidden-chars');
@@ -349,7 +349,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
       if (hasUser) {
         const engines = Array.isArray(args.commonEngines) ? args.commonEngines.filter((engine): engine is string => engine === 'claude' || engine === 'codex') : [];
         const files = (scan.common?.targets ?? []).filter(target => engines.includes(target.engine)).map(target => target.realPath || target.path);
-        lines.push(`${ko ? /* i18n-keep: Approval card text selected by language. */ '공통 규칙 적용' : 'common rules applied'}: ${engines.length ? engines.join(', ') : '-'} -> ${files.length ? files.join(', ') : '-'}`);
+        lines.push(`${ko ? /* i18n-keep: Approval card text selected by language. */ '기억 적용' : 'memory applied'}: ${engines.length ? engines.join(', ') : '-'} -> ${files.length ? files.join(', ') : '-'}`);
       }
       return { from: [wire('wireWork.appActionChange.rulesCurrent')], to: [added.join('\n\n').slice(0, 2000).replace(/[\uD800-\uDBFF]$/, '')], details: lines.join('\n') };
     }
@@ -384,7 +384,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
         if (typeof entry.key !== 'string') continue;
         const found = find(entry.key);
         if (!found) continue;
-        const edited = typeof entry.text === 'string' ? normalizeMemoryText(entry.text) : undefined;
+        const edited = typeof entry.text === 'string' ? singleLineMemory(entry.text) : undefined;
         const text = edited ?? found.text;
         const scope = entry.scope === 'project'
           ? (typeof entry.projectId === 'string' ? deps.projects().get(entry.projectId)?.name ?? entry.projectId : ko ? /* i18n-keep: Approval card text selected by language. */ '프로젝트' : 'project')

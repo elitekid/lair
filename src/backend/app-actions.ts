@@ -12,7 +12,7 @@ import { AUTO_OUTPUT_HEAD_CHARS, type AutoGapRow } from './store-automation';
 import { drawCardParts } from './app-action-change';
 import type { AppActionBridgeMessage, AppActionCall, AppActionDisplay, AppActionDisplayEffect, AppActionOutcome, AppActionReply } from '../shared/app-action-wire';
 import { APP_ACTION_CHANNELS, APP_ACTION_FAIL_CODES, APP_ACTION_CHAIN_EXTEND, APP_ACTION_CHAIN_LIMIT, APP_ACTION_DUP_WINDOW_MS, APP_ACTION_PLAN_MAX_BYTES, APP_ACTION_PLAN_MAX_STEPS, APP_ACTION_RECORDS_PER_TURN, SCREEN_COMMAND_ARGS_MAX_BYTES, SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_PREVIEW_ARG } from '../shared/app-action-wire';
-import { ENGINE_LABELS, type AppActionPlanCard, type AppActionRecord, type Approval, type ApprovalMode, type EngineId, type SentFrom, type SentFromRoot, type Session, type SessionParent, type Turn, type WorktreeMergePreview } from '../shared/contracts';
+import { ENGINE_LABELS, type AppActionPlanCard, type AppActionRecord, type CommonMemory, type Approval, type ApprovalMode, type EngineId, type SentFrom, type SentFromRoot, type Session, type SessionParent, type Turn, type WorktreeMergePreview } from '../shared/contracts';
 import { APPROVAL_RANK, REMOTE_AI_TITLE_MAX } from '../shared/core-types';
 import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
 import { ENGINE_TEXT, engineText, type EngineLanguage } from '../shared/engine-text';
@@ -20,6 +20,8 @@ import { SHELL_ACTIONS } from '../shared/app-action-coverage';
 import { inputRedactor, visibleArgs, appActionCardTitle, appActionEffect, appActionHumanName, APP_ACTION_TOOL_NAMES, CARDLESS_ACTIONS, describeAppAction, PLAN_ALONE_ACTIONS, shellActionNotice, type AppActionEffect } from './app-action-descriptions';
 import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
 import { argLabelKey } from './app-action-arg-labels';
+import { memoryWriteStop } from './memory-consent';
+import { lastRulesScan } from './migrate/work-rules';
 import { localExpiryText } from './expiry';
 import { createSessionCardLines, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, hasCreateExtras, resolveThisParent, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
 import { searchActions } from './app-action-search';
@@ -233,6 +235,19 @@ const DETAIL_VALUE_MAX = 300;
 const DETAIL_MAX = 2000;
 /** Keep new commands fully visible for approval. Skip DETAIL_MAX truncation and exclude them from abbreviated plan cards. */
 const COMMAND_ACTIONS: ReadonlySet<string> = new Set(['request.schedule-save', 'request.task-action-set', 'request.task-import']);
+
+/** Whether this moves another tool's user rules into memory. Project rules never carry commonEngines. */
+function movesUserRules(name: string, args: Record<string, unknown>): boolean {
+  return name === 'request.migrate-rules-apply' && args.commonEngines !== undefined && !(Array.isArray(args.commonEngines) && args.commonEngines.length === 0);
+}
+
+/** The reason these user rules cannot be saved: not found in the latest scan, or the text looks sensitive. */
+function userRulesStop(args: Record<string, unknown>): WireText | undefined {
+  const scan = lastRulesScan();
+  const keys = Array.isArray(args.keys) ? args.keys : [];
+  if (!scan || scan.scanId !== args.id || scan.rowId !== args.rowId || keys.some(key => !scan.candidates.some(item => item.key === key))) return wire('wireWork.appAction.memoryApplyNothing');
+  return keys.some(key => scan.sensitive.has(key as string)) ? wire('wireWork.memory.sensitive') : undefined;
+}
 // tabKey(s), setKey and paneKey identify UI elements and can appear unmasked on cards.
 const SECRET_KEY = /token|secret|password|apikey|(?<!tab|set|pane)key|auth|credential/i;
 /** Depth of argument schemas in find results. Exact names have unlimited depth. */
@@ -368,6 +383,11 @@ export function deliveryOnly(turn: Pick<Turn, 'delivery' | 'prompt' | 'attachmen
 /** Treat result-only requests as screenless until the user injects follow-up instructions. Bundled delegation results do not count. */
 export function unattendedScreen(turn: Pick<Turn, 'delivery' | 'prompt' | 'attachments' | 'steers'>): boolean {
   return deliveryOnly(turn) && !turn.steers?.some(steer => !steer.delivery?.length);
+}
+
+/** The memory written by an AI save or edit. The activity row keeps its id and revision for undo. */
+function savedMemory(name: string, result: Record<string, unknown>): Pick<CommonMemory, 'id' | 'rev' | 'scope' | 'text'> | undefined {
+  return name === 'common-memory.add' || name === 'common-memory.edit' ? result.memory as CommonMemory | undefined : undefined;
 }
 
 /** Take the stricter approval mode (ask < workspace < full) to prevent AI instructions from raising privileges. */
@@ -1384,9 +1404,9 @@ export class AppActionRunner {
 
   /** Bind helpers for activity rows, refusals and common short replies to this request. */
   private reporters(session: Session, turn: Turn, language: EngineLanguage) {
-    const note = (action: string, summary: string, ok: boolean, auto: boolean, undo?: string, display?: AppActionDisplay, code?: string): void => {
+    const note = (action: string, summary: string, ok: boolean, auto: boolean, undo?: AppActionRecord['undo'], display?: AppActionDisplay, code?: string): void => {
       const record: AppActionRecord = { id: randomUUID(), action: clip(action, 200), summary: clip(summary, SUMMARY_MAX), at: new Date().toISOString(), ok, auto,
-        ...(undo ? { undo: { kind: 'layout' as const, id: undo } } : {}), ...(display ? { display } : {}), ...(code ? { code: clip(code, 60) } : {}) };
+        ...(undo ? { undo } : {}), ...(display ? { display } : {}), ...(code ? { code: clip(code, 60) } : {}) };
       this.host.record(session, turn, record);
     };
     // Return message to the model. Record summary in the text language or fall back to the display wire key for activity.
@@ -1415,6 +1435,8 @@ export class AppActionRunner {
     if ('sessionId' in entry.params.properties && args.sessionId === undefined && !layerOther) {
       args.sessionId = typeof sessionIdArg === 'string' && sessionIdArg ? sessionIdArg : session.id;
     }
+    // An AI rarely knows project IDs, so a project memory without one belongs to the calling conversation's project.
+    if ((entry.name === 'common-memory.add' || entry.name === 'common-memory.move') && args.scope === 'project' && args.projectId === undefined && session.projectId) args.projectId = session.projectId;
     // Expand unique short session IDs. Leave unresolved IDs for missing destination rejection.
     const remote = typeof args.computer === 'string' && args.computer.trim() !== '' && args.computer.trim().toLowerCase() !== 'local';
     const full = (id: unknown): unknown => typeof id === 'string' && !remote ? this.host.session(id)?.id ?? id : id;
@@ -1478,6 +1500,17 @@ export class AppActionRunner {
     if (!turn.sentFrom && judged.effect !== 'read') {
       const message = tx(language, '출처를 알 수 없는 요청이라 앱 기능을 바꿀 수 없습니다', 'The request origin is unknown, so app features cannot be changed.');
       return { refuse: { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.originUnknown') } } };
+    }
+    const userRules = movesUserRules(entry.name, args);
+    if (entry.name === 'request.migrate-memory-apply' || userRules) {
+      const stop = memoryWriteStop(session, turn, id => this.host.session(id));
+      const reason = stop?.errorI18n ?? (userRules ? userRulesStop(args) : undefined);
+      if (reason) {
+        const message = wireLocal(reason, stop?.error ?? reason.key, language === 'ko' ? 'ko' : 'en');
+        return { refuse: { code: 'closed', message, display: { outcome: 'failed', detail: message, detailI18n: reason } } };
+      }
+      // Only a person can confirm sensitive text, so drop a confirmation written by the model.
+      if (Array.isArray(args.items)) args.items = args.items.map(item => isRecord(item) ? { ...item, confirmSensitive: undefined } : item);
     }
     // AI-initiated requests follow the same approval mode as human requests. Keep the actor in the record.
     // Only the caller can be the parent. Only the caller or a direct child can be detached.
@@ -1713,7 +1746,7 @@ export class AppActionRunner {
    * The screen handler only validates the target. Return the optional summary on success or the original failure or interruption result.
    */
   private async screenPreview(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, signal: AbortSignal, language: EngineLanguage,
-    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: string, display?: AppActionDisplay, code?: string) => void,
+    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: AppActionRecord['undo'], display?: AppActionDisplay, code?: string) => void,
     effect: AppActionDisplayEffect, previewId: string, unattended: boolean): Promise<string | ToolResult | undefined> {
     const call: AppActionCall = { id: previewId, sessionId: session.id, turnId: turn.id, channel: entry.channel, kind: entry.kind,
       args: { ...args, [SCREEN_PREVIEW_ARG]: true }, sentFrom: turn.sentFrom ?? { via: 'local' }, ...(unattended ? { unattended: true as const } : {}) };
@@ -1752,7 +1785,7 @@ export class AppActionRunner {
    * Return card lines if devices can be revoked, otherwise a direct result without a card for disabled access, no devices or lookup failure.
    */
   private async revokeAllPreview(session: Session, turn: Turn, entry: AppActionEntry, args: Record<string, unknown>, sentFrom: SentFrom, signal: AbortSignal, language: EngineLanguage,
-    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: string, display?: AppActionDisplay, code?: string) => void,
+    done: (message: string) => string, note: (action: string, summary: string, ok: boolean, auto: boolean, undo?: AppActionRecord['undo'], display?: AppActionDisplay, code?: string) => void,
     expected?: { devices: number },
   ): Promise<{ lines: CardParts; counts: { devices: number } } | { result: ToolResult }> {
     const shownIn = language === 'ko' ? 'ko' : 'en';
@@ -2100,7 +2133,9 @@ export class AppActionRunner {
     const madeArgs = made ? { ...args, engine: made.engine, account: made.account } : args;
     const limitWarning = okRecord && createdId ? createSessionLimitWarning(entry.name, madeArgs, language, (engine, account) => this.host.accountUse(engine, account)) : undefined;
     if (limitWarning) replyResult = { ...(replyResult as Record<string, unknown>), warning: limitWarning };
-    const undoId = entry.channel === 'screen' && isRecord(reply.result) && typeof reply.result.undo === 'string' && reply.result.undo ? clip(reply.result.undo, 200) : undefined;
+    const saved = okRecord && isRecord(reply.result) ? savedMemory(entry.name, reply.result) : undefined;
+    const undo: AppActionRecord['undo'] = saved ? { kind: 'memory', id: saved.id, rev: saved.rev, scope: saved.scope }
+      : entry.channel === 'screen' && isRecord(reply.result) && typeof reply.result.undo === 'string' && reply.result.undo ? { kind: 'layout', id: clip(reply.result.undo, 200) } : undefined;
     // Use original results for classification and rollback. Redact a copy before clipping for the model.
     // Mask secret fragments beside screen truncation markers and remove the markers.
     // redactScreenText handles full and overlapping values together on the original text to prevent leaks.
@@ -2128,9 +2163,10 @@ export class AppActionRunner {
     // Render other activity languages from the original. Reuse redacted fixed lists since they have no translatable guidance fields.
     const seen = page || textLanguage === language ? shown.result
       : redactValue(drawResultNotes(sendStopSummary(summaryTarget, entry.name, args, session.id, reply.result, textLanguage, stopWasRunning).result, textLanguage), redact);
-    const detail = followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) || outcomeDetail(seen, textLanguage) : outcomeDetail(seen, textLanguage);
-    const detailI18n = followFailure ? followFailure.i18n : detail ? summarized.i18n ?? outcomeDetailI18n(shown.result) : undefined;
-    note(entry.name, done(followFailure && detail ? `${outcomeLabel(outcome, textLanguage)} · ${detail}` : outcomeLine(outcome, seen, textLanguage)), okRecord, auto, undoId, { effect, outcome, ...(detail ? { detail } : {}), ...(detailI18n ? { detailI18n } : {}) });
+    // A saved memory shows its own text in the saved line, so no translated detail is attached.
+    const detail = saved ? clip(this.host.redact(saved.text), 300) : followFailure ? clip(wireLocal(followFailure.i18n, '', textLanguage === 'ko' ? 'ko' : 'en'), 300) || outcomeDetail(seen, textLanguage) : outcomeDetail(seen, textLanguage);
+    const detailI18n = saved ? undefined : followFailure ? followFailure.i18n : detail ? summarized.i18n ?? outcomeDetailI18n(shown.result) : undefined;
+    note(entry.name, done(followFailure && detail ? `${outcomeLabel(outcome, textLanguage)} · ${detail}` : outcomeLine(outcome, seen, textLanguage)), okRecord, auto, undo, { effect, outcome, ...(detail ? { detail } : {}), ...(detailI18n ? { detailI18n } : {}) });
     // For reads without offset support, suggest narrower arguments when clipped because the remainder is inaccessible. limited adds extra only on truncation.
     // Restrict retry guidance to reads to avoid repeating changes.
     const hint = takesOffset || effect !== 'read' ? {} : { hint: tx(language, /* i18n-keep: App action result for the model only. */ '결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.', 'The result was cut off. Call again with narrower arguments (fewer targets).') };
@@ -2195,7 +2231,7 @@ export class AppActionRunner {
         return stop('invalid', tx(language, '화면 명령과 첨부 동작은 계획에 넣을 수 없습니다. 따로 실행하세요.', 'Screen commands and attach actions cannot be part of a plan. Run them separately.'), undefined, wire('wireWork.appAction.planScreenForbidden'));
       }
       // Exclude PLAN_ALONE_ACTIONS and automatic execution registration separately from CARDLESS_ACTIONS. Script task actions can appear in plans.
-      if (PLAN_ALONE_ACTIONS.has(entry.name) || entry.name === 'app.runner-register'
+      if (PLAN_ALONE_ACTIONS.has(entry.name) || (isRecord(raw.args) && movesUserRules(entry.name, raw.args)) || entry.name === 'app.runner-register'
         || (COMMAND_ACTIONS.has(entry.name) && !autoApproves(turn.execution?.approval, this.host.consented()))) {
         return stop('invalid', tx(language, `${entry.name} 은 계획에 넣을 수 없습니다. 따로 실행하세요.`, `${entry.name} cannot be part of a plan. Run it on its own.`), undefined, wire('wireWork.appAction.planActionForbidden', { action: entry.name }));
       }

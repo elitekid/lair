@@ -2,7 +2,7 @@
 // No filesystem or model calls. Deterministic output lets clients resubmit pasted text and match keys without server state.
 // Keep regex work linear with line anchors and no nested backtracking repetitions. Use string methods for long lines (up to 256 KiB per pass).
 // Keep suspected non-memory items as noise for manual selection.
-import { normalizeMemoryText } from '../../shared/common-memory';
+import { singleLineMemory } from '../../logic/memory-line';
 import { MIGRATE_RUN_LIMITS } from '../../shared/requests/migrate';
 
 export interface MemorySplitItem {
@@ -178,7 +178,7 @@ export function splitMemoryText(input: string): MemorySplitResult {
   let more = false;
 
   const collect = (raw: string, section?: string): void => {
-    const text = normalizeMemoryText(clip(raw, TEXT_CAP));
+    const text = singleLineMemory(clip(raw, TEXT_CAP));
     if (text === undefined || seen.has(text)) return;
     if (items.length >= MIGRATE_RUN_LIMITS.memoryCandidates) { more = true; return; }
     seen.add(text);

@@ -118,37 +118,6 @@
   },
   {
     "type": "cycle",
-    "from": "src/backend/store.ts",
-    "to": "src/backend/temp-ledger.ts",
-    "unresolvedTo": "./temp-ledger",
-    "dependencyTypes": [
-      "local",
-      "import"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-circular"
-    },
-    "cycle": [
-      {
-        "name": "src/backend/temp-ledger.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/backend/store.ts",
-        "dependencyTypes": [
-          "local",
-          "type-only",
-          "import"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
     "from": "src/remote/shared.ts",
     "to": "src/shared/contracts.ts",
     "unresolvedTo": "../shared/contracts",
@@ -591,6 +560,20 @@
         ]
       },
       {
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
         "name": "src/renderer/panels.ts",
         "dependencyTypes": [
           "local",
@@ -598,7 +581,91 @@
         ]
       },
       {
-        "name": "src/renderer/panels/settings.ts",
+        "name": "src/renderer/panels/project-editor.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/changes.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/composer.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/dictation.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/frame.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/capture-shortcut.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/settings-view.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/voice-chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/read-aloud.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/common-memory.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/sidebar.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/command-handlers.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -1749,7 +1816,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -1884,7 +1958,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -2217,7 +2298,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -2394,7 +2482,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -2557,7 +2652,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3034,7 +3136,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3190,7 +3299,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3353,7 +3469,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3411,7 +3534,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3546,7 +3676,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3695,7 +3832,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -3895,7 +4039,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -4902,7 +5053,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -5246,7 +5404,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -5680,6 +5845,118 @@
         ]
       },
       {
+        "name": "src/renderer/panels.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/panels/project-editor.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/changes.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/composer.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/dictation.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/frame.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/capture-shortcut.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/settings-view.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/voice-chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/read-aloud.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/activity.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/delegation.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/model-picker.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
         "name": "src/renderer/sidebar.ts",
         "dependencyTypes": [
           "local",
@@ -6027,7 +6304,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -6155,7 +6439,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -6418,7 +6709,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -6560,7 +6858,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -7497,7 +7802,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -8005,7 +8317,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -8883,7 +9202,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -10019,71 +10345,6 @@
   {
     "type": "cycle",
     "from": "src/renderer/model-picker.ts",
-    "to": "src/renderer/evidence.ts",
-    "unresolvedTo": "./evidence.js",
-    "dependencyTypes": [
-      "local",
-      "import"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-circular"
-    },
-    "cycle": [
-      {
-        "name": "src/renderer/evidence.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/markdown.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/panels.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/panels/project-editor.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/changes.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/composer.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/model-picker.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
-    "from": "src/renderer/model-picker.ts",
     "to": "src/renderer/first-run.ts",
     "unresolvedTo": "./first-run.js",
     "dependencyTypes": [
@@ -10347,7 +10608,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -10440,21 +10708,7 @@
         ]
       },
       {
-        "name": "src/renderer/panels/viewer.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/files-panel.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/git-panel.ts",
+        "name": "src/renderer/common-memory.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -10838,7 +11092,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -11045,7 +11306,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -11201,7 +11469,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -11575,7 +11850,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -12177,7 +12459,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -12447,7 +12736,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -12642,7 +12938,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -12770,7 +13073,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -13470,7 +13780,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -13932,7 +14249,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -14605,7 +14929,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -14812,7 +15143,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -15312,7 +15650,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -15454,7 +15799,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -16155,7 +16507,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -16353,7 +16712,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -16551,7 +16917,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -16749,7 +17122,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -16961,7 +17341,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -17265,7 +17652,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -17644,7 +18038,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -18207,7 +18608,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -18472,7 +18880,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -18665,7 +19080,35 @@
         ]
       },
       {
-        "name": "src/renderer/panels/viewer.ts",
+        "name": "src/renderer/common-memory.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/sidebar.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/command-handlers.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/attention.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/schedule-panel.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -18862,28 +19305,105 @@
         ]
       },
       {
-        "name": "src/renderer/sources.ts",
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
         ]
       },
       {
-        "name": "src/renderer/project-panel.ts",
+        "name": "src/renderer/panels.ts",
         "dependencyTypes": [
           "local",
           "import"
         ]
       },
       {
-        "name": "src/renderer/browser-panel.ts",
+        "name": "src/renderer/panels/project-editor.ts",
         "dependencyTypes": [
           "local",
           "import"
         ]
       },
       {
-        "name": "src/renderer/right-panels.ts",
+        "name": "src/renderer/changes.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/composer.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/dictation.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/frame.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/capture-shortcut.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/settings-view.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/voice-chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/read-aloud.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/chat.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/common-memory.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/sidebar.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/command-handlers.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -18934,21 +19454,7 @@
         ]
       },
       {
-        "name": "src/renderer/panels/viewer.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/files-panel.ts",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "src/renderer/git-panel.ts",
+        "name": "src/renderer/common-memory.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -19145,7 +19651,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"
@@ -19793,7 +20306,14 @@
         ]
       },
       {
-        "name": "src/renderer/common-memory.ts",
+        "name": "src/renderer/evidence.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/renderer/markdown.ts",
         "dependencyTypes": [
           "local",
           "import"

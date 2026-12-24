@@ -1,6 +1,6 @@
 {
   "boot": {
-    "version": 69,
+    "version": 70,
     "view": {
       "current": {
         "id": "<id-1>",
@@ -155,7 +155,7 @@
     }
   },
   "reopened": {
-    "version": 69,
+    "version": 70,
     "view": {
       "current": {
         "id": "<id-1>",

@@ -224,6 +224,7 @@ import { createChangeStamps } from './change-stamps';
 import { remoteMetaSettings } from './remote-meta-settings';
 import { findRequestIds } from './find-requests';
 import { decisionLimit, refreshDecisionLogin } from './process-decision-state';
+import { adoptRules } from './rule-rows';
 import { adoptUserConsent, createDecisionCommit, createSettingsCommit } from './settings-commit';
 import { dispatchAttachmentSource, findDispatchAttachment, receiptHasLegacyNullAttachmentSha } from './receipt-dispatch';
 import { MAX_FOLDER_ROOT_HISTORY, SessionStore, STORE_VERSION, storableActivity, storableChanges, recoverySettingsOf, type AppSettings, type FirstRunRecord, type KeptFiles, type ReceiptAccept, type StoredReceipt } from './store';
@@ -874,7 +875,7 @@ export class SessionService {
     pickBlocks: (session: Session, turn: Turn, resumeThreadId: string | undefined, blocks: ContextBlocks) => this.sentContexts.pick(turn.id, turn.execution?.engine ?? '', resumeThreadId, session.engineThreads?.[this.turnSlot(turn)], blocks),
     chatRefContext: (turn: Turn, session: Session) => this.chatRefContext(turn, session),
     sourceText: (turnId: string) => this.sourceBundles.get(turnId)?.text,
-    commonRules: (engine: EngineId, folder: string, account?: string) => this.rules.requestRules(engine, folder, this.refOf(account)?.home, account),
+    commonRules: (engine: EngineId, folder: string, account?: string, memoryOff?: boolean) => this.rules.requestRules(engine, folder, this.refOf(account)?.home, account, memoryOff),
     memoryText: (turn: Turn, session: Session) => this.memoryContext.memoryTextFor(turn, session),
     catalogContext: (session: Session) => this.settingsHelper.catalogContext(session),
     stopContext: (session: Session, turn: Turn, language: InstructionLanguage) => this.scheduleRequests.stopContext(session, turn, language),
@@ -890,8 +891,6 @@ export class SessionService {
     },
   };
   /** In-memory web collector created at request start and removed by finalizeEvidence at the end. */
-  /** Request IDs with finalized answers and candidates awaiting store.finish. Block candidate save, discard, and undo until persistence finishes. */
-  private readonly unsavedCandidates = new Set<string>();
   /** Shared memory and rule change stamps (src/backend/change-stamps.ts). Snapshots tell the UI when to reload. */
   private readonly stamps = createChangeStamps(Date.now(), { next: () => this.store.commonMemory.nextExpiry(), notify: () => this.changed(), closed: () => this.closing });
   private readonly webCollectors = new Map<string, { policy?: SessionWebPolicy; events: Map<string, WebEngineEvent>; overflow: boolean }>();
@@ -988,7 +987,7 @@ export class SessionService {
       spreadTargets: (session, policy, role, first, count) => spreadRoleTargets(policy, role, 'write', this.policyContext(session, policy, first.fromSchedule), this.languages.engineLanguageOf(session), first, count),
       workerAccount: (sessionId, turnId, engine, accountId, useCredits) => this.workerAccount(sessionId, turnId, engine, accountId, useCredits), delegationMain: session => this.delegationMain(session),
       fromSchedule: (sessionId, turnId) => this.fromSchedule(sessionId, turnId),
-      findWorker: engine => this.engines[engine].runWorker?.bind(this.engines[engine]), bindWorker: (engine, projectPath) => preparedWorker(this.engines[engine].runWorker!.bind(this.engines[engine]), (accountId, directory) => this.skills.prepareRun(engine, directory, accountId), engine, (home, id) => this.rules.commonRulesText(engine, projectPath, undefined, home, true, id)),
+      findWorker: engine => this.engines[engine].runWorker?.bind(this.engines[engine]), bindWorker: (engine, projectPath, memoryOff) => preparedWorker(this.engines[engine].runWorker!.bind(this.engines[engine]), (accountId, directory) => this.skills.prepareRun(engine, directory, accountId), engine, (home, id) => this.rules.commonRulesText(engine, projectPath, undefined, home, true, id, undefined, memoryOff)),
       writeSupported: engine => Boolean(this.engines[engine].capabilities.workerModes?.includes('write')),
       store: this.store, checkpoints: this.checkpoints, storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text), changed: () => this.changed(),
       trackRun: (id, run) => { this.delegationRuns.set(id, run); }, dropRun: id => this.dropDelegationRun(id),
@@ -1033,7 +1032,7 @@ export class SessionService {
       openApproval: (session, turn, signal, fields, body, bodyI18n) => this.openApproval(session, turn, signal, fields, body, bodyI18n),
       autoApprove: (session, turn, fields, allowedBy) => this.autoApprove(session, turn, fields, allowedBy),
     });
-    this.settings = adoptUserConsent(store.readSettings());
+    this.settings = adoptRules(adoptUserConsent(store.readSettings()), store.commonMemory);
     this.sessions = new IndexedSessions(store.load(process.env.LAIR_NEXT_BACKEND_RESTART === '1' && this.recoverySettings().autoResume));
     this.deleteSession = createSessionDeletion({
       store,
@@ -1129,20 +1128,18 @@ export class SessionService {
       closing: () => this.closing,
       storageError: () => this.storage.error,
       workspacePath: () => this.workspace.path,
+      memories: store.commonMemory,
       rulesSettings: () => this.settings,
       commitSettings,
       rulesChanged: () => { this.stamps.rulesChanged(); this.changed(); },
     }, () => instructionAccounts(this.engineViews(false), this.settings));
     this.commonMemoryRequests = createCommonMemoryRequests({
       tables: store.commonMemory,
+      rules: this.rules,
       session: id => this.sessions.get(id),
       hasProject: id => this.projects.has(id),
       projectList: () => this.projects.values(),
-      autoSave: () => this.settings.commonMemoryAutoSave,
-      commitSettings,
-      resultUnsaved: (sessionId, turnId) => this.unsavedCandidates.has(turnId) || this.pendingResults.has(`${sessionId}:${turnId}`),
-      memoryChanged: edge => { this.stamps.memoryChanged(edge); this.changed(); },
-      appendRule: (path, text) => this.rules.appendCandidateRule(path, text),
+      memoryChanged: () => { this.stamps.memoryChanged(); this.changed(); },
     });
     this.memoryContext = createMemoryContext({
       tables: store.commonMemory,
@@ -1151,9 +1148,6 @@ export class SessionService {
       session: id => this.sessions.get(id),
       engineLanguageOf: this.languages.engineLanguageOf,
       reportError: (text, i18n) => this.reportError(text, i18n),
-      candidateBlocked: (session, turn) => this.commonMemoryRequests.candidateBlocked(session, turn),
-      candidateView: (session, turn, candidate, decision, similar, usage) => this.commonMemoryRequests.candidateView(session, turn, candidate, decision, similar, usage),
-      autoSave: () => this.settings.commonMemoryAutoSave,
       memoryChanged: () => { this.stamps.memoryChanged(); this.changed(); },
       saveHead: next => this.saveHead(next),
       snapshot: sessionId => this.snapshot(sessionId),
@@ -1589,9 +1583,8 @@ export class SessionService {
       sessions: () => this.sessions, trashed: () => this.trash.trash.sessions.values(), trashTick: () => this.trash.trash.tick(), archiveRun: () => this.archive.run(), backupTick: () => { void this.autoBackups.tick(); },
       writeLocks: this.writeLocks, mutateWrite: (s, d, fn) => this.mutateWrite(s, d, fn), worktrees: { allRecords: () => this.worktrees.allRecords(), forget: records => this.worktrees.forget(records) }, changed: () => this.changed() });
     this.retention.start();
-    // After loading settings and projects, honor autosave for candidates whose archive outcomes were finalized by startup recovery.
     store.takeRecoveredOutcomes();
-    this.memoryContext.recoverAutoSave();
+    this.memoryContext.purgeOrphanMemory();
     // Restart clears in-memory claims, removing blocks on pending and failed worktrees. Restore each setup claim at startup.
     for (const record of this.worktrees.views(() => undefined, null)) if (record.kind === 'worktree' && (record.stage === 'setup-failed' || record.stage === 'preparing')) this.restorePrepHold(record);
     this.seedFolderRootHistory();
@@ -2598,7 +2591,7 @@ export class SessionService {
       const tracker = firstToolTracker();
       // Record the attempt first so an immediate onPid callback attaches the PID to this row.
       markLaunched(run, new Date().toISOString());
-      const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract: run.contract, runId: run.id, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
+      const started = preparedWorker(this.engines[to.engine].runWorker!.bind(this.engines[to.engine]), (accountId, folder) => this.skills.prepareRun(to.engine, folder, accountId), to.engine, (home, id) => this.rules.commonRulesText(to.engine, directory, undefined, home, true, id, undefined, session.memoryOff))({ directory, model: to.model, effort: to.effort, ...(to.speed ? { speed: to.speed } : {}), mode, capabilities, task: workerTask({ task, folder: directory, mode, contract: run.contract, runId: run.id, language: this.languages.engineLanguageOf(session), capabilities, carry: followup?.carry, baseline: followup?.baseline }), signal: controller.signal,
         timeoutMs: Math.max(1000, left), ...this.languages.ofRun(session),...(to.ref ? { account: to.ref } : {}),
         // Only research receives session web policy (enabled if absent). Other modes omit the field so the engine worker disables web access.
         ...(mode === 'research' ? { web: session.web ?? {} } : {}),
@@ -9015,8 +9008,6 @@ export class SessionService {
       // Extract trailing follow-up suggestions and task reports from the answer and store separately.
       const parsed = withNoteBlocks(splitReply(redactProviderKeys(result.reply)), turn.activity);
       turn.reply = parsed.body;
-      this.memoryContext.setMemoryCandidates(session, turn, parsed.memory);
-      if (turn.memoryCandidates?.length) this.unsavedCandidates.add(turn.id);
       if (parsed.suggestions.length) turn.suggestions = parsed.suggestions;
       if (parsed.report) turn.report = parsed.report;
       turn.usage = result.usage;
@@ -9055,8 +9046,6 @@ export class SessionService {
     session.updatedAt = new Date().toISOString();
     // Finalize evidence after all outcomes converge and before cloning for storage. Never throw.
     await this.finalizeEvidence(session, turn);
-    // Mark results with candidates for autosave in this save when enabled. Resume on startup if shutdown intervenes before autosave.
-    if (this.settings.commonMemoryAutoSave && turn.status === 'completed' && turn.memoryCandidates?.length) turn.memoryAuto = true;
     try { this.archiveDelegationTexts(session, runningTurnIdSet(this.active.values(), turn.id)); } catch { /* Keep text in the header if archival fails. finish below writes the resulting header. */ }
     this.budget.turnRunEnded(turn); // End the run interval before persistence to include elapsed time. turnEnded evaluates closure below.
     limitTurnActivity(turn);
@@ -9064,18 +9053,12 @@ export class SessionService {
     const receipts = turn.status === 'completed' ? this.finishReceiptRefs(session.id, turn.id) : undefined;
     try {
       this.store.finish(resultToSave.session, resultToSave.turn, receipts?.length ? receipts : undefined);
-      // Result persistence released the candidate block. Refresh candidate state in the UI.
-      if (this.unsavedCandidates.delete(turn.id)) this.stamps.memoryChanged();
-      // Autosave only after successful result persistence. Save decisions separately without changing the result copy.
-      this.memoryContext.autoSaveCandidates(session.id, turn.id);
     } catch (error) {
       this.storage.set(error);
       this.pendingResults.set(`${session.id}:${turn.id}`, heldResult(resultToSave)); // Read deferred answers now for later retry. Keep the copy unchanged on read failure.
       turn.persistenceError = '받은 결과의 저장이 끝나지 않았어. 저장 공간을 확인한 뒤 저장을 다시 시도해 줘.';
       this.reportError(turn.persistenceError);
     } finally {
-      // pendingResults keeps blocking on save failure.
-      this.unsavedCandidates.delete(turn.id);
       settleEngineRun(this.engineRunDeps(), prepared, turn.status === 'completed' && !this.pendingResults.has(`${session.id}:${turn.id}`));
       this.active.delete(session.id);
       const proceed = turn.status !== 'interrupted' && !this.pendingResults.has(`${session.id}:${turn.id}`);
@@ -9781,8 +9764,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         this.sessions.set(saved.session.id, restored);
         this.pendingResults.delete(id);
         if (liveLines) mergeCrossEdits(restored.turns.find(entry => entry.id === saved.turn.id), liveLines);
-        if (saved.turn.memoryCandidates?.length) this.stamps.memoryChanged();
-        this.memoryContext.autoSaveCandidates(saved.session.id, saved.turn.id);
       }
       this.clearStalePersistenceErrors();
       // Retry failed approval and interruption saves by persisting the confirmed state again without calling the model.

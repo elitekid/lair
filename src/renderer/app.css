@@ -4754,9 +4754,13 @@ a.md-link.cite-unknown { text-decoration: underline dotted; text-underline-offse
 
 /* Lair shared memory reuses automatic memory row and button classes with only missing styles added. */
 .lair-cm-row { flex-wrap: wrap; }
+/* Move the meta and buttons below the text when the row is narrow instead of squeezing the text. */
+.lair-cm-row > .pk-main { flex-basis: 12em; }
+.lair-cm-row > .pk-end { max-width: 100%; margin-left: auto; }
+.lair-cm-row > .pk-end > .pk-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lair-cm-body .lair-cm-fold .lair-cm-row { content-visibility: auto; contain-intrinsic-block-size: auto 34px; }
 .lair-cm-row .lair-cm-text { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
-.lair-cm-row .is-dim, .lair-mc-row.is-dim { opacity: 0.55; }
+.lair-cm-row .is-dim { opacity: 0.55; }
 .lair-cm-detail, .lair-cm-editbox { flex: 1 1 100%; min-width: 0; }
 .lair-cm-detail.hidden { display: none; }
 .lair-cm-editor { min-height: 72px; resize: vertical; }
@@ -4767,6 +4771,11 @@ a.md-link.cite-unknown { text-decoration: underline dotted; text-underline-offse
 .lair-cm-titlewrap .lair-cm-text { flex: 1 1 auto; }
 .lair-cm-expiry { flex: 0 0 auto; font-size: var(--ux-fs-sm); color: var(--warn); }
 .lair-cm-expiry.is-past { color: var(--text-secondary); }
+.lair-cm-named { display: flex; flex-direction: column; gap: 2px; }
+.lair-cm-row.is-off .lair-cm-titlewrap { opacity: 0.55; }
+.lair-cm-name { display: block; width: 100%; box-sizing: border-box; margin: 0 0 6px; }
+.lair-cm-engines { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 6px; }
+.lair-cm-engines [hidden] { display: none; }
 .lair-cm-expiry-field { margin: 0 0 6px; }
 .lair-cm-expiry-custom { display: flex; gap: 6px; margin: 0 0 6px; }
 .lair-cm-expiry-custom[hidden] { display: none; }
@@ -4775,18 +4784,13 @@ a.md-link.cite-unknown { text-decoration: underline dotted; text-underline-offse
 .lair-cm-extend .lair-cm-expiry-field { margin-bottom: 8px; }
 .lair-cm-fold { margin: 0 0 8px; }
 .lair-cm-fold > summary { cursor: pointer; }
-.lair-cm-add .lair-cm-scope { display: block; margin: 0 0 6px; font: inherit; font-size: var(--ux-fs-sm); }
+.lair-cm-scope { box-sizing: border-box; max-width: 100%; padding: var(--space-1) var(--space-2); font: inherit; font-size: var(--ux-fs-sm); color: var(--text-primary);
+  background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.lair-cm-scope:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.lair-cm-add .lair-cm-scope { display: block; margin: 0 0 6px; }
 /* Make unclassed summary elements look clickable. */
 .lair-rules-note > summary { cursor: pointer; }
-.lair-memory-candidates { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--ux-r-float); background: var(--bg-secondary); display: flex; flex-direction: column; gap: 8px; }
-.lair-mc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: var(--ux-fs-sm); }
-.lair-mc-head .lair-rules-tokens { flex: 0 1 auto; min-width: 0; }
-.lair-mc-title { font-weight: 600; color: var(--text-primary); }
-.lair-mc-row { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
-.lair-mc-text { margin: 0; font-size: var(--ux-fs-md); line-height: 1.5; overflow-wrap: anywhere; }
-.lair-mc-scope { display: flex; gap: 4px; }
-.lair-mc-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.lair-mc-actions .btn { padding: 4px 12px; font-size: var(--ux-fs-sm); }
+lair-memory-saved { display: block; }
 
 /* Mark settings with a notification dot when a new version is available to download or ready. */
 #settings-btn { position: relative; }
@@ -7101,7 +7105,6 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 .ai-pick, .ai-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ai-pick { justify-content: space-between; margin-bottom: 16px; }
 .ai-pick .ux-seg { max-width: 100%; flex-wrap: wrap; }
-.ai-columns #ai-tabs { justify-self: start; }
 .ai-stack [data-summary] { padding: 18px 20px; }
 .ai-stack [data-summary] > .sv2-head { margin-bottom: 10px; }
 .ai-stack [data-summary] > .lair-rules-files { margin: 10px 0 0; }
@@ -7139,7 +7142,6 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 .modal.ai-file { width: min(760px, 90vw); max-width: 90vw; overflow-wrap: anywhere; }
 .ai-file textarea { width: 100%; min-height: 40vh; box-sizing: border-box; }
 .ai-stack [hidden] { display: none; }
-#ai-tabs { align-self: flex-start; margin-bottom: 16px; }
 .ai-columns .cv-section-head { justify-content: space-between; min-height: 32px; }
 :is(.ai-columns, .ai-checks) .sp-check { font-size: var(--ux-fs-md); }
 :is(.ai-columns, .ai-checks) .sp-check input { accent-color: var(--action); }
@@ -7152,10 +7154,8 @@ del.md-chg-word { background: var(--md-chg-del-word); text-decoration: line-thro
 .ai-columns .sv2-foot > span { flex-basis: 100%; }
 .ai-columns .lair-rule-editor { resize: vertical; }
 .ai-columns .lair-rule-editbar { flex-wrap: wrap; }
-#ai-rules .sp-ap-rename, #ai-preview .sp-stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+#ai-preview .sp-stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
 #ai-preview .lair-rule-editor { min-height: 20em; }
-#ai-rules .ai-first { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
-#ai-status:empty { display: none; }
 #ai-memory .pk-nav { flex-wrap: wrap; }
 #ai-memory .lair-cm-body { min-width: 0; }
 #file-panel:has(.ai-instructions) > .file-panel-header, #file-panel:has(.ai-instructions) > .file-pathbar { display: none; }

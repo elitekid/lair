@@ -50,7 +50,7 @@ import type { SessionCancelFields, TurnCancelFields } from './send-cancel-types'
 export type { SessionUsage, DelegateTargetInput, Delegation,DelegationActivity, DelegationActivitySummary, DelegationApplyOp, DelegationApplyPreview, DelegationAttempt, DelegationChangeResult, DelegationFileChange, DelegationHandoffEvent, DelegationMode, DelegationPriorUsage, DelegationProgress, DelegationSteerText, DelegationStatus, DelegationSupervisor, DelegationToolFailure, DelegationWrite, Usage, WorkerActivityKind, WorkerActivityState, WorkerMode } from './delegation-types';
 import type { ChangeStampFields, CommonMemoryAction, CommonMemoryResult, MemoryCandidate, TurnMemoryDelivery } from './common-memory-types';
 import type { CommonRulesAction, CommonRulesView, MemoryAction, MemoryResult, ProjectRulesAction, ProjectRulesResult, RuleFileSave, RuleFileView } from './rules-types';
-export type { CommonMemoryScope, CommonMemoryHow, CommonMemorySource, CommonMemory, CommonMemoryLogEntry, MemoryCandidate, TurnMemoryDelivery, MemoryCandidateView, CommonMemoryAction, CommonMemoryResult } from './common-memory-types';
+export type { CommonMemoryScope, CommonMemoryHow, CommonMemorySource, CommonMemory, CommonMemoryLogEntry, MemoryCandidate, TurnMemoryDelivery, CommonMemoryAction, CommonMemoryResult } from './common-memory-types';
 import type { RecordScopeRequest, SessionReadBridge, SnapshotDiffFields, SnapshotKnown, TurnDiffFields } from './turn-diff';
 import type { QuickSetupAnswers, SettingId, SettingRisk, SettingValue } from './settings-catalog';
 import type { TurnBrowser } from './preview-agent';
@@ -393,9 +393,9 @@ export interface Turn extends TurnCancelFields, TurnCompactionFields, TurnStartC
   completedAt?: string;
   /** Shared memory sent to the engine for this request. Absent on older requests. */
   memory?: TurnMemoryDelivery;
-  /** Candidates extracted from the trailing memory block. Preserve them as part of the result and store decisions separately. */
+  /** Found only in records from older versions, where an AI could suggest memories. Kept as stored and never acted on. */
   memoryCandidates?: MemoryCandidate[];
-  /** Persist this flag with results containing candidates when autosave is enabled. Resume once at startup if the app exits before processing. */
+  /** Found only in older records, next to memoryCandidates. Never resumed. */
   memoryAuto?: true;
 }
 
@@ -541,7 +541,7 @@ export interface Session extends SessionCancelFields, SessionAutoCompactFields {
   sourcesOff?: true;
   /** Chat web search policy, enabled without scope limits by default. Only 'set-session-web' changes this. */
   web?: SessionWebPolicy;
-  /** Suppress shared memory input and candidate generation in this chat. Only 'set-session-memory' changes this. */
+  /** Keep Lair memory out of requests in this chat. Only 'set-session-memory' changes this. */
   memoryOff?: true;
   /** Disabled app MCP server IDs omitted from relay starting next request. Only 'set-session-mcp' changes this. Format 17. */
   mcpOff?: string[];
@@ -2279,7 +2279,7 @@ export interface LairBridge extends FileInfoBridge<FileTarget>, WireErrorBridge,
   commonRules(action: CommonRulesAction): Promise<CommonRulesView>;
   /** List, read, edit and forget Claude automatic memory. */
   memory(action: MemoryAction): Promise<MemoryResult>;
-  /** List and edit Lair shared memory and save candidates separately from Claude automatic memory (memory). */
+  /** List and edit Lair memory, separate from Claude automatic memory (memory). */
   commonMemory(action: CommonMemoryAction): Promise<CommonMemoryResult>;
   /** List, read and edit project instruction files. */
   projectRules(action: ProjectRulesAction): Promise<ProjectRulesResult>;

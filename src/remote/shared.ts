@@ -293,6 +293,8 @@ export const GUEST_FEATURE_SAVE_LOCATIONS = 'save-locations';
 export const GUEST_FEATURE_HOST_ADMIN = 'host-admin';
 /** Host handshake only. Hide shared memory duration on older hosts that drop expiresAt and store entries permanently. */
 export const GUEST_FEATURE_MEMORY_EXPIRY = 'memory-expiry';
+/** Host handshake only. Hide memory name, target engines and on/off state on older hosts that drop those fields. */
+export const GUEST_FEATURE_MEMORY_OPTIONS = 'memory-options';
 /** Web workspace supports chunked reply-part responses. Send whole replies to older web clients, desktop clients and phones without this flag. */
 export const GUEST_FEATURE_REPLY_PARTS = 'reply-parts';
 

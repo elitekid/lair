@@ -1,33 +1,28 @@
 // Register a workspace and project. Check empty and invalid list, list-log and read-revisions requests, then global and project add, sensitive content confirmation, limits and malformed inputs.
-// Cover edit, move and delete (success, stale version, refusals), set-auto-save changes to snapshot commonMemoryStamp and restarting with candidates seeded in three sessions.
-// Exercise list-candidates, candidate-save, candidate-dismiss and candidate-undo including blocks. Restart with auto-save markers for recoverAutoSave, undo, refusals and persistence.
+// Cover edit, move and delete (success, stale version, refusals), engine choice, turning an item off and naming it, and persistence.
+// Older clients get an empty suggestion list, their other suggestion actions are refused, and suggestions left in old records are not saved at startup.
 // Most refusals return { ok:false, code } in value instead of the response error field. Assertions distinguish exceptions from returned refusals
 // without annotating step names. Check code for returned refusals and use isRefusal when either form is possible.
-// No engine runs, external connections or real logins. All files stay under the temporary root. Sensitive test values are synthetic.
+// Fake engines answer only the installation and login checks. No engine runs, external connections or real logins. All files stay under the temporary root. Sensitive test values are synthetic.
 //
 // Implementation constraints
-// - On startup clearStalePersistenceErrors removes turn.persistenceError unless archival is pending. Seeding the field cannot trigger 'unsaved-result',
-//   so record actual behavior without asserting a block.
-// - Set memoryOff to true in the sessions row record to disable memory for a session.
+// - Seed old suggestion records directly in the turns table because no current request creates them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { realpathSync, mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { checkBaseline, withSession } from './harness/scenario.mjs';
+import { checkBaseline, makeSandbox, withSession } from './harness/scenario.mjs';
+import { enginesReady, installStubs } from './harness/stub-engines.mjs';
 
 const MISSING = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const T1 = '11111111-1111-4111-8111-111111111111';
-const T2 = '22222222-2222-4222-8222-222222222222';
-const T3 = '33333333-3333-4333-8333-333333333333';
-const T4 = '44444444-4444-4444-8444-444444444444';
-const T5 = '55555555-5555-4555-8555-555555555555';
 // Mask log timestamps in at before normalization because the harness key rules miss them.
 const TIME_KEY = /(At|_at|Time)$|^at$/;
 const FAKE_KEY = 'sk-FAKEFAKEFAKEFAKE0000';
 const FAKE_TOKEN = 'ghp_FAKEFAKEFAKEFAKEFAKE';
 
-// Omit only now from successful list and list-candidates comparisons because backend read times vary.
+// Omit only now from successful list comparisons because backend read times vary.
 const withoutNow = ({ now, ...value }) => value;
 
 const mask = (value) => {
@@ -39,8 +34,16 @@ const mask = (value) => {
   return value;
 };
 
-test('Q1 공통 기억 요청', async () => {
+test('Q1 공통 기억 요청', { skip: process.platform === 'win32' && '가짜 엔진이 셔뱅 스크립트라 win32 에서는 돌지 않는다' }, async () => {
+  const sandbox = await makeSandbox();
+  installStubs(sandbox.root);
+  try { await scenario(sandbox); }
+  finally { await sandbox.remove(); }
+});
+
+async function scenario(sandbox) {
   await withSession(async session => {
+    await enginesReady(session);
     const show = (value, label) => session.normalizer.normalize(mask(value), label);
     const call = async (label, request, options) => {
       const response = await session.raw(request, options);
@@ -83,8 +86,7 @@ test('Q1 공통 기억 요청', async () => {
     // 2. Empty reads and malformed requests.
     const empty = okOf(await cm('list-empty', { kind: 'list' }), 'list-empty');
     assert.deepStrictEqual(empty.memories, []);
-    assert.deepStrictEqual(empty.limits, { item: 500, scope: 2000 });
-    assert.equal(empty.autoSave, false);
+    assert.deepStrictEqual(empty.limits, { item: 32768, scope: 40000 });
     okOf(await cm('list-session-unknown', { kind: 'list', sessionId: MISSING }), 'list-session-unknown');
     codeOf(await cm('list-session-bad-shape', { kind: 'list', sessionId: 'nope' }), 'invalid', 'list-session-bad-shape');
     codeOf(await cm('list-session-not-string', { kind: 'list', sessionId: 7 }), 'invalid', 'list-session-not-string');
@@ -121,7 +123,7 @@ test('Q1 공통 기억 요청', async () => {
     codeOf(await cm('add-scope-missing', { kind: 'add', text: '범위 없음' }), 'invalid', 'add-scope-missing');
     codeOf(await cm('add-text-not-string', { kind: 'add', scope: 'global', text: 1 }), 'invalid', 'add-text-not-string');
     codeOf(await cm('add-text-blank', { kind: 'add', scope: 'global', text: ' \n\t ' }), 'invalid', 'add-text-blank');
-    codeOf(await cm('add-text-over-20000', { kind: 'add', scope: 'global', text: 'x'.repeat(20_001) }), 'invalid', 'add-text-over-20000');
+    codeOf(await cm('add-text-over-item', { kind: 'add', scope: 'global', text: 'x'.repeat(32_769) }), 'limit', 'add-text-over-item');
     const sensitiveText = `임시 키는 ${FAKE_KEY} 이야`;
     const stopped = codeOf(await cm('add-sensitive-stop', { kind: 'add', scope: 'global', text: sensitiveText }), 'sensitive', 'add-sensitive-stop');
     assert.equal(typeof stopped.sensitive, 'string');
@@ -130,9 +132,9 @@ test('Q1 공통 기억 요청', async () => {
     // Record the exact response to adding identical text again.
     const again = await call('add-same-text-again', { kind: 'common-memory', action: { kind: 'add', scope: 'global', text: '답은 한국어로 해 줘' } });
     assert.equal(again.error, undefined);
-    const over = await cm('add-item-over-500', { kind: 'add', scope: 'global', text: 'a'.repeat(501) });
-    assert.equal(over.ok, false);
-    await cm('add-item-exact-500-project', { kind: 'add', scope: 'project', projectId, text: 'b'.repeat(500) });
+    const long = okOf(await cm('add-item-exact-limit-project', { kind: 'add', scope: 'project', projectId, text: 'b'.repeat(32_768) }), 'add-item-exact-limit-project').memory;
+    codeOf(await cm('add-over-scope', { kind: 'add', scope: 'project', projectId, text: 'a'.repeat(8_000) }), 'limit', 'add-over-scope');
+    okOf(await cm('delete-long', { kind: 'delete', id: long.id, rev: long.rev }), 'delete-long');
 
     // 4. Edit, move and delete.
     const edited = okOf(await cm('edit-ok', { kind: 'edit', id: global1.id, rev: global1.rev, text: '답은 한국어로 짧게 해 줘' }), 'edit-ok').memory;
@@ -170,146 +172,42 @@ test('Q1 공통 기억 요청', async () => {
     okOf(await cm('rev-global1', { kind: 'read-revisions', items: [{ id: global1.id, rev: 1 }, { id: global1.id, rev: 2 }, { id: global1.id, rev: 4 }, { id: global1.id, rev: 99 }] }), 'rev-global1');
     okOf(await cm('rev-deleted', { kind: 'read-revisions', items: [{ id: proj1.id, rev: 1 }] }), 'rev-deleted');
 
-    // 5. Check set-auto-save and snapshot values.
+    // 5. Choose engines, turn an item off and name it.
     await stamp('stamp-after-edits');
-    okOf(await cm('auto-save-on', { kind: 'set-auto-save', on: true }), 'auto-save-on');
-    await stamp('stamp-after-auto-on');
-    assert.equal(okOf(await cm('list-auto-on', { kind: 'list' }), 'list-auto-on').autoSave, true);
-    okOf(await cm('auto-save-off', { kind: 'set-auto-save', on: false }), 'auto-save-off');
-    await stamp('stamp-after-auto-off');
-    assert.equal(okOf(await cm('list-auto-off', { kind: 'list' }), 'list-auto-off').autoSave, false);
-    codeOf(await cm('auto-save-not-boolean', { kind: 'set-auto-save', on: 'yes' }), 'invalid', 'auto-save-not-boolean');
-    codeOf(await cm('auto-save-missing', { kind: 'set-auto-save' }), 'invalid', 'auto-save-missing');
+    const chosen = okOf(await cm('add-engines', { kind: 'add', scope: 'global', text: '이 엔진에만 붙는 기억', engines: ['codex'], title: '코덱스 전용' }), 'add-engines').memory;
+    assert.deepStrictEqual(chosen.engines, ['codex']);
+    codeOf(await cm('add-engines-unknown', { kind: 'add', scope: 'global', text: '모르는 엔진', engines: ['nope'] }), 'invalid', 'add-engines-unknown');
+    const off = okOf(await cm('edit-turn-off', { kind: 'edit', id: chosen.id, rev: chosen.rev, enabled: false }), 'edit-turn-off').memory;
+    assert.equal(off.enabled, false);
+    assert.equal(off.text, chosen.text);
+    assert.deepStrictEqual(off.engines, ['codex']);
+    const every = okOf(await cm('edit-all-engines', { kind: 'edit', id: chosen.id, rev: off.rev, enabled: true, engines: null }), 'edit-all-engines').memory;
+    assert.equal(every.engines, undefined);
+    okOf(await cm('list-after-engines', { kind: 'list' }), 'list-after-engines');
 
-    // 6. Create project, non-project and memory-disabled sessions. Seed turn candidates and restart.
-    const create = async (label, path) => {
-      const response = must(await session.raw({ kind: 'create-session', projectPath: path, engine: 'codex', model: 'char-model' }), label);
-      assert.equal(typeof response.session?.id, 'string');
-      return response.session.id;
-    };
-    const sessionA = await create('create-session-a', projectPath);
-    const sessionB = await create('create-session-b', work);
-    const sessionC = await create('create-session-c', projectPath);
+    // 6. Refuse suggestion actions and leave old suggestion records unsaved after a restart.
+    const oldList = okOf(await cm('old-list-candidates', { kind: 'list-candidates' }), 'old-list-candidates');
+    assert.deepStrictEqual(oldList.items, []);
+    for (const kind of ['set-auto-save', 'candidate-save', 'candidate-dismiss', 'candidate-undo']) {
+      assert.ok(isRefusal(await call(`old-${kind}`, { kind: 'common-memory', action: { kind } })), `${kind}: 거절돼야 해`);
+    }
+    const created = must(await session.raw({ kind: 'create-session', projectPath, engine: 'codex', model: 'char-model' }), 'create-session');
+    const sessionA = created.session.id;
+    const beforeSeed = okOf(must(await session.raw({ kind: 'common-memory', action: { kind: 'list', sessionId: sessionA } }), 'list-before-seed'), 'list-before-seed');
     await session.close();
-    const turnRecord = (id, prompt, extra) => ({
-      id, prompt, status: 'completed', reply: '', progress: '', usage: null, attachments: [],
-      createdAt: '2026-01-01T00:00:00.000Z', completedAt: '2026-01-01T00:00:01.000Z', ...extra,
-    });
-    const insertTurn = (db, sessionId, position, turn) => db.prepare('INSERT INTO turns (session_id, position, id, record) VALUES (?, ?, ?, ?)').run(sessionId, position, turn.id, JSON.stringify(turn));
-    let db = new DatabaseSync(join(session.directory, 'lair.sqlite'));
+    const db = new DatabaseSync(join(session.directory, 'lair.sqlite'));
     try {
-      insertTurn(db, sessionA, 0, turnRecord(T1, '후보 시험 요청 하나', { memoryCandidates: [
-        { key: 'm1', scope: 'global', text: '답 끝에 요약 한 줄을 붙여 줘' },
-        { key: 'm2', scope: 'project', projectId, text: '이 프로젝트는 린트를 먼저 돌려' },
-        { key: 'm3', scope: 'global', text: `임시 토큰은 ${FAKE_TOKEN} 이야`, sensitive: '토큰처럼 보여' },
-      ] }));
-      insertTurn(db, sessionA, 1, turnRecord(T2, '저장 못 한 결과 시험', {
-        persistenceError: '받은 결과의 저장이 끝나지 않았어. 저장 공간을 확인한 뒤 저장을 다시 시도해 줘.',
-        memoryCandidates: [
-          { key: 'm1', scope: 'global', text: '버릴 후보 글' },
-          { key: 'm2', scope: 'global', text: '중복 확인용 기억' },
-        ],
-      }));
-      insertTurn(db, sessionB, 0, turnRecord(T3, '프로젝트 밖 대화 후보', { memoryCandidates: [
-        { key: 'm1', scope: 'global', text: '밖 대화의 전역 후보' },
-        { key: 'm2', scope: 'project', text: '밖 대화의 프로젝트 후보' },
-      ] }));
-      insertTurn(db, sessionC, 0, turnRecord(T4, '대화 끔 후보', { memoryCandidates: [
-        { key: 'm1', scope: 'global', text: '끈 대화의 첫 후보' },
-        { key: 'm2', scope: 'global', text: '끈 대화의 둘째 후보' },
-      ] }));
-      const row = db.prepare('SELECT record FROM sessions WHERE id = ?').get(sessionC);
-      assert.ok(row, '대화 행이 있어야 해');
-      const sessionRecord = JSON.parse(row.record);
-      sessionRecord.memoryOff = true;
-      db.prepare('UPDATE sessions SET record = ? WHERE id = ?').run(JSON.stringify(sessionRecord), sessionC);
+      const turn = { id: T1, prompt: '후보가 남은 옛 요청', status: 'completed', reply: '', progress: '', usage: null, attachments: [],
+        createdAt: '2026-01-01T00:00:00.000Z', completedAt: '2026-01-01T00:00:01.000Z', memoryAuto: true,
+        memoryCandidates: [{ key: 'm1', scope: 'global', text: '저장되면 안 되는 옛 후보' }] };
+      db.prepare('INSERT INTO turns (session_id, position, id, record) VALUES (?, ?, ?, ?)').run(sessionA, 0, turn.id, JSON.stringify(turn));
     } finally { db.close(); }
     await session.start();
-    await stamp('stamp-after-restart-1');
+    await enginesReady(session);
+    const afterSeed = okOf(await cm('list-after-old-suggestion', { kind: 'list', sessionId: sessionA }), 'list-after-old-suggestion');
+    assert.deepStrictEqual(afterSeed.memories, beforeSeed.memories);
 
-    codeOf(await cm('cand-list-bad-session', { kind: 'list-candidates', sessionId: 'nope' }), 'invalid', 'cand-list-bad-session');
-    codeOf(await cm('cand-list-session-missing', { kind: 'list-candidates' }), 'invalid', 'cand-list-session-missing');
-    codeOf(await cm('cand-list-unknown-session', { kind: 'list-candidates', sessionId: MISSING }), 'not-found', 'cand-list-unknown-session');
-    const listedA = okOf(await cm('cand-list-a', { kind: 'list-candidates', sessionId: sessionA }), 'cand-list-a');
-    assert.equal(listedA.items.length, 5);
-    assert.ok(listedA.items.every(item => item.turnId === T1 || item.turnId === T2));
-    okOf(await cm('cand-list-b', { kind: 'list-candidates', sessionId: sessionB }), 'cand-list-b');
-    const listedC = okOf(await cm('cand-list-c', { kind: 'list-candidates', sessionId: sessionC }), 'cand-list-c');
-    assert.ok(listedC.items.every(item => item.blocked === 'session-off'));
-
-    const target = (sessionId, turnId, key) => ({ sessionId, turnId, key });
-    // Save globally, by project and with edits. Check sensitive content blocking and confirmation.
-    const savedGlobal = okOf(await cm('cand-save-global', { kind: 'candidate-save', ...target(sessionA, T1, 'm1'), scope: 'global' }), 'cand-save-global').memory;
-    assert.equal(savedGlobal.how, 'candidate');
-    codeOf(await cm('cand-save-again', { kind: 'candidate-save', ...target(sessionA, T1, 'm1'), scope: 'global' }), 'invalid', 'cand-save-again');
-    const savedProject = okOf(await cm('cand-save-project-edited', { kind: 'candidate-save', ...target(sessionA, T1, 'm2'), scope: 'project', text: '이 프로젝트는 린트와 테스트를 돌려' }), 'cand-save-project-edited').memory;
-    assert.equal(savedProject.scope, 'project');
-    assert.equal(savedProject.projectId, projectId);
-    codeOf(await cm('cand-save-sensitive-stop', { kind: 'candidate-save', ...target(sessionA, T1, 'm3'), scope: 'global' }), 'sensitive', 'cand-save-sensitive-stop');
-    okOf(await cm('cand-save-sensitive-confirmed', { kind: 'candidate-save', ...target(sessionA, T1, 'm3'), scope: 'global', confirmSensitive: true }), 'cand-save-sensitive-confirmed');
-    codeOf(await cm('cand-save-unknown-key', { kind: 'candidate-save', ...target(sessionA, T1, 'm9'), scope: 'global' }), 'not-found', 'cand-save-unknown-key');
-    codeOf(await cm('cand-save-unknown-turn', { kind: 'candidate-save', ...target(sessionA, MISSING, 'm1'), scope: 'global' }), 'not-found', 'cand-save-unknown-turn');
-    codeOf(await cm('cand-save-unknown-session', { kind: 'candidate-save', ...target(MISSING, T1, 'm1'), scope: 'global' }), 'not-found', 'cand-save-unknown-session');
-    codeOf(await cm('cand-save-bad-turn-id', { kind: 'candidate-save', sessionId: sessionA, turnId: 'nope', key: 'm1', scope: 'global' }), 'invalid', 'cand-save-bad-turn-id');
-    codeOf(await cm('cand-save-key-not-string', { kind: 'candidate-save', sessionId: sessionA, turnId: T2, key: 1, scope: 'global' }), 'invalid', 'cand-save-key-not-string');
-    codeOf(await cm('cand-save-scope-bad', { kind: 'candidate-save', ...target(sessionA, T2, 'm1'), scope: 'workspace' }), 'invalid', 'cand-save-scope-bad');
-    codeOf(await cm('cand-save-text-blank', { kind: 'candidate-save', ...target(sessionA, T2, 'm1'), scope: 'global', text: '  ' }), 'invalid', 'cand-save-text-blank');
-    // Text matching an existing memory.
-    codeOf(await cm('cand-save-duplicate', { kind: 'candidate-save', ...target(sessionA, T2, 'm2'), scope: 'global' }), 'invalid', 'cand-save-duplicate');
-    // Project candidate from a session outside the project.
-    codeOf(await cm('cand-save-project-no-id', { kind: 'candidate-save', ...target(sessionB, T3, 'm2'), scope: 'project' }), 'invalid', 'cand-save-project-no-id');
-    okOf(await cm('cand-save-outside-as-global', { kind: 'candidate-save', ...target(sessionB, T3, 'm2'), scope: 'global' }), 'cand-save-outside-as-global');
-    // Dismiss.
-    okOf(await cm('cand-dismiss-ok', { kind: 'candidate-dismiss', ...target(sessionA, T2, 'm1') }), 'cand-dismiss-ok');
-    okOf(await cm('cand-dismiss-again', { kind: 'candidate-dismiss', ...target(sessionA, T2, 'm1') }), 'cand-dismiss-again');
-    codeOf(await cm('cand-dismiss-saved', { kind: 'candidate-dismiss', ...target(sessionA, T1, 'm1') }), 'invalid', 'cand-dismiss-saved');
-    codeOf(await cm('cand-dismiss-unknown', { kind: 'candidate-dismiss', ...target(sessionA, T2, 'm9') }), 'not-found', 'cand-dismiss-unknown');
-    codeOf(await cm('cand-save-after-dismiss', { kind: 'candidate-save', ...target(sessionA, T2, 'm1'), scope: 'global' }), 'invalid', 'cand-save-after-dismiss');
-    // Reject undo for manually saved candidates.
-    codeOf(await cm('cand-undo-manual', { kind: 'candidate-undo', ...target(sessionA, T1, 'm1') }), 'invalid', 'cand-undo-manual');
-    codeOf(await cm('cand-undo-dismissed', { kind: 'candidate-undo', ...target(sessionA, T2, 'm1') }), 'invalid', 'cand-undo-dismissed');
-    codeOf(await cm('cand-undo-pending', { kind: 'candidate-undo', ...target(sessionB, T3, 'm1') }), 'invalid', 'cand-undo-pending');
-    // With memory off, block save and allow dismiss.
-    codeOf(await cm('cand-save-session-off', { kind: 'candidate-save', ...target(sessionC, T4, 'm1'), scope: 'global' }), 'blocked', 'cand-save-session-off');
-    okOf(await cm('cand-dismiss-session-off', { kind: 'candidate-dismiss', ...target(sessionC, T4, 'm1') }), 'cand-dismiss-session-off');
-    codeOf(await cm('cand-undo-session-off', { kind: 'candidate-undo', ...target(sessionC, T4, 'm1') }), 'invalid', 'cand-undo-session-off');
-    codeOf(await cm('cand-save-session-off-2', { kind: 'candidate-save', ...target(sessionC, T4, 'm2'), scope: 'global' }), 'blocked', 'cand-save-session-off-2');
-    // Record behavior for an unsaved result without assuming a block because startup clears persistenceError.
-    okOf(await cm('cand-list-a-after', { kind: 'list-candidates', sessionId: sessionA }), 'cand-list-a-after');
-    okOf(await cm('cand-list-b-after', { kind: 'list-candidates', sessionId: sessionB }), 'cand-list-b-after');
-    okOf(await cm('cand-list-c-after', { kind: 'list-candidates', sessionId: sessionC }), 'cand-list-c-after');
-    await stamp('stamp-after-candidates');
-    okOf(await cm('list-after-candidates', { kind: 'list', sessionId: sessionA }), 'list-after-candidates');
-
-    // 7. Close with auto-save enabled, insert a memoryAuto turn and restart to trigger recoverAutoSave.
-    okOf(await cm('auto-save-on-again', { kind: 'set-auto-save', on: true }), 'auto-save-on-again');
-    await session.close();
-    db = new DatabaseSync(join(session.directory, 'lair.sqlite'));
-    try {
-      insertTurn(db, sessionA, 2, turnRecord(T5, '자동 저장 시험 요청', { memoryAuto: true, memoryCandidates: [
-        { key: 'm1', scope: 'global', text: '자동으로 저장될 후보 글' },
-        { key: 'm2', scope: 'global', text: `자동 저장이 건너뛸 키 ${FAKE_KEY}`, sensitive: '키처럼 보여' },
-      ] }));
-    } finally { db.close(); }
-    await session.start();
-    await stamp('stamp-after-restart-auto');
-    const autoListed = okOf(await cm('auto-cand-list', { kind: 'list-candidates', sessionId: sessionA }), 'auto-cand-list');
-    const autoSaved = autoListed.items.find(item => item.turnId === T5 && item.key === 'm1');
-    const autoSkipped = autoListed.items.find(item => item.turnId === T5 && item.key === 'm2');
-    assert.equal(autoSaved?.state, 'saved');
-    assert.equal(autoSaved?.how, 'auto');
-    assert.equal(autoSaved?.undoable, true);
-    assert.equal(autoSkipped?.state, 'pending');
-    assert.equal(autoSkipped?.autoSkipped, 'sensitive');
-    const undone = okOf(await cm('auto-undo', { kind: 'candidate-undo', ...target(sessionA, T5, 'm1') }), 'auto-undo');
-    assert.equal(typeof undone.removedId, 'string');
-    codeOf(await cm('auto-undo-again', { kind: 'candidate-undo', ...target(sessionA, T5, 'm1') }), 'invalid', 'auto-undo-again');
-    codeOf(await cm('auto-undo-skipped', { kind: 'candidate-undo', ...target(sessionA, T5, 'm2') }), 'invalid', 'auto-undo-skipped');
-    okOf(await cm('auto-cand-list-after-undo', { kind: 'list-candidates', sessionId: sessionA }), 'auto-cand-list-after-undo');
-    okOf(await cm('auto-log', { kind: 'list-log' }), 'auto-log');
-    await stamp('stamp-after-auto-undo');
-
-    // 8. Reject unknown actions and non-object inputs.
+    // 7. Reject unknown actions and non-object inputs.
     codeOf(await cm('bad-kind', { kind: 'purge' }), 'invalid', 'bad-kind');
     codeOf(await cm('kind-missing', {}), 'invalid', 'kind-missing');
     const notObjects = [
@@ -325,22 +223,14 @@ test('Q1 공통 기억 요청', async () => {
     const noAction = await call('action-missing', { kind: 'common-memory' });
     assert.ok(isRefusal(noAction), 'action-missing: 거절돼야 해');
 
-    // 9. Verify list and list-candidates remain unchanged after restart.
+    // 8. Verify list remains unchanged after restart.
     const listBefore = must(await session.raw({ kind: 'common-memory', action: { kind: 'list', sessionId: sessionA } }), 'list-before-restart');
-    const candidatesBefore = must(await session.raw({ kind: 'common-memory', action: { kind: 'list-candidates', sessionId: sessionA } }), 'cand-before-restart');
     await session.close();
-    const settingsBefore = session.rawDump(['app_settings']);
     await session.start();
+    await enginesReady(session);
     const listAfter = must(await call('list-after-restart', { kind: 'common-memory', action: { kind: 'list', sessionId: sessionA } }), 'list-after-restart');
-    const candidatesAfter = must(await call('cand-list-after-restart', { kind: 'common-memory', action: { kind: 'list-candidates', sessionId: sessionA } }), 'cand-list-after-restart');
     assert.deepStrictEqual(withoutNow(listAfter), withoutNow(listBefore));
-    assert.deepStrictEqual(withoutNow(candidatesAfter), withoutNow(candidatesBefore));
     await stamp('stamp-after-restart-final');
-    await session.close();
-    const settingsAfter = session.rawDump(['app_settings']);
-    const autoSaveSetting = (dump) => (dump.app_settings ?? []).map(row => JSON.parse(row.record).commonMemoryAutoSave ?? null);
-    const tables = { beforeRestart: autoSaveSetting(settingsBefore), afterRestart: autoSaveSetting(settingsAfter) };
-    assert.deepStrictEqual(tables.afterRestart, tables.beforeRestart);
-    checkBaseline('Q1-common-memory', { steps: session.steps, tables: show(tables, 'tables') });
-  });
-});
+    checkBaseline('Q1-common-memory', { steps: session.steps });
+  }, { sandbox });
+}

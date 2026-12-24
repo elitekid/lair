@@ -70,6 +70,7 @@ interface Native {
   saExtend(db: SessionDb, args: string): StoreResult;
   saExpire(db: SessionDb, args: string): StoreResult;
   saMove(db: SessionDb, args: string): StoreResult;
+  saSaveRules(db: SessionDb, args: string): StoreResult;
   saBranchRows(db: SessionDb, args: string): StoreResult;
   saCopySessionInside(db: SessionDb, args: string): StoreResult;
   saRemove(db: SessionDb, args: string): StoreResult;

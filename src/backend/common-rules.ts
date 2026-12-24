@@ -1,6 +1,7 @@
 // Use one marked block of common rules per file, as in the legacy app. Store the body hash in the start marker.
 // Preserve the BOM, line endings and everything outside the block.
 import { createHash } from 'node:crypto';
+import { COMMON_MEMORY_LIMITS, memoryChars } from '../shared/common-memory';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 
 export const RULES_END = '<!-- lair:rules:end -->';
@@ -8,6 +9,17 @@ const RULES_START = /^<!--\s*lair:rules:start\s+v1\s+hash=([a-f\d]{12})\b.*-->\s
 const LINE = /\r\n|\n|\r/;
 /** Common rules text limit, matching the default limit for combined AGENTS.md files in Codex. */
 export const COMMON_RULES_LIMIT = 32 * 1024;
+
+/** Whether rules exceed the limits of the memory list they are stored in: one item, or all items of one project or of no project. */
+export function rulesOverLimit(blocks: ReadonlyArray<{ text: string; projectId?: string }>): boolean {
+  const totals = new Map<string | undefined, number>();
+  return blocks.some(({ text, projectId }) => {
+    const size = memoryChars(text);
+    const total = (totals.get(projectId) ?? 0) + size;
+    totals.set(projectId, total);
+    return size > COMMON_MEMORY_LIMITS.item || total > COMMON_MEMORY_LIMITS.scope;
+  });
+}
 
 /** First 12 SHA-256 hex digits of the body after normalizing to LF and removing the trailing newline. */
 export function blockHash(body: string): string {

@@ -45,7 +45,7 @@ export function createChangeStamps(start: number = Date.now(), edge?: ExpiryEdge
     timer.unref?.();
   };
   return {
-    /** Reload candidate state and the memory panel on shared memory changes. Count expiry-only changes as edges so newer clients skip reloading. */
+    /** Reload the memory panel on Lair memory changes. Count expiry-only changes as edges so newer clients skip reloading. */
     memoryChanged(edge?: boolean): void { commonMemory++; if (edge) edges++; stale = true; },
     /** Refresh the visible rules panel when shared rules, instruction files or memory files change. */
     rulesChanged(): void { rules++; },

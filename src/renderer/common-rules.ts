@@ -1,6 +1,6 @@
-// Edit common rules and memory in settings. The request builder reports inclusion for the preview and conversation panel.
+// Settings page for the text added to requests, with one memory list below it. The request builder reports inclusion for the preview and conversation panel.
 import { ENGINE_LABELS, RULE_SCOPES, type CommonRulesView, type EngineId, type RuleScope } from '../shared/contracts.js';
-import { CREATABLE_PROJECT_RULES, COMMON_RULE_TITLE_LIMIT, type CommonRuleBlock, type InstructionPreview, type CommonRulesAction, type InstructionFile } from '../shared/rules-types.js';
+import { CREATABLE_PROJECT_RULES, type CommonRuleBlock, type InstructionPreview, type CommonRulesAction, type InstructionFile } from '../shared/rules-types.js';
 import { t } from '../shared/i18n/settings.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { t as common } from '../shared/i18n/common.js';
@@ -22,7 +22,6 @@ import { afterLeavingSettings, onSettingsPageVisibility, onSettingsShown, onSett
 import { mountMemory, unmountMemory, memoryEditing, memorySaving, setMemoryDestination } from './panels.js';
 
 const el = (id: string) => document.getElementById(id)!;
-const label = (which: RuleScope) => t(`settings.rules.scope.${which}`);
 function accounts() {
   const snapshot = app.snapshot;
   return snapshot ? instructionAccounts(snapshot.engines, snapshot) : new Map<EngineId, string[]>();
@@ -125,205 +124,14 @@ function folderSelect(id: string | undefined, title: string, change: (id?: strin
   return select;
 }
 
-let scope: RuleScope = 'user';
 let view: CommonRulesView | undefined;
 type Scopes = CommonRulesView['scopes'];
 let previewEngine: EngineId | undefined;
 let pageId: string | undefined;
 let visible = false;
-let saving = false;
-let draft: { index: number; block: CommonRuleBlock; base: CommonRulesView['scopes'][RuleScope] } | undefined;
-let memory = false;
 let memoryMounted = false;
 let destination: Parameters<Parameters<typeof setMemoryDestination>[0]>[0] | undefined;
 let generation = 0;
-
-function dirty() {
-  if (!draft) return false;
-  const before = draft.base.blocks[draft.index];
-  const next = draft.block;
-  return !before || next.projectId !== before.projectId || next.text !== before.text || next.title !== before.title || next.enabled !== before.enabled
-    || next.engines.length !== before.engines.length || next.engines.some((id, i) => id !== before.engines[i]);
-}
-
-function edit(index: number) {
-  if (!view || saving || draft) return;
-  const base = view.scopes[scope];
-  const block = base.blocks[index] ?? { text: '', engines: activeEngines(), enabled: true, imported: false, projectId: folderId };
-  draft = { index, block: { ...block }, base };
-  drawRules();
-  el('ai-rules').querySelector('textarea')?.focus();
-}
-
-async function save(remove: boolean) {
-  const item = draft;
-  if (!item || saving) return;
-  if (item.base.revision !== view?.scopes[scope].revision) { toast(t('settings.rules.conflictNote')); return; }
-  if (remove && !await confirmDialog({ title: t('settings.ai.remove'), body: item.block.title || first(item.block.text),
-    confirmLabel: common('common.delete'), danger: true })) return;
-  if (draft !== item || saving) return;
-  const blocks = [...item.base.blocks];
-  if (remove) blocks.splice(item.index, 1);
-  else blocks[item.index] = item.block;
-  saving = true;
-  drawRules();
-  try {
-    const result = await window.lair.commonRules({ kind: 'save', scope, blocks, expectedRevision: item.base.revision });
-    if (draft !== item) return;
-    draft = undefined;
-    view = result;
-    saving = false;
-    drawRules(t('settings.rules.saved'));
-    refreshSettings();
-    refreshPanel();
-  } catch (reason) {
-    saving = false;
-    if (draft === item) {
-      drawRules(messageOf(reason));
-      refreshSettings();
-    }
-  } finally { saving = false; }
-}
-
-function editor(item: NonNullable<typeof draft>) {
-  const { block, index, base } = item;
-  const form = node('div', 'sp-ap-rename');
-  const name = node('input', 'lair-input');
-  name.value = block.title ?? '';
-  name.maxLength = COMMON_RULE_TITLE_LIMIT;
-  name.placeholder = t('settings.ai.name');
-  name.setAttribute('aria-label', name.placeholder);
-  const enabled = node('label', 'sp-check');
-  const check = node('input');
-  check.type = 'checkbox';
-  check.checked = block.enabled;
-  enabled.append(check, ' ', t('settings.ai.enabled'));
-  const input = node('textarea', 'lair-rule-editor lair-common-editor');
-  input.value = block.text;
-  input.spellcheck = false;
-  input.placeholder = t('settings.rules.placeholder');
-  input.setAttribute('aria-label', t('settings.rules.editorAria', { scope: label(scope) }));
-  const bar = node('div', 'lair-rule-editbar');
-  const state = node('span', 'lair-rule-dirty');
-  const commit = button(common('common.save'), 'btn btn-primary', () => { void save(false); });
-  let previousPreview: InstructionPreview | undefined;
-  const sourceKeys = new Set<string>();
-  const otherRules = new Map<string, CommonRuleBlock[]>();
-  for (const which of RULE_SCOPES) {
-    for (const [i, other] of (view?.scopes[which].blocks ?? []).entries()) {
-      if (which === scope && i === index || !other.enabled) continue;
-      const key = normalize(other.text);
-      const group = otherRules.get(key) ?? [];
-      group.push(other);
-      otherRules.set(key, group);
-    }
-  }
-  const update = () => {
-    const changed = dirty();
-    if (previousPreview !== view?.preview) {
-      previousPreview = view?.preview;
-      sourceKeys.clear();
-      for (const source of previousPreview?.sources ?? []) {
-        sourceKeys.add(normalize(source.text));
-        if (source.marked) sourceKeys.add(normalize(source.marked));
-        if (source.outside) sourceKeys.add(normalize(source.outside));
-      }
-    }
-    const key = normalize(block.text);
-    const project = folderId ?? chat(pageId).project;
-    const duplicate = key && block.enabled && ((block.engines.includes(selectedEngine()) && (!block.projectId || block.projectId === project) && sourceKeys.has(key))
-      || otherRules.get(key)?.some(other => (!block.projectId || !other.projectId || block.projectId === other.projectId)
-        && other.engines.some(id => block.engines.includes(id))));
-    state.classList.toggle('sb-warn', Boolean(duplicate));
-    state.textContent = [tokens(estimate(block.text)), duplicate && t('settings.ai.duplicate'), changed && t('settings.rules.dirty')].filter(Boolean).join(' · ');
-    commit.disabled = base.revision !== view?.scopes[scope].revision || !changed || saving || !block.text.trim() || !block.engines.length;
-  };
-  name.oninput = () => { block.title = name.value || undefined; update(); };
-  check.onchange = () => { block.enabled = check.checked; update(); };
-  input.oninput = () => { block.text = input.value; update(); };
-  const cancel = button(common('common.cancel'), 'btn btn-ghost', () => { draft = undefined; if (view) drawRules(); else refreshSettings(); });
-  if (base.blocks[index]) bar.append(button(common('common.delete'), 'btn btn-ghost', () => { void save(true); }));
-  bar.append(state, cancel, commit);
-  const fields = node('div', 'sp-ap-actions');
-  fields.append(name, enabled);
-  if (view?.preview?.sources) fields.append(folderSelect(block.projectId, t('settings.ai.allFolders'), id => { block.projectId = id; update(); }));
-  form.append(fields, engineChecks(block.engines, engines => { block.engines = engines; update(); }), input, bar);
-  update();
-  if (saving) for (const control of form.querySelectorAll<HTMLInputElement>('input,button,select,textarea')) control.disabled = true;
-  return form;
-}
-
-function drawRules(status = '') {
-  if (!view) return;
-  const root = el('ai-rules');
-  closeContextMenuIn(root);
-  const head = node('div', 'cv-section-head');
-  const select = node('select', 'sp-select');
-  select.setAttribute('aria-label', t('settings.rules.scopeAria'));
-  for (const which of RULE_SCOPES) select.add(new Option(label(which), which, false, scope === which));
-  select.disabled = Boolean(draft);
-  select.onchange = () => { scope = select.value as RuleScope; drawRules(); };
-  head.append(node('h3', '', t('settings.ai.mine')), select);
-  const card = node('div', 'sp-card eng-detail-list sv2-card');
-  const list = node('div', 'eng-acct-list');
-  list.setAttribute('role', 'list');
-  const stale = draft && draft.base.revision !== view.scopes[scope].revision;
-  const blocks = [...(stale ? view.scopes[scope] : draft?.base ?? view.scopes[scope]).blocks];
-  if (draft && !stale && !blocks[draft.index]) blocks.push(draft.block);
-  const duplicates = new Set(view.preview?.duplicates?.[scope]);
-  const folderNames = new Map(projects().map(project => [project.id, project.name]));
-  const chatNames = new Map(app.snapshot?.sessions.map(session => [session.id, session.title]));
-  const marked = new Map(view.preview?.sources?.filter(file => file.marked).sort(tidyLast).map(file => [normalize(file.marked!), file]));
-  blocks.forEach((block, i) => {
-    const row = node('div', 'sp-ap-row eng-acct-row');
-    row.setAttribute('role', 'listitem');
-    row.tabIndex = 0;
-    const main = node('div', 'sp-ap-row-main eng-acct-main');
-    const meta = node('div', 'sp-ap-meta eng-acct-meta');
-    const title = node('div', 'sp-ap-title eng-acct-title');
-    const duplicate = duplicates.has(i);
-    const copy = duplicate && marked.get(normalize(block.text));
-    title.append(node('span', 'eng-acct-name ai-first', block.title || first(normalize(block.text)) || t('settings.ai.add')));
-    const sub = node('div', 'sp-ap-sub eng-acct-sub');
-    if (!block.enabled) sub.append(node('span', 'eng-acct-state is-muted', t('settings.ai.off')));
-    sub.append(node('span', '', targets(block.engines)));
-    if (block.projectId) sub.append(node('span', '', folderNames.get(block.projectId) ?? block.projectId));
-    if (block.imported || /^<!-- from [^\n]+ -->\r?\n/.test(block.text) || (copy && block.imported === undefined && !block.title && !block.sourceSessionId && block.engines.length === 1 && block.engines[0] === 'codex')) sub.append(node('span', '', t('settings.ai.imported')));
-    if (block.sourceSessionId) sub.append(node('span', '', t('settings.ai.byAi', {
-      chat: chatNames.get(block.sourceSessionId) || block.sourceSessionId })));
-    // Copies written to files by earlier Lair versions are not user duplicates.
-    if (duplicate) sub.append(node('span', 'sb-warn', t(copy ? 'settings.ai.leftover' : 'settings.ai.duplicate')));
-    if (block.text) sub.append(node('span', '', tokens(estimate(block.text))));
-    if (block.title && block.text) sub.append(node('span', 'ai-first', first(block.text)));
-    meta.append(title, sub);
-    const actions = node('div', 'sp-ap-actions eng-acct-actions');
-    const run = () => edit(i);
-    const b = button(common('common.edit'), 'btn sv2-btn is-small is-quiet', run);
-    b.disabled = Boolean(draft);
-    b.setAttribute('aria-expanded', String(draft?.index === i));
-    const tidy = copy && copy.canTidy && !draft ? () => { void resolveCopy(copy, block, i); } : undefined;
-    if (tidy) actions.append(button(t('settings.ai.tidy'), small, tidy));
-    actions.append(b);
-    main.append(logo(block.engines.length === 1 ? block.engines[0] : undefined), meta, actions);
-    row.append(main);
-    if (!stale && draft?.index === i) row.append(editor(draft));
-    menu.set(row, () => [[...(tidy ? [{ label: t('settings.ai.tidy'), run: tidy }] : []), { label: common('common.edit'), icon: 'pencil-simple', disabled: draft ? t('settings.ai.editor') : undefined, run }]]);
-    list.append(row);
-  });
-  if (draft && stale) list.append(editor(draft));
-  const foot = node('div', 'sv2-foot');
-  const add = button(t('settings.ai.added'), 'sv2-link', () => edit(blocks.length));
-  add.disabled = Boolean(draft);
-  foot.append(node('span', '', t('settings.rules.intro')), add, button(t('settings.ai.view'), 'sv2-link', () => {
-    const id = pageId;
-    afterLeavingSettings(() => openInstructions(el('settings-btn'), id));
-  }));
-  const note = node('p', 'lair-rule-status', status);
-  note.id = 'ai-status';
-  note.setAttribute('role', 'status');
-  card.append(list, foot);
-  root.replaceChildren(head, note, card);
-}
 
 type Save = Extract<CommonRulesAction, { kind: 'save' }>;
 const selectedEngine = () => previewEngine ?? chat(pageId).engine;
@@ -338,7 +146,7 @@ async function applyChange(change: Pick<Save, 'link' | 'file'>, expectedRevision
   refreshSettings();
   refreshPanel();
 }
-async function resolveCopy(copy: InstructionFile, block: CommonRuleBlock, blockIndex: number, targetScope = scope) {
+async function resolveCopy(copy: InstructionFile, block: CommonRuleBlock, blockIndex: number, targetScope: RuleScope) {
   const revision = view!.scopes[targetScope].revision;
   const projectId = copy.scope === 'workspace' ? folderId ?? chat(pageId).project : undefined;
   const file = fileTarget(selectedEngine(), copy.path, copy.version);
@@ -418,7 +226,7 @@ async function projectFile(projectId: string, name: typeof CREATABLE_PROJECT_RUL
   });
 }
 
-const layerNames = ['base', 'globalFile', 'projectFile', 'mine', 'memory'] as const;
+const layerNames = ['base', 'globalFile', 'projectFile', 'memory'] as const;
 type LayerName = typeof layerNames[number];
 type Layer = {
   name: LayerName; n: number; title: string; sub: string; files: InstructionFile[];
@@ -439,10 +247,10 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
       ? preview.sources.filter(file => file.scope === (name === 'globalFile' ? 'user' : 'workspace')) : [];
     // Expand section 1 using the full outgoing text, but count only its own contribution for size and duplicates.
     const text = name === 'base' ? joinText(preview.base, preview.answer)
-      : name === 'mine' ? preview.ruleText ?? '' : name === 'memory' ? preview.memoryText ?? ''
+      : name === 'memory' ? joinText(preview.ruleText, preview.memoryText)
       : files.filter(file => !file.omitted).map(file => file.text).join('\n\n');
     const key = normalize(text);
-    let duplicate = Boolean(key && seen.has(key)) || (name === 'mine' && RULE_SCOPES.some(which => preview.duplicates[which].some(index => !leftoverCopy(preview, scopes, which, index))));
+    let duplicate = Boolean(key && seen.has(key)) || (name === 'memory' && RULE_SCOPES.some(which => preview.duplicates[which].some(index => !leftoverCopy(preview, scopes, which, index))));
     if (key) seen.add(key);
     for (const file of files) {
       if (file.omitted) { duplicate = true; continue; }
@@ -452,15 +260,12 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
     }
     let sub = '';
     if (name === 'base') sub = t('settings.ai.baseHint');
-    else if (name === 'mine') sub = t('settings.ai.ruleCount', { n: RULE_SCOPES.reduce((n, which) => n + preview.included[which].length + preview.duplicates[which].length, 0) });
     else if (name === 'memory') {
-      if (preview.reused) sub = t('settings.ai.previous');
-      else if (!preview.memoryExcluded) {
-        sub = (['global', 'project', 'session'] as const).map(scope => {
-          const n = preview.memories.filter(item => item.scope === scope).length;
-          return n ? t(`settings.ai.${scope}`) + ' ' + n : '';
-        }).filter(Boolean).join(' · ');
-      }
+      const added: Record<'global' | 'project' | 'session', number> = { global: 0, project: 0, session: 0 };
+      for (const which of RULE_SCOPES) for (const index of [...preview.included[which], ...preview.duplicates[which]]) added[scopes?.[which].blocks[index]?.projectId ? 'project' : 'global']++;
+      if (!preview.reused && !preview.memoryExcluded) for (const item of preview.memories) added[item.scope]++;
+      sub = [...(['global', 'project', 'session'] as const).map(scope => added[scope] && t(`settings.ai.${scope}`) + ' ' + added[scope]),
+        preview.reused && t('settings.ai.previous')].filter(Boolean).join(' · ');
     } else sub = files.map(file => file.path).join(' · ');
     return { name, n: index + 1, title: name === 'memory' ? t('settings.ai.memoryLayer') : t(`settings.ai.${name}`), sub: sub || t('settings.ai.absent'), files, text, count: estimate(text), duplicate };
   });
@@ -486,11 +291,11 @@ function gauge(layers: Layer[]) {
   return stack;
 }
 
-// List files in engine read order and Lair text in engineRequestText order, from prefix through connections, rules and memory to suffix.
+// List files in engine read order and Lair text in engineRequestText order, from prefix through connections and memory to suffix.
 // Show the section 1 suffix (including reply language) and directly connected section 2 only once each at their actual positions.
 function mergedText(preview: InstructionPreview, layers: Layer[]) {
   const root = node('div', 'ai-merged');
-  const [base, global, project, mine, memory] = layers;
+  const [base, global, project, memory] = layers;
   const parts: { item: Layer; text: string }[] = [];
   function add(item: Layer, text = '') {
     // Group consecutive text with the same number when only empty section headings intervene.
@@ -507,7 +312,6 @@ function mergedText(preview: InstructionPreview, layers: Layer[]) {
   if (native.length || !linked) add(global, native.map(file => file.text).join('\n\n'));
   add(project, project.text);
   if (linked) add(global, linked.text);
-  add(mine, mine.text);
   add(memory, memory.text);
   if (preview.answer) add(base, preview.answer);
   for (const { item, text } of parts) {
@@ -541,11 +345,8 @@ function reveal(target: HTMLElement) {
   target.querySelector<HTMLElement>('summary, .se-opt.active')?.focus({ preventScroll: true });
 }
 
-function goToEditor(showMemory: boolean, which?: RuleScope) {
-  if (which && !draft && which !== scope) { scope = which; drawRules(); }
-  tabs(showMemory);
-  reveal(el('ai-tabs'));
-}
+/** Settings section holding the memory list. */
+const memorySection = () => el('row-common-rules');
 
 function fileSections(text: string) {
   const list = node('ul', 'lair-rules-files');
@@ -633,9 +434,9 @@ function layerDetails(item: Layer, preview: InstructionPreview, engine: EngineId
       add(file, () => projectFile(projectId, file));
     }
   }
-  if (name === 'mine' && item.duplicate) body.append(node('p', 'lair-rules-note', t('settings.ai.resolveHelp')));
+  if (name === 'memory' && item.duplicate) body.append(node('p', 'lair-rules-note', t('settings.ai.resolveHelp')));
   if (name === 'memory' && preview.reused) body.append(node('p', 'lair-rules-note', t('settings.ai.reused')));
-  if (name === 'mine' || name === 'memory') add(common('common.edit'), () => goToEditor(name === 'memory'));
+  if (name === 'memory') add(common('common.edit'), () => reveal(memorySection()));
   row.append(head, body, actions);
   const paint = () => {
     if (!row.open || body.querySelector('pre')) return;
@@ -725,8 +526,7 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
     order.append(detail);
     const expand = () => { detail.open = true; reveal(detail); };
     const fix = () => {
-      if (item.name === 'mine') goToEditor(false, RULE_SCOPES.find(which => preview.duplicates[which].length));
-      else if (item.name === 'memory') goToEditor(true);
+      if (item.name === 'memory') reveal(memorySection());
       else expand();
     };
     function issue(title: string, description: string, action: string, run: () => void) {
@@ -750,17 +550,22 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
     }
     if (large(item)) issue(t('settings.ai.big') + ' · ' + t('settings.ai.share', { n: percent(item, total) }),
       item.sub + ' · ' + tokens(item.count), t(item.name === 'projectFile' ? 'settings.ai.sizes' : 'settings.ai.fix'), fix);
-    const copy = item.name === 'mine' && markedDuplicate(preview);
+    const copy = item.name === 'memory' && markedDuplicate(preview);
     if (copy) {
       if (!copy.file.canTidy) issue(t('settings.ai.leftover'), copy.file.path + ' · ' + t('settings.ai.leftoverLinked'), t('settings.ai.fix'), fix);
       else issue(t('settings.ai.leftover'), copy.file.path + ' · ' + t('settings.ai.leftoverHelp'), t('settings.ai.tidy'), () => {
-        if (draft || view?.preview !== preview) { fix(); return; }
+        if (view?.preview !== preview) { fix(); return; }
         void resolveCopy(copy.file, copy.block, copy.index, copy.which);
       });
     }
-    if (item.duplicate) issue(t('settings.ai.duplicate'), item.name === 'mine' ? t('settings.ai.resolveHelp') : item.sub, t('settings.ai.fix'), fix);
+    if (item.duplicate) issue(t('settings.ai.duplicate'), item.name === 'memory' ? t('settings.ai.resolveHelp') : item.sub, t('settings.ai.fix'), fix);
   }
-  root.append(card, issues, order, node('p', 'lair-rules-note', t('settings.ai.help')));
+  const foot = node('div', 'sv2-foot');
+  foot.append(node('span', '', t('settings.ai.help')), button(t('settings.ai.view'), 'sv2-link', () => {
+    const id = pageId;
+    afterLeavingSettings(() => openInstructions(el('settings-btn'), id));
+  }));
+  root.append(card, issues, order, foot);
   return root;
 }
 
@@ -784,7 +589,7 @@ function drawPreview(preview: InstructionPreview, engine: EngineId) {
       return;
     }
     folderId = id;
-    if (memoryMounted) { unmountMemory(); memoryMounted = false; tabs(memory); }
+    mountList();
     refreshSettings();
   }));
   root.replaceChildren(picker, settingsLayers(preview, engine));
@@ -792,7 +597,7 @@ function drawPreview(preview: InstructionPreview, engine: EngineId) {
 }
 
 function refreshSettings() {
-  if (!visible || app.backendUnavailable || saving) return;
+  if (!visible || app.backendUnavailable) return;
   const token = ++generation;
   const info = chat(pageId);
   const folder = projects().find(project => project.id === folderId);
@@ -801,10 +606,7 @@ function refreshSettings() {
   if (!engine) {
     previewEngine = view = undefined;
     closeContextMenuIn(el('ai-preview'));
-    closeContextMenuIn(el('ai-rules'));
     el('ai-preview').replaceChildren(node('p', 'lair-rules-note', t('settings.ai.none')));
-    el('ai-rules').replaceChildren();
-    if (draft) el('ai-rules').append(editor(draft));
     followJump();
     return;
   }
@@ -812,17 +614,8 @@ function refreshSettings() {
   const target = engine === info.engine && !active.get(engine)?.includes(info.account ?? 'default')
     ? { ...info, id: undefined, account: active.get(engine)?.[0] } : info;
   void readInstructions(folder ? { ...target, id: undefined, project: folder.id, path: folder.path, temporary: undefined, off: false } : target, engine).then(next => {
-    if (token !== generation || !visible || saving) return;
-    const changed = !view || view.scopes[scope].revision !== next.scopes[scope].revision
-      || JSON.stringify(view.preview?.duplicates) !== JSON.stringify(next.preview?.duplicates)
-      || view.preview?.sources?.length !== next.preview?.sources?.length
-      || view.preview?.sources?.some((file, index) => {
-        const current = next.preview?.sources?.[index];
-        return file.version !== current?.version || file.canTidy !== current.canTidy || file.path !== current.path || file.realPath !== current.realPath;
-      });
+    if (token !== generation || !visible) return;
     view = next;
-    if (changed && (!draft || draft.base.revision !== next.scopes[scope].revision)) drawRules();
-    if (draft && draft.base.revision !== view.scopes[scope].revision) el('ai-status').textContent = t('settings.rules.conflictNote');
     if (next.preview) drawPreview(next.preview, engine);
   }).catch(reason => {
     if (token !== generation || !visible) return;
@@ -830,23 +623,19 @@ function refreshSettings() {
     closeContextMenuIn(el('ai-preview'));
     el('ai-preview').replaceChildren(node('p', 'lair-rule-status', messageOf(reason)), retry);
     if (jump !== 'base') followJump();
-    if (!view) el('ai-rules').replaceChildren();
   });
 }
 
-function tabs(showMemory: boolean) {
-  memory = showMemory;
-  segments(el('ai-tabs'), [t('settings.ai.mine'), t('settings.ai.memory')], memory ? 1 : 0, index => tabs(index === 1));
-  el('ai-memory').hidden = !memory;
-  el('ai-rules').hidden = memory;
-  if (memory && !memoryMounted) {
-    memoryMounted = true;
-    void mountMemory(destination?.opener ?? el('settings-btn'), pageId, destination?.status, destination?.toSession, folderId ?? chat(pageId).project);
-    destination = undefined;
-  }
+/** Mount the memory list for the shown chat and folder, replacing an earlier one. */
+function mountList() {
+  if (memoryMounted) unmountMemory();
+  memoryMounted = true;
+  const place = destination;
+  destination = undefined;
+  void mountMemory(place?.opener ?? el('settings-btn'), pageId, place?.status, place?.toSession, folderId ?? chat(pageId).project);
 }
 
-type SettingsJump = 'base' | 'mine' | 'memory';
+type SettingsJump = 'base' | 'memory';
 let jump: SettingsJump | undefined;
 
 function showSettings(id: string | undefined, target?: SettingsJump) {
@@ -859,8 +648,7 @@ function showSettings(id: string | undefined, target?: SettingsJump) {
   folderId = previewEngine = undefined;
   pageId = id;
   jump = target;
-  memory = target === 'memory';
-  if (visible) { tabs(memory); refreshSettings(); }
+  if (visible) { mountList(); refreshSettings(); }
   else openSettings({ page: 'ai-instructions' });
 }
 
@@ -873,7 +661,7 @@ function followJump() {
   if (!jump) return;
   const base = jump === 'base';
   jump = undefined;
-  const target = base ? el('ai-preview').querySelector<HTMLDetailsElement>('.ai-layer[data-layer="1"]') : el('ai-tabs');
+  const target = base ? el('ai-preview').querySelector<HTMLDetailsElement>('.ai-layer[data-layer="1"]') : memorySection();
   if (target instanceof HTMLDetailsElement) target.open = true;
   if (target) reveal(target);
 }
@@ -909,14 +697,14 @@ function drawPanel(p: Panel, preview: InstructionPreview, scopes: Scopes) {
   const metas = layers.map(item => {
     const meta = node('span', 'pk-meta');
     const file = item.files.length > 0;
-    const canOpen = file || item.name === 'base' || item.name === 'mine' || item.name === 'memory';
+    const canOpen = file || item.name === 'base' || item.name === 'memory';
     const open = !canOpen ? undefined : (row: HTMLElement) => {
       if (!current(p)) return;
       if (file) {
         p.release();
         viewFiles(item, p.id, el('file-btn') ?? document.body);
       } else if (item.name === 'memory') visitMemory({ opener: row, sessionId: p.id, toSession: true });
-      else if (item.name === 'mine' || item.name === 'base') showSettings(p.id, item.name);
+      else if (item.name === 'base') showSettings(p.id, item.name);
     };
     const toggle = () => {
       const detail = row.querySelector('.pk-open');
@@ -1108,12 +896,12 @@ export function wireInstructions() {
     if (!visible) { if (!panel) previous = null; return; }
     pageId ??= activeId();
     previousSettings = stamp(pageId);
-    tabs(memory);
-    if (!view) el('ai-rules').textContent = t('settings.rules.loading');
+    if (!memoryMounted) mountList();
+    if (!view) el('ai-preview').textContent = t('settings.rules.loading');
     refreshSettings();
   }
   const dispose = [
-    registerContextMenu({ selector: '.ai-layer, #ai-preview [data-summary], #ai-preview [data-issues] article, #ai-preview .ux-seg, #ai-tabs, #ai-rules .eng-acct-row, .ai-instructions .pk-row, .ai-instructions .fl-tab-seg, .ai-instructions', longPress: true, build: target => menu.get(target)?.() ?? null }),
+    registerContextMenu({ selector: '.ai-layer, #ai-preview [data-summary], #ai-preview [data-issues] article, #ai-preview .ux-seg, .ai-instructions .pk-row, .ai-instructions .fl-tab-seg, .ai-instructions', longPress: true, build: target => menu.get(target)?.() ?? null }),
     addReturnRecheck(() => { refreshSettings(); refreshPanel(); }),
     onSettingsShown(updateVisibility),
     onSettingsPageVisibility(updateVisibility),
@@ -1121,19 +909,15 @@ export function wireInstructions() {
       visible = false;
       if (!panel) previous = null;
       generation++;
-      folderId = pageId = previewEngine = view = draft = destination = jump = undefined;
-      closeContextMenuIn(el('ai-tabs'));
+      folderId = pageId = previewEngine = view = destination = jump = undefined;
       if (memoryMounted) unmountMemory();
-      memoryMounted = memory = false;
-      for (const id of ['ai-rules', 'ai-preview']) {
-        closeContextMenuIn(el(id));
-        el(id).replaceChildren();
-      }
+      memoryMounted = false;
+      closeContextMenuIn(el('ai-preview'));
+      el('ai-preview').replaceChildren();
     }),
   ];
   setMemoryDestination(visitMemory);
   registerSettingsDraft({ name: t('settings.ai.title'), dirty: () => !!fileDraft?.dirty(), saving: () => !!fileDraft?.saving(), waitForSave: true, discard: () => fileDraft?.discard() });
-  registerSettingsDraft({ name: t('settings.rules.title'), dirty, saving: () => saving, waitForSave: true, discard: () => { draft = undefined; } });
   registerSettingsDraft({ name: t('settings.ai.memory'), dirty: memoryEditing, saving: memorySaving, waitForSave: true, discard: unmountMemory });
   window.addEventListener('unload', () => { panel?.release(); for (const off of dispose) off(); }, { once: true });
 }
