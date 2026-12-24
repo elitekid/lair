@@ -2438,36 +2438,34 @@ export function paneVisible(pane: Pane): boolean {
  * Whether a terminal takes over this pane. When opened from the preview, the user did not pick the set pane behind it,
  * so a new chat with unsent input there is kept and the terminal splits instead.
  */
-function terminalReuses(pane: Pane, fromPeek: boolean): boolean {
-  return pane.showingNew && !pane.terminal && !(fromPeek && hasNewChatInput(pane));
+function terminalReuses(pane: Pane, keepInput: boolean): boolean {
+  return pane.showingNew && !pane.terminal && !(keepInput && hasNewChatInput(pane));
 }
 
 /** Reason no terminal slot is available. Reuse a new chat pane or require a possible split. */
-function terminalSlotProblem(from: Pane): string | null {
-  const reason = terminalSlotReason(from);
+function terminalSlotProblem(from: Pane, keepInput?: boolean): string | null {
+  const reason = terminalSlotReason(from, keepInput);
   if (reason === 'narrow') return workMiscText('workMisc.state.narrow');
   if (reason === 'max') return workMiscText('workMisc.state.maxPanels', { max: MAX_LEAVES });
   return null;
 }
 
 /** Classify insufficient width or pane limit, returning null if placement is possible. */
-export function terminalSlotReason(from: Pane): 'narrow' | 'max' | null {
-  const fromPeek = from === peekPane;
-  if (terminalReuses(fromPeek ? layoutFocus() : from, fromPeek)) return null;
+export function terminalSlotReason(from: Pane, keepInput = from === peekPane): 'narrow' | 'max' | null {
+  if (terminalReuses(from === peekPane ? layoutFocus() : from, keepInput)) return null;
   if (!app.tree || app.display.narrow) return 'narrow';
   if (app.panes.length >= MAX_LEAVES) return 'max';
   return null;
 }
 
-/** Reuse a new chat pane for the terminal or split alongside it. Notify and return null if splitting fails. */
-function terminalSlot(from: Pane): Pane | null {
-  const problem = terminalSlotProblem(from);
-  const fromPeek = from === peekPane;
-  if (fromPeek) {
+/** Reuse a new chat pane for the terminal or split alongside it. Notify and return null if splitting fails. keepInput protects a pane holding unsent input. */
+function terminalSlot(from: Pane, keepInput = from === peekPane): Pane | null {
+  const problem = terminalSlotProblem(from, keepInput);
+  if (from === peekPane) {
     peekPane!.peek.close();
     from = layoutFocus();
   }
-  if (terminalReuses(from, fromPeek)) return from;
+  if (terminalReuses(from, keepInput)) return from;
   if (problem || !app.tree) { toast(problem ?? workMiscText('workMisc.state.narrow'), 3000); return null; }
   const pane = createPane(false);
   app.tree = splitLeaf(app.tree, from.id, 'h', pane.id);
@@ -2490,7 +2488,7 @@ function showTerminal(pane: Pane, terminal: TerminalState, keepFocus = false) {
 }
 
 /** Open a listed engine terminal conversation or switch to its existing pane. Start or resume its CLI when visible. */
-export function openTerminalSession(sessionId: string, from = focusedPane(), options: { keepFocus?: boolean } = {}): Pane | null {
+export function openTerminalSession(sessionId: string, from = focusedPane(), options: { keepFocus?: boolean; keepInput?: boolean } = {}): Pane | null {
   const owner = app.panes.find(pane => pane.terminal?.sessionId === sessionId);
   if (owner) return options.keepFocus ? owner : focusOpenPane(owner);
   if (setsLink?.heldInOtherSet(sessionId)) {
@@ -2499,7 +2497,7 @@ export function openTerminalSession(sessionId: string, from = focusedPane(), opt
   }
   const summary = app.snapshot?.sessions.find(item => item.id === sessionId);
   if (!summary?.terminal) return null;
-  const pane = terminalSlot(from);
+  const pane = terminalSlot(from, options.keepInput);
   if (!pane) return null;
   showTerminal(pane, takeEngineTerminal(summary), options.keepFocus);
   return pane;
@@ -2650,7 +2648,9 @@ export async function createEngineTerminal(engine: EngineId, from = focusedPane(
   if (peek && peekTerminal(created) && peekPane) return { ok: true, pane: peekPane };
   // If the chosen pane disappeared during creation, repeat selection in the same order and fall back to openTerminalSession if still unavailable.
   const inPlaceTarget = inPlacePane && (app.panes.includes(inPlacePane) ? inPlacePane : pickInPlacePane());
-  const target = inPlaceTarget ?? (app.panes.includes(from) || from === peekPane ? from : layoutFocus());
+  // A preview or pane closed during creation leaves another pane as the target. Its unsent input must survive.
+  const closed = !livePane(from);
+  const target = inPlaceTarget ?? (closed ? layoutFocus() : from);
   if (inPlace && inPlaceTarget && !inPlaceTarget.terminal) {
     // Open in place without splitting. Keep the previous conversation in the list.
     const owner = app.panes.find(pane => pane.terminal?.sessionId === created);
@@ -2661,7 +2661,7 @@ export async function createEngineTerminal(engine: EngineId, from = focusedPane(
     showTerminal(inPlaceTarget, takeEngineTerminal(summary), options.keepFocus);
     return { ok: true, pane: inPlaceTarget };
   }
-  const opened = openTerminalSession(created, target, { keepFocus: options.keepFocus });
+  const opened = openTerminalSession(created, target, { keepFocus: options.keepFocus, ...(closed ? { keepInput: true } : {}) });
   return opened ? { ok: true, pane: opened } : terminalOpenFailure('gone');
 }
 
