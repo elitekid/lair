@@ -12,16 +12,17 @@
 @keyframes lg-bob { 0%, 100% { transform: none; } 50% { transform: translateY(-5%); } }
 @keyframes lg-type { 0%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-22%); } }
 .boot-veil.is-ready .lair-veil-logo .mark { transform: none; }
-.boot-veil.is-ready .lair-veil-logo .dot { animation: lg-out 160ms ease forwards; }
+.boot-veil.is-ready .lair-veil-logo .dot { animation: none; }
 .boot-veil.is-ready .lair-veil-logo .b2 { animation: none; opacity: 1; }
 .boot-veil.is-ready .lair-veil-logo .l1, .boot-veil.is-ready .lair-veil-logo .l2, .boot-veil.is-ready .lair-veil-logo .l3, .boot-veil.is-ready .lair-veil-logo .l4 { animation: lg-rise 380ms cubic-bezier(.2,.7,.2,1) forwards; }
 .boot-veil.is-ready .lair-veil-logo .l1 { animation-delay: 140ms; }
 .boot-veil.is-ready .lair-veil-logo .l2 { animation-delay: 200ms; }
 .boot-veil.is-ready .lair-veil-logo .l3 { animation-delay: 260ms; }
 .boot-veil.is-ready .lair-veil-logo .l4 { animation-delay: 320ms; }
-@keyframes lg-rise { from { opacity: 0; transform: translateY(18%); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
-@keyframes lg-out { to { opacity: 0; } }
-.boot-veil:has(.lair-veil-logo) .boot-veil-wait { position: absolute; bottom: 22%; margin: 0; font-size: 13px; color: var(--sv2-muted); }
+@keyframes lg-rise { from { opacity: 0; transform: translateY(18%); } to { opacity: 1; transform: none; } }
+/* The logo is centered and the enlarged speech bubbles reach about 32px below the middle, so this leaves about 28px under them.
+   Absolute, so the logo stays put when the line appears or wraps. */
+.boot-veil:has(.lair-veil-logo) .boot-veil-wait { position: absolute; top: calc(50% + 60px); margin: 0; font-size: 13px; color: var(--sv2-muted); }
 .boot-veil.is-flying { transition: opacity 260ms ease; }
 html.is-logo-flying .sb-hero-logo { visibility: hidden; }
 .ob-fly { position: fixed; z-index: 10300; transform-origin: 0 0; transition: transform 420ms cubic-bezier(.2,.7,.2,1); pointer-events: none; }

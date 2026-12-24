@@ -6,7 +6,7 @@ const CAP_MS = 20_000;
 /** If still covered after this delay, show a subtle line below the logo. */
 const HINT_MS = 3_000;
 /** Fade duration matches .boot-veil.is-leaving in app.css. */
-const FADE_MS = 150;
+const FADE_MS = 250;
 
 let hintTimer: ReturnType<typeof setTimeout> | undefined;
 let capTimer: ReturnType<typeof setTimeout> | undefined;
@@ -201,6 +201,19 @@ function flyToBoard(element: HTMLElement): boolean {
   return true;
 }
 
+/**
+ * Assemble the letters. The bubble and typing dots loop until here, and stopping a loop in CSS snaps to the resting style,
+ * so ease each one from where it is now to the .is-ready style in styles/boot-veil.css.
+ */
+function assemble(element: HTMLElement): void {
+  const moving = Array.from(element.querySelectorAll<SVGElement>('.lair-veil-logo .b2, .lair-veil-logo .dot'), node => {
+    const { opacity, transform } = getComputedStyle(node);
+    return { node, from: { opacity, transform, offset: 0 } };
+  });
+  element.classList.add('is-ready');
+  for (const { node, from } of moving) node.animate([from], { duration: node.classList.contains('dot') ? 160 : 240, easing: 'ease-out' });
+}
+
 /** After rendering, greet for at least one second, assemble the letters and fly to the welcome logo if present while removing the veil. Fade immediately for reduced motion. */
 export function bootVeilReady(): void {
   if (finished || readyRequested) return;
@@ -210,7 +223,7 @@ export function bootVeilReady(): void {
   readyTimer = setTimeout(() => {
     const element = veil();
     if (!element || finished) { leave(false); return; }
-    element.classList.add('is-ready');
+    assemble(element);
     readyTimer = setTimeout(() => {
       if (flyToBoard(element)) leave(true, true);
       else leave(true);

@@ -95,6 +95,11 @@
         "kind": "improved",
         "ko": "업데이트 뒤 기록을 옮기는 동안 시작 화면에 바로 안내와 지금 단계를 보여 줍니다.",
         "en": "While your records are being updated after an update, the start screen now says so right away and shows the current step."
+      },
+      {
+        "kind": "improved",
+        "ko": "시작 화면의 로고 움직임이 끝날 때 뚝 끊기지 않고 부드럽게 이어지며, 안내 글을 로고 바로 아래에 보여 줍니다.",
+        "en": "The logo animation on the start screen now finishes smoothly instead of cutting off, and its message sits right below the logo."
       }
     ]
   },
