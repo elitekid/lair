@@ -103,10 +103,8 @@ fn qk_unicode(s: [u16], casing: str, inout folded: [u16], mask: i64) -> i64 ! al
 // Six little-endian u32 fields followed by a 64-bit mask. The low bit
 // of the packed file index marks directories. Offsets count UTF-16 units.
 const QK_ROW: i64 = 32;
-fn qk_row(inout table: [u8], a: i64, size: i64, start: i64, end: i64, name: i64, id: i64, mask: i64) -> () ! alloc {
-  let r: i64 = len(table);
-  arr_push(inout table,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
-  arr_push(inout table,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+fn qk_row(inout table: [u8], r: i64, a: i64, size: i64, start: i64, end: i64, name: i64, id: i64, mask: i64) -> () {
+  if r < 0 || r > len(table)-QK_ROW { return; }
   store_le(inout table,r,a,4);
   store_le(inout table,r+4,size,4);
   store_le(inout table,r+8,start,4);
@@ -116,14 +114,72 @@ fn qk_row(inout table: [u8], a: i64, size: i64, start: i64, end: i64, name: i64,
   store_le(inout table,r+24,mask,8);
 }
 
+// Units that NFC keeps and qk_low can lower next to each other. Lithuanian adds a dot to U+00CC and U+00CD.
+fn qk_plain(c: i64) -> bool {
+  return c < 128 || (c >= 44032 && c <= 55203) || (c >= 13312 && c <= 40959)
+    || (c >= 12353 && c <= 12438) || (c >= 12449 && c <= 12543)
+    || (c >= 160 && c <= 255 && c != 204 && c != 205 && c != 215);
+}
+
+fn qk_low(c: i64) -> i64 requires 128 <= c && c <= 65535 ensures 128 <= result && result <= 65535 {
+  if c >= 192 && c <= 222 { return c+32; }
+  return c;
+}
+
+// Fold every other part in one pass, each with a NUL after it. No rule looks across a NUL.
+// Combining dakuten, decomposed Hangul and compatibility ideographs count as other. A lone surrogate empties the result.
+fn qk_odd(paths: [u16], casing: str) -> [u16] ! alloc {
+  let mut odd: [u16] = alloc(0,0);
+  let mut part: i64 = 0;
+  let mut plain: bool = true;
+  for i in 0..len(paths) invariant 0 <= part && part <= i {
+    let c: i64 = paths[i];
+    if c == 0 || c == 47 {
+      if !plain && len(odd) <= MAX_LEN-len(paths) {
+        arr_append(inout odd,paths,part,i-part);
+        arr_push(inout odd,0);
+      }
+      part = i+1;
+      plain = true;
+    } else if plain && !qk_plain(c) { plain = false; }
+  }
+  if len(odd) == 0 { return move odd; }
+  for i in 0..len(odd) {
+    let u: i64 = odd[i];
+    if u < 55296 || u > 57343 { continue; }
+    if u < 56320 && i+1 < len(odd) && odd[i+1] >= 56320 && odd[i+1] <= 57343 { continue; }
+    if u >= 56320 && i > 0 && odd[i-1] >= 55296 && odd[i-1] < 56320 { continue; }
+    return alloc(0,0);
+  }
+  let text: String = qk_text(odd,false);
+  let nfc: String = text_nfc(text);
+  return tf_lower(casing,nfc);
+}
+
 pub struct QuickFold { folded: [u16], table: [u8] }
+fn qk_none() -> QuickFold ! alloc {
+  let folded: [u16] = alloc(0,0);
+  let table: [u8] = alloc(0,0);
+  return QuickFold { folded: move folded, table: move table };
+}
+
 pub fn quick_fold(paths: [u16], folders: bool, casing: str) -> QuickFold ! alloc {
+  // Rows take 32 bytes a file and offsets are 32-bit.
+  if len(paths) > MAX_LEN/64 { return qk_none(); }
   let turkic: bool = tf_cased(casing) && !casing.starts_with("lt");
-  let mut folded: [u16] = alloc(0,0);
-  let mut table: [u8] = alloc(0,0);
+  let mut files: i64 = 0;
+  let mut all: i64 = 0;
+  for i in 0..len(paths) invariant 0 <= files && files <= i {
+    let c: i64 = paths[i];
+    all = all | c;
+    if c == 0 { files = files+1; }
+  }
+  let odd: [u16] = if all < 128 { alloc(0,0) } else { qk_odd(paths,casing) };
+  if len(odd) > MAX_LEN/2 { return qk_none(); }
+  let mut at: i64 = 0;
+  let mut folded: [u16] = alloc(len(paths)+len(odd),0);
+  let mut table: [u8] = alloc(files*QK_ROW,0);
   let mut dirs: [u8] = alloc(0,0);
-  arr_reserve(inout folded,len(paths));
-  arr_reserve(inout table,len(paths));
   // ASCII case and mask bits by code unit.
   let mut low: [u16] = alloc(128,0);
   let mut bits: [i64] = alloc(128,0);
@@ -133,66 +189,111 @@ pub fn quick_fold(paths: [u16], folders: bool, casing: str) -> QuickFold ! alloc
     bits[c] = qk_bit(u);
   }
   let mut seen: HashSet<String> = set_new::<String>();
-  let mut prev: i64 = 0;
+  // The folder of the path before: its text, its folded text and the mask up to it.
+  let mut from: i64 = 0;
+  let mut size: i64 = 0;
+  let mut head: i64 = 0;
+  let mut span: i64 = 0;
+  let mut held: i64 = 0;
+  let mut odds: i64 = 0;
   let mut a: i64 = 0;
-  let mut part: i64 = 0;
-  let mut start: i64 = 0;
-  let mut name: i64 = 0;
-  let mut mask: i64 = 0;
-  let mut before: i64 = 0;
-  let mut plain: bool = true;
-  let mut shared: bool = false;
-  let mut file: i64 = 0;
-  for i in 0..len(paths)
-    invariant 0 <= prev && prev <= a && a <= part && part <= i
-    invariant len(seen) <= i && 0 <= file && file <= i
-    invariant len(low) == 128 && len(bits) == 128
+  let mut w: i64 = 0;
+  for file in 0..files
+    invariant 0 <= from && 0 <= size && from+size <= a && a <= len(paths)
+    invariant 0 <= head && 0 <= span && head+span <= w && w <= len(folded)
+    invariant 0 <= at && at <= len(odd) && 0 <= odds
   {
-    let c: i64 = paths[i];
-    if shared && paths[prev+(i-a)] != c { shared = false; }
-    if c != 0 && c != 47 {
-      if !plain { continue; }
-      if c < 128 {
-        arr_push(inout folded,low[c]);
-        mask = mask | bits[c];
-      } else if (c >= 44032 && c <= 55203) || (c >= 13312 && c <= 40959)
-          || (c >= 12353 && c <= 12438) || (c >= 12449 && c <= 12543) {
-        arr_push(inout folded,c);
-        mask = mask | qk_bit(c);
-      } else {
-        // Combining dakuten, decomposed Hangul, compatibility ideographs and the rest: fold the whole part at its end.
-        plain = false;
+    let start: i64 = w;
+    let mut i: i64 = a;
+    let mut name: i64 = w;
+    let mut mask: i64 = 0;
+    let mut before: i64 = 0;
+    let mut dir: i64 = a;
+    let first: i64 = at;
+    let mut next: i64 = at;
+    // Sorted lists repeat the folder. Its parts are already folded and listed.
+    if size > 0 && a+size <= len(paths) && w+span <= len(folded) && odds <= len(odd)-at && eq_range(paths,from,paths,a,size) {
+      copy_within(inout folded,w,head,span);
+      w = w+span;
+      i = a+size;
+      dir = i;
+      name = w;
+      mask = held;
+      before = held;
+      at = at+odds;
+      next = at;
+    }
+    let mut part: i64 = i;
+    let mut plain: bool = true;
+    let mut c: i64 = 0;
+    while i < len(paths)
+      invariant a <= part && part <= i && i <= len(paths) && a <= dir && dir <= i
+      invariant start <= name && name <= w && w <= len(folded) && first <= next && next <= at && at <= len(odd)
+      decreases len(paths)-i
+    {
+      c = paths[i];
+      if c != 0 && c != 47 {
+        if c < 128 {
+          if w < len(folded) { folded[w] = low[c]; w = w+1; }
+          mask = mask | bits[c];
+        } else if qk_plain(c) {
+          let u: i64 = qk_low(c);
+          if w < len(folded) { folded[w] = u; w = w+1; }
+          mask = mask | qk_bit(u);
+        } else { plain = false; }
+        i = i+1;
+        continue;
       }
-      continue;
-    }
-    if !plain {
-      if name >= 0 && name <= len(folded) { folded = truncate(folded,name); }
-      mask = qk_unicode(subview(paths,part,i),casing,inout folded,before);
-    }
-    plain = true;
-    part = i+1;
-    if c == 47 {
-      if folders && !shared && i > a {
+      if !plain {
+        w = name;
+        mask = before;
+        if len(odd) > 0 {
+          while at < len(odd) invariant name <= w && w <= len(folded) && next <= at && at <= len(odd) decreases len(odd)-at {
+            let u: i64 = odd[at];
+            at = at+1;
+            if u == 0 { break; }
+            if w < len(folded) { folded[w] = u; w = w+1; }
+            mask = mask | qk_bit(u);
+          }
+        } else {
+          let mut one: [u16] = alloc(0,0);
+          mask = qk_unicode(subview(paths,part,i),casing,inout one,before);
+          if len(one) > len(folded)-w && len(one) <= MAX_LEN/4 && len(folded) <= MAX_LEN/4 { folded = resize(folded,len(folded)+len(one)+len(folded)/8,0); }
+          if len(one) <= len(folded)-w { copy_range(inout folded,w,one,0,len(one)); w = w+len(one); }
+        }
+        plain = true;
+      }
+      if c == 0 { break; }
+      if folders && i > a && len(seen) < MAX_LEN-1 {
         let key: String = qk_text(subview(paths,a,i),true);
         let added: bool = set_insert::<String>(inout seen,move key);
-        if added { qk_row(inout dirs,a,i-a,start,len(folded),name,file*2+1,mask); }
+        if added {
+          let r: i64 = len(dirs);
+          arr_push(inout dirs,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+          arr_push(inout dirs,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+          qk_row(inout dirs,r,a,i-a,start,w,name,file*2+1,mask);
+        }
       }
-      arr_push(inout folded,47);
-      mask = mask | qk_bit(47);
+      if w < len(folded) { folded[w] = 47; w = w+1; }
+      mask = mask | bits[47];
       before = mask;
-      name = len(folded);
-    } else {
-      qk_row(inout table,a,i-a,start,len(folded),name,file*2,mask);
-      prev = a;
-      a = i+1;
-      file = file+1;
-      shared = folders;
-      start = len(folded);
-      name = start;
-      mask = 0;
-      before = 0;
+      name = w;
+      i = i+1;
+      part = i;
+      dir = i;
+      next = at;
     }
+    qk_row(inout table,file*QK_ROW,a,i-a,start,w,name,file*2,mask);
+    from = a;
+    size = dir-a;
+    head = start;
+    span = name-start;
+    held = before;
+    odds = next-first;
+    if i < len(paths) { i = i+1; }
+    a = i;
   }
+  folded = truncate(folded,w);
   if len(dirs) <= MAX_LEN-len(table) { arr_append(inout table,dirs,0,len(dirs)); }
   return QuickFold { folded: move folded, table: move table };
 }

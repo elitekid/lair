@@ -276,8 +276,9 @@ export async function directoryNative(path: string, broad: boolean, readMs: numb
 type QuickFold = { folded: Uint16Array; table: Buffer };
 export type QuickPaths = { paths: Uint16Array; files?: QuickFold; folders?: QuickFold };
 
-export function quickInputNative(files: string[]): QuickPaths {
-  return { paths: utf16(files.length ? files.join('\0') + '\0' : '') };
+/** Every path has a NUL after it. */
+export function quickInputNative(text: string): QuickPaths {
+  return { paths: utf16(text) };
 }
 
 export function quickPathsNative(input: QuickPaths, tokens: string[], limit: number, folders: boolean): Float64Array {

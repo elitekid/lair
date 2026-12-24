@@ -236,8 +236,11 @@ async function repoOf(gitPath: string, folder: string, deadline?: number): Promi
   return { top, prefix };
 }
 
+/** `text` is the whole list as Git printed it, each path with a NUL after it. */
+interface FileListing { files: string[]; cut: boolean; text?: string }
+
 export class ProjectFiles {
-  private readonly quick = new Map<string, { files: string[]; at: number; cut: boolean; paths?: QuickPaths }>();
+  private readonly quick = new Map<string, FileListing & { at: number; paths?: QuickPaths }>();
   /** Perl-compatible regex support (-P) per Git executable path. */
   private readonly perl = new Map<string, boolean>();
   /** Deadline for temporarily disabling list reuse after trash approval for a folder. */
@@ -522,9 +525,12 @@ export class ProjectFiles {
   }
 
   /** With folders enabled, score parent folders the same way and include them with types in entries. files still contains only files. */
-  private quickResults(listing: { files: string[]; cut: boolean; paths?: QuickPaths }, query: string, folders = false): ProjectFilesResult {
+  private quickResults(listing: FileListing & { paths?: QuickPaths }, query: string, folders = false): ProjectFilesResult {
     const { files } = listing;
-    listing.paths ??= quickInputNative(files);
+    if (!listing.paths) {
+      listing.paths = quickInputNative(listing.text ?? files.join('\0') + (files.length ? '\0' : ''));
+      listing.text = undefined;
+    }
     const pairs = quickPathsNative(listing.paths, searchTokens(query), QUICK_RESULTS, folders);
     const top: { path: string; kind: 'file' | 'dir' }[] = [];
     for (let i = 0; i < pairs.length; i += 2) {
@@ -540,7 +546,7 @@ export class ProjectFiles {
    * Mobile quick open must fit Git detection and listing within budgetMs.
    * Without a budget, app windows retain eight seconds for ls-files and three seconds after detection for direct scans.
    */
-  private async fileList(folder: string, budgetMs?: number, prune?: (dir: string) => boolean, allows?: (path: string) => boolean): Promise<{ files: string[]; cut: boolean }> {
+  private async fileList(folder: string, budgetMs?: number, prune?: (dir: string) => boolean, allows?: (path: string) => boolean): Promise<FileListing> {
     const deadline = budgetMs ? Date.now() + budgetMs : undefined;
     const gitPath = await findGit();
     const repo = gitPath ? await repoOf(gitPath, folder, deadline) : null;
@@ -552,21 +558,23 @@ export class ProjectFiles {
         const strip = repo.prefix ? repo.prefix.length + 1 : 0;
         // Filter before truncation so narrow matches in large repositories survive the limit.
         const data = listed.stdout.toString('utf8');
-        const unique = new Set<string>();
         const files: string[] = [];
+        let seen = 0;
+        let last: string | undefined;
         for (let from = 0, end; from < data.length; from = end + 1) {
           end = data.indexOf('\0', from);
           if (end < 0) end = data.length;
           if (from === end) continue;
+          seen++;
           const path = data.slice(from + strip, end);
-          // Check includes and exclusions once per path even across multiple conflict stages.
-          const before = unique.size;
-          unique.add(path);
-          if (unique.size === before || (allows && !allows(path))) continue;
+          // Git lists the conflict stages of a path next to each other. Check includes and exclusions once per path.
+          if (path === last) continue;
+          last = path;
+          if (allows && !allows(path)) continue;
           if (files.length === QUICK_FILES) return { files, cut: true };
           files.push(path);
         }
-        return { files, cut: listed.cut };
+        return { files, cut: listed.cut, ...(!strip && !listed.cut && seen === files.length ? { text: data } : {}) };
       }
     }
     // Outside Git scan directly, skipping hidden and dependency directories without following links.
