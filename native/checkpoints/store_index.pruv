@@ -247,8 +247,13 @@ pub fn sx_records(inout s: SessionDb, session: str, positions: str) -> Sl_Boot !
     let Some(row) = sq_next(inout rows,inout err) else { break; };
     let Some(body) = sq_text_bytes(row,0) else { sq_release(move row); err = 20; break; };
     let checked: ShapeRule = sl_check(s.book,rule,body,inout earlier,inout calm);
-    if !calm || checked.code != 0 { sq_release(move row); calm = false; break; }
-    let copied: bool = sl_put(inout data,inout used,body);
+    if !calm || checked.code >= 2 { sq_release(move row); calm = false; break; }
+    // Earlier requests are not read here, so evidence that cites them is left out. Search does not use evidence.
+    let mut copied: bool = false;
+    if checked.code == 1 {
+      let fixed: ref str = checked.text;
+      copied = sl_put(inout data,inout used,str_bytes(fixed));
+    } else { copied = sl_put(inout data,inout used,body); }
     sq_release(move row);
     if !sl_end(inout ends,used) || !copied { err = 18; break; }
   }
