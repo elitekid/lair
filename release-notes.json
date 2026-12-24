@@ -65,6 +65,11 @@
         "kind": "fixed",
         "ko": "이름에 \\ 가 든 프로젝트 자료가 있으면 macOS·Linux에서 그 백업을 복원할 수 없던 문제를 고쳤습니다.",
         "en": "Fixed backups that could not be restored on macOS and Linux when a project source had a backslash in its name."
+      },
+      {
+        "kind": "fixed",
+        "ko": "답이 아주 긴 대화를 열 때와 연 뒤에 앱이 몇 초씩 멈추던 문제를 줄였습니다.",
+        "en": "Reduced the freezes of several seconds when opening and using conversations with very long replies."
       }
     ]
   },

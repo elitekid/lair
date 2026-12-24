@@ -616,7 +616,8 @@ function keepReplies(db: SessionDb, added: readonly KeptReply[]): void {
     recent.chars += item.text.length;
   }
   const native = storeNative<Native>();
-  while (recent.kept.size && native.slEvict(db, 0, recent.chars, PANES_MAX, TURN_WINDOW)) dropReply(recent, recent.kept.values().next().value!);
+  // The replies just read stay even above the limit. Dropping them would read the same window again for every turn in it.
+  while (recent.kept.size > added.length && native.slEvict(db, 0, recent.chars, PANES_MAX, TURN_WINDOW)) dropReply(recent, recent.kept.values().next().value!);
 }
 
 function dropReply(recent: RecentReplies, item: KeptReply): void {
