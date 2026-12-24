@@ -9,7 +9,6 @@ import type { SteerChain } from './steer-steps';
 import { adoptAnswerOrigin, markOriginAdopted, stampAnswered, withAiAnswerer } from './approval-answer';
 import { sameAnswers, validAnswers } from './approval-shapes';
 import { addCommandAllow } from './command-allows';
-import { insideNoFolderChat } from './no-folder';
 import { setProgress } from './run-end';
 
 type RespondApproval = Extract<AppRequest, { kind: 'respond-approval' }>;
@@ -109,8 +108,7 @@ export function respondApproval(deps: ApprovalRespondDeps, answer: RespondApprov
     if (!deps.approvalConsent()) throw new WireError(wire('wireWork.sessionApproval.noConsent'));
   }
   if (request.decision === 'accept' && !asking && approval.kind !== 'browser-origin' && approval.kind !== 'browser-handoff' && approval.kind !== 'browser-action') {
-    const project = deps.checkedProject(session.projectPath);
-    if (!(session.noFolder === true && insideNoFolderChat(project, approval.cwd))) deps.checkedProject(approval.cwd);
+    deps.checkedProject(session.projectPath);
   }
   const { updated, updatedTurn, updatedApproval } = copyApprovalTurn(session, turn, approval);
   updatedApproval.status = decision;

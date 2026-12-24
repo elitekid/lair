@@ -8,7 +8,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { WireError, wire } from '../shared/i18n/wire';
 import { NO_FOLDER_CHATS_DIR, NO_FOLDER_LEGACY_DIR } from '../shared/no-folder-names';
-import { canonicalPath, folded, inside, registerNeutralFolder, resolved } from './broad-scope';
+import { inside, registerNeutralFolder, resolved } from './broad-scope';
 
 /** Chat ID format safe for direct directory names. Hash other IDs. */
 const FOLDER_NAME = /^[A-Za-z0-9_-]{1,128}$/;
@@ -205,17 +205,4 @@ export function createFolderOf(dataDirectory: string, request: { noFolder?: true
 /** Reject missing projectPath unless noFolder is set. Shared by createFolderOf and AI creation checks before showing the card. */
 export function assertFolderChoice(request: { noFolder?: unknown; projectPath?: unknown }): void {
   if (request.noFolder !== true && request.projectPath === undefined) throw new WireError(wire('wireWork.request.projectPathRequired'), '작업 폴더 경로(projectPath)가 없어. 폴더 없는 대화는 noFolder 를 함께 보내.');
-}
-
-/**
- * Is the approval cwd a real subdirectory of this folderless chat's validated projectPath? Codex sends a subdirectory as cwd for command approvals with workdir.
- * Compare resolved paths. Missing paths and links outside return false, deferring to normal scope checks. Also reject a chat directory replaced by a link.
- */
-export function insideNoFolderChat(chatFolder: string, cwd: unknown): boolean {
-  if (typeof cwd !== 'string') return false;
-  if (cwd === chatFolder) return true;
-  try {
-    const real = canonicalPath(chatFolder);
-    return folded(real) === folded(chatFolder) && inside(real, canonicalPath(cwd));
-  } catch { return false; }
 }

@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import type { Approval, Session, Turn } from '../shared/contracts';
@@ -8,7 +7,6 @@ import { findCommandAllow } from './command-allows';
 import { confirmKind } from './confirm-commands';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
 import { PATH_MAX } from './input-limits';
-import { insideNoFolderChat } from './no-folder';
 import { runFoldersOf } from './output-folder';
 import { hasLinkPiece, withinPath } from './path-compare';
 import { redactProviderKeys } from './provider-accounts';
@@ -74,13 +72,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
   /** Only regular engine runs (onApproval) set fromRun. Delegated app commands skip persistent chat permissions. */
   function requestApproval(session: Session, turn: Turn, request: EngineApproval, fromRun = false): Promise<ApprovalDecision> {
     if (deps.approvalClosed(session, turn, request.signal)) return Promise.resolve('cancel');
-    const project = deps.checkedProject(session.projectPath);
-    // For main runs, skip rechecking a cwd under a prevalidated extra root only while its real path is unchanged. Likewise for subdirectories of a folderless chat's directory.
-    const pinnedCwd = (session.noFolder === true && insideNoFolderChat(project, request.cwd)) || fromRun && typeof request.cwd === 'string' && runFoldersOf(turn.execution)?.some(folder => {
-      if (!withinPath(folder, request.cwd)) return false;
-      try { return realpathSync(folder) === folder; } catch { return false; }
-    });
-    if (!pinnedCwd) deps.checkedProject(request.cwd);
+    deps.checkedProject(session.projectPath);
+    // A command may run in any folder: the card and the allowlist show and match its cwd. Rejecting the cwd here would end the whole run with an unknown result.
     const bounded = (value: unknown, maximum: number): value is string => typeof value === 'string' && value.length <= maximum;
     if (!['command', 'file-change'].includes(request.kind) || !bounded(request.cwd, PATH_MAX)
       || !isAbsolute(request.cwd) || (request.command !== undefined && !bounded(request.command, 65536))

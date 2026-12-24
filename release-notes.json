@@ -64,8 +64,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더와 다른 대화의 파일 링크가 열리고, 첨부 목록과 엔진 터미널 우클릭 메뉴가 열립니다.",
-          "en": "GIF and WebP images over 2 MiB show in replies. Links to files in moved results folders and other chats open, as do preview attachment lists and terminal context menus."
+          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더와 다른 대화의 파일 링크가 열리고, 첨부 목록과 엔진 터미널 우클릭 메뉴가 열립니다. Codex가 작업 폴더 밖에서 명령을 실행해도 요청이 끊기지 않습니다.",
+          "en": "Replies show GIF and WebP over 2 MiB. File links to moved results folders and other chats, attachment lists and terminal context menus open. Codex commands outside the work folder no longer end runs."
         }
       ]
     },
