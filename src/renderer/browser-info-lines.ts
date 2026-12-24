@@ -2,10 +2,10 @@
 // Accept only elements and resolved values, independent of panel state.
 import type { PreviewTab } from '../shared/contracts.js';
 import { engineMarkColor } from './brand.js';
-import { agentWork, sessionInfo } from './browser-agent-bar.js';
+import { agentWork, folderLabel, sessionInfo } from './browser-agent-bar.js';
 import { button } from './browser-buttons.js';
 import { ownersOf, tabName } from './browser-tab-strip.js';
-import { basename, node } from './util.js';
+import { node } from './util.js';
 import { t } from '../shared/i18n/browser.js';
 
 /** Below tabs show assigned chat and working folder or a no-shared-chat message. Prefix remote tabs and hide when no tab exists. pinned marks pinned tabs and relay marks connected computer tabs. */
@@ -15,7 +15,7 @@ export function paintTargetLine(line: HTMLElement, tab: PreviewTab | undefined, 
   const owner = ownersOf(tab)[0];
   const text = state.pinned
     ? t('browser.panel.pinnedLine', { title: owner ? sessionInfo(owner).title : tabName(tab) })
-    : [...(state.relay ? [t('browser.panel.targetRelay')] : []), owner ? sessionInfo(owner).title : t('browser.panel.targetNone'), basename(tab.folder)].join(' · ');
+    : [...(state.relay ? [t('browser.panel.targetRelay')] : []), owner ? sessionInfo(owner).title : t('browser.panel.targetNone'), folderLabel(tab.folder)].join(' · ');
   if (line.textContent !== text) { line.textContent = text; line.title = text; }
 }
 

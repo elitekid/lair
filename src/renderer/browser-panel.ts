@@ -30,7 +30,7 @@ import { createVaultUi, forgetLogin, hasOffer, vaultSource, watchLogins, type Va
 import { paintConsoleList } from './browser-console.js';
 import { addressAiLock, addressSubmitMode } from './browser-address-lock.js';
 import { sortByOrder } from './browser-tab-order.js';
-import { agentWork, forgetAgentRun, opLabelFor, paintAgentBar, sessionInfo, setAgentBarDeps, stopAgentClock, stopAgentClocksIn } from './browser-agent-bar.js';
+import { agentWork, forgetAgentRun, paintAgentBar, sessionInfo, setAgentBarDeps, stopAgentClock, stopAgentClocksIn } from './browser-agent-bar.js';
 import { bumpSuggestGen, candidateBlock, candidateGroups, clearSuggestTimer, historyChanged, loadCandidates, resetCandidates, resetSuggest, setSuggestDeps } from './browser-suggest.js';
 import { wireAddress } from './browser-address.js';
 import { paintNavigation } from './browser-nav-paint.js';
@@ -62,9 +62,10 @@ import { releaseOnPageHide, startChromeReveal } from './browser-chrome-reveal.js
 import { setNews } from './browser-news.js';
 import { composingKey } from './right-panels.js';
 import { sessionPanes, app, attachSlotsOf, drafts, focusPane, focusedPane, paneFolder, paneSession, peekPane, livePane, refreshAllAndWait, scheduleRender, setAttachmentBusy, type Pane } from './state.js';
-import { basename, messageOf, node } from './util.js';
+import { messageOf, node } from './util.js';
 import { inputBlockReason, inputOpen, onInputOpenChange, } from './view-only.js';
 import { targetOfFolder, type Target } from './browser-target.js';
+import { createBrowserSummary } from './browser-summary.js';
 import { aimPane, aimProblem, chooseAim, type Aim } from './browser-aim.js';
 import { t } from '../shared/i18n/browser.js';
 import { t as commonText } from '../shared/i18n/common.js';
@@ -643,61 +644,7 @@ function viewTabById(tabId: string): boolean {
 setMentionTabs(mentionTabsOf);
 setTabViewer(viewTabById);
 
-/** Header summary and list include tabs under agent control, awaiting user action or taken over, along with their conversations. */
-function summaryTabs(): { tab: PreviewTab; sessionId: string; handoff: boolean }[] {
-  const found: { tab: PreviewTab; sessionId: string; handoff: boolean }[] = [];
-  for (const list of tabsByKey.values()) {
-    for (const tab of list) {
-      if (!tab.handoff && !tab.takeover && !tab.agentActive) continue;
-      const sessionId = tab.handoff ? tab.handoff.sessionId : tab.takeover ? tab.takeover.sessionId : tab.ownerSessionId ?? tab.sharedSessionId;
-      if (sessionId) found.push({ tab, sessionId, handoff: Boolean(tab.handoff) });
-    }
-  }
-  return found;
-}
-
-function summaryButton(): HTMLButtonElement | null {
-  const element = document.getElementById('browser-summary') as HTMLButtonElement | null;
-  if (element && !element.dataset.bound) {
-    element.dataset.bound = '1';
-    element.addEventListener('click', event => { event.stopPropagation(); openSummary(element); });
-  }
-  return element;
-}
-
-/** Header pill counts conversations for browser work, user turns and manual control. Hide for all zeros or no browser. Preserve open menus. */
-function paintSummary() {
-  const element = summaryButton();
-  if (!element) return;
-  const list = summaryTabs();
-  const working = new Set<string>();
-  const waiting = new Set<string>();
-  const taken = new Set<string>();
-  for (const { tab } of list) {
-    if (tab.agentActive) { const id = tab.ownerSessionId ?? tab.sharedSessionId ?? tab.handoff?.sessionId; if (id) working.add(id); }
-    if (tab.handoff) waiting.add(tab.handoff.sessionId);
-    if (tab.takeover) taken.add(tab.takeover.sessionId);
-  }
-  const show = browserAvailable() && (working.size > 0 || waiting.size > 0 || taken.size > 0);
-  element.hidden = !show;
-  if (!show) return;
-  // Omit zero categories, showing only user turns if that is the only activity.
-  const text = [...(working.size ? [t('browser.panel.summaryWork', { n: working.size })] : []), ...(waiting.size ? [t('browser.panel.summaryHandoff', { m: waiting.size })] : []), ...(taken.size ? [t('browser.panel.summaryTakeover', { k: taken.size })] : [])].join(' · ');
-  if (element.textContent !== text) element.textContent = text;
-}
-
-function openSummary(anchorButton: HTMLButtonElement) {
-  const list = summaryTabs();
-  if (!list.length) return;
-  const items: MenuItem[] = list.map(item => {
-    const state = item.handoff ? t('browser.panel.stateHandoff') : item.tab.takeover ? t('browser.panel.stateTakeover') : t('browser.panel.summaryAgent');
-    const op = opLabelFor(item.tab, item.sessionId);
-    const label = `${sessionInfo(item.sessionId).title} · ${basename(item.tab.folder)} · ${state}${op ? ` · ${op}` : ''}`;
-    const pane = ownersOf(item.tab).map(id => sessionPanes().find(other => !other.terminal && paneSession(other)?.id === id)).find(found => found);
-    return { label, run: () => observeTab(item.tab, pane) };
-  });
-  openContextMenu([items], anchorButton);
-}
+const paintSummary = createBrowserSummary({ tabs: () => [...tabsByKey.values()].flat(), available: () => browserAvailable(), ownersOf: tab => ownersOf(tab), observe: (tab, pane) => observeTab(tab, pane) });
 
 /** Does the agent currently control any of this conversation's tabs? Used by the pane's bottom progress bar. */
 export function browserUse(sessionId: string | undefined): boolean {

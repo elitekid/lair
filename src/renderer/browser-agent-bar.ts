@@ -6,9 +6,10 @@ import type { ChromeActivity, ChromeBridgeTab } from '../shared/browser-chrome.j
 import { giveBackCountdown } from './browser-give-back.js';
 import { engineIdOf } from './engine-label.js';
 import { engineBrand, engineMarkColor } from './brand.js';
-import { active, sessionPanes, app, paneSession } from './state.js';
-import { messageOf, node } from './util.js';
+import { active, sessionPanes, app, isNoFolderPathShape, paneSession } from './state.js';
+import { basename, messageOf, node } from './util.js';
 import { t } from '../shared/i18n/browser.js';
+import { t as commonText } from '../shared/i18n/common.js';
 
 /** Pass panel queries and actions as late-bound lambdas to read current values. */
 export interface AgentBarDeps {
@@ -80,6 +81,9 @@ export function stopBrowserAgent(sessionId: string, turnId = runningTurn(session
   void window.lair.request({ kind: 'browser-stop', sessionId, turnId })
     .catch((reason: unknown) => toast(t('browser.panel.stopFailed', { reason: messageOf(reason) }), 4000));
 }
+
+/** Folder name for display. The neutral directory of a folderless chat is named after an internal ID, so say there is no folder. */
+export const folderLabel = (folder: string): string => (isNoFolderPathShape(folder) ? commonText('common.noWorkFolder') : basename(folder));
 
 export function sessionInfo(sessionId: string | undefined): { title: string; engine: ReturnType<typeof engineIdOf> } {
   const summary = sessionId ? app.snapshot?.sessions.find(item => item.id === sessionId) : undefined;
