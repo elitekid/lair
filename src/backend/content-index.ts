@@ -247,7 +247,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
       if (generation !== snapshot && ((rewritten.get(session) ?? 0) > snapshot || deps.sessions.get(session.id) !== session)) return 'unknown';
       if (bits.length && at >= end) {
         // A search lists 50 conversations, so common words end in a small first batch.
-        end = at + (at ? 256 : 64);
+        end = at + (end ? 256 : 64);
         const pairs = guarded(() => target.batch(sessions.slice(at, end).map(item => item.id), bits));
         if (!pairs) return 'unknown';
         group(pairs);
