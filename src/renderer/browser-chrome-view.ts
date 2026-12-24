@@ -81,8 +81,11 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
   turn.append(task, give);
   el.append(turn, band, body, keys);
   const dialogKeyOf = (tab: ChromeBridgeTab): string => `${tab.id}:${tab.dialog?.seq ?? ''}`;
+  let dialogOpen = false;
   const paintDialog = (tab: ChromeBridgeTab | undefined, locked: boolean, held: boolean): void => {
     const dialog = tab?.dialog;
+    dialogOpen = Boolean(dialog);
+    if (dialogOpen && stalledBand) setBand('', false);
     popup.set(tab && dialog ? {
       key: dialogKeyOf(tab), dialog, url: tab.url, held, locked,
       answer: (accept, text) => {
@@ -369,6 +372,8 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
       setBand('', false);
       return;
     }
+    // A page waiting for an answer sends no frames.
+    if (dialogOpen) return;
     // Outside minimized windows and hidden tabs, the extension reports unknown (e.g. blank tabs or the first Windows command-line tab). Do not report occlusion then.
     setBand(t(stalled.reason === 'unknown' ? 'browser.chrome.noFrames' : 'browser.chrome.stalled'), true);
   });
