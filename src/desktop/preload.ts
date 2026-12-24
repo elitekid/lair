@@ -1186,6 +1186,8 @@ const longTasks = new PerformanceObserver(list => {
   }
 });
 longTasks.observe({ type: 'longtask', buffered: true });
+// rendererReady releases it earlier; this also covers a first screen that never becomes ready.
+setTimeout(() => longTasks.disconnect(), STARTUP_WATCH_MS * 2);
 
 // Pick project material files locally and return only paths. The renderer accesses this narrowly outside LairBridge.
 const chooseSourceFiles = (): Promise<string[] | null> => invoke('lair:choose-source-files');

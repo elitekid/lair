@@ -318,7 +318,7 @@
       "step": "disk-export-main",
       "disk": {
         "exists": true,
-        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
+        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 context 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
       }
     },
     {
@@ -340,7 +340,7 @@
       "step": "disk-export-blank",
       "disk": {
         "exists": true,
-        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
+        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 context 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
       }
     },
     {
@@ -363,7 +363,7 @@
       "step": "disk-export-existing-unchanged",
       "disk": {
         "exists": true,
-        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
+        "text": "# 내보낼 대화: 1/2 \"초안\"\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 3개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 context 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n\n---\n\n## 요청 1 · <time> · Codex\n\n첫 요청: 보고서를 만들어 줘\n```js\nconsole.log(1)\n```\n\n첨부:\n- 자료.txt (`<root>/work/attached/자료.txt`)\n\n실행 중 추가 지시:\n- <time> · 표도 넣어 줘\n\n### 답 · 완료 · <time>\n\n완료했어.\n결과는 `<root>/work/out/report.md` 에 있어.\n\n작업 결과 보고:\n- 확인한 것: 표를 넣었다\n- 확인하지 못한 것: 다른 운영체제\n- 남은 일: 검토\n\n결과 파일:\n- `<root>/work/out/report.md` · 바꾼 파일\n- `<root>/work/out/notes.md`\n\n위임:\n- Claude sonnet · 조사 · 실패: 하위 조사\n- Claude sonnet · 실제 확인 · 완료: 실제 확인\n- Codex gpt-6-astra · 생성 · 완료: 글 만들기\n\n사용량: 입력 12,345 · 출력 678 토큰\n\n---\n\n## 요청 2 · <time> · Codex\n\n둘째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: API 키 sk-ant-api03-ABCDEFGHIJKLMNOP1234 가 거절됐어. 담당자 user@example.com 확인: /Users/someone/work 에서 실패\n\n---\n\n## 요청 3 · <time> · Codex\n\n셋째 요청\n\n### 답 · 실패 · <time>\n\n> 실패 이유: 분류 없는 실패\n"
       }
     },
     {
@@ -575,7 +575,7 @@
       "step": "disk-remote-export-blank",
       "disk": {
         "exists": true,
-        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 문맥 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
+        "text": "# 제목 없음\n\n- 작업 폴더: `<root>/work/proj`\n- 대화 시작 <time> · 마지막 변경 <time> · 요청 0개\n- 내보낸 시각: <time> · Lair\n- 담은 것: 요청과 답, 첨부 이름과 경로, 실행 중 추가 지시, 승인과 질문, 작업 결과 보고, 바꾼 파일과 결과 파일 경로, 위임 지시, 엔진 인계와 context 압축 표시, 사용량\n- 담지 않은 것: 첨부·결과 파일의 내용, 진행 기록(도구 출력), 위임 결과 전문, 인계 글과 압축 요약 전문\n"
       }
     },
     {
