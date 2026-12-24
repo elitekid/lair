@@ -54,8 +54,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "페이지가 연 새 창이 앞에 보이고 닫으면 원래 탭으로 돌아옵니다. 입력창과 연결한 브라우저의 알림창에도 브라우저 패널에서 답할 수 있습니다.",
-          "en": "Windows opened by a page now come to the front, and closing one returns you to the original tab. Answer text prompts and connected-browser dialogs in the browser panel."
+          "ko": "페이지의 알림창·확인창·입력창이 페이지 위 팝업으로 뜹니다. 본인 확인·결제처럼 사이트가 작은 창으로 여는 화면은 작은 창으로 열리고, 닫으면 원래 페이지로 돌아옵니다.",
+          "en": "Page alerts, confirmations and prompts now pop up over the page. Sign-in or payment pages that a site opens as a small window get one, and closing it returns you to the original page."
         },
         {
           "kind": "fixed",
