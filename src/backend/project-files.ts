@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { link, lstat, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises';
-import { textDecodeNative, textPatternNative, textFindNative, directoryNative, previewPathsNative, rankAdd, rankBegin, rankEnd, projectExistingNative, writeIoError, projectRequestNative, type ProjectReply } from './checkpoint-native.js';
+import { textDecodeNative, textPatternNative, textFindNative, directoryNative, previewPathsNative, quickInputNative, quickPathsNative, type QuickPaths, projectExistingNative, writeIoError, projectRequestNative, type ProjectReply } from './checkpoint-native.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { ProjectFileEntry, ProjectFilesAction, ProjectFilesResult, ProjectReplacePreviewFile, ProjectReplaceTarget, ProjectScript, ProjectScripts, ProjectSearchHit } from '../shared/contracts.js';
 import { wire, WireError, wireKo, wireOf, type WireText } from '../shared/i18n/wire.js';
@@ -11,7 +11,7 @@ import { blockedPathIn, childSkip, isBroadRoot, isNeutralFolder } from './broad-
 import { withEngineFolders } from './engine-path.js';
 import { findGit, GIT_LONG_PATHS } from './git-changes.js';
 import { withinPath } from './path-compare.js';
-import { pathMatcher, searchTokens } from '../logic/search-match.js';
+import { searchTokens } from '../logic/search-match.js';
 import { REPLACE_FILES, REPLACE_MATCHES, REPLACE_MATCH_TEXT } from './replace-limits.js';
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
@@ -236,16 +236,8 @@ async function repoOf(gitPath: string, folder: string, deadline?: number): Promi
   return { top, prefix };
 }
 
-// Isolate the fill loop to avoid optimizing and deoptimizing just that loop inside the caller.
-function scoreQuick(score: (path: string) => number, paths: readonly string[]): void {
-  for (let i = 0; i < paths.length; i++) {
-    const value = score(paths[i]);
-    if (value >= 0) rankAdd(i, value, paths[i].length);
-  }
-}
-
 export class ProjectFiles {
-  private readonly quick = new Map<string, { files: string[]; at: number; cut: boolean }>();
+  private readonly quick = new Map<string, { files: string[]; at: number; cut: boolean; paths?: QuickPaths }>();
   /** Perl-compatible regex support (-P) per Git executable path. */
   private readonly perl = new Map<string, boolean>();
   /** Deadline for temporarily disabling list reuse after trash approval for a folder. */
@@ -530,19 +522,16 @@ export class ProjectFiles {
   }
 
   /** With folders enabled, score parent folders the same way and include them with types in entries. files still contains only files. */
-  private quickResults(listing: { files: string[]; cut: boolean }, query: string, folders = false): ProjectFilesResult {
-    const tokens = searchTokens(query);
-    let paths = listing.files;
-    if (folders) {
-      const dirs = new Set<string>();
-      for (const path of listing.files) for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) dirs.add(path.slice(0, at));
-      paths = [...paths, ...dirs];
+  private quickResults(listing: { files: string[]; cut: boolean; paths?: QuickPaths }, query: string, folders = false): ProjectFilesResult {
+    const { files } = listing;
+    listing.paths ??= quickInputNative(files);
+    const pairs = quickPathsNative(listing.paths, searchTokens(query), QUICK_RESULTS, folders);
+    const top: { path: string; kind: 'file' | 'dir' }[] = [];
+    for (let i = 0; i < pairs.length; i += 2) {
+      const path = files[pairs[i]];
+      const length = pairs[i + 1];
+      top.push(length ? { path: path.slice(0, length), kind: 'dir' } : { path, kind: 'file' });
     }
-    // Collect only matching path indices and scores. Avoid allocating objects for paths outside the results.
-    rankBegin(QUICK_RESULTS, false);
-    scoreQuick(pathMatcher(tokens), paths);
-    const { order } = rankEnd(i => paths[i]);
-    const top = order.map(i => ({ path: paths[i], kind: i < listing.files.length ? 'file' as const : 'dir' as const }));
     return { files: top.filter(item => item.kind === 'file').map(item => item.path), ...(folders ? { entries: top.map(item => ({ name: item.path.slice(item.path.lastIndexOf('/') + 1), path: item.path, kind: item.kind })) } : {}),
       total: listing.files.length, cut: listing.cut };
   }

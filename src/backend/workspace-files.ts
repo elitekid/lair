@@ -58,7 +58,7 @@ export async function listWorkspace(root: string, query: string): Promise<Worksp
 /** Reuse indexed search strings for matching and rank paths in one pass. */
 function pickCandidates<T extends ScannedFile & { searchPath?: string; searchName?: string }>(files: T[], terms: string[]) {
   if (!terms.length) return { candidates: files, cut: undefined };
-  rankBegin(MAX_MATCHES, true);
+  rankBegin(MAX_MATCHES);
   addPicked(files, terms);
   const { order, matched } = rankEnd(i => files[i].relative);
   return { candidates: order.map(i => files[i]), cut: matched > MAX_MATCHES ? 'matches' as const : undefined };
@@ -81,7 +81,7 @@ function addRecent(items: ReadonlyArray<{ modifiedMs: number }>): void {
 
 /** Indices of the top RECENT_FILES by descending modification time, breaking ties by path name. */
 function rankRecent(files: ReadonlyArray<{ relative: string; modifiedMs: number }>): number[] {
-  rankBegin(RECENT_FILES, true);
+  rankBegin(RECENT_FILES);
   addRecent(files);
   return rankEnd(i => files[i].relative).order;
 }

@@ -115,12 +115,6 @@ export function pathMatchScore(tokens: readonly string[], path: string): number 
   return pathScore(tokens, tokens.map(simpleToken), path);
 }
 
-/** Score many paths for one query without repeating per-word character checks for each path. Scores match pathMatchScore. */
-export function pathMatcher(tokens: readonly string[]): (path: string) => number {
-  const simple = tokens.map(simpleToken);
-  return path => pathScore(tokens, simple, path);
-}
-
 function pathScore(tokens: readonly string[], simple: readonly boolean[], path: string): number {
   if (!tokens.length) return 0;
   const lower = normalized(path);

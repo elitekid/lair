@@ -1,0 +1,384 @@
+// Compound finals leave their first consonant behind.
+fn qk_rest(j: i64) -> i64 {
+  if j == 3 { return 1; }
+  if j == 5 || j == 6 { return 4; }
+  if j >= 9 && j <= 15 { return 8; }
+  if j == 18 { return 17; }
+  return 0;
+}
+
+fn qk_cho(c: i64) -> i64 {
+  if c >= 44032 && c <= 55203 { return (c-44032)/588; }
+  return -1;
+}
+
+// Map a final to the initial that moves to the next syllable.
+fn qk_moved(j: i64) -> i64 {
+  if j == 1 || j == 9 { return 0; }
+  if j == 2 { return 1; }
+  if j == 4 { return 2; }
+  if j == 7 { return 3; }
+  if j == 8 { return 5; }
+  if j == 10 || j == 16 { return 6; }
+  if j == 11 || j == 17 { return 7; }
+  if j == 3 || j == 12 || j == 18 || j == 19 { return 9; }
+  if j == 5 { return 12; }
+  if j == 6 || j == 15 { return 18; }
+  if j == 13 || j == 14 { return j+3; }
+  if j >= 20 && j <= 22 { return j-10; }
+  if j >= 23 && j <= 27 { return j-9; }
+  return -1;
+}
+
+// Compatibility initials share a bit with every syllable they can match.
+fn qk_initial(c: i64) -> i64 {
+  if c < 12593 || c > 12622 { return -1; }
+  if c <= 12594 { return c-12593; }
+  if c == 12596 { return 2; }
+  if c >= 12599 && c <= 12601 { return c-12596; }
+  if c >= 12609 && c <= 12611 { return c-12603; }
+  if c >= 12613 { return c-12604; }
+  return -1;
+}
+
+fn qk_bit(c: i64) -> i64 requires 0 <= c && c <= 65535 {
+  if c >= 97 && c <= 122 { return wrapping_shl(1,c-97); }
+  if c >= 48 && c <= 57 { return wrapping_shl(1,c-22); }
+  // Every final change (including a split) preserves the initial.
+  if c >= 44032 && c <= 55203 { return wrapping_shl(1,36+(c-44032)/588); }
+  let cho: i64 = qk_initial(c);
+  if cho >= 0 && cho < 19 { return wrapping_shl(1,36+cho); }
+  return wrapping_shl(1,55+c%9);
+}
+
+// Folder keys encode surrogate units individually and injectively.
+// For collation decode pairs and replace lone surrogates as in the UTF-8 bridge.
+fn qk_text(s: [u16], key: bool) -> String ! alloc {
+  let mut out: String = string_with_capacity(len(s));
+  let mut i: i64 = 0;
+  while i < len(s) invariant 0 <= i && i <= len(s) decreases len(s)-i {
+    let mut c: i64 = s[i];
+    i = i+1;
+    if c >= 55296 && c <= 57343 {
+      if key { c = c+65536; }
+      else if c < 56320 && i < len(s) && s[i] >= 56320 && s[i] <= 57343 {
+        c = 65536+(c-55296)*1024+s[i]-56320;
+        i = i+1;
+      } else { c = 65533; }
+    }
+    if len(out) <= MAX_LEN-4 { out = string_push_char(move out,c); }
+  }
+  return move out;
+}
+
+// Lone surrogates break both NFC and casing context. Append them unchanged.
+fn qk_unicode(s: [u16], casing: str, inout folded: [u16], mask: i64) -> i64 ! alloc {
+  let mut bits: i64 = mask;
+  let mut start: i64 = 0;
+  for i in 0..len(s)+1 invariant 0 <= start && start <= i {
+    if i < len(s) {
+      let u: i64 = s[i];
+      if u < 55296 || u > 57343 { continue; }
+      if u < 56320 && i+1 < len(s) && s[i+1] >= 56320 && s[i+1] <= 57343 { continue; }
+      if u >= 56320 && i > 0 && s[i-1] >= 55296 && s[i-1] < 56320 { continue; }
+    }
+    if i > start {
+      let text: String = qk_text(subview(s,start,i),false);
+      let nfc: String = text_nfc(text);
+      let low: [u16] = tf_lower(casing,nfc);
+      for k in 0..len(low) {
+        arr_push(inout folded,low[k]);
+        bits = bits | qk_bit(low[k]);
+      }
+    }
+    if i < len(s) {
+      arr_push(inout folded,s[i]);
+      bits = bits | qk_bit(s[i]);
+    }
+    start = i+1;
+  }
+  return bits;
+}
+
+// Six little-endian u32 fields followed by a 64-bit mask. The low bit
+// of the packed file index marks directories. Offsets count UTF-16 units.
+const QK_ROW: i64 = 32;
+fn qk_row(inout table: [u8], a: i64, size: i64, start: i64, end: i64, name: i64, id: i64, mask: i64) -> () ! alloc {
+  let r: i64 = len(table);
+  arr_push(inout table,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+  arr_push(inout table,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+  store_le(inout table,r,a,4);
+  store_le(inout table,r+4,size,4);
+  store_le(inout table,r+8,start,4);
+  store_le(inout table,r+12,end,4);
+  store_le(inout table,r+16,name,4);
+  store_le(inout table,r+20,id,4);
+  store_le(inout table,r+24,mask,8);
+}
+
+pub struct QuickFold { folded: [u16], table: [u8] }
+pub fn quick_fold(paths: [u16], folders: bool, casing: str) -> QuickFold ! alloc {
+  let turkic: bool = tf_cased(casing) && !casing.starts_with("lt");
+  let mut folded: [u16] = alloc(0,0);
+  let mut table: [u8] = alloc(0,0);
+  let mut dirs: [u8] = alloc(0,0);
+  arr_reserve(inout folded,len(paths));
+  arr_reserve(inout table,len(paths));
+  // ASCII case and mask bits by code unit.
+  let mut low: [u16] = alloc(128,0);
+  let mut bits: [i64] = alloc(128,0);
+  for c in 0..128 invariant len(low) == 128 && len(bits) == 128 {
+    let u: i64 = if c == 73 && turkic { 305 } else if c >= 65 && c <= 90 { c+32 } else { c };
+    low[c] = u;
+    bits[c] = qk_bit(u);
+  }
+  let mut seen: HashSet<String> = set_new::<String>();
+  let mut prev: i64 = 0;
+  let mut a: i64 = 0;
+  let mut part: i64 = 0;
+  let mut start: i64 = 0;
+  let mut name: i64 = 0;
+  let mut mask: i64 = 0;
+  let mut before: i64 = 0;
+  let mut plain: bool = true;
+  let mut shared: bool = false;
+  let mut file: i64 = 0;
+  for i in 0..len(paths)
+    invariant 0 <= prev && prev <= a && a <= part && part <= i
+    invariant len(seen) <= i && 0 <= file && file <= i
+    invariant len(low) == 128 && len(bits) == 128
+  {
+    let c: i64 = paths[i];
+    if shared && paths[prev+(i-a)] != c { shared = false; }
+    if c != 0 && c != 47 {
+      if !plain { continue; }
+      if c < 128 {
+        arr_push(inout folded,low[c]);
+        mask = mask | bits[c];
+      } else if (c >= 44032 && c <= 55203) || (c >= 13312 && c <= 40959)
+          || (c >= 12353 && c <= 12438) || (c >= 12449 && c <= 12543) {
+        arr_push(inout folded,c);
+        mask = mask | qk_bit(c);
+      } else {
+        // Combining dakuten, decomposed Hangul, compatibility ideographs and the rest: fold the whole part at its end.
+        plain = false;
+      }
+      continue;
+    }
+    if !plain {
+      if name >= 0 && name <= len(folded) { folded = truncate(folded,name); }
+      mask = qk_unicode(subview(paths,part,i),casing,inout folded,before);
+    }
+    plain = true;
+    part = i+1;
+    if c == 47 {
+      if folders && !shared && i > a {
+        let key: String = qk_text(subview(paths,a,i),true);
+        let added: bool = set_insert::<String>(inout seen,move key);
+        if added { qk_row(inout dirs,a,i-a,start,len(folded),name,file*2+1,mask); }
+      }
+      arr_push(inout folded,47);
+      mask = mask | qk_bit(47);
+      before = mask;
+      name = len(folded);
+    } else {
+      qk_row(inout table,a,i-a,start,len(folded),name,file*2,mask);
+      prev = a;
+      a = i+1;
+      file = file+1;
+      shared = folders;
+      start = len(folded);
+      name = start;
+      mask = 0;
+      before = 0;
+    }
+  }
+  if len(dirs) <= MAX_LEN-len(table) { arr_append(inout table,dirs,0,len(dirs)); }
+  return QuickFold { folded: move folded, table: move table };
+}
+
+fn qk_same(s: [u16], i: i64, mine: i64, last: bool) -> bool requires 0 <= i && i < len(s) {
+  let c: i64 = s[i];
+  if c == mine { return true; }
+  if c < 44032 || c > 55203 { return false; }
+  if mine >= 12593 && mine <= 12622 { return qk_initial(mine) == qk_cho(c); }
+  if !last || mine < 44032 || mine > 55203 || (mine-44032)/28 != (c-44032)/28 { return false; }
+  let j: i64 = (mine-44032)%28;
+  let have: i64 = (c-44032)%28;
+  if j == 0 || qk_rest(have) == j { return true; }
+  return have == qk_rest(j) && i+1 < len(s) && qk_cho(s[i+1]) == qk_moved(j);
+}
+
+fn qk_position(s: [u16], name: i64, word: [u16], simple: bool) -> i64
+  requires 0 <= name && name <= len(s) && len(word) > 0 {
+  if simple {
+    let first: i64 = word[0];
+    for p in name..len(s)-len(word)+1 {
+      if s[p] != first { continue; }
+      let mut ok: bool = true;
+      for k in 1..len(word) {
+        if s[p+k] != word[k] { ok = false; break; }
+      }
+      if ok { return p-name; }
+    }
+  } else {
+    for p in name..len(s)-len(word)+1 {
+      let mut ok: bool = true;
+      for k in 0..len(word) {
+        if !qk_same(s,p+k,word[k],k+1 == len(word)) { ok = false; break; }
+      }
+      if ok { return p-name; }
+    }
+  }
+  return -1;
+}
+
+fn qk_score(s: [u16], name: i64, tokens: [u16], words: [i64]) -> f64
+  requires 0 <= name && name <= len(s) {
+  let penalty: f64 = f64(len(s))*0.01;
+  let mut total: f64 = 0.0;
+  for t in 0..len(words)/3 {
+    let a: i64 = words[t*3];
+    let b: i64 = words[t*3+1];
+    if a < 0 || b <= a || b > len(tokens) || b-a > len(s) { return -1.0; }
+    let word: ref [u16] = subview(tokens,a,b);
+    let simple: bool = words[t*3+2] == 1;
+    let pos: i64 = qk_position(s,name,word,simple);
+    if pos >= 0 && pos <= len(s) {
+      let bonus: f64 = if pos == 0 { 100.0 } else { 0.0 };
+      total = total+(f64(1000-pos*2)-penalty+bonus);
+      continue;
+    }
+    let mut at: i64 = 0;
+    let mut run: i64 = 0;
+    let mut score: f64 = 0.0;
+    for k in 0..len(word) invariant 0 <= at && at <= len(s) && 0 <= run && run <= k {
+      let mut found: i64 = at;
+      if simple {
+        while found < len(s) invariant at <= found && found <= len(s) decreases len(s)-found {
+          if s[found] == word[k] { break; }
+          found = found+1;
+        }
+      } else {
+        while found < len(s) invariant at <= found && found <= len(s) decreases len(s)-found {
+          if qk_same(s,found,word[k],k+1 == len(word)) { break; }
+          found = found+1;
+        }
+      }
+      if found >= len(s) { return -1.0; }
+      if found == at { run = run+1; } else { run = 0; }
+      score = score+f64(10+run*5-minimum(found-at,10));
+      at = found+1;
+    }
+    total = total+(score-penalty);
+  }
+  return total;
+}
+
+// Equal lengths only. Avoid constructing strings for printable ASCII ties.
+fn qk_order(locale: str, fast: bool, a: [u16], b: [u16]) -> i64 ! alloc {
+  if fast && len(a) == len(b) {
+    let mut tie: i64 = 0;
+    let mut plain: bool = true;
+    for i in 0..len(a) {
+      let p: i64 = a[i];
+      let q: i64 = b[i];
+      if p == q && p < 128 { continue; }
+      let x: i64 = ascii_weight(p);
+      let y: i64 = ascii_weight(q);
+      if x == 0 || y == 0 { plain = false; break; }
+      if x != y { return if x < y { -1 } else { 1 }; }
+      if tie == 0 { tie = if p > q { -1 } else { 1 }; }
+    }
+    if plain { return tie; }
+  }
+  let left: String = qk_text(a,false);
+  let right: String = qk_text(b,false);
+  return path_order(locale,left,right,false,false);
+}
+
+fn qk_before(locale: str, fast: bool, paths: [u16], table: [u8], r: i64, score: f64, size: i64,
+    other: i64, value: f64) -> bool ! alloc {
+  if score != value { return score > value; }
+  if r < 0 || r > len(table)-QK_ROW || other < 0 || other > len(table)-QK_ROW { return false; }
+  let n: i64 = load_le(table,other+4,4);
+  if size != n { return size < n; }
+  let a: i64 = load_le(table,r,4);
+  let b: i64 = load_le(table,other,4);
+  if a+n > len(paths) || b+n > len(paths) { return false; }
+  return qk_order(locale,fast,subview(paths,a,a+n),subview(paths,b,b+n)) < 0;
+}
+
+pub fn quick_paths(paths: [u16], folded: [u16], table: [u8], tokens: [u16], limit: i64, locale: str) -> Vec<f64> ! alloc {
+  let mut out: Vec<f64> = vec_new::<f64>();
+  if limit <= 0 || limit > 10000 { return move out; }
+  let fast: bool = ascii_locale(locale);
+  let mut words: [i64] = alloc(0,0);
+  let mut need: i64 = 0;
+  let mut start: i64 = 0;
+  let mut simple: i64 = 1;
+  for i in 0..len(tokens)+1 invariant 0 <= start && start <= i {
+    if i == len(tokens) || tokens[i] == 32 {
+      if start < i { arr_push(inout words,start,i,simple); }
+      start = i+1;
+      simple = 1;
+    } else {
+      let c: i64 = tokens[i];
+      need = need | qk_bit(c);
+      if qk_initial(c) >= 0 || ((i+1 == len(tokens) || tokens[i+1] == 32) && qk_cho(c) >= 0) { simple = 0; }
+    }
+  }
+  let mut rows: [i64] = alloc(limit,0);
+  let mut scores: [f64] = alloc(limit,0.0);
+  let mut used: i64 = 0;
+  let mut cutoff: i64 = 0;
+  for i in 0..len(table)/QK_ROW
+    invariant 0 <= used && used <= limit && len(rows) == limit && len(scores) == limit
+  {
+    let r: i64 = i*QK_ROW;
+    let size: i64 = load_le(table,r+4,4);
+    let mut score: f64 = 0.0;
+    if len(tokens) == 0 {
+      if used == limit && size > cutoff { continue; }
+    } else {
+      if (load_le(table,r+24,8) & need) != need { continue; }
+      let a: i64 = load_le(table,r+8,4);
+      let b: i64 = load_le(table,r+12,4);
+      let name: i64 = load_le(table,r+16,4);
+      if a > name || name > b || b > len(folded) { continue; }
+      score = qk_score(subview(folded,a,b),name-a,tokens,words);
+      if score < 0.0 { continue; }
+    }
+    if used == limit && !qk_before(locale,fast,paths,table,r,score,size,rows[limit-1],scores[limit-1]) { continue; }
+    let mut low: i64 = 0;
+    let mut high: i64 = used;
+    while low < high invariant 0 <= low && low <= high && high <= used decreases high-low {
+      let mid: i64 = (low+high)/2;
+      if qk_before(locale,fast,paths,table,r,score,size,rows[mid],scores[mid]) { high = mid; }
+      else { low = mid+1; }
+    }
+    if used < limit { used = used+1; }
+    if low >= used { continue; }
+    copy_within(inout rows,low+1,low,used-1-low);
+    let mut j: i64 = used-1;
+    while j > low invariant low <= j && j < used && len(scores) == limit decreases j-low {
+      scores[j] = scores[j-1];
+      j = j-1;
+    }
+    scores[low] = score;
+    rows[low] = r;
+    if used == limit && len(tokens) == 0 {
+      let last: i64 = rows[limit-1];
+      if last >= 0 && last <= len(table)-QK_ROW { cutoff = load_le(table,last+4,4); }
+    }
+  }
+  for k in 0..used invariant len(out) <= 2*k {
+    let r: i64 = rows[k];
+    if r < 0 || r > len(table)-QK_ROW { continue; }
+    let id: i64 = load_le(table,r+20,4);
+    let prefix: i64 = if id%2 == 1 { load_le(table,r+4,4) } else { 0 };
+    out = vec_push::<f64>(move out,f64(id/2));
+    out = vec_push::<f64>(move out,f64(prefix));
+  }
+  return move out;
+}

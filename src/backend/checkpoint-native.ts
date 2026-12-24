@@ -187,7 +187,7 @@ let loaded: Native | undefined;
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'moveTarget',
   'openStore', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
-  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'rankPaths', 'read', 'relocatePaths',
+  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotValid', 'snapshotWrite', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
@@ -246,7 +246,9 @@ interface Native {
   directoryList(flag: Stop, ask: { path: string; locale: string; workspace: boolean; broad: boolean; limit: number; readMs: number; statMs: number; batch: number }): Promise<{
     code: number; os: number; errorName: string; limited: number; dropped: number; names: Buffer; values: Float64Array;
   }>;
-  rankPaths(paths: Uint8Array, scores: Uint8Array, limit: number, filterOnly: boolean, workspace: boolean, locale: string): Float64Array;
+  quickFold(paths: Uint16Array, folders: boolean, casing: string): QuickFold;
+  quickPaths(paths: Uint16Array, folded: Uint16Array, table: Uint8Array, tokens: Uint16Array, limit: number, locale: string): Float64Array;
+  rankPaths(paths: Uint8Array, scores: Uint8Array, limit: number, filterOnly: boolean, locale: string): Float64Array;
   previewPaths(paths: Uint8Array, locale: string): Float64Array;
 }
 
@@ -271,6 +273,20 @@ export async function directoryNative(path: string, broad: boolean, readMs: numb
   return { names, values: result.values, dropped: result.dropped, limited };
 }
 
+type QuickFold = { folded: Uint16Array; table: Buffer };
+export type QuickPaths = { paths: Uint16Array; files?: QuickFold; folders?: QuickFold };
+
+export function quickInputNative(files: string[]): QuickPaths {
+  return { paths: utf16(files.length ? files.join('\0') + '\0' : '') };
+}
+
+export function quickPathsNative(input: QuickPaths, tokens: string[], limit: number, folders: boolean): Float64Array {
+  const api = checkpoints();
+  const key = folders ? 'folders' : 'files';
+  const { folded, table } = input[key] ??= api.quickFold(input.paths, folders, defaultLocale);
+  return api.quickPaths(input.paths, folded, table, utf16(tokens.join(' ')), limit, sortLocale);
+}
+
 // Reuse RANK_CHUNK slots (about 80 KB) for scores, lengths and caller IDs regardless of list size.
 // When full, retain candidates through the cutoff ties. Discarded items rank below at least limit candidates by score and length.
 // Subsequently skip items below the cutoff but retain ties.
@@ -280,19 +296,17 @@ let rankIds = new Uint32Array(RANK_CHUNK);
 let rankUsed = 0;
 let rankMatched = 0;
 let rankLimit = 0;
-let rankWorkspace = false;
 let cutScore = -Infinity;
 let cutLength = Infinity;
 
 /**
  * Begin ranking via rank.pruv. Feed matches with rankAdd and get the top limit IDs with rankEnd by descending score, ascending length and path name.
- * Call synchronously within one tick. In workspace mode break final ties by UTF-16 code unit.
+ * Call synchronously within one tick. Break final ties by UTF-16 code unit.
  */
-export function rankBegin(limit: number, workspace: boolean): void {
+export function rankBegin(limit: number): void {
   rankUsed = 0;
   rankMatched = 0;
   rankLimit = limit;
-  rankWorkspace = workspace;
   cutScore = -Infinity;
   cutLength = Infinity;
 }
@@ -309,7 +323,7 @@ export function rankAdd(id: number, score: number, length: number): void {
 // Retained IDs including cutoff ties stay in input order for forward compaction. The worst retained score and length set the new cutoff.
 // Double capacity if ties retain more than half the slots.
 function rankKeep(): void {
-  const keep = checkpoints().rankPaths(NO_PATHS, new Uint8Array(rankScores.buffer, 0, rankUsed * 16), rankLimit, true, rankWorkspace, sortLocale);
+  const keep = checkpoints().rankPaths(NO_PATHS, new Uint8Array(rankScores.buffer, 0, rankUsed * 16), rankLimit, true, sortLocale);
   let score = Infinity;
   let length = -Infinity;
   for (let k = 0; k < keep.length; k++) {
@@ -336,18 +350,18 @@ function rankKeep(): void {
 /** Return top rankAdd IDs and total matches submitted. Release extra capacity allocated for ties afterward. */
 export function rankEnd(path: (id: number) => string): { order: number[]; matched: number } {
   const ids = rankIds;
-  const order = rankNative(rankScores, rankUsed, i => path(ids[i]), rankLimit, rankWorkspace).map(i => ids[i]);
+  const order = rankNative(rankScores, rankUsed, i => path(ids[i]), rankLimit).map(i => ids[i]);
   if (rankIds.length > RANK_CHUNK) { rankScores = new Float64Array(RANK_CHUNK * 2); rankIds = new Uint32Array(RANK_CHUNK); }
   return { order, matched: rankMatched };
 }
 
 // scores holds [score, length] per item. Use only the first count entries and omit paths outside the result.
-function rankNative(scores: Float64Array, count: number, path: (i: number) => string, limit: number, workspace: boolean): number[] {
+function rankNative(scores: Float64Array, count: number, path: (i: number) => string, limit: number): number[] {
   if (!count) return [];
   const api = checkpoints();
   const packed = new Uint8Array(scores.buffer, 0, count * 16);
   // Candidate IDs including cutoff ties remain in input order, allowing forward score compaction in the same buffer.
-  const selected = count > limit * 4 ? api.rankPaths(NO_PATHS, packed, limit, true, workspace, sortLocale) : undefined;
+  const selected = count > limit * 4 ? api.rankPaths(NO_PATHS, packed, limit, true, sortLocale) : undefined;
   const n = selected?.length ?? count;
   let order: Float64Array;
   try {
@@ -358,7 +372,7 @@ function rankNative(scores: Float64Array, count: number, path: (i: number) => st
       scores[i * 2] = scores[at * 2];
       scores[i * 2 + 1] = scores[at * 2 + 1];
     }
-    order = api.rankPaths(bundle.subarray(0, size), packed.subarray(0, n * 16), limit, false, workspace, sortLocale);
+    order = api.rankPaths(bundle.subarray(0, size), packed.subarray(0, n * 16), limit, false, sortLocale);
   } finally { releaseBundle(); }
   return Array.from(order, i => selected?.[i] ?? i);
 }

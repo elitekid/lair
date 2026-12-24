@@ -6,10 +6,14 @@ fn primary_order(scores: [u8], i: i64, j: i64) -> i64 {
   if i < 0 || j < 0 || i >= len(scores)/16 || j >= len(scores)/16 { return 0; }
   let left: f64 = f64_from_bits(load_le::<u64>(scores,i*16,8));
   let right: f64 = f64_from_bits(load_le::<u64>(scores,j*16,8));
-  if left > right { return -1; }
-  if left < right { return 1; }
   let x: f64 = f64_from_bits(load_le::<u64>(scores,i*16+8,8));
   let y: f64 = f64_from_bits(load_le::<u64>(scores,j*16+8,8));
+  return rank_primary(left,right,x,y);
+}
+
+fn rank_primary(left: f64, right: f64, x: f64, y: f64) -> i64 {
+  if left > right { return -1; }
+  if left < right { return 1; }
   if x < y { return -1; }
   if x > y { return 1; }
   return 0;
@@ -97,7 +101,7 @@ fn ascii_locale(locale: str) -> bool {
   return (c0 == 101 && c1 == 110) || (c0 == 107 && c1 == 111);
 }
 
-fn ranked_before(locale: str, fast: bool, paths: str, offsets: [i64], scores: [u8], i: i64, j: i64, workspace: bool) -> bool {
+fn ranked_before(locale: str, fast: bool, paths: str, offsets: [i64], scores: [u8], i: i64, j: i64) -> bool {
   let primary: i64 = primary_order(scores,i,j);
   if primary != 0 { return primary < 0; }
   if i < 0 || j < 0 || i >= len(offsets)-1 || j >= len(offsets)-1 { return false; }
@@ -105,11 +109,16 @@ fn ranked_before(locale: str, fast: bool, paths: str, offsets: [i64], scores: [u
   let a: ref str = path_view(paths,offsets[i],offsets[i+1]-1);
   let b: ref str = path_view(paths,offsets[j],offsets[j+1]-1);
 
+  let order: i64 = rank_path_order(locale,fast,a,b);
+  if order != 0 { return order < 0; }
+  return u16_cmp(str_bytes(a),str_bytes(b)) < 0;
+}
+
+fn rank_path_order(locale: str, fast: bool, a: str, b: str) -> i64 {
   let mut order: i64 = 2;
   if fast { order = ascii_order(str_bytes(a),str_bytes(b)); }
   if order == 2 { order = path_order(locale,a,b,false,false); }
-  if order != 0 { return order < 0; }
-  return workspace && u16_cmp(str_bytes(a),str_bytes(b)) < 0;
+  return order;
 }
 
 // Select the top limit entries by the first two keys without paths. Return them and all cutoff ties in input order.
@@ -176,7 +185,7 @@ fn primary_filter(scores: [u8], limit: i64) -> Vec<f64> ! alloc
 
 // Keep only the top 50/100/200 indices. Insert ties after existing entries.
 // paths contains NUL-terminated UTF-8 paths. The caller passes a reusable buffer without copying.
-pub fn rank_paths(paths: [u8], scores: [u8], limit: i64, filter_only: bool, workspace: bool, locale: str) -> Vec<f64> ! alloc {
+pub fn rank_paths(paths: [u8], scores: [u8], limit: i64, filter_only: bool, locale: str) -> Vec<f64> ! alloc {
   let mut out: Vec<f64> = vec_new::<f64>();
   if limit <= 0 || limit > 10000 || len(scores) % 16 != 0 { return move out; }
   if filter_only { return primary_filter(scores,limit); }
@@ -199,14 +208,14 @@ pub fn rank_paths(paths: [u8], scores: [u8], limit: i64, filter_only: bool, work
   for i in 0..n
     invariant 0 <= used && used <= limit && len(top) == limit
   {
-    if used == limit && !ranked_before(locale,fast,text,offsets,scores,i,top[limit-1],workspace) { continue; }
+    if used == limit && !ranked_before(locale,fast,text,offsets,scores,i,top[limit-1]) { continue; }
     let mut low: i64 = 0;
     let mut high: i64 = used;
     while low < high
       invariant 0 <= low && low <= high && high <= used
       decreases high-low {
       let mid: i64 = (low+high)/2;
-      if ranked_before(locale,fast,text,offsets,scores,i,top[mid],workspace) { high = mid; }
+      if ranked_before(locale,fast,text,offsets,scores,i,top[mid]) { high = mid; }
       else { low = mid+1; }
     }
     if used < limit { used = used+1; }
