@@ -16,10 +16,10 @@ export function tabVisible(tab: VisibleTab, host: BrowserWindow): boolean {
 }
 
 /** Only a tab of the asking project, as in the tab list. */
-export function shownArea<T extends AreaTab>(tabs: Iterable<T>, projectKey: string, visible: (tab: T) => boolean, host: () => BrowserWindow): ShownArea | null {
+export function shownArea<T extends AreaTab>(tabs: Iterable<T>, projectKey: string, visible: (tab: T) => boolean, host: (tab: T) => BrowserWindow): ShownArea | null {
   for (const tab of tabs) {
     if (tab.info.projectKey !== projectKey || !visible(tab)) continue;
-    const window = host().getContentBounds();
+    const window = host(tab).getContentBounds();
     const view = tab.view.getBounds();
     return { url: redactUrl(tab.view.webContents.getURL()), bounds: { x: window.x + view.x, y: window.y + view.y, width: view.width, height: view.height } };
   }

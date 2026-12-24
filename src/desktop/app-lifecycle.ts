@@ -137,7 +137,9 @@ export function createAppLifecycle(deps: AppLifecycleDeps) {
     }
     // Record detached browser visibility before hiding. On cancellation closing(false) in finally restores it.
     closingBrowsers(true);
-    waitHidden = [...deps.registry.pages().map(page => page.window), ...deps.auxWindows()].filter(win => !win.isDestroyed() && win.isVisible());
+    const parents = [...deps.registry.pages().map(page => page.window), ...deps.auxWindows()].filter(win => !win.isDestroyed());
+    // Windows keeps child windows, such as a page's small window, on screen when only the parent hides.
+    waitHidden = [...new Set([...parents, ...parents.flatMap(win => win.getChildWindows())])].filter(win => win.isVisible());
     for (const win of waitHidden) win.hide();
     deps.log('갱신 확인이 끝나지 않아 창만 숨기고 확인이 끝나면 끝내');
     const proceed = await new Promise<boolean>(resolve => {

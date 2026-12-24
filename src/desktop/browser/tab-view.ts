@@ -12,7 +12,7 @@ export interface ViewTab {
 
 export interface TabViewDeps<T extends ViewTab> {
   /** Window currently hosting the browser tab views. */
-  host(): BrowserWindow;
+  host(tab: T): BrowserWindow;
   tabByContents: WeakMap<WebContents, T>;
   attachEvents(tab: T): void;
   /** During teardown (dispose, confirmed main window close or host destruction), view destruction preserves tabs. */
@@ -27,7 +27,7 @@ export function createTabView<T extends ViewTab>(deps: TabViewDeps<T>) {
   /** Attach the current view hidden and register listeners for both creation and revival. */
   function mountView(tab: T): void {
     const view = tab.view;
-    host().contentView.addChildView(view);
+    host(tab).contentView.addChildView(view);
     view.setVisible(false);
     // Keep zoom per tab to avoid overriding other tabs on the same origin.
     view.webContents.setZoomMode('isolated');
@@ -41,7 +41,7 @@ export function createTabView<T extends ViewTab>(deps: TabViewDeps<T>) {
     const contents = tab.view.webContents;
     // Unregister first so the file filter rejects the old view even before destruction. mountView registers the replacement.
     tabByContents.delete(contents);
-    try { const parent = host(); if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view); } catch { /* Window already disposed. */ }
+    try { const parent = host(tab); if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view); } catch { /* Window already disposed. */ }
     try {
       if (!contents.isDestroyed()) {
         if (contents.debugger.isAttached()) contents.debugger.detach();

@@ -104,6 +104,8 @@ export interface TabStoreDeps<T> {
   /** Leave saved tabs untouched during partition switches. */
   isSwitching(): boolean;
   log(message: string): void;
+  /** Tabs with their own small window are neither listed nor saved. */
+  hidden(tab: T): boolean;
   /** Schedule a full snapshot of one changed tab in the 100 ms notification batch. */
   notify(tab: T): void;
 }
@@ -127,7 +129,7 @@ export function createTabStore<T extends { info: PreviewTab; closed: boolean }>(
   /** Project tabs in logical order, pinned first. */
   const list = (projectKey: string): T[] => {
     const found: T[] = [];
-    for (const tab of tabs.values()) if (tab.info.projectKey === projectKey) found.push(tab);
+    for (const tab of tabs.values()) if (tab.info.projectKey === projectKey && !deps.hidden(tab)) found.push(tab);
     return found.sort((a, b) => (a.info.order ?? 0) - (b.info.order ?? 0));
   };
   /** Renumber positions in order. Notify only changed tabs and always notify the force tab. */

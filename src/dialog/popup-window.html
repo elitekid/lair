@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko" data-theme="dark" data-ui-style="main">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:">
+<title>Lair</title>
+<link rel="stylesheet" href="../renderer/styles.css">
+<style>
+  /* The page view covers #stage. While a page dialog is up this transparent page is on top, so the live page shows through. */
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; align-items: center; gap: 8px; flex: none; box-sizing: border-box; height: 36px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border); background: var(--bg-primary); color: var(--text-primary); font-size: var(--ux-fs-sm); }
+  #host, #rest, #notice { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+  /* The host takes its width first. Right to left cuts a long one at its start, so the registered domain at its end always shows. */
+  #host { flex: 0 1 auto; direction: rtl; }
+  #rest { flex: 1 1 0; margin-left: -8px; color: var(--text-secondary); }
+  #notice { flex: 0 100 auto; max-width: 45%; color: var(--text-secondary); }
+  #join { flex: none; padding: 3px 8px; font-size: var(--ux-fs-sm); }
+  #stage { position: relative; flex: 1 1 auto; min-height: 0; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="host"><bdi dir="ltr"></bdi></span><span id="rest"></span><span id="notice" role="status"></span><button id="join" type="button" class="btn btn-ghost"></button></div>
+<div id="stage"></div>
+<script src="popup-window.js"></script>
+</body>
+</html>

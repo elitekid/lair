@@ -105,6 +105,7 @@ export const IPC_AI = {
   'lair:browser-area': 'internal',
   'lair:dialog-size': 'internal',
   'lair:dialog-answer': 'internal',
+  'lair:popup-window-act': 'internal',
   'lair:browser-storage-mode': 'open', // app.browser-storage-mode reads or switches storage modes.
   'lair:records-phase': 'internal',
   'lair:format-upgrade': 'internal', // Step shown on the start screen while records are updated.

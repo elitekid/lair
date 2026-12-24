@@ -125,7 +125,7 @@ export function createRemoteBrowserChannels(deps: RemoteBrowserDependencies): Re
           case 'width': await manager.setWidth(str(request.tabId, 200), request.width === null ? null : num(request.width)); return { ok: true };
           case 'dialog':
             if (typeof request.accept !== 'boolean') throw invalid();
-            await manager.answerDialog(str(request.tabId, 200), request.accept, request.text === undefined ? undefined : str(request.text, 10000, true));
+            await manager.answerDialog(str(request.tabId, 200), request.accept, request.text === undefined ? undefined : str(request.text, 10000, true), true);
             return { ok: true };
           case 'certificate': await manager.continueCertificate(str(request.tabId, 200)); return { ok: true };
           case 'clear-data': {

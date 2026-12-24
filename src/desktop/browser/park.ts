@@ -33,7 +33,7 @@ export interface ParkTab {
 
 export interface ParkDeps<T extends ParkTab> {
   /** Window currently hosting the browser tab view. */
-  host(): BrowserWindow;
+  host(tab: T): BrowserWindow;
   setViewVisible(tab: T, visible: boolean): void;
   glowOff(tab: T): void;
   log(line: string): void;
@@ -53,7 +53,7 @@ export function createPark<T extends ParkTab>(deps: ParkDeps<T>) {
 
   /** Overlap the window by one pixel for macOS size and capture updates. Use 1x1 when parked and actual view size when obscured. */
   function setCornerBounds(tab: T, size: { width: number; height: number }): void {
-    const target = host();
+    const target = host(tab);
     if (target.isDestroyed()) return;
     const [width, height] = target.getContentSize();
     tab.view.setBounds({
@@ -167,7 +167,7 @@ export function createPark<T extends ParkTab>(deps: ParkDeps<T>) {
   }
   /** Park off-layout tabs in the corner using the last visible size, last layout or 1280x800 in that order. */
   async function park(tab: T): Promise<void> {
-    const target = host();
+    const target = host(tab);
     if (tab.shown || tab.closed || target.isDestroyed()) return;
     if (tab.parked) {
       // Wait for pending emulation started during moveViews.

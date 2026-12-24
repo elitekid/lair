@@ -37,7 +37,7 @@ const remoteOwner = (owner: string): string => `remote:${owner}`;
 const REMOTE_MENU_HIDDEN: ReadonlySet<PreviewPageMenuItem> = new Set(['image-copy', 'inspect']);
 
 /** Match input against the shared shortcut table here and return the action or null. */
-function tableAction(input: Electron.Input, mac: boolean): { action: PreviewBrowserKeyAction; tab?: PreviewBrowserTabNumber } | null {
+export function tableAction(input: Electron.Input, mac: boolean): { action: PreviewBrowserKeyAction; tab?: PreviewBrowserTabNumber } | null {
   const key = input.key.toLowerCase();
   const platform = mac ? 'mac' : 'other';
   const command = mac ? input.meta && !input.control : input.control && !input.meta;
@@ -136,8 +136,10 @@ export interface PageBasicsDeps<T extends PageBasicsTab> {
   /** Only tab repositioning is needed from the tab list owner. */
   tabStore: { move(tab: T, toIndex: number): void };
   snapshot(tab: T): PreviewTab;
-  /** Browser host window from preview-browser.ts. */
-  host(): BrowserWindow;
+  /** Window hosting the tab view, from preview-browser.ts. */
+  host(tab: T): BrowserWindow;
+  /** The tab has its own small window, where the panel cannot draw a page menu. */
+  ownWindow(tab: T): boolean;
   /** Read the surface generation before and after menu lookup. It increments on each move to a separate window. */
   surfaceGen(): number;
   openDevtools(tab: T): void;
@@ -147,7 +149,7 @@ export interface PageBasicsDeps<T extends PageBasicsTab> {
 }
 
 export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T>) {
-  const { send, notice, changed, touch, setUserZoom, agentBusy, humanDownloads, userMark, createTab, tabStore, snapshot, host, surfaceGen, openDevtools, isWebUrl, safeDownloadName, originOf } = deps;
+  const { send, notice, changed, touch, setUserZoom, agentBusy, humanDownloads, userMark, createTab, tabStore, snapshot, host, ownWindow, surfaceGen, openDevtools, isWebUrl, safeDownloadName, originOf } = deps;
 
   /** Resolve a short wait once, returning null on timeout and always clearing the timer. */
   async function readWithin(work: Promise<unknown>, ms: number): Promise<unknown> {
@@ -182,8 +184,8 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
    * Ignore shortcuts during remote leases. Handled events call preventDefault to suppress app menu shortcuts and return true.
    */
   /** Focus the hosting window's webContents before shortcuts that move DOM focus in the UI. */
-  function focusHost(): void {
-    const contents = screenContentsOf(host());
+  function focusHost(tab: T): void {
+    const contents = screenContentsOf(host(tab));
     if (!contents.isDestroyed()) contents.focus();
   }
 
@@ -197,7 +199,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
     if (keyed === 'address') {
       event.preventDefault();
       // Restore keyboard focus to the window UI first. DOM focus alone can leave typing routed to the page on Linux.
-      focusHost();
+      focusHost(tab);
       send('lair:browser-focus-address', { tabId });
       return true;
     }
@@ -211,7 +213,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
     // Forward only new, close and tab cycling keys because the UI tracks visible tabs. Restore keyboard focus before opening a new tab's address bar.
     if (keyed === 'new-tab' || keyed === 'close-tab' || keyed === 'next-tab' || keyed === 'previous-tab') {
       event.preventDefault();
-      if (keyed === 'new-tab') focusHost();
+      if (keyed === 'new-tab') focusHost(tab);
       send('lair:browser-tab-key', { tabId, action: keyed });
       return true;
     }
@@ -234,7 +236,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
     if (!(mac ? input.meta && !input.control : input.control && !input.meta)) return false;
     const key = input.key.toLowerCase();
     // Restore window keyboard focus for the find field as for the address bar (L).
-    if (key === 'f' && !input.shift) { event.preventDefault(); focusHost(); send('lair:browser-find-shortcut', { tabId, action: 'open' }); return true; }
+    if (key === 'f' && !input.shift) { event.preventDefault(); focusHost(tab); send('lair:browser-find-shortcut', { tabId, action: 'open' }); return true; }
     if (key === 'g' && tab.finding) { event.preventDefault(); send('lair:browser-find-shortcut', { tabId, action: input.shift ? 'previous' : 'next' }); return true; }
     if (key === 'p' && !input.shift) { event.preventDefault(); if (printable(tab)) printNow(tab); return true; }
     // For bookmark (D), send only the tab ID. The UI renders the star and popover.
@@ -395,7 +397,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
         defaultPath: join(app.getPath('downloads'), pdfName(contents)),
         filters: [{ name: t('desktopBrowser.pdf.filter'), extensions: ['pdf'] }],
       };
-      const owner = host();
+      const owner = host(tab);
       const chosen = owner.isDestroyed() ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(owner, options);
       if (chosen.canceled || !chosen.filePath) return null;
       await writeFile(chosen.filePath, data);
@@ -423,7 +425,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
     if (tab.remoteLease) { await openRemoteMenu(tab, params); return; }
     if (!humanBasisValid(basis, tab.doc, tab.humanGen, Date.now())) return;
     const contents = tab.view.webContents;
-    if (params.isEditable) { popupEditMenu(contents, params, host()); return; }
+    if (params.isEditable || ownWindow(tab)) { popupEditMenu(contents, params, host(tab)); return; }
     if (!tab.shown || tab.covered || !tab.viewVisible) return;
     const doc = tab.doc;
     const gen = surfaceGen();
@@ -441,7 +443,7 @@ export function createPageBasics<T extends PageBasicsTab>(deps: PageBasicsDeps<T
       ...(facts.link ? { link: facts.link } : {}), ...(facts.image ? { image: facts.image } : {}), ...(facts.selection ? { selection: facts.selection } : {}),
     };
     // Convert window DIP to menu document CSS pixels using app window zoom. Keep original page API coordinates separately.
-    const owner = host();
+    const owner = host(tab);
     const appZoom = owner.isDestroyed() ? 1 : screenContentsOf(owner).getZoomFactor() || 1;
     send('lair:browser-page-menu', { tabId: tab.info.id, token, gen, x: (bounds.x + params.x) / appZoom, y: (bounds.y + params.y) / appZoom, items });
   }

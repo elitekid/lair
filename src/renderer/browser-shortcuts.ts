@@ -271,7 +271,7 @@ export function wireBrowserShortcuts(deps: BrowserShortcutDeps): () => void {
   // Honor desktop address bar focus requests (Cmd/Ctrl+L with page focus) only for the visible tab.
   const stopFocus = deps.bridge()?.onFocusAddress?.(tabId => { if (deps.tab()?.id === tabId) focusAddress(deps); });
   // Handle desktop new, close, next and previous tab notifications only for the visible tab. Restore panel activation since the page had focus.
-  const stopTabKey = deps.bridge()?.onTabKey?.(event => { if (deps.tab()?.id === event.tabId) {
+  const stopTabKey = deps.bridge()?.onTabKey?.(event => { if (event.action !== 'show-tab' && deps.tab()?.id === event.tabId) {
     setActive(true);
     if (event.action === 'select-tab') { if (event.tab !== undefined) perform(deps, `select-tab:${event.tab}`); return; }
     perform(deps, event.action);

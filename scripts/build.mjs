@@ -226,6 +226,7 @@ await copyFile('src/capture/record-bar.html', 'dist/capture/record-bar.html');
 await rm('dist/dialog', { recursive: true, force: true });
 await mkdir('dist/dialog', { recursive: true });
 await writeFile('dist/dialog/message-box.html', await fillBrand(await readFile('src/dialog/message-box.html', 'utf8')));
+await copyFile('src/dialog/popup-window.html', 'dist/dialog/popup-window.html');
 
 // Collect the document processing worker, assets and notices in dist/documents/.
 await buildDocuments();
@@ -284,6 +285,9 @@ await Promise.all([
   // Renderer and bridge for the Lair confirmation dialog.
   shrunk({ entryPoints: ['src/dialog/message-box.ts'], outfile: 'dist/dialog/message-box.js', bundle: true, platform: 'browser', format: 'iife', target: 'chrome140' }),
   shrunk({ entryPoints: ['src/dialog/message-box-preload.ts'], outfile: 'dist/dialog/message-box-preload.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' }),
+  // Address bar and bridge for small page windows.
+  shrunk({ entryPoints: ['src/dialog/popup-window.ts'], outfile: 'dist/dialog/popup-window.js', bundle: true, platform: 'browser', format: 'iife', target: 'chrome140' }),
+  shrunk({ entryPoints: ['src/dialog/popup-window-preload.ts'], outfile: 'dist/dialog/popup-window-preload.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' }),
   // The hidden font probe bridge opens binary font data with FontFace.
   shrunk({ entryPoints: ['src/desktop/theme/font-check-preload.ts'], outfile: 'dist/desktop/theme/font-check-preload.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' }),
   // The hidden background image bridge decodes, resizes and encodes outside the main process.

@@ -20,7 +20,13 @@ export interface HumanInputTab {
 
 /** Time of the latest local or remote press by a person, per tab. */
 const pressedAt = new WeakMap<object, number>();
-export const noteHumanPress = (tab: object): void => { pressedAt.set(tab, Date.now()); };
+const pressedFar = new WeakSet<object>();
+/** remote marks a press sent from a phone, the web or another computer. */
+export const noteHumanPress = (tab: object, remote: boolean): void => {
+  pressedAt.set(tab, Date.now());
+  if (remote) pressedFar.add(tab); else pressedFar.delete(tab);
+};
+export const lastPressRemote = (tab: object): boolean => pressedFar.has(tab);
 export const lastHumanPress = (tab: object): number => pressedAt.get(tab) ?? 0;
 
 export interface HumanInputDeps<T extends HumanInputTab> {
@@ -36,7 +42,7 @@ export interface HumanInputDeps<T extends HumanInputTab> {
   /** Is the tab visible to a local user? */
   seen(tab: T): boolean;
   /** Window hosting the tab view. */
-  host(): { isDestroyed(): boolean; isFocused(): boolean; webContents: { focus(): void } };
+  host(tab: T): { isDestroyed(): boolean; isFocused(): boolean; webContents: { focus(): void } };
 }
 
 export interface HumanInput<T extends HumanInputTab> {
@@ -55,7 +61,7 @@ export function createHumanInput<T extends HumanInputTab>(deps: HumanInputDeps<T
   // Return hidden tab focus to the main window only while focused to avoid raising it on macOS and Linux.
   const returnFocus = (tab: T): void => {
     if (tab.closed || !stray(tab)) return;
-    const win = deps.host();
+    const win = deps.host(tab);
     if (!win.isDestroyed() && win.isFocused()) win.webContents.focus();
   };
   const strayKey = (tab: T, event: { preventDefault(): void }, input: Electron.Input): boolean => {
@@ -70,7 +76,7 @@ export function createHumanInput<T extends HumanInputTab>(deps: HumanInputDeps<T
     // Exclude hidden tab input from return timers, intervention generations and takeover.
     if (stray(tab)) return;
     const type = input.type;
-    if (type === 'mouseDown' || type === 'rawKeyDown' || type === 'keyDown') noteHumanPress(tab);
+    if (type === 'mouseDown' || type === 'rawKeyDown' || type === 'keyDown') noteHumanPress(tab, deps.remoteSending(tab));
     // Reset the automatic return timer during manual control. remoteInput in remote-view.ts counts remote input separately.
     // Ignore pointer motion alone to match remote views that omit movement without a press.
     if (type === 'mouseDown' || type === 'mouseUp' || type === 'mouseWheel' || type === 'rawKeyDown' || type === 'keyDown' || type === 'char') {

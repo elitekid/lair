@@ -53,6 +53,7 @@ export const IPC_CHANNELS = {
   // Lair-style confirmation dialog. message-box.ts checks the sender webContents against the dialog.
   'lair:dialog-size': { kind: 'send', sender: 'caller', target: 'app' },
   'lair:dialog-answer': { kind: 'send', sender: 'caller', target: 'app' },
+  'lair:popup-window-act': { kind: 'send', sender: 'caller', target: 'app' },
   'lair:screen-capture': { kind: 'send', sender: 'caller', target: 'app' },
   // Preload asks synchronously at startup for the language alone. Always reply regardless of sender or failure.
   'lair:ui-language-get': { kind: 'sync', sender: 'none', target: 'app' },
@@ -417,6 +418,7 @@ export const IPC_EVENTS = {
   'lair:keybindings-changed': { via: 'send' },
   'lair:overlay-start': { via: 'send' },
   'lair:dialog-start': { via: 'send' },
+  'lair:popup-window': { via: 'send' },
   'lair:terminal-port': { via: 'port' },
   'lair:screen-port': { via: 'port' },
   'lair:screen-frames-port': { via: 'port' },

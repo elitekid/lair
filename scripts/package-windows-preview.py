@@ -118,6 +118,10 @@ DIST = (
     "dist/dialog/message-box.html",
     "dist/dialog/message-box.js",
     "dist/dialog/message-box-preload.cjs",
+    # Address bar of small page windows, also packaged on Mac and Linux.
+    "dist/dialog/popup-window.html",
+    "dist/dialog/popup-window.js",
+    "dist/dialog/popup-window-preload.cjs",
     # The app executable runs the lair CLI with ELECTRON_RUN_AS_NODE=1. Mac and Linux packaging share this list.
     "dist/cli/lair.cjs",
 )

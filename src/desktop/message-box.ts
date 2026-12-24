@@ -17,6 +17,7 @@ const ipc = createIpcRegister({ trusted: () => { throw new Error('message box ch
 type DialogTheme = { effective: 'dark' | 'light'; style: string; backgroundColor: string };
 let themeOf: (() => DialogTheme) | null = null;
 export function useMessageBoxTheme(get: () => DialogTheme): void { themeOf = get; }
+export const currentDialogTheme = (): DialogTheme | undefined => themeOf?.();
 const READY_TIMEOUT_MS = 4000;
 const MIN_WIDTH = 420;
 const MAX_WIDTH = 480;

@@ -55,7 +55,8 @@ import { createBrowserChoice } from './browser/choice';
 import { createPickDrain } from './browser/pick-drain';
 import { createRemoteView } from './browser/remote-view';
 import { SECRET_CAPTURE_UNAVAILABLE, createTabCapture } from './browser/capture';
-import { answerPageDialog, handlePopup, popupOnScreen, popupReopened, tabOrigin, type PopupDeps } from './browser/popup';
+import { answerPageDialog, handlePopup, openerOf, popupOnScreen, popupReopened, tabOrigin, type PopupDeps } from './browser/popup';
+import { createPopupWindows, type PopupSize } from './browser/popup-window';
 import { createNavGuard, originOf } from './browser/nav-guard';
 import { createBlockedOrigin, type BlockedOriginSend } from './browser/blocked-origin';
 import { createShownText, PANEL_WAIT_MS } from './browser/shown-text';
@@ -400,7 +401,7 @@ export interface PreviewBrowser extends PreviewLibraryMethods, PreviewNavHistory
   zoomActivePanel(step: PreviewZoomStep, auxOnly?: boolean): boolean | null;
   cover(tabId: string, gen?: number): Promise<string | null>;
   console(tabId: string): Promise<PreviewConsoleEntry[]>;
-  answerDialog(tabId: string, accept: boolean, text?: string): Promise<void>;
+  answerDialog(tabId: string, accept: boolean, text?: string, remote?: boolean): Promise<void>;
   continueCertificate(tabId: string): Promise<void>;
   /** Return false without clearing during a mode switch or if the confirmed expected mode differs. Ignore invalid expected values. */
   clearData(projectKey: string, expected?: unknown): Promise<boolean>;
@@ -610,7 +611,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
   // tab-store owns tabs, order, pinning and persistence. Use its read table and methods here. One shared writer keys records by window number.
   const tabStore = createTabStore<Tab>({
     file: shared.tabFile, slot: options.windowSlot, scopeKey, isWebUrl, isSwitching: () => switching, log,
-    notify: tab => changed(tab),
+    notify: tab => changed(tab), hidden: tab => popups.has(tab),
   });
   const { tabs, restored, unrestored, record, saveTabs, rememberRecent, find } = tabStore;
   /** In-memory tab lookup for session handlers. Register new webContents when reopening a view. */
@@ -628,7 +629,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     partitionOf: tabId => { const tab = tabs.get(tabId); return !guest && tab && !tab.closed ? tab.partition : null; },
     inputBusy: tabId => (tabs.get(tabId)?.dispatching ?? 0) > 0,
     agentInputs: tabId => tabs.get(tabId)?.agentInputs ?? 0,
-    changed: tabId => { const tab = tabs.get(tabId); if (tab) sendLogin(tab); },
+    changed: tabId => { const tab = tabs.get(tabId); if (tab) sendLogin(tab); if (tab && popups.has(tab)) changed(tab); },
     vault,
     log,
   });
@@ -751,6 +752,9 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
   function host(): BrowserWindow {
     return aux && aux.ready && !aux.win.isDestroyed() ? aux.win : window;
   }
+  const hostOf = (tab: Tab): BrowserWindow => popups.windowOf(tab) ?? host();
+  /** Tabs outside small windows (browser/popup-window.ts). */
+  const panelTabs = (): Tab[] => [...tabs.values()].filter(tab => !popups.has(tab));
   /** Cache normal bounds in DIP for the separate window and reuse them if the window is gone. */
   function captureBounds(): void {
     const win = aux?.ready ? aux.win : null;
@@ -805,7 +809,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   /** Move live views directly to target. Clear placement until the renderer resends bounds and park tabs running commands, picking or leased remotely. */
   function moveViews(target: BrowserWindow): void {
-    for (const tab of tabs.values()) {
+    popups.reparent(target);
+    for (const tab of panelTabs()) {
       if (tab.closed || tab.suspended) continue;
       try { rehostView(tab, target); } catch (error) { log(`탭 뷰를 옮기지 못했어 · ${(error as Error)?.message ?? error}`); }
       if (tab.shown) touch(tab); // Count the minimum suspension delay from last visibility.
@@ -992,14 +997,14 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     tab.view.setVisible(visible);
   }
   /** Use placement (shown) alone, not this, when deciding whether to skip parking. A pending window move also hides the tab. */
-  const isVisible = (tab: Tab): boolean => !(aux && !aux.ready) && tabVisible(tab, host());
-  const { shownText, shownShortText, tabListLine, noteSeen } = createShownText<Tab>({ surface: () => surface, isVisible, allTabs: () => tabs.values(), hostMinimized: () => host().isMinimized(), remoteShown: tab => remoteShown(tab), replaced: unknownSecretNodes });
+  const isVisible = (tab: Tab): boolean => !(aux && !aux.ready) && tabVisible(tab, hostOf(tab));
+  const { shownText, shownShortText, tabListLine, noteSeen } = createShownText<Tab>({ surface: () => surface, isVisible, allTabs: panelTabs, hostMinimized: () => host().isMinimized(), remoteShown: tab => remoteShown(tab), replaced: unknownSecretNodes });
   /** Batch tab updates over 100ms. */
   function changed(tab: Tab): void {
     if (tab.closed || tab.timer) return;
     tab.timer = setTimeout(() => {
       tab.timer = null;
-      if (!tab.closed) send('lair:browser-tab', snapshot(tab));
+      if (!tab.closed && !popups.paint(tab)) send('lair:browser-tab', snapshot(tab));
     }, NOTIFY_MS);
   }
   function notice(tab: Tab, text: string, loadFailed = false): void { tab.info.notice = text; tab.loadFailed = loadFailed; changed(tab); }
@@ -1300,7 +1305,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     // browser/page-keys.ts handles picking, reopening closed tabs and page shortcuts.
     // Redirect stray keys on hidden tabs to the main window by restoring focus (browser/human-input.ts).
     contents.on('before-input-event', (event, input) => {
-      if (humanInput.strayKey(tab, event, input)) return;
+      if (humanInput.strayKey(tab, event, input) || popups.key(tab, event, input)) return;
       pageKeys(tab, event, input);
     });
     // Direct mouse and keyboard input starts the user's turn. browser/human-input.ts handles movement and automatic takeover on presses.
@@ -1309,7 +1314,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     // On main document navigation start, stop finding, reset counts and deny pending site permission prompts exactly once.
     contents.on('did-start-navigation', details => {
       if (!details.isMainFrame) return;
-      if (popupReopened(popupDeps, tab, tabs.get(tab.info.openerTabId ?? ''), details.initiator)) changed(tab);
+      if (popupReopened(popupDeps, tab, details.initiator)) { popups.front(tab, openerOf(tab)); changed(tab); }
       if (details.isSameDocument) {
         // Consume user marks even for same-document navigation so the next AI navigation cannot inherit them.
         if (isWebUrl(details.url)) {
@@ -1423,7 +1428,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     return tab.domains.release('Network', 'agent');
   };
 
-  interface CreateOptions { owner?: string; opener?: string; raised?: true; guard?: Guard; check?: () => void; restoring?: boolean; reopen?: boolean; firstMark?: VisitMark; view?: WebContentsView; focus?: boolean }
+  interface CreateOptions { owner?: string; opener?: string; raised?: true; guard?: Guard; check?: () => void; restoring?: boolean; reopen?: boolean; firstMark?: VisitMark; view?: WebContentsView; popup?: PopupSize; focus?: boolean }
 
   /** During storage switches allow only reopen tabs. Track pending creations so switching can wait. */
   async function createTab(projectKey: string, folder: string, url: string, options: CreateOptions = {}): Promise<Tab> {
@@ -1471,6 +1476,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     Object.assign(tab.info, tabOrigin(options));
     tabStore.add(tab);
     mountView(tab);
+    if (options.popup) popups.open(tab, options.popup);
     try {
       if (!options.view || target) await withTimeout(view.webContents.loadURL('about:blank'), RT.labelBlankRead, RENDERER_START_MS);
       await attachDebugger(tab);
@@ -1499,21 +1505,26 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   const popupDeps: PopupDeps<Tab, Guard, VisitMark> = {
     isWebUrl, markOf, humanControl, newView, createTab, notice,
+    inWindow: tab => popups.has(tab),
     blocked: (tab, url) => { recordBlocked(tab, url, 'popup'); changed(tab); },
     admit: (tab, url) => originAllowed(tab, url) || navigationAllowed(tab, url, 'popup'),
     errorText: error => (localizeBrowserInputError(error) as Error).message,
-    announce: created => send('lair:browser-tab', snapshot(created)),
-    opened: (sessionId, created, openerTabId, url) => {
-      const opener = tabs.get(openerTabId);
-      agentEvents.note(sessionId, { kind: 'opened', projectKey: created.info.projectKey, tabId: created.info.id, openerTabId,
-        url: redactAgentUrl(opener ? redactSecretText(opener, url) : url) });
-    },
+    announce: created => popups.announce(created, openerOf(created)),
+    opened: (sessionId, created, opener, url) => agentEvents.note(sessionId, { kind: 'opened', projectKey: created.info.projectKey,
+      tabId: created.info.id, openerTabId: opener.info.id, url: redactAgentUrl(redactSecretText(opener, url)) }),
   };
   // tab-view.ts manages attachment and detachment. Close any tab here when its view is destroyed, including via window.close.
   const { mountView, dropView, gone: viewGone, rehostView } = createTabView<Tab>({
-    host, tabByContents, attachEvents,
+    host: hostOf, tabByContents, attachEvents,
     ending: () => disposed || closingWindow || host().isDestroyed(),
     gone: tab => { removeTab(tab); send('lair:browser-tab', { id: tab.info.id, closed: true }); saveTabs(tab.info.projectKey); },
+  });
+  const popups = createPopupWindows<Tab>({
+    host, snapshot, setViewVisible, log, send, answer: answerPageDialog, applyLayout: tab => applyLayout(tab),
+    ending: () => disposed || closingWindow || window.isDestroyed(),
+    closed: tab => { removeTab(tab, 'user'); saveTabs(tab.info.projectKey); },
+    joined: tab => { tabStore.move(tab, tabs.size); },
+    fillable: (tab): boolean => loginState(tab).logins > 0,
   });
   const openTab = async (projectKey: string, folder: string, url: string, focus = false): Promise<PreviewTab> => snapshot(await createTab(projectKey, folder, url, { focus }));
 
@@ -1556,6 +1567,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     if (tab.remoteLease) { clearTimeout(tab.remoteLease); tab.remoteLease = null; }
     tabStore.remove(tab);
     dropView(tab);
+    popups.drop(tab);
     // Stop the suspension timer on last tab close.
     if (tabs.size === 0) suspender.cancel();
   }
@@ -1587,7 +1599,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
   const humanInput = createHumanInput<Tab>({
     remoteSending: tab => remoteSending(tab), glowOff, agentUses, raiseUserTurn, startTakeover,
     // Ignore input on hidden parked tabs. Check placement because panel tabs remain visible during separate window setup.
-    seen: tab => tab.shown && !tab.covered && tab.viewVisible, host: () => screenHostOf(host()),
+    seen: tab => tab.shown && !tab.covered && tab.viewVisible, host: tab => screenHostOf(hostOf(tab)),
     takeoverFailed: (tab, error) => {
       log(`자동 넘겨받기 실패 · ${tab.info.id} · ${(error as Error)?.message ?? error}`);
       notice(tab, (localizeBrowserInputError(error) as Error).message);
@@ -1715,7 +1727,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   // browser/park.ts handles parking and placement. Pass a getter because lastPlaceholder is reassigned.
   const { parking, parkCorner, reparkAll, applyLayout, park, unpark, clearEmulation } = createPark<Tab>({
-    host, setViewVisible, glowOff, log,
+    host: hostOf, setViewVisible, glowOff, log,
     lastPlaceholder: () => lastPlaceholder,
     requestSuspend: () => suspender.request(),
   });
@@ -1748,7 +1760,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     createTab,
     tabStore: { move: (tab, toIndex) => tabStore.move(tab, toIndex) },
     snapshot,
-    host,
+    host: hostOf,
+    ownWindow: popups.has,
     surfaceGen: () => surfaceGen,
     openDevtools: tab => openDevtools(tab),
     isWebUrl,
@@ -1786,7 +1799,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
   /** Most recently used visible tab placed in this window. Throw if none. */
   function visibleTab(): Tab {
     let best: Tab | undefined;
-    for (const tab of tabs.values()) {
+    for (const tab of panelTabs()) {
       if (tab.closed || tab.suspended || tab.view.webContents.isDestroyed() || !tab.shown) continue;
       if (!best || tab.info.lastUsed > best.info.lastUsed) best = tab;
     }
@@ -3838,8 +3851,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       // Wait for reviving tabs in creating before closing them too.
       await Promise.allSettled([...creating, ...restoring.values()]);
       // Preserve user tab URLs and the active visible tab per project. Back history and unfinished input are lost.
-      // Include suspended tabs by recorded URL. Preserve logical order and pins but never transfer sharing grants.
-      for (const tab of [...tabs.values()].sort((a, b) => (a.info.order ?? 0) - (b.info.order ?? 0))) {
+      // Include suspended tabs by recorded URL, not small windows. Preserve logical order and pins but never transfer sharing grants.
+      for (const tab of panelTabs().sort((a, b) => (a.info.order ?? 0) - (b.info.order ?? 0))) {
         if (tab.info.ownerSessionId) continue;
         // Prefer opening during loads because getURL() may still return about:blank or the previous URL.
         const contents = tab.view.webContents;
@@ -3895,7 +3908,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       return tabStore.list(projectKey).map(snapshot);
     },
     // Used for remote reads.
-    allTabs() { return [...tabs.values()].map(snapshot); },
+    allTabs() { return panelTabs().map(snapshot); },
     hasUsableTab(call) {
       for (const tab of tabs.values()) if (tabUsable(call, tab)) return true;
       return false;
@@ -3970,7 +3983,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     zoomActivePanel(step, auxOnly) {
       // browser/zoom-target.ts prioritizes the focused separate window's tab even if UI notifications lag.
       const auxFront = aux !== null && aux.ready && !aux.win.isDestroyed() && aux.win.isFocused();
-      const shown = disposed || (auxOnly && !auxFront) ? undefined : zoomTargetTab(tabs.values(), panelActive || auxFront, host() === window ? window : null);
+      const shown = disposed || (auxOnly && !auxFront) ? undefined : zoomTargetTab(panelTabs(), panelActive || auxFront, host() === window ? window : null);
       if (!shown) return auxOnly && auxFront ? null : false;
       void setUserZoom(shown, stepZoom(shown.userZoom, step));
       return true;
@@ -3991,7 +4004,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       const width = bounds ? Math.round(bounds.width * zoom) : 0;
       const height = bounds ? Math.round(bounds.height * zoom) : 0;
       const visible = Boolean(shown && bounds && width >= 1 && height >= 1);
-      for (const tab of tabs.values()) {
+      for (const tab of panelTabs()) {
         if (tab.suspended) continue;
         if (visible && tab === shown) {
           const wasShown = tab.shown;
@@ -4052,10 +4065,10 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       const tab = find(tabId);
       return tab.entries.map(entry => ({ ...entry }));
     },
-    async answerDialog(tabId, accept, text) {
+    async answerDialog(tabId, accept, text, remote) {
       const tab = find(tabId);
       noteDialogAnswer(tab);
-      await answerPageDialog(tab, accept, text);
+      await answerPageDialog(tab, accept, text, remote);
     },
     async continueCertificate(tabId) {
       const tab = find(tabId);
@@ -4570,7 +4583,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       }
     },
     surface: surfaceApi,
-    shownArea: key => shownArea(tabs.values(), key, isVisible, host),
+    shownArea: key => shownArea(tabs.values(), key, isVisible, hostOf),
     dispose() {
       if (disposed) return;
       panelActive = false;

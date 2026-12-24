@@ -226,10 +226,11 @@ export type PreviewBrowserKeyAction = keyof typeof PREVIEW_BROWSER_KEYS;
 
 /**
  * Main forwards only the focused page shortcut (new, close, next, previous or numbered tab) because the UI knows which tab is visible.
+ * show-tab is not a key. It shows tabId itself, a tab that left a small window or was opened from one.
  */
-export type PreviewBrowserTabKeyAction = 'new-tab' | 'close-tab' | 'next-tab' | 'previous-tab' | 'select-tab';
-/** Only select-tab includes the target tab number. */
-export interface PreviewBrowserTabKey { tabId: string; action: PreviewBrowserTabKeyAction; tab?: PreviewBrowserTabNumber }
+export type PreviewBrowserTabKeyAction = 'new-tab' | 'close-tab' | 'next-tab' | 'previous-tab' | 'select-tab' | 'show-tab';
+/** Only select-tab includes the target tab number. asked marks a show-tab that a person asked for, so it may open the panel. */
+export interface PreviewBrowserTabKey { tabId: string; action: PreviewBrowserTabKeyAction; tab?: PreviewBrowserTabNumber; asked?: boolean }
 
 /** Menu shortcut labels on the right for Mac and other platforms. */
 export const PREVIEW_BROWSER_MENU_KEYS = {

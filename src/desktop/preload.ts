@@ -1017,7 +1017,7 @@ const bridge: LairBridge = {
         const item = value as { tabId?: unknown; action?: unknown; tab?: unknown } | null;
         if (!item || typeof item.tabId !== 'string') return;
         const numbered = item.action === 'select-tab' && (item.tab === 'last' || (typeof item.tab === 'number' && Number.isInteger(item.tab) && item.tab >= 1 && item.tab <= 8));
-        if (numbered || item.action === 'new-tab' || item.action === 'close-tab' || item.action === 'next-tab' || item.action === 'previous-tab') listener(item as Parameters<typeof listener>[0]);
+        if (numbered || item.action === 'show-tab' || item.action === 'new-tab' || item.action === 'close-tab' || item.action === 'next-tab' || item.action === 'previous-tab') listener(item as Parameters<typeof listener>[0]);
       };
       listenEvent('lair:browser-tab-key', handler);
       return () => unlistenEvent('lair:browser-tab-key', handler);

@@ -450,6 +450,7 @@ function subscribe() {
   });
   // Subscribe to vault offers and saved login counts before opening too. Unsubscribe with tab events.
   const stopTabs = unsubscribe;
+  const stopShow = bridge().onTabKey?.(event => { if (event.action === 'show-tab') showFromWindow(event.tabId, event.asked === true); });
   const stopLogins = watchLogins(() => { if (ui) { linesSignature = ''; paint(); schedule(); } });
   const stopChrome = startChromeReveal(previewBridge()?.chrome, {
     pinned: () => Boolean(pinned),
@@ -458,7 +459,7 @@ function subscribe() {
     viewerTabs: viewerBlocking,
     openPanel: folder => openOverViewer(() => openQuietly(() => showBrowser(folder, document.body))),
   });
-  unsubscribe = releaseOnPageHide([() => stopTabs?.(), stopLogins, stopChrome], () => { unsubscribe = null; });
+  unsubscribe = releaseOnPageHide([() => stopTabs?.(), () => stopShow?.(), stopLogins, stopChrome], () => { unsubscribe = null; });
 }
 
 /**
@@ -624,6 +625,18 @@ export function observeTab(tab: PreviewTab, source?: Pane) {
     return;
   }
   showBrowser(tab.folder, pane?.host ?? document.body);
+}
+
+/** A tab left its small window or was opened from one. Unless a person asked for it, do not open the panel or interrupt address typing. */
+function showFromWindow(tabId: string, asked: boolean): void {
+  const tab = findTab(tabId);
+  if (!tab) return;
+  const listed = Boolean(ui && current && alive(current) && ui.tabs.visibleTabs().some(item => item.id === tabId));
+  if (!asked && (editing || !listed)) { setNews(true); return; }
+  // Pin the panel only to a tab of another project.
+  if (!listed) { observeTab(tab, browserTarget().key === tab.projectKey ? focusedPane() ?? undefined : undefined); return; }
+  leaveChromeView();
+  if (currentTab()?.id !== tabId) selectTabNow(tab);
 }
 
 /**
