@@ -1,5 +1,6 @@
 import type { Session } from '../shared/contracts';
 import type { ApprovalMode } from '../shared/core-types';
+import { wireLocal } from '../shared/i18n/wire';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { insideWorkspace } from './approval-route';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
@@ -27,7 +28,10 @@ export async function checkDelegationCommandApproval(deps: DelegationCommandAppr
       if (deps.session() !== session || deps.closing() || request.signal.aborted) return 'cancel';
       if (inside) return 'accept';
     }
-    const reason = engineText(ENGINE_TEXT.delegateResults, deps.textLanguageOf(session)).checkApprovalReason;
-    return await deps.ask({ ...request, reason: `${reason}${request.reason ?? ''}`.slice(0, 22000).replace(/[\uD800-\uDBFF]$/, '') });
+    const language = deps.textLanguageOf(session);
+    const reason = `${engineText(ENGINE_TEXT.delegateResults, language).checkApprovalReason}${wireLocal(request.reasonI18n, request.reason ?? '', language)}`;
+    // The delegation card has no details field. Only a network approval keeps the actual command there, while its command names the host.
+    const command = request.reasonI18n?.key === 'wireExtra.approval.network' ? request.details ?? request.command : request.command;
+    return await deps.ask({ ...request, command, reason: reason.slice(0, 22000).replace(/[\uD800-\uDBFF]$/, '') });
   } catch { return 'decline'; }
 }

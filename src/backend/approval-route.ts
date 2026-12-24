@@ -6,7 +6,7 @@ import { inside } from './broad-scope';
 import { findCommandAllow } from './command-allows';
 import { confirmKind } from './confirm-commands';
 import type { ApprovalDecision, EngineApproval } from './engine-contract';
-import { PATH_MAX } from './input-limits';
+import { APPROVAL_COMMAND_MAX, APPROVAL_DETAILS_MAX, PATH_MAX } from './input-limits';
 import { runFoldersOf } from './output-folder';
 import { hasLinkPiece, withinPath } from './path-compare';
 import { redactProviderKeys } from './provider-accounts';
@@ -76,9 +76,9 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     // A command may run in any folder: the card and the allowlist show and match its cwd. Rejecting the cwd here would end the whole run with an unknown result.
     const bounded = (value: unknown, maximum: number): value is string => typeof value === 'string' && value.length <= maximum;
     if (!['command', 'file-change'].includes(request.kind) || !bounded(request.cwd, PATH_MAX)
-      || !isAbsolute(request.cwd) || (request.command !== undefined && !bounded(request.command, 65536))
+      || !isAbsolute(request.cwd) || (request.command !== undefined && !bounded(request.command, APPROVAL_COMMAND_MAX))
       || (request.reason !== undefined && !bounded(request.reason, 65536))
-      || (request.details !== undefined && !bounded(request.details, 512 * 1024))) {
+      || (request.details !== undefined && !bounded(request.details, APPROVAL_DETAILS_MAX))) {
       throw new WireError(wire('wireRequests.approval.unsafeDisplay'), '승인할 행동의 정보를 안전하게 표시할 수 없어 실행을 멈췄어.');
     }
     const fields = { ...(bounded(request.itemId, 200) ? { itemId: request.itemId } : {}), kind: request.kind,

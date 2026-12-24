@@ -337,7 +337,7 @@ function approvalCard(pane: Pane, session: Session, turn: Turn, approval: Approv
   head.append(state);
   const fields = node('dl', 'lair-approval-fields');
   // Lead with the engine's explanation and collapse the raw command if available. Exclude the app's non-command tool notice by key.
-  const appToolKeys: Array<string | undefined> = ['wireExtra.approval.claudeTool', 'wireExtra.approval.grokTool', 'wireExtra.approval.grokToolUnknown'];
+  const appToolKeys: Array<string | undefined> = ['wireExtra.approval.claudeTool', 'wireExtra.approval.grokTool', 'wireExtra.approval.grokToolUnknown', 'wireExtra.approval.network'];
   const intentShape = approval.kind === 'command' && Boolean(approval.command) && Boolean(approval.reason) && !appToolKeys.includes(approval.reasonI18n?.key);
   // Show no working folder for folderless sessions to hide the app's neutral path. Recognize older shared folders by path pattern.
   const neutralCwd = Boolean(approval.cwd) && isNoFolderPathShape(approval.cwd);

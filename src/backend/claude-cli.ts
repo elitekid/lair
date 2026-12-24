@@ -1,5 +1,5 @@
 import { spawnEngine, startEngine } from './engine-children';
-import { wire, WireError, type WireText } from '../shared/i18n/wire';
+import { wire, wireLocal, WireError, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
@@ -424,7 +424,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     let finalReply = '';
     let cost: number | undefined;
     let usageTotal: Usage | undefined;
-    let stopReason: Error | undefined;
     let outcome: EngineResult | undefined;
     let failure: Error | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -553,11 +552,11 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         });
     }
 
-    /** Deny undisplayable approval requests and stop execution. */
-    function refuse(requestId: string, reason: string, i18n: WireText): void {
-      answer(requestId, { behavior: 'deny', message: reason, interrupt: true });
-      stopReason ??= new WireError(i18n, reason);
-      onAbort();
+    /** For changes the app cannot show on a card. Full access needs no card. Otherwise deny only this call and continue the run. */
+    function refuse(requestId: string, toolInput: RecordValue, itemId: string | undefined, reason: string, i18n: WireText): void {
+      if ((input.approvalNow?.() ?? input.approval) === 'full') { answer(requestId, { behavior: 'allow', updatedInput: toolInput }); return; }
+      answer(requestId, { behavior: 'deny', message: wireLocal(i18n, reason, input.instructionLanguage === 'ko' ? 'ko' : 'en') });
+      if (itemId) declined.add(itemId);
     }
 
     /**
@@ -618,7 +617,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       let description: Omit<EngineApproval, 'signal'>;
       if (COMMAND_TOOLS.has(tool)) {
         const command = text(toolInput.command);
-        if (!command?.trim() || command.length > 65536) { refuse(requestId, '명령 내용을 확인할 수 없어 실행을 멈췄어.', wire('wireEngine.claude.refuse.commandUnverified')); return; }
+        if (!command?.trim() || command.length > 65536) { refuse(requestId, toolInput, itemId, '명령 내용을 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.commandUnverified')); return; }
         const reason = text(toolInput.description) ?? text(request.description);
         // Offer persistent approval only for complete, short shell commands.
         // Exclude subagent commands identified by agent_id. Only main conversation commands qualify.
@@ -629,8 +628,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       } else if (FILE_TOOLS.has(tool)) {
         const path = fileOf(toolInput);
         const details = proposedChange(tool, toolInput);
-        if (!path) { refuse(requestId, '바꿀 파일 경로를 확인할 수 없어 실행을 멈췄어.', wire('wireEngine.claude.refuse.pathUnverified')); return; }
-        if (details.length > 500 * 1024) { refuse(requestId, '파일 변경 내용이 너무 커서 승인 창에 다 보일 수 없어 실행을 멈췄어.', wire('wireEngine.claude.refuse.changeTooLarge')); return; }
+        if (!path) { refuse(requestId, toolInput, itemId, '바꿀 파일 경로를 확인할 수 없어 거절했어.', wire('wireEngine.claude.refuse.pathUnverified')); return; }
+        if (details.length > 500 * 1024) { refuse(requestId, toolInput, itemId, '파일 변경 내용이 너무 커서 승인 창에 다 보일 수 없어 거절했어.', wire('wireEngine.claude.refuse.changeTooLarge')); return; }
         const outside = isAbsolute(path) && !within(input.projectPath, path);
         // Read write targets only from designated original input fields. Missing fields mean unknown targets.
         // Accept a single file_path for Write, Edit and MultiEdit only with known fields. Extra fields may specify other targets.
@@ -935,7 +934,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (id === input.requestId && state === 'started') markStarted();
       const steerCancelled = state === 'cancelled' && id !== input.requestId && !steeredNotified.has(id);
       if (steerCancelled) input.onEvent({ kind: 'steer-cancelled', id });
-      if (stopping && state !== 'queued' && state !== 'started' && !covered.has(id) && !(steerCancelled && !covered.has(input.requestId))) finish(undefined, stopReason ?? abortError());
+      if (stopping && state !== 'queued' && state !== 'started' && !covered.has(id) && !(steerCancelled && !covered.has(input.requestId))) finish(undefined, abortError());
     }
 
     function rateLimit(message: RecordValue): void {
@@ -1001,8 +1000,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       const succeeded = message.subtype === 'success' && message.is_error !== true;
       if (stopping) {
         // After an interrupt, mark only fully finished results complete.
-        if (succeeded && message.terminal_reason === 'completed' && !stopReason) complete();
-        else finish(undefined, stopReason ?? abortError());
+        if (succeeded && message.terminal_reason === 'completed') complete();
+        else finish(undefined, abortError());
         return;
       }
       // Each injected instruction adds a result. Wait for acknowledgment of all sent messages.

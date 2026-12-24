@@ -1,10 +1,10 @@
 import { codexRulesBody } from './app-rules-delivery';
 import { engineStartFailure, spawnEngine } from './engine-children';
 import { stdinGone } from './engine-command';
-import { t, wire, wireKo, WireError, type WireText } from '../shared/i18n/wire';
+import { t, wire, wireKo, wireOf, WireError, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { lastCodexSandboxNote } from './codex-sandbox-probe';
-import { PATH_MAX } from './input-limits';
+import { APPROVAL_COMMAND_MAX, APPROVAL_DETAILS_MAX, PATH_MAX } from './input-limits';
 import { repeatableCommand } from './command-allows';
 import { trackWorkerRun } from './worker-run';
 import { createHash } from 'node:crypto';
@@ -457,7 +457,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     let closed = false;
     let stopping = false;
     let interruptSent = false;
-    let stopReason: Error | undefined;
     let failure: Error | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     let termTimer: ReturnType<typeof setTimeout> | undefined;
@@ -841,23 +840,21 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (turnId) sendInterrupt();
     }
 
-    function rejectServerRequest(id: RpcId, reason: string, i18n?: WireText): void {
-      write({ id, error: { code: -32601, message: reason } });
-      if (!dispatched) { fail(i18n ? new WireError(i18n, reason) : new Error(reason)); return; }
-      stopReason ??= i18n ? new WireError(i18n, reason) : new Error(reason);
-      onAbort();
-    }
-
     function approval(id: RpcId, method: string, params: RecordValue): void {
-      // Child requests bypass belongs. Deny only the child request even when a parent request would stop the run.
+      // Child requests bypass belongs.
       const child = isChild(params);
       if (!child) belongs(params);
       // reasonEn supplies English for app reasons. If omitted, display the external reason verbatim in both languages.
       const COMMAND_WHAT: [string, string] = ['명령', 'command'];
       const FILE_CHANGE_WHAT: [string, string] = ['파일 변경', 'file change'];
-      const refuse = (reason: string, [what, whatEn]: [string, string], reasonEn = reason, i18n?: WireText): void => {
-        if (!child) { rejectServerRequest(id, reason, i18n); return; }
+      // Deny only this request and leave a line in the progress history. The run continues.
+      const decline = (reason: string, [what, whatEn]: [string, string], reasonEn = reason, i18n?: WireText): void => {
         write({ id, result: { decision: 'decline' } });
+        if (!child) {
+          const shown = i18n ? wireKo(i18n) : reason;
+          note(`Codex의 ${what} 요청을 거절했어(${shown})`, wire('wireEngine.codex.note.refused', { what, reason: shown, ...{ whatEn, reasonEn } }));
+          return;
+        }
         const args = { what, whatEn, reason, reasonEn };
         // note caps only title at 300 characters. Apply the same limit to both localized display titles.
         const cap = (text: string): string => text.length > 300 ? `${text.slice(0, 299).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
@@ -866,6 +863,13 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         const textEn = cap((t.in as unknown as (language: 'en', key: string, params?: Record<string, string | number>) => string)('en', refused.key, refused.args));
         const titleArgs = { text, textEn };
         note(`하위 에이전트의 ${what}를 거절했어(${reason})`, wire('wireEngine.codex.note.childRefusedTitle', titleArgs));
+      };
+      const full = (input.approvalNow?.() ?? input.approval) === 'full';
+      // For requests the app cannot show on a card. Full access needs no card, except that workers never change files this way.
+      const refuse = (...refusal: Parameters<typeof decline>): void => {
+        if (!full || (options.worker && refusal[1] === FILE_CHANGE_WHAT)) { decline(...refusal); return; }
+        write({ id, result: { decision: 'accept' } });
+        note('전체 허용이라 추가 권한 요청을 자동 허용했어', wire('wireEngine.codex.note.permissionsFullAuto'));
       };
       const withReason = (reason: unknown): { reason?: string; reasonI18n?: WireText } => child
         ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ '하위 에이전트 요청' + (typeof reason === 'string' && reason ? ` · ${reason}` : ''),
@@ -880,7 +884,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       const gen = generation;
       let description: Omit<EngineApproval, 'signal'>;
       if (method === 'item/commandExecution/requestApproval') {
-        // Full access also approves network-context commands. Stop in other modes.
+        const commandScope = ['이 명령 승인 범위를 정확히 표시할 수 없어.', COMMAND_WHAT, "This command's approval scope couldn't be shown exactly.", wire('wireEngine.codex.refuse.commandScope')] as const;
+        // Managed checkpoints require a fresh human decision, so not even full access may accept them.
+        if (params.kind === 'humanCommand') { decline(...commandScope); return; }
         const networkContext = Boolean(params.networkApprovalContext)
           || (params.proposedNetworkPolicyAmendments != null
             && (!Array.isArray(params.proposedNetworkPolicyAmendments) || params.proposedNetworkPolicyAmendments.length > 0));
@@ -889,28 +895,38 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           note('읽기 전용 작업자라 네트워크가 필요한 명령을 거절했어', wire('wireEngine.codex.note.networkReadOnly'));
           return;
         }
-        if ((params.kind !== undefined && params.kind !== 'command') || (networkContext && (input.approvalNow?.() ?? input.approval) !== 'full')
-          || (params.environmentId != null && params.environmentId !== 'local')
-          || typeof params.command !== 'string' || !params.command.trim() || typeof params.cwd !== 'string') {
-          refuse('이 명령 승인 범위를 정확히 표시할 수 없어 실행을 멈췄어.', COMMAND_WHAT, "Couldn't show this command's approval scope exactly, so the run was stopped.", wire('wireEngine.codex.refuse.commandScope'));
-          return;
-        }
-        if (networkContext) {
+        if (networkContext && full) {
           write({ id, result: { decision: 'accept' } });
           note('전체 허용이라 네트워크가 필요한 명령을 자동 허용했어', wire('wireEngine.codex.note.networkFullAuto'));
           return;
         }
-        // Offer persistent approval only for verified shell commands, excluding child requests and long commands.
-        description = { kind: 'command', itemId: params.itemId, command: params.command, cwd: params.cwd, ...withReason(params.reason),
-          ...(!child && repeatableCommand(params.command, params.command) ? { repeat: { tool: 'exec' as const } } : {}) };
+        const shownCwd = typeof params.cwd === 'string' && isAbsolute(params.cwd) && params.cwd.length <= PATH_MAX ? params.cwd : undefined;
+        const command = typeof params.command === 'string' && params.command.trim() ? params.command : undefined;
+        const network = object(params.networkApprovalContext);
+        if (network && typeof network.host === 'string' && network.host.trim() && typeof network.protocol === 'string') {
+          // Codex asks about the host here. It may omit the command and cwd, and the command need not be meaningful.
+          const target = `${network.protocol}://${network.host}`.slice(0, 2000);
+          description = { kind: 'command', itemId: params.itemId, command: target, cwd: shownCwd ?? input.projectPath,
+            ...(command ? { details: command.slice(0, APPROVAL_DETAILS_MAX) } : {}),
+            reason: /* i18n-keep: legacy text, UI uses reasonI18n */ `명령이 ${target} 에 접속하려고 해.`, reasonI18n: wire('wireExtra.approval.network', { target }) };
+        } else if (params.networkApprovalContext || (params.kind !== undefined && params.kind !== 'command') || (params.environmentId != null && params.environmentId !== 'local')
+          || !command || command.length > APPROVAL_COMMAND_MAX || !shownCwd) {
+          refuse(...commandScope);
+          return;
+        } else {
+          // Offer persistent approval only for verified shell commands, excluding child requests, network requests and long commands.
+          description = { kind: 'command', itemId: params.itemId, command, cwd: shownCwd, ...withReason(params.reason),
+            ...(!child && !networkContext && repeatableCommand(command, command) ? { repeat: { tool: 'exec' as const } } : {}) };
+        }
       } else {
-        if (params.grantRoot) {
-          refuse('세션 전체의 폴더 쓰기 권한 승인은 아직 지원하지 않아.', FILE_CHANGE_WHAT, "Approving folder write access for the whole session isn't supported yet.", wire('wireEngine.codex.refuse.sessionFolderWrite'));
+        // Accepting answers only this change, but a worker must not even appear to grant writes outside its copy.
+        if (params.grantRoot && options.worker) {
+          decline('세션 전체의 폴더 쓰기 권한 승인은 아직 지원하지 않아.', FILE_CHANGE_WHAT, "Approving folder write access for the whole session isn't supported yet.", wire('wireEngine.codex.refuse.sessionFolderWrite'));
           return;
         }
         const changes = (child ? childItems.get(`${params.threadId}:${params.itemId}`) : items.get(params.itemId))?.changes;
         if (!Array.isArray(changes) || changes.length === 0) {
-          refuse('파일 변경 내용을 확인할 수 없어 실행을 멈췄어.', FILE_CHANGE_WHAT, "Couldn't verify the file change, so the run was stopped.", wire('wireEngine.codex.refuse.fileChangeUnverified'));
+          refuse('파일 변경 내용을 확인할 수 없어.', FILE_CHANGE_WHAT, "The file change couldn't be verified.", wire('wireEngine.codex.refuse.fileChangeUnverified'));
           return;
         }
         let details: string;
@@ -922,10 +938,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
             }
             return `${record.path}\n${JSON.stringify(record.kind)}\n${record.diff}`;
           }).join('\n\n');
-          if (Buffer.byteLength(details) > MAX_LINE) throw new WireError(wire('wireEngine.codex.approval.fileDetailsTooLarge'), '파일 승인 내용이 처리 한도를 넘었어.');
+          if (Buffer.byteLength(details) > MAX_LINE || (!options.worker && details.length > APPROVAL_DETAILS_MAX)) throw new WireError(wire('wireEngine.codex.approval.fileDetailsTooLarge'), '파일 승인 내용이 처리 한도를 넘었어.');
         } catch (error) {
-          if (!child) throw error;
-          refuse(errorOf(error).message, FILE_CHANGE_WHAT, wireReason(error).reasonEn);
+          refuse(errorOf(error).message, FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error));
           return;
         }
         const paths: string[] = [];
@@ -947,7 +962,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           return;
         }
         const targets = options.worker && known ? { tool: 'apply_patch', paths } : undefined;
-        description = { kind: 'file-change', itemId: params.itemId, cwd: input.projectPath, details, ...(targets ? { targets } : {}), ...withReason(params.reason) };
+        description = { kind: 'file-change', itemId: params.itemId, cwd: input.projectPath, details, ...(targets ? { targets } : {}), ...withReason(params.reason),
+          ...(typeof params.grantRoot === 'string' && params.grantRoot ? { reason: /* i18n-keep: legacy text, UI uses reasonI18n */ `${params.grantRoot} 폴더에 쓰려는 요청이야.`, reasonI18n: wire('wireExtra.approval.folderWrite', { folder: params.grantRoot }) } : {}) };
       }
       // Prefix child item IDs with thread IDs to prevent collisions with parent activity rows.
       if (child) description = { ...description, itemId: `${params.threadId}:${params.itemId}` };
@@ -963,12 +979,11 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           controller.abort();
         }).catch(error => {
           if (controller.signal.aborted) return;
-          if (!child) { fail(error); return; }
-          // If a child approval card cannot be shown (e.g. display limit), deny only that request and continue the parent.
+          // If the approval card cannot be opened (e.g. approval count limit), deny only that request and continue the run.
           approvals.delete(idKey);
           controller.abort();
-          if (terminal || closed) return;
-          try { refuse(errorOf(error).message, description.kind === 'command' ? COMMAND_WHAT : FILE_CHANGE_WHAT, wireReason(error).reasonEn); } catch { /* Connection closed. */ }
+          if (gen !== generation || terminal || closed) return;
+          try { decline(errorOf(error).message, description.kind === 'command' ? COMMAND_WHAT : FILE_CHANGE_WHAT, wireReason(error).reasonEn, wireOf(error)); } catch { /* Connection closed. */ }
         });
     }
 
@@ -1300,10 +1315,9 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
             });
           }
           if (turn?.status === 'completed') {
-            if (stopReason) finish(undefined, stopReason);
-            else if (finalError) finish(undefined, new EngineFailure(finalError.reason, finalError.failure, finalError.cause, finalError.i18n));
+            if (finalError) finish(undefined, new EngineFailure(finalError.reason, finalError.failure, finalError.cause, finalError.i18n));
             else finish({ reply: events.reply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
-          } else if (turn?.status === 'interrupted') finish(undefined, stopReason ?? abortError());
+          } else if (turn?.status === 'interrupted') finish(undefined, abortError());
           else if (turn?.status === 'failed') {
             const error = object(turn.error);
             const reason = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
@@ -1628,7 +1642,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       terminal = false;
       stopping = false;
       interruptSent = false;
-      stopReason = undefined;
       failure = undefined;
       stopTimer = undefined;
       deferTimer = undefined;
