@@ -66,6 +66,12 @@ pub fn sx_remove(inout s: SessionDb, session: str) -> StoreResult ! fs, alloc {
   return sn_finish(db,move out,true);
 }
 
+// Changes with every write to the records database, by this connection or another one.
+pub fn sx_stamp(inout s: SessionDb) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT total_changes()||'/'||data_version FROM pragma_data_version",1,0,"","",-1,0);
+}
+
 // N-API accepts one state argument. Open the committed index read-only for the merge.
 pub fn sx_stale(inout s: SessionDb, path: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
@@ -161,7 +167,7 @@ fn sx_collect(db: SqConn, sql: str, arg: str) -> SxHits ! fs, alloc {
     let Some(row) = sq_next(inout rows,inout err) else { break; };
     let Some(id) = sq_int(row,0) else { sq_release(move row); err = 20; break; };
     sq_release(move row);
-    if len(small) < 256 { small = vec_push::<i64>(move small,id); }
+    if len(small) < 1024 { small = vec_push::<i64>(move small,id); }
     else {
       if len(bits) == 0 {
         for i in 0..len(small) {
@@ -178,11 +184,11 @@ fn sx_collect(db: SqConn, sql: str, arg: str) -> SxHits ! fs, alloc {
   if len(bits) > 0 || len(small) == 0 { return sx_hits(sl_empty(st_status(0,0)),move bits); }
   let mut ids: String = string_from("[");
   for i in 0..len(small) {
-    if len(ids) > 8192 { return sx_hits(sl_empty(st_failure(18)),move bits); }
+    if len(ids) > 24576 { return sx_hits(sl_empty(st_failure(18)),move bits); }
     if i > 0 { ids = string_push_char(move ids,44); }
     ids = string_push_int(move ids,vec_get::<i64>(small,i));
   }
-  if len(ids) > 16384 { return sx_hits(sl_empty(st_failure(18)),move bits); }
+  if len(ids) > 32768 { return sx_hits(sl_empty(st_failure(18)),move bits); }
   ids = string_push_char(move ids,93);
   return sx_hits(sl_read(db,"SELECT session_id,key FROM docs WHERE id IN (SELECT value FROM json_each(?1))",2,1,ids,"",-1,0),move bits);
 }

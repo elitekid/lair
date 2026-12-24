@@ -73,6 +73,8 @@ export function createContentIndex(deps: ContentIndexDeps) {
   /** Save number each conversation was indexed at. */
   let done = new Map<string, number>();
   let revision = Date.now();
+  /** Counts changes to the save numbers in the index. */
+  let edition = 0;
   // A fill can replace rowids between search slices, before finish updates the save number.
   let generation = 0;
   const rewritten = new WeakMap<Session, number>();
@@ -86,6 +88,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
     for (const id of [...done.keys()]) {
       if (seqs.has(id)) continue;
       target.remove(id);
+      edition++;
       done.delete(id);
       revision++;
       yield;
@@ -99,7 +102,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
       const put = (docs: IndexDoc[]) => {
         if (!docs.length) return;
         // Rows without a save number belong to nobody: they would be listed twice and outlive the conversation.
-        if (!done.has(id)) { target.finish(id, UNFINISHED, []); done.set(id, UNFINISHED); }
+        if (!done.has(id)) { target.finish(id, UNFINISHED, []); edition++; done.set(id, UNFINISHED); }
         rewritten.set(session, ++generation);
         target.put(id, docs);
         changed = true;
@@ -131,6 +134,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
       }
       rewritten.set(session, ++generation);
       target.finish(id, seq, keys);
+      edition++;
       done.set(id, seq);
       if (changed || prints.size !== keys.length) revision++;
       yield;
@@ -178,7 +182,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
   function view() {
     if (stopped || deps.paused()) return undefined;
     const target = open();
-    const stale = deps.rows.stale(deps.path);
+    const stale = deps.rows.stale(deps.path, edition);
     const covers = (session: Session) => !!unreadFacts(session) && done.has(session.id) && !stale.has(session.id);
     return {
       revision, covers,

@@ -12,6 +12,7 @@ interface IndexNative {
   sxPut(db: SessionDb, args: string): StoreResult;
   sxFinish(db: SessionDb, args: string): StoreResult;
   sxRemove(db: SessionDb, session: string): StoreResult;
+  sxStamp(db: SessionDb): Rows;
   sxStale(db: SessionDb, path: string): Rows;
   sxMatch(db: SessionDb, expression: string, range: string): Rows & { bits: Buffer };
   sxBatch(db: SessionDb, ids: string, bits: Buffer): Rows;
@@ -59,8 +60,14 @@ function rowsOf(cells: string[], width: number): string[][] {
  */
 export function contentRows(db: SessionDb, packs: PackReader) {
   const native = storeNative<IndexNative>();
+  let compared: { edition: number; stamp: string; stale: Set<string> } | undefined;
   return {
-    stale: (path: string) => new Set(checked(native.sxStale(db, path)).cells),
+    /** Conversations whose rows in the index are missing or old. `edition` changes with every write to the index. Read only. */
+    stale(path: string, edition: number): ReadonlySet<string> {
+      const stamp = checked(native.sxStamp(db)).cells[0];
+      if (compared?.edition !== edition || compared.stamp !== stamp) compared = { edition, stamp, stale: new Set(checked(native.sxStale(db, path)).cells) };
+      return compared.stale;
+    },
     records: (session: string, positions: number[]) => {
       const packed = packs.has(session);
       try {
