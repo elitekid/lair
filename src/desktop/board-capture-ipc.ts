@@ -52,7 +52,7 @@ export interface BoardCaptureDependencies {
   /** Resolve the sender's preview browser once at entry and retain it across awaits. */
   browserOf(event: IpcMainInvokeEvent): PreviewBrowser | undefined;
   /** Visible preview pages of all work windows. */
-  previewAreas(): ShownArea[];
+  previewAreas(projectKey: string): ShownArea[];
   /** Resolve sender page context once at entry and use it for routing across awaits. */
   sourceOf(event: IpcMainInvokeEvent | IpcMainEvent): PageContext | null;
   /** Front workspace page when the global shortcut fires. Null routes to the local board. */

@@ -99,6 +99,14 @@ export type BrowserActionTarget = Pick<PreviewBrowser,
   'profileSave' | 'profileRemove' | 'profileFillPreview' | 'profileFill' | 'importSources' | 'importStart' |
   'importDeleteFile' | 'importCancel' | 'setStorageMode'> & Partial<Pick<BrowserImportMethods, 'importPick' | 'importRunning' | 'importFileName'>>;
 
+/** The calling conversation's browser project key, as the UI vault computes it. */
+export async function conversationProjectKey(send: (input: Record<string, unknown>) => Promise<unknown>, sessionId: string): Promise<string> {
+  const state = await send({ kind: 'snapshot', sessionId }) as Snapshot;
+  const { session } = state;
+  if (session?.id !== sessionId) return invalid();
+  return projectKeyOf(session.projectPath, state, session.noFolder === true);
+}
+
 export async function browserAppAction(request: Record<string, unknown>, sessionId: string, pageId: number | undefined,
   extras: BrowserActionExtras, send: (input: Record<string, unknown>) => Promise<unknown>): Promise<unknown> {
   const { tabId } = request;
@@ -140,10 +148,7 @@ export async function browserAppAction(request: Record<string, unknown>, session
   // Only listing and importing default projectKey to the calling conversation's key using the UI vault calculation. Deletion requires an explicit key.
   const projectOrOwn = async () => {
     if (request.projectKey !== undefined) return project();
-    const state = await send({ kind: 'snapshot', sessionId }) as Snapshot;
-    const { session } = state;
-    if (session?.id !== sessionId) return invalid();
-    return projectKeyOf(session.projectPath, state, session.noFolder === true);
+    return conversationProjectKey(send, sessionId);
   };
   const tab = () => bounded(request.tabId, 200);
   const id = () => bounded(request.id, 200);

@@ -425,7 +425,7 @@ export function registerBoard(deps: BoardDependencies): BoardChannels {
     log: line => deps.log(line),
     guard,
     browserOf: event => deps.browserOf(event),
-    previewAreas: () => deps.previewBrowsers().flatMap(browser => browser.shownArea() ?? []),
+    previewAreas: key => deps.previewBrowsers().flatMap(browser => browser.shownArea(key) ?? []),
     sourceOf: event => deps.sourceOf(event),
     frontPage: () => deps.frontPage(), raise: ctx => deps.send.raise(ctx),
     appKeys: () => deps.appKeys(),

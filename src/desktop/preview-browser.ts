@@ -463,7 +463,7 @@ export interface PreviewBrowser extends PreviewLibraryMethods, PreviewNavHistory
   /** Minimal view for tab attachments (browser/tab-copy.ts), or null for missing or closed tabs. */
   copyView?(tabId: string): CopyTab | null;
   /** The visible page of this window's preview, or null. */
-  shownArea(): ShownArea | null;
+  shownArea(projectKey: string): ShownArea | null;
   /**
    * zoom adjusts tab zoom one step. find requires a visible tab and rejects active agent operations unless the user has taken over.
    * Results arrive via 'lair:browser-found'. next continues forward/backward for the same text or starts fresh if false. stopFind also works on hidden tabs.
@@ -4622,7 +4622,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       }
     },
     surface: surfaceApi,
-    shownArea: () => shownArea(tabs.values(), isVisible, host),
+    shownArea: key => shownArea(tabs.values(), key, isVisible, host),
     dispose() {
       if (disposed) return;
       panelActive = false;

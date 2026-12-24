@@ -4,7 +4,7 @@ import { redactUrl } from './net-redact';
 // Tell whether a preview tab is visible to the user and where its page is on screen.
 
 interface VisibleTab { shown: boolean; covered: boolean; closed: boolean; viewVisible: boolean }
-interface AreaTab extends VisibleTab { view: { getBounds(): Rectangle; webContents: { getURL(): string } } }
+interface AreaTab extends VisibleTab { info: { projectKey: string }; view: { getBounds(): Rectangle; webContents: { getURL(): string } } }
 
 /** Page address and bounds in global DIPs. */
 export interface ShownArea { url: string; bounds: Rectangle }
@@ -15,9 +15,10 @@ export function tabVisible(tab: VisibleTab, host: BrowserWindow): boolean {
   try { return !host.isDestroyed() && host.isVisible() && !host.isMinimized(); } catch { return false; }
 }
 
-export function shownArea<T extends AreaTab>(tabs: Iterable<T>, visible: (tab: T) => boolean, host: () => BrowserWindow): ShownArea | null {
+/** Only a tab of the asking project, as in the tab list. */
+export function shownArea<T extends AreaTab>(tabs: Iterable<T>, projectKey: string, visible: (tab: T) => boolean, host: () => BrowserWindow): ShownArea | null {
   for (const tab of tabs) {
-    if (!visible(tab)) continue;
+    if (tab.info.projectKey !== projectKey || !visible(tab)) continue;
     const window = host().getContentBounds();
     const view = tab.view.getBounds();
     return { url: redactUrl(tab.view.webContents.getURL()), bounds: { x: window.x + view.x, y: window.y + view.y, width: view.width, height: view.height } };

@@ -10,7 +10,7 @@ import { t } from '../shared/i18n/desktop';
 import { WireError, wire } from '../shared/i18n/wire';
 import type { CallBackendOptions } from './backend-link';
 import { pdfTabForAi, printTabForAi, type AiOutputBrowser } from './browser/ai-output';
-import { browserAppAction, type BrowserActionExtras } from './browser-app-actions';
+import { browserAppAction, conversationProjectKey, type BrowserActionExtras } from './browser-app-actions';
 import { browserStorage } from './browser-storage-mode';
 import type { CaptureAiActions } from './capture-ai-actions';
 import type { CaptureOutputAi } from './capture-output';
@@ -286,7 +286,7 @@ export function registerAppSettingActions(deps: AppSettingDependencies): AppSett
         // The host main process captures screens and records video. request-gate rejects remote origins because it excludes the app settings table.
         case 'capture-state': case 'board-list-windows': case 'board-capture-screen': case 'board-record':
         case 'board-record-stop': case 'board-record-retry': case 'board-record-cancel': case 'board-open-capture-permission':
-          return deps.captureAi().run(request);
+          return deps.captureAi().run(request, () => conversationProjectKey(input => deps.callBackend(input, deps.remoteOptions(origin)), callerSessionId));
         // Paths replace save, selection and confirmation dialogs. Reuse interactive commit without overwriting. OUTPUT_APP_CHANNELS and the gateway table define effects and remote access.
         case 'save-capture': return deps.outputs().captureOutput.saveTo({ sessionId, turnId: request.turnId, captureId: request.captureId }, request.destination);
         case 'copy-capture': {

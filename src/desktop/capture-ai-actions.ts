@@ -19,14 +19,15 @@ interface CaptureAiDependencies {
   guard(): void;
   /** List board summaries to check existence. */
   listBoards(): Promise<BoardSummary[]>;
-  previewAreas(): ShownArea[];
+  previewAreas(projectKey: string): ShownArea[];
   overlay: Pick<CaptureOverlay, 'captureScreen' | 'listWindows' | 'permissionState' | 'openPermission'>;
   recording: Pick<BoardRecording, 'start' | 'stopAndWait' | 'retry' | 'cancel' | 'active' | 'saving' | 'retryWaiting' | 'status' | 'ownedBy'>;
 }
 
 export interface CaptureAiActions {
   /** Throw unless request.kind matches a supported action above. */
-  run(request: Record<string, unknown>): Promise<unknown>;
+  /** `projectKey` resolves the calling conversation's project; only that project's previews are listed. */
+  run(request: Record<string, unknown>, projectKey: () => Promise<string>): Promise<unknown>;
 }
 
 /** Map start failure codes to refusal message keys. */
@@ -73,11 +74,11 @@ export function createCaptureAiActions(deps: CaptureAiDependencies): CaptureAiAc
   /** Local AI actions ignore recordings started by remote targets. */
   const mine = (): boolean => deps.recording.ownedBy('local');
 
-  const state = () => {
+  const state = (projectKey: string) => {
     const recording = mine() ? deps.recording.status() : null;
     return {
       displays: listCaptureDisplays(),
-      previews: previewTargets(deps.previewAreas()),
+      previews: previewTargets(deps.previewAreas(projectKey)),
       permission: deps.overlay.permissionState(),
       systemPicker: isWayland(),
       recording: recording ? { boardId: recording.boardId, startedAt: recording.startedAt, target: recordingTarget(recording) } : null,
@@ -154,10 +155,10 @@ export function createCaptureAiActions(deps: CaptureAiDependencies): CaptureAiAc
   };
 
   return {
-    run: async request => {
+    run: async (request, projectKey) => {
       deps.guard();
       switch (request.kind) {
-        case 'capture-state': return state();
+        case 'capture-state': return state(await projectKey());
         case 'board-list-windows': return listWindows(request.forRecord, request.offset);
         case 'board-record-retry': return recordRetry();
         case 'board-capture-screen': return capture(request);
