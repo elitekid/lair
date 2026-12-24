@@ -38,12 +38,14 @@ async function copyInto(source: string, target: string, job: BackupJob, checked:
   return copied;
 }
 
-/** The file was changed in place by another program after the update, so the backup no longer holds the content it recorded. */
+type Group = { verified: number; missing: string[]; referencedCopies?: number; referenced?: number };
+
+/** The file was damaged before the update or changed in place by another program after it, so the backup does not hold the content it recorded. */
 function noteChanged(manifest: Manifest, file: CopiedFile, copied: { size: number; sha256: string }): void {
   manifest.absent.push({ path: file.path, sha256: file.sha256 });
-  manifest.ok = false;
-  const group = manifest[file.path.startsWith('attachments/') ? 'attachments' : file.path.startsWith('packs/') ? 'packs' : 'projectSources'] as { verified: number; missing: string[] };
-  if (/^(attachments|packs|project-sources)\//.test(file.path)) { group.missing.push(file.path); group.verified--; }
+  manifest.ok = manifest.unfinished!.ok = false;
+  const group = manifest[file.path.startsWith('attachments/') ? 'attachments' : file.path.startsWith('packs/') ? 'packs' : 'projectSources'] as Group;
+  if (/^(attachments|packs|project-sources)\//.test(file.path)) { group.missing.push(file.path); if (!file.unchecked) group.verified--; }
   Object.assign(file, copied);
 }
 
@@ -58,13 +60,20 @@ export async function finishUpgradeBackup(dataDirectory: string, folder: string,
   for (const item of manifest.files) {
     job.checkpoint();
     const path = join(folder, ...item.path.split('/'));
-    if ((await lstat(path)).nlink < 2) continue;
-    await copyInto(path, path, job, async copied => {
-      if (copied.sha256 === item.sha256) return;
-      // Record the new content before it replaces the link. A stop in between then leaves a manifest that matches the file.
-      noteChanged(manifest, item, copied);
-      await publishManifest(folder, manifest);
-    });
+    const linked = (await lstat(path)).nlink > 1;
+    if (!linked && !item.unchecked) continue;
+    const check = async (copied: { size: number; sha256: string }) => {
+      if (copied.sha256 !== item.sha256) {
+        // Record the new content before it replaces the link. A stop in between then leaves a manifest that matches the file.
+        noteChanged(manifest, item, copied);
+        delete item.unchecked;
+        await publishManifest(folder, manifest);
+      }
+      delete item.unchecked;
+    };
+    if (linked) await copyInto(path, path, job, check);
+    // The app has removed its own name of the file since, or an earlier run made the copy.
+    else await check(await copyFile(path, undefined, job));
     folders.add(dirname(path));
   }
   const outcomes = join(folder, 'outcomes');
@@ -80,6 +89,11 @@ export async function finishUpgradeBackup(dataDirectory: string, folder: string,
   }
   for (const path of folders) await syncDirectory(path);
   job.checkpoint();
+  for (const name of ['attachments', 'packs', 'projectSources']) {
+    const group = manifest[name] as Group;
+    group.verified = (group.referencedCopies ?? group.referenced)! - group.missing.length;
+  }
+  manifest.ok = manifest.unfinished!.ok;
   delete manifest.unfinished;
   await publishManifest(folder, manifest);
   return true;
