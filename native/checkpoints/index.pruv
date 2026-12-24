@@ -2861,7 +2861,7 @@ fn windows_form(path: str) -> Option<String> ! alloc {
 
 fn path_form(path: str, platform: i64) -> Option<String> ! alloc {
   if platform == 2 { return windows_form(path); }
-  if platform == 1 { return Some::<String>(path.nfc()); }
+  if platform == 1 && !text_nfc_same(path) { return Some::<String>(path.nfc()); }
   return Some::<String>(string_from(path));
 }
 
@@ -3025,8 +3025,26 @@ pub fn path_states(flag: Stop, ask: PathsAsk) -> PathStates ! fs, alloc {
   return PathStates { codes: move codes };
 }
 
+// An absolute POSIX path that resolve() returns unchanged: no empty, "." or ".." component and no trailing separator.
+fn resolved_posix(path: str) -> bool {
+  if len(path) == 0 || path[0] != 47 { return false; }
+  // Dots seen since the last separator, or -1 once the component holds another character.
+  let mut dots: i64 = 0;
+  for i in 1..len(path) invariant -1 <= dots && dots <= i {
+    let c: i64 = path[i];
+    if c == 0 { return false; }
+    if c == 47 {
+      if path[i-1] == 47 || dots == 1 || dots == 2 { return false; }
+      dots = 0;
+    } else if c == 46 && dots >= 0 { dots = dots+1; }
+    else { dots = -1; }
+  }
+  return len(path) == 1 || (path[len(path)-1] != 47 && dots != 1 && dots != 2);
+}
+
 fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc {
   let Some(form) = path_form(path,platform) else { return None; };
+  if platform != 2 && resolved_posix(form) { return Some::<String>(move form); }
   let mut err: i64 = 0;
   let key: String = resolve_path(platform == 2,"",form,inout err);
   if err != 0 { return None; }

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { Session, SessionState, SessionSummary, Snapshot, Turn } from '../shared/contracts';
 import {
-  OLDER_ID_SEPARATOR, RECORD_DIFF_KNOWN_MAX, SNAPSHOT_DIFF_FIELDS, SNAPSHOT_KNOWN_SESSIONS_MAX, SNAPSHOT_KNOWN_TEXT_MAX, TURN_DIFF_KNOWN_MAX, TURN_DIFF_SIG_LENGTH, TURN_DIFF_TEXT_MAX,
+  OLDER_ID_SEPARATOR, RECORD_DIFF_KNOWN_MAX, SNAPSHOT_DIFF_FIELDS, SNAPSHOT_KNOWN_SESSIONS_MAX, SNAPSHOT_KNOWN_TEXT_MAX, TURN_DIFF_KNOWN_MAX, TURN_DIFF_TEXT_MAX,
   type RecordDiffKnown, type SnapshotDiffField, type SnapshotKnown, type TurnDiffKnown,
 } from '../shared/turn-diff';
+import { recordSignaturesNative } from './checkpoint-native';
 import type { SigFn, ViewSigScope } from './view-sig-cache';
 
 // Pack only filtered and diffed responses. Send the original array for IDs containing the separator.
@@ -14,10 +14,28 @@ export function packOlderIds(value: SessionState, known: unknown) {
   return { ...value, olderTurns: { ...older, ids: [] }, packedOlderIds: older.ids.join(OLDER_ID_SEPARATOR) };
 }
 
-/** Request fingerprint uses the first 22 base64url characters of SHA-1 over JSON.stringify(request). */
-function turnSignature(turn: unknown): string {
-  return createHash('sha1').update(JSON.stringify(turn) ?? '').digest('base64url').slice(0, TURN_DIFF_SIG_LENGTH);
+/** Characters of JSON text per native fingerprint call. Bounds the joined copy for long lists. */
+const SIGNATURE_BATCH = 65_536;
+
+/** Fingerprints of the JSON text of each item, in order. */
+function signatures(items: readonly unknown[]): string[] {
+  const out: string[] = [];
+  let lines: string[] = [];
+  let size = 0;
+  for (const item of items) {
+    const text = JSON.stringify(item) ?? '';
+    lines.push(text);
+    size += text.length;
+    if (size < SIGNATURE_BATCH) continue;
+    for (const sig of recordSignaturesNative(lines.join('\n'))) out.push(sig);
+    lines = [];
+    size = 0;
+  }
+  if (lines.length) for (const sig of recordSignaturesNative(lines.join('\n'))) out.push(sig);
+  return out;
 }
+
+const turnSignature = (turn: unknown): string => recordSignaturesNative(JSON.stringify(turn) ?? '')[0];
 
 /** Keep known only for plain objects within entry and character limits. Otherwise return an empty map. */
 function checkedKnown(known: unknown): TurnDiffKnown {
@@ -48,10 +66,11 @@ function diffCheckedTurns(state: SessionState, table: TurnDiffKnown, sig?: SigFn
   const turnOrder: string[] = [];
   const turnSigs: Record<string, string> = {};
   const sent: typeof turns = [];
+  const sigs = sig ? turns.map((turn, index) => sig('turn', turn.id, turn, turnSignature, index === turns.length - 1)) : signatures(turns);
   for (let index = 0; index < turns.length; index += 1) {
     const turn = turns[index];
     turnOrder.push(turn.id);
-    const turnSig = sig ? sig('turn', turn.id, turn, turnSignature, index === turns.length - 1) : turnSignature(turn);
+    const turnSig = sigs[index];
     if (Object.prototype.hasOwnProperty.call(table, turn.id) && table[turn.id] === turnSig) continue;
     turnSigs[turn.id] = turnSig;
     sent.push(turn);
@@ -83,7 +102,11 @@ function diffRecordArray<T>(items: T[], table: Record<string, string>, kind: 'de
     const id = (item as { id?: unknown } | null)?.id;
     if (typeof id !== 'string') return null;
     order.push(id);
-    const itemSig = sig ? sig(kind, id, item, turnSignature) : turnSignature(item);
+  }
+  const all = sig ? items.map((item, index) => sig(kind, order[index], item, turnSignature)) : signatures(items);
+  for (const [index, item] of items.entries()) {
+    const id = order[index];
+    const itemSig = all[index];
     if (Object.prototype.hasOwnProperty.call(table, id) && table[id] === itemSig) continue;
     sigs[id] = itemSig;
     sent.push(item);
@@ -193,25 +216,25 @@ export function diffSnapshot(snapshot: Snapshot, known: unknown): DiffedSnapshot
   const order: string[] = [];
   const sessionSigs: Record<string, string> = {};
   const sent: SessionSummary[] = [];
+  for (const item of snapshot.sessions) order.push(item.id);
+  // Fingerprint the order, the large fields and the rows without a kept fingerprint together.
+  // Web connection diagnostics count only enabled engines in the response. Include engines even if only the enabled map changed.
+  const names = SNAPSHOT_DIFF_FIELDS.filter(name => snapshot[name] !== undefined);
+  const rows = snapshot.sessions.filter(item => !summarySigs.has(item));
+  const [sessionOrderSig, ...rest] = signatures([order, ...names.map(name => name === 'engines' ? [snapshot.engines, snapshot.engineEnabled] : snapshot[name]), ...rows]);
+  const fresh = new Map(rows.map((item, index) => [item, rest[names.length + index]]));
+  for (const [item, sig] of fresh) if (Object.isFrozen(item)) summarySigs.set(item, sig);
   for (const item of snapshot.sessions) {
-    order.push(item.id);
-    let sig = summarySigs.get(item);
-    if (!sig) {
-      sig = turnSignature(item);
-      if (Object.isFrozen(item)) summarySigs.set(item, sig);
-    }
+    const sig = fresh.get(item) ?? summarySigs.get(item)!;
     if (have.has(sig)) continue;
     sessionSigs[item.id] = sig;
     sent.push(item);
   }
-  const sessionOrderSig = turnSignature(order);
   const omitted: SnapshotDiffField[] = [];
   const fieldSigs: Partial<Record<SnapshotDiffField, string>> = {};
   const out: Record<string, unknown> = { ...snapshot, sessions: sent };
-  for (const name of SNAPSHOT_DIFF_FIELDS) {
-    if (snapshot[name] === undefined) continue;
-    // Web connection diagnostics count only enabled engines in the response. Include engines even if only the enabled map changed.
-    const sig = turnSignature(name === 'engines' ? [snapshot.engines, snapshot.engineEnabled] : snapshot[name]);
+  for (const [index, name] of names.entries()) {
+    const sig = rest[index];
     fieldSigs[name] = sig;
     if (checked.fields?.[name] !== sig) continue;
     omitted.push(name);

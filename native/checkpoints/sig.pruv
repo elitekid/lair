@@ -1,0 +1,18 @@
+// One 22-character fingerprint per line of text, concatenated. JSON text never holds a raw newline.
+// The UI only returns these values for comparison. They change with the process, so a restarted backend sends every record once.
+pub fn record_signatures(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  while start <= len(b)
+    invariant 0 <= start && start <= len(b)+1
+    decreases len(b)+1-start
+  {
+    let end: i64 = find_byte(b,10,start,len(b));
+    let print: String = sl_print_bytes(subview(b,start,end),false);
+    if len(out)+len(print) >= MAX_LEN { return move out; }
+    out = string_push_str(move out,print);
+    start = end+1;
+  }
+  return move out;
+}

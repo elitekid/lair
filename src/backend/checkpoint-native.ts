@@ -187,7 +187,7 @@ let loaded: Native | undefined;
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'moveTarget',
   'openStore', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
-  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'relocatePaths',
+  'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotValid', 'snapshotWrite', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
@@ -608,6 +608,17 @@ export async function removeCopyNative(input: RemoveCopyInput) {
   return api.removeCopy(new api.PruvCancel(), {
     ...input, recorded: input.managedDir !== undefined, managedDir: input.managedDir ?? '', platform: platformCode(process.platform),
   });
+}
+
+interface Native { recordSignatures(lines: string): string }
+
+const SIGNATURE_LENGTH = 22;
+/** One fingerprint per JSON line. */
+export function recordSignaturesNative(lines: string): string[] {
+  const text = checkpoints().recordSignatures(lines);
+  const out: string[] = [];
+  for (let at = 0; at < text.length; at += SIGNATURE_LENGTH) out.push(text.slice(at, at + SIGNATURE_LENGTH));
+  return out;
 }
 
 export function snapshotValidNative(path: string) {

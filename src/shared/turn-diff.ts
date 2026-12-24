@@ -7,8 +7,6 @@
 export const TURN_DIFF_KNOWN_MAX = 1000;
 /** Maximum character lengths for known keys (turn IDs) and values (fingerprints). */
 export const TURN_DIFF_TEXT_MAX = 128;
-/** Turn fingerprint length in characters (prefix of base64url SHA-1). */
-export const TURN_DIFF_SIG_LENGTH = 22;
 
 /** Turn IDs mapped to fingerprints already held by the renderer. */
 export type TurnDiffKnown = Record<string, string>;
