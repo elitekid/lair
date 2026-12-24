@@ -279,6 +279,8 @@ export function createSearchRequests(deps: SearchDeps) {
       // Leave the requests of sessions without the text in the database.
       const indexed = mayContain ? mayContain(pos) : 'unknown';
       if (indexed === false && !titleMatch) continue;
+      // The turns were read, but all of them may be copies that the loop below passes over.
+      yield;
       const turns = indexed === 'unknown' ? turnsOnce(session) : indexed || [];
       const unreadMatch = indexed !== 'unknown' && indexed !== false && !turns.length && !!unreadFacts(session)?.count;
       const hits: SearchHit[] = [];
