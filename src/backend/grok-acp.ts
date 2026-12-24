@@ -873,6 +873,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
           wire('wireEngine.failure.grokNotFinished', { reason: reason.slice(0, 3900).replace(/[\uD800-\uDBFF]$/, '') }));
       }
       if (terminal) return;
+      if (thought) reader.resetThought();
       closeThought();
       const stopReason = text(result?.stopReason);
       if (violation) { finish(undefined, violationFailure()); return; }
