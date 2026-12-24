@@ -737,6 +737,12 @@ test('J1 경로·입력 모양 검사: 변경 보기·프로젝트 파일·파�
         value = { ...value, at: '<시각>' };
         step = { ...step, response: { ...step.response, value } };
       }
+      // The all-conversations stamp carries the search index revision, which starts from the clock.
+      if (value && typeof value === 'object' && typeof value.stamp === 'string') {
+        assert.match(value.stamp, /^[0-9a-f]{16}$/);
+        value = { ...value, stamp: '<stamp>' };
+        step = { ...step, response: { ...step.response, value } };
+      }
       const response = value && typeof value === 'object' && JSON.stringify(value).length > 2000
         ? { ...step.response, value: { '<큰 값 요약>': Object.keys(value).sort() } }
         : step.response;

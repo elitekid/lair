@@ -31,7 +31,12 @@ test('Z3 정비 목적과 거절 조건', async () => {
   try {
     await start();
 
-    const show = (value, label) => normalizer.normalize(value, label);
+    // The maintenance start time is under `since`, which the normalizer does not treat as a time key.
+    const maskSince = (value) => Array.isArray(value) ? value.map(maskSince)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, name === 'since' && !Number.isNaN(Date.parse(item)) ? '<t>' : maskSince(item)]))
+        : value;
+    const show = (value, label) => normalizer.normalize(maskSince(value), label);
 
     // Record the value or error and code fields for one request.
     // Preserve existing maintenance number aliases, skipping numbers used by removed requests.
