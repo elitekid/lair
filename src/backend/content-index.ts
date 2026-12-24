@@ -214,7 +214,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
     }
     if (!positions.size) return turnsOnce(session);
     try {
-      const records = deps.rows.records(session.id, [...positions]);
+      const records = deps.rows.records(session.id, done.get(session.id)!, [...positions]);
       if (records.length === positions.size) return records;
     } catch (error) {
       if (error instanceof PackUnreadable) return [];

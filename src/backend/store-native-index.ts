@@ -1,6 +1,6 @@
 import { rmSync } from 'node:fs';
 import type { Turn } from '../shared/contracts';
-import type { PackPlace, PackReader } from './pack-reader';
+import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb, type StoreResult } from './store-native';
 import { readDelegationTasks } from './store-native-load';
 
@@ -54,8 +54,8 @@ function rowsOf(cells: string[], width: number): string[][] {
   return rows;
 }
 
-/** Archived conversations whose found turns stay in memory. More than the 50 a search lists, so searching again does not open their packs again. */
-const FOUND_MAX = 64;
+/** Bytes of found turns that stay in memory, so searching again does not read and parse them again. */
+const FOUND_BYTES = 16 * 1024 * 1024;
 
 /**
  * Reads of the records database that fill the index (native/checkpoints/store_index.pruv). The turns of an archived conversation come from its
@@ -64,21 +64,27 @@ const FOUND_MAX = 64;
 export function contentRows(db: SessionDb, packs: PackReader) {
   const native = storeNative<IndexNative>();
   let compared: { edition: number; stamp: string; stale: Set<string> } | undefined;
-  /** Turns of archived conversations that searches found, by position. Least recently used first. They only change with the place of the pack. */
-  const found = new Map<string, { place: PackPlace; turns: Map<number, Turn> }>();
+  /** Turns that searches found, by position. Least recently used first. They only change with the save number of the conversation. */
+  const found = new Map<string, { seq: number; bytes: number; turns: Map<number, Turn> }>();
+  let foundBytes = 0;
 
-  function foundIn(session: string, place: PackPlace): Map<number, Turn> {
-    let entry = found.get(session);
-    if (entry?.place !== place) entry = { place, turns: new Map() };
+  function forget(session: string): void {
+    foundBytes -= found.get(session)?.bytes ?? 0;
     found.delete(session);
-    found.set(session, entry);
-    if (found.size > FOUND_MAX) found.delete(found.keys().next().value!);
-    return entry.turns;
   }
 
-  function read(source: SessionDb, session: string, positions: number[]): Turn[] {
-    const { data, ends } = checked(native.sxRecords(source, session, JSON.stringify(positions)));
-    return ends.map((end, i) => JSON.parse(data.toString('utf8', i ? ends[i - 1] : 0, end)) as Turn);
+  /** Reads turns into the entry. False when one of them needs the full recovery reader. */
+  function read(session: string, positions: number[], entry: { bytes: number; turns: Map<number, Turn> }): boolean {
+    const packed = packs.has(session);
+    try {
+      let source = db;
+      if (packed) for (const position of positions) source = packs.slice(session, position);
+      const { data, ends } = checked(native.sxRecords(source, session, JSON.stringify(positions)));
+      if (ends.length !== positions.length) return false;
+      ends.forEach((end, i) => entry.turns.set(positions[i], JSON.parse(data.toString('utf8', i ? ends[i - 1] : 0, end)) as Turn));
+      entry.bytes += data.length;
+      return true;
+    } finally { if (packed) packs.sliceDone(); }
   }
 
   return {
@@ -88,23 +94,21 @@ export function contentRows(db: SessionDb, packs: PackReader) {
       if (compared?.edition !== edition || compared.stamp !== stamp) compared = { edition, stamp, stale: new Set(checked(native.sxStale(db, path)).cells) };
       return compared.stale;
     },
-    /** The turns at these positions in turn order. Read only. Fewer when one of them needs the full recovery reader. */
-    records(session: string, positions: number[]): Turn[] {
-      const place = packs.place(session);
-      if (!place) return read(db, session, positions);
-      const turns = foundIn(session, place);
+    /** The turns at these positions in turn order, of a conversation stored with this save number. Read only. Empty when one of them needs the full recovery reader. */
+    records(session: string, seq: number, positions: number[]): Turn[] {
+      const kept = found.get(session);
+      const entry = kept?.seq === seq ? kept : { seq, bytes: 0, turns: new Map<number, Turn>() };
+      forget(session);
       const sorted = [...positions].sort((a, b) => a - b);
-      const missing = sorted.filter(position => !turns.has(position));
-      if (missing.length) {
-        try {
-          let source = db;
-          for (const position of missing) source = packs.slice(session, position);
-          const records = read(source, session, missing);
-          if (records.length !== missing.length) return [];
-          missing.forEach((position, i) => turns.set(position, records[i]));
-        } finally { packs.sliceDone(); }
+      const missing = sorted.filter(position => !entry.turns.has(position));
+      if (missing.length && !read(session, missing, entry)) return [];
+      found.set(session, entry);
+      foundBytes += entry.bytes;
+      for (const oldest of found.keys()) {
+        if (foundBytes <= FOUND_BYTES) break;
+        forget(oldest);
       }
-      return sorted.map(position => turns.get(position)!);
+      return sorted.map(position => entry.turns.get(position)!);
     },
     /** Save number of every stored conversation. It changes with each write to its turns, delegations or summaries, not to its title or read mark. */
     seqs: () => new Map(JSON.parse(checked(native.sxSeqs(db)).cells[0]) as Array<[string, number]>),
