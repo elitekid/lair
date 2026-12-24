@@ -156,6 +156,44 @@ fn pruv_function(source: &str, name: &str) -> String {
     source[start..end].to_owned()
 }
 
+// Join the engine setup sources into one module so installs, sources and homes call each other directly.
+fn engine_setup(
+    output: &std::path::Path,
+    lib: &std::path::Path,
+    fs: &std::path::Path,
+    strings: &std::path::Path,
+) {
+    let engine = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
+    let out = output.with_file_name("setup");
+    std::fs::create_dir_all(&out).unwrap();
+    let manifest = json_manifest(&out, &engine, &["json", "jstr", "lex", "parse", "access"], "setup");
+    let mut source = String::from("mod json; mod jstr; mod lex; mod parse; mod access;\n");
+    for name in ["setup.pruv", "../uv-errors.pruv", "installs.pruv", "sources.pruv", "homes.pruv", "finds.pruv", "locates.pruv", "jobs.pruv", "stalled.pruv", "sandbox.pruv"] {
+        println!("cargo:rerun-if-changed={name}");
+        // The shared error name table stays internal here.
+        source.push_str(&std::fs::read_to_string(name).unwrap().replace("pub fn os_error_name", "fn os_error_name"));
+        source.push('\n');
+    }
+    let input = out.join("setup.pruv");
+    std::fs::write(&input, source).unwrap();
+    let mut command = pruvc();
+    for (name, path) in [("lair_processes", lib), ("pruv_fs", fs), ("pruv_str", strings)] {
+        command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+    }
+    let status = command
+        .arg(input)
+        .arg("--manifest")
+        .arg(manifest)
+        .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
+        .args(["install_poll", "jo_attach", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
+            "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
+        .arg("-o")
+        .arg(output.with_file_name("setup.rs"))
+        .status()
+        .expect("run setup pruvc");
+    assert!(status.success(), "setup pruvc: {status}");
+}
+
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
@@ -439,8 +477,8 @@ fn generate(module: &str) {
                 command.args(["--napi-sync", name]);
             }
         }
-    } else if module == "codex_events" {
-        // Codex event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
+    } else if module == "codex_events" || module == "engine_events" {
+        // Engine event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
         let engine = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("pkgs/engineimport");
         let strings = engine.join("adapter/src/lib.rs");
@@ -448,9 +486,11 @@ fn generate(module: &str) {
         let out = output.parent().unwrap();
         std::fs::write(out.join("bridges.rs"), format!("#[allow(dead_code, unused_imports)] #[path = {strings:?}] mod strings;\n")).unwrap();
         let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "select"], module);
-        let input = out.join("codex_events.pruv");
+        let input = out.join(format!("{module}.pruv"));
+        println!("cargo:rerun-if-changed=../event-text.pruv");
+        let shared = std::fs::read_to_string("../event-text.pruv").unwrap();
         let source = std::fs::read_to_string("index.pruv").unwrap();
-        std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{source}")).unwrap();
+        std::fs::write(&input, format!("mod json; mod jstr; mod lex; mod select;\n{shared}{source}")).unwrap();
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
         command.args(["--napi-state", "State"]);
@@ -465,14 +505,22 @@ fn generate(module: &str) {
         let lib = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src/lib.rs");
         command.arg("--rust-extern").arg(format!("lair_processes={}", lib.display()));
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
-        let fs = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/fs/src/lib.rs");
-        println!("cargo:rerun-if-changed={}", fs.parent().unwrap().display());
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let fs = root.join("bridge/fs/src/lib.rs");
+        let strings = root.join("pkgs/engineimport/adapter/src/lib.rs");
+        for path in [&fs, &strings] {
+            println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
+        }
         std::fs::write(
             output.with_file_name("bridges.rs"),
-            format!("#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n"),
+            format!(
+                "#[allow(dead_code, unused_imports)] #[path = {fs:?}] mod filesystem;\n\
+                 #[allow(dead_code)] #[path = {strings:?}] mod strings;\n"
+            ),
         )
         .unwrap();
         command.arg("--rust-extern").arg(format!("pruv_fs={}", fs.display()));
+        engine_setup(&output, &lib, &fs, &strings);
     }
     let status = command
         .arg("-o")
@@ -483,7 +531,6 @@ fn generate(module: &str) {
     if module == "processes" {
         for (name, option) in [
             ("tree", "--napi-owned-output"),
-            ("paths", "--napi-owned-output"),
             // The compiler generates an async queue for proc functions.
             ("run", "--napi-external-string"),
         ] {
@@ -497,7 +544,7 @@ fn generate(module: &str) {
             assert!(status.success(), "pruvc {name}.pruv: {status}");
         }
 
-        for name in ["os", "limits", "rating", "executable", "usage", "models"] {
+        for name in ["os", "limits", "rating", "usage", "models"] {
             println!("cargo:rerun-if-changed={name}.pruv");
             let status = pruvc()
                 .arg(format!("{name}.pruv"))

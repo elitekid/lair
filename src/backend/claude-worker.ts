@@ -9,6 +9,7 @@ import { DELEGATION_ACTIVITY_OUTPUT_MAX, DELEGATION_ACTIVITY_TARGET_MAX, type Bo
 import { MODEL, claudeWebScopeVerdict } from './claude-cli';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
+import { engineEvents, engineLineReader } from './engine-events-native';
 import { trackWorkerRun } from './worker-run';
 import { localLightRun } from './local-context';
 import { captureStartId, terminateProcessTree, type TerminateResult } from './process-tree';
@@ -231,6 +232,8 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
     ...(input.effort ? ['--effort', input.effort] : []),
     ...(input.model === 'default' ? [] : ['--model', input.model])];
+  // A missing native module fails here, before a process starts.
+  engineEvents();
   const child = await startEngine('claude', () => spawnEngine('claude', binary, args, { cwd: input.directory, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     // Launch every worker in a process group to clean up test servers and browsers on exit (taskkill /T on Windows).
     ...(process.platform !== 'win32' ? { detached: true } : {}) }), input.signal, abortError);
@@ -243,7 +246,6 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
     // Track descendants on macOS and Linux even when shell tools create separate process groups. terminateProcessTree ends tracking after cleanup.
     const trackKey = trackWorkerRun('claude', child.pid);
     const models = new Set<string>();
-    let buffer = '';
     let stderr = '';
     let reply: string | undefined;
     let failed: string | undefined;
@@ -415,19 +417,11 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
         if (channel) { try { child.stdin.end(); } catch { /* Check on close. */ } }
       }
     };
-    child.stdout.setEncoding('utf8');
+    // Keep only result lines and enforce a separate timeout without an aggregate output cap.
+    const lines = engineLineReader({ limit: MAX_LINE, unfinishedOnly: true, line,
+      over: () => kill(new WireError(wire('wireEngine.worker.lineOverLimit'), '위임 작업 응답 한 줄이 처리 한도를 넘었어.')) });
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      // Keep only result lines and enforce a separate timeout without an aggregate output cap.
-      buffer += chunk;
-      let index: number;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        const text = buffer.slice(0, index);
-        buffer = buffer.slice(index + 1);
-        if (text.trim()) line(text);
-      }
-      if (buffer.length > MAX_LINE) kill(new WireError(wire('wireEngine.worker.lineOverLimit'), '위임 작업 응답 한 줄이 처리 한도를 넘었어.'));
-    });
+    child.stdout.on('data', (chunk: Buffer) => lines.feed(chunk));
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_KEEP); });
     child.stdin.on('error', () => { /* If the child exits first, check on close. */ });
     child.on('error', error => kill(error));
@@ -455,7 +449,7 @@ export async function runClaudeWorker(input: WorkerInput, binary: string, env: N
       cancelApprovals();
       clearTimeout(deadline);
       input.signal.removeEventListener('abort', onAbort);
-      if (buffer.trim()) line(buffer);
+      lines.flush();
       const done = { usage, ...(models.size ? { models: [...models].slice(0, 8) } : {}), ...(cost !== undefined ? { costUsd: Math.round(cost * 1e6) / 1e6 } : {}),
         boundary, usageScope: 'claude-result-v1', ...(modelCalls !== undefined ? { modelCalls } : {}) };
       const partialReply = [...topTexts.values()].join('\n\n').slice(0, WORKER_PARTIAL_REPLY_MAX).replace(/[\uD800-\uDBFF]$/, '');

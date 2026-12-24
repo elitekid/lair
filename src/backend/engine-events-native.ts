@@ -1,0 +1,231 @@
+import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { wire, WireError } from '../shared/i18n/wire';
+
+/** Opaque reader state owned by the native module. */
+type State = object;
+interface EngineEvents {
+  start(limit: number, total: number, mode: number): State;
+  begin(state: State): void;
+  finish(state: State): void;
+  markStarted(state: State): void;
+  feed(state: State, bytes: Uint8Array, from: number, fresh: number, end: boolean, out: Float64Array): string;
+  takeLine(state: State): string;
+  streamLine(state: State, bytes: Uint8Array, out: Float64Array): string;
+  message(state: State, id: string): boolean;
+  addText(state: State, id: string, text: string, out: Float64Array): string;
+  markTool(state: State, id: string, out: Float64Array): string;
+  settle(state: State, text: string, out: Float64Array): string;
+  latest(state: State): string;
+  complete(state: State, last: string, out: Float64Array): string;
+}
+const EXPORTS: (keyof EngineEvents)[] = ['start', 'begin', 'finish', 'markStarted', 'feed', 'takeLine', 'streamLine', 'message', 'addText', 'markTool', 'settle', 'latest', 'complete'];
+
+let loaded: EngineEvents | undefined;
+/** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
+export function engineEvents(): EngineEvents {
+  if (loaded) return loaded;
+  const file = join(__dirname, '../documents/native', `engine-events-${process.platform}-${process.arch}.node`);
+  const api: EngineEvents = require(file);
+  if (EXPORTS.some(name => typeof api[name] !== 'function')) throw new Error(`Invalid engine-events module ${file}`);
+  return loaded = api;
+}
+
+/** Record buffers shared by all readers. A nested call takes another one. */
+const pool: Float64Array[] = [];
+const CELLS = 4096;
+const NOTHING: Buffer = Buffer.alloc(0);
+function withRecords<T>(use: (out: Float64Array) => T): T {
+  const out = pool.pop() ?? new Float64Array(CELLS);
+  try { return use(out); } finally { pool.push(out); }
+}
+
+/** The text of a raw line record at a cell. It is in the bytes of the call, or the native side holds it. */
+function rawLine(api: EngineEvents, state: State, bytes: Buffer, out: Float64Array, at: number): string {
+  const index = out[at + 1];
+  return index >= 0 ? bytes.toString('utf8', index, index + out[at + 8]) : api.takeLine(state);
+}
+
+export interface EngineLineOptions {
+  /** Byte limit of a line. */
+  limit: number;
+  /** Byte limit of all output. */
+  total?: number;
+  /** Limit only an unfinished line, in UTF-16 units. */
+  unfinishedOnly?: boolean;
+  /** One line that is not blank. */
+  line(text: string): void;
+  /** A limit was passed. A chunk over the total is not read. */
+  over(what: 'line' | 'output'): void;
+}
+export interface EngineLineReader {
+  feed(chunk: Buffer): void;
+  /** Read what is left as the last line. */
+  flush(): void;
+}
+
+/** Split engine output into lines with content. When a handler throws, the next chunk goes on after that line. */
+export function engineLineReader(options: EngineLineOptions): EngineLineReader {
+  const api = engineEvents();
+  const state = api.start(options.limit, options.total ?? 0, options.unfinishedOnly ? 2 : 1);
+  let left: Buffer = NOTHING;
+
+  function read(out: Float64Array, bytes: Buffer, fresh: number, end: boolean): void {
+    for (;;) {
+      api.feed(state, bytes, 0, fresh, end, out);
+      const error = out[2];
+      if (error === 3) { options.over('output'); return; }
+      left = out[1] ? bytes.subarray(out[1]) : NOTHING;
+      if (out[0] > 4) options.line(rawLine(api, state, bytes, out, 4));
+      if (error === 2) { options.over('line'); return; }
+      if (error) throw new Error(`engine-events failed with code ${error}`);
+      if (!left.length) return;
+      bytes = left;
+      fresh = 0;
+    }
+  }
+
+  return {
+    feed: chunk => withRecords(out => read(out, left.length ? Buffer.concat([left, chunk]) : chunk, chunk.length, false)),
+    flush: () => {
+      if (!left.length) { withRecords(out => read(out, NOTHING, 0, true)); return; }
+      const last = left;
+      left = NOTHING;
+      if (last.length <= options.limit) options.line(last.toString('utf8'));
+    },
+  };
+}
+
+/** Token counts of one model call. Fields that were not reported are 0. */
+export type ClaudeCallUsage = Record<'input_tokens' | 'cache_creation_input_tokens' | 'cache_read_input_tokens' | 'output_tokens', number>;
+/** What stream events of the active request mean, in line order. */
+export interface ClaudeStreamHandlers {
+  /** The whole visible reply, once per text fragment. */
+  reply(text: string): void;
+  /** A tool call began. lead is the text of its message so far. */
+  toolStart(messageId: string, block: { id: string; name: string }, lead: string): void;
+  thinking(messageId: string, index: number, done: boolean): void;
+  /** A model call began. usage is undefined when the message has none. */
+  callStart(model: string, usage: ClaudeCallUsage | undefined): void;
+  callUsage(usage: ClaudeCallUsage): void;
+}
+export interface ClaudeEventReader {
+  begin(handlers: ClaudeStreamHandlers): void;
+  finish(): void;
+  /** Read stdout bytes. */
+  feed(bytes: Buffer): void;
+  /** Read a last line without a newline. */
+  flush(): void;
+  /** Read a stream event that came back as a raw line because of a repeated type key. */
+  stream(line: string): void;
+  /** Claude started this request. Earlier stream events belong to other turns. */
+  markStarted(): void;
+  /** Know a complete message. Return whether stream events supply its text. */
+  message(id: string): boolean;
+  addText(id: string, text: string): void;
+  /** The message has a tool call. Return its text. */
+  markTool(id: string): string;
+  /** Keep an answer before the ones of later results. */
+  settle(text: string): void;
+  /** Latest text since the last kept answer. */
+  latest(): string;
+  /** The whole answer with the text of the last result, or the latest text when that is empty. */
+  complete(last: string): string;
+}
+
+/** Error codes of index.pruv. */
+function claudeError(code: number): Error {
+  if (code === 1) return new WireError(wire('wireEngine.claude.replyOverLimit'), 'Claude 답변이 처리 한도를 넘었어.');
+  if (code === 2) return new WireError(wire('wireEngine.claude.lineOverLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
+  return new Error(`engine-events failed with code ${code}`);
+}
+
+/**
+ * Read Claude output. Native code owns the reply state and turns stream events into records (layout described before Out in
+ * native/engine-events/index.pruv). Other lines go to line as text. retired stops reading.
+ */
+export function claudeEventReader(limit: number, line: (text: string) => void, retired: () => boolean): ClaudeEventReader {
+  const api = engineEvents();
+  const state = api.start(limit, 0, 0);
+  let on: ClaudeStreamHandlers | undefined;
+  /** The visible reply. Fragments extend it. */
+  let shown = '';
+  /** A long raw line whose pieces are still coming. */
+  let long: { text: string; decoder: StringDecoder } | undefined;
+
+  function usageAt(out: Float64Array, at: number): ClaudeCallUsage {
+    return { input_tokens: out[at + 8], cache_creation_input_tokens: out[at + 9], cache_read_input_tokens: out[at + 10], output_tokens: out[at + 11] };
+  }
+
+  /** Report the records and return the text after them. given is the text of this call. */
+  function deliver(all: string, out: Float64Array, bytes = NOTHING, given = ''): string {
+    const used = out[0], error = out[2], extra = out[3];
+    const to = on;
+    let from = 0;
+    const next = (width: number) => all.slice(from, from += width);
+    for (let at = 4; at < used;) {
+      const kind = out[at], index = out[at + 1], count = out[at + 6], mask = out[at + 7];
+      if (retired()) return '';
+      if (kind === 9 || (kind === 1 && long)) {
+        if (index < 0) long = { text: api.takeLine(state), decoder: new StringDecoder('utf8') };
+        else if (long) long.text += long.decoder.write(bytes.subarray(index, index + out[at + 8]));
+        if (kind === 1 && long) { const whole = long.text + long.decoder.end(); long = undefined; line(whole); }
+        at += 12;
+        continue;
+      }
+      if (kind === 1) { line(rawLine(api, state, bytes, out, at)); at += 12; continue; }
+      // A handler can end the request. Its remaining records are dropped.
+      if (kind === 2) {
+        at += 12;
+        for (let i = 0; i < count; i++) {
+          const part = next(out[at++]);
+          if (on !== to || retired()) continue;
+          shown += part;
+          to?.reply(shown);
+        }
+        continue;
+      }
+      const texts = [next(out[at + 2]), next(out[at + 3]), next(out[at + 4]), next(out[at + 5])];
+      const usage = mask & 16 ? usageAt(out, at) : undefined;
+      at += 12;
+      if (on !== to) continue;
+      if (kind === 3) { shown = mask ? given : texts[0]; to?.reply(shown); }
+      else if (kind === 4) to?.toolStart(texts[0], { id: texts[1], name: texts[2] }, texts[3]);
+      else if (kind === 5 || kind === 6) to?.thinking(texts[0], index, kind === 6);
+      else if (kind === 7) to?.callStart(texts[0], usage);
+      else if (kind === 8 && usage) to?.callUsage(usage);
+    }
+    if (error && !retired()) throw claudeError(error);
+    return extra ? next(extra) : '';
+  }
+
+  function read(bytes: Buffer, end: boolean): void {
+    withRecords(out => {
+      let from = 0;
+      do {
+        const all = api.feed(state, bytes, from, 0, end, out);
+        from = out[1];
+        deliver(all, out, bytes);
+      } while (from && !retired());
+    });
+  }
+
+  return {
+    begin: handlers => { on = handlers; shown = ''; api.begin(state); },
+    finish: () => { on = undefined; shown = ''; api.finish(state); },
+    feed: bytes => read(bytes, false),
+    flush: () => read(NOTHING, true),
+    stream: text => withRecords(out => { deliver(api.streamLine(state, Buffer.from(text), out), out); }),
+    markStarted: () => api.markStarted(state),
+    message: id => api.message(state, id),
+    addText: (id, text) => withRecords(out => { deliver(api.addText(state, id, text, out), out, NOTHING, text); }),
+    markTool: id => withRecords(out => deliver(api.markTool(state, id, out), out)),
+    settle: text => withRecords(out => { deliver(api.settle(state, text, out), out); }),
+    latest: () => api.latest(state),
+    complete: last => withRecords(out => {
+      const reply = api.complete(state, last, out);
+      if (out[2]) throw claudeError(out[2]);
+      return reply;
+    }),
+  };
+}

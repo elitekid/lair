@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { MODEL, SESSION_ID, claudeArgs } from './claude-cli';
 import { channelSettings } from './claude-channels';
 import { ThreadLostError, type SummarizeInput, type SummarizeResult } from './engine-contract';
+import { engineLineReader } from './engine-events-native';
 import type { Usage } from '../shared/contracts';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
@@ -69,9 +70,11 @@ export function summarizeClaude(input: SummarizeInput, binary: string, env: Node
     : [...claudeArgs(input.model, input.threadId, { userMcp: input.userMcp === true, projectPath: input.projectPath, configDir: input.account?.home, web: input.web, instructionLanguage: input.instructionLanguage, appActions: input.appActions, appGuides: input.appGuides, commonMemory: input.commonMemory }),
       ...(input.threadId ? ['--fork-session'] : []), '--no-session-persistence'];
   return new Promise<SummarizeResult>((resolve, reject) => {
+    const lines = engineLineReader({ limit: MAX_LINE, total: MAX_OUTPUT, line: readLine, over: what => {
+      if (what === 'output') throw new WireError(wire('wireEngine.compaction.outputLimit'), 'Claude 출력이 처리 한도를 넘었어.');
+      throw new WireError(wire('wireEngine.compaction.lineLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
+    } });
     const child = spawnEngine('claude', binary, args, { cwd: input.projectPath, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    let buffer = '';
-    let outputBytes = 0;
     let stderr = '';
     let initialized = false;
     let dispatched = false;
@@ -125,8 +128,6 @@ export function summarizeClaude(input: SummarizeInput, binary: string, env: Node
     }
 
     function readLine(line: string): void {
-      if (!line.trim()) return;
-      if (Buffer.byteLength(line) > MAX_LINE) throw new WireError(wire('wireEngine.compaction.lineLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
       let message: RecordValue | undefined;
       try { message = object(JSON.parse(line)); } catch { return; /* Skip non-JSON lines such as diagnostics. */ }
       if (!message) return;
@@ -171,21 +172,9 @@ export function summarizeClaude(input: SummarizeInput, binary: string, env: Node
       end();
     }
 
-    child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      try {
-        outputBytes += Buffer.byteLength(chunk);
-        if (outputBytes > MAX_OUTPUT) throw new WireError(wire('wireEngine.compaction.outputLimit'), 'Claude 출력이 처리 한도를 넘었어.');
-        buffer += chunk;
-        let newline: number;
-        while ((newline = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          readLine(line);
-        }
-        if (Buffer.byteLength(buffer) > MAX_LINE) throw new WireError(wire('wireEngine.compaction.lineLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
-      } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
+    child.stdout.on('data', (chunk: Buffer) => {
+      try { lines.feed(chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
     });
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-16 * 1024).replace(/^[\uDC00-\uDFFF]/, ''); });
     child.stdin.on('error', () => { /* If the child exits first, check on close. */ });
@@ -207,7 +196,7 @@ export function summarizeClaude(input: SummarizeInput, binary: string, env: Node
       closed = true;
       for (const timer of timers) clearTimeout(timer);
       input.signal.removeEventListener('abort', onAbort);
-      if (buffer.trim()) { try { readLine(buffer); } catch { /* Ignore the final fragment. */ } }
+      try { lines.flush(); } catch { /* Ignore the final fragment. */ }
       if (result && !stopReason) { resolve(result); return; }
       if (stopReason) { reject(stopReason); return; }
       if (failure) { reject(failure); return; }

@@ -110,6 +110,7 @@ export async function verifyRequiredLayout(root: string, platform: string): Prom
   await need(`app/dist/documents/native/checkpoints-${platform}.node`);
   await need(`app/dist/documents/native/codex-events-${platform}.node`);
   await need(`app/dist/documents/native/agent-tools-${platform}.node`);
+  await need(`app/dist/documents/native/engine-events-${platform}.node`);
   await need(`app/dist/documents/native/documents-${platform}.node`);
   for (const name of ['manifest.json', 'index.html', 'work.html']) await need(`app/dist/web/${name}`);
   // Check the document worker (backend/documents.ts opens dist/documents/worker.cjs) and its assets.

@@ -25,6 +25,7 @@ import { APP_MCP_SERVER } from './app-tool-names';
 import { claudeSkillOverrides } from './skills-off';
 import { ClaudeConnection, EXIT_GRACE, MAX_LINE, type ClaudeToolDefinition } from './claude-connection';
 import { claudeHasSessionEndHook } from './claude-session-end-hooks';
+import { engineEvents, type ClaudeToolCall } from './engine-events-native';
 import { fingerprintOf } from './engine-keepalive';
 import { localLightRun, LIGHT_DISALLOWED_CLAUDE_TOOLS } from './local-context';
 
@@ -34,7 +35,6 @@ const KNOWN_FILE_INPUT: Record<string, ReadonlySet<string>> = {
   Edit: new Set(['file_path', 'old_string', 'new_string', 'replace_all']),
   MultiEdit: new Set(['file_path', 'edits']),
 };
-const MAX_REPLY = 4 * 1024 * 1024;
 const STOP_TIMEOUT = 15_000;
 /** Bound the wait for pending app tool responses so slow tools cannot delay stopping indefinitely. */
 const TOOL_REPLY_WAIT = 2_000;
@@ -276,6 +276,8 @@ function plain(value: unknown): unknown {
  * Keep its address and secret out of logs.
  */
 async function openConnection(spec: ClaudeLaunchSpec, input: EngineInput, fingerprint: string, relays: McpRelay[] | undefined): Promise<ClaudeConnection> {
+  // A missing native module fails here, before a process starts.
+  engineEvents();
   let door: AppMcpHttp | undefined;
   if (relays) {
     door = await startAppMcpHttp([], { serverName: APP_SERVER, relays });
@@ -381,8 +383,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
   return new Promise<EngineResult>((resolve, reject) => {
     const approvals = new Map<string, AbortController>();
     const seenApprovals = new Set<string>();
-    // Show calls the user declined or stopped as declined in activity.
-    const declined = new Set<string>();
     // Sent user messages (initial and injected) and those the result reports as processed.
     const sent = new Set<string>([input.requestId]);
     const covered = new Set<string>();
@@ -391,18 +391,10 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     /** This version reports queued, started, completed and cancelled for each message. */
     let tracked = false;
     const steeredNotified = new Set<string>();
-    const messages = new Map<string, { blocks: string[]; kinds: string[]; streamed: boolean }>();
-    const order: string[] = [];
-    // Prepend answers from earlier results caused by steering so later results cannot overwrite them. sinceAnswer counts messages since the last result.
-    // answered joins prior answers. Compute answeredBytes once when finalizing each answer to avoid repeated joins and measurements per fragment.
-    let answered = '';
-    let answeredBytes = 0;
-    let sinceAnswer = 0;
-    // With prior answers, treat text in tool messages as narration. Exclude it from the answer tail because the UI compares narration against the entire answer.
-    const toolMessages = new Set<string>();
+    // Native code owns messages, their text and the answers of earlier results (native/engine-events).
+    const { events } = connection;
     const models = new Set<string>();
     const totals = { input: 0, cached: 0, cacheWrite: 0, output: 0, seen: false };
-    let current: string | undefined;
     // Use the last main-flow model call's usage and model to determine context size after completion.
     let lastCall: { model?: string; usage?: RecordValue } = {};
     const contextWindows = new Map<string, number>();
@@ -440,12 +432,17 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     // Clean up only this request's pending controls, leaving connection initialization intact.
     const controlIds = new Set<string>();
     // Activity conversion is display-only and must never interrupt execution.
-    const activity = createClaudeActivity(event => event.kind === 'web' ? input.onWeb?.(event) : input.onEvent(event),
-      path => track(() => input.onEvent({ kind: 'files', paths: [path] })));
+    const activity = createClaudeActivity(event => input.onEvent(event),
+      path => track(() => input.onEvent({ kind: 'files', paths: [path] })), () => events.notice());
     function track(apply: () => void): void { try { apply(); } catch { /* Skip only the display entry. */ } }
 
     // The connection discards late tool replies and writes by request generation.
-    const generation = connection.begin({ line: handleLine, fatal: fail, closed: onProcessClosed });
+    const generation = connection.begin({ line: handleLine, fatal: fail, closed: onProcessClosed,
+      reply: text => input.onEvent({ kind: 'reply', text }), tool, chain, echo,
+      note: (messageId, note, row) => track(() => activity.note(`note:${messageId}`, note, row)),
+      web: event => track(() => input.onWeb?.(event)),
+      thinking: (messageId, index, done, row) => track(() => activity.thinking(`think:${messageId}:${index}`, done, row)),
+      callStart, callUsage: usage => { lastCall = { ...lastCall, usage }; } });
 
     function write(value: unknown): void { connection.send(generation, value); }
 
@@ -475,7 +472,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       outcome = result;
       failure = error;
       // Preserve files modified by tools on completion, failure and cancellation.
-      if (dispatched) track(() => { const summary = activity.changes(); if (summary.changes.length) input.onEvent({ kind: 'changes', ...summary }); });
+      if (dispatched) track(() => { const summary = events.changes(); if (summary.changes.length) input.onEvent({ kind: 'changes', ...summary }); });
       releaseRequest();
       if (result) {
         // Resolve success immediately and retain the connection for reuse unless a stop was sent.
@@ -562,7 +559,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     function refuse(requestId: string, toolInput: RecordValue, itemId: string | undefined, reason: string, i18n: WireText): void {
       if ((input.approvalNow?.() ?? input.approval) === 'full') { answer(requestId, { behavior: 'allow', updatedInput: toolInput }); return; }
       answer(requestId, { behavior: 'deny', message: wireLocal(i18n, reason, input.instructionLanguage === 'ko' ? 'ko' : 'en') });
-      if (itemId) declined.add(itemId);
+      if (itemId) events.decline(itemId);
     }
 
     /**
@@ -599,7 +596,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     function webScope(requestId: string, tool: string, toolInput: RecordValue, itemId: string | undefined, sites: readonly string[]): void {
       const verdict = claudeWebScopeVerdict(tool, toolInput, sites, input.instructionLanguage);
       answer(requestId, verdict);
-      if (verdict.behavior === 'deny' && itemId) declined.add(itemId);
+      if (verdict.behavior === 'deny' && itemId) events.decline(itemId);
     }
 
     function approval(requestId: string, request: RecordValue): void {
@@ -662,7 +659,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
           if (decision === 'accept') answer(requestId, { behavior: 'allow', updatedInput: toolInput });
           else if (decision === 'decline') answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).userDeclined });
           else answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, interrupt: true });
-          if (decision !== 'accept' && itemId) declined.add(itemId);
+          if (decision !== 'accept' && itemId) events.decline(itemId);
           approvals.delete(requestId);
           controller.abort();
         }).catch(error => { if (!terminal) fail(error); });
@@ -689,7 +686,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
           if (typeof result === 'object') answer(requestId, { behavior: 'allow', updatedInput: { ...toolInput, answers: result.answers } });
           else if (result === 'decline') answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).questionDeclined });
           else answer(requestId, { behavior: 'deny', message: engineText(ENGINE_TEXT.claudeDenials, input.instructionLanguage).stopped, interrupt: true });
-          if (typeof result !== 'object' && itemId) declined.add(itemId);
+          if (typeof result !== 'object' && itemId) events.decline(itemId);
           approvals.delete(requestId);
           controller.abort();
         }).catch(error => { if (!terminal) fail(error); });
@@ -722,6 +719,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     function markStarted(): void {
       if (started || !dispatched) return;
       started = true;
+      events.markStarted();
       if (stopping) sendInterrupt();
       else input.onSteerReady?.(steer);
     }
@@ -734,140 +732,35 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (!announced) { announced = true; input.onEvent({ kind: 'thread', threadId: value }); }
     }
 
-    function messageText(id: string): string {
-      const entry = messages.get(id);
-      return entry ? entry.blocks.filter(Boolean).join('\n\n') : '';
+    /** Track app tool calls whose results Claude has not reported and show the call. */
+    function tool(call: ClaudeToolCall): void {
+      if (call.state === 'running') { if (call.known && call.name?.startsWith(`mcp__${APP_SERVER}__`)) appToolUses.add(call.id); }
+      else if (call.state !== 'preparing') appToolUses.delete(call.id);
+      track(() => activity.tool(call));
+      if (toolResultSeen && !appToolUses.size) { const release = toolResultSeen; toolResultSeen = undefined; release(); }
     }
 
-    /** Append the current answer to earlier results. Measure only the current answer when there are no earlier results. */
-    function withAnswered(last: string): string {
-      // Check finalized bytes even for prior answers alone. This runs immediately after finalization and raises the same limit error as complete().
-      const bytes = !answered ? Buffer.byteLength(last) : last ? answeredBytes + 2 + Buffer.byteLength(last) : answeredBytes;
-      if (bytes > MAX_REPLY) throw new WireError(wire('wireEngine.claude.replyOverLimit'), 'Claude 답변이 처리 한도를 넘었어.');
-      return !answered ? last : last ? `${answered}\n\n${last}` : answered;
-    }
-
-    /** Until the final answer arrives, append the latest text since the last result to earlier answers. Preserve pre-tool narration in activity too. */
-    function currentReply(): string {
-      const latest = latestMessage();
-      return withAnswered(!latest || (answered && toolMessages.has(latest.id)) ? '' : latest.text);
-    }
-
-    /** Most recent message containing text since the last result. */
-    function latestMessage(): { id: string; text: string } | undefined {
-      for (let index = order.length - 1; index >= Math.max(0, order.length - sinceAnswer); index--) {
-        const text = messageText(order[index]);
-        if (text) return { id: order[index], text };
-      }
-      return undefined;
-    }
-
-    function latestText(): string {
-      return latestMessage()?.text ?? '';
-    }
-
-    /** With prior answers, remove narration as soon as a tool starts so it cannot linger in the answer tail until more text arrives. */
-    function markTool(id: string): void {
-      toolMessages.add(id);
-      if (answered) input.onEvent({ kind: 'reply', text: currentReply() });
-    }
-
-    function remember(id: string, streamed: boolean): { blocks: string[]; kinds: string[]; streamed: boolean } {
-      let entry = messages.get(id);
-      if (!entry) {
-        entry = { blocks: [], kinds: [], streamed };
-        messages.set(id, entry);
-        order.push(id);
-        sinceAnswer++;
-        // Ignore stale message text when displaying answers.
-        if (order.length > 200) { const old = order.shift()!; messages.delete(old); toolMessages.delete(old); }
-      }
-      return entry;
-    }
-
-    function streamEvent(event: RecordValue): void {
-      // Messages preceding processing belong to other turns such as queued notifications.
-      if (!started) return;
-      const type = text(event.type);
-      if (type === 'message_start') {
-        const id = text(object(event.message)?.id);
-        if (id && id.length <= 200) { current = id; remember(id, true); }
-        lastCall = { model: text(object(event.message)?.model), usage: object(object(event.message)?.usage) };
-        // Collect models actually invoked by this request. Per-model result usage spans the resumed conversation.
-        if (lastCall.model && lastCall.model.length <= 200 && models.size < 20) models.add(lastCall.model);
-        return;
-      }
-      // End-of-message usage gives final input and output for this call.
-      if (type === 'message_delta') { const usage = object(event.usage); if (usage) lastCall = { ...lastCall, usage }; return; }
-      if (!current) return;
-      const entry = messages.get(current);
-      const index = typeof event.index === 'number' && Number.isSafeInteger(event.index) && event.index >= 0 && event.index < 1000 ? event.index : -1;
-      if (!entry) return;
-      if (type === 'content_block_start' && index >= 0) {
-        const kind = text(object(event.content_block)?.type) ?? '';
-        entry.kinds[index] = kind;
-        if (kind === 'text') entry.blocks[index] = '';
-        // Record narration and create the activity entry at tool start so preceding text collapses immediately.
-        if (kind === 'tool_use') {
-          const block = object(event.content_block);
-          const messageId = current;
-          markTool(messageId);
-          const lead = messageText(messageId);
-          if (block) {
-            if (lead) track(() => activity.note(`note:${messageId}`, lead));
-            track(() => activity.toolStart(block, `note:${messageId}`));
-          }
-        }
-        if (kind === 'thinking' || kind === 'redacted_thinking') track(() => activity.thinking(`think:${current}:${index}`, false));
-        return;
-      }
-      if (type === 'content_block_delta' && index >= 0) {
-        const delta = object(event.delta);
-        if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-          entry.blocks[index] = (entry.blocks[index] ?? '') + delta.text;
-          input.onEvent({ kind: 'reply', text: currentReply() });
-        }
-        return;
-      }
-      if (type === 'content_block_stop' && index >= 0) {
-        if (entry.kinds[index] === 'thinking' || entry.kinds[index] === 'redacted_thinking') track(() => activity.thinking(`think:${current}:${index}`, true));
-      }
+    function callStart(model: string, usage: RecordValue | undefined): void {
+      lastCall = { model, usage };
+      // Collect models actually invoked by this request. Per-model result usage spans the resumed conversation.
+      if (model && model.length <= 200 && models.size < 20) models.add(model);
     }
 
     /** Record and report the outer ID of each main-chain message as the latest turn rewind point. */
-    function markChain(message: RecordValue): void {
-      const uuid = text(message.uuid);
+    function chain(uuid: string, error: string | undefined): void {
+      if (error !== undefined) lastErrorKind = error;
       if (!uuid) return;
       lastChainId = uuid;
       input.onEvent({ kind: 'engine-mark', id: uuid });
     }
 
-    function assistant(message: RecordValue): void {
-      const body = object(message.message);
-      const id = text(body?.id);
-      if (!body || !id || id.length > 200 || !started) return;
-      if (typeof message.error === 'string') lastErrorKind = message.error;
-      markChain(message);
-      const entry = remember(id, false);
-      for (const block of Array.isArray(body.content) ? body.content : []) {
-        const value = object(block);
-        if (!value) continue;
-        // Use full message text only if partial messages have not already supplied it.
-        // Skip synthetic error and limit messages carrying error because result reports the failure later.
-        if (value.type === 'text' && typeof value.text === 'string' && !entry.streamed && typeof message.error !== 'string') {
-          entry.blocks.push(value.text);
-          input.onEvent({ kind: 'reply', text: currentReply() });
-        }
-        if (value.type === 'tool_use') {
-          markTool(id);
-          if (typeof value.id === 'string' && typeof value.name === 'string' && value.name.startsWith(`mcp__${APP_SERVER}__`)) appToolUses.add(value.id);
-          // Also record pre-tool narration as an activity row.
-          const note = messageText(id);
-          if (note) track(() => activity.note(`note:${id}`, note));
-          // Group tools in the same message under a shared narration ID.
-          track(() => activity.toolUse(value, `note:${id}`));
-        }
-      }
+    /** A prompt or steer that Claude took over. */
+    function echo(uuid: string): void {
+      if (uuid === input.requestId) {
+        markStarted();
+        // An echo of our prompt confirms startup with --resume-session-at applied.
+        if (input.rewind && !rewoundNotified) { rewoundNotified = true; input.onEvent({ kind: 'rewound' }); }
+      } else if (sent.has(uuid)) take(uuid);
     }
 
     /** Claude read an injected message. Echoes and started states both report it, in either order. */
@@ -876,29 +769,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (id === input.requestId || steeredNotified.has(id)) return;
       steeredNotified.add(id);
       input.onEvent({ kind: 'steered', id, ...(lastChainId ? { messageId: lastChainId } : {}) });
-    }
-
-    function user(message: RecordValue): void {
-      const uuid = text(message.uuid);
-      if (message.isReplay === true) {
-        if (uuid === input.requestId) {
-          markStarted();
-          // An echo of our prompt confirms startup with --resume-session-at applied.
-          if (input.rewind && !rewoundNotified) { rewoundNotified = true; input.onEvent({ kind: 'rewound' }); }
-        } else if (uuid && sent.has(uuid)) take(uuid);
-        return;
-      }
-      const content = Array.isArray(object(message.message)?.content) ? object(message.message)!.content as unknown[] : [];
-      if (!started) return;
-      const blocks = content.map(object).filter((block): block is RecordValue => block?.type === 'tool_result');
-      if (blocks.length && message.parent_tool_use_id == null) markChain(message);
-      const detail = blocks.length === 1 ? object(message.tool_use_result) : undefined;
-      for (const block of blocks) {
-        const id = text(block.tool_use_id);
-        if (id) appToolUses.delete(id);
-        track(() => activity.toolResult(block, detail, Boolean(id && declined.has(id))));
-      }
-      if (toolResultSeen && !appToolUses.size) { const release = toolResultSeen; toolResultSeen = undefined; release(); }
     }
 
     /**
@@ -1030,11 +900,11 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (!allCovered()) {
         // Finalize the earlier answer so later results and messages cannot overwrite it.
         // Strip trailing suggestion and report blocks because the live UI hides everything after the first delimiter.
-        const whole = (finalReply || latestText()).trim();
+        const whole = (finalReply || events.latest()).trim();
         const settled = splitReply(whole).body.trim();
         // If every message still outstanding is cancelled, no further result comes and this one ends the request.
         settle = succeeded ? () => { if (settled) finalReply = whole.startsWith(settled) ? whole.slice(settled.length).trim() : ''; complete(); } : failed;
-        if (succeeded && settled) { answered = answered ? `${answered}\n\n${settled}` : settled; answeredBytes = Buffer.byteLength(answered); sinceAnswer = 0; input.onEvent({ kind: 'reply', text: currentReply() }); }
+        if (succeeded && settled) events.settle(settled);
         return;
       }
       if (succeeded) { complete(); return; }
@@ -1056,7 +926,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     }
 
     function complete(): void {
-      const reply = withAnswered(finalReply || latestText());
+      const reply = events.complete(finalReply);
       const usage: Usage | null = totals.seen ? { inputTokens: totals.input, cachedInputTokens: totals.cached, outputTokens: totals.output, cacheWriteTokens: totals.cacheWrite } : null;
       const context = lastContext();
       finish({ reply, threadId: sessionId, usage, ...(models.size ? { models: [...models] } : {}),
@@ -1084,11 +954,6 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
           return;
         }
         case 'system': system(message); return;
-        case 'stream_event':
-          if (message.parent_tool_use_id == null) { const event = object(message.event); if (event) streamEvent(event); }
-          return;
-        case 'assistant': if (message.parent_tool_use_id == null) assistant(message); return;
-        case 'user': user(message); return;
         case 'rate_limit_event': rateLimit(message); return;
         case 'command_lifecycle': lifecycle(message); return;
         case 'result': result(message); return;

@@ -78,7 +78,7 @@ export async function buildNative(out, modules, cross) {
   if (requireProcesses && !compiler) {
     throw new Error('processes 빌드에 필요한 Pruv 소스를 찾지 못했어. PRUV_ROOT를 확인해 줘.');
   }
-  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools'))) {
+  if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
     if (digest !== '0ed151c9ee9263c7d9e18a65d53c8d879705454586ac08431cfc5de38ddfa78c') {
       throw new Error(`engineimport 0.4.0 소스 지문이 달라: ${digest}`);

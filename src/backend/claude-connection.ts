@@ -5,6 +5,7 @@ import type { AppMcpHttp } from './app-mcp-http';
 import { APP_MCP_SERVER } from './app-tool-names';
 import type { AppTool, EngineConnection, McpRelay } from './engine-contract';
 import { stdinGone } from './engine-command';
+import { claudeEventReader, type ClaudeEventReader, type ClaudeStreamHandlers } from './engine-events-native';
 import { PendingCalls } from './rpc-pending';
 import { wire, WireError } from '../shared/i18n/wire';
 
@@ -33,8 +34,8 @@ function text(value: unknown): string | undefined { return typeof value === 'str
 function errorOf(value: unknown): Error { return value instanceof Error ? value : new Error(String(value)); }
 
 /** Connection events delivered to the active request. */
-export interface ClaudeSink {
-  /** One line excluding control_response and controls handled locally. Treat exceptions as connection errors. */
+export interface ClaudeSink extends ClaudeStreamHandlers {
+  /** One line excluding stream events, control_response and controls handled locally. Treat exceptions as connection errors. */
   line(message: RecordValue): void;
   /** Connection failure (I/O, line limit or initialization timeout). */
   fatal(error: Error): void;
@@ -79,8 +80,8 @@ export class ClaudeConnection implements EngineConnection {
   private sink: ClaudeSink | undefined;
   private generation = 0;
   private active = 0;
-  private readonly lineParts: string[] = [];
-  private lineBytes = 0;
+  /** Splits stdout into lines and owns the reply of the active request. */
+  readonly events: ClaudeEventReader = claudeEventReader(MAX_LINE, line => this.readLine(line), () => this.closing);
   private stderrText = '';
   private didClose = false;
   private closing = false;
@@ -103,9 +104,8 @@ export class ClaudeConnection implements EngineConnection {
     this.threadId = options.threadId;
     this.closed = new Promise<void>(resolve => { this.resolveClosed = resolve; });
     const child = this.child;
-    child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => this.onData(chunk));
+    child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
     child.stdout.on('end', () => this.flush());
     child.stderr.on('data', (chunk: string) => { this.stderrText = (this.stderrText + chunk).slice(-16 * 1024).replace(/^[\uDC00-\uDFFF]/, ''); });
     child.on('error', error => this.fatal(error));
@@ -152,6 +152,7 @@ export class ClaudeConnection implements EngineConnection {
   begin(sink: ClaudeSink): number {
     if (this.sink) throw new Error(/* i18n-keep: internal error hidden from users */ 'Claude 연결에 이미 도는 요청이 있어.');
     this.sink = sink;
+    this.events.begin(sink);
     this.active = ++this.generation;
     return this.active;
   }
@@ -160,6 +161,7 @@ export class ClaudeConnection implements EngineConnection {
   end(generation: number): void {
     if (generation !== this.active) return;
     this.sink = undefined;
+    this.events.finish();
     this.active = 0;
   }
 
@@ -269,54 +271,26 @@ export class ClaudeConnection implements EngineConnection {
     this.controls.clear(new WireError(wire('wireEngine.claude.exitedUnconfirmed', { exit: String(signal ?? code), tail: tail ? `\n${tail}` : '' }), `Claude가 완료 확인 전에 종료됐어 (${signal ?? code}).${tail ? `\n${tail}` : ''}`));
     const sink = this.sink;
     this.sink = undefined;
+    this.events.finish();
     this.active = 0;
     try { sink?.closed(code, signal, this.stderrText); } catch { /* Request errors must not block connection cleanup. */ }
     this.resolveClosed();
   }
 
-  private onData(chunk: string): void {
+  private onData(chunk: Buffer): void {
     // Read while idle to handle controls. Stop reading during shutdown.
     if (this.closing) return;
-    try {
-      // No aggregate output cap is needed. Discard parsed lines and limit answers and activity separately.
-      let start = 0;
-      let newline: number;
-      while ((newline = chunk.indexOf('\n', start)) !== -1) {
-        const end = chunk.slice(start, newline);
-        if (this.lineParts.length) {
-          this.lineParts.push(end);
-          const bytes = this.lineBytes + Buffer.byteLength(end);
-          const line = this.lineParts.join('');
-          this.lineParts.length = 0;
-          this.lineBytes = 0;
-          this.readLine(line, bytes);
-        } else {
-          this.readLine(end);
-        }
-        if (this.closing) return;
-        start = newline + 1;
-      }
-      if (start === chunk.length) return;
-      const tail = chunk.slice(start);
-      this.lineParts.push(tail);
-      this.lineBytes += Buffer.byteLength(tail);
-      if (this.lineBytes > MAX_LINE) throw new WireError(wire('wireEngine.claude.lineOverLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
-    } catch (error) { this.fatal(errorOf(error)); }
+    // No aggregate output cap is needed. Discard parsed lines and limit answers and activity separately.
+    try { this.events.feed(chunk); } catch (error) { this.fatal(errorOf(error)); }
   }
 
   /** Process the final line once even when cleaning up pipes after exit. */
   private flush(): void {
-    if (!this.lineParts.length || this.closing) return;
-    const line = this.lineParts.join('');
-    const bytes = this.lineBytes;
-    this.lineParts.length = 0;
-    this.lineBytes = 0;
-    try { this.readLine(line, bytes); } catch (error) { this.fatal(errorOf(error)); }
+    if (this.closing) return;
+    try { this.events.flush(); } catch (error) { this.fatal(errorOf(error)); }
   }
 
-  private readLine(line: string, bytes = Buffer.byteLength(line)): void {
-    if (!line.trim()) return;
-    if (bytes > MAX_LINE) throw new WireError(wire('wireEngine.claude.lineOverLimit'), 'Claude 응답 한 줄이 처리 한도를 넘었어.');
+  private readLine(line: string): void {
     let message: RecordValue | undefined;
     try { message = object(JSON.parse(line)); } catch { return; /* Skip non-JSON lines such as diagnostics. */ }
     if (!message) return;
@@ -332,6 +306,7 @@ export class ClaudeConnection implements EngineConnection {
       }
       case 'control_request': this.controlRequest(message); return;
       case 'system': if (message.subtype === 'init') this.initMessage = message; break;
+      case 'stream_event': this.events.stream(line); return;
       default:
     }
     // Discard remaining lines while idle.
