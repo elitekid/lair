@@ -117,6 +117,8 @@ export function createWindowSwitch(deps: WindowSwitchDeps) {
     }
     // Create a hidden target session page and wait for first paint. Discard it on failure or timeout.
     notify(current, targetId, 'loading');
+    // Log the three swap moments so a reported flicker can be matched by time. Never include the computer's name or address.
+    deps.log(`창 전환 준비 시작 · ${targetId === 'local' ? '이 컴퓨터' : '연결한 컴퓨터'}`);
     let staged: StagedPage;
     try { staged = await deps.stage(window, targetId); }
     catch (error) { if (alive()) notify(current, targetId, 'failed', t('desktop.switch.loadFailed')); throw error; }
@@ -130,6 +132,7 @@ export function createWindowSwitch(deps: WindowSwitchDeps) {
       notify(current, targetId, 'failed', t('desktop.switch.loadTimeout'));
       throw new Error(t('desktop.switch.loadTimeout'));
     }
+    deps.log('창 전환 첫 그림');
     // Lock input and prepare the current page for closure. Prompt for blockers and discard the staged page on cancellation.
     // Release the input lock after the swap or discard.
     const unlock = (): void => { if (!window.isDestroyed()) window.setEnabled(true); };
@@ -154,6 +157,7 @@ export function createWindowSwitch(deps: WindowSwitchDeps) {
     // Activate the new page and unregister the previous one.
     job.staged = null;
     staged.activate();
+    deps.log('창 전환 바꿔 붙임');
     unlock();
     return 'switched';
   }
