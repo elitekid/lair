@@ -130,6 +130,11 @@
         "kind": "fixed",
         "ko": "0.44.1에서 새 판의 설정을 가져올 때 30만 토큰처럼 지원하지 않는 압축 기준만 건너뛰고 나머지 설정은 적용합니다.",
         "en": "When 0.44.1 imports settings from this version, it skips unsupported compaction thresholds such as 300K tokens and applies the other settings."
+      },
+      {
+        "kind": "fixed",
+        "ko": "구판으로 복귀했다가 다시 업데이트하면 그사이 쓴 글과 파일이 검색에서 빠질 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed missing search results for messages and files added after rolling back and before updating again."
       }
     ]
   },
