@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "업데이트 전에 첨부 내용이 바뀌었어도 이전 버전에서 경고를 확인하고 대화를 복원할 수 있습니다. 바뀐 파일도 함께 복원됩니다.",
+        "en": "If an attachment changed before an update, you can acknowledge the warning in the previous version and restore your chats along with the changed file."
+      },
+      {
+        "kind": "fixed",
         "ko": "결과 폴더를 다른 디스크로 옮기고 링크를 남겨도 답에 적힌 파일이 열립니다. 전체 경로로 적힌 다른 대화의 결과 파일도 열립니다.",
         "en": "Files in replies now open when their results folder was moved and replaced by a link. Links with a full path to another conversation's result file open too."
       }

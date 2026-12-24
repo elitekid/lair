@@ -58,7 +58,7 @@ export async function readManifestObject(file: string): Promise<Record<string, u
   } finally { await handle.close(); }
 }
 
-/** unchecked: the size and hash come from the records, and the content has not been read yet. finishUpgradeBackup reads it. */
+/** size and sha256 are those of the file in the backup, even where the records differ. unchecked is only read from backups of earlier 0.45.0 builds, which listed the recorded hash without reading the file. */
 export type CopiedFile = { path: string; size: number; sha256: string; unchecked?: true };
 /** A file the records refer to that this backup does not hold with that content. */
 export interface AbsentFile { path: string; sha256: string }
@@ -88,19 +88,14 @@ class Lanes {
   }
 }
 
-/** What a backup before an update leaves for finishUpgradeBackup: result files whose answers the database copy holds, and the verdict once every unchecked file matches. */
+/** What a backup before an update leaves for finishUpgradeBackup: result files whose answers the database copy holds, and the verdict so far. */
 export interface Unfinished { outcomes: string[]; ok: boolean }
-
-/** A hash and size from the records. The size is missing where the records have none. */
-type Recorded = { sha256?: string | null; size?: number | null };
-/** A file whose content changed this long after it was created was edited in place, so its recorded hash is not trusted. */
-const EDITED_MS = 60_000;
 
 /** Where the copies of one backup go: the copied files, and the folders to sync once those are written. */
 interface CopyRun {
   root: string; files: CopiedFile[]; folders: string[]; lanes: Lanes; job?: BackupJob;
-  /** Before an update: link files instead of copying them, take the hashes in recorded, and list the result files in settled under later. */
-  upgrade?: { settled: Set<string>; recorded: Map<string, Recorded>; later: string[] };
+  /** Before an update: link files instead of copying them, and list the result files in settled under later. */
+  upgrade?: { settled: Set<string>; later: string[] };
 }
 
 type Reuse = { previous: string; expected: Map<string, string>; recovered: string[] };
@@ -307,16 +302,12 @@ export async function cloneFile(source: string, target: string): Promise<{ size:
 
 /**
  * Give the file a second name in the backup. The app only ever replaces or removes these files, so the backup keeps this content.
- * A file that still has its recorded size is listed with its recorded hash and read later. Any other file is hashed now.
+ * Always hash the content now. Older versions refuse a backup in which any listed hash differs from its file, and they can restore from it before finishUpgradeBackup runs.
  * Returns undefined where the disk cannot link, and the file has to be copied.
  */
-async function linkFile(source: string, target: string, job?: BackupJob, recorded?: Recorded): Promise<Omit<CopiedFile, 'path'> | undefined> {
-  const info = await lstat(source);
-  if (!info.isFile()) return;
+async function linkFile(source: string, target: string, job?: BackupJob): Promise<Omit<CopiedFile, 'path'> | undefined> {
+  if (!(await lstat(source)).isFile()) return;
   try { await link(source, target); } catch { return; }
-  if (recorded?.size === info.size && /^[a-f\d]{64}$/.test(recorded.sha256 ?? '') && info.mtimeMs - info.birthtimeMs < EDITED_MS) {
-    return { size: info.size, sha256: recorded.sha256!, unchecked: true };
-  }
   return copyFile(target, undefined, job);
 }
 
@@ -339,7 +330,7 @@ async function copyTree(sourceRoot: string, targetRoot: string, run: CopyRun, re
     else if (entry.isFile()) await run.lanes.add(async () => {
       const path = relative(root, target).split(sep).join('/');
       const reused = reuse && await reuseFile(reuse, path, source, target, job);
-      const copy = async () => (run.upgrade && !outcomes && await linkFile(source, target, job, run.upgrade.recorded.get(path))) || copyFile(source, target, job);
+      const copy = async () => (run.upgrade && !outcomes && await linkFile(source, target, job)) || copyFile(source, target, job);
       const copied = reused ?? await copy().catch(error => {
         // One removal already under way when the backup started can finish now. SQLite held that result before it was copied.
         if (error?.code === 'ENOENT' && error.path === source && outcomes) return;
@@ -549,10 +540,10 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   const rows = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
   const external = externalFiles(rows);
   const packed = rows.filter(row => row.tables?.root === undefined);
-  const packedFiles = new Map(packed.flatMap(row => row.tables?.files?.map(file => [file.sha256, file.bytes] as const) ?? []));
+  const packedFiles = new Set(packed.flatMap(row => row.tables?.files?.map(file => file.sha256) ?? []));
   const expected: AbsentFile[] = [
     ...packed.map(row => ({ path: `packs/${row.location}`, sha256: row.sha256 ?? '' })),
-    ...Array.from(packedFiles.keys(), sha256 => ({ path: `packs/${fileLocation(sha256)}`, sha256 })),
+    ...Array.from(packedFiles, sha256 => ({ path: `packs/${fileLocation(sha256)}`, sha256 })),
   ];
   const attachmentPath = (item: CopyCheck['copies'][number]) => `attachments/${item.sessionId}/${item.id}/${item.name}`;
   const sourcePath = (item: CopyCheck['projectCopies'][number]) => `project-sources/${item.projectId}/${item.id}/${item.name}`;
@@ -568,13 +559,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   check.catch(() => undefined);
   const files: CopiedFile[] = [];
   const later: string[] = [];
-  const recorded = new Map<string, Recorded>(source ? [
-    ...source.copies.map(item => [attachmentPath(item), item] as const),
-    ...source.projectCopies.map(item => [sourcePath(item), item] as const),
-    ...packed.map(row => [`packs/${row.location}`, { sha256: row.sha256, size: row.bytes }] as const),
-    ...Array.from(packedFiles, ([sha256, size]) => [`packs/${fileLocation(sha256)}`, { sha256, size }] as const),
-  ] : []);
-  const run: CopyRun = { root: folder, files, folders: [], lanes: new Lanes(upgrade ? UPGRADE_LANES : 1), job, ...(upgrade ? { upgrade: { settled: new Set(source?.settled), recorded, later } } : {}) };
+  const run: CopyRun = { root: folder, files, folders: [], lanes: new Lanes(upgrade ? UPGRADE_LANES : 1), job, ...(upgrade ? { upgrade: { settled: new Set(source?.settled), later } } : {}) };
   let archive: ArchiveBackup;
   try {
     for (const name of COPIED_FOLDERS) {
@@ -596,9 +581,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   const copy = await check;
   const hashes = new Map(files.map(file => [file.path, file.sha256]));
   const absent = expected.filter(file => !file.sha256 || hashes.get(file.path) !== file.sha256);
-  const unchecked = new Set(files.filter(file => file.unchecked).map(file => file.path));
-  const verified = (paths: string[], lost: number) => paths.length - lost - paths.filter(path => unchecked.has(path)).length;
-  const packs = { referenced: expected.length, verified: verified(expected.map(file => file.path), absent.length), missing: absent.map(file => file.path), recovered };
+  const packs = { referenced: expected.length, verified: expected.length - absent.length, missing: absent.map(file => file.path), recovered };
   const excluded = archive.excluded ? [...EXCLUDED, archive.excluded.ko] : EXCLUDED;
   const excludedI18n = archive.excluded ? [...EXCLUDED_I18N, archive.excluded.text] : EXCLUDED_I18N;
 
@@ -624,11 +607,11 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     // Kept first, so the start of the file tells whether the backup still has to be finished. Older versions ignore it and can restore from here.
     ...(upgrade ? { unfinished: { outcomes: later, ok } satisfies Unfinished } : {}),
     packs, absent, ...(external.length ? { external } : {}),
-    format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok: ok && !unchecked.size,
+    format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
     ...(updateJob ? { updateJob } : {}),
     database: { file: 'lair.sqlite', userVersion: copy.digest.userVersion, integrity: copy.integrity, matchesSource, tables: copy.digest.tables },
-    attachments: { referencedCopies: copy.copies.length, verified: verified(copy.copies.map(attachmentPath), missing.length), missing },
-    projectSources: { referencedCopies: copy.projectCopies.length, verified: verified(copy.projectCopies.map(sourcePath), missingSources.length), missing: missingSources },
+    attachments: { referencedCopies: copy.copies.length, verified: copy.copies.length - missing.length, missing },
+    projectSources: { referencedCopies: copy.projectCopies.length, verified: copy.projectCopies.length - missingSources.length, missing: missingSources },
     ...(archive.entry ? { archive: archive.entry } : {}),
     files, excluded,
     open: '앱을 --data-dir="이 폴더" 인자로 실행하면 이 백업을 기본 데이터와 따로 연다. 열면 이 폴더의 기록이 바뀌니 원본 백업을 보존하려면 복사본을 연다.',
@@ -666,7 +649,7 @@ export function upgradeBackupName(name: string): { from: number; to: number } | 
  * Back up records before upgrading their format. Skip new stores (format 0) and unchanged formats.
  * Block upgrades if DB integrity or source equivalence cannot be verified. Missing attachments in the source are tolerated.
  * Publish the job ID with the manifest so it persists before the upgrade.
- * The database is copied and checked in full here. Other files are only linked, and UpgradeBackups copies them once the app is open.
+ * The database is copied and checked in full here. Other files are linked and hashed, and UpgradeBackups copies them once the app is open.
  */
 export async function backupBeforeUpgrade(store: SessionStore, target: number, updateJob?: string): Promise<RecordsBackup | null> {
   const from = store.formatVersion();

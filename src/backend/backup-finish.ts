@@ -40,12 +40,14 @@ async function copyInto(source: string, target: string, job: BackupJob, checked:
 
 type Group = { verified: number; missing: string[]; referencedCopies?: number; referenced?: number };
 
-/** The file was damaged before the update or changed in place by another program after it, so the backup does not hold the content it recorded. */
+/** Another program changed the file in place after the backup was made, so the backup no longer holds the content it listed. A file already reported as differing from the records is not counted again. */
 function noteChanged(manifest: Manifest, file: CopiedFile, copied: { size: number; sha256: string }): void {
-  manifest.absent.push({ path: file.path, sha256: file.sha256 });
   manifest.ok = manifest.unfinished!.ok = false;
-  const group = manifest[file.path.startsWith('attachments/') ? 'attachments' : file.path.startsWith('packs/') ? 'packs' : 'projectSources'] as Group;
-  if (/^(attachments|packs|project-sources)\//.test(file.path)) { group.missing.push(file.path); if (!file.unchecked) group.verified--; }
+  if (!manifest.absent.some(item => item.path === file.path)) {
+    manifest.absent.push({ path: file.path, sha256: file.sha256 });
+    const group = manifest[file.path.startsWith('attachments/') ? 'attachments' : file.path.startsWith('packs/') ? 'packs' : 'projectSources'] as Group;
+    if (/^(attachments|packs|project-sources)\//.test(file.path)) { group.missing.push(file.path); if (!file.unchecked) group.verified--; }
+  }
   Object.assign(file, copied);
 }
 
