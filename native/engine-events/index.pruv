@@ -712,12 +712,14 @@ fn event(a:[u8],inout p:i64,inout f:[i64]) -> bool ! alloc
     if m.kind== -2 { return true; }
     if m.kind<0 { return false; }
     let j:i64=slot(a,1,m.start,m.stop,m.coded);
+    // The last value of a repeated key counts, whatever its kind.
+    if j==6 { forget_slots(inout f,10,12); } else if j==7 { forget_slots(inout f,12,15); } else if j==8 { forget_slots(inout f,15,22); }
     if m.kind>=5 {
       if p==len(a) { return false; }
       let mut ok:bool=false;
-      if j==6 && m.kind==6 { forget_slots(inout f,10,12); ok=leaf(a,inout p,2,inout f); }
-      else if j==7 && m.kind==6 { forget_slots(inout f,12,15); ok=leaf(a,inout p,3,inout f); }
-      else if j==8 && m.kind==6 { forget_slots(inout f,15,22); ok=message_object(a,inout p,inout f); }
+      if j==6 && m.kind==6 { ok=leaf(a,inout p,2,inout f); }
+      else if j==7 && m.kind==6 { ok=leaf(a,inout p,3,inout f); }
+      else if j==8 && m.kind==6 { ok=message_object(a,inout p,inout f); }
       else { ok=over(a,inout p); }
       if !ok { return false; }
     }
@@ -738,10 +740,11 @@ fn message_object(a:[u8],inout p:i64,inout f:[i64]) -> bool ! alloc
     if m.kind== -2 { return true; }
     if m.kind<0 { return false; }
     let j:i64=slot(a,4,m.start,m.stop,m.coded);
+    if j==17 { forget_slots(inout f,18,22); }
     if m.kind>=5 {
       if p==len(a) { return false; }
       let mut ok:bool=false;
-      if j==17 && m.kind==6 { forget_slots(inout f,18,22); ok=leaf(a,inout p,5,inout f); }
+      if j==17 && m.kind==6 { ok=leaf(a,inout p,5,inout f); }
       else { ok=over(a,inout p); }
       if !ok { return false; }
     }
@@ -1046,7 +1049,7 @@ fn close(inout o:Out,inout out:[f64]) -> String ! alloc {
   let t:String=replace(inout o.txt,string_new());
   return move t;
 }
-// Modes 1 and 2: the lines of these bytes as positions. Nothing but a blank start of a line is kept here. Pieces of a line
+// Modes 1 and 2: the lines of these bytes as positions. Only a start of a line that is blank or ends inside a character is kept here. Pieces of a line
 // that goes on in the next call are records 9 and its last piece is a record 1.
 fn split(inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64,end:bool) -> () ! alloc
   requires 0<=from && from<=len(a)
@@ -1070,10 +1073,10 @@ fn split(inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64,end:bool) -> 
     if kept {
       if len(s.rest)>1099511627776-k { o.error=6; return; }
       arr_append(inout s.rest,a,p,k);
-      let cut:i64=unfinished(s.rest);
-      let mut empty:bool=blank(s.rest);
-      if !done { empty=cut!=0 || empty; }
-      if empty && len(s.rest)<=65536 { if done { arr_truncate(inout s.rest,0); } }
+      let empty:bool=blank(s.rest);
+      if done && empty { arr_truncate(inout s.rest,0); }
+      // A first piece must end at a character.
+      else if !done && (unfinished(s.rest)!=0 || (empty && len(s.rest)<=65536)) {}
       else {
         s.passed=len(s.rest);
         open(inout o,inout out,9,-1);
@@ -1101,7 +1104,10 @@ fn split(inout s:State,inout o:Out,inout out:[f64],a:[u8],from:i64,end:bool) -> 
     if s.passed+len(s.rest)-tail>s.limit { o.error=2; }
     return;
   }
-  if end && s.passed>0 { s.passed=0; open(inout o,inout out,1,0); }
+  if end && s.passed>0 {
+    if s.mode==1 && s.passed>s.limit { o.error=2; } else { open(inout o,inout out,1,0); }
+    s.passed=0;
+  }
 }
 // Read bytes from a position. fresh_bytes is how many of them were not given before, for the total. next is the position to go on from,
 // 0 when all bytes are read. After an error the lines before it are reported and an unfinished line stays here.

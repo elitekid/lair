@@ -91,33 +91,42 @@ export function engineLineReader(options: EngineLineOptions): EngineLineReader {
   const long = longLine();
   /** Lines not handled yet. */
   let waiting: string[] = [];
+  /** Bytes after them that were not read because a handler threw. */
+  let unread: Buffer = NOTHING;
 
   function drain(): void {
     let at = 0;
     try { while (at < waiting.length) options.line(waiting[at++]); } finally { waiting = at < waiting.length ? waiting.slice(at) : []; }
   }
-  function read(bytes: Buffer, end: boolean): void {
-    let from = 0;
+  function read(chunk: Buffer, end: boolean): void {
+    let bytes = unread.length ? Buffer.concat([unread, chunk]) : chunk;
+    let fresh = chunk.length;
     do {
       const error = withRecords(out => {
-        const all = api.feed(state, bytes, from, from ? 0 : bytes.length, end, out);
-        from = out[1];
+        const all = api.feed(state, bytes, 0, fresh, end, out);
+        if (out[2] === 3) return 3;
         for (let at = 4; at < out[0]; at += 12) { const line = long.read(bytes, out, at, all); if (line !== undefined) waiting.push(line); }
+        bytes = unread = out[1] ? bytes.subarray(out[1]) : NOTHING;
+        fresh = 0;
         return out[2];
       });
       if (error === 3) { options.over('output'); return; }
+      const passed = error === 2 && (options.unfinishedOnly ? long.units() > options.limit : true);
+      // The rest of a line over the limit is not given to the handler.
+      if (passed && !options.unfinishedOnly) long.cut();
       drain();
-      if (error === 2) { if (!options.unfinishedOnly || long.units() > options.limit) options.over('line'); }
-      else if (error) throw new Error(`engine-events failed with code ${error}`);
-    } while (from);
+      if (passed) options.over('line');
+      else if (error && error !== 2) throw new Error(`engine-events failed with code ${error}`);
+    } while (unread.length);
   }
 
   return {
     feed: chunk => read(chunk, false),
     flush: () => {
-      if (!waiting.length) { read(NOTHING, true); return; }
-      const last = [...waiting, long.cut()].join('\n');
+      if (!waiting.length && !unread.length) { read(NOTHING, true); return; }
+      const last = [...waiting, long.cut() + unread.toString()].join('\n');
       waiting = [];
+      unread = NOTHING;
       if (options.unfinishedOnly || Buffer.byteLength(last) <= options.limit) options.line(last);
     },
   };
