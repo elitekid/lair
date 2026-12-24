@@ -1,144 +1,74 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "AI에게 오른쪽 미리보기를 녹화하거나 캡처해 달라고 하면 앱 창 전체 대신 미리보기 영역만 담습니다.",
-        "en": "When you ask the AI to record or capture the preview on the right, it now takes only the preview area instead of the whole app window."
-      },
-      {
-        "kind": "improved",
-        "ko": "한국어 화면에서 AI가 한 번에 다루는 대화와 자료의 범위를 ‘context’로 통일해 표시합니다.",
-        "en": "The Korean interface now consistently uses “context” for the conversation and materials the AI can handle at once."
-      },
-      {
-        "kind": "fixed",
-        "ko": "요청이 많이 쌓이면 앱을 켤 때마다, 특히 업데이트 뒤 다시 켜질 때 몇 분씩 걸리던 문제를 고쳤습니다.",
-        "en": "Fixed Lair taking minutes to start, including after updates, once chats had many past requests."
-      },
-      {
-        "kind": "new",
-        "ko": "Windows와 Linux에서도 Antigravity 계정을 추가할 수 있습니다. 추가 계정의 로그인은 계정마다 따로 저장되고 기본 계정 로그인은 그대로 유지됩니다.",
-        "en": "You can now add Antigravity accounts on Windows and Linux. Each extra account keeps its own sign-in, and the default account's sign-in stays as it is."
-      },
-      {
-        "kind": "improved",
-        "ko": "새 대화와 임시 대화는 이제 세트의 칸을 바꾸지 않고 잠깐 보기로 뜹니다. ‘세트에 넣기’를 눌러야 세트에 들어가며, 칸에서 바로 시작하려면 + 메뉴의 ‘이 칸에 새 대화’를 고르세요.",
-        "en": "New and temporary chats now open as a preview and leave the set's panes as they are. They join the set only with “Add to set”; to start in a pane, choose “New chat in this pane” in the + menu."
-      },
-      {
-        "kind": "new",
-        "ko": "지운 대화는 휴지통으로 갑니다. 30일 안에는 설정의 데이터·백업에서 첨부와 함께 되살릴 수 있고, 보관 기간을 바꾸거나 바로 영구 삭제할 수도 있습니다.",
-        "en": "Deleted chats now go to the trash. For 30 days you can restore them with their attachments under Data and backup in settings, change how long they are kept, or delete them permanently."
-      },
-      {
-        "kind": "new",
-        "ko": "대화 기록을 매일 자동으로 백업합니다. 백업은 데이터 폴더 옆에 최근 3개까지 남으며, 설정에서 주기와 개수를 바꾸거나 끌 수 있습니다.",
-        "en": "Lair now backs up your history every day. The latest three backups are kept next to the data folder, and you can change how often and how many, or turn it off, in settings."
-      },
-      {
-        "kind": "improved",
-        "ko": "대화가 수천 개로 늘어도 앱 켜기, 사이드바 스크롤, 긴 대화 열기, 검색이 느려지지 않게 했습니다. 업데이트 뒤 처음 켤 때 기록을 새 형식으로 옮기고 그다음 켤 때 저장 파일을 정리하므로, 그 두 번은 조금 더 걸릴 수 있습니다.",
-        "en": "Starting, scrolling the sidebar, opening long chats and searching stay fast with thousands of chats. The first two starts after this update may take longer, to convert and then tidy saved data."
-      },
-      {
-        "kind": "improved",
-        "ko": "저장이 끝난 답의 임시 기록 파일을 지워 디스크를 덜 쓰고, 오래 쓰지 않은 대화의 내용은 메모리에서 내려 둡니다.",
-        "en": "Lair now uses less disk by removing temporary answer files once they are safely saved, and less memory by unloading chats you have not used for a while."
-      },
-      {
-        "kind": "new",
-        "ko": "90일 동안 쓰지 않은 대화를 보관해 디스크를 아낍니다. 목록에는 그대로 있고 새 메시지를 보내면 돌아옵니다. 설정에서 기간과 위치를 바꾸고 대화별 크기를 볼 수 있습니다.",
-        "en": "Chats unused for 90 days are archived to save disk space. They stay in the list and come back on a new message. In settings, change when and where, and see each chat's size."
-      },
-      {
-        "kind": "improved",
-        "ko": "맡긴 화면 작업이 대화 목록 대신 맡긴 대화 안에 카드로 보입니다. 카드에서 과정을 열거나 중단할 수 있고, 대화를 지우거나 되살리면 함께 따라갑니다.",
-        "en": "Delegated screen work now shows as a card in the chat that asked for it, not in the chat list. Open or stop it from the card; it is deleted and restored with that chat."
-      },
-      {
-        "kind": "fixed",
-        "ko": "잠깐 보기에서 첨부 목록이 열리지 않고 엔진 터미널의 우클릭 메뉴가 뜨지 않던 문제를 고쳤습니다.",
-        "en": "Fixed the attachment list not opening and the engine terminal's right-click menu not appearing in a preview."
-      },
-      {
-        "kind": "fixed",
-        "ko": "영어 화면의 + 메뉴에서 ‘Temporary chat’ 이름이 잘리던 문제를 고쳤습니다.",
-        "en": "Fixed the “Temporary chat” name being cut off in the + menu."
-      },
-      {
-        "kind": "improved",
-        "ko": "‘이 대화의 지시’와 설정의 AI 지시 화면에서 입력 중인 글을 보여 주던 ‘내가 보낸 메시지’ 칸을 뺐습니다.",
-        "en": "Removed the “Your message” section, which showed your unsent draft, from “Instructions for this chat” and the AI instructions settings."
-      },
-      {
-        "kind": "fixed",
-        "ko": "이름에 \\ 가 든 프로젝트 자료가 있으면 macOS·Linux에서 그 백업을 복원할 수 없던 문제를 고쳤습니다.",
-        "en": "Fixed backups that could not be restored on macOS and Linux when a project source had a backslash in its name."
-      },
-      {
-        "kind": "fixed",
-        "ko": "답이 아주 긴 대화를 열 때와 연 뒤에 앱이 몇 초씩 멈추던 문제를 줄였습니다.",
-        "en": "Reduced the freezes of several seconds when opening and using conversations with very long replies."
-      },
-      {
-        "kind": "fixed",
-        "ko": "Windows와 Linux에서 기본 Antigravity 계정을 로그아웃할 때, 터미널의 agy 로그인은 그대로라던 확인 창 안내를 고쳤습니다. 함께 로그아웃될 수 있습니다.",
-        "en": "Corrected the sign-out confirmation for the default Antigravity account: on Windows and Linux, the agy used in the terminal may be signed out too."
-      },
-      {
-        "kind": "new",
-        "ko": "진단 자료에 앱을 켤 때 걸린 시간을 단계별로 담습니다. 켠 뒤 잠깐씩 멈춘 때와 결과 파일 정리 시각도 함께 보이며, 이 컴퓨터에만 저장됩니다.",
-        "en": "Diagnostics now show how long each startup step took, short pauses after startup and when result files were cleaned up. The record stays on this computer."
-      },
-      {
-        "kind": "improved",
-        "ko": "업데이트 뒤 처음 켤 때 백업 때문에 기다리는 시간을 크게 줄였습니다. 기록은 변환 전에 백업하고 확인하며, 첨부와 결과 파일은 앱이 열린 뒤 이어서 복사합니다.",
-        "en": "The backup after an update now holds up the first start far less. Your history is backed up and checked before it is converted, and attachments and result files are copied once the app is open."
-      },
-      {
-        "kind": "improved",
-        "ko": "업데이트 뒤 기록을 옮기는 동안 시작 화면에 바로 안내와 지금 단계를 보여 줍니다.",
-        "en": "While your records are being updated after an update, the start screen now says so right away and shows the current step."
-      },
-      {
-        "kind": "improved",
-        "ko": "시작 화면의 로고 움직임이 끝날 때 뚝 끊기지 않고 부드럽게 이어지며, 안내 글을 로고 바로 아래에 보여 줍니다.",
-        "en": "The logo animation on the start screen now finishes smoothly instead of cutting off, and its message sits right below the logo."
-      },
-      {
-        "kind": "fixed",
-        "ko": "남긴 임시 파일 안내가 결과 카드의 '확인 못 함'에 들어가지 않도록 답 작성 규칙을 고쳤습니다.",
-        "en": "Notes about leftover temporary files are no longer meant to appear under 'Not verified' on the result card."
-      },
-      {
-        "kind": "improved",
-        "ko": "AI끼리 일을 넘길 때 사용자가 허락하거나 금지한 말을 원문으로 전하고, 위임 작업자는 틀려 보이는 전제를 먼저 알립니다. 결과 보고에는 요청과 다르게 했거나 뺀 것도 적습니다.",
-        "en": "AIs handing work over now pass on your own words about what is allowed, workers flag a wrong premise first, and result reports list what was changed or left out."
-      },
-      {
-        "kind": "improved",
-        "ko": "긴 대화를 요약하는 기준의 기본값이 15만 토큰에서 ‘엔진 기본’으로 바뀌었습니다. 직접 고른 값은 그대로이고 ‘끔’은 ‘엔진 기본’으로 이어지며, 25만 토큰에서 새로 시작하던 동작은 없앴습니다.",
-        "en": "Long chats are now summarized at the engine's own default, not 150K tokens. Values you chose stay, “Off” is now “Engine default”, and chats no longer start fresh at 250K tokens."
-      },
-      {
-        "kind": "new",
-        "ko": "긴 대화를 요약하는 기준을 토큰 수로 직접 입력할 수 있고, 모델마다 적용되는 범위를 볼 수 있습니다. 정한 값은 Grok과 Antigravity에도 적용되며, 하위 대화는 부모 대화의 값을 물려받지 않습니다.",
-        "en": "Type any token count for when long chats are summarized and see each model's range. It now also applies to Grok and Antigravity, and sub-conversations no longer take their parent's value."
-      },
-      {
-        "kind": "fixed",
-        "ko": "0.44.1에서 새 판의 설정을 가져올 때 30만 토큰처럼 지원하지 않는 압축 기준만 건너뛰고 나머지 설정은 적용합니다.",
-        "en": "When 0.44.1 imports settings from this version, it skips unsupported compaction thresholds such as 300K tokens and applies the other settings."
-      },
-      {
-        "kind": "fixed",
-        "ko": "구판으로 복귀했다가 다시 업데이트하면 그사이 쓴 글과 파일이 검색에서 빠질 수 있던 문제를 고쳤습니다.",
-        "en": "Fixed missing search results for messages and files added after rolling back and before updating again."
-      }
-    ]
+    "items": []
   },
   "versions": [
+    {
+      "version": "0.45.0",
+      "date": "2026-12-24",
+      "items": [
+        {
+          "kind": "new",
+          "ko": "지운 대화는 기본 30일 동안 휴지통에 남아 첨부와 함께 복원할 수 있습니다. 90일 동안 쓰지 않은 대화는 보관되며 새 메시지를 보내면 돌아옵니다.",
+          "en": "Restore deleted chats with attachments from the trash for 30 days by default. Chats unused for 90 days are archived and return when you send a message."
+        },
+        {
+          "kind": "new",
+          "ko": "매일 대화 기록을 백업하고 최근 3개를 남깁니다. 설정에서 주기와 개수를 바꾸거나 끌 수 있습니다. macOS와 Linux에서 자료 이름에 역슬래시가 있어도 복원됩니다.",
+          "en": "Daily history backups keep the latest three copies. Change the schedule or count, or turn backups off in settings. Restores on macOS and Linux now handle backslashes in file names."
+        },
+        {
+          "kind": "new",
+          "ko": "Windows와 Linux에서도 Antigravity 계정을 따로 추가할 수 있습니다. 기본 계정에서 로그아웃하면 터미널의 agy에서도 로그아웃될 수 있습니다.",
+          "en": "On Windows and Linux, you can add separate Antigravity accounts. Signing out of the default account may also sign you out of agy in the terminal."
+        },
+        {
+          "kind": "new",
+          "ko": "모델별 압축 범위를 보고 토큰 수를 입력할 수 있습니다. Grok과 Antigravity에도 적용되며 하위 대화는 부모 값을 물려받지 않습니다.",
+          "en": "See each model’s compaction range and enter a token count. This also applies to Grok and Antigravity. Sub-conversations no longer inherit the parent’s threshold."
+        },
+        {
+          "kind": "improved",
+          "ko": "자동 압축은 기본적으로 엔진 설정을 따릅니다. 직접 고른 값은 유지하고 ‘끔’은 ‘엔진 기본’으로 바뀝니다. 25만 토큰에서 대화를 새로 시작하지 않습니다.",
+          "en": "Compaction now follows the engine default unless you chose a threshold. “Off” becomes “Engine default”. Chats no longer restart at 250K tokens."
+        },
+        {
+          "kind": "fixed",
+          "ko": "0.44.1에서 새 판의 설정을 가져올 때 30만 토큰처럼 지원하지 않는 압축 기준만 건너뛰고 나머지 설정은 적용합니다.",
+          "en": "When 0.44.1 imports settings from this version, it skips unsupported compaction thresholds such as 300K tokens and applies the other settings."
+        },
+        {
+          "kind": "improved",
+          "ko": "새 대화와 임시 대화는 잠깐 보기로 열립니다. 세트에 넣으려면 ‘세트에 넣기’를, 칸에서 바로 시작하려면 + 메뉴의 ‘이 칸에 새 대화’를 고르세요.",
+          "en": "New and temporary chats open in a preview. Choose “Add to set” to keep one in the set, or “New chat in this pane” from the + menu to start in a pane."
+        },
+        {
+          "kind": "improved",
+          "ko": "맡긴 화면 작업은 해당 대화의 카드에서 열거나 중단할 수 있습니다. AI에게 오른쪽 미리보기를 캡처하거나 녹화해 달라고 하면 그 영역만 담습니다.",
+          "en": "Open or stop delegated screen work from a card in the chat that requested it. When asked to capture or record the preview on the right, the AI now captures only that area."
+        },
+        {
+          "kind": "improved",
+          "ko": "AI가 일을 넘길 때 사용자의 허락과 금지 사항을 원문으로 전합니다. 작업자는 잘못된 전제를 먼저 알리고 요청과 달라진 점이나 빠진 일을 보고합니다.",
+          "en": "AIs now pass on your exact words about permissions and restrictions. Workers flag faulty assumptions first and report deviations or omissions."
+        },
+        {
+          "kind": "improved",
+          "ko": "업데이트 뒤 기록을 바꾸기 전에 백업을 확인하고, 첨부와 결과 파일은 앱이 열린 뒤 복사합니다. 시작 화면에서 진행 단계를, 진단 자료에서 단계별 소요 시간을 볼 수 있습니다.",
+          "en": "After an update, Lair verifies a backup before converting records and copies attachments and results after opening. See progress on the startup screen and step timings in diagnostics."
+        },
+        {
+          "kind": "fixed",
+          "ko": "긴 대화와 검색 중 멈춤을 줄이고 저장한 답의 임시 파일을 정리합니다. 구판으로 복귀했다가 다시 업데이트해도 그사이 쓴 글과 파일이 검색에 반영됩니다.",
+          "en": "Reduced pauses in long chats and searches and removed temporary files for saved replies. After a rollback and another update, searches include messages and files added in the older version."
+        },
+        {
+          "kind": "fixed",
+          "ko": "잠깐 보기에서 첨부 목록이 열리지 않던 문제와 엔진 터미널의 우클릭 메뉴가 뜨지 않던 문제를 고쳤습니다. 영어 + 메뉴에서 임시 대화 이름이 잘리지 않습니다.",
+          "en": "Fixed the attachment list in chat previews and the right-click menu in the engine terminal. The English + menu now shows the full “Temporary chat” label."
+        }
+      ]
+    },
     {
       "version": "0.44.1",
       "date": "2026-12-23",
