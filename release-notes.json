@@ -93,8 +93,8 @@
       },
       {
         "kind": "improved",
-        "ko": "업데이트 뒤 처음 켤 때 변환 전에 기록을 백업하는 시간을 줄였습니다. 백업과 그 확인은 그대로 합니다.",
-        "en": "The backup made before saved data is converted after an update now takes much less time. It is still made and checked in full."
+        "ko": "업데이트 뒤 처음 켤 때 백업 때문에 기다리는 시간을 크게 줄였습니다. 기록은 변환 전에 백업하고 확인하며, 첨부와 결과 파일은 앱이 열린 뒤 이어서 복사합니다.",
+        "en": "The backup after an update now holds up the first start far less. Your history is backed up and checked before it is converted, and attachments and result files are copied once the app is open."
       },
       {
         "kind": "improved",

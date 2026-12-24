@@ -23,6 +23,8 @@ interface Native {
   sbBackupArchiveAsync(src: string, dest: string): Promise<StoreResult>;
   sbCheckArchiveAsync(path: string, readOnly: boolean): Promise<StoreResult>;
   sbInspectAsync(flag: Stop, path: string, backup: boolean, expected: string): Promise<StoreResult>;
+  sbSourceAsync(flag: Stop, path: string): Promise<StoreResult>;
+  sbIntegrityAsync(flag: Stop, path: string): Promise<StoreResult>;
   sbArchiveState(path: string): StoreResult;
   sbSources(path: string, args: string): StoreResult;
   sbConversations(path: string, args: string): StoreResult;

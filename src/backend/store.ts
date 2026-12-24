@@ -34,6 +34,7 @@ export { readRolePolicy, readRolePolicyWithState, readRecoverySetting, readReque
 export type * from './store-types';
 import * as backupStore from './store-native-backup';
 import { contentRows, type ContentRows } from './store-native-index';
+import { inspectSource } from './record-digest';
 import * as loading from './store-native-load';
 import * as saving from './store-native-save';
 import { createOutcomeCleanup, type OutcomeCleanup } from './outcome-cleanup';
@@ -430,6 +431,17 @@ export class SessionStore {
   private stopTurnIndex(): void { loading.stopTurnIndex(this.db, this.state); }
   close(): void { this.outcomeCleanup.stop(); this.stopTurnIndex(); this.packs.close(); backupStore.close(this.db); }
   snapshotTo(path: string, signal?: AbortSignal): Promise<boolean> { return backupStore.snapshotTo(this.directory, path, signal); }
+  /**
+   * Copy the database and check the original at the same time. Before an update nothing else runs on this connection, so an unchanged data version
+   * means the check saw what was copied. Otherwise source is absent and the copy has to be checked itself.
+   */
+  async snapshotChecked(path: string): Promise<{ matchesSource: boolean; source?: Awaited<ReturnType<typeof inspectSource>> }> {
+    const version = loading.turnDataVersion(this.db);
+    const [copied, checked] = await Promise.allSettled([this.snapshotTo(path), inspectSource(join(this.directory, 'lair.sqlite'))]);
+    if (copied.status === 'rejected') throw copied.reason;
+    const same = copied.value && checked.status === 'fulfilled' && loading.turnDataVersion(this.db) === version;
+    return { matchesSource: copied.value, ...(same ? { source: checked.value } : {}) };
+  }
   health() { return backupStore.health(this.db, this.directory); }
   relocateProjectRows(input: RelocateRowsInput): void { places.relocateRows(this.db, this.state, input); }
 
@@ -1006,7 +1018,7 @@ export class SessionStore {
     loading.dropViewDetails(this.state, sessionId);
   }
 
-  removeOutcomes(sessionId: string): void { saving.removeOutcomes(this.state, sessionId); }
+  removeOutcomes(sessionId: string): void { this.outcomeCleanup.unheld(() => saving.removeOutcomes(this.state, sessionId)); }
 
   readWorkspace(): WorkspaceSetting | null {
     return settings.readWorkspace(this.db);

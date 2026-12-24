@@ -50,7 +50,8 @@ import { AttentionCounts, attentionEvent, attentionOf, quietAutoResults } from '
 import { cliHandlers, type CliDeps, type CliKind } from './requests/cli';
 import { engineImportHandlers, type EngineImportDeps, type EngineImportKind } from './requests/engine-import';
 import { createImportSummaryRequests, createWorkRuns, createWorkScans, engineInstalled, importSummaryHandlers, migrateHandlers, type ImportSummaryDeps, type ImportSummaryKind, type MigrateKind, type WorkRunDeps, type WorkRuns, type WorkScans } from './requests/migrate';
-import { BackupJob, createRecordsBackup, upgradeBackupFolder, upgradeBackupName } from './backup';
+import { BackupJob, createRecordsBackup, upgradeBackupFolder } from './backup';
+import { UpgradeBackups } from './backup-finish';
 import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
@@ -1100,6 +1101,10 @@ export class SessionService {
       goodCopy: (location, sha) => goodCopy(autoBackupFolder(store.directory), `packs/${location}`, sha),
       changed: () => this.changed(), snapshot: () => this.snapshot(),
     });
+    this.upgradeBackups = new UpgradeBackups({
+      directory: store.directory, hold: () => store.holdOutcomes(),
+      known: id => this.sessions.has(id) || this.trash.trash.sessions.has(id), removeOutcomes: id => store.removeOutcomes(id),
+    });
     this.autoBackups = createAutoBackups({
       directory: store.directory,
       settings: () => this.settings.autoBackup ?? AUTO_BACKUP_DEFAULT,
@@ -1707,13 +1712,12 @@ export class SessionService {
     this.budget.bootRestore(this.sessions.values()); // Keep saved usage and stops, discard open time intervals, and close idle open budgets.
     this.scheduleRequests.armTimer();
     this.scheduleRequests.tick();
-    await this.findUpgradeBackup();
+    await this.upgradeBackups.find();
   }
 
   // ---- Versions and updates ----
 
-  private upgradeFolder = '';
-  private upgradeBackup: Snapshot['about']['upgradeBackup'] = null;
+  private readonly upgradeBackups: UpgradeBackups;
   /** Copy of app update state received from the main process. Make no decisions here. */
   private appUpdate: UpdateStatus | undefined;
 
@@ -1721,18 +1725,6 @@ export class SessionService {
     this.appUpdate = status;
     this.changed();
   }
-
-  /** Find the latest pre-update backup by timestamped name in creation order. A missing directory means no backup. */
-  private async findUpgradeBackup(): Promise<void> {
-    this.upgradeFolder = upgradeBackupFolder(await realpath(this.store.directory).catch(() => this.store.directory));
-    try {
-      const names = (await readdir(this.upgradeFolder, { withFileTypes: true }))
-        .filter(entry => entry.isDirectory() && upgradeBackupName(entry.name)).map(entry => entry.name).sort();
-      const name = names.at(-1);
-      this.upgradeBackup = name ? { name, path: join(this.upgradeFolder, name), ...upgradeBackupName(name)! } : null;
-    } catch { this.upgradeBackup = null; }
-  }
-
 
   /** Unregistered management-style claim for queuing new runs during engine updates. */
   private engineUpdateHold(engine: EngineId): WriteHold | undefined {
@@ -3499,7 +3491,7 @@ export class SessionService {
       storage: { error: this.storage.error, pendingResults: this.pendingResults.size, ...(this.storage.errorI18n ? { errorI18n: this.storage.errorI18n } : {}) },
       ...this.stamps.fields(),
       about: { version: process.env.LAIR_NEXT_APP_VERSION ?? '', build: process.env.LAIR_NEXT_APP_BUILD ?? '', packaged: process.env.LAIR_NEXT_PACKAGED === '1', storeVersion: STORE_VERSION,
-        dataDir: this.store.directory, upgradeBackups: this.upgradeFolder || upgradeBackupFolder(this.store.directory), upgradeBackup: this.upgradeBackup,
+        dataDir: this.store.directory, upgradeBackups: this.upgradeBackups.folder || upgradeBackupFolder(this.store.directory), upgradeBackup: this.upgradeBackups.latest,
           ...(this.appUpdate ? { update: this.appUpdate } : {}) },
     }),
     sessions: snapshotRows(sorted, session => this.summaryOf(session, attention.get(session.id)!, reuseRows), reuseRows),
@@ -3581,8 +3573,8 @@ export class SessionService {
         answerLanguageView: () => this.answerLanguageView(), stampFields: () => this.stamps.fields(),
         mcpView: () => this.mcpRequests.view(),
         sessions: () => this.sessions.values(),
-        storeDirectory: this.store.directory, upgradeFolder: this.upgradeFolder,
-        upgradeBackup: this.upgradeBackup, appUpdate: this.appUpdate,
+        storeDirectory: this.store.directory, upgradeFolder: this.upgradeBackups.folder,
+        upgradeBackup: this.upgradeBackups.latest, appUpdate: this.appUpdate,
         storageError: this.storage.error, storageErrorI18n: this.storage.errorI18n,
         pendingResults: this.pendingResults.size }) });
   }
@@ -10431,6 +10423,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     if (this.maintenance) { clearInterval(this.maintenance.timer); this.maintenance = null; }
     this.turnRelease.stop();
     this.contentIndex.stop();
+    await this.upgradeBackups.stop();
     await this.trash.trash.stop();
     await this.retention.stop();
     this.boards.dispose();
@@ -10480,6 +10473,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     if (this.storage.error) {
       this.closing = false;
       this.trash.trash.resume();
+      this.upgradeBackups.start();
       this.retention.start(); // Resume suspended cleanup after canceled shutdown.
       unblockKept();
       releaseCodexAccountProcesses();

@@ -313,6 +313,38 @@ pub fn sb_inspect_async(flag: Stop, path: str, backup: bool, expected: str) -> S
   return sb_close(move db,move out);
 }
 
+// Result files of finished turns. The database holds the same answers, so a copy of it is complete without these files.
+fn sb_settled(db: SqConn, checked: str) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='turns'",false);
+  if out.code != 0 { return move out; }
+  let sql: str = if out.value == 0 { "SELECT json_set(?1,'$.settled',json('[]'))" } else { "SELECT json_set(?1,'$.settled',json((SELECT json_group_array(session_id||'-'||id||'.json') FROM turns WHERE CASE WHEN json_valid(record) THEN record->>'$.status' NOT IN ('running','waiting-approval','stopping','unknown') END)))" };
+  sn_step(db,inout out,sql,checked,1,1);
+  return move out;
+}
+
+// Checks one view of the live database while it is being copied. The caller confirms that nothing was saved meanwhile.
+pub fn sb_source_async(flag: Stop, path: str) -> StoreResult ! fs, alloc {
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let begun: i64 = sq_exec(db,"BEGIN");
+  let mut out: StoreResult = st_failure(begun);
+  if begun == 0 {
+    out = sb_inspect(flag,db,true,"{}");
+    if out.code == 0 { out = sb_settled(db,out.message); }
+  }
+  return sb_close(move db,move out);
+}
+
+// The copy already equals the checked view of the source, so only the file itself is left to check.
+pub fn sb_integrity_async(flag: Stop, path: str) -> StoreResult ! fs, alloc {
+  if cancelled(flag) { return st_failure(9); }
+  let journal: StoreResult = sb_journal(path);
+  if journal.code != 0 { return move journal; }
+  let Some(db) = sq_read(path) else { return st_failure(14); };
+  let mut out: StoreResult = st_status(0,0);
+  sn_step(db,inout out,"PRAGMA integrity_check","",0,1);
+  return sb_close(move db,move out);
+}
+
 fn sb_archive(db: SqConn, writing: bool) -> StoreResult ! fs, alloc {
   let setup: StoreResult = st_apply(db,"PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
   if setup.code != 0 { return move setup; }

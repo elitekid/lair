@@ -30,6 +30,8 @@ export interface OutcomeCleanup {
   sweep(closing: () => boolean): Promise<void>;
   /** Delete nothing until the returned function is called. A backup copies the database first and these files later. */
   hold(): () => void;
+  /** Run a deletion now, or once every hold is released. */
+  unheld(run: () => void): void;
   stop(): void;
 }
 
@@ -39,6 +41,7 @@ export function createOutcomeCleanup(deps: OutcomeCleanupDeps): OutcomeCleanup {
   let running: Promise<void> | undefined;
   let stopped = false;
   let holds = 0;
+  const waiting: Array<() => void> = [];
 
   const schedule = (): void => {
     if (timer || stopped || holds || !queue.size) return;
@@ -100,7 +103,15 @@ export function createOutcomeCleanup(deps: OutcomeCleanupDeps): OutcomeCleanup {
     },
     hold() {
       holds++;
-      return () => { holds--; schedule(); };
+      return () => {
+        holds--;
+        if (!holds && !stopped) for (const run of waiting.splice(0)) run();
+        schedule();
+      };
+    },
+    unheld(run) {
+      if (holds) waiting.push(run);
+      else run();
     },
     stop() {
       stopped = true;

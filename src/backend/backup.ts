@@ -8,7 +8,7 @@ import type { RecordsBackup } from '../shared/contracts';
 import { WireError, wire, wireKo, wireOf, type WireText } from '../shared/i18n/wire';
 import { archivePaths } from './migrate/archive-db';
 import { wireReason } from './wire-reason';
-import { inspectCopy, type CopyCheck } from './record-digest';
+import { copyIntegrity, inspectCopy, type CopyCheck } from './record-digest';
 import { backupNative, cancellable, checked, decoded } from './store-native-backup';
 import type { SessionStore } from './store';
 import type { TrashRow } from './store-trash';
@@ -58,16 +58,16 @@ export async function readManifestObject(file: string): Promise<Record<string, u
   } finally { await handle.close(); }
 }
 
-type CopiedFile = { path: string; size: number; sha256: string };
+export type CopiedFile = { path: string; size: number; sha256: string };
 /** A file the records refer to that this backup does not hold with that content. */
 export interface AbsentFile { path: string; sha256: string }
 /** A pack or packed attachment in a folder the user chose outside the data folder. The backup names it but does not hold or check it. */
 export interface ExternalFile { path: string; sha256: string; bytes: number }
 /** Conversations can be packed from this storage format on. */
 const PACKED_FORMAT = 69;
-/** Copies running at once before an update, when nothing else uses the disk. Backups beside the running app copy one file at a time. */
+/** Files handled at once before an update, when nothing else uses the disk. Backups beside the running app copy one file at a time. */
 const UPGRADE_LANES = 8;
-/** On macOS a file from this size on is cloned before an update: APFS shares its blocks instead of writing them again. */
+/** On macOS a file from this size on is cloned when the backup made before an update is finished: APFS shares its blocks instead of writing them again. */
 const CLONE_BYTES = 1024 * 1024;
 
 /** Runs up to `limit` jobs at once. After a failure no new job starts. drain waits for every started job before it reports the first failure. */
@@ -87,8 +87,15 @@ class Lanes {
   }
 }
 
+/** What a backup before an update leaves for later: result files whose answers the database copy holds. finishUpgradeBackup copies them. */
+export interface Unfinished { outcomes: string[] }
+
 /** Where the copies of one backup go: the copied files, and the folders to sync once those are written. */
-interface CopyRun { root: string; files: CopiedFile[]; folders: string[]; lanes: Lanes; clone: boolean; job?: BackupJob }
+interface CopyRun {
+  root: string; files: CopiedFile[]; folders: string[]; lanes: Lanes; job?: BackupJob;
+  /** Before an update: link files instead of copying them, and list the result files in settled under later. */
+  upgrade?: { settled: Set<string>; later: Unfinished };
+}
 
 type Reuse = { previous: string; expected: Map<string, string>; recovered: string[] };
 export const AUTO_NAME = /^lair-backup-\d{8}-\d{6}-auto(?:-\d+)?$/;
@@ -231,7 +238,7 @@ function stamp(date: Date): string {
   return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
 }
 
-async function syncDirectory(path: string): Promise<void> {
+export async function syncDirectory(path: string): Promise<void> {
   if (process.platform === 'win32') return;
   const handle = await open(path, constants.O_RDONLY);
   try { await handle.sync(); } finally { await handle.close(); }
@@ -248,7 +255,7 @@ async function createFolder(parent: string, base: string): Promise<string> {
 }
 
 /** Hash a regular file, optionally copying it to a new file. */
-async function copyFile(source: string, target: string | undefined, job?: BackupJob): Promise<{ size: number; sha256: string }> {
+export async function copyFile(source: string, target: string | undefined, job?: BackupJob): Promise<{ size: number; sha256: string }> {
   const input = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = await input.stat();
@@ -280,7 +287,7 @@ async function copyFile(source: string, target: string | undefined, job?: Backup
 }
 
 /** Clone a large file and hash the clone. On a disk that cannot clone, the native call copies the bytes. Returns undefined when the file has to be copied the usual way. */
-async function cloneFile(source: string, target: string): Promise<{ size: number; sha256: string } | undefined> {
+export async function cloneFile(source: string, target: string): Promise<{ size: number; sha256: string } | undefined> {
   const info = await lstat(source);
   if (!info.isFile() || info.size < CLONE_BYTES) return;
   if (!await backupNative().sbCloneAsync(source, target)) {
@@ -290,6 +297,16 @@ async function cloneFile(source: string, target: string): Promise<{ size: number
     if (copied.size === info.size) return copied;
   }
   await rm(target, { force: true });
+}
+
+/**
+ * Give the file a second name in the backup and hash it. The app only ever replaces or removes these files, so the backup keeps this content.
+ * Returns undefined where the disk cannot link, and the file has to be copied.
+ */
+async function linkFile(source: string, target: string, job?: BackupJob): Promise<{ size: number; sha256: string } | undefined> {
+  if (!(await lstat(source)).isFile()) return;
+  try { await link(source, target); } catch { return; }
+  return copyFile(target, undefined, job);
 }
 
 /** Copy a directory tree, skipping dot-prefixed temporary files and links. */
@@ -305,14 +322,16 @@ async function copyTree(sourceRoot: string, targetRoot: string, run: CopyRun, re
     if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
     const source = join(sourceRoot, entry.name);
     const target = join(targetRoot, entry.name);
+    const outcomes = relative(root, targetRoot) === 'outcomes';
+    if (outcomes && entry.isFile() && run.upgrade?.settled.has(entry.name)) { run.upgrade.later.outcomes.push(entry.name); continue; }
     if (entry.isDirectory()) await copyTree(source, target, run, reuse);
     else if (entry.isFile()) await run.lanes.add(async () => {
       const path = relative(root, target).split(sep).join('/');
       const reused = reuse && await reuseFile(reuse, path, source, target, job);
-      const copy = async () => (run.clone && await cloneFile(source, target)) || copyFile(source, target, job);
+      const copy = async () => (run.upgrade && !outcomes && await linkFile(source, target, job)) || copyFile(source, target, job);
       const copied = reused ?? await copy().catch(error => {
         // One removal already under way when the backup started can finish now. SQLite held that result before it was copied.
-        if (error?.code === 'ENOENT' && error.path === source && relative(root, targetRoot) === 'outcomes') return;
+        if (error?.code === 'ENOENT' && error.path === source && outcomes) return;
         throw error;
       });
       if (copied) files.push({ path, ...copied });
@@ -392,7 +411,9 @@ async function copyArchiveFiles(sourceRoot: string, targetRoot: string, run: Cop
       const target = join(targetShard, entry.name);
       await run.lanes.add(async () => {
         // Skip files removed by concurrent archive deletion. Readers tolerate broken references.
-        const copied = await copyFile(join(sourceRoot, shard.name, entry.name), target, job).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+        const source = join(sourceRoot, shard.name, entry.name);
+        const copy = async () => (run.upgrade && await linkFile(source, target, job)) || copyFile(source, target, job);
+        const copied = await copy().catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
         if (!copied) return;
         if (copied.sha256 !== entry.name) { await rm(target, { force: true }); missing++; return; }
         files.push({ path: relative(root, target).split(sep).join('/'), ...copied });
@@ -420,7 +441,7 @@ function externalFiles(rows: readonly TrashRow[]): ExternalFile[] {
  * Create a backup folder under destination with the database copy, stored attachments, saved results and manifest.
  * Report ok as false on any failed check and leave the folder available for inspection.
  */
-export async function createRecordsBackup(store: SessionStore, destination: string, suffix?: string, job?: BackupJob, updateJob?: string, previousAutoBackup?: string, lanes = 1): Promise<RecordsBackup> {
+export async function createRecordsBackup(store: SessionStore, destination: string, suffix?: string, job?: BackupJob, updateJob?: string, previousAutoBackup?: string, upgrade = false): Promise<RecordsBackup> {
   // Record the folder immediately so the job can report its path even if subsequent queries fail.
   let folder = '';
   let parent = '';
@@ -440,7 +461,7 @@ export async function createRecordsBackup(store: SessionStore, destination: stri
     identity = { dev: made.dev, ino: made.ino };
     // The database copy can hold a running turn whose answer is only in its result file.
     const release = store.holdOutcomes();
-    const result = await fillBackup(store, dataDirectory, parent, folder, lanes, job, updateJob, previousAutoBackup).finally(release);
+    const result = await fillBackup(store, dataDirectory, parent, folder, upgrade, job, updateJob, previousAutoBackup).finally(release);
     // Never report success after the 15-second deadline. Retirement already reported an unknown outcome.
     if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredFinished'));
     job?.finish('done');
@@ -492,11 +513,27 @@ async function removeAborted(job: BackupJob, folder: string, parent: string, ide
   throw tagOutcome(outcome, { kind: 'aborted', folder, deleted: outcome.deleted, ...describe(outcome) });
 }
 
-async function fillBackup(store: SessionStore, dataDirectory: string, parent: string, folder: string, limit: number, job?: BackupJob, updateJob?: string, previous?: string): Promise<RecordsBackup> {
+/** Finish and sync a temporary manifest before renaming it into place. Restore checks only the final manifest's format and verification results for completion. */
+export async function publishManifest(folder: string, manifest: object, job?: BackupJob): Promise<void> {
+  const temp = join(folder, 'manifest.json.tmp');
+  const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try { await handle.writeFile(`${JSON.stringify(manifest, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
+  await syncDirectory(folder);
+  if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredNotPublished'));
+  await rename(temp, join(folder, 'manifest.json'));
+  if (job) job.published = true;
+  await syncDirectory(folder);
+}
+
+async function fillBackup(store: SessionStore, dataDirectory: string, parent: string, folder: string, upgrade: boolean, job?: BackupJob, updateJob?: string, previous?: string): Promise<RecordsBackup> {
   job?.checkpoint();
+  const database = join(folder, 'lair.sqlite');
   let matchesSource: boolean;
-  try { matchesSource = await store.snapshotTo(join(folder, 'lair.sqlite'), job?.signal); }
-  finally { job?.checkpoint(); }
+  let source: Awaited<ReturnType<SessionStore['snapshotChecked']>>['source'];
+  try {
+    if (upgrade) ({ matchesSource, source } = await store.snapshotChecked(database));
+    else matchesSource = await store.snapshotTo(database, job?.signal);
+  } finally { job?.checkpoint(); }
   // The trash and the archive are paused during a backup, so the packs are still those of the snapshot.
   const rows = store.formatVersion() >= PACKED_FORMAT ? store.trash.packed().filter(row => row.location) : [];
   const external = externalFiles(rows);
@@ -511,10 +548,13 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     ? { previous, expected: new Map(expected.map(file => [file.path, file.sha256])), recovered } : undefined;
   // Verify the database copy concurrently with file copying. Attach a rejection handler immediately to prevent unhandled rejections.
   const stopCheck = new AbortController();
-  const check = startCopyCheck(join(folder, 'lair.sqlite'), job, stopCheck.signal);
+  const check: Promise<CopyCheck> = source
+    ? copyIntegrity(database, stopCheck.signal).then(integrity => ({ ...source, integrity, valid: integrity === 'ok' }))
+    : startCopyCheck(database, job, stopCheck.signal);
   check.catch(() => undefined);
   const files: CopiedFile[] = [];
-  const run: CopyRun = { root: folder, files, folders: [], lanes: new Lanes(limit), clone: limit > 1 && process.platform === 'darwin', job };
+  const later: Unfinished = { outcomes: [] };
+  const run: CopyRun = { root: folder, files, folders: [], lanes: new Lanes(upgrade ? UPGRADE_LANES : 1), job, ...(upgrade ? { upgrade: { settled: new Set(source?.settled), later } } : {}) };
   let archive: ArchiveBackup;
   try {
     for (const name of COPIED_FOLDERS) {
@@ -559,6 +599,8 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     if (lostSources.has(path)) absent.push({ path, sha256: item.sha256 ?? '' });
   }
   const manifest = {
+    // Kept first, so the start of the file tells whether the backup still has to be finished. Older versions ignore it and can restore from here.
+    ...(upgrade ? { unfinished: later } : {}),
     packs, absent, ...(external.length ? { external } : {}),
     format: 'lair-next-records-backup', version: 1, createdAt: new Date().toISOString(), sourceDataDirectory: dataDirectory, ok,
     ...(updateJob ? { updateJob } : {}),
@@ -571,15 +613,7 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
   };
   // Only transition from copying to finalizing here. Stop if cancellation already succeeded.
   if (job && !job.enterFinalize()) job.checkpoint();
-  // Finish and sync a temporary manifest before renaming it into place. Restore checks only the final manifest's format and verification results for completion.
-  const temp = join(folder, 'manifest.json.tmp');
-  const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-  try { await handle.writeFile(`${JSON.stringify(manifest, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
-  await syncDirectory(folder);
-  if (job?.retired) throw new WireError(wire('wireRecords.backup.retiredNotPublished'));
-  await rename(temp, join(folder, 'manifest.json'));
-  if (job) job.published = true;
-  await syncDirectory(folder);
+  await publishManifest(folder, manifest, job);
   await syncDirectory(parent);
   const tables = copy.digest.tables;
   return {
@@ -610,6 +644,7 @@ export function upgradeBackupName(name: string): { from: number; to: number } | 
  * Back up records before upgrading their format. Skip new stores (format 0) and unchanged formats.
  * Block upgrades if DB integrity or source equivalence cannot be verified. Missing attachments in the source are tolerated.
  * Publish the job ID with the manifest so it persists before the upgrade.
+ * The database is copied and checked in full here. Other files are only linked, and UpgradeBackups copies them once the app is open.
  */
 export async function backupBeforeUpgrade(store: SessionStore, target: number, updateJob?: string): Promise<RecordsBackup | null> {
   const from = store.formatVersion();
@@ -618,7 +653,7 @@ export async function backupBeforeUpgrade(store: SessionStore, target: number, u
   let backup: RecordsBackup;
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    backup = await createRecordsBackup(store, await realpath(folder), `format${from}-to-${target}`, undefined, updateJob, undefined, UPGRADE_LANES);
+    backup = await createRecordsBackup(store, await realpath(folder), `format${from}-to-${target}`, undefined, updateJob, undefined, true);
   } catch (error) {
     throw new WireError(wire('wireRecords.backup.upgradeFailed', { from, to: target, folder, ...wireReason(error) }));
   }
