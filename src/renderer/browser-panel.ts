@@ -21,6 +21,7 @@ import { wireRelayPick } from './browser-relay-pick.js';
 import { createPickTray } from './browser-pick-tray.js';
 import { openBrowserCaptureMenu } from './browser-capture-menu.js';
 import { createPickKey, pickKeyLabel } from './browser-pick-key.js';
+import { dialogArrived, forgetDialog, moveSelections, popupRaised, returnToOpener } from './browser-popup.js';
 import { createChoiceBand, type ChoiceBand } from './browser-choice-band.js';
 import { createAreaGoals, imageName, notifyBrowserPainted, setBoardHooks } from './browser-area.js';
 import { browserQuote, consoleText, pickMemoLines, pickNotesMarkdown, picksText, quoteSource, selectionInline, withQuoteSource, selectionMarkdown } from './browser-quote.js';
@@ -150,8 +151,6 @@ let followTabId: string | null = null;
 const wasActive = new Set<string>();
 /** Known takeovers. Open the panel only for a new takeover. */
 const wasHandoff = new Set<string>();
-/** Known pending dialog responses. Add a dot only for a new wait. */
-const wasDialog = new Set<string>();
 /** Agent tab closure notice after completion. Clear on reopen or view change, keeping limit notices through the triggering new tab selection. */
 let tidied: { projectKey: string; count: number; limit: boolean; fresh: boolean } | null = null;
 
@@ -392,10 +391,10 @@ function subscribe() {
       if (closedTab) forgetTab(closedTab, watched);
       // Closure can arrive without a takeover release event, leaving a browser card below the conversation.
       if (closedKey) { if (tidied?.projectKey === closedKey && !tabsByKey.get(closedKey)?.length) tidied = null; scheduleRender(); }
-      for (const [sessionId, tabId] of Array.from(selectedBySession)) if (tabId === change.id) selectedBySession.delete(sessionId);
+      moveSelections(selectedBySession, change.id, undefined);
       wasActive.delete(change.id);
       wasHandoff.delete(change.id);
-      wasDialog.delete(change.id);
+      forgetDialog(change.id);
       forgetLogin(change.id);
       forgetAgentRun(change.id);
       // Closing a pinned tab releases the pin and restores focused-pane targeting.
@@ -406,6 +405,7 @@ function subscribe() {
       const previous = at < 0 ? undefined : list[at];
       const focus = focusSessionId();
       const owned = ownersOf(change).length > 0;
+      const raised = !editing && !readingTabs(change.projectKey) && Boolean(current && alive(current)) && popupRaised(change, previous, currentTab()?.id);
       if (at < 0) {
         // Do not select tabs received while restoring the list after restart as new tabs. currentTab uses lastUserTab to restore the active tab.
         if (ui?.key === change.projectKey && !pinned && current && alive(current) && !readingTabs(change.projectKey)) {
@@ -427,11 +427,8 @@ function subscribe() {
         if (browserUsable() && currentTab()?.id !== change.id) setNews(true);
       } else if (event) revealForAgent(change, event === 'fresh');
       // For a newly pending dialog outside the visible selected tab, add only a dot. Keep panel, tab and focus unchanged.
-      if (change.dialog && !wasDialog.has(change.id)) {
-        wasDialog.add(change.id);
-        const shown = ui && current && alive(current) ? currentTab() : undefined;
-        if (shown?.id !== change.id) setNews(true);
-      } else if (!change.dialog) wasDialog.delete(change.id);
+      if (dialogArrived(change) && (ui && current && alive(current) ? currentTab()?.id : undefined) !== change.id) setNews(true);
+      if (raised) selectTabNow(change);
     }
     paintSummary();
     // For changes or closures outside the rendered project, update only the summary. Still repaint if the visible tab closed.
@@ -1042,6 +1039,8 @@ async function closeTab(tab: PreviewTab) {
 function forgetTab(tab: PreviewTab, watched?: boolean) {
   const list = tabsByKey.get(tab.projectKey);
   if (!list?.length) return;
+  const openerId = returnToOpener(list, tab, currentTab()?.id, focusSessionId(), selected, selectedBySession);
+  if (openerId && pinned?.tabId === tab.id) pinned = { ...pinned, tabId: openerId };
   if (list.length === 1 && list[0].id === tab.id && ui?.key === tab.projectKey && (watched ?? (currentTab()?.id === tab.id && !localNotice))) localNotice = null;
   tabsByKey.set(tab.projectKey, list.filter(other => other.id !== tab.id));
 }

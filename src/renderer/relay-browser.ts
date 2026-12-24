@@ -206,7 +206,11 @@ export function createRelayBrowser(deps: RelayBrowserDeps): PreviewBrowserBridge
   const relay: RemoteBrowserRelay = {
     capture: async (tabId, since, view) => {
       lastCaptureAt = Date.now();
-      const result = await send({ action: 'capture', tabId, owner, ...(since ? { since } : {}), ...(view ? { view } : {}) }) as RemoteBrowserCapture;
+      const result = await (send({ action: 'capture', tabId, owner, ...(since ? { since } : {}), ...(view ? { view } : {}) }) as Promise<RemoteBrowserCapture>).catch(async (reason: unknown) => {
+        // The tab may have closed since the last poll, as a finished popup does. Announce that now instead of showing a read failure until the next poll.
+        await refresh(projects.get(tabId));
+        throw reason;
+      });
       note(result.tab);
       // Signal clearing find counts when generation changes on navigation, stop, closure or owner change. Skip first capture without a baseline.
       if (result.findEpoch !== undefined) {

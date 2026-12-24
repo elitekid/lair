@@ -20,6 +20,8 @@ export interface PreviewTab {
   consoleSeq?: number;
   /** Opener tab ID for page popups. */
   openerTabId?: string;
+  /** Times a person opened or reopened this popup from its opener. Views showing the opener switch here when it changes. */
+  raised?: number;
   /** Conversation owning an agent-created tab. */
   ownerSessionId?: string;
   /** Conversation sharing a user tab. */

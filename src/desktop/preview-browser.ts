@@ -48,13 +48,14 @@ import { COPY_READY_MS, FRAME_DEPTH, FRAME_LIMIT, MD_FRAMES_MS, MD_MAX_CHARS, MD
 import { protectCopyView, type CopyTab } from './browser/tab-copy';
 import { shownArea, tabVisible, type ShownArea } from './browser/shown-area';
 import { createPageBasics, type RemotePageApi } from './browser/page-basics';
+import { cancelStoredDialog, installPagePrompt, replaceDialogHandler } from './browser/page-dialog';
 import { createPageWheel } from './browser/page-wheel';
 import { areaScript, PICK_COLLECT, PICK_SCRIPT, PICK_WORLD } from './browser/pick-script';
 import { createBrowserChoice } from './browser/choice';
 import { createPickDrain } from './browser/pick-drain';
 import { createRemoteView } from './browser/remote-view';
 import { SECRET_CAPTURE_UNAVAILABLE, createTabCapture } from './browser/capture';
-import { handlePopup, type PopupDeps } from './browser/popup';
+import { answerPageDialog, handlePopup, popupOnScreen, popupReopened, tabOrigin, type PopupDeps } from './browser/popup';
 import { createNavGuard, originOf } from './browser/nav-guard';
 import { createBlockedOrigin, type BlockedOriginSend } from './browser/blocked-origin';
 import { createShownText, PANEL_WAIT_MS } from './browser/shown-text';
@@ -719,7 +720,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     ready: () => !disposed && !switching && !windowMoving() && restoring.size === 0,
     idle: () => {
       const found: SuspendInput[] = [];
-      for (const tab of tabs.values()) if (!tab.closed && !tab.suspended && !tab.shown) found.push({ id: tab.info.id, lastUsed: tab.info.lastUsed, agent: agentUses(tab), blocked: suspendBlock(tab) !== null });
+      for (const tab of tabs.values()) if (!tab.closed && !tab.suspended && !tab.shown) found.push({ id: tab.info.id, lastUsed: tab.info.lastUsed, agent: agentUses(tab), blocked: suspendBlock(tab) !== null || popupOnScreen(tabs.values(), tab) });
       return found;
     },
     suspend: id => { const tab = tabs.get(id); if (tab) suspendTab(tab); },
@@ -1105,45 +1106,6 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     }
   }
 
-  /** Cancel the saved dialog callback once with (false, '') and return true if one existed. */
-  function cancelStoredDialog(tab: Tab): boolean {
-    const callback = tab.dialogCallback;
-    tab.dialogCallback = null;
-    if (!callback) return false;
-    try { callback(false, ''); } catch (error) { log(`미리보기 확인창 콜백 취소 실패 · ${(error as Error)?.message ?? error}`); }
-    return true;
-  }
-
-  /**
-   * Replace Electron's native '-run-dialog' handler with the app handler. This internal event is untyped.
-   * Replace only a single handler and forward unexpected arguments unchanged to the original.
-   */
-  function replaceDialogHandler(tab: Tab): void {
-    const emitter = tab.view.webContents as unknown as NodeJS.EventEmitter;
-    const originals = emitter.listeners('-run-dialog') as Array<(...args: unknown[]) => void>;
-    if (originals.length !== 1) { log(`미리보기 확인창 처리기가 ${originals.length}개라 바꾸지 않아 · 기존 동작 유지`); return; }
-    const original = originals[0]!;
-    emitter.removeListener('-run-dialog', original);
-    emitter.on('-run-dialog', function (this: unknown, ...args: unknown[]) {
-      const [info, callback] = args;
-      const type = (info as { dialogType?: unknown } | null)?.dialogType;
-      if (typeof info !== 'object' || info === null || typeof type !== 'string' || typeof callback !== 'function') {
-        log('미리보기 확인창 인자가 예상과 달라 원래 처리기에 넘겨');
-        original.apply(this, args);
-        return;
-      }
-      if (type !== 'alert' && type !== 'confirm') { original.apply(this, args); return; }
-      const reply = callback as (accept: boolean, text: string) => void;
-      if (tab.closed || !tab.pageEnabled || !tab.view.webContents.debugger.isAttached()) {
-        try { reply(false, ''); } catch (error) { log(`미리보기 확인창 콜백 취소 실패 · ${(error as Error)?.message ?? error}`); }
-        notice(tab, t('desktopBrowser.notice.dialogCanceled'));
-        return;
-      }
-      cancelStoredDialog(tab);
-      tab.dialogCallback = reply;
-    });
-  }
-
   const { callOrigins, callAllows, originAllowed, humanControl, agentUses, agentBusy, findBlocked, humanDownloads, markOf, navigationAllowed, framePasses, recordBlocked, blockedKeyOf } = createNavGuard({
     isWebUrl, isLocalUrl, hasLiveAttempt: sessionId => liveAttemptOf(sessionId) !== null,
     fileInside: (url, folder) => !guest && fileInside(url, folder) !== null,
@@ -1364,6 +1326,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     // On main document navigation start, stop finding, reset counts and deny pending site permission prompts exactly once.
     contents.on('did-start-navigation', details => {
       if (!details.isMainFrame) return;
+      if (popupReopened(popupDeps, tab, tabs.get(tab.info.openerTabId ?? ''), details.initiator)) changed(tab);
       if (details.isSameDocument) {
         // Consume user marks even for same-document navigation so the next AI navigation cannot inherit them.
         if (isWebUrl(details.url)) {
@@ -1411,7 +1374,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     contents.on('will-navigate', event => guard(event, 'navigate'));
     contents.on('will-frame-navigate', event => { if (event.isMainFrame) guard(event, 'navigate'); });
     contents.on('will-redirect', event => guard(event, 'redirect'));
-    contents.setWindowOpenHandler(details => handlePopup(popupDeps, tab, details.url));
+    contents.setWindowOpenHandler(details => handlePopup(popupDeps, tab, details));
     contents.on('login', (event, _details, auth, callback) => {
       event.preventDefault();
       // Supply credentials only for guest proxy authentication. Cancel all other HTTP authentication.
@@ -1428,7 +1391,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       log,
     }));
     contents.debugger.on('message', (_event, method, params, sessionId) => onDebuggerMessage(tab, method, params as Params, typeof sessionId === 'string' ? sessionId : ''));
-    replaceDialogHandler(tab);
+    replaceDialogHandler(tab, log, () => notice(tab, t('desktopBrowser.notice.dialogCanceled')));
     // Debugger detach prevents CDP replies. Cancel deferred dialogs to avoid freezing the page indefinitely.
     contents.debugger.on('detach', () => {
       releaseSecretCaptureHandles(tab);
@@ -1437,7 +1400,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       tab.domains.detached();
       tab.frames.reset();
       chooser.drop(tab);
-      if (!cancelStoredDialog(tab)) return;
+      if (!cancelStoredDialog(tab, log)) return;
       tab.info.dialog = undefined;
       changed(tab);
       notice(tab, t('desktopBrowser.notice.dialogCanceled'));
@@ -1463,6 +1426,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       // Register save prompt detection once on local user tabs. Guest windows do not use the vault.
       if (!guest) await loginCapture.install(tab.info.id);
       await pageWheel.install(tab.info.id);
+      await installPagePrompt(tab, log);
       const frameTree = await withTimeout(contents.debugger.sendCommand('Page.getFrameTree') as Promise<Params>, 'Page.getFrameTree');
       if (typeof frameTree.frameTree?.frame?.id === 'string') tab.mainFrameId = frameTree.frameTree.frame.id;
     } catch (error) { log(`미리보기 브라우저 디버거 연결 실패 · ${(error as Error)?.message ?? error}`); }
@@ -1476,7 +1440,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     return tab.domains.release('Network', 'agent');
   };
 
-  interface CreateOptions { owner?: string; opener?: string; guard?: Guard; check?: () => void; restoring?: boolean; reopen?: boolean; firstMark?: VisitMark; view?: WebContentsView; focus?: boolean }
+  interface CreateOptions { owner?: string; opener?: string; raised?: true; guard?: Guard; check?: () => void; restoring?: boolean; reopen?: boolean; firstMark?: VisitMark; view?: WebContentsView; focus?: boolean }
 
   /** During storage switches allow only reopen tabs. Track pending creations so switching can wait. */
   async function createTab(projectKey: string, folder: string, url: string, options: CreateOptions = {}): Promise<Tab> {
@@ -1521,8 +1485,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
         log,
       }),
       info: { id: randomUUID(), projectKey, folder, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, errors: 0, lastUsed: Date.now() } };
-    if (options.owner) tab.info.ownerSessionId = options.owner;
-    if (options.opener) tab.info.openerTabId = options.opener;
+    Object.assign(tab.info, tabOrigin(options));
     tabStore.add(tab);
     mountView(tab);
     try {
@@ -4107,7 +4070,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     },
     async answerDialog(tabId, accept, text) {
       const tab = find(tabId);
-      await tab.view.webContents.debugger.sendCommand('Page.handleJavaScriptDialog', { accept, ...(typeof text === 'string' ? { promptText: text } : {}) });
+      await answerPageDialog(tab, accept, text);
     },
     async continueCertificate(tabId) {
       const tab = find(tabId);

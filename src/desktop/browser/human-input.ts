@@ -18,6 +18,11 @@ export interface HumanInputTab {
   info: { takeover?: unknown; giveBackAt?: number };
 }
 
+/** Time of the latest local or remote press by a person, per tab. */
+const pressedAt = new WeakMap<object, number>();
+export const noteHumanPress = (tab: object): void => { pressedAt.set(tab, Date.now()); };
+export const lastHumanPress = (tab: object): number => pressedAt.get(tab) ?? 0;
+
 export interface HumanInputDeps<T extends HumanInputTab> {
   /** Suppress duplicate manual input accounting for input-event during remote dispatch. */
   remoteSending(tab: T): boolean;
@@ -65,6 +70,7 @@ export function createHumanInput<T extends HumanInputTab>(deps: HumanInputDeps<T
     // Exclude hidden tab input from return timers, intervention generations and takeover.
     if (stray(tab)) return;
     const type = input.type;
+    if (type === 'mouseDown' || type === 'rawKeyDown' || type === 'keyDown') noteHumanPress(tab);
     // Reset the automatic return timer during manual control. remoteInput in remote-view.ts counts remote input separately.
     // Ignore pointer motion alone to match remote views that omit movement without a press.
     if (type === 'mouseDown' || type === 'mouseUp' || type === 'mouseWheel' || type === 'rawKeyDown' || type === 'keyDown' || type === 'char') {
