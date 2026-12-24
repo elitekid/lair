@@ -207,7 +207,8 @@ async function copyUploads(workFolder: string, paths: string[], destDir: string,
       }
       const info = await handle.stat();
       if (!info.isFile()) return { error: `${given}: 일반 파일이 아니라서 올릴 수 없어.` };
-      if (info.nlink !== 1) return { error: `${given}: 다른 이름으로도 연결된 파일(하드링크)은 올릴 수 없어.` };
+      // A copied attachment shares its file with the backup made before an update for a short time. Its hash is checked below.
+      if (info.nlink !== 1 && record?.mode !== 'copy') return { error: `${given}: 다른 이름으로도 연결된 파일(하드링크)은 올릴 수 없어.` };
       total += info.size;
       if (total > BROWSER_UPLOAD_LIMIT) return { error: '올릴 파일이 합계 10MB 를 넘어.' };
       const bytes = await handle.readFile();
