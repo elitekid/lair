@@ -1,0 +1,94 @@
+// Skill copies, shared rules, MCP settings and browser files of the agent tools.
+// This file holds host declarations and helpers shared by the other files. native/build.rs joins all *.pruv files of this folder
+// and takes the path comparison functions from ../checkpoints/index.pruv. `// sync` marks file entries called on the JS thread.
+pub trusted rust type Stop = "::pruv_fs::Cancel";
+trusted rust type CancelScope = "::pruv_fs::CancelScope";
+trusted rust fn enter_cancel(flag: Stop) -> CancelScope ! fs ensures true = "::pruv_fs::enter_cancel";
+trusted rust fn leave_cancel(take scope: CancelScope) -> () ! fs ensures true = "::pruv_fs::leave_cancel";
+trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
+  atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust struct DirItem { name: String, kind: i64 } = "::pruv_fs::Entry";
+trusted rust fn readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::readdir" check_each;
+trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn read_next(inout f: ReadFile, inout buf: [u8], inout err: i64) -> i64 ! fs
+  ensures 0 <= result && result <= len(buf) = "::pruv_fs::read_next";
+trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn write_all(inout f: WriteFile, bytes: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn rename(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace";
+trusted rust fn chmod(path: str, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::chmod";
+trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::unlink";
+trusted rust fn rmdir_if_empty(path: str, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::filesystem::rmdir_if_empty";
+trusted rust fn remove_tree(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::remove_tree";
+trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn resolve_path(win: bool, base: str, path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn dirname(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+trusted rust type Sha256 = "::pruv_crypto::Sha256";
+trusted rust fn sha256_begin() -> Sha256 ensures true = "::pruv_crypto::sha256_begin";
+trusted rust fn sha256_update(inout h: Sha256, chunk: [u8]) -> () ensures true = "::pruv_crypto::sha256_update";
+trusted rust fn sha256_finish(take h: Sha256) -> [u8] ! alloc
+  ensures len(result) == 32 = "::pruv_crypto::sha256_finish";
+trusted rust fn url_parts(text: str) -> String ! alloc ensures true = "::pruv_text::url_parts";
+// Sign of a.localeCompare(b, locale).
+trusted rust fn path_order(locale: str, a: str, b: str, numeric: bool, base: bool) -> i64 ensures true = "::pruv_collate::locale_compare";
+
+const MAX_LEN: i64 = 1099511627776;
+
+fn no_bytes() -> [u8] ! alloc { return alloc(0,0); }
+fn owned(b: [u8]) -> [u8] ! alloc { return copy(b); }
+fn lossy(b: [u8]) -> String ! alloc { return string_from_utf8_lossy(b); }
+
+// Lowercase hexadecimal text of a digest.
+fn hex_text(id: [u8]) -> String ! alloc {
+  let mut out: [u8] = no_bytes();
+  for i in 0..len(id) {
+    if len(out) >= MAX_LEN-2 { break; }
+    let hi: i64 = id[i] >> 4;
+    let lo: i64 = id[i] & 15;
+    arr_push(inout out,if hi < 10 { 48+hi } else { 87+hi });
+    arr_push(inout out,if lo < 10 { 48+lo } else { 87+lo });
+  }
+  return lossy(out);
+}
+
+// JS String.prototype.trim and \s: ASCII controls, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.
+// Byte length of the JS whitespace character starting at p[i], or 0.
+fn js_space(p: [u8], i: i64) -> i64
+  requires 0 <= i && i <= len(p)
+  ensures 0 <= result && result <= 3 && i+result <= len(p)
+{
+  if i >= len(p) { return 0; }
+  let c: i64 = p[i];
+  if c == 32 || (9 <= c && c <= 13) { return 1; }
+  if c < 194 { return 0; }
+  if c == 194 { if i+1 < len(p) && p[i+1] == 160 { return 2; } return 0; }
+  if i+2 >= len(p) { return 0; }
+  let d: i64 = p[i+1];
+  let e: i64 = p[i+2];
+  if c == 225 && d == 154 && e == 128 { return 3; }
+  if c == 226 && d == 128 && ((128 <= e && e <= 138) || e == 168 || e == 169 || e == 175) { return 3; }
+  if c == 226 && d == 129 && e == 159 { return 3; }
+  if c == 227 && d == 128 && e == 128 { return 3; }
+  if c == 239 && d == 187 && e == 191 { return 3; }
+  return 0;
+}
+
+// OS error number of the last failed file call as a JS error name, or its errno on POSIX (named in agent-tools-native.ts).
+pub struct Failure { code: i64, os: i64, name: String, path: String }
+fn failure(code: i64, err: i64, path: str) -> Failure ! fs, alloc {
+  let os: i64 = last_os_error();
+  return Failure { code: code, os: os, name: os_error_name(is_windows(),os,err), path: string_from(path) };
+}

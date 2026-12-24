@@ -10,3 +10,4 @@ artifacts/
 # Symlink to the pinned Pruv source created by native/build.mjs
 native/ocr/pruv
 native/checkpoints/pruv
+native/agent-tools/pruv

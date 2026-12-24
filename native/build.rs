@@ -145,6 +145,17 @@ fn json_manifest(out: &std::path::Path, engine: &std::path::Path, names: &[&str]
     manifest
 }
 
+/// One top-level Pruv function by name, from its header to the closing brace.
+fn pruv_function(source: &str, name: &str) -> String {
+    let start = source.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("{name} is missing from the shared Pruv source")) + 1;
+    let line = start + source[start..].find('\n').unwrap();
+    if source[start..line].ends_with('}') {
+        return source[start..line].to_owned();
+    }
+    let end = start + source[start..].find("\n}\n").unwrap() + 2;
+    source[start..end].to_owned()
+}
+
 fn generate(module: &str) {
     if module != "ocr" {
         println!("cargo:rerun-if-changed=index.pruv");
@@ -382,6 +393,50 @@ fn generate(module: &str) {
             .expect("run checkpoints pruvc");
         assert!(status.success(), "checkpoints pruvc: {status}");
         return;
+    } else if module == "agent_tools" {
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let root = PathBuf::from(env::var_os("PRUV_ROOT").unwrap());
+        let engine = root.join("pkgs/engineimport");
+        let mut mods = String::new();
+        for (name, local, path) in [
+            ("pruv_crypto", "crypto", root.join("bridge/crypto/src/lib.rs")),
+            ("pruv_fs", "filesystem", root.join("bridge/fs/src/lib.rs")),
+            ("pruv_str", "strings", engine.join("adapter/src/lib.rs")),
+            ("pruv_text", "unicode", root.join("bridge/text/src/lib.rs")),
+        ] {
+            println!("cargo:rerun-if-changed={}", path.parent().unwrap().display());
+            mods.push_str(&format!("#[allow(dead_code, unused_imports)] #[path = {path:?}] mod {local};\n"));
+            command.arg("--rust-extern").arg(format!("{name}={}", path.display()));
+        }
+        command.arg("--rust-extern").arg(format!("pruv_collate={}", root.join("bridge/collate/src/lib.rs").display()));
+        let out = output.parent().unwrap();
+        std::fs::write(out.join("bridges.rs"), mods).unwrap();
+        let manifest = json_manifest(out, &engine, &["json", "jstr", "lex", "parse", "access"], module);
+        // Path comparison rules live once in checkpoints/index.pruv. Take those functions from there instead of copying them.
+        println!("cargo:rerun-if-changed=../checkpoints/index.pruv");
+        let shared = std::fs::read_to_string("../checkpoints/index.pruv").unwrap().replace("\r\n", "\n");
+        let taken: Vec<_> = ["path_sep", "drive_letter", "long_unc", "windows_form", "path_form", "compare_paths", "share_end", "path_root",
+            "inside_key", "within_key", "within_path"].iter().map(|name| pruv_function(&shared, name)).collect();
+        let mut names: Vec<_> = std::fs::read_dir(".").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".pruv") && n != "index.pruv").collect();
+        names.sort();
+        println!("cargo:rerun-if-changed=.");
+        println!("cargo:rerun-if-changed=../uv-errors.pruv");
+        let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
+        sources.extend(taken);
+        sources.extend(names.iter().map(|n| std::fs::read_to_string(n).unwrap()));
+        sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
+        let input = out.join("agent_tools.pruv");
+        std::fs::write(&input, sources.join("\n")).unwrap();
+        command.arg(input).arg("--manifest").arg(manifest).args(["--napi-owned-output", "--napi-external-string"]);
+        // Entries marked `// sync` on the line above are called on the JS thread. Other file entries return Promises.
+        for source in &sources {
+            let lines: Vec<_> = source.lines().collect();
+            for pair in lines.windows(2).filter(|pair| pair[0].trim() == "// sync") {
+                let name = pair[1].strip_prefix("pub fn ").expect("// sync must precede a pub fn").split('(').next().unwrap();
+                command.args(["--napi-sync", name]);
+            }
+        }
     } else if module == "codex_events" {
         // Codex event reading (index.pruv) uses the JSON packages and string bridge of the pinned Pruv source.
         println!("cargo:rerun-if-env-changed=PRUV_ROOT");
