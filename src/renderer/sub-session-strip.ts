@@ -129,6 +129,9 @@ export function screenWait(sessionId: string): string {
     if (child.parentRole !== 'screen') continue;
     const state = chipState(child);
     if (state.dot === 'sdot-warn') return state.text;
+    // Screen work below screen work has no row either.
+    const below = screenWait(child.id);
+    if (below) return below;
   }
   return '';
 }
