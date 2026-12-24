@@ -2470,6 +2470,8 @@ const globalChangedPacer = createChangedPacer(sendChanged, GLOBAL_CHANGED_PACE_M
 /** Send theme refresh events only to authenticated web devices and remote desktop windows. Exclude phone event tables. */
 const THEME_CHANGED_APP_EVENT = 'remote:theme-changed';
 
+const APP_BUFFER_MAX = 4 * 1024 * 1024;
+
 function broadcastApp(message: unknown, deviceId?: string, exceptDeviceId?: string, host?: { channel: string; args: unknown[] }, tempOnly?: { altArgs?: unknown[] }): void {
   const text = JSON.stringify(message);
   // Send original temporary session events to eligible clients and only supplied altArgs to others.
@@ -2482,7 +2484,7 @@ function broadcastApp(message: unknown, deviceId?: string, exceptDeviceId?: stri
     const body = !tempOnly || tempVisibleClient(client) ? text : altText;
     if (body === null) continue;
     // Skip clients with large backlogs. They refresh on reconnect.
-    if (client.socket.readyState === WebSocket.OPEN && client.socket.bufferedAmount < 4 * 1024 * 1024) client.socket.send(forClient(client, body));
+    if (client.socket.readyState === WebSocket.OPEN && client.socket.bufferedAmount < APP_BUFFER_MAX) client.socket.send(forClient(client, body));
   }
 }
 
@@ -3515,6 +3517,14 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
     if (client.socket.readyState !== WebSocket.OPEN) return;
     const text = forClient(client, JSON.stringify({ t: 'reply', id, ...(sent ?? { ok: false, error: { code: 'internal', message: '결과를 확인하지 못했어.', i18n: wire('wireDoor.refuse.resultUnconfirmed') } }) }));
     const parts = client.replyParts ? replyParts(id, text) : null;
+    // Check the entire reply at send time, including queued thumbnails and part envelopes.
+    if (message.channel === 'lair:file-thumbnail' && typeof sent?.value === 'string') {
+      const bytes = parts ? parts.reduce((total, part) => total + Buffer.byteLength(part), 0) : Buffer.byteLength(text);
+      if (client.socket.bufferedAmount + bytes >= APP_BUFFER_MAX) {
+        client.socket.send(JSON.stringify({ t: 'reply', id, ok: true, value: null }));
+        return;
+      }
+    }
     if (parts) { for (const part of parts) client.socket.send(part); } else client.socket.send(text);
   };
   try {
@@ -3611,7 +3621,7 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
       if (channel === 'lair:file-thumbnail') {
         // A longer data URL backs up the socket past the broadcastApp cutoff and drops change events. The screen offers the file instead.
         const value = await askMain(device, channel, args, ctx, client, tracked);
-        return typeof value === 'string' && value.length >= 4 * 1024 * 1024 ? null : value;
+        return typeof value === 'string' && value.length >= APP_BUFFER_MAX ? null : value;
       }
       return channel.startsWith('door:') ? runDoorAction(device, channel.slice(5), args[0], ctx, deferUntilReplied) : askMain(device, channel, args, ctx, client, tracked);
     };
