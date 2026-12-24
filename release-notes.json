@@ -54,18 +54,18 @@
         },
         {
           "kind": "fixed",
-          "ko": "페이지의 알림창·확인창·입력창이 페이지 위 팝업으로 뜹니다. 본인 확인·결제처럼 사이트가 작은 창으로 여는 화면은 작은 창으로 열리고, 닫으면 원래 페이지로 돌아옵니다.",
-          "en": "Page alerts, confirmations and prompts now pop up over the page. Sign-in or payment pages that a site opens as a small window get one, and closing it returns you to the original page."
+          "ko": "페이지의 알림창은 페이지 위 팝업으로 뜨고 답은 본 창에만 전달됩니다. 본인 확인·결제처럼 사이트가 작은 창으로 여는 화면은 작은 창으로 열리고, 닫으면 원래 페이지로 돌아옵니다.",
+          "en": "Page dialogs pop up over the page and answers reach only the one you saw. Sign-in or payment pages that open as a small window get one; closing it returns you to the page."
         },
         {
           "kind": "fixed",
-          "ko": "긴 대화와 검색 중 멈춤을 줄이고 저장한 답의 임시 파일을 정리합니다. 구판으로 복귀했다가 다시 업데이트해도 그사이 쓴 글과 파일이 검색에 반영됩니다.",
-          "en": "Reduced pauses in long chats and searches and removed temporary files for saved replies. After a rollback and another update, searches include messages and files added in the older version."
+          "ko": "긴 대화와 검색 중 멈춤을 줄이고 답의 임시 파일을 정리합니다. 구판에 다녀와도 그사이 글이 검색됩니다. 원격에서 큰 앨범 표지가 보이고 전송 중 변경 알림이 빠지지 않습니다.",
+          "en": "Fewer pauses in long chats and searches. After a rollback, search includes work from the older version. Large album covers show remotely without dropping change notices."
         },
         {
           "kind": "fixed",
-          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더와 다른 대화의 파일 링크가 열리고, 첨부 목록과 엔진 터미널 우클릭 메뉴가 열립니다. Codex·Claude가 폴더 밖 명령, 네트워크, 큰 파일 변경 승인으로 끊기지 않습니다.",
-          "en": "Replies show GIF/WebP over 2 MiB. Links to moved results folders and other chats, attachment lists and terminal menus open. Outside-folder, network or big-edit approvals don't end Codex/Claude runs."
+          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더는 계속 쓰이고 파일 링크·첨부 목록·터미널 메뉴가 열립니다. Codex·Claude가 폴더 밖 명령, 네트워크, 큰 파일 변경 승인으로 끊기지 않습니다.",
+          "en": "Replies show GIF/WebP over 2 MiB. Moved results folders keep working; file links, attachment lists and terminal menus open. Outside-folder, network or big-edit approvals don't end Codex/Claude."
         }
       ]
     },
