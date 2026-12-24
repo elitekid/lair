@@ -113,6 +113,10 @@ export interface ScheduleRequestDeps {
   createSession(request: Extract<AppRequest, { kind: 'create-session' }>, extra: { id: string; title: string; scheduled: NonNullable<Session['scheduled']>; startChoice?: StartChoice }): Session;
   /** execution fixes the engine, model, effort and account at acceptance. */
   /** noParentReport suppresses parent reporting for runs continuing a session without notifyParent enabled. */
+  /** Whether the chat is running a request whose engine takes text mid-run and matches this target. */
+  takesRun(session: Session, target: RequestExecution): boolean;
+  /** Hand a run to the request already running in the chat. */
+  joinRun(session: Session, spec: Parameters<ScheduleRequestDeps['startTurn']>[1]): void;
   startTurn(session: Session, spec: { id: string; text: string; attachments: Attachment[]; sentFrom?: SentFrom; budget?: BudgetRef; execution?: RequestExecution; requestSource?: Turn['requestSource']; noParentReport?: true; parentReport?: true }): Promise<Snapshot>;
   /** Budget reference of the request that created or edited a schedule via an AI action, or undefined if absent. */
   callerBudget(caller: SentFrom | undefined): BudgetRef | undefined;
@@ -366,17 +370,32 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
   /** Check in-memory occupancy first and reuse folder checks only within the same tick. */
   function scheduleRunning(schedule: StoredSchedule, paths?: ProjectChecks, retryTarget?: string): boolean {
     if (scheduleStarting.has(schedule.id)) return true;
-    // For a script task's previous session, consider only judgment runs accepted by this schedule.
-    if (schedule.script && scheduleRunActive(schedule, true)) return true;
+    // An earlier run of this schedule keeps the next one waiting, on its own turn or inside another request.
+    if (scheduleRunActive(schedule, true)) return true;
     const last = !retryTarget && !schedule.script && schedule.lastSessionId ? deps.session(schedule.lastSessionId) : undefined;
     const targetId = retryTarget ?? sameTargetId(schedule.chat);
     const chat = targetId ? deps.session(targetId) : undefined;
+    if (chat && joins(chat, schedule.deferredRetry?.run.start ?? pickScheduleStart(schedule, chat, Date.now(), deps.engineEnabled(), deps.startOptions))) return false;
     if ((last && sessionOccupied(last)) || (chat && sessionOccupied(chat))) return true;
     const lastGate = last ? deps.chatGate(last, paths) : undefined;
     if (lastGate?.busy) return true;
     if (!chat) return false;
     const gate = lastGate && last?.id === chat.id ? lastGate : deps.chatGate(chat, paths);
     return chatUsable(chat) && (gate.busy || (!(retryTarget && schedule.deferredBudget) && deps.scheduleFreshBusy(chat)));
+  }
+
+  function executionOf(start: ScheduleStart): RequestExecution {
+    return { engine: start.engine, model: start.model, effort: start.effort, account: start.account };
+  }
+
+  /** Whether other work running in the chat can take this run now instead of making it wait. */
+  function joins(chat: Session, start: ScheduleStart | undefined): boolean {
+    return start !== undefined && !start.choice?.allBlocked && chatUsable(chat) && deps.takesRun(chat, executionOf(start));
+  }
+
+  /** The turn a run started, or the running turn it was handed to. */
+  function turnOfRun(session: Session, turnId: string | undefined): number {
+    return turnId === undefined ? -1 : session.turns.findIndex(turn => turn.id === turnId || turn.steers?.some(steer => steer.id === turnId));
   }
 
   /** Display only executing turns, but include folder waits when checking duplicate submissions. */
@@ -389,7 +408,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const cached = runTurnPositions.get(run) ?? session.turns.length - 1;
     const known = session.turns[cached];
     if (known && known.id === run.turnId) return RUNNING.has(known.status);
-    const index = session.turns.findIndex(entry => entry.id === run.turnId);
+    const index = turnOfRun(session, run.turnId);
     if (index < 0) return false;
     runTurnPositions.set(run, index);
     return RUNNING.has(session.turns[index].status);
@@ -587,7 +606,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     if (!current || !run || run.phase !== 'starting') return;
     const session = run.sessionId ? deps.session(run.sessionId) : undefined;
     const acceptedAt = session !== undefined && run.turnId !== undefined
-      ? (session.turns.find(turn => turn.id === run.turnId) ?? (session.queue ?? []).find(item => item.id === run.turnId))?.createdAt : undefined;
+      ? ((session.queue ?? []).find(item => item.id === run.turnId) ?? session.turns[turnOfRun(session, run.turnId)])?.createdAt : undefined;
     const accepted = acceptedAt !== undefined;
     // Count daily judge AI usage once per accepted event using the acceptance date. Exclude skips and failures before acceptance.
     // Throw on transaction failure to leave the run unreconciled for next startup instead of marking it started.
@@ -938,7 +957,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         const receiver = deps.session(run.sessionId!);
         const gate = receiver ? deps.chatGate(receiver) : undefined;
         // For unavailable sessions, let acceptance checks below record the reason without waiting.
-        const occupied = receiver !== undefined && gate !== undefined && chatUsable(receiver) && (sessionOccupied(receiver) || gate.busy || deps.scheduleFreshBusy(receiver));
+        const occupied = receiver !== undefined && gate !== undefined && chatUsable(receiver) && !joins(receiver, start) && (sessionOccupied(receiver) || gate.busy || deps.scheduleFreshBusy(receiver));
         if (occupied || judge?.eventId !== run.taskEventId || !item.script || wakeBlocked(item) || !settings || limited || accepted
           || !judgeWaiting.get(scheduleId)?.has(run.taskEventId) || event?.scheduleId !== scheduleId || event.state !== 'closed' || event.judgeVoid || (event.result !== 'judge' && event.result !== 'retry')
           || taskActions.runner.epoch(scheduleId) !== judge.epoch) {
@@ -974,7 +993,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id);
         return;
       }
-      if (!run.taskEventId && target && (gate?.busy || sessionOccupied(target) || (!callerBudget && deps.scheduleFreshBusy(target)))) {
+      const joined = target !== undefined && joins(target, start);
+      if (!run.taskEventId && target && !joined && (gate?.busy || sessionOccupied(target) || (!callerBudget && deps.scheduleFreshBusy(target)))) {
         const { due, at, trigger, requestId, remoteRun, manualAI } = run;
         const deferred = { due, at, trigger, ...(requestId !== undefined ? { requestId } : {}), ...(remoteRun ? { remoteRun } : {}), ...(manualAI ? { manualAI } : {}) };
         // Preserve any queue slot claimed by a newer automatic run or manual request during checks.
@@ -999,9 +1019,9 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         return;
       }
       // Verify login against the committed target even when continuing a session.
-      if (target) deps.assertEngineLogin(start.engine, start.account);
+      if (target && !joined) deps.assertEngineLogin(start.engine, start.account);
       // Check only the committed target if limits change during queries or waits. Stop before creating a session or charging the budget.
-      if (!humanPress) {
+      if (!humanPress && !joined) {
         const limited = scheduledTargetLimit(start, Date.now(), deps.startOptions.accounts);
         if (limited || limitSpends(start.engine, start.account) === 'spends') {
           stopRunForLimit(scheduleId, run.id, limited ? scheduleAllBlocked(limited) : wire('wireWork.schedule.limitStopped'), { start: limited, retryEvent: run });
@@ -1022,17 +1042,18 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         if (linked?.chat?.kind === 'same' && linked.chat.sessionId === undefined) saveSchedule({ ...linked, chat: { kind: 'same', sessionId: session.id }, updatedAt: new Date().toISOString() });
       }
       // For automatic and user-triggered runs without request budgets, pass startTurn a fresh schedule budget even if the session has an open one.
-      if (!budgetRef) {
+      // A run handed to a running request counts toward that request's budget.
+      if (!budgetRef && !joined) {
         budgeted = deps.scheduleFreshBudget(session);
         if (budgeted.blocked) throw new WireError(wire('budget.schedule.halted'));
       }
       // Preserve session.scheduled on continuation. Look up stop text by request ID in schedule history.
-      const execution: RequestExecution = { engine: start.engine, model: start.model, effort: start.effort, account: start.account };
+      const execution = executionOf(start);
       const language = storedInstructionLanguage(session.instructionLanguage);
       const judge = judgeEvidence.get(run.id);
       const judged = judge && [...judge.lines, ...judgeStaleLines(judge), wire('wireWork.taskRun.judgeRepair', { id: scheduleId, eventId: judge.eventId })].map(line => wireLocal(line, '', language)).join('\n');
       const checkText = precheck?.output && precheckPromptText(precheck.output.text, language, precheck.output.collectionNotice, precheck.output.tail);
-      await deps.startTurn(session, { id: run.turnId!, text: `${item.prompt}${run.event ? `\n\n${eventPromptText(run.event)}` : ''}${checkText ? `\n\n${checkText}` : ''}${judged ? `\n\n${judged}` : ''}`, attachments: [],
+      const spec: Parameters<ScheduleRequestDeps['startTurn']>[1] = { id: run.turnId!, text: `${item.prompt}${run.event ? `\n\n${eventPromptText(run.event)}` : ''}${checkText ? `\n\n${checkText}` : ''}${judged ? `\n\n${judged}` : ''}`, attachments: [],
         requestSource: { message: { kind: 'schedule', id: scheduleId, senderTitle: item.name, title: requestTitle(event?.note || item.name) } },
         // Scheduled requests originate on this computer. Mark them as having no user submission page.
         // Set remoteRun for manual runs from connected windows, web or phone to prevent the local browser panel opening automatically.
@@ -1042,7 +1063,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         ...(target && start.choice && !(humanPress && start.choice.allBlocked) ? { startChoice: start.choice } : {}),
         ...(target && item.notifyParent !== true ? { noParentReport: true as const } : {}),
         // Treat runs with parent reporting enabled as parent-delegated requests even in child sessions.
-        ...(target && item.notifyParent === true ? { parentReport: true as const } : {}) });
+        ...(target && item.notifyParent === true ? { parentReport: true as const } : {}) };
+      if (joined) deps.joinRun(session, spec); else await deps.startTurn(session, spec);
     } catch (error) { failure = message(error); failureI18n = wireOf(error); }
     try { reconcileScheduleRun(scheduleId, run.id, failure, failureI18n); }
     catch (error) { deps.reportError(`예약 기록을 정리하지 못했어. ${message(error)}`, wire('wireWork.notice.scheduleCleanFailed', wireReason(error))); }
@@ -1898,7 +1920,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const result = (done: Schedule): ScheduleFinishResult => ({ ok: true, id: done.id, doneReason: 'condition', doneAt: done.doneAt ?? done.updatedAt, ...(done.doneNote ? { doneNote: done.doneNote } : {}) });
     if (item.doneReason === 'condition' && item.doneRun?.sessionId === caller.sessionId && item.doneRun.turnId === caller.turnId) return result(item);
     const latest = item.runs.find(run => run.phase === 'started');
-    if (!latest || latest.sessionId !== caller.sessionId || latest.turnId !== caller.turnId) throw new WireError(wire('wireWork.schedule.finishNotRun'));
+    const ran = deps.session(caller.sessionId);
+    if (!latest || latest.sessionId !== caller.sessionId || (latest.turnId !== caller.turnId && ran?.turns[turnOfRun(ran, latest.turnId)]?.id !== caller.turnId)) throw new WireError(wire('wireWork.schedule.finishNotRun'));
     if (item.done || item.paused) throw new WireError(wire('wireWork.schedule.finishInactive'));
     if (!item.stop?.when || latest.stopGen === undefined || latest.stopGen !== (item.stopGen ?? 0)) throw new WireError(wire('wireWork.schedule.finishStale'));
     const note = firstLine(request.note, SCHEDULE_DONE_NOTE_MAX).slice(0, SCHEDULE_DONE_NOTE_MAX).replace(/[\uD800-\uDBFF]$/, '');

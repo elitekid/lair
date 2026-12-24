@@ -30,7 +30,7 @@ export interface EngineInputDeps {
   } | undefined>;
   memoryText(turn: Turn, session: Session): string | undefined;
   catalogContext(session: Session): string | undefined;
-  stopContext(session: Session, turn: Turn, language: InstructionLanguage): string | undefined;
+  stopContext(session: Session, turn: Pick<Turn, 'id'>, language: InstructionLanguage): string | undefined;
   appActionsOn(): boolean;
   restartLong(session: Session, turn: Turn): boolean;
   /** Delegation rules only when delegate is attached to this request's engine, otherwise undefined. */
@@ -56,9 +56,9 @@ function relayedLine(from: SentFrom | undefined, sessionId: string, language: In
     ? engineText(ENGINE_TEXT.relayedApproval, language)(from.via === 'ai' ? from.sessionId : undefined) : undefined;
 }
 
-/** Text added to a running request, preceded by the same sender line and chat excerpts a new request would carry. */
-export function steerText(text: string, from: SentFrom | undefined, sessionId: string, language: InstructionLanguage, chatRefs: string | undefined): string {
-  return [chatRefs, relayedLine(from, sessionId, language), text].filter(Boolean).join('\n\n');
+/** Text added to a running request, preceded by the same schedule stop line, chat excerpts and sender line a new request would carry. */
+export function steerText(text: string, from: SentFrom | undefined, sessionId: string, language: InstructionLanguage, stopLine: string | undefined, chatRefs: string | undefined): string {
+  return [stopLine, chatRefs, relayedLine(from, sessionId, language), text].filter(Boolean).join('\n\n');
 }
 
 /** Build the engine run prompt and context. Invoke context callbacks only as needed. */

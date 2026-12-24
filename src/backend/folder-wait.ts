@@ -2,7 +2,7 @@ import { ENGINE_LABELS } from '../shared/contracts';
 import { ADMIN_TASK_KEYS, ADMIN_TASKS, ENGINE_UPDATE_HOLD, PREP_HOLD } from './admin-holds';
 import { randomUUID } from 'node:crypto';
 import { wire, type WireText } from '../shared/i18n/wire';
-import type { Attachment, AttentionEvent, QueuedRequest, Session, Snapshot } from '../shared/contracts';
+import type { Attachment, AttentionEvent, QueuedRequest, Session, Snapshot, Turn } from '../shared/contracts';
 import type { SentFrom } from '../shared/contracts';
 import type { EngineId } from '../shared/core-types';
 import type { BudgetRef, BudgetSize } from '../shared/request-budget';
@@ -42,14 +42,40 @@ export interface FolderWaitDeps {
   snapshot: (sessionId: string) => Snapshot;
 }
 
+/** Request fields that survive a wait in the queue. */
+interface QueueableSpec { id: string; text: string; attachments: Attachment[]; sentFrom?: SentFrom; budget?: BudgetRef; budgetSize?: BudgetSize;
+  requestSource?: QueuedRequest['requestSource']; omitMissingFolders?: true;
+  execution?: QueuedRequest['execution']; startChoice?: QueuedRequest['startChoice']; noParentReport?: true; parentReport?: true; aiWritten?: true; settingsTopic?: string; originApproval?: QueuedRequest['originApproval'] }
+
+/** A pending queue item carrying everything the request was accepted with. */
+function queuedFrom(spec: QueueableSpec, budget: BudgetRef | undefined, now: string): QueuedRequest {
+  return { id: spec.id, text: spec.text, createdAt: now, state: 'pending',
+    ...(spec.attachments.length ? { attachments: spec.attachments } : {}),
+    ...(spec.sentFrom ? { sentFrom: structuredClone(spec.sentFrom) } : {}), ...(spec.originApproval ? { originApproval: spec.originApproval } : {}), ...(budget ? { budget } : {}),
+    ...(spec.budgetSize ? { budgetSize: spec.budgetSize } : {}), ...(spec.execution ? { execution: { ...spec.execution } } : {}),
+    ...(spec.startChoice ? { startChoice: structuredClone(spec.startChoice) } : {}),
+    // On wake, startTurn reads the flag suppressing delivery to the parent from the queued item.
+    ...(spec.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
+    ...(spec.requestSource ? { requestSource: spec.requestSource } : {}),
+    ...(spec.noParentReport ? { noParentReport: true as const } : {}), ...(spec.parentReport ? { parentReport: true as const } : {}), ...(spec.aiWritten ? { aiWritten: true as const } : {}),
+    ...(spec.settingsTopic ? { settingsTopic: spec.settingsTopic } : {}) };
+}
+
+/** Queue a scheduled run behind a running request, which takes it at once. If that request ends first, the run starts next with its own target. */
+export function queueForRun(deps: { accept: SessionStore['accept']; drain: (session: Session) => void }, session: Session, turn: Turn, spec: QueueableSpec): void {
+  const now = new Date().toISOString();
+  const queue = [...(session.queue ?? []), queuedFrom(spec, spec.budget ?? (turn.budget ? { ...turn.budget } : undefined), now)];
+  deps.accept({ ...session, queue, updatedAt: now }, undefined, spec.text);
+  session.queue = queue;
+  session.updatedAt = now;
+  deps.drain(session);
+}
+
 /**
  * Queue for folder access without starting. Mark existing queued items as waiting, or enqueue a new item preserving
  * the request ID, attachments and receipt. Never merge with other queued items.
  */
-export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: { id: string; text: string; attachments: Attachment[]; draftRevision?: number; fromQueue?: QueuedRequest[];
-  receiptRef?: { hostId: string; requestId: string }; sentFrom?: SentFrom; budget?: BudgetRef; budgetSize?: BudgetSize;
-    requestSource?: QueuedRequest['requestSource']; omitMissingFolders?: true;
-    execution?: QueuedRequest['execution']; startChoice?: QueuedRequest['startChoice']; noParentReport?: true; parentReport?: true; aiWritten?: true; settingsTopic?: string; originApproval?: QueuedRequest['originApproval'] },
+export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: QueueableSpec & { draftRevision?: number; fromQueue?: QueuedRequest[]; receiptRef?: { hostId: string; requestId: string } },
   holder: WriteHold | NonNullable<QueuedRequest['waitingFor']>, notice?: string): Snapshot {
   const waitingFor = 'kind' in holder ? deps.waitingForOf(holder) : holder;
   // Store the delayed start notice (worktree or chat folder) with its UI localization fields because the text-to-i18n map evicts entries after 50.
@@ -73,16 +99,7 @@ export function waitForFolder(deps: FolderWaitDeps, session: Session, spec: { id
     // Prefer the budget reference passed to startTurn by the scheduled run. Otherwise retain the submitted request's reference on the queued item.
     const senderBudget = spec.budget ? { ...spec.budget } : deps.callerBudget(spec.sentFrom, session);
     if (!(next.queue ?? []).some(item => item.id === spec.id)) {
-      next.queue = [...(next.queue ?? []), { id: spec.id, text: spec.text, createdAt: now, state: 'waiting', waitingFor, folderWait: true,
-        ...(spec.attachments.length ? { attachments: spec.attachments } : {}),
-        ...(spec.sentFrom ? { sentFrom: structuredClone(spec.sentFrom) } : {}), ...(spec.originApproval ? { originApproval: spec.originApproval } : {}), ...(senderBudget ? { budget: senderBudget } : {}),
-        ...(spec.budgetSize ? { budgetSize: spec.budgetSize } : {}), ...(spec.execution ? { execution: { ...spec.execution } } : {}),
-        ...(spec.startChoice ? { startChoice: structuredClone(spec.startChoice) } : {}),
-        // On wake, startTurn reads the flag suppressing delivery to the parent from the queued item.
-        ...(spec.omitMissingFolders ? { omitMissingFolders: true as const } : {}),
-        ...(spec.requestSource ? { requestSource: spec.requestSource } : {}),
-        ...(spec.noParentReport ? { noParentReport: true as const } : {}), ...(spec.parentReport ? { parentReport: true as const } : {}), ...(spec.aiWritten ? { aiWritten: true as const } : {}),
-        ...(spec.settingsTopic ? { settingsTopic: spec.settingsTopic } : {}) }];
+      next.queue = [...(next.queue ?? []), { ...queuedFrom(spec, senderBudget, now), state: 'waiting', waitingFor, folderWait: true }];
     }
     next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !spec.attachments.some(attachment => attachment.id === file.id));
     next.updatedAt = now;

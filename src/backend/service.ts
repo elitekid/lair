@@ -22,7 +22,7 @@ import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegatio
 import { directArguments, directScreen, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
 import { autoMain, firstToolTracker, keepWorkerOutput, markLaunched, openRun, recordLaunch, retargetDelegation, runForLaunch, settleRun } from './delegation/runs';
 import { effectiveCapabilities } from './delegation/capabilities';
-import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
+import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, sameTarget, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -56,7 +56,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, newSteerChain, releaseClaim, restoreSteer, steerOf, type SteerChain, type SteerStep } from './steer-steps';
+import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, newSteerChain, releaseClaim, reopenChain, restoreSteer, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -93,7 +93,7 @@ import { createMultiSendRequests, type MultiSendRequests } from './requests/mult
 import { findUpload, selectedAttachments } from './attachment-pick';
 import { importAttachmentFiles, type AttachmentImportDeps } from './attachment-import';
 import { BudgetWiring, budgetUnitOf } from './budget-wiring';
-import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
+import { waitingForOf, holdAdminPaths, holdWaiting, wakeFolderWaiters, waitForFolder, queueForRun, type FolderWaitDeps, type FolderWakeDeps, type FolderWakeState, type WriteHold } from './folder-wait';
 import type { BudgetRef } from '../shared/request-budget';
 import type { RecoveryStart, TurnStartSpec } from './turn-start-types';
 import { autoContinueStillHolds, startAutoContinue, type AutoContinueDeps } from './auto-continue';
@@ -555,7 +555,7 @@ export class SessionService {
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => this.steering(session), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
+  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -878,7 +878,7 @@ export class SessionService {
     commonRules: (engine: EngineId, folder: string, account?: string, memoryOff?: boolean) => this.rules.requestRules(engine, folder, this.refOf(account)?.home, account, memoryOff),
     memoryText: (turn: Turn, session: Session) => this.memoryContext.memoryTextFor(turn, session),
     catalogContext: (session: Session) => this.settingsHelper.catalogContext(session),
-    stopContext: (session: Session, turn: Turn, language: InstructionLanguage) => this.scheduleRequests.stopContext(session, turn, language),
+    stopContext: (session: Session, turn: Pick<Turn, 'id'>, language: InstructionLanguage) => this.scheduleRequests.stopContext(session, turn, language),
     appActionsOn: () => this.appActionsOn(),
     restartLong: (session: Session, turn: Turn) => this.restartLong(session, turn),
     delegationRules: (session: Session, turn: Turn, appTools: AppTool[] | undefined, active?: ReadonlyMap<EngineId, string[]>) => {
@@ -1063,6 +1063,8 @@ export class SessionService {
       accountCheck: id => this.accountStatus.accountCheck(id),
       createSession: (request, extra) => this.creator.createSessionFrom(request, extra),
       startTurn: (session, spec) => this.startTurn(session, spec),
+      takesRun: (session, target) => { const turn = this.steering(session); return Boolean(turn && sameTarget(turn, target) && !this.preparing.has(session.id) && !this.restarting.has(session.id) && !this.ending.has(session.id) && !this.lockReasonOf(session)); },
+      joinRun: (session, spec) => { queueForRun({ accept: this.store.accept.bind(this.store), drain: live => this.drain(live) }, session, this.steering(session)!, spec); this.changed(); },
       sendText: (sessionId, requestId, text, scheduleSource) => this.handleRequest({ kind: 'send', sessionId, requestId, text }, false, false, undefined, scheduleSource).then(() => undefined),
       callerBudget: caller => this.budget.callerBudget(caller), scheduleBudget: ref => this.budget.scheduleStart(ref),
       scheduleFreshBudget: session => this.budget.scheduleFresh(session),
@@ -2883,7 +2885,7 @@ export class SessionService {
   private enqueueCorrection(session: Session, item: Delegation): boolean {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
     if (item.status === 'interrupted') item.restartNotice = true;
-    const running = this.steering(session);
+    const running = Boolean(this.steering(session));
     queueDelivery(session, [item.id], running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
     return running;
@@ -2952,18 +2954,16 @@ export class SessionService {
 
   /** The engine moved on after turning text down, so offer the returned items again. */
   private retrySteers(session: Session): void {
-    const active = this.active.get(session.id), chain = active && this.steerChains.get(active);
-    if (!chain?.retry) return;
-    delete chain.retry;
-    this.drain(session);
+    const active = this.active.get(session.id);
+    if (takeRetry(active && this.steerChains.get(active))) this.drain(session);
   }
 
   private steerQueued(live: Session, only?: QueuedRequest): void { steerQueued(this.steerBatchDeps, live, only); }
 
   /** The engine of a running request started taking input. Queue results waiting for a batch, then hand over everything queued so far. */
   private steerOpened(live: Session): void {
-    const active = this.active.get(live.id), chain = active && this.steerChains.get(active);
-    if (chain) { chain.refused.clear(); delete chain.retry; }
+    const active = this.active.get(live.id);
+    reopenChain(active && this.steerChains.get(active));
     const session = this.sessions.get(live.id);
     if (session) { this.deliveryBatches.steerOpened(session); this.drain(session); }
   }
@@ -6012,10 +6012,10 @@ export class SessionService {
     return { active, turn };
   }
 
-  /** Whether a request is running on an engine that takes input mid-run, even if its channel is not open yet. */
-  private steering(session: Session): boolean {
+  /** The request running on an engine that takes input mid-run, even if its channel is not open yet. */
+  private steering(session: Session): Turn | undefined {
     const turn = session.turns.find(item => item.id === this.active.get(session.id)?.turnId);
-    return Boolean(turn && (turn.status === 'running' || turn.status === 'waiting-approval') && this.engines[turn.execution?.engine ?? 'codex'].capabilities.steer);
+    return turn && (turn.status === 'running' || turn.status === 'waiting-approval') && this.engines[turn.execution?.engine ?? 'codex'].capabilities.steer ? turn : undefined;
   }
 
   private steerFiles(turn: Turn): boolean { return Boolean(this.engines[turn.execution?.engine ?? 'codex'].capabilities.steerAttachments); }
@@ -6081,7 +6081,7 @@ export class SessionService {
       }
     }
     const refs = item && !outcome ? this.chatRefRecords(origin, originTurn, text) : [];
-    const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.chatRefContext(refs, origin)) : text;
+    const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.engineInputDeps.appActionsOn() ? this.engineInputDeps.stopContext(origin, { id }, this.languages.engineLanguageOf(origin)) : undefined, this.chatRefContext(refs, origin)) : text;
     if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments) } : {}) }); } catch { outcome = undefined; }
     // Use only the current session object at response time because it may have changed after completion.
     const session = this.sessions.get(origin.id);
@@ -6108,7 +6108,7 @@ export class SessionService {
       // Cancel pending restart if user text was accepted after invocation.
       cancelAskForSteer(nextTurn, accepted);
       // Clear parent notification suppression on accepted human follow-ups. Keep it for delegation and child result delivery stages.
-      if (!delivery && clearsOnSteer(session, item?.sentFrom)) delete nextTurn.noParentReport;
+      if (!delivery && !item?.noParentReport && clearsOnSteer(session, item?.sentFrom)) delete nextTurn.noParentReport;
     } else if (sending && outcome?.kind === 'rejected') {
       nextTurn.steers = nextTurn.steers!.filter(item => item.id !== id);
       if (!nextTurn.steers.length) delete nextTurn.steers;

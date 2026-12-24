@@ -32,11 +32,16 @@ export interface SteerBatchDeps<Active extends { controller: AbortController; ca
   deliverSteer: (session: Session, turn: Turn, id: string, text: string, active: Active, delivery?: string[], item?: QueuedRequest) => void;
 }
 
+/** Whether the turn runs on this engine, model and account. */
+export function sameTarget(turn: Turn, pick: NonNullable<QueuedRequest['execution']>): boolean {
+  const run = turn.execution;
+  return pick.engine === run?.engine && pick.model === run.model && pick.account === run.account?.id;
+}
+
 /** Whether the running engine can take this item now. Held, waiting and AI follow-up items keep waiting, as do schedule runs with another engine, model or account. */
 export function steerable(item: QueuedRequest, turn: Turn, files: boolean): boolean {
   if (item.state !== 'pending' || item.continuation) return false;
-  const run = turn.execution, pick = item.execution;
-  if (pick && (pick.engine !== run?.engine || pick.model !== run.model || pick.account !== run.account?.id)) return false;
+  if (item.execution && !sameTarget(turn, item.execution)) return false;
   return item.attachments?.length ? files : Boolean(item.text.trim() || item.delivery?.length);
 }
 

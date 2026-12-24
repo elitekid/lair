@@ -15,6 +15,19 @@ export function newSteerChain(): SteerChain {
   return { steps: [], working: false, seq: 0, restored: new Map(), started: new Map(), refused: new Set() };
 }
 
+/** Whether the engine turned something down that it may take now. Clears the mark. */
+export function takeRetry(chain: SteerChain | undefined): boolean {
+  const retry = Boolean(chain?.retry);
+  if (chain) delete chain.retry;
+  return retry;
+}
+
+/** The channel opened again, so nothing counts as refused any more. */
+export function reopenChain(chain: SteerChain | undefined): void {
+  chain?.refused.clear();
+  if (chain) delete chain.retry;
+}
+
 /** The steering record shown on the turn for a user step. */
 export function steerOf(item: QueuedRequest, createdAt: string): Steer {
   return { id: item.id, text: item.text, createdAt, status: 'sending', ...(item.requestSource ? { requestSource: item.requestSource } : {}),
@@ -38,6 +51,8 @@ export function markSteerStart(chain: SteerChain, id: string): string {
 export function adoptableOrigin(turn: Turn | undefined, claim: SteerChain['claim'], from: SentFrom | undefined): boolean {
   if (!turn || turn.sentFrom || !from) return false;
   if (from.via !== 'local' && from.via !== 'remote') return false;
+  // A schedule handed to someone else's request is not its sender.
+  if (from.via === 'local' && from.scheduled) return false;
   // Remote AI messages are ineligible. Accepting them would add the remote computer label above an earlier human message.
   if (from.via === 'remote' && from.ai) return false;
   return !claim || sameSentFrom(claim.from, from);
