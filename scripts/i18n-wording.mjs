@@ -89,6 +89,7 @@ export function checkWording() {
       if (EXEMPT.test(property.name.text)) continue;
       const all = texts(property.initializer, []).filter(text => /[가-힣]/u.test(text));
       const hit = kind => problems.push({ kind, at, text: all.join(' ⏎ ') });
+      if (!/^settings\.search\..+\.words$/u.test(property.name.text) && all.some(text => /문맥|컨텍스트/u.test(text))) hit('context');
       if (all.some(banmal)) hit('banmal');
       // {} marks template substitutions and {name} marks string placeholders.
       if (all.some(text => JOSA_AFTER_HOLE.test(text) || JOSA_PAIR.test(text))) hit('josa');

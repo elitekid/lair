@@ -88,15 +88,15 @@ export const ko = defineKo({
   'wireDocs.evidence.notReadYet': '아직 읽지 않아 이번 요청에는 넣지 못했습니다',
   'wireDocs.evidence.overBudget': '글자 예산을 넘어 이번 요청에는 넣지 못했습니다',
   'wireDocs.evidence.staleUsed': '이전 버전으로 넣었습니다(다시 읽는 중)',
-  'wireDocs.evidence.budgetUnknown': '문맥 한도를 확인하지 못해 보수적으로 넣었습니다',
-  'wireDocs.evidence.budgetKnown': '문맥 여유 {room}토큰 안에서 최대 {chars}자까지 넣었습니다',
+  'wireDocs.evidence.budgetUnknown': 'Context 한도를 확인하지 못해 보수적으로 넣었습니다',
+  'wireDocs.evidence.budgetKnown': 'Context 여유 {room}토큰 안에서 최대 {chars}자까지 넣었습니다',
   // Source preparation progress in activity summaries
   'wireDocs.summary.addedRequest': '자료를 넣었습니다 · 요청 자료 {requests}개 · 조각 {chunks}개',
   'wireDocs.summary.addedProject': '자료를 넣었습니다 · 프로젝트 자료 {projects}개 · 조각 {chunks}개',
   'wireDocs.summary.addedBoth': '자료를 넣었습니다 · 요청 자료 {requests}개 · 프로젝트 자료 {projects}개 · 조각 {chunks}개',
   'wireDocs.summary.addedChunks': '자료를 넣었습니다 · 조각 {chunks}개',
   'wireDocs.summary.notAdded': '자료를 넣지 못했습니다',
-  'wireDocs.summary.notEnoughRoom': '문맥 여유가 모자라 자료 글을 넣지 못했습니다.',
+  'wireDocs.summary.notEnoughRoom': 'Context 여유가 모자라 자료 글을 넣지 못했습니다.',
   'wireDocs.summary.stopped': '중지해서 자료 준비를 멈췄습니다.',
   'wireDocs.summary.failed': '자료를 준비하지 못해 첨부 경로만 보냈습니다. {reason}',
 });

@@ -394,7 +394,7 @@ const ko = defineKo({
   'appActions.tools.restart': '이 대화를 새로 시작하며 이어 갈 일을 남깁니다.',
   'appActions.tools.browser': '미리보기 브라우저를 열고 읽고 조작하는 도구 묶음입니다.',
   'appActions.tools.off': '꺼짐',
-  'appActions.tools.privacy': '찾기·읽기 결과(대화 제목·설정 값 등)는 다른 문맥과 같이 이 대화의 AI 공급자에게만 갑니다. 설정에서 끌 수 있습니다.',
+  'appActions.tools.privacy': '찾기·읽기 결과(대화 제목·설정 값 등)는 다른 context와 같이 이 대화의 AI 공급자에게만 갑니다. 설정에서 끌 수 있습니다.',
   'appActions.tools.varies': '실제로 제공되는 도구는 엔진마다 다를 수 있습니다.',
 });
 

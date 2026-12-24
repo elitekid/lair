@@ -62,7 +62,7 @@ const ko = defineKo({
   'settingsCompare.key.changeMarks': '문서 변경 표시',
   'settingsCompare.key.emptyPaneOpen': '빈 칸에 열기 요청 시 자리가 없을 때',
   'settingsCompare.key.subSessionRunning': '하위 대화 동시 실행 수',
-  'settingsCompare.key.autoCompactTokens': '문맥 자동 줄이기 기준',
+  'settingsCompare.key.autoCompactTokens': 'Context 자동 줄이기 기준',
   'settingsCompare.key.outputFolderOff': '결과 폴더 쓰지 않기',
   'settingsCompare.key.requestBudget': '요청 예산',
   'settingsCompare.key.recovery.autoResume': '자동 이어 가기',

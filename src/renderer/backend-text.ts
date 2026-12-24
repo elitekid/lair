@@ -56,7 +56,7 @@ export function chatRefNoteText(message: string): string {
   if (found) return `Couldn't find the referenced chat: ${found[1]}`;
   found = /^참조는 한 요청에 3개까지 싣습니다: (.*)$/s.exec(message);
   if (found) return `Up to 3 references are included per request: ${found[1]}`;
-  found = /^문맥 여유가 없어 참조한 대화를 싣지 못했습니다: (.*)$/s.exec(message);
+  found = /^(?:문맥|Context) 여유가 없어 참조한 대화를 싣지 못했습니다: (.*)$/s.exec(message);
   if (found) return `Not enough context room to include the referenced chat: ${found[1]}`;
   if (message === '참조한 대화 일부만 실었습니다') return 'Included only part of the referenced chats';
   if (message === '이 대화 자신은 참조로 싣지 않았습니다') return "This chat isn't included as a reference to itself";

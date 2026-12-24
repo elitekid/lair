@@ -14,7 +14,7 @@ export const APP_ACTION_NAMES_REQUEST_KO = {
   'appActions.name.request.cli-overview': '대화 목록·상태 읽기',
   'appActions.name.request.command-allow-remove': '계속 허용한 명령 하나 빼기',
   'appActions.name.request.command-allows-list': '계속 허용한 명령 목록 읽기',
-  'appActions.name.request.compact': '대화 문맥 압축하기',
+  'appActions.name.request.compact': '대화 context 압축하기',
   'appActions.name.request.continue-with-account': '다른 계정으로 이어서 요청하기',
   'appActions.name.request.copy-change': '격리 사본 반영·정리하기',
   'appActions.name.request.copy-view': '격리 사본 반영 미리보기',

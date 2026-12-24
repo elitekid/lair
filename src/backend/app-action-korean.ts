@@ -926,7 +926,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'history.read-compaction': {
-    doc: '문맥 압축 뒤 엔진이 이어 가는 요약 글 전문을 읽는다(긴 글은 나눠 주고, 결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
+    doc: 'Context 압축 뒤 엔진이 이어 가는 요약 글 전문을 읽는다(긴 글은 나눠 주고, 결과에 nextOffset 이 있으면 offset 으로 넘겨 이어 읽는다).',
     args: {
       compactionId: '압축 기록 번호',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 글자 위치(UTF-16)',
@@ -1102,7 +1102,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: 'account가 있으면 그 추가 계정의 한도를 읽는다.',
   },
   'request.check-local-providers': {
-    doc: '로컬 모델 공급처를 다시 확인한다(모델 목록·문맥).',
+    doc: '로컬 모델 공급처를 다시 확인한다(모델 목록·context).',
   },
   'request.cli-overview': {
     doc: '백엔드 읽기 요청 cli-overview 의 입력(src/backend/requests/cli.ts).',
@@ -1251,7 +1251,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '이 호스트의 치우지 않은 prepared 접수를 대화 구분 없이 한 번에(보기).',
   },
   'request.local-handoff-draft': {
-    doc: '로컬 모델 입력 문맥 초과로 끝난 요청(turnId)을 새 로컬 대화에서 고쳐 보낼 초안을 만든다.',
+    doc: '로컬 모델 입력 context 초과로 끝난 요청(turnId)을 새 로컬 대화에서 고쳐 보낼 초안을 만든다.',
   },
   'request.local-model-connect': {
     doc: '이 컴퓨터(또는 원격 제어 때 실행하는 컴퓨터)의 로컬 모델 서버(Ollama 등)에 든 모델을 Claude·Codex·Grok 연결 계정으로 등록하고 그 대화의 메인으로 정한다.',

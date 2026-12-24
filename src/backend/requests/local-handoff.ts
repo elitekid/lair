@@ -10,7 +10,7 @@ import { grokModelId } from '../provider-accounts';
 const TEXT = {
   head: { ko: /* i18n-keep: Draft text for the user input field */ '[이전 대화에서 이어 가는 지시]', en: '[Instructions carried over from the previous chat]' },
   dropped: {
-    ko: (n: number) => /* i18n-keep: Draft text for the user input field */ `(문맥 길이 때문에 지시 ${n}줄을 싣지 못했습니다. 이전 대화에서 확인해 필요하면 직접 붙여 넣으세요.)`,
+    ko: (n: number) => /* i18n-keep: Draft text for the user input field */ `(Context 길이 때문에 지시 ${n}줄을 싣지 못했습니다. 이전 대화에서 확인해 필요하면 직접 붙여 넣으세요.)`,
     en: (n: number) => `(${n} instruction line${n === 1 ? '' : 's'} could not fit in the context. Check the previous chat and paste them if needed.)`,
   },
   attach: { ko: /* i18n-keep: Draft text for the user input field */ '(이전 요청의 첨부는 옮기지 않았습니다. 필요하면 다시 붙이세요.)', en: '(Attachments of the previous request were not carried over. Attach them again if needed.)' },

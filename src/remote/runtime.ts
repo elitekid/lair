@@ -727,7 +727,7 @@ function appClientContext(client: AppClient): RegistryAuthContext {
 /** Check reset, epoch, registration, key, revocation and permissions against the current registry. Never reread epoch after await. */
 function assertRegistryContext(ctx: RegistryAuthContext, options?: { allowInternalRead?: boolean }): DeviceRecord {
   if (isInternalReadContext(ctx)) {
-    if (!options?.allowInternalRead) throw refuseWire(403, 'internal', wire('wireDoor.refuse.internalReadContext'), '내부 읽기 문맥이 아니야.');
+    if (!options?.allowInternalRead) throw refuseWire(403, 'internal', wire('wireDoor.refuse.internalReadContext'), '내부 읽기를 허용하지 않아.');
     return DOOR_DEVICE;
   }
   refuseIfRegistryReset();

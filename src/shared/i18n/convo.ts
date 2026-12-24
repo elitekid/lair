@@ -61,7 +61,7 @@ const ko = defineKo({
   'convo.restore.rewindHint': '이 요청 앞의 상태로 되돌립니다. 대화와 파일 둘 다, 파일만, 대화만 고를 수 있습니다. 대화를 되돌릴 때는 원래 대화를 지우지 않고 새 갈래를 만듭니다. 파일은 되돌린 뒤에도 취소할 수 있습니다.',
   // Undo send
   'convo.sendCancel.button': '취소',
-  'convo.sendCancel.hint': '이미 보낸 이 글을 취소합니다. 답과 함께 대화에서 빠지고 엔진 문맥도 되감기며, 글은 입력창으로 돌아옵니다.',
+  'convo.sendCancel.hint': '이미 보낸 이 글을 취소합니다. 답과 함께 대화에서 빠지고 엔진 context도 되감기며, 글은 입력창으로 돌아옵니다.',
   'convo.sendCancel.failed': '보낸 글을 취소하지 못했습니다: {reason}',
   'convo.sendCancel.turn': '보낸 글을 취소했습니다. 글은 입력창으로 돌아왔습니다.',
   'convo.sendCancel.steer': '추가 지시를 취소했습니다. 글은 입력창으로 돌아왔습니다.',

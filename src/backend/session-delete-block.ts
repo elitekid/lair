@@ -10,7 +10,7 @@ export function deleteBlocker(session: Session, state: { importing: boolean; pre
   if (running) {
     if (running.restart) return new WireError(wire('wireRequests.deleteBlock.restartSummary'), '새로 시작할 요약을 만드는 중이야. 끝난 뒤 다시 지워 줘.');
     if (running.kind === 'summary') return new WireError(wire('wireRequests.deleteBlock.handoffSummary'), '넘길 요약을 만드는 중이야. 끝난 뒤 다시 지워 줘.');
-    return new WireError(wire('wireRequests.deleteBlock.compacting'), '문맥을 줄이는 중이야. 끝난 뒤 다시 지워 줘.');
+    return new WireError(wire('wireRequests.deleteBlock.compacting'), 'Context를 줄이는 중이야. 끝난 뒤 다시 지워 줘.');
   }
   if (state.active || hasOpenTurn(session)) return new WireError(wire('wireRequests.deleteBlock.running'), '진행 중인 요청을 멈춘 뒤 지울 수 있어.');
   if ((session.delegations ?? []).some(item => item.status === 'running')

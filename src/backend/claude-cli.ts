@@ -918,8 +918,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         askRules();
         return;
       }
-      if (subtype === 'status' && message.status === 'compacting') { if (compactingShown) return; compactingShown = true; track(() => activity.notice('대화 문맥을 압축하고 있어.', wire('wireWork.activity.compacting'))); track(() => input.onEvent({ kind: 'compacted' })); return; }
-      if (subtype === 'compact_boundary') { compactingShown = false; track(() => activity.notice('대화 문맥을 압축했어.', wire('wireWork.activity.compacted'))); const meta = object(message.compact_metadata); const done = meta?.trigger === 'manual' ? undefined : typeof meta?.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}; track(() => input.onEvent({ kind: 'compacted', ...(done ? { done } : {}) })); return; }
+      if (subtype === 'status' && message.status === 'compacting') { if (compactingShown) return; compactingShown = true; track(() => activity.notice('대화 context를 압축하고 있어.', wire('wireWork.activity.compacting'))); track(() => input.onEvent({ kind: 'compacted' })); return; }
+      if (subtype === 'compact_boundary') { compactingShown = false; track(() => activity.notice('대화 context를 압축했어.', wire('wireWork.activity.compacted'))); const meta = object(message.compact_metadata); const done = meta?.trigger === 'manual' ? undefined : typeof meta?.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}; track(() => input.onEvent({ kind: 'compacted', ...(done ? { done } : {}) })); return; }
       if (subtype === 'api_retry') {
         const reason = text(message.error) ?? (message.error_status ? String(message.error_status) : '');
         const shown = reason.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') ?? '';

@@ -20,10 +20,10 @@ export function sourceBudget(session: Session, slot: string, prior: Turn[]): { c
     }
   }
   if (!context || !(context.max > 0) || !(context.tokens >= 0)) {
-    return { chars: SOURCE_BUDGET_UNKNOWN, known: false, note: '문맥 한도를 확인하지 못해 보수적으로 넣었어', noteI18n: wire('wireDocs.evidence.budgetUnknown') };
+    return { chars: SOURCE_BUDGET_UNKNOWN, known: false, note: 'Context 한도를 확인하지 못해 보수적으로 넣었어', noteI18n: wire('wireDocs.evidence.budgetUnknown') };
   }
   const room = Math.floor(context.max - context.tokens - context.max * 0.25);
   const chars = Math.max(0, Math.min(SOURCE_BUDGET_MAX, room));
-  return { chars, known: true, note: `문맥 여유 ${Math.max(0, room).toLocaleString('en-US')}토큰 안에서 최대 ${chars.toLocaleString('en-US')}자까지 넣었어`,
+  return { chars, known: true, note: `Context 여유 ${Math.max(0, room).toLocaleString('en-US')}토큰 안에서 최대 ${chars.toLocaleString('en-US')}자까지 넣었어`,
     noteI18n: wire('wireDocs.evidence.budgetKnown', { room: Math.max(0, room), chars }) };
 }

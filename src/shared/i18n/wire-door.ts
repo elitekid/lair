@@ -18,7 +18,7 @@ export const ko = defineKo({
   'wireDoor.refuse.deviceUnknown': "연결한 컴퓨터가 모르는 기기입니다. 다시 등록하세요.",
   'wireDoor.refuse.devicePermissionChanged': "기기 권한이 바뀌었습니다.",
   'wireDoor.refuse.browserCredentialExpired': "브라우저 자격이 만료되었습니다.",
-  'wireDoor.refuse.internalReadContext': "내부 읽기 문맥이 아닙니다.",
+  'wireDoor.refuse.internalReadContext': "내부 읽기를 허용하지 않습니다.",
   'wireDoor.refuse.doorFailed': "원격 접속에서 처리하지 못했습니다.",
   'wireDoor.refuse.deviceKeyInvalid': "기기 열쇠가 없거나 형식이 틀립니다.",
   'wireDoor.refuse.browserNoDeviceKey': "브라우저 기기는 기기 열쇠로 인증할 수 없습니다.",

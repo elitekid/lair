@@ -111,9 +111,9 @@ export async function localLinkReady(engine: string, provider: ProviderLink | un
   const context = provider.context, need = recommendedContext(engine);
   // Recommend another model if the model's own limit is too low for a server increase to help.
   const max = await readModelMaxContext(url, provider.contextModel ?? '', signal);
-  if (max !== undefined && !contextFits(engine, max)) throw new EngineFailure(`이 모델이 받을 수 있는 최대 문맥(${max})이 이 엔진에 필요한 ${need}보다 작습니다. 최대 문맥이 ${need} 이상인 모델을 고르세요.`, 'other', undefined,
+  if (max !== undefined && !contextFits(engine, max)) throw new EngineFailure(`이 모델이 받을 수 있는 최대 context(${max})가 이 엔진에 필요한 ${need}보다 작습니다. 최대 context가 ${need} 이상인 모델을 고르세요.`, 'other', undefined,
     wire('wireEngine.localConnect.contextModelTooSmall', { max, need }));
-  throw new EngineFailure(`이 모델의 문맥 길이(${context})가 엔진 기본 지시와 도구 출력을 담기에 작습니다. 서버의 문맥 길이를 ${need} 이상으로 늘린 뒤 다시 보내세요.`, 'other', undefined,
+  throw new EngineFailure(`이 모델의 context 길이(${context})가 엔진 기본 지시와 도구 출력을 담기에 작습니다. 서버의 context 길이를 ${need} 이상으로 늘린 뒤 다시 보내세요.`, 'other', undefined,
     wire('wireEngine.localConnect.contextTooSmall', { context, need }));
 }
 

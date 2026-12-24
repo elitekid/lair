@@ -466,7 +466,7 @@ export function createCodexActivity(emit: (event: ActivityEvent) => void, rootTh
       }
       case 'contextCompaction':
         put({ ...base(id, done, params), kind: 'notice', status,
-          title: done ? '대화 문맥을 압축했어.' : '대화 문맥을 압축하고 있어.',
+          title: done ? '대화 context를 압축했어.' : '대화 context를 압축하고 있어.',
           titleI18n: wire(done ? 'wireWork.activity.compacted' : 'wireWork.activity.compacting') });
         return;
       default:

@@ -7024,7 +7024,7 @@ export class SessionService {
     for (const ref of records) {
       if (ref.missing === 'over-limit') notice(`참조는 한 요청에 ${CHAT_REF_LIMIT}개까지 싣습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.overLimit', { limit: CHAT_REF_LIMIT, title: ref.title }));
       else if (ref.missing === 'self') notice('이 대화 자신은 참조로 싣지 않았습니다', undefined, wire('wireWork.chatRef.self'));
-      else if (ref.missing === 'no-room') notice(`문맥 여유가 없어 참조한 대화를 싣지 못했습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.noRoom', { title: ref.title }));
+      else if (ref.missing === 'no-room') notice(`Context 여유가 없어 참조한 대화를 싣지 못했습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.noRoom', { title: ref.title }));
       else if (ref.missing) notice(`참조한 대화를 찾지 못했습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.notFound', { title: ref.title }));
     }
     this.changed(session.id);
@@ -7618,7 +7618,7 @@ export class SessionService {
     const slot = threadSlot(engineId, target.account?.id);
     const engine = this.engines[engineId];
     if (!engine.capabilities.compaction || !engine.compact) {
-      throw new WireError(wire('wireRequests.service.compactUnsupported', { engine: withJosa(ENGINE_LABELS[engineId], '은/는'), ...{ engineEn: ENGINE_LABELS[engineId] } }), `${withJosa(ENGINE_LABELS[engineId], '은/는')} 아직 이 앱에서 문맥 압축을 지원하지 않아. /compact 글은 보내지 않았어.`);
+      throw new WireError(wire('wireRequests.service.compactUnsupported', { engine: withJosa(ENGINE_LABELS[engineId], '은/는'), ...{ engineEn: ENGINE_LABELS[engineId] } }), `${withJosa(ENGINE_LABELS[engineId], '은/는')} 아직 이 앱에서 context 압축을 지원하지 않아. /compact 글은 보내지 않았어.`);
     }
     if (this.active.has(session.id) || this.preparing.has(session.id)) throw new WireError(wire('wireRequests.service.compactAfterActive'), '지금 답이 끝난 뒤 다시 해 줘. /compact 글은 보내지 않았어.');
     const threadId = assertNotForkPending(session.engineThreads?.[slot]);
@@ -7697,7 +7697,7 @@ export class SessionService {
       return true;
     } catch (error) {
       // On save failure skip compaction and process the queue normally.
-      this.reportError(`문맥 자동 줄이기를 시작하지 못했어. ${message(error)}`, wire('wireWork.notice.compactNotStarted', { reason: message(error) }));
+      this.reportError(`Context 자동 줄이기를 시작하지 못했어. ${message(error)}`, wire('wireWork.notice.compactNotStarted', { reason: message(error) }));
       return false;
     }
   }
@@ -7737,7 +7737,7 @@ export class SessionService {
     try { this.store.save(session); }
     catch (error) {
       this.storage.set(error);
-      this.reportError(`문맥 압축 결과를 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.compactNotSaved', { reason: message(error) }));
+      this.reportError(`Context 압축 결과를 저장하지 못했어. ${message(error)}`, wire('wireWork.notice.compactNotSaved', { reason: message(error) }));
     } finally {
       this.active.delete(session.id);
       this.changed();

@@ -103,7 +103,7 @@ const ko = defineKo({
   'chat.compaction.expandTitle': '새로 시작하기 전 요청을 이 칸에 펼쳐 보여 줍니다.',
   'chat.compaction.threshold': '기준 {percent}%를 넘어({tokens}/{max}) 요청이 끝난 뒤 줄였습니다.',
   'chat.compaction.thresholdTokens': '기준 {limit} 토큰을 넘어({tokens}/{max}) 요청이 끝난 뒤 줄였습니다.',
-  'chat.compaction.size': (p: { tokens: string; engine: string }) => `요약 ${p.tokens} 토큰은 ${withJosa(p.engine, '이/가')} 알린 요약과 남긴 대화의 크기입니다. 다음 요청에는 시스템 지시·규칙 파일·도구 설명이 다시 붙어 문맥이 이보다 커집니다. 실제 크기는 그 요청 진행 과정의 첫 줄에 보입니다.`,
+  'chat.compaction.size': (p: { tokens: string; engine: string }) => `요약 ${p.tokens} 토큰은 ${withJosa(p.engine, '이/가')} 알린 요약과 남긴 대화의 크기입니다. 다음 요청에는 시스템 지시·규칙 파일·도구 설명이 다시 붙어 context가 이보다 커집니다. 실제 크기는 그 요청 진행 과정의 첫 줄에 보입니다.`,
   'chat.compaction.usageUnreported': (p: { engine: string }) => `압축에 쓴 사용량은 ${withJosa(p.engine, '이/가')} 따로 알리지 않아 적지 않았습니다.`,
   'chat.summary.documents': '고른 문서: {names}',
   'chat.summary.reused': (p: { engine: string }) => `마지막 요청까지 덮는 넘길 요약(${withJosa(p.engine, '이/가')} 만든 글)을 다시 써서 모델을 부르지 않았습니다. 다음 요청부터 새 엔진 대화로 이어 갑니다.`,

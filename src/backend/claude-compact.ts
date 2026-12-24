@@ -104,7 +104,7 @@ export function compactClaude(input: CompactInput, binary: string, env: NodeJS.P
 
     function onAbort(): void {
       stop(dispatched
-        ? abortError('문맥 줄이기를 중지했어.', wire('wireEngine.stop.compact'))
+        ? abortError('Context 줄이기를 중지했어.', wire('wireEngine.stop.compact'))
         : abortError('보내기 전에 중지했어. Claude에 보내지 않았어.', wire('wireEngine.stop.notSent', { engine: 'Claude' })));
     }
 

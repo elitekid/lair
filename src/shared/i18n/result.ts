@@ -126,7 +126,7 @@ const ko = defineKo({
   'result.handoff.unavailable': '이 요청으로는 새 로컬 대화를 열 수 없습니다.',
   'result.handoff.notCreated': '새 대화를 만들지 못했습니다.',
   'result.handoff.opened': '새 로컬 대화에 초안을 채웠습니다. 확인한 뒤 보내세요.',
-  'result.handoff.openedDropped': '새 로컬 대화에 초안을 채웠습니다. 문맥 길이 때문에 이전 지시 {n}줄은 싣지 못했으니 초안 안내를 확인하세요.',
+  'result.handoff.openedDropped': '새 로컬 대화에 초안을 채웠습니다. Context 길이 때문에 이전 지시 {n}줄은 싣지 못했으니 초안 안내를 확인하세요.',
   'result.handoff.failed': '새 로컬 대화를 열지 못했습니다. {reason}',
   'result.action.openSettings': '설정 열기',
   'result.action.confirm': '확인 완료',

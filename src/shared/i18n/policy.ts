@@ -123,7 +123,7 @@ const ko = defineKo({
   "policy.frequency.low": "낮음",
   "policy.frequency.normal": "보통",
   "policy.frequency.high": "높음",
-  "policy.frequencyDesc.low": "요청받았거나 문맥이 크게 늘 일만 맡깁니다.",
+  "policy.frequencyDesc.low": "요청받았거나 context가 크게 늘 일만 맡깁니다.",
   "policy.frequencyDesc.normal": "대화에 다 담기 어렵거나 나눠 돌릴 수 있는 조사와 긴 글을 맡깁니다.",
   "policy.frequencyDesc.high": "조사와 구현을 먼저 맡기고 대화의 AI는 설계와 판단에 집중합니다.",
   "policy.reviewRounds": "결과 검토 횟수",

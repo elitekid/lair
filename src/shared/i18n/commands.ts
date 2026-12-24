@@ -4,7 +4,7 @@ import { defineKo, defineEn, makeText, type TextFunction, pluralEn } from './cor
 
 const ko = defineKo({
   "commands.check-local-providers": "로컬 모델 공급처 다시 확인",
-  "commands.kw.check-local-providers": "로컬 공급처의 모델 목록과 문맥을 다시 확인합니다.",
+  "commands.kw.check-local-providers": "로컬 공급처의 모델 목록과 context를 다시 확인합니다.",
 
   'commands.role-policy-session': '이 대화 위임 정책',
   // AI-only screen command names (screen-ai-commands.ts) describe app actions for the model and stay hidden from the palette.
