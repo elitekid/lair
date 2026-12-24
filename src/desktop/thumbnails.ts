@@ -247,7 +247,9 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
       return inTurn(async () => {
         const art = await audioArt(audio);
         if (!backendOptions || !art || art.length < REMOTE_COVER_LIMIT) return art;
-        return generateFromBytes(Buffer.from(art.slice(art.indexOf(',') + 1), 'base64'));
+        // A cover too large to decode still goes as it is while the socket can carry it.
+        const small = await generateFromBytes(Buffer.from(art.slice(art.indexOf(',') + 1), 'base64'));
+        return small ?? (art.length < CACHED_URL_LIMIT ? art : null);
       });
     }
     // Keep only the row for images exceeding the 12 MiB byte transfer limit.
