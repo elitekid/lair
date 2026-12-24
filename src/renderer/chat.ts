@@ -1025,7 +1025,12 @@ async function explainReplyImage(span: HTMLElement, sessionId: string, turnId: s
   const open = node('button', 'btn btn-sm btn-ghost', chatText('chat.image.openFile'));
   open.type = 'button';
   // The reply image target refuses files over 20 MiB and unreadable ones. The answer path target shows file information or the error for those.
-  open.addEventListener('click', () => { if (info) void openPreview(target, open); else openReplyPath(replyPathOfHref(src) ?? src, open, sessionId, turnId); });
+  open.addEventListener('click', () => {
+    if (info) { void openPreview(target, open); return; }
+    // The backend verifies the literal spelling or its encodeURI form against the answer.
+    const path = replyPathOfHref(src);
+    openReplyPath(path && encodeURI(path) === src ? path : src, open, sessionId, turnId);
+  });
   const note = node('span', 'inline-image-failed');
   note.append(node('span', '', reason), open);
   span.after(note);
