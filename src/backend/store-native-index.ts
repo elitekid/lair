@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import type { Turn } from '../shared/contracts';
 import type { PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb, type StoreResult } from './store-native';
 import { readDelegationTasks } from './store-native-load';
@@ -11,7 +12,11 @@ interface IndexNative {
   sxPut(db: SessionDb, args: string): StoreResult;
   sxFinish(db: SessionDb, args: string): StoreResult;
   sxRemove(db: SessionDb, session: string): StoreResult;
-  sxMatch(db: SessionDb, expression: string, range: string): Rows;
+  sxStale(db: SessionDb, path: string): Rows;
+  sxMatch(db: SessionDb, expression: string, range: string): Rows & { bits: Buffer };
+  sxBatch(db: SessionDb, ids: string, bits: Buffer): Rows;
+  sxPositions(db: SessionDb, session: string, ids: string): Rows;
+  sxRecords(db: SessionDb, session: string, positions: string): { code: number; value: number; message: string; data: Buffer; ends: number[] };
   sxOrigins(db: SessionDb): Rows;
   sxFileCount(db: SessionDb, args: string): Rows;
   sxFiles(db: SessionDb, args: string): Rows;
@@ -55,6 +60,16 @@ function rowsOf(cells: string[], width: number): string[][] {
 export function contentRows(db: SessionDb, packs: PackReader) {
   const native = storeNative<IndexNative>();
   return {
+    stale: (path: string) => new Set(checked(native.sxStale(db, path)).cells),
+    records: (session: string, positions: number[]) => {
+      const packed = packs.has(session);
+      try {
+        let source = db;
+        if (packed) for (const position of positions) source = packs.slice(session, position);
+        const { data, ends } = checked(native.sxRecords(source, session, JSON.stringify(positions)));
+        return ends.map((end, i) => JSON.parse(data.toString('utf8', i ? ends[i - 1] : 0, end)) as Turn);
+      } finally { if (packed) packs.sliceDone(); }
+    },
     /** Save number of every stored conversation. It changes with each write to its turns, delegations or summaries, not to its title or read mark. */
     seqs: () => new Map(JSON.parse(checked(native.sxSeqs(db)).cells[0]) as Array<[string, number]>),
     /** Position, id and record of the turns from a position on, up to about this many bytes. */
@@ -98,8 +113,9 @@ export function openIndex(path: string) {
     put: (session: string, docs: IndexDoc[]) => { checked(native.sxPut(db, JSON.stringify({ session, docs }))); },
     finish: (session: string, seq: number, keys: string[]) => { checked(native.sxFinish(db, JSON.stringify({ session, seq, keys }))); },
     remove: (session: string) => { checked(native.sxRemove(db, session)); },
-    /** Conversations with a row matching the expression, or with a three-letter term in the range when the expression is empty. */
-    match: (expression: string, range: [string, string]) => checked(native.sxMatch(db, expression, JSON.stringify(range))).cells,
+    match: (expression: string, range: [string, string]) => checked(native.sxMatch(db, expression, JSON.stringify(range))),
+    batch: (ids: string[], bits: Buffer) => checked(native.sxBatch(db, JSON.stringify(ids), bits)).cells,
+    positions: (session: string, ids: string[]) => checked(native.sxPositions(db, session, JSON.stringify(ids))).cells,
     origins: () => rowsOf(checked(native.sxOrigins(db)).cells, 2).map(([origin, kept]) => ({ origin, kept: kept === '1' })),
     fileCount: (query: FileQuery) => {
       const [listed, matched] = checked(native.sxFileCount(db, JSON.stringify(query))).cells.map(Number);

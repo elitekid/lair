@@ -1182,7 +1182,7 @@ export class SessionService {
       trashed: id => this.trash.has(id), kept: this.kept, preparing: this.preparing, store,
     });
     this.search = createSearchRequests({
-      mayContain: text => this.contentIndex.mayContain(text),
+      mayContain: (text, sessions) => this.contentIndex.mayContain(text, sessions),
       sessionList: () => this.sessions.values(),
       session: id => this.sessions.get(id),
       copyKept: turn => this.copyKept(turn),

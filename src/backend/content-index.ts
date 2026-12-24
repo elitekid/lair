@@ -8,7 +8,7 @@ import { searchFields } from './requests/search';
 import { turnFileItems } from './session-file-items';
 import { PackUnreadable } from './pack-reader';
 import { openIndex, type ContentRows, type FileQuery, type IndexDoc, type IndexFileStore } from './store-native-index';
-import { unreadFacts } from './turn-facts';
+import { turnsOnce, unreadFacts } from './turn-facts';
 
 interface ContentIndexDeps {
   path: string;
@@ -73,6 +73,9 @@ export function createContentIndex(deps: ContentIndexDeps) {
   /** Save number each conversation was indexed at. */
   let done = new Map<string, number>();
   let revision = Date.now();
+  // A fill can replace rowids between search slices, before finish updates the save number.
+  let generation = 0;
+  const rewritten = new WeakMap<Session, number>();
   let stopped = false;
   /** Conversations with a record the index cannot read. They are read directly until they change. */
   const unreadable = new Map<string, number>();
@@ -97,6 +100,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
         if (!docs.length) return;
         // Rows without a save number belong to nobody: they would be listed twice and outlive the conversation.
         if (!done.has(id)) { target.finish(id, UNFINISHED, []); done.set(id, UNFINISHED); }
+        rewritten.set(session, ++generation);
         target.put(id, docs);
         changed = true;
       };
@@ -125,6 +129,7 @@ export function createContentIndex(deps: ContentIndexDeps) {
         unreadable.set(id, seq);
         continue;
       }
+      rewritten.set(session, ++generation);
       target.finish(id, seq, keys);
       done.set(id, seq);
       if (changed || prints.size !== keys.length) revision++;
@@ -173,8 +178,8 @@ export function createContentIndex(deps: ContentIndexDeps) {
   function view() {
     if (stopped || deps.paused()) return undefined;
     const target = open();
-    const seqs = deps.rows.seqs();
-    const covers = (session: Session) => Boolean(unreadFacts(session)) && done.has(session.id) && done.get(session.id) === seqs.get(session.id);
+    const stale = deps.rows.stale(deps.path);
+    const covers = (session: Session) => !!unreadFacts(session) && done.has(session.id) && !stale.has(session.id);
     return {
       revision, covers,
       /** Indexed conversations it cannot answer for: gone, in memory or changed since. */
@@ -187,13 +192,65 @@ export function createContentIndex(deps: ContentIndexDeps) {
     };
   }
 
-  /** Whether a conversation can contain the words: 'indexed' when the index found them, 'unknown' when it does not cover the conversation. Undefined when it cannot tell for any of them. */
-  function mayContain(text: string): ((session: Session) => 'indexed' | 'unknown' | false) | undefined {
+  function matchingTurns(target: IndexFileStore, session: Session, keys: string[]): readonly Turn[] {
+    const facts = unreadFacts(session);
+    if (!facts || facts.open || session.recovery) return turnsOnce(session);
+    const positions = new Set<number>();
+    const tasks = new Set<string>();
+    for (const key of keys) {
+      if (key.startsWith('d:')) tasks.add(key.slice(2));
+      else positions.add(Number(key));
+    }
+    if (tasks.size) {
+      const ids = (session.delegations ?? []).filter(item => tasks.has(item.id)).map(item => item.turnId);
+      if (ids.length !== tasks.size) return turnsOnce(session);
+      const delegated = guarded(() => target.positions(session.id, ids));
+      if (!delegated || delegated.length < new Set(ids).size) return turnsOnce(session);
+      for (const key of delegated) positions.add(Number(key));
+    }
+    if (!positions.size) return turnsOnce(session);
+    try {
+      const records = deps.rows.records(session.id, [...positions]);
+      if (records.length === positions.size) return records;
+    } catch (error) {
+      if (error instanceof PackUnreadable) return [];
+    }
+    return turnsOnce(session);
+  }
+
+  /** Only the current batch and its search bitmap live across yields. */
+  function mayContain(text: string, sessions: Session[]) {
     const words = lookup(text);
     const now = words && view();
     if (!now) return undefined;
-    const found = new Set(store!.match(words.expression, words.range));
-    return session => !now.covers(session) ? 'unknown' : found.has(session.id) && 'indexed';
+    const snapshot = generation;
+    const target = store!;
+    const { bits, cells } = target.match(words.expression, words.range);
+    const found = new Map<string, string[]>();
+    function group(pairs: string[]) {
+      found.clear();
+      for (let i = 0; i < pairs.length; i += 2) {
+        const keys = found.get(pairs[i]);
+        if (keys) keys.push(pairs[i + 1]);
+        else found.set(pairs[i], [pairs[i + 1]]);
+      }
+    }
+    group(cells);
+    let end = 0;
+    return (at: number): readonly Turn[] | false | 'unknown' => {
+      const session = sessions[at];
+      if (stopped || deps.paused() || !now.covers(session)) return 'unknown';
+      if (generation !== snapshot && ((rewritten.get(session) ?? 0) > snapshot || deps.sessions.get(session.id) !== session)) return 'unknown';
+      if (bits.length && at >= end) {
+        end = at + 256;
+        const pairs = guarded(() => target.batch(sessions.slice(at, end).map(item => item.id), bits));
+        if (!pairs) return 'unknown';
+        group(pairs);
+      }
+      const keys = found.get(session.id);
+      if (!keys) return false;
+      return matchingTurns(target, session, keys);
+    };
   }
 
   /** Errors in the index never fail a request: drop it and read directly. */
@@ -206,6 +263,6 @@ export function createContentIndex(deps: ContentIndexDeps) {
     }
   }
 
-  return { view: () => guarded(view), mayContain: (text: string) => guarded(() => mayContain(text)), guarded, revision: () => revision, stop };
+  return { view: () => guarded(view), mayContain: (text: string, sessions: Session[]) => guarded(() => mayContain(text, sessions)), guarded, revision: () => revision, stop };
 }
 export type ContentIndex = ReturnType<typeof createContentIndex>;

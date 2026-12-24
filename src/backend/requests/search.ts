@@ -6,7 +6,7 @@ import { wire, WireError } from '../../shared/i18n/wire';
 import type { FindDetailResult, FindItem } from '../../shared/session-search';
 import type { Delegation, FindResult, SearchHit, SearchResult, SearchSession, SearchWhere, Session, Turn } from '../../shared/contracts';
 import { redactProviderKeys } from '../provider-accounts';
-import { turnsMissing, turnsOnce } from '../turn-facts';
+import { turnsOnce, unreadFacts } from '../turn-facts';
 import { clipChars } from './ai-result';
 
 /** Truncate delegation and child names so each AI result fits the response budget. */
@@ -130,8 +130,8 @@ export interface SearchDeps {
   sessionList(): Iterable<Session>;
   /** Look up a session by ID via sessions.get. */
   session(id: string): Session | undefined;
-  /** Narrow a search to the sessions that can contain the text: 'indexed' ones hold it, 'unknown' ones have to be read. Undefined when every session has to be read. */
-  mayContain(text: string): ((session: Session) => 'indexed' | 'unknown' | false) | undefined;
+  /** Matching records in turn order, false for no candidates, unknown for a full scan. */
+  mayContain(text: string, sessions: Session[]): ((at: number) => readonly Turn[] | 'unknown' | false) | undefined;
   /** Whether the original of a copied request remains (copyKept). */
   copyKept(turn: Turn): boolean;
   /** Whether the session is temporary (store.isTemporary). */
@@ -257,24 +257,29 @@ export function createSearchRequests(deps: SearchDeps) {
     let truncated = false;
     let skipped = 0;
     // Exclude temporary sessions from sidebar search too.
-    const sessions = [...deps.sessionList()].filter(session => !session.temporary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const mayContain = deps.mayContain(text);
-    for (const session of sessions) {
+    const sessions = [...deps.sessionList()].filter(session => !session.temporary);
+    // Fixed-width UTC timestamps can differ only at ASCII digit positions.
+    if (sessions.every(item => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(item.updatedAt))) {
+      sessions.sort((a, b) => a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
+    } else sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const mayContain = deps.mayContain(text, sessions);
+    for (let pos = 0; pos < sessions.length; pos++) {
+      const session = sessions[pos];
       // Check budgets and allow yielding per session and field to handle many empty sessions or large fields.
       yield;
       if (over()) { truncated = true; break; }
-      const hits: SearchHit[] = [];
-      let count = 0;
-      let cut = false;
       const titleMatch = needle.test(session.title) || needle.test(session.projectPath.normalize('NFC'));
       // For skipped sessions only confirm a match. Skip requests on title matches and otherwise stop at the first hit.
       const skipping = skipped < skip;
       if (skipping && titleMatch) { skipped++; continue; }
       // Leave the requests of sessions without the text in the database.
-      const indexed = mayContain ? mayContain(session) : 'unknown';
-      const turns = indexed === 'unknown' ? turnsOnce(session) : indexed ? session.turns : [];
-      // The pack of an archived conversation is out of reach. The index still knows that it holds the words, not where.
-      const unreadMatch = indexed === 'indexed' && turnsMissing(session);
+      const indexed = mayContain ? mayContain(pos) : 'unknown';
+      if (indexed === false && !titleMatch) continue;
+      const turns = indexed === 'unknown' ? turnsOnce(session) : indexed || [];
+      const unreadMatch = indexed !== 'unknown' && indexed !== false && !turns.length && !!unreadFacts(session)?.count;
+      const hits: SearchHit[] = [];
+      let count = 0;
+      let cut = false;
       const delegations = delegationsByTurn(session);
       const archivedTasks = onceTasks(() => deps.archivedTasks(session.id));
       // Search newest requests first and follow display order within each request.

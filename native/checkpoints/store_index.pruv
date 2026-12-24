@@ -66,13 +66,192 @@ pub fn sx_remove(inout s: SessionDb, session: str) -> StoreResult ! fs, alloc {
   return sn_finish(db,move out,true);
 }
 
-// Conversations with a row that can contain the words. With an empty expression, look for three-letter terms in the range [from, to) of the JSON array.
-pub fn sx_match(inout s: SessionDb, expression: str, range: str) -> Sl_Rows ! fs, alloc {
+// N-API accepts one state argument. Open the committed index read-only for the merge.
+pub fn sx_stale(inout s: SessionDb, path: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
-  if len(expression) > 0 {
-    return sl_read(db,"SELECT DISTINCT session_id FROM docs WHERE id IN (SELECT rowid FROM text WHERE text MATCH ?1)",1,1,expression,"",-1,0);
+  let Some(idx) = sq_read(path) else { return sl_empty(st_failure(14)); };
+  let Some(a) = sq_prepare(db,"SELECT session_id,save_seq FROM session_stats ORDER BY session_id") else { return sl_empty(st_db_failure(db,1)); };
+  let Some(b) = sq_prepare(idx,"SELECT session_id,seq FROM indexed ORDER BY session_id") else { sq_finalize(move a); return sl_empty(st_db_failure(idx,1)); };
+  let mut left: SqRows = sq_query(inout a);
+  let mut right: SqRows = sq_query(inout b);
+  let mut err: i64 = 0;
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut key: String = string_new();
+  let mut seq: i64 = 0;
+  let mut held: bool = false;
+  let mut ended: bool = false;
+  // Keep a copy only when the index cursor runs ahead.
+  for i in 0..2147483647 {
+    let Some(row) = sq_next(inout left,inout err) else { break; };
+    let Some(id) = sq_text(row,0) else { sq_release(move row); err = 20; break; };
+    let Some(saved) = sq_int(row,1) else { sq_release(move row); err = 20; break; };
+    let mut covered: bool = false;
+    for j in 0..2147483647 {
+      if ended { break; }
+      if held {
+        let order: i64 = str_cmp(key,id);
+        if order > 0 { break; }
+        held = false;
+        if order == 0 { covered = saved == seq; break; }
+        if len(cells) >= 2147483644 { err = 18; break; }
+        cells = vec_push::<String>(move cells,move key); key = string_new();
+      }
+      let Some(other) = sq_next(inout right,inout err) else { ended = true; break; };
+      let Some(name) = sq_text(other,0) else { sq_release(move other); err = 20; break; };
+      let Some(n) = sq_int(other,1) else { sq_release(move other); err = 20; break; };
+      let cmp: i64 = str_cmp(name,id);
+      if cmp == 0 { covered = saved == n; }
+      else { key = string_from(name); seq = n; held = true; }
+      sq_release(move other);
+      if cmp >= 0 { break; }
+    }
+    if !covered && err == 0 {
+      if len(cells) >= 2147483644 { err = 18; }
+      else { cells = vec_push::<String>(move cells,string_from(id)); }
+    }
+    sq_release(move row);
+    if err != 0 { break; }
   }
-  return sl_read(db,"SELECT DISTINCT session_id FROM docs WHERE id IN (SELECT doc FROM terms WHERE term >= ?1->>0 AND term < ?1->>1)",1,1,range,"",-1,0);
+  for k in 0..2147483647 {
+    if ended || err != 0 { break; }
+    if len(cells) >= 2147483644 { err = 18; break; }
+    if held { cells = vec_push::<String>(move cells,move key); key = string_new(); held = false; continue; }
+    let Some(last) = sq_next(inout right,inout err) else { break; };
+    let Some(rest) = sq_text(last,0) else { sq_release(move last); err = 20; break; };
+    cells = vec_push::<String>(move cells,string_from(rest));
+    sq_release(move last);
+  }
+  sq_finish(move left);
+  sq_finish(move right);
+  sq_finalize(move a);
+  sq_finalize(move b);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+pub struct SxHits { code: i64, value: i64, message: String, cells: Vec<String>, bits: [u8] }
+
+fn sx_hits(take source: Sl_Rows, take bits: [u8]) -> SxHits ! alloc {
+  let mut rows: Sl_Rows = move source;
+  let cells: Vec<String> = move rows.cells;
+  rows.cells = vec_new::<String>();
+  return SxHits { code: rows.code, value: rows.value, message: string_from(rows.message), cells: move cells, bits: move bits };
+}
+
+fn sx_mark(inout bits: [u8], id: i64) -> bool ! alloc {
+  if id < 0 || id >= 536870912 { return false; }
+  let at: i64 = id/8;
+  if at >= len(bits) { bits = resize(bits,at+1+at/4,0); }
+  if at >= len(bits) { return false; }
+  let byte: i64 = bits[at] | (1 << (id%8));
+  if byte < 0 || byte > 255 { return false; }
+  bits[at] = byte;
+  return true;
+}
+
+// Resolve small lists by primary key. Larger ones become a search-local bitmap.
+fn sx_collect(db: SqConn, sql: str, arg: str) -> SxHits ! fs, alloc {
+  let mut bits: [u8] = alloc(0,0);
+  let Some(q) = sq_prepare(db,sql) else { return sx_hits(sl_empty(st_db_failure(db,1)),move bits); };
+  if !sq_bind_text(inout q,1,arg) { sq_finalize(move q); return sx_hits(sl_empty(st_db_failure(db,25)),move bits); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut small: Vec<i64> = vec_new::<i64>();
+  let mut err: i64 = 0;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(id) = sq_int(row,0) else { sq_release(move row); err = 20; break; };
+    sq_release(move row);
+    if len(small) < 256 { small = vec_push::<i64>(move small,id); }
+    else {
+      if len(bits) == 0 {
+        for i in 0..len(small) {
+          if !sx_mark(inout bits,vec_get::<i64>(small,i)) { err = 18; break; }
+        }
+      }
+      if err != 0 { break; }
+      if !sx_mark(inout bits,id) { err = 18; break; }
+    }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sx_hits(sl_empty(st_db_failure(db,err)),move bits); }
+  if len(bits) > 0 || len(small) == 0 { return sx_hits(sl_empty(st_status(0,0)),move bits); }
+  let mut ids: String = string_from("[");
+  for i in 0..len(small) {
+    if len(ids) > 8192 { return sx_hits(sl_empty(st_failure(18)),move bits); }
+    if i > 0 { ids = string_push_char(move ids,44); }
+    ids = string_push_int(move ids,vec_get::<i64>(small,i));
+  }
+  if len(ids) > 16384 { return sx_hits(sl_empty(st_failure(18)),move bits); }
+  ids = string_push_char(move ids,93);
+  return sx_hits(sl_read(db,"SELECT session_id,key FROM docs WHERE id IN (SELECT value FROM json_each(?1))",2,1,ids,"",-1,0),move bits);
+}
+
+pub fn sx_match(inout s: SessionDb, expression: str, range: str) -> SxHits ! fs, alloc {
+  let Some(db) = inout s.db else { let none: [u8] = alloc(0,0); return sx_hits(sl_empty(st_failure(21)),move none); };
+  if len(expression) > 0 { return sx_collect(db,"SELECT rowid FROM text WHERE text MATCH ?1",expression); }
+  return sx_collect(db,"SELECT doc FROM terms WHERE term >= ?1->>0 AND term < ?1->>1",range);
+}
+
+pub fn sx_batch(inout s: SessionDb, ids: str, bits: [u8]) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let Some(q) = sq_prepare(db,"SELECT d.id,d.session_id,d.key FROM json_each(?1) j CROSS JOIN docs d ON d.session_id=j.value") else { return sl_empty(st_db_failure(db,1)); };
+  if !sq_bind_text(inout q,1,ids) { sq_finalize(move q); return sl_empty(st_db_failure(db,25)); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut err: i64 = 0;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(id) = sq_int(row,0) else { sq_release(move row); err = 20; break; };
+    if id >= 0 && id/8 < len(bits) && (bits[id/8] & (1 << (id%8))) != 0 {
+      let Some(name) = sq_text(row,1) else { sq_release(move row); err = 20; break; };
+      let Some(key) = sq_text(row,2) else { sq_release(move row); err = 20; break; };
+      if len(cells) >= 2147483644 { sq_release(move row); err = 18; break; }
+      cells = vec_push::<String>(move cells,string_from(name));
+      cells = vec_push::<String>(move cells,string_from(key));
+    }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sl_empty(st_db_failure(db,err)); }
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+pub fn sx_positions(inout s: SessionDb, session: str, ids: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"SELECT key FROM docs WHERE session_id=?1 AND turn_id IN (SELECT value FROM json_each(?2))",1,2,session,ids,-1,0);
+}
+
+// An empty result asks the caller to use the full recovery reader.
+pub fn sx_records(inout s: SessionDb, session: str, positions: str) -> Sl_Boot ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_boot_fail(st_failure(21)); };
+  let Some(q) = sq_prepare(db,"SELECT record FROM turns WHERE session_id=?1 AND position IN (SELECT value FROM json_each(?2)) ORDER BY position") else { return sl_boot_fail(st_db_failure(db,1)); };
+  let bound: bool = sq_bind_text(inout q,1,session);
+  if !sq_bind_text(inout q,2,positions) || !bound { sq_finalize(move q); return sl_boot_fail(st_db_failure(db,25)); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut data: [u8] = alloc(0,0);
+  let mut used: i64 = 0;
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut earlier: ShSeen = ShSeen { ids: set_new::<String>() };
+  let mut calm: bool = true;
+  let mut err: i64 = 0;
+  let rule: i64 = rb_rule(s.book,"tBootTurn");
+  for step in 0..2147483647 invariant 0 <= used && used <= len(data) {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(body) = sq_text_bytes(row,0) else { sq_release(move row); err = 20; break; };
+    let checked: ShapeRule = sl_check(s.book,rule,body,inout earlier,inout calm);
+    if !calm || checked.code != 0 { sq_release(move row); calm = false; break; }
+    let copied: bool = sl_put(inout data,inout used,body);
+    sq_release(move row);
+    if !sl_end(inout ends,used) || !copied { err = 18; break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return sl_boot_fail(st_db_failure(db,err)); }
+  if !calm { return sl_boot_fail(st_status(0,0)); }
+  data = truncate(data,used);
+  return Sl_Boot { code: 0, value: 0, message: string_new(), data: move data, ends: move ends };
 }
 
 // Distinct originals of copied turns that have files, as "conversation/turn", and whether that turn is in the index.
