@@ -521,14 +521,6 @@ pub fn sa_project_ids_with_memory(inout s: SessionDb, args: str) -> StoreResult 
   return move out;
 }
 
-pub fn sa_list_comparable(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) item FROM common_memories WHERE scope=(?1->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?1->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?1->>'$.owner'),'')) AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT json_patch(json_object('id',id,'scope',scope,'text',text,'rev',rev,'createdAt',created_at,'updatedAt',updated_at,'how',how),json_object('projectId',nullif(project_id,''),'sessionId',nullif(session_id,''),'source',json(CASE WHEN nullif(source_session_id,'') IS NOT NULL THEN json_patch(json_object('sessionId',source_session_id),json_object('turnId',nullif(source_turn_id,''))) END),'expiresAt',nullif(expires_at,''))) FROM common_memories WHERE (?1->>'$.scope')<>'global' AND scope='global' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')))",args,1,false,true);
-  return move out;
-}
-
 pub fn sa_logs(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);

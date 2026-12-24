@@ -1,6 +1,7 @@
 import { pendingSaveRows } from './store-native-save';
 import { randomUUID } from 'node:crypto';
-import type { SessionDb } from './store-native';
+import { storeNative, type SessionDb, type StoreResult } from './store-native';
+import { decode } from './store-native-settings-calls';
 import { autoCall, findSame } from './store-native-auto';
 import type { CommonMemory, CommonMemoryHow, CommonMemoryLogEntry, CommonMemoryScope, CommonMemorySource, MemoryCandidate, TurnMemoryDelivery } from '../shared/contracts';
 import { COMMON_MEMORY_LIMITS, memoryChars, normalizeMemoryText } from '../shared/common-memory';
@@ -35,6 +36,11 @@ export type CandidateUndo =
   | { ok: true; removedId: string; decision: MemoryDecision }
   | { ok: false; code: 'no-decision' | 'not-undoable' | 'stale'; current?: CommonMemory };
 
+
+type CandidateComparison =
+  | { same: true; expiresAt?: string }
+  | { similar: Pick<CommonMemory, 'id' | 'scope' | 'sessionId' | 'text' | 'expiresAt'> }
+  | null;
 
 type Delivery = Pick<CommonMemory, 'id' | 'rev' | 'scope' | 'text'> & { expiresAt: string | null };
 const live = (ms?: number) => ms === undefined ? undefined : new Date(ms).toISOString();
@@ -80,8 +86,10 @@ export class CommonMemoryTables {
   findSame(scope: CommonMemoryScope, owner: string | undefined, text: string): CommonMemory | undefined {
     return findSame(this.db, { scope, owner, at: this.now?.() }, text);
   }
-  listComparable(scope: CommonMemoryScope, owner: string | undefined): CommonMemory[] {
-    return autoCall(this.db, 'saListComparable', { scope, owner, at: this.now?.() });
+  compareCandidates(scope: CommonMemoryScope, owner: string | undefined, texts: (string | undefined)[]): CandidateComparison[] {
+    const native = storeNative<{ saCompareCandidates(db: SessionDb, args: string): StoreResult }>();
+    // SQLite cannot return a half emoji as text. Similarity ignores it like any other symbol.
+    return decode(native.saCompareCandidates(this.db, JSON.stringify({ scope, owner, at: this.now?.(), texts: texts.map(text => text?.replace(/[\ud800-\udfff]/gu, '\ufffd')) })));
   }
 
   private writeValues(expiresAt?: string | null) {

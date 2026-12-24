@@ -5,7 +5,6 @@ import type { MemoryDecision, CommonMemoryTables } from '../common-memory-store'
 import type { CommonMemoryOrigin } from '../../shared/common-memory-types';
 import type { CandidateRuleResult } from '../candidate-rule';
 import { normalizeMemoryText, memoryChars, COMMON_MEMORY_LIMITS, CANDIDATE_TURNS_MAX, sensitiveReason } from '../../shared/common-memory';
-import { memoryComparison } from '../memory-similarity';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { identifier } from './common';
 import type { AppSettings } from '../store';
@@ -50,8 +49,8 @@ function markExpired(memory: CommonMemory, now = Date.now()): CommonMemory & { e
 }
 
 const SIMILAR_CLIP = 120;
-/** Cache comparison memories once per scope during a candidate listing. */
-type SimilarPool = Map<string, ReturnType<typeof memoryComparison>>;
+/** Pending cards to compare together by scope and owner. */
+type SimilarPool = Map<string, { candidate: MemoryCandidate; view: MemoryCandidateView }[]>;
 /** Cache character counts per scope and owner during lookup or autosave. Invalidate only the saved scope. */
 type UsagePool = Map<string, number>;
 /** Use the project at candidate creation or the conversation owning its request as the scope owner. */
@@ -60,18 +59,11 @@ const candidateOwner = (sessionId: string, candidate: Pick<MemoryCandidate, 'sco
 /** UsagePool key for scoped character counts, shared with autosave. */
 export const candidateUsageKey = (sessionId: string, candidate: Pick<MemoryCandidate, 'scope' | 'projectId'>): string => `${candidate.scope}:${candidateOwner(sessionId, candidate) ?? ''}`;
 
-/** Return the last expiry of identical memories when the candidate becomes eligible again, or undefined if any never expire. */
-function lastEnd(rows: CommonMemory[]): string | undefined {
-  let last: string | undefined;
-  for (const row of rows) { if (!row.expiresAt) return undefined; if (!last || Date.parse(row.expiresAt) > Date.parse(last)) last = row.expiresAt; }
-  return last;
-}
-
 /** Earlier of the defined expiration times. */
 const earlier = (a: string | undefined, b: string | undefined): string | undefined => !a ? b : !b ? a : Date.parse(b) < Date.parse(a) ? b : a;
 
 /** One existing memory on a similar topic, limited to 120 characters. */
-function similarOf(found: CommonMemory): MemoryCandidateView['similar'] {
+function similarOf(found: Pick<CommonMemory, 'id' | 'scope' | 'sessionId' | 'text'>): MemoryCandidateView['similar'] {
   const chars = [...found.text];
   return { id: found.id, scope: found.scope, text: chars.length > SIMILAR_CLIP ? `${chars.slice(0, SIMILAR_CLIP).join('')}…` : found.text,
     ...(found.scope === 'session' && found.sessionId ? { ownerSessionId: found.sessionId } : {}) };
@@ -114,39 +106,29 @@ export function createCommonMemoryRequests(deps: CommonMemoryDeps) {
     // Show expired candidates as expired only and block saving. Skip duplicate and similarity checks to avoid suggesting surviving memories.
     if (isExpired(candidate.expiresAt, Date.now())) return { ...base, state: 'pending', expired: true };
     // Rule candidates can still go to files despite identical memories. Check duplicates at save time when missing files require a memory fallback.
-    // With similarPool, read active memories once per scope for both duplicate and similarity checks.
-    const owner = ownerOfCandidate(session, candidate);
-    let found: CommonMemory | undefined;
-    if (!candidate.rule && similarPool) {
-      const key = candidateUsageKey(session.id, candidate);
-      let comparison = similarPool.get(key);
-      if (!comparison) {
-        comparison = memoryComparison(deps.tables.listComparable(candidate.scope, owner), candidate.scope, owner);
-        similarPool.set(key, comparison);
-      }
-      const text = normalizeMemoryText(candidate.text);
-      const same = comparison.same.get(text);
-      if (same) {
-        // Duplicate status changes when all matches expire or the candidate expires, whichever comes first.
-        const until = earlier(lastEnd(same), candidate.expiresAt);
-        return { ...base, state: 'duplicate', ...(until ? { changesAt: until } : {}) };
-      }
-      found = comparison.similar(text);
-    } else if (!candidate.rule && deps.tables.findSame(candidate.scope, owner, candidate.text)) return { ...base, state: 'duplicate', ...(candidate.expiresAt ? { changesAt: candidate.expiresAt } : {}) };
     const view: MemoryCandidateView = { ...base, state: 'pending', ...(candidate.expiresAt ? { changesAt: candidate.expiresAt } : {}) };
-    if (found) {
-      view.similar = similarOf(found);
-      // Use the earlier changesAt so the card refreshes and removes a similar memory if it expires first.
-      const similarEnd = found.expiresAt;
-      if (similarEnd && (!view.changesAt || Date.parse(similarEnd) < Date.parse(view.changesAt))) view.changesAt = similarEnd;
+    if (!candidate.rule) {
+      if (similarPool) {
+        const key = candidateUsageKey(session.id, candidate);
+        const group = similarPool.get(key) ?? [];
+        group.push({ candidate, view });
+        similarPool.set(key, group);
+      } else if (deps.tables.findSame(candidate.scope, ownerOfCandidate(session, candidate), candidate.text)) {
+        view.state = 'duplicate';
+        return view;
+      }
     }
-    if (deps.autoSave() && !blocked) {
+    if (!similarPool) noteAutoSkip(session, candidate, view, usagePool);
+    return view;
+  }
+
+  function noteAutoSkip(session: Session, candidate: MemoryCandidate, view: MemoryCandidateView, usagePool?: UsagePool) {
+    if (deps.autoSave() && !view.blocked) {
       const skipped = autoSkip(session, candidate, usagePool);
       if (skipped) view.autoSkipped = skipped;
       // Expiry can lower scoped usage. Query the next boundary once for limit-blocked candidates so cards refresh then.
       if (skipped === 'limit') view.changesAt = earlier(view.changesAt, deps.tables.nextExpiry());
     }
-    return view;
   }
 
   function ownerOfCandidate(session: Session, candidate: Pick<MemoryCandidate, 'scope' | 'projectId'>): string | undefined {
@@ -291,13 +273,32 @@ export function createCommonMemoryRequests(deps: CommonMemoryDeps) {
       const decisions = tables.decisionsFor(turns.map(turn => turn.id));
       const pool: SimilarPool = new Map();
       const usage: UsagePool = new Map();
+      const cards = turns.flatMap(turn => turn.memoryCandidates!.map(candidate => ({
+        candidate, view: candidateView(session, turn, candidate, decisions.get(`${turn.id}:${candidate.key}`), pool)
+      })));
+      for (const group of pool.values()) {
+        const first = group[0].candidate;
+        const results = tables.compareCandidates(first.scope, ownerOfCandidate(session, first), group.map(({ candidate }) => normalizeMemoryText(candidate.text)));
+        results.forEach((result, i) => {
+          if (!result) return;
+          const { view } = group[i];
+          if ('same' in result) {
+            view.state = 'duplicate';
+            const until = earlier(result.expiresAt, view.changesAt);
+            if (until) view.changesAt = until;
+          } else {
+            view.similar = similarOf(result.similar);
+            if (result.similar.expiresAt) view.changesAt = earlier(view.changesAt, result.similar.expiresAt);
+          }
+        });
+      }
       // Older clients refresh only on boundary counter changes. Track visible pending expiries and advance the counter for earlier boundaries to reset timers without refreshing newer clients.
       let earliest = false;
-      const items = turns.flatMap(turn => turn.memoryCandidates!.map(candidate => {
-        const view = candidateView(session, turn, candidate, decisions.get(`${turn.id}:${candidate.key}`), pool, usage);
+      const items = cards.map(({ candidate, view }) => {
+        if (view.state === 'pending' && !view.expired) noteAutoSkip(session, candidate, view, usage);
         if ((view.state === 'pending' || view.state === 'duplicate') && !view.expired && tables.noteCandidateExpiry(candidate.expiresAt)) earliest = true;
         return view;
-      }));
+      });
       if (earliest) deps.memoryChanged(true);
       return { ok: true, kind: 'list-candidates', now: Date.now(), items };
     }

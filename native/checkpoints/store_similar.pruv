@@ -1,0 +1,182 @@
+// Negative stamps deduplicate candidate grams. Nonnegative stamps count each gram once per row.
+struct SmGram { stamp: i64, ids: Vec<i64> }
+struct SmHit { size: i64, shared: i64, best: i64, same: bool, end: String, similar: String }
+struct SmPool { grams: HashMap<i64,SmGram>, hits: Vec<SmHit> }
+
+fn sm_pair(inout pool: SmPool, key: i64, stamp: i64) -> () ! alloc {
+  let mut added: bool = false;
+  match map_get_mut::<i64,SmGram>(inout pool.grams,key) {
+    Some(g) => {
+      if g.stamp == stamp { return; }
+      g.stamp = stamp;
+      if stamp < 0 {
+        if len(g.ids) < MAX_LEN {
+          g.ids = vec_push::<i64>(move g.ids,-1-stamp);
+          added = true;
+        }
+      } else {
+        for i in 0..len(g.ids) {
+          let id: i64 = vec_get::<i64>(g.ids,i);
+          match vec_at_mut::<SmHit>(inout pool.hits,id) {
+            Some(h) => { if !h.same && h.shared < MAX_LEN { h.shared = h.shared+1; } }
+            None => {}
+          }
+        }
+      }
+    }
+    None => {
+      if stamp < 0 && len(pool.grams) < MAX_LEN {
+        let ids: Vec<i64> = vec_push::<i64>(vec_new::<i64>(),-1-stamp);
+        pool.grams = map_insert::<i64,SmGram>(move pool.grams,key,SmGram { stamp: stamp, ids: move ids });
+        added = true;
+      }
+    }
+  }
+  if added {
+    match vec_at_mut::<SmHit>(inout pool.hits,-1-stamp) {
+      Some(h) => { if h.size < MAX_LEN { h.size = h.size+1; } }
+      None => {}
+    }
+  }
+}
+
+fn sm_letters(inout pool: SmPool, text: str, stamp: i64) -> () ! alloc {
+  let mut prev: i64 = -1;
+  for c in text.chars() invariant -1 <= prev && prev <= 1114111 {
+    for d in c.to_lowercase() invariant -1 <= prev && prev <= 1114111 {
+      if d.is_letter() || d.is_numeric() {
+        let v: i64 = i64(d);
+        if prev >= 0 { sm_pair(inout pool,prev*2097152+v,stamp); }
+        prev = v;
+      }
+    }
+  }
+}
+
+fn sm_nfc(inout pool: SmPool, text: str, stamp: i64) -> () ! alloc {
+  // Only capital sigma needs context in default lowercase.
+  if text.contains("Σ") { let lower: String = text_lower(text); sm_letters(inout pool,lower,stamp); }
+  else { sm_letters(inout pool,text,stamp); }
+}
+
+fn sm_count(inout pool: SmPool, text: str, stamp: i64) -> () ! alloc {
+  if text_nfc_same(text) { sm_nfc(inout pool,text,stamp); }
+  else { let nfc: String = text_nfc(text); sm_nfc(inout pool,nfc,stamp); }
+}
+
+fn sm_clean(text: str) -> bool {
+  if !sh_trimmed(str_bytes(text)) { return false; }
+  for c in text.chars() {
+    let v: i64 = i64(c);
+    if v < 32 || (v >= 127 && v <= 159) || v == 8232 || v == 8233 { return false; }
+  }
+  return true;
+}
+
+// Control characters end a whitespace run before removal. Trim after collapsing line breaks.
+fn sm_normalize(text: str) -> String ! alloc {
+  let mut out: String = string_new();
+  let mut run: i64 = 0;
+  let mut end: i64 = 0;
+  let mut line: bool = false;
+  for c in text.chars() {
+    let v: i64 = i64(c);
+    if v == 10 || v == 13 || v == 8232 || v == 8233 {
+      if !line && run > 0 && run <= len(out) && is_char_boundary(out,run) {
+        out = string_truncate(move out,run);
+        out = sa_addc(move out,32);
+      }
+      line = true;
+    } else if (c.is_whitespace() && v != 133) || v == 65279 {
+      if !line && len(out) > 0 && v >= 32 { out = sa_addc(move out,v); }
+    } else {
+      line = false;
+      if v >= 32 && (v < 127 || v > 159) {
+        out = sa_addc(move out,v);
+        end = len(out);
+      }
+      run = len(out);
+    }
+  }
+  if end >= 0 && end < len(out) && is_char_boundary(out,end) { out = string_truncate(move out,end); }
+  return move out;
+}
+
+fn sm_result(row: SqRow) -> String ! alloc {
+  let Some(id) = sq_text(row,2) else { return string_from("null"); };
+  let Some(scope) = sq_text(row,3) else { return string_from("null"); };
+  let Some(body) = sq_text(row,0) else { return string_from("null"); };
+  let mut s: String = sw_json_text(string_from("{\"similar\":{\"id\":\""),id);
+  s = sw_json_text(sn_add(move s,"\",\"scope\":\""),scope);
+  s = sw_json_text(sn_add(move s,"\",\"text\":\""),body);
+  if let Some(session) = sq_text(row,4) { s = sw_json_text(sn_add(move s,"\",\"sessionId\":\""),session); }
+  if let Some(expiry) = sq_text(row,5) { s = sw_json_text(sn_add(move s,"\",\"expiresAt\":\""),expiry); }
+  return sn_add(move s,"\"}}");
+}
+
+fn sm_row(inout pool: SmPool, texts: Vec<String>, row: SqRow, text: str, stamp: i64) -> () ! alloc {
+  let Some(own) = sq_int(row,1) else { return; };
+  sm_count(inout pool,text,stamp);
+  for i in 0..len(texts) {
+    match vec_at_mut::<SmHit>(inout pool.hits,i) {
+      Some(h) => {
+        if own == 1 && string_eq(vec_get::<String>(texts,i),text) {
+          if let Some(expiry) = sq_text(row,5) {
+            if !h.same || (len(h.end) > 0 && str_cmp(expiry,h.end) > 0) { h.end = string_from(expiry); }
+          } else { h.end = string_new(); }
+          h.same = true;
+        } else if !h.same && h.shared > h.best && h.shared >= 4 && h.shared <= MAX_LEN && h.size >= 4 && h.size <= MAX_LEN && h.shared*5 >= h.size*2 {
+          h.best = h.shared;
+          h.similar = sm_result(row);
+        }
+        h.shared = 0;
+      }
+      None => {}
+    }
+  }
+}
+
+fn sm_output(take s: String, h: SmHit) -> String ! alloc {
+  if h.same {
+    if len(h.end) == 0 { return sn_add(move s,"{\"same\":true}"); }
+    return sn_add(sw_json_text(sn_add(move s,"{\"same\":true,\"expiresAt\":\""),h.end),"\"}");
+  }
+  if h.best == 0 { return sn_add(move s,"null"); }
+  return sn_add(move s,h.similar);
+}
+
+pub fn sa_compare_candidates(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let inputs: Sl_Rows = sl_read(db,"SELECT coalesce(value,'') FROM json_each(?1,'$.texts')",1,1,args,"",-1,0);
+  if inputs.code != 0 { return StoreResult { code: inputs.code, value: inputs.value, message: string_from(inputs.message), missing: false }; }
+  let mut pool: SmPool = SmPool { grams: map_new::<i64,SmGram>(), hits: vec_new::<SmHit>() };
+  for i in 0..len(inputs.cells) {
+    if len(pool.hits) >= MAX_LEN { return st_failure(18); }
+    pool.hits = vec_push::<SmHit>(move pool.hits,SmHit { size: 0, shared: 0, best: 0, same: false, end: string_new(), similar: string_new() });
+    sm_count(inout pool,vec_get::<String>(inputs.cells,i),-1-i);
+  }
+  let Some(q) = sq_prepare(db,"SELECT text,scope='global' OR nullif(CASE scope WHEN 'project' THEN project_id ELSE session_id END,'') IS (?1->>'$.owner'),id,scope,nullif(session_id,''),nullif(expires_at,'') FROM common_memories WHERE scope=(?1->>'$.scope') AND (scope='global' OR scope='project' AND project_id=coalesce((?1->>'$.owner'),'') OR scope='session' AND session_id=coalesce((?1->>'$.owner'),'')) AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now')) UNION ALL SELECT text,0,id,scope,nullif(session_id,''),nullif(expires_at,'') FROM common_memories WHERE (?1->>'$.scope')<>'global' AND scope='global' AND ifnull(expires_at,'~')>coalesce((?1->>'$.at'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))") else { return st_db_failure(db,1); };
+  if !sq_bind_text(inout q,1,args) { sq_finalize(move q); return st_db_failure(db,25); }
+  let mut rows: SqRows = sq_query(inout q);
+  let mut err: i64 = 0;
+  for step in 0..2147483647 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    if let Some(body) = sq_text(row,0) {
+      if sm_clean(body) { sm_row(inout pool,inputs.cells,row,body,step); }
+      else { let clean: String = sm_normalize(body); sm_row(inout pool,inputs.cells,row,clean,step); }
+    } else { err = 20; }
+    sq_release(move row);
+    if err != 0 { break; }
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { return st_db_failure(db,err); }
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("[");
+  for i in 0..len(pool.hits) {
+    if i > 0 { out.message = sn_add(move out.message,","); }
+    out.message = sm_output(move out.message,vec_get::<SmHit>(pool.hits,i));
+  }
+  out.message = sn_add(move out.message,"]");
+  return move out;
+}
