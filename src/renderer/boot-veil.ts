@@ -97,6 +97,15 @@ export function armBootVeil(): void {
   capTimer = setTimeout(() => leave(true), CAP_MS);
 }
 
+/** Replace the line below the logo and show it at once. */
+export function noteBootVeil(text: string): void {
+  const wait = veil()?.querySelector<HTMLElement>('.boot-veil-wait');
+  if (!wait || finished) return;
+  delete wait.dataset.i18n;
+  wait.textContent = text;
+  wait.hidden = false;
+}
+
 /**
  * The old app is about to exit for an update. Prepend a full-window veil with a logo, animated bar and one line of text to #app.
  * If the boot veil remains, change only its text. Leave it until the window closes on exit. The app.css failsafe removes it after 21 seconds if exit stalls.

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { AttentionEvent } from '../shared/contracts';
 import type { IpcEventChannel } from '../shared/ipc-channels';
+import { UPGRADE_STEPS, type UpgradeStep } from '../shared/startup-record';
 import { t } from '../shared/i18n/desktop';
 import { wireLocal } from '../shared/i18n/wire';
 import type { DataLock } from '../host/data-lock.js';
@@ -74,9 +75,9 @@ export function createBackendProcess(deps: BackendProcessDeps) {
   let backendExited = false;
   let generation = deps.hostBootGeneration;
   let restarts: number[] = [];
-  let formatUpgrading = false;
+  let upgradeStep: UpgradeStep = '';
   // Late renderer subscribers receive the current value once.
-  deps.ipc.handle('lair:format-upgrade', async () => formatUpgrading);
+  deps.ipc.handle('lair:format-upgrade', async () => upgradeStep);
 
   function fail(text: string, stopped = false): void {
     backendFailure = text;
@@ -139,11 +140,9 @@ export function createBackendProcess(deps: BackendProcessDeps) {
         // Pause the 20-second timeout during potentially lengthy pre-update backup and migration, then restart it.
         clearTimeout(startupDeadline);
         if (message.phase === 'opening' && !backendFailure) startupDeadline = armStartupDeadline();
-        // Cache and forward the latest value so the slow startup banner can indicate migration.
-        if (message.phase === 'upgrade-backup' || message.phase === 'opening') {
-          formatUpgrading = message.phase === 'upgrade-backup';
-          deps.toLocal('lair:format-upgrade', [formatUpgrading]);
-        }
+        // Cache and forward the latest step so the start screen can name it.
+        upgradeStep = UPGRADE_STEPS.find(step => step === message.phase) ?? '';
+        deps.toLocal('lair:format-upgrade', [upgradeStep]);
       } else if (message.kind === 'ready') {
         if (deps.dataLock() && backendEntryId === undefined) return;
         clearTimeout(startupDeadline);

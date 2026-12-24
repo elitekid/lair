@@ -21,7 +21,7 @@ import { setUiLanguage } from '../shared/i18n/core';
 import { t } from '../shared/i18n/desktop';
 import { wireLocal, type WireText } from '../shared/i18n/wire';
 import { localizeMarkedMessage, wireOfMarkedMessage } from './marked-errors';
-import { STARTUP_STALL_MS, STARTUP_WATCH_MS } from '../shared/startup-record';
+import { STARTUP_STALL_MS, STARTUP_WATCH_MS, UPGRADE_STEPS, type UpgradeStep } from '../shared/startup-record';
 import { copiesToHost } from './targets/storage-copy-keys';
 
 /**
@@ -195,12 +195,13 @@ listenEvent('lair:records-phase', (_event, value: unknown) => {
   for (const listener of recordsPhaseListeners) listener(phase);
 });
 
-// Track history format migration for the slow initial startup banner.
-const formatUpgradeListeners = new Set<(upgrading: boolean) => void>();
+// Track the step of a startup that updates the records.
+const formatUpgradeListeners = new Set<(step: UpgradeStep) => void>();
+const asUpgradeStep = (value: unknown): UpgradeStep => UPGRADE_STEPS.find(step => step === value) ?? '';
 let formatUpgradeSeq = 0;
 listenEvent('lair:format-upgrade', (_event, value: unknown) => {
   formatUpgradeSeq += 1;
-  for (const listener of formatUpgradeListeners) listener(value === true);
+  for (const listener of formatUpgradeListeners) listener(asUpgradeStep(value));
 });
 
 // Menu commands can open a window. Retain only the last command until registration.
@@ -653,7 +654,7 @@ const bridge: LairBridge = {
     const asked = formatUpgradeSeq;
     invoke('lair:format-upgrade').then((value: unknown) => {
       if (asked !== formatUpgradeSeq || !formatUpgradeListeners.has(listener)) return;
-      listener(value === true);
+      listener(asUpgradeStep(value));
     }, () => undefined);
     return () => { formatUpgradeListeners.delete(listener); };
   },

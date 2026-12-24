@@ -90,6 +90,11 @@
         "kind": "improved",
         "ko": "업데이트 뒤 처음 켤 때 변환 전에 기록을 백업하는 시간을 줄였습니다. 백업과 그 확인은 그대로 합니다.",
         "en": "The backup made before saved data is converted after an update now takes much less time. It is still made and checked in full."
+      },
+      {
+        "kind": "improved",
+        "ko": "업데이트 뒤 기록을 옮기는 동안 시작 화면에 바로 안내와 지금 단계를 보여 줍니다.",
+        "en": "While your records are being updated after an update, the start screen now says so right away and shows the current step."
       }
     ]
   },

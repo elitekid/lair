@@ -107,7 +107,7 @@ export const IPC_AI = {
   'lair:dialog-answer': 'internal',
   'lair:browser-storage-mode': 'open', // app.browser-storage-mode reads or switches storage modes.
   'lair:records-phase': 'internal',
-  'lair:format-upgrade': 'internal', // Display value for the slow startup banner on first launch.
+  'lair:format-upgrade': 'internal', // Step shown on the start screen while records are updated.
   'lair:watch-workspace': 'internal',
   'lair:watch-file': 'internal',
   'lair:screen-connect': 'internal',

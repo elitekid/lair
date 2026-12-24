@@ -6,6 +6,9 @@ export const STARTUP_WATCH_MS = 180_000;
 export const STARTUP_STALL_MS = 200;
 
 export type StartupStage = 'open' | 'backup' | 'convert' | 'compact' | 'load' | 'prepare' | 'ready';
+/** What a start that updates the records is doing now. An empty string means none of these. */
+export const UPGRADE_STEPS = ['backup', 'convert', 'compact', 'index'] as const;
+export type UpgradeStep = typeof UPGRADE_STEPS[number] | '';
 export type StallPlace = 'screen' | 'main' | 'backend';
 
 /** What the desktop tells the backend. Times are epoch milliseconds. */

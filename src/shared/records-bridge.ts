@@ -1,5 +1,6 @@
 // LairBridge in contracts.ts inherits these UI methods for backup, restore, import and record format upgrades.
 import type { WireText } from './i18n/wire';
+import type { UpgradeStep } from './startup-record';
 
 /** Backup, restore or import status. active marks a running flow. step describes waits without dialogs and is null during dialogs or selection. */
 export interface RecordsPhase { kind: 'backup' | 'restore' | 'import'; step: 'inspect' | 'run' | null; active: boolean }
@@ -28,6 +29,6 @@ export interface RecordsBridge {
   records(kind: 'backup' | 'restore' | 'import'): Promise<void>;
   /** Report current backup, restore or import status on subscription and each change thereafter. */
   onRecordsPhase(listener: (phase: RecordsPhase) => void): () => void;
-  /** True during first startup with a record format upgrade. Report once on subscription. Unavailable on web. */
-  onFormatUpgrade?(listener: (upgrading: boolean) => void): () => void;
+  /** The step of a startup that updates the records, empty otherwise. Report once on subscription. Unavailable on web. */
+  onFormatUpgrade?(listener: (step: UpgradeStep) => void): () => void;
 }

@@ -1,9 +1,9 @@
 // Renderer entry point. Connect the header actions for list, logo/home, settings, split and new chat to the new backend requests.
 import { clipPopEscape } from './attachment-clips.js';
 import { setUiLanguage } from '../shared/i18n/core.js';
-import { armBootVeil, bootVeilReady, hideRestartVeil, releaseBootVeil, showRestartVeil } from './boot-veil.js';
+import { armBootVeil, bootVeilReady, hideRestartVeil, noteBootVeil, releaseBootVeil, showRestartVeil } from './boot-veil.js';
 import { holdUpdatedNotice, startReleaseNotesCard } from './release-notes-view.js';
-import { armStartup, endStartup, setStartupUpgrading, startupPhase, startupUpgrading } from './startup.js';
+import { armStartup, endStartup, setStartupStep, startupPhase, startupStep } from './startup.js';
 import { applyStaticText, finishLanguageBoot } from './i18n-dom.js';
 import { startPseudoLocale } from './pseudo-locale.js';
 import { wireWindowControls } from './window-controls.js';
@@ -162,7 +162,7 @@ function renderBanner() {
   const banner = el('connection-banner');
   const storage = app.snapshot?.storage;
   const slow = startupPhase() === 'slow' && !app.backendUnavailable;
-  const key = JSON.stringify([app.backendUnavailable, app.backendFailure, app.restarting, drafts.hasUnsaved(), storage, app.retryingSave, slow, slow && startupUpgrading()]);
+  const key = JSON.stringify([app.backendUnavailable, app.backendFailure, app.restarting, drafts.hasUnsaved(), storage, app.retryingSave, slow, slow && startupStep()]);
   if (key === bannerKey) return;
   bannerKey = key;
   banner.replaceChildren();
@@ -180,8 +180,10 @@ function renderBanner() {
     // Indicate waiting without signaling an error and offer restart in case of a stall.
     banner.className = 'connection-banner lair-banner';
     banner.setAttribute('role', 'status');
-    const upgrading = startupUpgrading();
+    const step = startupStep();
+    const upgrading = step === 'backup' || step === 'convert';
     banner.append(node('span', '', miscText(upgrading ? 'workMisc.app.startupUpgrading' : 'workMisc.app.startupSlow')));
+    if (step) banner.append(node('span', 'lair-banner-detail', shellText(`shell.upgrade.${step}`)));
     banner.append(restartButton());
     // Warn beside the button that restarting during conversion starts conversion over.
     if (upgrading) banner.append(node('span', 'lair-banner-detail', miscText('workMisc.app.startupUpgradingRestart')));
@@ -655,8 +657,13 @@ function start() {
     if (preview && app.panel === 'file') preview.append(node('p', 'lair-preview-notice', miscText('workMisc.app.previewDown')));
     scheduleRender();
   });
-  // Track conversion in progress. Skip web workspaces without this channel.
-  const removeFormatUpgrade = window.lair.onFormatUpgrade?.(upgrading => { setStartupUpgrading(upgrading); scheduleRender(); }) ?? (() => undefined);
+  // Name the step of a startup that updates the records. Skip web workspaces without this channel.
+  const removeFormatUpgrade = window.lair.onFormatUpgrade?.(step => {
+    if (!setStartupStep(step)) return;
+    const moving = step === 'backup' || step === 'convert';
+    noteBootVeil([moving ? shellText('shell.upgrade.moving') : '', shellText(step ? `shell.upgrade.${step}` : 'shell.boot.wait')].filter(Boolean).join('\n'));
+    scheduleRender();
+  }) ?? (() => undefined);
   // Guest window reconnecting after a host runtime restart clears disconnection and reloads.
   // If the host is still down, the next rejected read signals it again.
   const removeHostHello = window.lair.remote.mode === 'remote' ? window.lair.remote.onEvent(channel => {

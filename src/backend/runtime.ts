@@ -21,6 +21,7 @@ import { createGrokEngine } from './grok-engine';
 import { FileAccess } from './files';
 import { acceptProviderKeys, releaseProviderKeysEmpty } from './provider-accounts';
 import { recordAppError } from './diagnostics';
+import type { UpgradeStep } from '../shared/startup-record';
 import { startupRecord } from './startup-record';
 import { logNotice, logRequestFailure } from './runtime-log';
 import { FileWatch, WorkspaceWatch } from './workspace-files';
@@ -184,7 +185,8 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
   // Backups may be slow. Notify the main process to pause the 20-second startup limit only while a pre-update backup actually runs.
   const versionBefore = store.formatVersion();
   const upgrading = versionBefore < STORE_VERSION;
-  if (upgrading) port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
+  const step = (phase: UpgradeStep | 'opening') => port.postMessage({ kind: 'startup-phase', phase });
+  if (upgrading) step('backup');
   startupRecord.format(versionBefore, STORE_VERSION);
   startupRecord.stage('backup');
   const upgradeBackup = await backupBeforeUpgrade(store, STORE_VERSION, options.updateJobId);
@@ -192,14 +194,15 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
   startupRecord.stage('convert');
   // Build the startup index once from all existing requests even without a format change.
   const indexing = !upgrading && store.needsTurnStartIndex();
-  if (indexing) port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
+  if (upgrading) step('convert');
+  else if (indexing) step('index');
   store.upgrade();
-  // Post-migration cleanup can take time on large databases. Use the same notification only during cleanup to pause the 20-second timer without UI text.
+  // Post-migration cleanup can take time on large databases. Report it only when it runs. This also pauses the 20-second timer.
   let paused = upgrading || indexing;
   startupRecord.stage('compact');
   const compacted = store.compactAfterBulkMigration(versionBefore, () => {
     paused = true;
-    port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
+    step('compact');
   });
   if (compacted) {
     // Install the candidate with verification and completion markers. Reopen on either outcome. On failure preserve the original and retry at next startup.
@@ -208,7 +211,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     console.log(swapped ? 'Lair store compaction swapped in the compacted database' : 'Lair store compaction could not swap in the compacted database; continuing with the original');
     store = new SessionStore(directory, { upgrade: false });
   }
-  if (paused) port.postMessage({ kind: 'startup-phase', phase: 'opening' });
+  if (paused) step('opening');
   startupRecord.stage('load');
   // Keep the app-specific Grok directory under the records directory.
   // Start each runtime with a fresh ID and change sequence zero. Persist neither.
