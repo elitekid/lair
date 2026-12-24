@@ -58,7 +58,8 @@ pub fn sb_compact_needed(inout s: SessionDb, before: i64, threshold: i64) -> Sto
   if done.code != 0 { return move done; }
   if done.value >= threshold { return st_status(0,0); }
   if before == 0 { return st_apply(db,"INSERT OR REPLACE INTO store_compaction(id,format) SELECT 1,user_version FROM pragma_user_version"); }
-  if before < 41 && before < v.value { return st_status(0,0); }
+  // The start that converts the records already waits for the backup and the conversion. The next one compacts.
+  if before < v.value { return st_status(0,0); }
   return st_status(0,1);
 }
 

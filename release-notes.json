@@ -33,8 +33,8 @@
       },
       {
         "kind": "improved",
-        "ko": "대화가 수천 개로 늘어도 앱 켜기, 사이드바 스크롤, 긴 대화 열기, 검색이 느려지지 않게 했습니다. 업데이트 뒤 처음 켤 때 저장 파일을 한 번 정리하므로 그때만 조금 더 걸릴 수 있습니다.",
-        "en": "Starting, scrolling the sidebar, opening long chats and searching stay fast with thousands of chats. The first start after this update reorganizes saved data once and may take longer."
+        "ko": "대화가 수천 개로 늘어도 앱 켜기, 사이드바 스크롤, 긴 대화 열기, 검색이 느려지지 않게 했습니다. 업데이트 뒤 처음 켤 때 기록을 새 형식으로 옮기고 그다음 켤 때 저장 파일을 정리하므로, 그 두 번은 조금 더 걸릴 수 있습니다.",
+        "en": "Starting, scrolling the sidebar, opening long chats and searching stay fast with thousands of chats. The first two starts after this update may take longer, to convert and then tidy saved data."
       },
       {
         "kind": "improved",
