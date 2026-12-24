@@ -15,6 +15,8 @@ import { rasterSide, type SvgRaster } from './svg-raster';
 const HAS_OS_THUMBNAIL = typeof nativeImage.createThumbnailFromPath === 'function';
 const WINDOWS = process.platform === 'win32';
 const CACHE_LIMIT = 300;
+/** Do not keep longer data URLs (large reply GIF and WebP originals) across CACHE_LIMIT entries. */
+const CACHED_URL_LIMIT = 4 * 1024 * 1024;
 const PARALLEL = 3;
 /** Initial box. Retina scaling can yield 800 pixels for a 400 px reply image at 2x. */
 const BOX = 400;
@@ -171,7 +173,8 @@ function headMime(bytes: Buffer): string | null {
 
 /**
  * Generate from bytes read through the same backend-verified handle without reopening the path.
- * If the OS cannot decode the format, return the original data URL only up to 2 MiB, otherwise null.
+ * If nativeImage cannot decode the format (it reads only PNG and JPEG), return the original data URL only up to 2 MiB, otherwise null.
+ * Reply display returns GIF and WebP originals whole so they show and animate; the backend byte limit still applies.
  */
 async function generateFromBytes(bytes: Buffer, reply = false): Promise<string | null> {
   try {
@@ -181,7 +184,10 @@ async function generateFromBytes(bytes: Buffer, reply = false): Promise<string |
     const size = encodedSize(bytes);
     if (!size || size.width * size.height > MAX_PIXELS) return null;
     const image = await step(() => nativeImage.createFromBuffer(bytes));
-    if (image.isEmpty()) return bytes.length <= 2 * 1024 * 1024 ? `data:${mime};base64,${bytes.toString('base64')}` : null;
+    if (image.isEmpty()) {
+      const whole = bytes.length <= 2 * 1024 * 1024 || (reply && (mime === 'image/gif' || mime === 'image/webp'));
+      return whole ? `data:${mime};base64,${bytes.toString('base64')}` : null;
+    }
     const { width, height } = image.getSize();
     // Fit display images proportionally in the box. For cards use the larger scale for short edge SIDE or long edge LONG. Never upscale.
     const fit = reply ? Math.min(REPLY_BOX.width / width, REPLY_BOX.height / height) : Math.max(SIDE / Math.min(width, height), LONG / Math.max(width, height));
@@ -286,7 +292,7 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
         // Fall back to Windows native thumbnails for unsupported byte formats such as BMP, TIFF and ICO.
         if (media === 'image' && WINDOWS && HAS_OS_THUMBNAIL && !headMime(secondBytes)) return generate(path, media);
         return generateFromBytes(secondBytes, reply);
-      })).then(value => { if (!unremembered) remember(key, value); return value; }).finally(() => making.delete(key));
+      })).then(value => { if (!unremembered && (value?.length ?? 0) <= CACHED_URL_LIMIT) remember(key, value); return value; }).finally(() => making.delete(key));
       making.set(key, job);
     }
     return job;

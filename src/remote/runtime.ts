@@ -3606,6 +3606,11 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
         }
         return value;
       }
+      if (channel === 'lair:file-thumbnail') {
+        // A longer data URL backs up the socket past the broadcastApp cutoff and drops change events. The screen offers the file instead.
+        const value = await askMain(device, channel, args, ctx, client, tracked);
+        return typeof value === 'string' && value.length >= 4 * 1024 * 1024 ? null : value;
+      }
       return channel.startsWith('door:') ? runDoorAction(device, channel.slice(5), args[0], ctx, deferUntilReplied) : askMain(device, channel, args, ctx, client, tracked);
     };
     const call = oldMemoryCall ? () => run().then(value => value ? withoutMemoryExpiry(value as CommonMemoryResult) : value) : run;

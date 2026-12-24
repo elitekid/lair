@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "답에 넣은 2MiB 넘는 GIF·WebP 그림이 글자로만 남던 문제를 고쳤습니다. 그림을 보여 줄 수 없으면 이유와 파일 열기 버튼이 나옵니다.",
+        "en": "GIF and WebP images over 2 MiB now show in replies instead of only their label. When an image cannot be shown, the reply gives the reason and an Open file button."
+      }
+    ]
   },
   "versions": [
     {

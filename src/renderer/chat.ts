@@ -30,7 +30,8 @@ import { splitChatRefs } from '../shared/chat-ref.js';
 import { asyncReplyDisplay } from '../shared/async-reply.js';
 import { chatRefDisplay } from './chat-ref-display.js';
 import { MCP_MENTION_SOURCE } from '../shared/mcp-mention.js';
-import { chatRefChipHtml, mcpMentionChipHtml, mcpMentionName, renderMarkdown, renderMarkdownBlocks, renderMarkdownCached } from './markdown.js';
+import { chatRefChipHtml, mcpMentionChipHtml, mcpMentionName, openReplyPath, renderMarkdown, renderMarkdownBlocks, renderMarkdownCached } from './markdown.js';
+import { replyPathOfHref } from './reply-paths.js';
 import { paintReadButton, pressReadButton } from './read-aloud.js';
 import { ensureReplySummaryCounts, noteReplyTurnState, releaseReplySummaries, setReplyGrowing, setReplySummaryMarkdown, summaryActionButton, syncSummaryButton } from './reply-summary.js';
 import { decorateCitations, evidenceLine, evidenceRefCount } from './evidence.js';
@@ -965,11 +966,14 @@ function strongCount(label: string, count: string): (string | HTMLElement)[] {
   return [before, node('strong', '', count), after];
 }
 
+/** Largest image the backend passes to reply thumbnails (THUMBNAIL_BYTES_LIMIT in src/backend/files.ts). */
+const REPLY_IMAGE_BYTES = 12 * 1024 * 1024;
 const replyImageLoads = new Map<string, Promise<string | null>>();
 
 /**
  * Replace local image markers ([data-local-image]) in fully rendered answers with runner-validated thumbnails.
- * Limit to 12 per answer. Fetch each src once, coalesce pending requests across redraws and retain text on failure.
+ * Limit to 12 per answer. Fetch each src once, coalesce pending requests across redraws.
+ * On failure retain the text and add the reason with a button that opens the file.
  */
 function hydrateReplyImages(content: HTMLElement, sessionId: string, turnId: string) {
   const spans = Array.from(content.querySelectorAll<HTMLElement>('[data-local-image]')).slice(0, REPLY_IMAGE_LIMIT);
@@ -990,7 +994,8 @@ function hydrateReplyImages(content: HTMLElement, sessionId: string, turnId: str
     }
     void load.then(url => {
       for (const span of group) {
-        if (!url || !span.isConnected) { delete span.dataset.localImageBusy; continue; }
+        if (!span.isConnected) { delete span.dataset.localImageBusy; continue; }
+        if (!url) { void explainReplyImage(span, sessionId, turnId, src); continue; }
         const alt = span.dataset.alt ?? '';
         const holder = node('div', 'inline-screenshot');
         // Target data for the shared open-as-file action.
@@ -1008,6 +1013,22 @@ function hydrateReplyImages(content: HTMLElement, sessionId: string, turnId: str
       }
     });
   }
+}
+
+/** Say why an inline image is not shown and offer to open the file. */
+async function explainReplyImage(span: HTMLElement, sessionId: string, turnId: string, src: string): Promise<void> {
+  const target = { sessionId, turnId, replyImage: src };
+  const info = await window.lair.fileInfo(target).catch(() => null);
+  if (!span.isConnected) return;
+  const reason = !info ? chatText('chat.image.unavailable')
+    : info.size > REPLY_IMAGE_BYTES ? chatText('chat.image.tooLarge') : chatText('chat.image.failed');
+  const open = node('button', 'btn btn-sm btn-ghost', chatText('chat.image.openFile'));
+  open.type = 'button';
+  // The reply image target refuses files over 20 MiB and unreadable ones. The answer path target shows file information or the error for those.
+  open.addEventListener('click', () => { if (info) void openPreview(target, open); else openReplyPath(replyPathOfHref(src) ?? src, open, sessionId, turnId); });
+  const note = node('span', 'inline-image-failed');
+  note.append(node('span', '', reason), open);
+  span.after(note);
 }
 
 /** Public update row shared by main and earlier fragments. IDs track relocated text. */

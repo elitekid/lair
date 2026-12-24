@@ -881,6 +881,7 @@ a.md-path:not([data-reply-turn] *) .md-path-dir { position: static; width: auto;
 .lair-inline-error { margin: 8px 0 0; color: var(--danger); font-size: 0.82rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lair-inline-note { margin: 8px 0 0; color: var(--text-secondary); font-size: 0.82rem; line-height: 1.6; }
 .inline-image-alt { color: var(--text-secondary); }
+.inline-image-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; color: var(--text-secondary); font-size: var(--ux-fs-sm); }
 
 /* Move a single floating notice into the focused pane's sticky .pane-note-slot at the end of .chat-container.
    Place it after the last bubble at the bottom and float it along the lower edge when reading earlier messages. Preserve composer and pane sizes. */
