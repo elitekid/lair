@@ -55,6 +55,11 @@
         "kind": "fixed",
         "ko": "영어 화면의 + 메뉴에서 ‘Temporary chat’ 이름이 잘리던 문제를 고쳤습니다.",
         "en": "Fixed the “Temporary chat” name being cut off in the + menu."
+      },
+      {
+        "kind": "improved",
+        "ko": "‘이 대화의 지시’와 설정의 AI 지시 화면에서 입력 중인 글을 보여 주던 ‘내가 보낸 메시지’ 칸을 뺐습니다.",
+        "en": "Removed the “Your message” section, which showed your unsent draft, from “Instructions for this chat” and the AI instructions settings."
       }
     ]
   },

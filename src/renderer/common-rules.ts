@@ -12,7 +12,7 @@ import { engineIdOf } from './engine-label.js';
 import { panelRow, panelSeg, setRowOpen } from './panel-kit.js';
 import { beginTextPanel, showTextPanel, quietOpen, newChatMemoryOff, newChatWeb, textPanelCurrent } from './panels.js';
 
-import { app, drafts, newChatText, focusedPane, newChoice, createAccountField, paneDest, paneSession, onLeaveFilePanel } from './state.js';
+import { app, focusedPane, newChoice, createAccountField, paneDest, paneSession, onLeaveFilePanel } from './state.js';
 import { messageOf, node } from './util.js';
 import { engineBrand, engineMarkColor } from './brand.js';
 import { icon } from './icon-render.js';
@@ -418,7 +418,7 @@ async function projectFile(projectId: string, name: typeof CREATABLE_PROJECT_RUL
   });
 }
 
-const layerNames = ['base', 'globalFile', 'projectFile', 'mine', 'memory', 'message'] as const;
+const layerNames = ['base', 'globalFile', 'projectFile', 'mine', 'memory'] as const;
 type LayerName = typeof layerNames[number];
 type Layer = {
   name: LayerName; n: number; title: string; sub: string; files: InstructionFile[];
@@ -430,9 +430,8 @@ const percent = (item: Layer, total: number) => total ? Math.round(item.count * 
 const large = (item: Layer) => item.count > 10000;
 const flags = (item: Layer) => [large(item) && t('settings.ai.big'), item.duplicate && t('settings.ai.duplicate')].filter(Boolean).join(' · ');
 const issueCount = (layers: Layer[]) => layers.reduce((sum, item) => sum + Number(large(item)) + Number(item.duplicate), 0);
-const messageText = (id?: string) => id ? drafts.get(id)?.text ?? '' : newChatText(focusedPane());
 
-function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefined, message: string) {
+function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefined) {
   const seen = new Set<string>();
   const seenFiles = new Set<string>();
   const layers = layerNames.map((name, index): Layer => {
@@ -441,10 +440,10 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
     // Expand section 1 using the full outgoing text, but count only its own contribution for size and duplicates.
     const text = name === 'base' ? joinText(preview.base, preview.answer)
       : name === 'mine' ? preview.ruleText ?? '' : name === 'memory' ? preview.memoryText ?? ''
-      : name === 'message' ? message : files.filter(file => !file.omitted).map(file => file.text).join('\n\n');
+      : files.filter(file => !file.omitted).map(file => file.text).join('\n\n');
     const key = normalize(text);
     let duplicate = Boolean(key && seen.has(key)) || (name === 'mine' && RULE_SCOPES.some(which => preview.duplicates[which].some(index => !leftoverCopy(preview, scopes, which, index))));
-    if (key && name !== 'message') seen.add(key);
+    if (key) seen.add(key);
     for (const file of files) {
       if (file.omitted) { duplicate = true; continue; }
       const body = normalize(file.text);
@@ -453,7 +452,6 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
     }
     let sub = '';
     if (name === 'base') sub = t('settings.ai.baseHint');
-    else if (name === 'message') sub = t('settings.ai.inputHint');
     else if (name === 'mine') sub = t('settings.ai.ruleCount', { n: RULE_SCOPES.reduce((n, which) => n + preview.included[which].length + preview.duplicates[which].length, 0) });
     else if (name === 'memory') {
       if (preview.reused) sub = t('settings.ai.previous');
@@ -466,7 +464,7 @@ function instructionLayers(preview: InstructionPreview, scopes: Scopes | undefin
     } else sub = files.map(file => file.path).join(' · ');
     return { name, n: index + 1, title: name === 'memory' ? t('settings.ai.memoryLayer') : t(`settings.ai.${name}`), sub: sub || t('settings.ai.absent'), files, text, count: estimate(text), duplicate };
   });
-  return { layers, seen };
+  return layers;
 }
 
 function updateBar(bar: HTMLElement, item: Layer) {
@@ -492,7 +490,7 @@ function gauge(layers: Layer[]) {
 // Show the section 1 suffix (including reply language) and directly connected section 2 only once each at their actual positions.
 function mergedText(preview: InstructionPreview, layers: Layer[]) {
   const root = node('div', 'ai-merged');
-  const [base, global, project, mine, memory, message] = layers;
+  const [base, global, project, mine, memory] = layers;
   const parts: { item: Layer; text: string }[] = [];
   function add(item: Layer, text = '') {
     // Group consecutive text with the same number when only empty section headings intervene.
@@ -512,7 +510,6 @@ function mergedText(preview: InstructionPreview, layers: Layer[]) {
   add(mine, mine.text);
   add(memory, memory.text);
   if (preview.answer) add(base, preview.answer);
-  add(message, message.text);
   for (const { item, text } of parts) {
     const group = node('section');
     group.dataset.layer = String(item.n);
@@ -684,14 +681,14 @@ function markedDuplicate(preview: InstructionPreview) {
 
 function settingsLayers(preview: InstructionPreview, engine: EngineId) {
   if (!preview.sources) return node('pre', 'lair-preview-text', [preview.text, ...preview.files].join('\n'));
-  const { layers } = instructionLayers(preview, view?.scopes, folderId ? '' : messageText(pageId));
+  const layers = instructionLayers(preview, view?.scopes);
   const total = totalCount(layers);
   const root = node('div', 'ai-stack');
   const card = node('div', 'sp-card sv2-card');
   card.dataset.summary = '';
   const head = node('div', 'sv2-head');
   const label = node('div');
-  label.append(node('div', 'pk-meta', layers[5].count ? t('settings.ai.preview') : t('settings.ai.before')), node('div', 'sv-page-title', tokens(total)));
+  label.append(node('div', 'pk-meta', t('settings.ai.preview')), node('div', 'sv-page-title', tokens(total)));
   const controls = node('div', 'sv2-head-actions');
   const count = issueCount(layers) + Number(Boolean(markedDuplicate(preview)));
   const merged = node('div');
@@ -730,7 +727,6 @@ function settingsLayers(preview: InstructionPreview, engine: EngineId) {
     const fix = () => {
       if (item.name === 'mine') goToEditor(false, RULE_SCOPES.find(which => preview.duplicates[which].length));
       else if (item.name === 'memory') goToEditor(true);
-      else if (item.name === 'message') afterLeavingSettings(() => el('prompt-input').focus());
       else expand();
     };
     function issue(title: string, description: string, action: string, run: () => void) {
@@ -884,7 +880,7 @@ function followJump() {
 
 type Panel = {
   expanded: Set<number>;
-  updateMessage?: () => void; ticket: number; id?: string; active?: string; request: number; combined: boolean;
+  drawn?: boolean; ticket: number; id?: string; active?: string; request: number; combined: boolean;
   root: HTMLElement; body: HTMLElement; crumbs: HTMLElement; release: () => void;
 };
 let panel: Panel | undefined;
@@ -898,8 +894,7 @@ function drawPanel(p: Panel, preview: InstructionPreview, scopes: Scopes) {
     p.body.replaceChildren(node('pre', 'lair-preview-text', [preview.text, ...preview.files].join('\n')));
     return;
   }
-  const { layers, seen } = instructionLayers(preview, scopes, messageText(p.id));
-  const message = layers[5];
+  const layers = instructionLayers(preview, scopes);
   const summary = node('div', 'ai-overview');
   const meter = node('div', 'status-gauge');
   const top = node('div', 'status-gauge-top');
@@ -948,7 +943,7 @@ function drawPanel(p: Panel, preview: InstructionPreview, scopes: Scopes) {
   summary.append(meter, warning, list, foot);
   const updateSummary = () => {
     const total = totalCount(layers);
-    const label = t(message.count ? 'settings.ai.preview' : 'settings.ai.before');
+    const label = t('settings.ai.preview');
     if (caption.textContent !== label) caption.textContent = label;
     const totalLabel = tokens(total);
     if (sum.textContent !== totalLabel) sum.textContent = totalLabel;
@@ -986,29 +981,7 @@ function drawPanel(p: Panel, preview: InstructionPreview, scopes: Scopes) {
   select(p.combined);
   p.body.scrollTop = scrollTop;
   if (positions.length) list.querySelectorAll<HTMLElement>('.pk-open pre').forEach((pre, i) => { pre.scrollTop = positions[i] ?? 0; });
-  p.updateMessage = () => {
-    if (!current(p) || p.id !== activeId()) return;
-    const value = messageText(p.id);
-    if (message.text === value) return;
-    const count = message.count;
-    const duplicate = message.duplicate;
-    message.text = value;
-    const detail = list.lastElementChild?.querySelector('.pk-open pre');
-    if (detail) detail.textContent = value || t('settings.ai.absent');
-    message.count = estimate(value);
-    message.duplicate = Boolean(value && seen.has(normalize(value)));
-    if (count !== message.count) updateBar(stack.lastElementChild as HTMLElement, message);
-    if (!p.combined && (count !== message.count || duplicate !== message.duplicate)) updateSummary();
-    if (!p.combined) merged = undefined;
-    if (merged) {
-      const group = merged.lastElementChild!;
-      if (count !== message.count) group.querySelector('.pk-usage')!.textContent = tokens(message.count);
-      const pre = group.querySelector('pre');
-      if (!value) pre?.remove();
-      else if (pre) pre.textContent = value;
-      else group.append(node('pre', '', value));
-    }
-  };
+  p.drawn = true;
 }
 
 function refreshPanel() {
@@ -1019,7 +992,7 @@ function refreshPanel() {
   const info = chat(p.id);
   closeContextMenuIn(p.root);
   const clear = () => {
-    p.updateMessage = undefined;
+    p.drawn = false;
     p.root.querySelector('.fl-view-row')!.replaceChildren();
   };
   if (!accounts().get(info.engine)?.includes(info.account ?? 'default')) {
@@ -1034,7 +1007,7 @@ function refreshPanel() {
     node('span', 'fl-scope-count', ' · ' + [ENGINE_LABELS[info.engine], info.path].filter(Boolean).join(' · ')));
   picker.append(trigger);
   p.crumbs.replaceChildren(picker);
-  if (!p.updateMessage) {
+  if (!p.drawn) {
     clear();
     p.body.replaceChildren(node('p', 'lair-preview-notice', t('settings.rules.loading')));
   }
@@ -1078,13 +1051,8 @@ export function openInstructions(opener: HTMLElement, id = activeId()) {
   const body = node('div', 'fl-body');
   root.append(header, toolbar, crumbs, body);
   el('file-preview-content').replaceChildren(root);
-  const input = el('prompt-input');
-  const update = () => queueMicrotask(() => p.updateMessage?.());
-  input.addEventListener('input', update);
   const release = () => {
-    input.removeEventListener('input', update);
     off();
-    p.updateMessage = undefined;
     closeContextMenuIn(root);
     if (panel?.root === root) panel = undefined;
     if (!visible) previous = null;
@@ -1114,7 +1082,7 @@ export function syncInstructions() {
     panel.active = activeId();
     if (panel.id !== panel.active) {
       panel.expanded.clear();
-      panel.updateMessage = undefined;
+      panel.drawn = false;
       panel.id = panel.active;
     }
     previous = null;
