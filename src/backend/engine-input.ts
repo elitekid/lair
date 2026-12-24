@@ -1,5 +1,5 @@
 // Assemble engine prompts and context, formerly part of runEngineWith in service.ts.
-import type { Attachment, EngineId, Session, Turn } from '../shared/contracts';
+import type { Attachment, EngineId, SentFrom, Session, Turn } from '../shared/contracts';
 import { answerLanguageLine, engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
 import type { AppTool } from './engine-contract';
@@ -50,6 +50,17 @@ export interface EngineInputRequest {
   resumeThreadId?: string;
 }
 
+/** Tell the engine that another chat's AI wrote this text. */
+function relayedLine(from: SentFrom | undefined, sessionId: string, language: InstructionLanguage): string | undefined {
+  return (from?.via === 'ai' && from.sessionId !== sessionId) || (from?.via === 'remote' && from.ai)
+    ? engineText(ENGINE_TEXT.relayedApproval, language)(from.via === 'ai' ? from.sessionId : undefined) : undefined;
+}
+
+/** Text added to a running request, preceded by the same sender line and chat excerpts a new request would carry. */
+export function steerText(text: string, from: SentFrom | undefined, sessionId: string, language: InstructionLanguage, chatRefs: string | undefined): string {
+  return [chatRefs, relayedLine(from, sessionId, language), text].filter(Boolean).join('\n\n');
+}
+
 /** Build the engine run prompt and context. Invoke context callbacks only as needed. */
 export async function engineRequestText(deps: EngineInputDeps, input: EngineInputRequest): Promise<{ prompt: string; context: string | undefined; appToolsContext: string | undefined }> {
   const { session, turn, language, appTools, reattached } = input;
@@ -63,8 +74,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   const sent = deps.appActionsOn() && turn.prompt ? turn.sentFrom : undefined;
   const first = sent && session.turns.find(item => JSON.stringify(item.sentFrom) === JSON.stringify(sent));
   const from = first && first.delivery && !first.prompt.trim() ? undefined : sent;
-  const relayedLine = (from?.via === 'ai' && from.sessionId !== session.id) || (from?.via === 'remote' && from.ai)
-    ? engineText(ENGINE_TEXT.relayedApproval, language)(from.via === 'ai' ? from.sessionId : undefined) : undefined;
+  const relayed = relayedLine(from, session.id, language);
   // Include only when the request receives the fresh-start tool. For delegation results without user text, also include the continuation check.
   const restartTool = Boolean(appTools?.some(tool => tool.name === 'restart_and_continue'));
   const longLine = restartLines(language, { long: restartTool && deps.restartLong(session, turn), deliveryOnly: restartTool && !turn.prompt.trim() && Boolean(turn.delivery) });
@@ -91,7 +101,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   const after = [
     session.settingsAssistant ? deps.catalogContext(session) : undefined, longLine,
     // Prefix for scheduled request completion conditions. Keep it out of the user prompt.
-    stopLine, blocks.rules, childLine, relayedLine, answerLine,
+    stopLine, blocks.rules, childLine, relayed, answerLine,
     reattached.length ? engineText(SERVICE_ENGINE_TEXT.temporaryReattach, language)(reattached.length) : undefined];
   input.preview?.(before, after);
   const context = [...before, common?.text, blocks.memory, ...after]

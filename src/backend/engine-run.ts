@@ -56,7 +56,7 @@ export interface EngineRunDeps {
   /** Validate attachments through the same file access resolver as the initial request. Throw on failure. */
   resolveAttachment(sessionId: string, file: Attachment): Promise<unknown>;
   changed(sessionId?: string): void;
-  steerDeliveries(session: Session): void;
+  steerOpened(session: Session): void;
   markDispatched(session: Session, turn: Turn, controller: AbortController): void;
   onEngineEvent(session: Session, turn: Turn, event: EngineEvent): void;
   requestApproval(session: Session, turn: Turn, request: EngineApproval): Promise<ApprovalDecision>;
@@ -215,8 +215,8 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
       if (entry && entry.turnId === turn.id && entry.attemptId === turn.attemptId) {
         entry.steer = steer;
         deps.changed(session.id);
-        // Now inject results of delegations that finished before the channel opened.
-        deps.steerDeliveries(session);
+        // Now hand over what arrived before the channel opened.
+        deps.steerOpened(session);
       }
     } };
 }

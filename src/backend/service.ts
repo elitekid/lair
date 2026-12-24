@@ -22,7 +22,7 @@ import { WriteRunner, preparedWorker, type DelegationHandoff } from './delegatio
 import { directArguments, directScreen, directSameKey, retryDirectFields, retryTask, selectionFields } from './delegation/direct-request';
 import { autoMain, firstToolTracker, keepWorkerOutput, markLaunched, openRun, recordLaunch, retargetDelegation, runForLaunch, settleRun } from './delegation/runs';
 import { effectiveCapabilities } from './delegation/capabilities';
-import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, steerDeliveries, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
+import { DeliveryBatches, acceptSteeredDelivery, holdUnconfirmedSteers, recordSteerAttempts, releaseSteers, steerQueued, steerable, type ReleaseSteerDeps, type SteerBatchDeps, type SteeredDeps } from './delegation/delivery-batch';
 import { directUsageOf, usageOf } from './delegation/usage';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
@@ -56,7 +56,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, releaseClaim, restoreSteer, steerableOrigin, type SteerChain, type SteerStep } from './steer-steps';
+import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, newSteerChain, releaseClaim, restoreSteer, steerOf, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -213,7 +213,7 @@ import { limitTurnActivity } from './activity-limit';
 import { addStallNotice, upsertTurnActivity } from './turn-notices';
 import { createStalledCommands } from './stalled-commands';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
-import { branchExtraHead } from './engine-input';
+import { steerText, branchExtraHead } from './engine-input';
 import { applyTurnDelivery, clearBranchSource, incomingRequestSource, queuedDeliveriesForStart } from './request-source';
 import { createEngineKeepalive } from './engine-keepalive';
 import { fitTurnImages, noteSteerImages, type ImageFit } from './engine-image-fit';
@@ -250,7 +250,7 @@ import { findCitations, uniqueCitations } from '../shared/evidence';
 import { docStateView, normalizeEvidence, pickExcerpt, sentenceBefore } from './evidence';
 import { chatRefPlain, hasChatRef, parseChatRefs } from '../shared/chat-ref';
 import { sessionImages } from './session-images';
-import { CHAT_REF_BUDGET, CHAT_REF_EACH, CHAT_REF_INTRO, CHAT_REF_LIMIT, slimChatRefs } from './chat-ref-slim';
+import { CHAT_REF_BUDGET, CHAT_REF_EACH, CHAT_REF_INTRO, CHAT_REF_LIMIT, noteChatRefs, slimChatRefs } from './chat-ref-slim';
 import type { ChatRefRecord, PreparedChangeItem, PreparedChangeResult } from '../shared/contracts';
 import { copiedTurn, threadSlot } from '../logic/records';
 import type { PendingRecovery, RecoveryEnd, RecoveryPatch, RecoverySettings, RecoveryTarget, TurnRecovery } from '../shared/contracts';
@@ -368,7 +368,6 @@ interface ActiveRun {
   /** Follow-up channel received after the engine assigned a run ID. */
   steer?: (request: SteerRequest) => Promise<SteerOutcome>;
   /** Stop inserting follow-ups once this run rejects an insertion. */
-  steerClosed?: boolean;
   /** Fixed when passing tools to the engine. Whether this request received the continuation reader determines whether to truncate follow-up results. */
   canReadMore?: boolean;
   /** In-memory image routing decision for this run. Images sent to the engine bypass the OCR wait. */
@@ -553,9 +552,10 @@ export class SessionService {
   private readonly aiTargetsDelegationDeps: AiTargetsDelegationDeps = { runs: () => this.delegationRuns, session: id => this.sessions.get(id), attemptLive };
   private readonly steerBatchDeps: SteerBatchDeps<ActiveRun> = { session: id => this.sessions.get(id), closing: () => this.closing, storageError: () => this.storage.error, preparing: id => this.preparing.has(id),
     steerTarget: session => this.steerTarget(session), delivery: this.deliveryDeps, save: session => this.store.save(session), reportError: text => this.reportError(text), changed: () => this.changed(),
-    deliverSteer: (session, turn, id, text, active, delivery) => this.deliverSteer(session, turn, id, text, active, delivery), budgetHalted: turn => this.budget.turnHalted(turn) || this.budget.segmentEnded(turn) };
+    steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
+    deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steer: session => this.steerDeliveries(session), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
+  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => this.steering(session), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -697,7 +697,7 @@ export class SessionService {
     mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
     delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
     textLanguageOf: this.languages.textLanguageOf, settleBatch: (session, id) => this.deliveryBatches.settle(session, id),
-    steerDeliveries: session => this.steerDeliveries(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
+    steerQueued: session => this.steerQueued(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
     drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
   });
   /** Search words and files of the conversations whose turns are not in memory (index.sqlite). */
@@ -873,7 +873,7 @@ export class SessionService {
     output: createOutputResolver(() => ({ workspacePath: this.workspace.path, outputRoot: this.settings.outputRoot, dataDirectory: this.store.directory,
       off: this.settings.outputFolderOff === true, project: id => this.projects.get(id), isRoot: path => this.chatFolders.isChatFolderRoot(path) })),
     pickBlocks: (session: Session, turn: Turn, resumeThreadId: string | undefined, blocks: ContextBlocks) => this.sentContexts.pick(turn.id, turn.execution?.engine ?? '', resumeThreadId, session.engineThreads?.[this.turnSlot(turn)], blocks),
-    chatRefContext: (turn: Turn, session: Session) => this.chatRefContext(turn, session),
+    chatRefContext: (turn: Turn, session: Session) => this.chatRefContext(turn.chatRefs, session),
     sourceText: (turnId: string) => this.sourceBundles.get(turnId)?.text,
     commonRules: (engine: EngineId, folder: string, account?: string, memoryOff?: boolean) => this.rules.requestRules(engine, folder, this.refOf(account)?.home, account, memoryOff),
     memoryText: (turn: Turn, session: Session) => this.memoryContext.memoryTextFor(turn, session),
@@ -997,7 +997,7 @@ export class SessionService {
       markWorkerLimited: (engine, accountId, error) => this.markWorkerLimited(engine, accountId, error),
       handoffTarget: (session, item, reason, from, mode, ctx, update, note) => this.handoffTarget(session, item, reason, from, mode, ctx, update, note),
       settleDelivery: (session, id) => this.deliveryBatches.settle(session, id),
-      steerDeliveries: session => this.steerDeliveries(session), drain: session => this.drain(session),
+      drain: session => this.drain(session),
       chargeForWrite: (sessionId, turnId, human, what) => this.budget.chargeForWrite(sessionId, turnId, human, what),
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
     });
@@ -2696,7 +2696,7 @@ export class SessionService {
     if (item.status === 'unknown') void this.checkUnknownCommands();
     // Run main applies waiting for this command before starting the queue.
     if (deliver) this.mainApplies.settleAll();
-    if (deliver) { this.steerDeliveries(session); this.drain(session); }
+    if (deliver) this.drain(session);
     this.budget.delegationDone(sessionId, id);
   }
 
@@ -2855,7 +2855,7 @@ export class SessionService {
       }
       if (anyChange) this.changed();
       // After saving, append corrections only to active requests. Keep idle session queues held without starting requests.
-      for (const session of steerSessions) this.steerDeliveries(session);
+      for (const session of steerSessions) this.steerQueued(session);
       // Recheck only while unknown processes are alive or unchecked or late files remain within the watch window.
       if (pending && !this.unknownRecheck && !this.closing) {
         this.unknownRecheck = setTimeout(() => { this.unknownRecheck = undefined; void this.checkUnknownCommands(); }, UNKNOWN_RECHECK_MS);
@@ -2883,7 +2883,7 @@ export class SessionService {
   private enqueueCorrection(session: Session, item: Delegation): boolean {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
     if (item.status === 'interrupted') item.restartNotice = true;
-    const running = Boolean(this.steerTarget(session));
+    const running = this.steering(session);
     queueDelivery(session, [item.id], running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
     return running;
@@ -2946,11 +2946,27 @@ export class SessionService {
     this.changed();
     if (deliver && item.mode === 'check') this.mainApplies.settleAll();
     // On save errors the queue holds the result. Resume after retrying the save to deliver once.
-    if (deliver) { this.steerDeliveries(session); this.drain(session); }
+    if (deliver) this.drain(session);
     this.budget.delegationDone(sessionId, id);
   }
 
-  private steerDeliveries(live: Session): void { steerDeliveries(this.steerBatchDeps, live); }
+  /** The engine moved on after turning text down, so offer the returned items again. */
+  private retrySteers(session: Session): void {
+    const active = this.active.get(session.id), chain = active && this.steerChains.get(active);
+    if (!chain?.retry) return;
+    delete chain.retry;
+    this.drain(session);
+  }
+
+  private steerQueued(live: Session, only?: QueuedRequest): void { steerQueued(this.steerBatchDeps, live, only); }
+
+  /** The engine of a running request started taking input. Queue results waiting for a batch, then hand over everything queued so far. */
+  private steerOpened(live: Session): void {
+    const active = this.active.get(live.id), chain = active && this.steerChains.get(active);
+    if (chain) { chain.refused.clear(); delete chain.retry; }
+    const session = this.sessions.get(live.id);
+    if (session) { this.deliveryBatches.steerOpened(session); this.drain(session); }
+  }
 
   /**
    * apply_delegation only schedules work. Resolve ID prefixes among this session's write delegations and schedule each at most once.
@@ -4338,6 +4354,8 @@ export class SessionService {
         preparedContent: (target, preparedRequestId) => this.preparedSendContent(target, preparedRequestId),
       })) return this.snapshot(session.id);
     }
+    // Text for a running request goes to its engine. The engine, model or account picked for the next request does not matter yet.
+    if (request.kind === 'send' && this.active.has(session.id)) return await this.finishSend(session, request, sentFrom, topic?.topic, scheduled);
     const engineId = this.engineOf(session);
     if (!engineId) throw this.lockFault(session) ?? new Error();
     // After pending engine checks, reevaluate the entire request from scratch to avoid stale session state.
@@ -4380,14 +4398,17 @@ export class SessionService {
       sendRequest = { ...request, text: prepared.text, attachmentIds: prepared.attachmentIds,
         ...(prepared.draftRevision !== undefined ? { draftRevision: prepared.draftRevision } : {}) };
     }
-    const target = this.targetOf(session)!;
-    // Include a UI-readable code and wire text for installations and updates in progress.
-    if (!this.targetReady(target)) throw this.targetBlockedError(target);
-    const modelProblem = this.providerModelProblem(target, session.model);
-    if (modelProblem) throw new WireError(PROVIDER_MISSING_MODEL_PICK_WIRE, modelProblem);
+    const running = this.active.has(session.id);
+    if (!running) {
+      const target = this.targetOf(session)!;
+      // Include a UI-readable code and wire text for installations and updates in progress.
+      if (!this.targetReady(target)) throw this.targetBlockedError(target);
+      const modelProblem = this.providerModelProblem(target, session.model);
+      if (modelProblem) throw new WireError(PROVIDER_MISSING_MODEL_PICK_WIRE, modelProblem);
+    }
     const receiptRef = sendRequest.preparedRequestId
       ? { hostId: this.requireTrustedHost().hostId, requestId: sendRequest.preparedRequestId } : undefined;
-    if (this.active.has(session.id)) return this.browserCowork.waits.humanSent(session, sentFrom, this.acceptFollowUp(session, sendRequest, receiptRef, sentFrom, settingsTopic, scheduled));
+    if (running || this.preparing.has(session.id)) return this.browserCowork.waits.humanSent(session, sentFrom, this.acceptFollowUp(session, sendRequest, receiptRef, sentFrom, settingsTopic, scheduled));
     return this.browserCowork.waits.humanSent(session, sentFrom, await this.startTurn(session, { id: sendRequest.requestId, text: sendRequest.text, ...(settingsTopic ? { settingsTopic } : {}),
       attachments: selectedAttachments(session, sendRequest.attachmentIds, sendRequest.requestId, this.sharedAttachments), draftRevision: sendRequest.draftRevision, receiptRef,
       ...incomingRequestSource(session, sentFrom, sendRequest.text, sendRequest.requestTitle, scheduled),
@@ -4730,6 +4751,7 @@ export class SessionService {
       if (cancelledBeforeSend && receiptRefs.length) {
         try { for (const ref of receiptRefs) this.store.discardReceipts(ref.hostId, session.id, [ref.requestId]); this.changed(session.id); } catch { /* Any remaining receipt is rechecked under the same ID. */ }
       }
+      if (cancelledBeforeSend) { const why = stoppedHold(); this.holdQueue(session, why.text, false, undefined, why.i18n); } // Stopping holds text that arrived during preparation too.
       if (haltedBeforeSend) { this.budget.holdForHalt(session, budgetRef, spec); this.changed(); return this.snapshot(session.id); }
       throw error;
     } finally {
@@ -5197,10 +5219,10 @@ export class SessionService {
     if (!this.preparingSkipped.delete(sessionId)) return;
     setTimeout(() => {
       const session = this.sessions.get(sessionId);
-      if (!session || this.closing || this.active.has(sessionId)) return;
+      if (!session || this.closing) return;
       // If another preparation has begun, restore the flag for its donePreparing.
       if (this.preparing.has(sessionId)) { this.preparingSkipped.add(sessionId); return; }
-      if (this.mainApplies.ready(session).length) this.mainApplies.settle(session);
+      if (!this.active.has(sessionId) && this.mainApplies.ready(session).length) this.mainApplies.settle(session);
       else this.drain(session);
     }, 0);
   }
@@ -5898,61 +5920,48 @@ export class SessionService {
       const receipt = this.store.readReceipt(receiptRef.hostId, receiptRef.requestId);
       if (receipt && receipt.sessionId === session.id && receipt.state !== 'prepared') return this.snapshot(session.id);
     }
-    if (this.preparing.has(session.id)) throw stillPreparing();
     const attachments = selectedAttachments(session, request.attachmentIds, request.requestId, this.sharedAttachments);
-    const active = this.active.get(session.id)!;
-    const turn = session.turns.find(item => item.id === active.turnId);
-    const steerCapabilities = this.engines[turn?.execution?.engine ?? 'codex'].capabilities;
+    const turn = session.turns.find(item => item.id === this.active.get(session.id)?.turnId);
     const sender = this.budget.callerBudget(sentFrom, session);
     const parentSent = sentFrom?.via === 'ai' && sentFrom.sessionId === session.parent?.sessionId;
     const budgetRef = sender ?? (!parentSent && turn?.budget && !this.budget.turnHalted(turn) ? { ...turn.budget } : undefined);
-    // Queue settings topic chips with noSteer so the marker reaches its own turn.
-    const steerable = !settingsTopic && Boolean(active.steer) && steerCapabilities.steer
-      && !active.steerClosed && (!attachments.length || Boolean(steerCapabilities.steerAttachments))
-      && (request.text.trim().length > 0 || attachments.length > 0)
-      // Never insert text containing session references mid-run. Resolve only at request start.
-      && !hasChatRef(request.text)
-      && (turn?.status === 'running' || turn?.status === 'waiting-approval')
-      && !(session.queue ?? []).some(item => item.state === 'pending' && !(item.delivery && !item.text && !item.attachments?.length))
-      // Queue other origins except human input on originless turns and, on AI turns, same-device human input or the initiating session's first instruction in a new chain.
-      && steerableOrigin(turn, this.steerChains.get(active)?.claim, sentFrom, () => this.approvalFor(session, sentFrom), () => sender);
-    // Include pending delegation results before user text in the same request.
-    if (steerable) this.steerDeliveries(session);
     const now = new Date().toISOString();
+    const item: QueuedRequest = { ...incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled), id: request.requestId, text: request.text, createdAt: now, state: 'pending',
+      ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(budgetRef ? { budget: budgetRef } : {}),
+      ...(request.budgetSize ? { budgetSize: request.budgetSize } : {}), ...(settingsTopic ? { settingsTopic } : {}) };
+    // Hand over what arrived earlier first. Work that is still preparing takes the queue once its engine is ready.
+    this.steerQueued(session);
+    if (this.preparing.has(session.id)) this.preparingSkipped.add(session.id);
+    const target = this.preparing.has(session.id) ? undefined : this.steerTarget(session);
+    const steer = target && steerable(item, target.turn, this.steerFiles(target.turn)) ? target : undefined;
     // Raise same-session budgets before copying for admission. Save other budget owners separately after acceptance.
     const ownBudget = budgetRef?.sessionId === session.id;
     if (ownBudget) this.budget.raise(budgetRef, request.budgetSize, true);
-    const next = steerable ? this.store.copyForSave(session) : { ...session };
-    const source = incomingRequestSource(session, sentFrom, request.text, request.requestTitle, scheduled);
-    next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !attachments.some(item => item.id === file.id));
+    const next = steer ? this.store.copyForSave(session) : { ...session };
+    next.pendingAttachments = (next.pendingAttachments ?? []).filter(file => !attachments.some(entry => entry.id === file.id));
     next.updatedAt = now;
-    if (steerable) {
-      const nextTurn = next.turns.find(item => item.id === turn!.id)!;
-      nextTurn.steers = [...(nextTurn.steers ?? []), { ...source, id: request.requestId, text: request.text, createdAt: now, status: 'sending',
-        ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}) }];
-    } else {
-      next.queue = [...(next.queue ?? []), { ...source, id: request.requestId, text: request.text, createdAt: now, state: 'pending',
-        ...(attachments.length ? { attachments } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(budgetRef ? { budget: budgetRef } : {}),
-        ...(request.budgetSize ? { budgetSize: request.budgetSize } : {}), ...(settingsTopic ? { settingsTopic } : {}) }];
-    }
+    if (steer) {
+      const nextTurn = next.turns.find(entry => entry.id === steer.turn.id)!;
+      nextTurn.steers = [...(nextTurn.steers ?? []), steerOf(item, now)];
+    } else next.queue = [...(next.queue ?? []), item];
     const receipt: ReceiptAccept | undefined = receiptRef
-      ? { hostId: receiptRef.hostId, requestId: receiptRef.requestId, state: steerable ? 'accepted' : 'queued', executionId: steerable ? turn!.id : undefined }
+      ? { hostId: receiptRef.hostId, requestId: receiptRef.requestId, state: steer ? 'accepted' : 'queued', executionId: steer?.turn.id }
       : undefined;
     this.store.accept(next, request.draftRevision, request.text, receipt, this.queueTurn(next));
     // Mirror changes on the active object so final persistence cannot overwrite them.
     session.pendingAttachments = next.pendingAttachments;
     session.updatedAt = now;
-    if (steerable) turn!.steers = structuredClone(next.turns.find(item => item.id === turn!.id)!.steers);
+    if (steer) steer.turn.steers = structuredClone(next.turns.find(entry => entry.id === steer.turn.id)!.steers);
     else session.queue = next.queue;
     if (!ownBudget) this.budget.raise(budgetRef, request.budgetSize); // Save external budget owners after acceptance. Leave one unit or unspecified size unchanged.
     this.changed();
-    if (steerable) void this.deliverSteer(session, turn!, request.requestId, request.text, active, undefined, attachments, receiptRef ? [receiptRef] : undefined, sentFrom, budgetRef, sentFrom?.via === 'ai' ? true : undefined);
+    if (steer) this.deliverSteer(session, steer.turn, item.id, item.text, steer.active, undefined, item);
     return this.snapshot(session.id);
   }
 
   /**
    * Repeat a completed answer's request text and attachments under a new ID. Omit previously prefixed delegation results and handoff text.
-   * Preserve drafts and pending attachments. During runs append to the queue without inserting mid-run.
+   * Preserve drafts and pending attachments. During runs it takes the same path as other queued text.
    */
   private async repeatTurn(session: Session, request: RepeatTurnRequest, engineId: EngineId, sentFrom?: SentFrom): Promise<Snapshot> {
     const source = session.turns.find(turn => turn.id === request.turnId);
@@ -5976,8 +5985,7 @@ export class SessionService {
     const target = this.targetOf(session) ?? { engine: engineId };
     // Include a UI-readable code and wire text during installation or update.
     if (!this.targetReady(target)) throw this.targetBlockedError(target);
-    if (this.preparing.has(session.id)) throw new WireError(wire('wireRequests.service.preparingOtherAttach'), '다른 요청의 첨부를 확인하고 있어. 끝난 뒤 다시 눌러 줘.');
-    if (!this.active.has(session.id)) return this.startTurn(session, { id: request.requestId, text, attachments, ...(sentFrom ? { sentFrom } : {}) });
+    if (!this.active.has(session.id) && !this.preparing.has(session.id)) return this.startTurn(session, { id: request.requestId, text, attachments, ...(sentFrom ? { sentFrom } : {}) });
     const locked = this.lockFault(session);
     if (locked) throw locked;
     this.checkedProject(session.projectPath);
@@ -5991,6 +5999,7 @@ export class SessionService {
     session.queue = next.queue;
     session.updatedAt = now;
     this.changed();
+    this.drain(session);
     return this.snapshot(session.id);
   }
 
@@ -5998,10 +6007,18 @@ export class SessionService {
   private steerTarget(session: Session): { active: ActiveRun; turn: Turn } | undefined {
     const active = this.active.get(session.id);
     const turn = active && session.turns.find(item => item.id === active.turnId);
-    if (!active?.steer || active.steerClosed || !turn || (turn.status !== 'running' && turn.status !== 'waiting-approval')
+    if (!active?.steer || !turn || (turn.status !== 'running' && turn.status !== 'waiting-approval')
       || !this.engines[turn.execution?.engine ?? 'codex'].capabilities.steer) return undefined;
     return { active, turn };
   }
+
+  /** Whether a request is running on an engine that takes input mid-run, even if its channel is not open yet. */
+  private steering(session: Session): boolean {
+    const turn = session.turns.find(item => item.id === this.active.get(session.id)?.turnId);
+    return Boolean(turn && (turn.status === 'running' || turn.status === 'waiting-approval') && this.engines[turn.execution?.engine ?? 'codex'].capabilities.steer);
+  }
+
+  private steerFiles(turn: Turn): boolean { return Boolean(this.engines[turn.execution?.engine ?? 'codex'].capabilities.steerAttachments); }
 
   /** Insert one queued item into the current run regardless of position. */
   private queueSend(session: Session, request: QueueSendRequest, sentFrom?: SentFrom): Snapshot {
@@ -6013,50 +6030,28 @@ export class SessionService {
     // Send-now cannot wake waiting items. Match rejection text to the wait type via waitingSendRefusal, including child concurrency limits.
     if (item.state === 'waiting') throw waitingSendRefusal(item.waitingFor);
     const target = this.steerTarget(session);
-    if (!target || item.execution || this.preparing.has(session.id) || (!item.text.trim() && !item.attachments?.length)) {
+    if (!target || this.preparing.has(session.id) || (!item.text.trim() && !item.attachments?.length)) {
       throw new WireError(wire('wireRequests.service.queueSteerNotNow'), '지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.');
     }
-    if (item.attachments?.length && !this.engines[target.turn.execution?.engine ?? 'codex'].capabilities.steerAttachments) {
+    if (item.attachments?.length && !this.steerFiles(target.turn)) {
       throw new WireError(wire('wireRequests.service.queueSteerNoAttach'), '이 엔진은 돌고 있는 요청에 첨부를 받지 못해. 다음 차례로 기다릴게.');
     }
-    if (hasChatRef(item.text)) throw new WireError(wire('wireRequests.service.queueSteerChatRef'), '참조한 대화가 든 글은 지금 끼워 보낼 수 없어. 다음 차례로 기다릴게.');
-    // Never insert items whose sender differs from the active request's.
-    // For AI-origin sends compare using that AI origin. UI and remote sends preserve the item's origin.
-    const origin = sentFrom?.via === 'ai' ? sentFrom : item.sentFrom;
-    if (!steerableOrigin(target.turn, this.steerChains.get(target.active)?.claim, origin, () => this.approvalFor(session, origin), () => this.budget.callerBudget(origin, session))) throw new WireError(wire('wireRequests.service.queueSteerOriginDiffers'), '보낸 곳이 다른 글이라 지금 끼워 보낼 수 없어. 다음 차례로 기다릴게.');
-    const { active, turn } = target;
-    this.steerDeliveries(session);
-    const now = new Date().toISOString();
-    // Apply the selected budget size before removing the item. Raise local budgets before copying for store.save and save external owners separately.
-    const ownBudget = turn.budget?.sessionId === session.id;
-    this.budget.raise(turn.budget, item.budgetSize, ownBudget);
-    const next = this.store.copyForSave(session);
-    next.queue = (next.queue ?? []).filter(entry => entry.id !== item.id);
-    if (!next.queue.length) delete next.queue;
-    const nextTurn = next.turns.find(entry => entry.id === turn.id)!;
-    nextTurn.steers = [...(nextTurn.steers ?? []), { id: item.id, text: item.text, createdAt: now, status: 'sending', requestSource: item.requestSource,
-      ...(item.attachments?.length ? { attachments: item.attachments } : {}), ...(origin ? { sentFrom: structuredClone(origin) } : {}) }];
-    next.updatedAt = now;
-    this.store.save(next);
-    // Mirror changes on the active object so final persistence cannot overwrite them.
-    session.queue = structuredClone(next.queue);
-    if (!session.queue) delete session.queue;
-    session.updatedAt = now;
-    turn.steers = structuredClone(nextTurn.steers);
-    this.changed();
-    void this.deliverSteer(session, turn, item.id, item.text, active, undefined, item.attachments, this.receiptRefsForIds(session.id, [item.id]), origin, item.budget, item.aiWritten, item.startChoice);
+    // An AI pressing send-now becomes the sender. UI and remote sends preserve the item's origin.
+    const { heldReason: _text, heldReasonI18n: _i18n, heldFor: _for, ...rest } = item;
+    const picked: QueuedRequest = { ...rest, state: 'pending', ...(sentFrom?.via === 'ai' ? { sentFrom: structuredClone(sentFrom) } : {}) };
+    if (!steerable(picked, target.turn, true)) throw new WireError(wire('wireRequests.service.queueSteerNotNow'), '지금 실행에 넣을 수 없어. 다음 차례로 기다릴게.');
+    this.steerQueued(session, picked);
     return this.snapshot(session.id);
   }
 
   /** Record insertion outcomes. Return rejections to the front of the next queue and mark unanswered deliveries unknown. */
-  private deliverSteer(session: Session, turn: Turn, id: string, text: string, active: ActiveRun, delivery?: string[],
-    attachments?: Attachment[], receiptRefs?: Array<{ hostId: string; requestId: string }>, sentFrom?: SentFrom, budget?: BudgetRef, aiWritten?: true, startChoice?: SteerStep['startChoice']): void {
-    // Serialize follow-up writes per request using one stage list and one worker. Call order determines engine write order so delegation results always precede user text.
+  private deliverSteer(session: Session, turn: Turn, id: string, text: string, active: ActiveRun, delivery?: string[], item?: QueuedRequest): void {
+    // Serialize follow-up writes per request using one stage list and one worker. Call order determines engine write order.
     // Bind the list to ActiveRun. At request end releaseSteers returns stages whose writes have yet to start to the queue.
     let chain = this.steerChains.get(active);
-    if (!chain) { chain = { steps: [], working: false, seq: 0, restored: new Map(), started: new Map() }; this.steerChains.set(active, chain); }
-    enqueueSteer(chain, { session, turn, id, text, delivery, ...(attachments?.length ? { attachments, receiptRefs } : {}), ...(sentFrom ? { sentFrom: structuredClone(sentFrom) } : {}), ...(budget ? { budget: { ...budget } } : {}), ...(aiWritten ? { aiWritten } : {}), ...(startChoice ? { startChoice } : {}), seq: chain.seq++ });
-    claimOrigin(chain, turn, sentFrom);
+    if (!chain) { chain = newSteerChain(); this.steerChains.set(active, chain); }
+    enqueueSteer(chain, { session, turn, id, text, ...(delivery ? { delivery } : {}), ...(item ? { item } : {}), seq: chain.seq++ });
+    claimOrigin(chain, turn, item?.sentFrom);
     void this.workSteers(active, chain);
   }
 
@@ -6071,24 +6066,23 @@ export class SessionService {
   }
 
   private async writeSteer(step: SteerStep, active: ActiveRun, chain: SteerChain): Promise<void> {
-    const { session: origin, turn: originTurn, id, text, delivery, attachments, receiptRefs, startChoice } = step;
+    const { session: origin, turn: originTurn, id, text, delivery, item } = step;
+    const attachments = item?.attachments;
     let outcome: SteerOutcome | undefined;
     let started: string | undefined;
-    // If earlier rejection closed the channel, follow the rejection path without writing to the engine.
-    if (active.steerClosed) outcome = { kind: 'rejected', reason: '앞 추가 지시가 거절돼 통로가 닫혔어.' };
-    else {
-      if (attachments?.length) {
-        // Perform startTurn attachment and receipt checks before writing. On any failure skip writing, close the channel as for engine rejection, and requeue.
-        try {
-          for (const file of attachments) await this.filesFor(origin.id).resolve(attachmentRoot(this.fileTargetDeps, origin.id), origin.id, file);
-          for (const ref of receiptRefs ?? []) await this.verifyPreparedReceiptAtDispatch(origin, ref, { id, text, attachments, startChoice });
-        } catch (error) {
-          outcome = { kind: 'rejected', reason: message(error) };
-          this.reportError(`첨부를 확인하지 못해 추가 지시를 대기로 되돌렸어. ${message(error)}`);
-        }
+    if (attachments?.length) {
+      // Perform startTurn attachment and receipt checks before writing. On any failure skip writing and requeue this item only.
+      try {
+        for (const file of attachments) await this.filesFor(origin.id).resolve(attachmentRoot(this.fileTargetDeps, origin.id), origin.id, file);
+        for (const ref of this.receiptRefsForIds(origin.id, [id])) await this.verifyPreparedReceiptAtDispatch(origin, ref, { id, text, attachments, startChoice: item!.startChoice });
+      } catch (error) {
+        outcome = { kind: 'rejected', reason: message(error), sent: false };
+        this.reportError(`첨부를 확인하지 못해 추가 지시를 대기로 되돌렸어. ${message(error)}`);
       }
-      if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text, ...(attachments?.length ? { attachments: await sheetAttachments(attachments) } : {}) }); } catch { outcome = undefined; }
     }
+    const refs = item && !outcome ? this.chatRefRecords(origin, originTurn, text) : [];
+    const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.chatRefContext(refs, origin)) : text;
+    if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments) } : {}) }); } catch { outcome = undefined; }
     // Use only the current session object at response time because it may have changed after completion.
     const session = this.sessions.get(origin.id);
     const turn = session?.turns.find(item => item.id === originTurn.id);
@@ -6097,13 +6091,16 @@ export class SessionService {
     const steer = turn.steers?.find(item => item.id === id);
     if (!steer) return;
     // Only engine-accepted human text supplies an originless turn's origin. Save just the origin if already delivered. Leave unset on rejection or silence.
-    const adopt = outcome?.kind === 'accepted' && this.active.get(session.id) === active && turn.id === active.turnId && adoptableOrigin(turn, chain.claim, step.sentFrom);
+    const adopt = outcome?.kind === 'accepted' && this.active.get(session.id) === active && turn.id === active.turnId && adoptableOrigin(turn, chain.claim, item?.sentFrom);
     const sending = steer.status === 'sending';
     if (!sending && !adopt) return;
-    if (outcome?.kind === 'rejected') active.steerClosed = true;
+    if (sending && outcome?.kind === 'accepted') {
+      if (item?.settingsTopic) turn.settingsTopic = item.settingsTopic;
+      noteChatRefs(turn, refs);
+    }
     const next = this.store.copyForSave(session);
     const nextTurn = next.turns.find(item => item.id === turn.id)!;
-    if (adopt) nextTurn.sentFrom = structuredClone(step.sentFrom!);
+    if (adopt) nextTurn.sentFrom = structuredClone(item!.sentFrom!);
     // Preserve delivered state if the event arrived first. Include only the origin change in the same save below.
     if (sending && outcome?.kind === 'accepted') {
       const accepted = nextTurn.steers!.find(item => item.id === id)!;
@@ -6111,17 +6108,19 @@ export class SessionService {
       // Cancel pending restart if user text was accepted after invocation.
       cancelAskForSteer(nextTurn, accepted);
       // Clear parent notification suppression on accepted human follow-ups. Keep it for delegation and child result delivery stages.
-      if (!delivery && clearsOnSteer(session, step.sentFrom)) delete nextTurn.noParentReport;
+      if (!delivery && clearsOnSteer(session, item?.sentFrom)) delete nextTurn.noParentReport;
     } else if (sending && outcome?.kind === 'rejected') {
       nextTurn.steers = nextTurn.steers!.filter(item => item.id !== id);
       if (!nextTurn.steers.length) delete nextTurn.steers;
-      restoreSteer(next, chain, step, steer.createdAt);
+      // A refusal by the engine itself may pass, so try again at its next event. The connection refuses only what this run can never take.
+      const back = restoreSteer(next, chain, step, steer.createdAt);
+      if (outcome.sent === false) chain.refused.add(back); else chain.retry = true;
       releaseClaim(chain, step);
     } else if (sending) nextTurn.steers!.find(item => item.id === id)!.status = 'unknown';
     // For delegation writes record explicit rejection as refused and silence or exceptions as unknown. Skip unsent connector refusals (sent false). The steered event records accepted.
     if (sending && started && delivery && outcome?.kind !== 'accepted' && !(outcome?.kind === 'rejected' && outcome.sent === false)) recordSteerAttempts([next, session], delivery, turn.id, started, outcome ? 'refused' : 'unknown', this.applyOnlyDelivery);
     // Engine acceptance of human text stands even if saving fails. Update the active turn first so final save or retry includes it.
-    if (adopt) turn.sentFrom = structuredClone(step.sentFrom!);
+    if (adopt) turn.sentFrom = structuredClone(item!.sentFrom!);
     try { this.store.save(next); }
     catch (error) {
       this.storage.set(error);
@@ -6202,14 +6201,16 @@ export class SessionService {
   }
 
   /**
-   * When idle with queued work, combine non-held items into one request.
+   * During a request, hand queued items to its engine. When idle, combine non-held items into one request.
    * Join text with blank lines up to 50,000 characters and 16 attachments. Hold the queue if execution is unavailable.
    */
   private drain(live: Session, userFirst = false): void {
     const session = this.sessions.get(live.id);
     // Pause automatic sends during maintenance without changing the queue. cancelMaintenance wakes it on release.
-    if (!session || this.closing || this.maintenance || this.ending.has(session.id) || this.active.has(session.id)) return;
+    if (!session || this.closing || this.ending.has(session.id)) return;
     if (this.preparing.has(session.id)) { this.preparingSkipped.add(session.id); return; }
+    if (this.active.has(session.id)) { this.steerQueued(session); return; }
+    if (this.maintenance) return;
     if (this.restarting.has(session.id) || this.mainApplies.applying.has(session.id)) return;
     // Start nothing in sessions with scheduled continuation. Preserve queued items.
     if (session.recovery || this.planning.has(session.id)) return;
@@ -6926,7 +6927,7 @@ export class SessionService {
       this.changed(session.id);
     };
     try {
-      const built = await this.buildSourceBundle(session, turn, prior, requestFiles, reattached, projectOn, controller, (this.chatRefContext(turn, session)?.length ?? 0) + 2);
+      const built = await this.buildSourceBundle(session, turn, prior, requestFiles, reattached, projectOn, controller, (this.chatRefContext(turn.chatRefs, session)?.length ?? 0) + 2);
       if (!built) { finishLine('declined', '중지해서 자료 준비를 멈췄어.', wire('wireDocs.summary.stopped')); return; }
       if (built.empty) {
         // No usable sources. Omit the progress entry.
@@ -6958,9 +6959,18 @@ export class SessionService {
    */
   private prepareChatRefs(session: Session, turn: Turn): void {
     if (turn.chatRefs) return;
+    const records = this.chatRefRecords(session, turn, turn.prompt);
+    if (!records.length) return;
+    turn.chatRefs = records.slice(0, 10);
+    noteChatRefs(turn, records);
+    this.changed(session.id);
+  }
+
+  /** Excerpts of the sessions referenced in a turn's prompt or in text added to it mid-run. */
+  private chatRefRecords(session: Session, turn: Turn, text: string): ChatRefRecord[] {
     const targets: { title: string; id: string }[] = [];
-    for (const ref of parseChatRefs(turn.prompt)) if (!targets.some(item => item.id === ref.id)) targets.push(ref);
-    if (!targets.length) return;
+    for (const ref of parseChatRefs(text)) if (!targets.some(item => item.id === ref.id)) targets.push(ref);
+    if (!targets.length) return [];
     const T = engineText(ENGINE_TEXT.chatRefContext, this.languages.engineLanguageOf(session));
     const readAt = new Date().toISOString();
     const index = session.turns.findIndex(item => item.id === turn.id);
@@ -6969,7 +6979,6 @@ export class SessionService {
     let room = Math.min(CHAT_REF_BUDGET, sourceBudget(session, this.turnSlot(turn), prior).chars) - CHAT_REF_INTRO(T).length;
     const records: ChatRefRecord[] = [];
     let loadedCount = 0;
-    let trimmedAny = false;
     targets.forEach((target, at) => {
       const base = { id: target.id, title: target.title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), readAt };
       if (at >= CHAT_REF_LIMIT) { records.push({ ...base, missing: 'over-limit' }); return; }
@@ -6991,26 +7000,9 @@ export class SessionService {
       }
       room -= excerpt.length + 2;
       loadedCount += 1;
-      trimmedAny ||= trimmed;
       records.push({ ...base, title, excerpt, chars: excerpt.length, ...(trimmed ? { trimmed: true as const } : {}) });
     });
-    turn.chatRefs = records.slice(0, 10);
-    // Log a progress notice and continue the request.
-    const list = turn.activity ??= [];
-    const notice = (title: string, detail?: string, titleI18n?: WireText) => {
-      const line: Activity = { id: `chatref:${randomUUID().slice(0, 8)}`, kind: 'notice', status: 'completed', title, ...(titleI18n ? { titleI18n } : {}), ...(detail ? { detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, '') } : {}), startedAt: readAt, completedAt: readAt };
-      if (list.length < ACTIVITY_LIMIT) list.push(line); else turn.activityDropped = (turn.activityDropped ?? 0) + 1;
-    };
-    const loaded = records.filter(ref => !ref.missing);
-    if (loaded.length) notice(`참조한 대화 ${loaded.length}개를 실었습니다`, loaded.map(ref => ref.title).join('\n'), wire('wireWork.chatRef.loaded', { n: loaded.length }));
-    if (trimmedAny) notice('참조한 대화 일부만 실었습니다', undefined, wire('wireWork.chatRef.partial'));
-    for (const ref of records) {
-      if (ref.missing === 'over-limit') notice(`참조는 한 요청에 ${CHAT_REF_LIMIT}개까지 싣습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.overLimit', { limit: CHAT_REF_LIMIT, title: ref.title }));
-      else if (ref.missing === 'self') notice('이 대화 자신은 참조로 싣지 않았습니다', undefined, wire('wireWork.chatRef.self'));
-      else if (ref.missing === 'no-room') notice(`Context 여유가 없어 참조한 대화를 싣지 못했습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.noRoom', { title: ref.title }));
-      else if (ref.missing) notice(`참조한 대화를 찾지 못했습니다: ${ref.title}`, undefined, wire('wireWork.chatRef.notFound', { title: ref.title }));
-    }
-    this.changed(session.id);
+    return records;
   }
 
   /** Session excerpt up to 4,000 characters including title, engine, model, project, last activity, latest compaction summary, three recent requests, and last answer. */
@@ -7029,9 +7021,9 @@ export class SessionService {
     return text.length > CHAT_REF_EACH ? `${text.slice(0, CHAT_REF_EACH - T.cut.length - 1).replace(/[\uD800-\uDBFF]$/, '')}\n${T.cut}` : text;
   }
 
-  /** Build engine context excerpts from turn.chatRefs each time to preserve identical text on resend after conversation loss. */
-  private chatRefContext(turn: Turn, session: Session): string | undefined {
-    const excerpts = (turn.chatRefs ?? []).filter(ref => !ref.missing && ref.excerpt).map(ref => ref.excerpt!);
+  /** Build engine context excerpts from the stored records each time to preserve identical text on resend after conversation loss. */
+  private chatRefContext(refs: ChatRefRecord[] | undefined, session: Session): string | undefined {
+    const excerpts = (refs ?? []).filter(ref => !ref.missing && ref.excerpt).map(ref => ref.excerpt!);
     return excerpts.length ? [CHAT_REF_INTRO(engineText(ENGINE_TEXT.chatRefContext, this.languages.engineLanguageOf(session))), ...excerpts].join('\n\n') : undefined;
   }
 
@@ -9265,7 +9257,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       writableFilesFor: sessionId => this.writableFilesFor(sessionId),
       resolveAttachment: (sessionId, file) => this.filesFor(sessionId).resolve(attachmentRoot(this.fileTargetDeps, sessionId), sessionId, file),
       changed: sessionId => this.changed(sessionId),
-      steerDeliveries: session => this.steerDeliveries(session),
+      steerOpened: session => this.steerOpened(session),
       markDispatched: (session, turn, controller) => this.markDispatched(session, turn, controller),
       onEngineEvent: (session, turn, event) => this.onEngineEvent(session, turn, event),
       requestApproval: (session, turn, request) => this.approvalRoute.requestApproval(session, turn, request, true),
@@ -9785,6 +9777,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     this.stalledCommands.note(session.id, turn.id, rawEvent);
     // Redact provider account keys from recorded engine errors, progress text, and activity logs.
     const event = redactProviderKeysDeep(rawEvent);
+    if (event.kind === 'activity' || event.kind === 'compacted') this.retrySteers(session);
     if (event.kind === 'thread') {
       if (bindEngineThread(session, turn, this.turnSlot(turn), event.threadId)) this.saveRunTurn(session, turn, true);
     } else if (event.kind === 'browser-tools') {
@@ -9831,7 +9824,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
         const corrected = steer.delivery ? acceptSteeredDelivery(this.steeredDeps, session, turn, { id: steer.id, delivery: steer.delivery }) : false;
         this.saveRunTurn(session, turn, Boolean(steer.delivery));
         if (steer.delivery) this.changed();
-        if (corrected) this.steerDeliveries(session);
+        if (corrected) this.steerQueued(session);
       }
     } else if (event.kind === 'steer-cancelled') {
       if (markSteerCancelled(turn, event.id)) this.saveRunTurn(session, turn);

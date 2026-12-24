@@ -367,7 +367,7 @@ export class BudgetWiring {
     this.segments.begin(session.id, turn.id, () => sendSegmentNotice(steer, session.id, turn.id, target => this.host.engineLanguageOf(target)));
   }
 
-  /** At the segment limit, defer delegation and child results to the next turn instead of injecting follow-ups. */
+  /** Whether this turn reached its segment limit. The next queue start then puts user text before results. */
   segmentEnded(turn: Turn): boolean {
     return this.segments.over(turn.id);
   }

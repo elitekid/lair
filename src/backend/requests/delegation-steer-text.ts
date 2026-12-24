@@ -1,5 +1,5 @@
 // delegation-steer-text reconstructs the delegation result sent in one steer message.
-// The backend owns report lines and recipient rules. Reuse composeDelivery in the same language as steerDeliveries.
+// The backend owns report lines and recipient rules. Reuse composeDelivery in the same language as steerQueued.
 // Inject only two functions. inputs/delegation.ts validates input first.
 import type { Session } from '../../shared/contracts';
 import type { AppRequestHandlers } from './types';

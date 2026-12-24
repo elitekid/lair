@@ -6,7 +6,6 @@ import type { Session, Turn } from '../shared/contracts';
 import { engineText, type EngineTextEntry, type InstructionLanguage } from '../shared/engine-text';
 import { DEFAULT_BUDGET } from '../shared/request-budget';
 import { waitingReason, type AutoContinueDeps } from './auto-continue';
-import { CLAUDE_SENT_LIMIT } from './delegation/delivery-batch';
 import { originApprovalOf } from './recovery-turn';
 import type { TurnStartSpec } from './turn-start-types';
 
@@ -151,8 +150,6 @@ export function sendSegmentNotice<Active>(deps: SegmentNoticeDeps<Active>, sessi
     if (!session || deps.closing()) return;
     const target = deps.steerTarget(session);
     if (!target || target.turn.id !== turnId) return;
-    // Claude limits input count including the original request. Send only if this unrecorded notice also fits, counting as in delivery-batch.ts steerDeliveries.
-    if ((target.turn.execution?.engine ?? 'codex') === 'claude' && (target.turn.steers?.length ?? 0) + 2 > CLAUDE_SENT_LIMIT) return;
     const language = engineLanguageOf(session);
     deps.deliverSteer(session, target.turn, randomUUID(), engineText(SEGMENT_TEXT.notice, language)(limitLabel(language)), target.active);
   } catch { /* Optional notice. The next delegate rejection conveys the same message if sending fails. */ }

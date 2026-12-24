@@ -32,7 +32,7 @@ export interface MainAppliesDeps {
   delegationChange(request: Extract<AppRequest, { kind: 'delegation-change' }>): Promise<DelegationChangeResult>;
   textLanguageOf(session: Session | undefined): InstructionLanguage;
   settleBatch(session: Session, id: string): void;
-  steerDeliveries(session: Session): void;
+  steerQueued(session: Session): void;
   saveSessionQuietly(session: Session): void;
   drain(session: Session): void;
   changed(): void;
@@ -183,7 +183,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
     // Check batching for undelivered candidate results. Otherwise queue only the apply result immediately.
     if (wasDelivered) queueDelivery(session, [id], 'pending'); else deps.settleBatch(session, id);
     // Attach results immediately if the active request's engine supports follow-ups.
-    deps.steerDeliveries(session);
+    deps.steerQueued(session);
     deps.saveSessionQuietly(session);
     deps.changed();
   }

@@ -176,7 +176,6 @@ export interface WriteRunDeps {
   handoffTarget: (session: Session, item: Delegation, reason: keyof typeof HANDOFF_REASONS, from: { engine: EngineId; model: string; account?: { id: string; name: string } },
     mode: WorkerModeId, ctx: DelegationHandoff, update: boolean, note?: string) => { engine: EngineId; model: string; effort?: string; speed?: string; account?: { id: string; name: string }; ref?: AccountRef } | undefined;
   settleDelivery: (session: Session, id: string) => void;
-  steerDeliveries: (session: Session) => void;
   drain: (session: Session) => void;
   /** Identify scheduled requests via fromScheduleRun in schedule-credit-stop.ts to prevent automatic post-quota credit use. */
   fromSchedule: (sessionId: string, turnId: string) => boolean;
@@ -720,7 +719,7 @@ export class WriteRunner {
     else this.deps.settleDelivery(session, id); // delivery-batch.ts queues one entry after all delegations for this request finish.
     this.deps.saveSessionQuietly(session, id);
     this.deps.changed();
-    if (!recovered) { this.deps.steerDeliveries(session); this.deps.drain(session); }
+    if (!recovered) this.deps.drain(session);
     this.deps.delegationDone(sessionId, id);
   }
 }

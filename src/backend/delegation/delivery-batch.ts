@@ -1,22 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import type { Delegation, Session, Turn } from '../../shared/contracts';
+import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
-import { delegationBudgetRef, sameBudgetRef } from '../budget-ref';
 import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, undelivered, type DeliveryDeps } from '../delivery-queue';
+import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
 import { RUNNING, message } from '../requests/common';
-import { attemptExtra, deliveryPending, markDelivered, recordDeliveryAttempt } from '../run-record';
+import { attemptExtra, deliveryPending, markChildDelivered, markDelivered, recordDeliveryAttempt } from '../run-record';
 import { queueHoldAfter } from '../run-end';
-import { releaseClaim, restoreSteer, type SteerChain } from '../steer-steps';
+import { releaseClaim, restoreSteer, steerOf, type SteerChain } from '../steer-steps';
 import { copySession } from '../turn-detail';
 
-/** Check adapter limits before sending because rejection closes the channel (claude-cli.ts MAX_SENT_MESSAGES and codex-app-server.ts MAX_LINE / 2). */
-export const CLAUDE_SENT_LIMIT = 32;
-const CODEX_STEER_BYTES = 2 * 1024 * 1024;
-
-/** Service dependencies for steering with batched delegation results. Active identifies a running request. */
+/** Service dependencies for steering queued items. Active identifies a running request. */
 export interface SteerBatchDeps<Active extends { controller: AbortController; canReadMore?: boolean }> {
   session: (id: string) => Session | undefined;
   closing: () => boolean;
@@ -24,64 +19,81 @@ export interface SteerBatchDeps<Active extends { controller: AbortController; ca
   storageError: () => string;
   preparing: (id: string) => boolean;
   steerTarget: (session: Session) => { active: Active; turn: Turn } | undefined;
+  /** Whether the engine running this turn takes attachments mid-run. */
+  steerFiles: (turn: Turn) => boolean;
+  /** Queue items this run's channel can never take. */
+  refused: (active: Active) => ReadonlySet<string> | undefined;
   delivery: DeliveryDeps;
+  /** Raise the turn's budget to the size the user picked for the item. */
+  raise: (turn: Turn, item: QueuedRequest, session: Session) => void;
   save: (session: Session) => void;
   reportError: (message: string) => void;
   changed: () => void;
-  deliverSteer: (session: Session, turn: Turn, id: string, text: string, active: Active, delivery?: string[]) => void;
-  /** Leave results queued if the active budget is paused or this turn reached one batch (turn-segment.ts). User steering bypasses this check. */
-  budgetHalted?: (turn: Turn) => boolean;
+  deliverSteer: (session: Session, turn: Turn, id: string, text: string, active: Active, delivery?: string[], item?: QueuedRequest) => void;
+}
+
+/** Whether the running engine can take this item now. Held, waiting and AI follow-up items keep waiting, as do schedule runs with another engine, model or account. */
+export function steerable(item: QueuedRequest, turn: Turn, files: boolean): boolean {
+  if (item.state !== 'pending' || item.continuation) return false;
+  const run = turn.execution, pick = item.execution;
+  if (pick && (pick.engine !== run?.engine || pick.model !== run.model || pick.account !== run.account?.id)) return false;
+  return item.attachments?.length ? files : Boolean(item.text.trim() || item.delivery?.length);
 }
 
 /**
- * Send queued delegation results as one steering message. Keep them queued when steering is unsupported or over limit.
- * Append new batches immediately to the deliverSteer write chain even during delivery. Write to the engine only after persisting the move from queue to steering history.
+ * Hand queued items to the running engine in arrival order. Items it cannot take stay queued without stopping later ones. Adjacent results share one message,
+ * split only at the delivery size limit. Write to the engine only after persisting the move from queue to steering history. only restricts the call to one item.
  */
-export function steerDeliveries<Active extends { controller: AbortController; canReadMore?: boolean }>(deps: SteerBatchDeps<Active>, live: Session): void {
+export function steerQueued<Active extends { controller: AbortController; canReadMore?: boolean }>(deps: SteerBatchDeps<Active>, live: Session, only?: QueuedRequest): void {
   const session = deps.session(live.id);
-  if (!session || deps.closing() || deps.storageError() || deps.preparing(session.id)) return;
+  if (!session?.queue?.length || deps.closing() || deps.storageError() || deps.preparing(session.id)) return;
   const target = deps.steerTarget(session);
   if (!target || target.active.controller.signal.aborted) return;
   const { active, turn } = target;
-  if (deps.budgetHalted?.(turn)) return;
-  // Reserve entries containing child results for the next request.
-  // Keep late results from expired or replaced budgets queued when their budget differs from the active one.
-  const sameBudget = (ids: string[]): boolean => ids.every(id => {
-    const found = session.delegations?.find(entry => entry.id === id);
-    return !found || sameBudgetRef(delegationBudgetRef(session, found), turn.budget);
-  });
-  const items = (session.queue ?? []).filter(item => item.state === 'pending' && item.delivery && !item.text && !item.attachments?.length && !item.delivery.some(id => childResultOf(session, id)) && sameBudget(item.delivery));
+  const files = deps.steerFiles(turn);
+  const refused = deps.refused(active);
+  const items = only ? [only] : session.queue.filter(item => !refused?.has(item.id) && steerable(item, turn, files));
   if (!items.length) return;
-  // Check Claude's 32-message limit including the original request before adapter rejection can close the channel (MAX_SENT_MESSAGES).
-  const engine = turn.execution?.engine ?? 'codex';
-  if (engine === 'claude' && (turn.steers?.length ?? 0) + 1 >= CLAUDE_SENT_LIMIT) return;
   // Use tools captured at request start to decide truncation. Without tools, include full results.
   const cutLong = active.canReadMore === true;
-  const composed = composeDelivery(deps.delivery, session, items.flatMap(item => item.delivery!), { cutLong });
-  if (!composed.included.length) return;
-  const text = composed.steerText;
-  if (engine === 'codex' && Buffer.byteLength(text) > CODEX_STEER_BYTES) return;
-  const included = new Set(composed.included);
-  const id = randomUUID();
   const now = new Date().toISOString();
-  const itemIds = new Set(items.map(item => item.id));
+  const steps: Array<{ steer: Steer; text: string; item?: QueuedRequest }> = [];
+  const included = new Set<string>();
+  let results: string[] = [];
+  const flush = (): void => {
+    for (let ids = results; ids.length;) {
+      const composed = composeDelivery(deps.delivery, session, ids, { cutLong });
+      if (!composed.included.length) break;
+      for (const id of composed.included) included.add(id);
+      steps.push({ steer: { id: randomUUID(), text: '', createdAt: now, status: 'sending', delivery: composed.included, deliveryCut: cutLong, requestSource: { result: composed.sources } }, text: composed.steerText });
+      ids = composed.deferred;
+    }
+    results = [];
+  };
+  for (const item of items) {
+    if (item.delivery) results.push(...item.delivery);
+    if (!item.text && !item.attachments?.length) continue;
+    flush();
+    const { delivery: _results, ...own } = item;
+    steps.push({ steer: steerOf(own, now), text: item.text, item: own });
+  }
+  flush();
+  const taken = new Set(items.map(item => item.id));
+  for (const item of items) deps.raise(turn, item, session);
   // Copy only the queue and target request's steering list. Share other references because persistence leaves inputs unchanged.
-  const queue = (session.queue ?? []).flatMap(item => {
-    if (!itemIds.has(item.id)) return [item];
-    const rest = item.delivery!.filter(delegationId => !included.has(delegationId) && undelivered(session, delegationId));
-    return rest.length ? [{ ...item, delivery: rest }] : [];
-  });
-  const steers: NonNullable<Turn['steers']> = [...(turn.steers ?? []), { id, text: '', createdAt: now, status: 'sending', delivery: composed.included, deliveryCut: cutLong, requestSource: { result: composed.sources } }];
+  // Results no longer awaiting delivery leave the queue with the item.
+  const queue = session.queue.filter(item => !taken.has(item.id));
+  const steers = [...(turn.steers ?? []), ...steps.map(step => step.steer)];
   const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
   if (queue.length) next.queue = queue; else delete next.queue;
   try { deps.save(next); }
-  catch (error) { deps.reportError(`위임 결과를 이 요청에 넣는 기록을 저장하지 못해 보내지 않았어. ${message(error)}`); return; }
+  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았어. ${message(error)}`); return; }
   // Assign the same saved arrays to the active objects so completion writes preserve these changes.
   if (queue.length) session.queue = queue; else delete session.queue;
   session.updatedAt = now;
-  turn.steers = steers;
+  if (steers.length) turn.steers = steers;
   deps.changed();
-  void deps.deliverSteer(session, turn, id, text, active, composed.included);
+  for (const step of steps) deps.deliverSteer(session, turn, step.steer.id, step.text, active, step.steer.delivery, step.item);
 }
 
 /**
@@ -108,13 +120,14 @@ export interface SteeredDeps {
 }
 
 /**
- * On steered, record accepted attempts for every delegation, including duplicates for visibility.
+ * On steered, mark child results delivered and record accepted attempts for every delegation, including duplicates for visibility.
  * Mark only undelivered delegations as delivered to this request and remove matching held entries. If an unknown outcome recovered during initial delivery
  * and only a correction marker exists, schedule one correction upon confirmation. Return true if queued for steering.
  */
 export function acceptSteeredDelivery(deps: SteeredDeps, session: Session, turn: Turn, steer: { id: string; delivery: string[] }): boolean {
   const at = deps.startedAt(session.id, steer.id) ?? new Date().toISOString();
   const corrections: Delegation[] = [];
+  for (const id of steer.delivery) { const child = childResultOf(session, id); if (child) markChildDelivered(child, turn.id, at); }
   for (const item of session.delegations ?? []) {
     if (!steer.delivery.includes(item.id)) continue;
     const extra = attemptExtra(item, deps.applyOnly);
@@ -207,8 +220,10 @@ export interface BatchDeps {
   closing: () => boolean;
   save: (session: Session) => void;
   changed: () => void;
-  steer: (session: Session) => void;
+  /** Hand queued items to the running engine, or start a request when idle. */
   drain: (session: Session) => void;
+  /** Whether a request is running on an engine that takes input mid-run. */
+  steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
   budgetHold?: (session: Session, item: Delegation) => { text: string; i18n: WireText } | undefined;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
@@ -224,6 +239,7 @@ function waitingOf(session: Session, turnId?: string): Delegation[] {
 
 /**
  * Group results by originating main request (turnId) into one queue entry.
+ * While a request runs on an engine that takes input mid-run, results queue at once for steering. The batching below applies otherwise.
  * Registration closes when the request leaves RUNNING or the ID denotes direct delegation. A closed batch is ready when no sibling is running.
  * For closed, unready batches with marked results, own one deadline timer per conversation and turnId. The service only requests cancellation.
  */
@@ -240,8 +256,16 @@ export class DeliveryBatches {
     this.queueReady(session, item.turnId);
   }
 
+  /** The channel of a running request opened. Queue results still waiting for their batch so they go in with it. */
+  steerOpened(session: Session): void {
+    const turnIds = new Set(waitingOf(session).map(item => item.turnId));
+    for (const turnId of turnIds) this.queueReady(session, turnId);
+    if (turnIds.size) this.afterQueued(session, 'pending', false);
+  }
+
   /** Before afterRunRest, on failure, unknown outcome or stop, clear batch timers and queue marked results as pending for afterRunRest to hold. */
   runEnded(session: Session, turn: Turn): void {
+    this.holdLeftOver(session);
     let queued: QueuedState | undefined;
     if (turn.status !== 'completed') {
       this.releaseSession(session.id);
@@ -249,6 +273,18 @@ export class DeliveryBatches {
       if (items.length) queued = this.queue(session, items, 'pending');
     } else queued = this.queueReady(session, turn.id);
     if (queued) this.afterQueued(session, queued, false);
+  }
+
+  /** Results queued for the finished request but not taken by it follow the idle rule again: hold those of a paused or ended budget. */
+  private holdLeftOver(session: Session): void {
+    for (const item of session.queue ?? []) {
+      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
+      const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry)).find(Boolean);
+      if (!hold) continue;
+      item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
+      this.announceHeld(session, item.id);
+      this.afterQueued(session, 'held', false);
+    }
   }
 
   /** After startup recovery, group marked results into one held entry and clear markers without restoring timers. Return true if added. */
@@ -280,6 +316,7 @@ export class DeliveryBatches {
     const key = `${session.id}:${turnId}`;
     const marked = waitingOf(session, turnId);
     if (!marked.length) { this.release(key); return undefined; }
+    if (this.deps.steering(session)) { this.release(key); return this.queue(session, marked, 'rule'); }
     const turn = session.turns.find(entry => entry.id === turnId);
     // On failed or timeout, immediately queue all finished marked results even while siblings or the main request are running.
     // The calling finish function uses normal steering. stopped does not trigger early delivery.
@@ -300,8 +337,8 @@ export class DeliveryBatches {
     const last = session.turns.at(-1);
     const ended = how !== 'pending' && last && !RUNNING.has(last.status) && last.status !== 'completed' ? last : undefined;
     const waiting = ended?.status === 'failed' && session.recovery?.turnId === ended.id;
-    // A paused request budget overrides pending with held to prevent wakeup.
-    const budgetHold = items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
+    // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
+    const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);
     const hold = budgetHold ?? (ended ? queueHoldAfter(ended, waiting) : undefined);
     for (const item of items) delete item.deliveryWait;
     const before = session.queue?.length ?? 0;
@@ -333,7 +370,7 @@ export class DeliveryBatches {
   private afterQueued(session: Session, state: QueuedState, send: boolean): void {
     this.deps.save(session);
     this.deps.changed();
-    if (send && state === 'pending') { this.deps.steer(session); this.deps.drain(session); }
+    if (send && state === 'pending') this.deps.drain(session);
   }
 
   private arm(session: Session, turn: Turn | undefined, key: string, marked: Delegation[]): void {

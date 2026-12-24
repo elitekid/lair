@@ -234,7 +234,7 @@ export const DELEGATION_TEXT = {
       continue: '이어 맡길 앞 위임 번호(8자 또는 전체). 주면 role·mode·target·folder·command 는 쓰지 않는다. done·returns·timeoutMinutes·attempts 는 받는다.',
       targetSpeed: "속도 등급 id. ai_targets 의 그 모델 speeds 의 id. 'default' 와 생략은 표준 속도. target 을 비우고 role 만 주면 역할 대상의 속도를 쓴다.",
       codes: '거절 코드: role-off·role-main(정책상 그 역할은 끔·메인 몫), no-target(대상 없음), bad-done·bad-returns·bad-input(입력 오류), followup-fixed·followup-mode·followup-superseded·followup-busy·write-pending·chain-limit·followup-not-found(이어 맡기기 거절).',
-      acceptTail: '결과는 이 요청이 끝나고 이 요청에서 맡긴 위임이 모두 끝나면 한 번에 옵니다. 남은 위임이 오래 걸리면 끝난 것부터 옵니다. 결과를 기다리는 것 말고 할 일이 없으면 sleep 같은 명령으로 버티지 말고 이번 답을 끝내세요.',
+      acceptTail: '결과는 끝나는 대로 이 요청 중간에 들어옵니다. 이 요청이 먼저 끝나면 남은 결과는 모아서 다음 요청으로 옵니다. 결과를 기다리는 것 말고 할 일이 없으면 sleep 같은 명령으로 버티지 말고 이번 답을 끝내세요.',
       // For engines without mid-request steering, matching noSteerTail in shared/engine-text.ts.
       acceptTailNoSteer: '이 엔진은 요청 중에는 결과를 받지 못합니다. 할 일을 마치고 이번 답을 끝내면 결과가 다음 요청으로 도착합니다. 결과를 기다리려고 sleep 같은 명령으로 버티지 마세요.',
     },
@@ -244,7 +244,7 @@ export const DELEGATION_TEXT = {
       continue: 'Id of an earlier delegation to follow up.',
       targetSpeed: 'Speed tier id from ai_targets; omit for standard.',
       codes: '',
-      acceptTail: 'The results arrive all at once after this request ends and every delegation handed off in this request has finished. If a remaining delegation takes long, the finished ones arrive first. If you have nothing to do but wait for the results, do not hold on with a command such as sleep; end this answer.',
+      acceptTail: 'Each result enters this request as soon as it is ready. If this request ends first, the remaining results arrive together in the next request. If you have nothing to do but wait for the results, do not hold on with a command such as sleep; end this answer.',
       acceptTailNoSteer: 'This engine cannot receive results during a request. Finish your work and end this answer; the result arrives in the next request. Do not wait for it with commands like sleep.',
     },
   },
