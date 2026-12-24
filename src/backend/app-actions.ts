@@ -22,8 +22,8 @@ import { APP_ACTION_ARGS_ENGLISH } from './app-action-args-english';
 import { argLabelKey } from './app-action-arg-labels';
 import { localExpiryText } from './expiry';
 import { createSessionCardLines, createSessionLimitWarning, createSessionPlace, createSessionFollow, createSessionShapeProblem, fillCreateAccount, fillCreateEngine, createSessionParams, createSessionPrecheck, CREATE_SESSION, hasCreateExtras, resolveThisParent, stripCreateExtras, type AccountUse, type CreateFollowFailure, type CreateTagRow } from './app-action-create-session';
-import { rankActions, nativeActionSearch, OTHER_CHANNEL_WINDOW, OTHER_CHANNEL_LIMIT } from './app-action-search';
-import { appActionSummary, defaultAppActionBase, foundAppAction, getAppAction, judgeAppActionOutcome, loadAppActionCatalog, screenGrade, type AppActionEntry } from './app-action-catalog';
+import { searchActions } from './app-action-search';
+import { appActionSummary, defaultActions, defaultAppActionBase, foundAppAction, getAppAction, judgeAppActionOutcome, loadAppActionCatalog, screenGrade, type AppActionEntry } from './app-action-catalog';
 import type { AppTool, ApprovalDecision } from './engine-contract';
 import { describeReceived } from './inputs/common';
 import { LOCAL_SCAN_PORTS, normalizeLocalUrl, redactScreenText } from './provider-accounts';
@@ -719,6 +719,15 @@ function listedAction(entry: AppActionEntry, language: EngineLanguage): string {
   return text;
 }
 
+/** Listed action with fewer variants and levels when it alone would exceed a reply page. The margin holds the other-channel hints. */
+function shortAction(entry: AppActionEntry, language: EngineLanguage): string {
+  const fits = (text: string) => Buffer.byteLength(text) <= FIND_BYTES - 720;
+  const full = listedAction(entry, language);
+  if (fits(full)) return full;
+  const flat = renderAction(entry, language, PARAM_DEPTH, false);
+  return fits(flat) ? flat : renderAction(entry, language, 1, false);
+}
+
 /**
  * Validate screen commands against generated params for required and unknown keys, types, finite numbers, string lengths and the 4,096-byte JSON limit.
  * Reject oversized values without truncating. Only view commands accept sessionId. Enforce static enums and minimum and maximum bounds here.
@@ -1344,35 +1353,21 @@ export class AppActionRunner {
       return { text: JSON.stringify({ ...JSON.parse(limited({ actions: [{ ...head, params: compactParams(exactEntry, language, 0, false) }], matched: 1, truncated: true }, FIND_BYTES)), guide }) };
     }
     const budget = FIND_BYTES - 120;
-    const native = nativeActionSearch(catalog, topic, channel ?? '', offset, language, renderAction, FIND_LIMIT, budget);
-    if (native) return { text: native };
-    const ranked = rankActions(catalog, query);
-    const matches = channel ? ranked.filter(entry => entry.channel === channel) : ranked;
-    const otherChannels = channel && topic && offset === 0
-      ? ranked.slice(0, OTHER_CHANNEL_WINDOW).filter(entry => entry.channel !== channel).slice(0, OTHER_CHANNEL_LIMIT).map(({ channel, name }) => ({ channel, name }))
-      : [];
-    const other = otherChannels.length ? JSON.stringify({ otherChannels }) : '';
-    let size = 2 + Buffer.byteLength(other);
+    if (topic) return { text: searchActions(catalog, topic, channel ?? '', offset, language, listedAction, shortAction, FIND_LIMIT, budget) };
+    const listed = defaultActions(catalog);
+    const matches = channel ? listed.filter(entry => entry.channel === channel) : listed;
+    let size = 2;
     const items: string[] = [];
     for (const entry of matches.slice(offset, offset + FIND_LIMIT)) {
-      let item = listedAction(entry, language);
-      let bytes = Buffer.byteLength(item) + 1;
-      // If even the first entry exceeds the limit, reduce variants and depth to include at least one.
-      if (!items.length && size + bytes > budget) {
-        for (const depth of [PARAM_DEPTH, 1]) {
-          item = renderAction(entry, language, depth, false);
-          bytes = Buffer.byteLength(item) + 1;
-          if (size + bytes <= budget) break;
-        }
-      }
+      const item = items.length ? listedAction(entry, language) : shortAction(entry, language);
+      const bytes = Buffer.byteLength(item) + 1;
       if (size + bytes > budget) break;
       items.push(item);
       size += bytes;
     }
     const next = offset + items.length;
     const more = next < matches.length ? `,"truncated":true,"nextOffset":${next}` : '';
-    const extras = other ? ',' + other.slice(1, -1) : '';
-    return { text: `{"actions":[${items.join(',')}],"matched":${matches.length}${more}${extras},"total":${catalog.length}}` };
+    return { text: `{"actions":[${items.join(',')}],"matched":${matches.length}${more},"total":${catalog.length}}` };
   }
 
   /** Apply identical approval card rules to single actions and plan steps. */
