@@ -1,6 +1,7 @@
 // Adjust detached window placement.
 // Read only Electron screen data and keep no state.
-import { screen } from 'electron';
+import { screen, type BrowserWindow } from 'electron';
+import { WINDOW_DEFAULT, WINDOW_MIN } from './window-file';
 
 type Rect = Electron.Rectangle;
 
@@ -19,11 +20,28 @@ function bandFits(bounds: Rect): boolean {
   });
 }
 /** Center in the primary workArea and shrink to fit. */
-export function primaryFit(bounds: Rect): Rect {
+function primaryFit(bounds: Rect): Rect {
   const area = screen.getPrimaryDisplay().workArea;
   const width = Math.min(bounds.width, area.width);
   const height = Math.min(bounds.height, area.height);
   return { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height };
 }
 /** Move to the primary display if no screen intersects the strip. Otherwise return the same object. */
-export const keepOnScreen = (bounds: Rect): Rect => bandFits(bounds) ? bounds : primaryFit(bounds);
+const keepOnScreen = (bounds: Rect): Rect => bandFits(bounds) ? bounds : primaryFit(bounds);
+
+/** Move to the primary display when forced or when the title strip is offscreen after monitor removal or restoration. */
+export function placeDetached(win: BrowserWindow, force: boolean): void {
+  if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+  if (force && win.isMaximized()) win.unmaximize();
+  const bounds = win.getBounds();
+  const next = force ? primaryFit(bounds) : keepOnScreen(bounds);
+  if (next !== bounds) win.setBounds(next);
+}
+/** Use saved bounds adjusted to fit onscreen, otherwise center on the main window's display. */
+export function detachedBounds(saved: Rect | null, main: BrowserWindow): Rect {
+  if (saved) return keepOnScreen({ ...saved, width: Math.max(WINDOW_MIN.width, saved.width), height: Math.max(WINDOW_MIN.height, saved.height) });
+  const area = screen.getDisplayMatching(main.getBounds()).workArea;
+  const width = Math.min(WINDOW_DEFAULT.width, area.width);
+  const height = Math.min(WINDOW_DEFAULT.height, area.height);
+  return { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height };
+}

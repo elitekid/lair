@@ -287,7 +287,8 @@ function chromeSummaryLive(activity: ChromeActivity, known: boolean): boolean {
   return Date.parse(session.workingSince) <= activity.start;
 }
 
-export function paintChromeAgentBar(agent: HTMLElement, tab?: ChromeBridgeTab, fresh = false): void {
+/** ended runs when the clock finds the request over and hides the bar by itself. */
+export function paintChromeAgentBar(agent: HTMLElement, tab?: ChromeBridgeTab, fresh = false, ended?: () => void): void {
   const activity = tab?.activity;
   const turn = activity && runningTurn(activity.sessionId);
   const live = activity && (turn ? turn.id === activity.turnId : activity.phase === 'running'
@@ -324,6 +325,7 @@ export function paintChromeAgentBar(agent: HTMLElement, tab?: ChromeBridgeTab, f
       const current = runningTurn(sessionId);
       if (current ? current.id === turnId : chromeSummaryLive(activity, true)) return true;
       paintChromeAgentBar(agent);
+      ended?.();
       return false;
     },
   });

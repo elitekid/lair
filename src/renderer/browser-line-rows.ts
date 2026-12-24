@@ -1,9 +1,8 @@
-// Rows below tabs for dialogs, certificates, blocked navigation, tunnels, notices, handoffs, downloads and cleanup, extracted from browser-panel.ts.
-// paintLineRows tracks signatures by type so download updates rebuild only changed rows and preserve dialog input.
+// Rows below tabs for certificates, blocked navigation, tunnels, notices, handoffs, downloads and cleanup, extracted from browser-panel.ts.
+// paintLineRows tracks signatures by type so download updates rebuild only changed rows.
 // Build individual rows and track pending handbacks in answering.
 // Access panel notices, signatures and repainting only through callbacks supplied once via setLineRowsDeps.
 import type { PreviewTab } from '../shared/contracts.js';
-import { dialogRow } from './browser-dialog-row.js';
 import { hostTabId, localUrl, previewBridge, relayFor } from './browser-bridge.js';
 import { googleSiteBlockKind, siteBlockKind, siteBlockRow, type GoogleSiteBlockKind, type SiteBlockActions } from './browser-site-block.js';
 import { giveBackCountdown, setGiveBackTabs } from './browser-give-back.js';
@@ -282,7 +281,7 @@ export interface LinesInput {
 
 export function lineRowsSignature(tab: PreviewTab | undefined, notice: string, tidied: unknown, vaultSig: string): string {
   return JSON.stringify([
-    tab?.id, tab?.dialog, tab?.certificate, tab?.blocked, tab?.pageAccess, googleSiteBlockKind(tab?.url), tab?.takeover,
+    tab?.id, tab?.certificate, tab?.blocked, tab?.pageAccess, googleSiteBlockKind(tab?.url), tab?.takeover,
     notice, tab?.tunnel, tab?.handoff, tab?.download, tab ? handoffAnswering(tab.id) : false, tidied, vaultSig,
   ]);
 }
@@ -292,8 +291,8 @@ const drawnKinds = new Map<string, { sig: string; els: HTMLElement[] }>();
 let drawnList: HTMLElement | null = null;
 
 /**
- * Track separate signatures for dialogs, certificates, blocked navigation, tunnels, notices, downloads, handoffs and cleanup below tabs.
- * Rebuild only changed types. Leave unchanged DOM in place to preserve prompt value, focus and selection across download updates about every 500 ms.
+ * Track separate signatures for certificates, blocked navigation, tunnels, notices, downloads, handoffs and cleanup below tabs.
+ * Rebuild only changed types. Leave unchanged DOM in place to preserve focus and selection across download updates about every 500 ms.
  */
 export function paintLineRows(input: LinesInput): void {
   const { list, tab, notice } = input;
@@ -314,11 +313,6 @@ export function paintLineRows(input: LinesInput): void {
   };
   const handoff = tab?.handoff;
   if (tab && handoff) put('handoff', [handoff, handoffAnswering(tab.id)], () => [handoffRow(tab, handoff)]);
-  const dialog = tab?.dialog;
-  if (tab && dialog) put('dialog', dialog, () => [dialogRow(dialog, (accept, text) => {
-    if (refused(tab)) return;
-    void bridge().answerDialog(tab.id, accept, text).catch(reason => { setNotice(messageOf(reason)); paint(); });
-  })]);
   const certificate = tab?.certificate;
   if (tab && certificate) put('certificate', certificate, () => [certificateRow(tab, certificate)]);
   const blocked = tab?.blocked;

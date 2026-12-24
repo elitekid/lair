@@ -4370,7 +4370,6 @@ body.browser-window-body { margin: 0; height: 100vh; display: flex; flex-directi
 .browser-lines { display: flex; flex-direction: column; flex: none; }
 .browser-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); font-size: var(--ux-fs-sm); }
 .browser-line.is-warn { color: var(--danger); }
-.browser-line-kind { flex: none; color: var(--text-tertiary); }
 .browser-give-back { flex: none; white-space: nowrap; color: var(--text-tertiary); font-size: var(--ux-fs-sm); }
 .browser-give-back[hidden] { display: none; }
 .browser-line-text { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
@@ -5577,7 +5576,7 @@ summary:focus:not(:focus-visible) { outline: none; }
 /* While covered hide Lair-only tools and notices without changing hidden so they return afterward. Preserve tabs, Chrome view and hints.
    With no Lair tabs the hidden tab row also hides plus. Keep the toolbar since only the address bar can open a new Lair tab. */
 .browser-panel.is-chrome-covered:has(> .browser-tab-row > .browser-tab-line > .browser-tabs:not([hidden])) > .browser-toolbar,
-.browser-panel.is-chrome-covered > :is(.browser-permission, .browser-find, .browser-choice-band, .browser-agent, .browser-follow, .browser-flash, .browser-engine-note, .browser-lines, .browser-tray, .browser-console),
+.browser-panel.is-chrome-covered > :is(.browser-permission, .browser-find, .browser-choice-band, .browser-agent, .browser-follow, .browser-flash, .browser-engine-note, .browser-lines, .browser-tray, .browser-console, .browser-dialog-layer),
 .browser-panel.is-chrome-covered > .browser-tab-row > .browser-target { display: none; }
 /* Stack the access card above the image. Measure the image against the body occupying remaining space. */
 .browser-chrome-view { position: relative; display: flex; flex-direction: column; align-items: stretch; flex: 1 1 auto; min-height: 120px; overflow: hidden; background: var(--bg-primary); }
@@ -6283,6 +6282,17 @@ textarea.dict-mic-room { padding-inline-end: calc(var(--dict-room-base, 0px) + 3
 .browser-find[hidden], .browser-permission[hidden], .browser-zoom-badge[hidden] { display: none; }
 .browser-zoom-badge { border: 1px solid var(--border); padding: 2px 6px; font-variant-numeric: tabular-nums; }
 .browser-permission-remote { flex: none; color: var(--text-secondary); }
+.browser-dialog-layer { position: absolute; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box; padding: 12px; background: rgb(from var(--shadow-float-color) r g b / 0.5); }
+.browser-dialog-layer[hidden] { display: none; }
+[data-ui-style="main"] .browser-panel > .browser-dialog-layer { left: 8px; right: 8px; bottom: 8px; border-radius: var(--ux-r-float); }
+.browser-dialog { display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; width: min(420px, 100%); max-height: 100%; padding: 14px 16px; overflow-y: auto; border: 1px solid var(--border-strong); border-radius: var(--ux-r-modal); background: var(--bg-primary); color: var(--text-primary); font-size: var(--ux-fs-md); box-shadow: 0 calc(8px * var(--shadow-k-blur)) calc(32px * var(--shadow-k-blur)) var(--shadow-float-color); }
+.browser-dialog-head { display: flex; align-items: baseline; gap: 8px; flex: none; }
+.browser-dialog:focus { outline: none; }
+/* Right to left cuts a long host at its start, so the registered domain at its end always shows. */
+.browser-dialog-site { min-width: 0; overflow: hidden; direction: rtl; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.browser-dialog-kind { flex: none; margin-left: auto; color: var(--text-tertiary); font-size: var(--ux-fs-sm); }
+.browser-dialog-text { flex: 0 1 auto; min-height: 1.5em; max-height: 40vh; overflow-y: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.browser-dialog > .modal-input, .browser-dialog > .modal-buttons { flex: none; margin: 0; }
 /* Mount library downloads as a sibling covering .browser-stage. browser-library.ts aligns its top to the stage. */
 .browser-panel { position: relative; }
 .browser-library { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; flex-direction: column; min-height: 0; background: var(--bg-primary); border-top: 1px solid var(--border); }

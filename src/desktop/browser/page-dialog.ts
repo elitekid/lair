@@ -1,5 +1,6 @@
 // Page dialogs (alert, confirm, prompt) answered in the browser panel instead of a native box.
-import type { WebContentsView } from 'electron';
+import type { BrowserWindow, WebContentsView } from 'electron';
+import { screenContentsOf } from '../targets/screen-page';
 import { withTimeout } from './debugger-timeout';
 
 type DialogReply = (accept: boolean, text: string) => void;
@@ -50,6 +51,27 @@ export function replaceDialogHandler(tab: DialogTab, log: (line: string) => void
     cancelStoredDialog(tab, log);
     tab.dialogCallback = reply;
   });
+}
+
+/** Pages whose keyboard focus went to the panel popup, and whether the person has answered it. */
+const lentFocus = new WeakMap<object, 'lent' | 'answered'>();
+
+/** The covered page view keeps native focus. Hand it to the popup, and back to the page once the person has answered. */
+export function moveDialogFocus(tab: { view: WebContentsView; info: { dialog?: unknown } }, covered: boolean, window: BrowserWindow): void {
+  const page = tab.view.webContents;
+  if (window.isDestroyed() || page.isDestroyed()) return;
+  const panel = screenContentsOf(window);
+  if (covered && tab.info.dialog) {
+    if (page.isFocused()) { lentFocus.set(tab, 'lent'); panel.focus(); }
+  } else if (!covered && lentFocus.has(tab)) {
+    const answered = lentFocus.get(tab) === 'answered';
+    lentFocus.delete(tab);
+    if (answered && window.isFocused() && panel.isFocused()) page.focus();
+  }
+}
+
+export function noteDialogAnswer(tab: object): void {
+  if (lentFocus.has(tab)) lentFocus.set(tab, 'answered');
 }
 
 const WORLD = 'lair-prompt';

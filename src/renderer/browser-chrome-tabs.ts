@@ -232,8 +232,8 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
       origin.hidden = location.hidden = !identity;
     }
     if (addressText.textContent !== url) addressText.title = addressText.textContent = url;
-    view.setAccess(siteBlockKind(tab), tab, browser, state?.viewOnly);
-    paintChromeAgentBar(agent, tab);
+    paintChromeAgentBar(agent, tab, false, cover);
+    view.setAccess(siteBlockKind(tab), tab, browser, state?.viewOnly, agent.classList.contains('is-live'));
     line.classList.toggle('is-chrome-view', view.current() !== null);
     for (const [id, row] of rows) {
       const active = id === view.current();
@@ -271,6 +271,8 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     directlySelectedId = id;
     click = null;
     view.show(id);
+    const tab = state?.tabs.find(item => item.id === id);
+    if (tab?.dialog) view.releaseDialog(tab);
     cover();
   }
 
@@ -552,7 +554,10 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     const tab = state?.tabs.find(item => item.id === change.id);
     if (!tab) return;
     tab.activity = change.activity;
-    if (view.current() === tab.id) paintChromeAgentBar(agent, tab, true);
+    if (view.current() !== tab.id) return;
+    paintChromeAgentBar(agent, tab, true, cover);
+    // A dialog held back by AI work shows when that work ends.
+    if (tab.dialog) cover();
   });
   // Reload loses in-memory selection. Save on unload and reselect on render.
   // Wait up to 30 seconds from saving for late extension reconnection. The pending request starts the first read, so skip a separate read.

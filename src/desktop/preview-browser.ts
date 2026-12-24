@@ -23,7 +23,7 @@ import { collectionNote, createDomainLeases, type DomainLeases } from './browser
 import { createRiskTokens } from './browser/action-risk';
 import { createRiskGate } from './browser/risk-gate';
 import { createFavicon } from './browser/favicon';
-import { keepOnScreen, primaryFit } from './browser/aux-place';
+import { detachedBounds, placeDetached } from './browser/aux-place';
 import { keySpec, NAMED_KEYS, parseKey } from './browser/keys';
 import { createAgentType, FILL_SETTER_TYPES, FILL_TEXT_TYPES, FOCUS_SCRIPT } from './browser/agent-type';
 import { createFileChooser } from './browser/file-chooser';
@@ -48,7 +48,7 @@ import { COPY_READY_MS, FRAME_DEPTH, FRAME_LIMIT, MD_FRAMES_MS, MD_MAX_CHARS, MD
 import { protectCopyView, type CopyTab } from './browser/tab-copy';
 import { shownArea, tabVisible, type ShownArea } from './browser/shown-area';
 import { createPageBasics, type RemotePageApi } from './browser/page-basics';
-import { cancelStoredDialog, installPagePrompt, replaceDialogHandler } from './browser/page-dialog';
+import { cancelStoredDialog, installPagePrompt, moveDialogFocus, noteDialogAnswer, replaceDialogHandler } from './browser/page-dialog';
 import { createPageWheel } from './browser/page-wheel';
 import { areaScript, PICK_COLLECT, PICK_SCRIPT, PICK_WORLD } from './browser/pick-script';
 import { createBrowserChoice } from './browser/choice';
@@ -122,7 +122,7 @@ const REQUEST_URL_LIMIT = 500;
 const TEXT_LIMIT = 2000;
 const NOTIFY_MS = 100;
 const PROBE_BASES = 8;
-import { WINDOW_DEFAULT, WINDOW_MIN, WINDOW_NAME_PREFIX, WINDOW_SAVE_MS, WINDOW_WAIT_MS } from './browser/window-file';
+import { WINDOW_MIN, WINDOW_NAME_PREFIX, WINDOW_SAVE_MS, WINDOW_WAIT_MS } from './browser/window-file';
 const RELAYOUT_MS = 30;
 const AGENT_OP_MS = 15000;
 const SETTLE_MIN_MS = 300;
@@ -799,25 +799,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
 
   /** Move to the primary display (toPrimary) when forced or when the strip is offscreen after monitor removal or restoration. */
   function placeAux(force: boolean): void {
-    const win = aux?.ready ? aux.win : null;
-    if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
-    try {
-      if (force && win.isMaximized()) win.unmaximize();
-      const bounds = win.getBounds();
-      const next = force ? primaryFit(bounds) : keepOnScreen(bounds);
-      if (next !== bounds) win.setBounds(next);
-    } catch (error) { log(`별도 창 위치 보정 실패 · ${(error as Error)?.message ?? error}`); }
-  }
-  /** Use saved bounds adjusted to fit onscreen, otherwise center on the main window's display. */
-  function auxBounds(): Rect {
-    if (lastWindowBounds) {
-      const sized = { ...lastWindowBounds, width: Math.max(WINDOW_MIN.width, lastWindowBounds.width), height: Math.max(WINDOW_MIN.height, lastWindowBounds.height) };
-      return keepOnScreen(sized);
-    }
-    const area = screen.getDisplayMatching(window.getBounds()).workArea;
-    const width = Math.min(WINDOW_DEFAULT.width, area.width);
-    const height = Math.min(WINDOW_DEFAULT.height, area.height);
-    return { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height };
+    if (!aux?.ready) return;
+    try { placeDetached(aux.win, force); } catch (error) { log(`별도 창 위치 보정 실패 · ${(error as Error)?.message ?? error}`); }
   }
 
   /** Move live views directly to target. Clear placement until the renderer resends bounds and park tabs running commands, picking or leased remotely. */
@@ -896,7 +879,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       claimed = { restore: pending.restore };
       let backgroundColor: string | undefined;
       try { backgroundColor = window.getBackgroundColor(); } catch { /* Use the default color. */ }
-      return { title: t('desktopBrowser.window.title'), minWidth: WINDOW_MIN.width, minHeight: WINDOW_MIN.height, show: false, ...auxBounds(),
+      return { title: t('desktopBrowser.window.title'), minWidth: WINDOW_MIN.width, minHeight: WINDOW_MIN.height, show: false, ...detachedBounds(lastWindowBounds, window),
         ...(backgroundColor ? { backgroundColor } : {}), ...(process.platform !== 'darwin' ? { autoHideMenuBar: true } : {}) };
     },
     adopt(child) {
@@ -4024,6 +4007,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
           if (!wasShown && !target.isDestroyed()) target.contentView.addChildView(tab.view);
           tab.lastSize = { width, height };
           lastPlaceholder = tab.lastSize;
+          moveDialogFocus(tab, covered, target);
           tabStore.shown(tab); // Last use time and last active tab per window.
         } else {
           // End picking on displaced visible tabs. Keep tabs running commands or picking in the corner parked.
@@ -4070,6 +4054,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     },
     async answerDialog(tabId, accept, text) {
       const tab = find(tabId);
+      noteDialogAnswer(tab);
       await answerPageDialog(tab, accept, text);
     },
     async continueCertificate(tabId) {

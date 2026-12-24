@@ -66,6 +66,7 @@ import { messageOf, node } from './util.js';
 import { inputBlockReason, inputOpen, onInputOpenChange, } from './view-only.js';
 import { targetOfFolder, type Target } from './browser-target.js';
 import { createBrowserSummary } from './browser-summary.js';
+import { createTabDialog } from './browser-dialog-popup.js';
 import { aimPane, aimProblem, chooseAim, type Aim } from './browser-aim.js';
 import { t } from '../shared/i18n/browser.js';
 import { t as commonText } from '../shared/i18n/common.js';
@@ -119,6 +120,8 @@ interface Ui {
   tray: HTMLElement;
   consoleList: HTMLElement;
   stage: HTMLElement;
+  /** Popup for the visible tab's page dialog, laid over the stage. */
+  dialog: ReturnType<typeof createTabDialog>;
   target: HTMLElement;
   /** Single-line notice with a jump action when the conversation works in another tab. */
   follow: HTMLElement;
@@ -285,6 +288,11 @@ function refused(tab: PreviewTab | undefined = currentTab()): boolean {
   localNotice = reason;
   paint();
   return true;
+}
+
+function answerDialog(tab: PreviewTab, accept: boolean, text?: string): void {
+  if (refused(tab)) return;
+  void bridge().answerDialog(tab.id, accept, text).catch((reason: unknown) => { localNotice = messageOf(reason); paint(); });
 }
 
 /**
@@ -770,13 +778,14 @@ function render(state: PanelState) {
   const consoleList = node('div', 'browser-console');
   consoleList.hidden = true;
   const stage = node('div', 'browser-stage');
+  const dialog = createTabDialog({ held: tab => Boolean(agentWork(tab)), answer: answerDialog });
   const observedLine = node('p', 'browser-line browser-target');
   observedLine.hidden = true;
   const follow = node('p', 'browser-line browser-follow');
   follow.hidden = true;
-  root.append(bar, ask.el, find.el, tabLineRow(strip, observedLine), choice.el, agent, follow, flash, engine, lines, tray, consoleList, stage, library.sheet);
+  root.append(bar, ask.el, find.el, tabLineRow(strip, observedLine), choice.el, agent, follow, flash, engine, lines, tray, consoleList, stage, dialog.el, library.sheet);
   if (webRelay()) stage.before(relayInputNotice());
-  ui = { root, key: target.key, session: focusSessionId() ?? '', follow, address, suggest, back, forward, reload, pickButton, captureButton, captureMore, consoleButton, more, zoom: zoomBadge, find, ask, library, bookmarks, star, bubble, vault, strip, tabs, flash, choice, agent, engine, lines, tray, consoleList, stage, target: observedLine };
+  ui = { root, key: target.key, session: focusSessionId() ?? '', follow, address, suggest, back, forward, reload, pickButton, captureButton, captureMore, consoleButton, more, zoom: zoomBadge, find, ask, library, bookmarks, star, bubble, vault, strip, tabs, flash, choice, agent, engine, lines, tray, consoleList, stage, dialog, target: observedLine };
   linesSignature = '';
   pickTray.clearSignature();
   engineSignature = '';
@@ -917,6 +926,7 @@ function selectTabNow(tab: PreviewTab) {
   if (sessionId) selectedBySession.set(sessionId, tab.id);
   if (pinned) pinned = { ...pinned, tabId: tab.id };
   resetView();
+  ui.dialog.open(tab);
   if (consoleOpen) void loadConsole(tab.id);
   paint();
   schedule();
@@ -1186,6 +1196,7 @@ export function paint() {
   paintAgent(tab);
   paintEngineNote();
   paintLines(tab);
+  ui.dialog.paint(tab);
   paintAttach(tab);
   paintConsole();
   paintEmpty();
@@ -1350,7 +1361,7 @@ setLineRowsDeps({
   findTab: id => findTab(id),
 });
 
-/** paintLineRows in browser-line-rows.ts uses per-type signatures to rebuild only changed rows under tabs. Preserve prompt input during download updates. */
+/** paintLineRows in browser-line-rows.ts uses per-type signatures to rebuild only changed rows under tabs. */
 function paintLines(tab: PreviewTab | undefined) {
   if (!ui) return;
   const notice = localNotice || tab?.notice || '';
@@ -2385,6 +2396,8 @@ function sync() {
   const tab = currentTab();
   paintAttach(tab);
   paintEngineNote();
+  ui.dialog.el.style.top = `${ui.stage.offsetTop}px`;
+  ui.dialog.paint(tab); // Covering by a Chrome tab does not repaint. Focus the popup again when it returns.
   if (chromeCovering()) { hide(); return; } // Hide the native page view while Chrome tabs cover the body.
   // Web windows use images and skip bounds reporting, cover checks and show.
   if (webRelay()) return;

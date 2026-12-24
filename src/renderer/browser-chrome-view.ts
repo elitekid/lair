@@ -4,7 +4,7 @@ import { CHROME_PENDING_STREAM_ID, CHROME_TEXT_MAX, type ChromeBridgeApi, type C
 import { t } from '../shared/i18n/browser.js';
 import { createAgentPointer, type AgentPointerSize } from './browser-agent-pointer.js';
 import { button } from './browser-buttons.js';
-import { dialogRow } from './browser-dialog-row.js';
+import { createDialogPopup } from './browser-dialog-popup.js';
 import { siteBlockRow, type SiteBlockKind } from './browser-site-block.js';
 import { relayViewport } from './browser-relay-input.js';
 import { isPaneSetKey } from './browser-shortcuts.js';
@@ -36,8 +36,10 @@ export interface ChromeView {
   dispose(): void;
   /** Reveal an obscured or minimized Chrome window from the strip context menu */
   showWindow(): void;
-  /** Block or login card for the viewed tab, or null. Redraw only on kind changes. */
-  setAccess(kind: SiteBlockKind | null, tab?: ChromeBridgeTab, browser?: string, viewOnly?: boolean): void;
+  /** Block or login card and page dialog for the viewed tab, or null. busy means AI is working on the tab. Redraw only on changes. */
+  setAccess(kind: SiteBlockKind | null, tab?: ChromeBridgeTab, browser?: string, viewOnly?: boolean, busy?: boolean): void;
+  /** The person opened this tab, so show its dialog even while AI works on it. */
+  releaseDialog(tab: ChromeBridgeTab): void;
 }
 
 const modifiersOf = (event: KeyboardEvent | MouseEvent): number => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
@@ -69,7 +71,8 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
   surface.append(canvas, pointer.el);
   // Measure body for image size. The access card occupies a separate row before body inside el.
   const body = node('div', 'browser-chrome-body');
-  body.append(surface);
+  const popup = createDialogPopup();
+  body.append(surface, popup.el);
   const turn = node('div', 'browser-line browser-handoff browser-chrome-turn');
   turn.hidden = true;
   turn.setAttribute('role', 'status');
@@ -77,23 +80,17 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
   const give = button(t('browser.chrome.return'), 'btn');
   turn.append(task, give);
   el.append(turn, band, body, keys);
-  /** Dialog row of the viewed tab and the dialog it was drawn for. */
-  let dialogEl: HTMLElement | null = null;
-  let dialogKey = '';
-  const paintDialog = (tab: ChromeBridgeTab | undefined, locked: boolean): void => {
+  const dialogKeyOf = (tab: ChromeBridgeTab): string => `${tab.id}:${tab.dialog?.seq ?? ''}`;
+  const paintDialog = (tab: ChromeBridgeTab | undefined, locked: boolean, held: boolean): void => {
     const dialog = tab?.dialog;
-    const key = tab && dialog ? `${tab.id}:${dialog.seq}` : '';
-    if (key !== dialogKey) {
-      dialogKey = key;
-      dialogEl?.remove();
-      dialogEl = tab && dialog ? dialogRow(dialog, (accept, text) => {
+    popup.set(tab && dialog ? {
+      key: dialogKeyOf(tab), dialog, url: tab.url, held, locked,
+      answer: (accept, text) => {
         chrome.input({ id: tab.id, streamId, kind: 'dialog', params: { seq: dialog.seq, accept, ...(text === undefined ? {} : { text: text.slice(0, CHROME_TEXT_MAX) }) } });
         // The page may go on to open a window, as after a click.
         onClick(tab.id);
-      }) : null;
-      if (dialogEl) turn.after(dialogEl);
-    }
-    for (const item of dialogEl?.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input') ?? []) if (item.disabled !== locked) item.disabled = locked;
+      },
+    } : null);
   };
   let turnId: string | undefined;
   let readOnly = false;
@@ -149,7 +146,7 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
   let cardKind: SiteBlockKind | null = null;
   let cardCanShow = false;
   let cardBrowser = '';
-  const setAccess = (kind: SiteBlockKind | null, tab?: ChromeBridgeTab, browser = '', viewOnly = false): void => {
+  const setAccess = (kind: SiteBlockKind | null, tab?: ChromeBridgeTab, browser = '', viewOnly = false, busy = false): void => {
     if (turnId !== tab?.handoff?.callId) {
       turnId = tab?.handoff?.callId;
       turn.hidden = !turnId;
@@ -157,7 +154,7 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
       task.title = task.textContent;
     }
     if (give.disabled !== viewOnly) give.disabled = viewOnly;
-    paintDialog(tab, viewOnly);
+    paintDialog(tab, viewOnly, busy);
     if (readOnly !== (viewOnly || tab?.canInput === false)) {
       readOnly = viewOnly || tab?.canInput === false;
       if (readOnly) releaseInput();
@@ -617,6 +614,7 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
     shown: () => (live ? currentId : null),
     showWindow: () => { if (currentId) void chrome.showWindow(currentId); },
     setAccess,
+    releaseDialog: tab => popup.release(dialogKeyOf(tab)),
     dispose: () => {
       stop();
       offFrame();
