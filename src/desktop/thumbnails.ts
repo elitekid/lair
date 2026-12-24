@@ -15,8 +15,8 @@ import { rasterSide, type SvgRaster } from './svg-raster';
 const HAS_OS_THUMBNAIL = typeof nativeImage.createThumbnailFromPath === 'function';
 const WINDOWS = process.platform === 'win32';
 const CACHE_LIMIT = 300;
-/** Do not keep longer data URLs (large reply GIF and WebP originals) across CACHE_LIMIT entries. */
-const CACHED_URL_LIMIT = 4 * 1024 * 1024;
+/** Skip caching larger data URLs and shrink large remote covers. */
+const LARGE_URL_LIMIT = 4 * 1024 * 1024;
 const PARALLEL = 3;
 /** Initial box. Retina scaling can yield 800 pixels for a 400 px reply image at 2x. */
 const BOX = 400;
@@ -239,9 +239,15 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
     // Require backend header verification for images, video and PDFs. Files with misleading extensions retain their type icon.
     if (!source?.media || typeof source.path !== 'string' || !isAbsolute(source.path)
       || !Number.isSafeInteger(source.size) || source.size < 0 || typeof source.modified !== 'string') return null;
-    // Pass embedded audio artwork through without decoding or caching. The UI resizes and caches it
-    // or draws a waveform when artwork is missing.
-    if (source.media === 'audio') { const audio = source; return inTurn(() => audioArt(audio)); }
+    // Keep local artwork intact. Fit large remote covers to the grid before sending them over the app socket.
+    if (source.media === 'audio') {
+      const audio = source;
+      return inTurn(async () => {
+        const art = await audioArt(audio);
+        if (!backendOptions || !art || art.length < LARGE_URL_LIMIT) return art;
+        return generateFromBytes(Buffer.from(art.slice(art.indexOf(',') + 1), 'base64'));
+      });
+    }
     // Keep only the row for images exceeding the 12 MiB byte transfer limit.
     if (source.noBytes === true) return null;
     // Separate SVG keys to avoid cached nulls from the regular path.
@@ -292,7 +298,7 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
         // Fall back to Windows native thumbnails for unsupported byte formats such as BMP, TIFF and ICO.
         if (media === 'image' && WINDOWS && HAS_OS_THUMBNAIL && !headMime(secondBytes)) return generate(path, media);
         return generateFromBytes(secondBytes, reply);
-      })).then(value => { if (!unremembered && (value?.length ?? 0) <= CACHED_URL_LIMIT) remember(key, value); return value; }).finally(() => making.delete(key));
+      })).then(value => { if (!unremembered && (value?.length ?? 0) <= LARGE_URL_LIMIT) remember(key, value); return value; }).finally(() => making.delete(key));
       making.set(key, job);
     }
     return job;
