@@ -85,6 +85,11 @@
         "kind": "new",
         "ko": "진단 자료에 앱을 켤 때 걸린 시간을 단계별로 담습니다. 켠 뒤 잠깐씩 멈춘 때와 결과 파일 정리 시각도 함께 보이며, 이 컴퓨터에만 저장됩니다.",
         "en": "Diagnostics now show how long each startup step took, short pauses after startup and when result files were cleaned up. The record stays on this computer."
+      },
+      {
+        "kind": "improved",
+        "ko": "업데이트 뒤 처음 켤 때 변환 전에 기록을 백업하는 시간을 줄였습니다. 백업과 그 확인은 그대로 합니다.",
+        "en": "The backup made before saved data is converted after an update now takes much less time. It is still made and checked in full."
       }
     ]
   },

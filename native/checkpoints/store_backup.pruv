@@ -130,6 +130,13 @@ pub fn sb_snapshot_async(flag: Stop, src: str, dest: str) -> StoreResult ! fs, a
   return move out;
 }
 
+// Shares the blocks of the source on a file system that can, else copies the bytes. The caller syncs the new file.
+pub fn sb_clone_async(src: str, dest: str) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  w_clone(src,dest,inout err);
+  return err;
+}
+
 pub fn sb_backup_archive_async(src: str, dest: str) -> StoreResult ! fs, alloc {
   let err: i64 = sb_backup_file(src,dest,256);
   if err != 0 { return st_failure(err); }

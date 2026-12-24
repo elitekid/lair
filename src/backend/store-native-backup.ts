@@ -19,6 +19,7 @@ interface Native {
   sbCompactNeeded(db: SessionDb, before: number, threshold: number): StoreResult;
   sbCompact(db: SessionDb, path: string): StoreResult;
   sbSnapshotAsync(flag: Stop, src: string, dest: string): Promise<StoreResult>;
+  sbCloneAsync(src: string, dest: string): Promise<number>;
   sbBackupArchiveAsync(src: string, dest: string): Promise<StoreResult>;
   sbCheckArchiveAsync(path: string, readOnly: boolean): Promise<StoreResult>;
   sbInspectAsync(flag: Stop, path: string, backup: boolean, expected: string): Promise<StoreResult>;
