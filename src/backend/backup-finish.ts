@@ -47,12 +47,12 @@ function noteChanged(manifest: Manifest, file: CopiedFile, copied: { size: numbe
   Object.assign(file, copied);
 }
 
-/** Returns the conversations whose result files were copied, or undefined when the backup was already finished. */
-export async function finishUpgradeBackup(dataDirectory: string, folder: string, job: BackupJob): Promise<Set<string> | undefined> {
+/** Returns false when the backup was already finished. */
+export async function finishUpgradeBackup(dataDirectory: string, folder: string, job: BackupJob): Promise<boolean> {
   const file = join(folder, 'manifest.json');
-  if (!await startsUnfinished(file)) return;
+  if (!await startsUnfinished(file)) return false;
   const manifest = await readManifestObject(file) as Manifest | null;
-  if (!manifest || !Array.isArray(manifest.unfinished?.outcomes)) return;
+  if (!manifest || !Array.isArray(manifest.unfinished?.outcomes)) return false;
   await rm(`${file}.tmp`, { force: true });
   const folders = new Set<string>();
   for (const item of manifest.files) {
@@ -67,25 +67,22 @@ export async function finishUpgradeBackup(dataDirectory: string, folder: string,
     });
     folders.add(dirname(path));
   }
-  const sessions = new Set<string>();
   const outcomes = join(folder, 'outcomes');
   if (manifest.unfinished!.outcomes.length) { await mkdir(outcomes, { recursive: true, mode: 0o700 }); folders.add(folder).add(outcomes); }
   for (const name of manifest.unfinished!.outcomes) {
     job.checkpoint();
-    const session = OUTCOME.exec(name)?.[1];
-    if (!session) continue;
+    if (!OUTCOME.test(name)) continue;
     const target = join(outcomes, name);
     // A file an earlier run finished stays. One missing from the data folder is no loss, because the database copy holds its answer.
     const copied = await copyFile(target, undefined, job).catch(() => copyInto(join(dataDirectory, 'outcomes', name), target, job))
       .catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return; throw error; });
     if (copied) manifest.files.push({ path: `outcomes/${name}`, ...copied });
-    sessions.add(session);
   }
   for (const path of folders) await syncDirectory(path);
   job.checkpoint();
   delete manifest.unfinished;
   await publishManifest(folder, manifest);
-  return sessions;
+  return true;
 }
 
 export interface UpgradeBackupsDeps {
@@ -139,13 +136,12 @@ export class UpgradeBackups {
   /** After a failure the result files stay for the rest of this run, and the next start tries again. */
   private async finish(job: BackupJob): Promise<void> {
     let failed = false;
-    const copied = new Set<string>();
+    let finished = false;
     for (const name of this.names) {
       const started = Date.now();
       try {
-        const sessions = await finishUpgradeBackup(this.deps.directory, join(this.folder, name), job);
-        if (!sessions) continue;
-        for (const id of sessions) copied.add(id);
+        if (!await finishUpgradeBackup(this.deps.directory, join(this.folder, name), job)) continue;
+        finished = true;
         logLine('backend', `upgrade backup finished in ${Date.now() - started}ms: ${name}`);
       } catch (error) {
         if (job.state === 'aborted') return;
@@ -159,7 +155,9 @@ export class UpgradeBackups {
     this.names = [];
     this.release?.();
     this.release = undefined;
+    if (!finished) return;
     // A conversation deleted for good while its files were held, before a restart included.
-    for (const id of copied) if (!this.deps.known(id)) this.deps.removeOutcomes(id);
+    const names = await readdir(join(this.deps.directory, 'outcomes')).catch(() => []);
+    for (const id of new Set(names.map(name => OUTCOME.exec(name)?.[1]))) if (id && !this.deps.known(id)) this.deps.removeOutcomes(id);
   }
 }
