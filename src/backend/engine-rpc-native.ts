@@ -1,5 +1,4 @@
 import { engineEvents, longLine, withRecords } from './engine-events-native';
-import type { AgyEvent, AgyDenied } from './agy-stream';
 
 export interface RpcChunks {
   session(): string | undefined;
@@ -83,6 +82,20 @@ export function rpcReader(acp: boolean, limit: number, handlers: RpcChunks & {
     feed: (bytes: Buffer) => feed(bytes),
   };
 }
+
+export interface AgyUsage { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number }
+export interface AgyDenied { action: string; displayName: string }
+export interface AgyResult { status: string; response: string; usage?: AgyUsage; denied: AgyDenied[]; error?: string }
+
+/** Repeated events for a step share an ID. Count only the last usage per ID when totaling without a final result. */
+export interface AgyStepUsage { id: string; usage: AgyUsage }
+
+export type AgyEvent =
+  | { kind: 'init'; conversationId?: string; model?: string; cwd?: string }
+  | { kind: 'text'; delta: string; stepUsage?: AgyStepUsage }
+  | { kind: 'tool'; id: string; name: string; target?: string; state: 'active' | 'done' | 'error' | 'other'; stepUsage?: AgyStepUsage }
+  | { kind: 'usage'; stepUsage: AgyStepUsage | undefined; checkpoint?: AgyUsage }
+  | { kind: 'result'; result: AgyResult };
 
 const toolStates = ['other', 'active', 'done', 'error'] as const;
 

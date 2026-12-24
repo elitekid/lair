@@ -11,7 +11,8 @@ import { workerPrompt } from './claude-worker';
 import { LOCATE_RUN_BUDGET_MS } from './engine-locate';
 import { agyRulePath, findAgyBinaryForRun, prepareAgyHome, rulesFor, type AgyRules } from './agy-home';
 import { wire, WireError } from '../shared/i18n/wire';
-import { AGY_STDERR_KEEP, agyActivityKind, deniedNote, launchAgy, type AgyResult, type AgyStepUsage, type AgyUsage } from './agy-stream';
+import { AGY_STDERR_KEEP, agyActivityKind, deniedNote, launchAgy } from './agy-stream';
+import type { AgyResult, AgyStepUsage, AgyUsage } from './engine-rpc-native';
 import { stderrDiagnosticTail } from './provider-accounts';
 
 export const AGY_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];

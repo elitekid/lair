@@ -9,7 +9,7 @@ import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
 import { AGY_START_WAIT_MS, addAgyMcp, withAgyStart, writeAgyRules, type AgyMcpEntry, type AgyRules } from './agy-home';
-import { agyReader } from './engine-rpc-native';
+import { agyReader, type AgyDenied, type AgyEvent, type AgyResult } from './engine-rpc-native';
 
 /** Match the claude-cli.ts and Grok line limit. Fail if a line exceeds it before a newline. */
 const MAX_LINE = 16 * 1024 * 1024;
@@ -17,20 +17,6 @@ const MAX_LINE = 16 * 1024 * 1024;
 export const AGY_STDERR_KEEP = 8 * 1024;
 /** Extra wait before closing streams if close never arrives after descendant cleanup. */
 const CLOSE_AFTER_REAP_MS = 2_000;
-
-export interface AgyUsage { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number }
-export interface AgyDenied { action: string; displayName: string }
-export interface AgyResult { status: string; response: string; usage?: AgyUsage; denied: AgyDenied[]; error?: string }
-
-/** Repeated events for a step share an ID. Count only the last usage per ID when totaling without a final result. */
-export interface AgyStepUsage { id: string; usage: AgyUsage }
-
-export type AgyEvent =
-  | { kind: 'init'; conversationId?: string; model?: string; cwd?: string }
-  | { kind: 'text'; delta: string; stepUsage?: AgyStepUsage }
-  | { kind: 'tool'; id: string; name: string; target?: string; state: 'active' | 'done' | 'error' | 'other'; stepUsage?: AgyStepUsage }
-  | { kind: 'usage'; stepUsage: AgyStepUsage | undefined; checkpoint?: AgyUsage }
-  | { kind: 'result'; result: AgyResult };
 
 /**
  * Map documented agy tool names to worker activity types. Samples include view_file and older versions included list_dir,

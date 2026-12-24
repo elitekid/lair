@@ -22,7 +22,7 @@ import { agyUsageWindows } from './limits';
 
 import { writeAgyHooks } from './agy-home';
 import { startAgyHooks } from './agy-hooks';
-import type { AgyUsage } from './agy-stream';
+import type { AgyUsage } from './engine-rpc-native';
 
 export const MINIMUM_VERSION = [1, 2, 16] as const;
 const VERSION_TIMEOUT = 10_000;
