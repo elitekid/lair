@@ -1,14 +1,14 @@
 // User-registered Lair skill directories under project realpaths (.claude/skills and .agents/skills).
 // Global skills use Claude homes and $HOME/.agents/skills.
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { agentTools, checkFileError, type FileFailure, type SkillSlot } from './agent-tools-native';
+import { lstat, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { LairCustomSkillCopy, LairCustomSkillRecord, LairCustomSkillSummary } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
 import { validAccountId } from './accounts';
-import { hasLinkPiece, pathPieces, samePath, withinPath } from './path-compare';
+import { hasLinkPiece, samePath, withinPath } from './path-compare';
 import { CUSTOM_SKILL_ID } from './input-limits';
 import { claudeConfigDir } from './claude-config-dir';
 
@@ -88,151 +88,58 @@ export function assertCustomSkillMetadataLimit(records: readonly LairCustomSkill
   }
 }
 
-function parseFrontmatter(skillMd: string, fallbackFolder: string): SkillFrontmatter {
-  const head = skillMd.replace(/^﻿/, '').split(/\r?\n/).slice(0, 80).join('\n');
-  if (!head.startsWith('---')) return { displayName: fallbackFolder.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), claudeKey: fallbackFolder };
-  const end = head.indexOf('\n---', 3);
-  const block = end >= 0 ? head.slice(3, end) : head.slice(3);
-  let displayName = fallbackFolder;
-  let claudeKey = fallbackFolder;
-  for (const line of block.split(/\r?\n/)) {
-    const nameMatch = /^name:\s*(.*?)\s*$/.exec(line);
-    if (nameMatch) {
-      const raw = nameMatch[1].trim().replace(/\s+#.*$/, '').replace(/^(['"])(.*)\1$/, '$2').trim();
-      if (raw) { displayName = raw.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''); claudeKey = raw; }
-      continue;
-    }
-
-  }
-  return { displayName: displayName.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''), claudeKey: claudeKey.slice(0, 200) };
-}
-
-async function listFilesRecursive(root: string): Promise<Array<{ rel: string; size: number; mode: number }>> {
-  const out: Array<{ rel: string; size: number; mode: number }> = [];
-  async function walk(dir: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const abs = join(dir, entry.name);
-      if (entry.isSymbolicLink()) throw new WireError(wire('wireRequests.customSkills.symlinkInFolder'), '스킬 폴더에 심볼릭 링크가 있어 등록할 수 없어.');
-      if (entry.isDirectory()) await walk(abs);
-      else if (entry.isFile()) {
-        const info = await lstat(abs);
-        out.push({ rel: relative(root, abs).split(sep).join('/'), size: info.size, mode: info.mode });
-      } else throw new WireError(wire('wireRequests.customSkills.nonRegularEntry'), '스킬 폴더에 일반 파일이 아닌 항목이 있어 등록할 수 없어.');
-    }
-  }
-  await walk(root);
-  return out;
-}
-
-async function directoryEntries(root: string): Promise<Array<{ rel: string; mode: number }>> {
-  const out: Array<{ rel: string; mode: number }> = [];
-  async function walk(dir: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const abs = join(dir, entry.name);
-      if (entry.isSymbolicLink()) throw new WireError(wire('wireRequests.customSkills.linkInFolder'), '스킬 폴더에 링크가 있어 등록할 수 없어.');
-      if (entry.isDirectory()) { const info = await lstat(abs); out.push({ rel: relative(root, abs).split(sep).join('/'), mode: info.mode & 0o777 }); await walk(abs); }
-    }
-  }
-  await walk(root);
-  return out;
-}
-
-async function preserveDirectories(source: string, target: string): Promise<void> {
-  const dirs = await directoryEntries(source);
-  for (const dir of dirs) await mkdir(join(target, dir.rel), { recursive: true, mode: 0o700 });
-  for (const dir of [...dirs].reverse()) await chmod(join(target, dir.rel), dir.mode);
-}
-
-async function contentHash(root: string, files: Array<{ rel: string; size: number }>): Promise<string> {
-  const hash = createHash('sha256');
-  for (const dir of await directoryEntries(root)) hash.update('dir\0').update(dir.rel).update('\0').update(String(dir.mode)).update('\0');
-  for (const file of files) {
-    hash.update(file.rel).update('\0').update(String(file.size)).update('\0');
-    const abs = join(root, file.rel);
-    const info = await lstat(abs);
-    if (!info.isFile() || info.size !== file.size) throw new WireError(wire('wireRequests.customSkills.changedRetry'), '스킬 폴더가 등록 도중 바뀌었어. 다시 시도해 줘.');
-    hash.update(String(info.mode & 0o777)).update('\0');
-    const data = await readFile(abs);
-    hash.update(data);
-  }
-  return hash.digest('hex');
-}
-
-async function copyTreeToStaging(sourceRoot: string, stagingRoot: string, files: Array<{ rel: string; size: number; mode: number }>): Promise<void> {
-  await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
-  for (const file of files) {
-    const from = join(sourceRoot, file.rel);
-    const to = join(stagingRoot, file.rel);
-    if (await hasLinkPiece(from, sourceRoot)) throw new WireError(wire('wireRequests.customSkills.linkInFolder'), '스킬 폴더에 링크가 있어 등록할 수 없어.');
-    const info = await lstat(from);
-    if (!info.isFile() || info.size !== file.size) throw new WireError(wire('wireRequests.customSkills.changedDuring'), '스킬 폴더가 등록 도중 바뀌었어.');
-    await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-    await copyFile(from, to);
-    await chmodPreserve(to, file.mode);
-  }
-  await preserveDirectories(sourceRoot, stagingRoot);
-}
-
-async function chmodPreserve(path: string, mode: number): Promise<void> {
-  await chmod(path, mode & 0o777);
-}
-
 type CopySlot = LairCustomSkillCopy;
 
-async function removeClaimedCopy(dest: string, boundary: string, identity: { dev: number; ino: number }, staging: string): Promise<void> {
-  if (await hasLinkPiece(dest, boundary)) throw new WireError(wire('wireRequests.customSkills.copyPathChanged'), '사본 경로가 바뀌어 자동 회수하지 않았어.');
-  const current = await lstat(dest).catch(() => null);
-  if (!current) return;
-  if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) throw new WireError(wire('wireRequests.customSkills.copyOwnerChanged'), '사본 소유가 바뀌어 자동 회수하지 않았어.');
-  const sourceFiles = await listFilesRecursive(staging);
-  const allowed = new Set(sourceFiles.map(item => item.rel));
-  const actual = await listFilesRecursive(dest);
-  for (const item of actual) {
-    if (!allowed.has(item.rel)) throw new WireError(wire('wireRequests.customSkills.copyHasNewFile'), '사본에 새 파일이 있어 자동 회수하지 않았어.');
-    const expected = await readFile(join(staging, item.rel));
-    const content = await readFile(join(dest, item.rel));
-    if (content.length > expected.length || !content.equals(expected.subarray(0, content.length))) throw new WireError(wire('wireRequests.customSkills.copyModified'), '사본이 수정되어 자동 회수하지 않았어.');
-  }
-  const again = await lstat(dest);
-  if (again.dev !== identity.dev || again.ino !== identity.ino || await hasLinkPiece(dest, boundary)) throw new WireError(wire('wireRequests.customSkills.copyPathChanged'), '사본 경로가 바뀌어 자동 회수하지 않았어.');
-  await rm(dest, { recursive: true });
+const skillEnv = {
+  locale: new Intl.Collator().resolvedOptions().locale,
+  platform: process.platform === 'win32' ? 2 : process.platform === 'darwin' ? 1 : 0,
+};
+
+function nativeSlot(slot: CopySlot, boundary: string): SkillSlot {
+  return { dest: slot.destPath, boundary, hash: slot.contentHash, dev: slot.directoryDev ?? -1, ino: slot.directoryIno ?? -1, account: '', codex: false };
 }
 
-async function hasExistingLinkPiece(path: string, boundary: string): Promise<boolean> {
-  for (const piece of pathPieces(path, boundary)) {
-    try { if ((await lstat(piece)).isSymbolicLink()) return true; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-  }
-  return false;
+function savedSlot(slot: SkillSlot): CopySlot {
+  return { destPath: slot.dest, contentHash: slot.hash, directoryDev: slot.dev, directoryIno: slot.ino };
 }
 
-async function publishStaging(stagingRoot: string, destRoot: string, boundary: string): Promise<{ dev: number; ino: number }> {
-  const parent = dirname(destRoot);
-  if (await hasExistingLinkPiece(parent, boundary)) throw new WireError(wire('wireRequests.customSkills.linkAtDest'), '대상 위치에 링크가 있어 등록할 수 없어.');
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  if (await hasExistingLinkPiece(parent, boundary)) throw new WireError(wire('wireRequests.customSkills.linkAtDest'), '대상 위치에 링크가 있어 등록할 수 없어.');
-  // Reclaim only destinations created exclusively by this operation. Leave existing directories untouched.
-  try { await mkdir(destRoot, { mode: 0o700 }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new WireError(wire('wireRequests.customSkills.folderExistsAtDest'), '같은 위치에 폴더가 이미 있어. 덮어쓰지 않았어.'); throw error; }
-  const identity = await lstat(destRoot);
-  try {
-    const files = await listFilesRecursive(stagingRoot);
-    // Publish the body last to prevent discovery of incomplete skills.
-    files.sort((a, b) => Number(a.rel === 'SKILL.md') - Number(b.rel === 'SKILL.md'));
-    for (const file of files) {
-      const to = join(destRoot, file.rel);
-      await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-      if (await hasExistingLinkPiece(to, boundary)) throw new WireError(wire('wireRequests.customSkills.linkAppeared'), '대상 경로에 링크가 생겨 등록을 멈췄어.');
-      await copyFile(join(stagingRoot, file.rel), to, constants.COPYFILE_EXCL);
-      await chmod(to, file.mode & 0o777);
+function checkSkill(issue: FileFailure, dest?: string): void {
+  const { code, path } = issue;
+  switch (code) {
+    case 0: return;
+    case 20: throw new WireError(wire('wireRequests.customSkills.symlinkInFolder'), '스킬 폴더에 심볼릭 링크가 있어 등록할 수 없어.');
+    case 21: throw new WireError(wire('wireRequests.customSkills.nonRegularEntry'), '스킬 폴더에 일반 파일이 아닌 항목이 있어 등록할 수 없어.');
+    case 22: throw new WireError(wire('wireRequests.customSkills.changedRetry'), '스킬 폴더가 등록 도중 바뀌었어. 다시 시도해 줘.');
+    case 23: throw new WireError(wire('wireRequests.customSkills.linkInFolder'), '스킬 폴더에 링크가 있어 등록할 수 없어.');
+    case 24: throw new WireError(wire('wireRequests.customSkills.changedDuring'), '스킬 폴더가 등록 도중 바뀌었어.');
+    case 25: throw new WireError(wire('wireRequests.customSkills.linkAppeared'), '대상 경로에 링크가 생겨 등록을 멈췄어.');
+    case 26: throw new WireError(wire('wireRequests.customSkills.copyPathChanged'), '사본 경로가 바뀌어 자동 회수하지 않았어.');
+    case 27: throw new WireError(wire('wireRequests.customSkills.copyOwnerChanged'), '사본 소유가 바뀌어 자동 회수하지 않았어.');
+    case 28: throw new WireError(wire('wireRequests.customSkills.copyHasNewFile'), '사본에 새 파일이 있어 자동 회수하지 않았어.');
+    case 29: throw new WireError(wire('wireRequests.customSkills.copyModified'), '사본이 수정되어 자동 회수하지 않았어.');
+    case 30: throw new WireError(wire('wireRequests.customSkills.linkAtDest'), '대상 위치에 링크가 있어 등록할 수 없어.');
+    case 31: throw new WireError(wire('wireRequests.customSkills.folderExistsAtDest'), '같은 위치에 폴더가 이미 있어. 덮어쓰지 않았어.');
+    case 32: throw new WireError(wire('wireRequests.customSkills.verifyFailed'), '등록 사본 검증에 실패했어. 다시 시도해 줘.');
+    case 33: throw new WireError(wire('wireRequests.customSkills.rollbackKept', { path }), '등록을 마치지 못했고 변경된 사본은 보존했어. ' + path);
+    case 44: throw new WireError(wire('wireRequests.customSkills.projectFolderNotFound'), '프로젝트 폴더를 찾을 수 없어.');
+    case 45: throw new WireError(wire('wireRequests.customSkills.linkInProjectPath'), '프로젝트 경로에 링크가 있어 스킬을 등록할 수 없어.');
+    case 46: throw new WireError(wire('wireRequests.customSkills.linkInSourcePath'), '스킬 폴더 경로에 링크가 있어 등록할 수 없어.');
+    case 47: throw new WireError(wire('wireRequests.customSkills.sourceNotFound'), '스킬 폴더를 찾을 수 없어.');
+    case 48: throw new WireError(wire('wireRequests.customSkills.notFolder'), '스킬 폴더가 아니야.');
+    case 49: throw new WireError(wire('wireRequests.customSkills.needSkillMd'), 'SKILL.md 가 있는 폴더를 골라 줘.');
+    case 50: throw new WireError(wire('wireRequests.customSkills.badFolderName'), '폴더 이름에 쓸 수 없는 글자가 있어.');
+    case 51: throw new WireError(wire('wireRequests.customSkills.globalLimit', { max: MAX_REGISTRATIONS_GLOBAL }), `전역으로 등록한 스킬은 ${MAX_REGISTRATIONS_GLOBAL}개까지야.`);
+    case 52: throw new WireError(wire('wireRequests.customSkills.perProjectLimit', { max: MAX_REGISTRATIONS_PER_PROJECT }), `프로젝트에 등록한 스킬은 ${MAX_REGISTRATIONS_PER_PROJECT}개까지야.`);
+    case 53: throw new WireError(wire('wireRequests.customSkills.nameTaken'), '같은 이름의 스킬 폴더가 이미 있어. 덮어쓰지 않았어.');
+    case 54: throw new WireError(wire('wireRequests.customSkills.nameTakenOtherScope'), '전역 등록과 프로젝트 등록에 같은 이름의 스킬 폴더가 있으면 안 돼. 덮어쓰지 않았어.');
+    case 55: throw new WireError(wire('wireRequests.customSkills.overlap'), '등록 대상이 원본이거나 서로 겹쳐 등록할 수 없어.');
+    case 43: throw new Error('source changed while copying');
+    case 56:
+    case 57: {
+      const engine = code === 56 ? 'Claude' : 'Codex';
+      throw new WireError(wire('wireRequests.customSkills.engineFolderExists', { engine }), `${engine} 위치에 같은 폴더가 이미 있어.`);
     }
-    await preserveDirectories(stagingRoot, destRoot);
-    return { dev: identity.dev, ino: identity.ino };
-  } catch (error) {
-    await removeClaimedCopy(destRoot, boundary, identity, stagingRoot);
-    throw error;
+    default: checkFileError(issue, dest);
   }
 }
 
@@ -243,19 +150,6 @@ export function projectSkillsDir(engine: CustomSkillEngine, projectRoot: string)
 
 function destForEngine(engine: CustomSkillEngine, projectRoot: string, folderName: string): string {
   return join(projectSkillsDir(engine, projectRoot), folderName);
-}
-
-function withinProject(projectRoot: string, path: string): boolean {
-  return withinPath(projectRoot, path, false) || samePath(projectRoot, path);
-}
-
-async function rejectSelfCopy(sourceReal: string, dests: string[]): Promise<void> {
-  for (const dest of dests) {
-    const destReal = await realpath(dest).catch(() => dest);
-    if (samePath(sourceReal, destReal) || withinPath(sourceReal, destReal, true) || withinPath(destReal, sourceReal, true)) {
-      throw new WireError(wire('wireRequests.customSkills.overlap'), '등록 대상이 원본이거나 서로 겹쳐 등록할 수 없어.');
-    }
-  }
 }
 
 /** Filter memory only for global records if includeGlobal and project records if projectId is supplied. */
@@ -269,9 +163,6 @@ export function summarizeCustomSkills(records: readonly LairCustomSkillRecord[],
     scope: isGlobalSkill(item) ? 'global' as const : 'project' as const,
   }));
 }
-
-/** One copy location. dest is the copy directory. Check links only below trusted home or project boundary. accountId identifies extra or linked Claude account copies. */
-interface PlannedCopy { engine: CustomSkillEngine; dest: string; boundary: string; accountId?: string }
 
 export interface RegisterCustomSkillInput {
   /** Defaults to project. */
@@ -292,50 +183,6 @@ export interface RegisterCustomSkillInput {
 /** Resolve the default Claude home via claude-config-dir.ts like the engine, using CLAUDE_CONFIG_DIR or ~/.claude. */
 const defaultClaudeHome = claudeConfigDir;
 
-async function realFolder(path: string): Promise<string | null> {
-  const real = await realpath(path).catch(() => null);
-  if (!real) return null;
-  return (await lstat(real).catch(() => null))?.isDirectory() ? real : null;
-}
-
-/** Only ENOENT and ENOTDIR mean absence. Treat other filesystem errors including permission and I/O failures as transient. */
-function isMissing(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
-/** Return null for non-directories. Propagate read and path errors for unmarked retries on later runs. With missingOk only absence errors become null. */
-async function realFolderStrict(path: string, missingOk = false): Promise<string | null> {
-  try {
-    const real = await realpath(path);
-    return (await lstat(real)).isDirectory() ? real : null;
-  } catch (error) {
-    if (missingOk && isMissing(error)) return null;
-    throw error;
-  }
-}
-
-/** Global copies span the default Claude home, all available Claude account homes deduplicated by real path, and Codex $HOME/.agents/skills. */
-async function planGlobalCopies(engines: readonly CustomSkillEngine[], folderName: string, input: Pick<RegisterCustomSkillInput, 'claudeAccounts' | 'claudeHome' | 'codexHome'>): Promise<PlannedCopy[]> {
-  const planned: PlannedCopy[] = [];
-  if (engines.includes('claude')) {
-    const home = resolve(input.claudeHome ?? defaultClaudeHome());
-    const root = await realFolder(home) ?? home;
-    planned.push({ engine: 'claude', dest: join(root, 'skills', folderName), boundary: root });
-    for (const account of input.claudeAccounts ?? []) {
-      const accountRoot = await realFolder(account.home);
-      if (!accountRoot || planned.some(item => item.engine === 'claude' && samePath(item.boundary, accountRoot))) continue;
-      planned.push({ engine: 'claude', dest: join(accountRoot, 'skills', folderName), boundary: accountRoot, accountId: account.id });
-    }
-  }
-  if (engines.includes('codex')) {
-    const home = resolve(input.codexHome ?? homedir());
-    const root = await realFolder(home) ?? home;
-    planned.push({ engine: 'codex', dest: join(root, '.agents', 'skills', folderName), boundary: root });
-  }
-  return planned;
-}
-
 export interface RegisterCustomSkillResult {
   record: LairCustomSkillRecord;
   rollback: () => Promise<void>;
@@ -346,94 +193,40 @@ export async function registerCustomSkill(input: RegisterCustomSkillInput): Prom
   if (!engines.length) throw new WireError(wire('wireRequests.customSkills.pickEngine'), '대상 형식을 하나 이상 골라 줘.');
   assertCustomSkillMetadataLimit(input.existing);
   const global = input.scope === 'global';
-  let projectRoot = '';
-  if (!global) {
-    projectRoot = await realpath(input.projectPath ?? '').catch(() => { throw new WireError(wire('wireRequests.customSkills.projectFolderNotFound'), '프로젝트 폴더를 찾을 수 없어.'); });
-    const projectInfo = await lstat(projectRoot);
-    if (!projectInfo.isDirectory()) throw new WireError(wire('wireRequests.customSkills.projectFolderNotFound'), '프로젝트 폴더를 찾을 수 없어.');
-    if (await hasLinkPiece(projectRoot)) throw new WireError(wire('wireRequests.customSkills.linkInProjectPath'), '프로젝트 경로에 링크가 있어 스킬을 등록할 수 없어.');
+  const homes = [];
+  for (const engine of global ? (['claude', 'codex'] as const).filter(e => engines.includes(e)) : engines) {
+    const codex = engine === 'codex';
+    const home = global ? resolve(codex ? input.codexHome ?? homedir() : input.claudeHome ?? defaultClaudeHome()) : '';
+    homes.push({ home, codex, account: '', extra: false });
+    if (global && !codex) for (const { id, home } of input.claudeAccounts ?? []) homes.push({ home, account: id, extra: true, codex });
   }
-  if (await hasLinkPiece(resolve(input.sourceFolder)))throw new WireError(wire('wireRequests.customSkills.linkInSourcePath'), '스킬 폴더 경로에 링크가 있어 등록할 수 없어.');
-  const sourceReal = await realpath(input.sourceFolder).catch(() => { throw new WireError(wire('wireRequests.customSkills.sourceNotFound'), '스킬 폴더를 찾을 수 없어.'); });
-  const sourceInfo = await lstat(sourceReal);
-  if (!sourceInfo.isDirectory()) throw new WireError(wire('wireRequests.customSkills.notFolder'), '스킬 폴더가 아니야.');
-  if (await hasLinkPiece(sourceReal)) throw new WireError(wire('wireRequests.customSkills.linkInSourcePath'), '스킬 폴더 경로에 링크가 있어 등록할 수 없어.');
-  const skillMd = join(sourceReal, 'SKILL.md');
-  const skillMdInfo = await lstat(skillMd).catch(() => null);
-  if (!skillMdInfo?.isFile()) throw new WireError(wire('wireRequests.customSkills.needSkillMd'), 'SKILL.md 가 있는 폴더를 골라 줘.');
-  const folderName = basename(sourceReal);
-  if (!SKILL_FOLDER_NAME.test(folderName)) throw new WireError(wire('wireRequests.customSkills.badFolderName'), '폴더 이름에 쓸 수 없는 글자가 있어.');
-  if (global ? input.existing.filter(isGlobalSkill).length >= MAX_REGISTRATIONS_GLOBAL : input.existing.filter(item => item.projectId === input.projectId).length >= MAX_REGISTRATIONS_PER_PROJECT) {
-    throw global ? new WireError(wire('wireRequests.customSkills.globalLimit', { max: MAX_REGISTRATIONS_GLOBAL }), `전역으로 등록한 스킬은 ${MAX_REGISTRATIONS_GLOBAL}개까지야.`)
-      : new WireError(wire('wireRequests.customSkills.perProjectLimit', { max: MAX_REGISTRATIONS_PER_PROJECT }), `프로젝트에 등록한 스킬은 ${MAX_REGISTRATIONS_PER_PROJECT}개까지야.`);
-  }
-  // Report same-scope name collisions as nameTaken. Reject cross-scope collisions separately because Claude prioritizes personal over project skills.
-  const sameName = input.existing.filter(item => item.folderName === folderName);
-  if (sameName.some(item => global ? isGlobalSkill(item) : !isGlobalSkill(item) && item.projectId === input.projectId)) throw new WireError(wire('wireRequests.customSkills.nameTaken'), '같은 이름의 스킬 폴더가 이미 있어. 덮어쓰지 않았어.');
-  if (sameName.some(item => global ? !isGlobalSkill(item) : isGlobalSkill(item))) throw new WireError(wire('wireRequests.customSkills.nameTakenOtherScope'), '전역 등록과 프로젝트 등록에 같은 이름의 스킬 폴더가 있으면 안 돼. 덮어쓰지 않았어.');
-  const front = parseFrontmatter(await readFile(skillMd, 'utf8'), folderName);
-  const files = await listFilesRecursive(sourceReal);
-  const hash = await contentHash(sourceReal, files);
-  const planned: PlannedCopy[] = global ? await planGlobalCopies(engines, folderName, input)
-    : engines.map(engine => ({ engine, dest: destForEngine(engine, projectRoot, folderName), boundary: projectRoot }));
-  await rejectSelfCopy(sourceReal, planned.map(item => item.dest));
-  for (const item of planned) {
-    try {
-      const exists = await lstat(item.dest);
-      if (exists.isDirectory() || exists.isFile()) throw new Error('already');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        if ((error as Error).message === 'already') throw new WireError(wire('wireRequests.customSkills.engineFolderExists', { engine: item.engine === 'claude' ? 'Claude' : 'Codex' }), `${item.engine === 'claude' ? 'Claude' : 'Codex'} 위치에 같은 폴더가 이미 있어.`);
-        throw error;
-      }
-    }
-  }
-  const published: Array<{ engine: CustomSkillEngine; dest: string; boundary: string; accountId?: string; slot: CopySlot }> = [];
-  const rollback = async () => {
-    // Global copies span multiple homes. Attempt every removal despite failures and report all remaining copies together.
-    const kept: string[] = [];
-    for (const item of [...published].reverse()) {
-      try {
-        if (await verifyOwnedCopy(item.slot, item.boundary, item.dest) === 'ok') await rm(item.dest, { recursive: true });
-        else kept.push(item.dest);
-      } catch { kept.push(item.dest); }
-    }
-    if (kept.length) throw new WireError(wire('wireRequests.customSkills.rollbackKept', { path: kept.join(', ') }), '등록을 마치지 못했고 변경된 사본은 보존했어. ' + kept.join(', '));
-  };
-  try {
-    for (const item of planned) {
-      const staging = await mkdtemp(join(input.stagingParent, 'lair-skill-'));
-      try {
-        await copyTreeToStaging(sourceReal, staging, files);
-        const stagedHash = await contentHash(staging, files);
-        if (stagedHash !== hash) throw new WireError(wire('wireRequests.customSkills.verifyFailed'), '등록 사본 검증에 실패했어. 다시 시도해 줘.');
-        const identity = await publishStaging(staging, item.dest, item.boundary);
-        published.push({ ...item, slot: { destPath: item.dest, contentHash: hash, directoryDev: identity.dev, directoryIno: identity.ino } });
-        await rm(staging, { recursive: true });
-      } catch (error) {
-        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
-      }
-    }
-  } catch (error) {
-    await rollback();
-    throw error;
-  }
-  const codexSkillPath = planned.find(item => item.engine === 'codex') ? join(planned.find(item => item.engine === 'codex')!.dest, 'SKILL.md') : undefined;
+  const same = input.existing.filter(item => global ? isGlobalSkill(item) : !isGlobalSkill(item) && item.projectId === input.projectId);
+  const other = input.existing.filter(item => global !== isGlobalSkill(item));
+  const full = global ? same.length >= MAX_REGISTRATIONS_GLOBAL
+    : input.existing.filter(item => item.projectId === input.projectId).length >= MAX_REGISTRATIONS_PER_PROJECT;
+  const { issue, folder: folderName, title, slots } = await agentTools().skillRegister(skillEnv, {
+    global, project: input.projectPath ?? '', source: input.sourceFolder, absolute: resolve(input.sourceFolder), staging: input.stagingParent,
+    full, same: same.map(item => item.folderName), other: other.map(item => item.folderName), homes,
+  });
+  checkSkill(issue);
+  const rollback = async () => checkSkill(await agentTools().skillRollback(skillEnv, slots));
+  const codex = slots.find(item => item.codex);
+  const codexSkillPath = codex && join(codex.dest, 'SKILL.md');
+  const claudeKey = title.slice(0, 200);
   const record: LairCustomSkillRecord = {
     id: randomUUID(),
     ...(global ? { scope: 'global' as const } : input.projectId ? { projectId: input.projectId } : {}),
     folderName,
-    displayName: front.displayName,
-    claudeSkillKey: front.claudeKey,
+    displayName: claudeKey.replace(/[\uD800-\uDBFF]$/, ''),
+    claudeSkillKey: claudeKey,
     ...(codexSkillPath ? { codexSkillPath } : {}),
     enabled: true,
     registeredAt: new Date().toISOString(),
     engines: {},
   };
-  for (const item of published) {
-    if (item.accountId) (record.claudeAccountCopies ??= {})[item.accountId] = item.slot;
-    else record.engines[item.engine] = item.slot;
+  for (const item of slots) {
+    if (item.account) (record.claudeAccountCopies ??= {})[item.account] = savedSlot(item);
+    else record.engines[item.codex ? 'codex' : 'claude'] = savedSlot(item);
   }
   return { record, rollback };
 }
@@ -445,28 +238,9 @@ export async function verifyOwnedCopy(
   /** For backfill throw non-absence read errors when true. Registration and removal default to false, preserving unreadable copies as modified. */
   strict = false,
 ): Promise<OwnedCopyState> {
-  const real = (path: string) => realpath(path).catch((error: unknown) => { if (strict && !isMissing(error)) throw error; return null; });
-  const rootReal = await real(projectRoot);
-  if (!rootReal) return 'outside';
-  if (!samePath(expectedDest, slot.destPath) && resolve(expectedDest) !== resolve(slot.destPath)) return 'path-mismatch';
-  if (!withinProject(rootReal, slot.destPath)) return 'outside';
-  if (await hasExistingLinkPiece(slot.destPath, rootReal)) return 'link';
-  const destReal = await real(slot.destPath);
-  if (!destReal) return 'missing';
-  if (!samePath(destReal, expectedDest)) return 'path-mismatch';
-  const parent = dirname(destReal);
-  if (await hasLinkPiece(parent, rootReal)) return 'link';
-  try {
-    const atPath = await lstat(slot.destPath);
-    const atReal = await lstat(destReal);
-    if (atPath.ino !== atReal.ino || atPath.dev !== atReal.dev || atPath.dev !== slot.directoryDev || atPath.ino !== slot.directoryIno) return 'modified';
-    const files = await listFilesRecursive(destReal);
-    const hash = await contentHash(destReal, files);
-    return hash === slot.contentHash ? 'ok' : 'modified';
-  } catch (error) {
-    if (strict && !isMissing(error)) throw error;
-    return 'modified';
-  }
+  const reply = await agentTools().skillVerify(skillEnv, nativeSlot(slot, projectRoot), expectedDest, strict);
+  checkSkill(reply.issue);
+  return (['ok', 'missing', 'modified', 'outside', 'link', 'path-mismatch'] as const)[reply.state];
 }
 
 /** Stage removal on the same device in stageIn or projectRoot by default. Global Codex copies use $HOME/.agents instead of the home root. */
@@ -483,13 +257,9 @@ export async function stageOwnedCopy(slot: CopySlot, projectRoot: string, expect
 }
 
 export async function commitStagedRemovals(staged: ReadonlyArray<{ stagedPath: string; slot: CopySlot; projectRoot: string }>): Promise<boolean> {
-  let preserved = false;
-  for (const item of staged) {
-    const slot = { ...item.slot, destPath: item.stagedPath };
-    if (await verifyOwnedCopy(slot, item.projectRoot, item.stagedPath) !== 'ok') { preserved = true; continue; }
-    try { await rm(item.stagedPath, { recursive: true }); } catch { preserved = true; }
-  }
-  return preserved;
+  const reply = await agentTools().skillCommit(skillEnv, staged.map(item => nativeSlot({ ...item.slot, destPath: item.stagedPath }, item.projectRoot)));
+  checkSkill(reply.issue);
+  return reply.state !== 0;
 }
 
 export async function restoreStagedCopies(staged: ReadonlyArray<{ engine: CustomSkillEngine; stagedPath: string; destPath: string }>): Promise<void> {
@@ -511,19 +281,18 @@ export interface GlobalRemoval { engine: CustomSkillEngine; slot: CopySlot; expe
  * accountHome resolves an account ID using accounts.ts accountHome bound to dataDir.
  */
 export async function planGlobalRemovals(record: LairCustomSkillRecord, accountHome: (id: string) => string, homes: { claudeHome?: string; codexHome?: string } = {}): Promise<GlobalRemoval[]> {
+  const entries: Array<{ engine: CustomSkillEngine; slot: CopySlot; home: string }> = [];
+  if (record.engines.claude) entries.push({ engine: 'claude', slot: record.engines.claude, home: resolve(homes.claudeHome ?? defaultClaudeHome()) });
+  for (const [id, slot] of Object.entries(record.claudeAccountCopies ?? {})) entries.push({ engine: 'claude', slot, home: accountHome(id) });
+  if (record.engines.codex) entries.push({ engine: 'codex', slot: record.engines.codex, home: resolve(homes.codexHome ?? homedir()) });
+  const roots = await agentTools().skillRoots(entries.map(item => item.home));
   const out: GlobalRemoval[] = [];
-  if (record.engines.claude) {
-    const root = await realFolder(resolve(homes.claudeHome ?? defaultClaudeHome()));
-    if (root) out.push({ engine: 'claude', slot: record.engines.claude, expected: join(root, 'skills', record.folderName), boundary: root });
-  }
-  for (const [accountId, slot] of Object.entries(record.claudeAccountCopies ?? {})) {
-    const root = await realFolder(accountHome(accountId));
-    if (root) out.push({ engine: 'claude', slot, expected: join(root, 'skills', record.folderName), boundary: root });
-  }
-  if (record.engines.codex) {
-    const root = await realFolder(resolve(homes.codexHome ?? homedir()));
-    if (root) out.push({ engine: 'codex', slot: record.engines.codex, expected: join(root, '.agents', 'skills', record.folderName), boundary: root, stageIn: join(root, '.agents') });
-  }
+  entries.forEach(({ engine, slot }, i) => {
+    const boundary = roots[i];
+    if (!boundary) return;
+    const stageIn = engine === 'codex' ? join(boundary, '.agents') : undefined;
+    out.push({ engine, slot, expected: join(stageIn ?? boundary, 'skills', record.folderName), boundary, ...(stageIn ? { stageIn } : {}) });
+  });
   return out;
 }
 
@@ -543,45 +312,16 @@ export function markGlobalAccountCopyHandled(recordId: string, accountId: string
  * so the caller can continue execution without marking completion and retry next run.
  */
 export async function copyGlobalSkillToAccount(record: LairCustomSkillRecord, accountHomePath: string, stagingParent: string): Promise<CopySlot | null> {
-  const accountRoot = await realFolderStrict(accountHomePath);
-  if (!accountRoot) return null;
-  const dest = join(accountRoot, 'skills', record.folderName);
-  const taken = await lstat(dest).then(() => true, (error: unknown) => { if (isMissing(error)) return false; throw error; });
-  if (taken) return null;
   const candidates = [record.engines.claude, ...Object.values(record.claudeAccountCopies ?? {})].filter((slot): slot is CopySlot => Boolean(slot));
-  for (const slot of candidates) {
-    const root = await realFolderStrict(dirname(dirname(slot.destPath)), true);
-    if (!root || await verifyOwnedCopy(slot, root, slot.destPath, true) !== 'ok') continue;
-    const sourceReal = await realpath(slot.destPath);
-    const files = await listFilesRecursive(sourceReal);
-    const staging = await mkdtemp(join(stagingParent, 'lair-skill-'));
-    try {
-      await copyTreeToStaging(sourceReal, staging, files);
-      if (await contentHash(staging, files) !== slot.contentHash) throw new Error('source changed while copying');
-      const identity = await publishStaging(staging, dest, accountRoot);
-      return { destPath: dest, contentHash: slot.contentHash, directoryDev: identity.dev, directoryIno: identity.ino };
-    } finally {
-      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    }
-  }
-  return null;
+  const reply = await agentTools().skillAccountCopy(skillEnv, accountHomePath, record.folderName, stagingParent,
+    candidates.map(slot => nativeSlot(slot, dirname(dirname(slot.destPath)))));
+  checkSkill(reply.issue);
+  return reply.slots.length ? savedSlot(reply.slots[0]) : null;
 }
 
 /** Roll back copies after metadata save failure only when ownership remains intact. */
 export async function removeGlobalAccountCopy(slot: CopySlot, accountHomePath: string): Promise<void> {
-  const root = await realFolder(accountHomePath);
-  if (root && await verifyOwnedCopy(slot, root, slot.destPath) === 'ok') await rm(slot.destPath, { recursive: true });
-}
-
-/** Asynchronously read the current Claude name from the copy's SKILL.md. Return undefined for unreadable or untrusted files. */
-async function readCopyClaudeName(copyPath: string, root: string, folderName: string): Promise<string | undefined> {
-  const path = join(copyPath, 'SKILL.md');
-  try {
-    const info = await lstat(path);
-    const real = await realpath(path);
-    if (info.isFile() && info.size <= 1024 * 1024 && samePath(real, path) && withinPath(root, real, false)) return parseFrontmatter(await readFile(path, 'utf8'), folderName).claudeKey || undefined;
-  } catch { /* Retain the saved key if the copy is unreadable. */ }
-  return undefined;
+  checkSkill(await agentTools().skillRemove(skillEnv, nativeSlot(slot, accountHomePath)));
 }
 
 /**
@@ -590,10 +330,10 @@ async function readCopyClaudeName(copyPath: string, root: string, folderName: st
  */
 export async function readClaudeCurrentNames(records: readonly LairCustomSkillRecord[], projectPaths: ReadonlyMap<string, string>, scope?: ClaudeNameScope): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (const target of claudeNameTargets(records, projectPaths, scope)) {
-    const key = await readCopyClaudeName(target.destPath, target.root, target.folderName);
-    if (key) out.set(target.destPath, key);
-  }
+  const targets = claudeNameTargets(records, projectPaths, scope);
+  const api = agentTools();
+  const names = await api.skillNames(new api.PruvCancel(), targets, skillEnv.platform);
+  names.forEach((name, i) => { if (name) out.set(targets[i].destPath, name.slice(0, 200)); });
   return out;
 }
 

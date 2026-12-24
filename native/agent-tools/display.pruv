@@ -1,0 +1,131 @@
+fn lower_byte(c: i64) -> i64 {
+  if 65 <= c && c <= 90 { return c+32; }
+  return c;
+}
+
+fn folded_at(p: [u8], i: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if i < 0 || i > len(p)-len(w) { return false; }
+  for j in 0..len(w) { if lower_byte(p[i+j]) != w[j] { return false; } }
+  return true;
+}
+
+fn secret_at(p: [u8], i: i64) -> bool {
+  if i < 0 || i >= len(p) { return false; }
+  let c: i64 = lower_byte(p[i]);
+  if c == 115 { return folded_at(p,i,"secret") || folded_at(p,i,"session") || folded_at(p,i,"sig"); }
+  return (c == 116 && folded_at(p,i,"token")) || (c == 107 && folded_at(p,i,"key"))
+    || (c == 97 && folded_at(p,i,"auth")) || (c == 112 && folded_at(p,i,"password"))
+    || (c == 99 && folded_at(p,i,"code"));
+}
+
+fn scheme_url(p: [u8]) -> bool {
+  if len(p) == 0 || !drive_letter(p[0]) { return false; }
+  for i in 1..len(p) {
+    let c: i64 = p[i];
+    if !word_byte(c) && c != 43 && c != 46 && c != 45 { return text_at(p,i,"://"); }
+  }
+  return false;
+}
+
+// Scan credential runs and secret assignments together. The first character
+// of a credential may itself be a colon. A second colon is then required.
+fn sensitive_value(p: [u8]) -> bool {
+  let mut run: bool = false;
+  let mut colon: bool = false;
+  let mut secret: bool = false;
+  let mut gap: bool = false;
+  let mut i: i64 = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) decreases len(p)-i {
+    let space: i64 = js_space(p,i);
+    if space > 0 {
+      run = false;
+      colon = false;
+      gap = true;
+      i = i+space;
+      continue;
+    }
+    let c: i64 = p[i];
+    if c == 47 { run = false; colon = false; }
+    else {
+      if colon && c == 64 { return true; }
+      if run && c == 58 { colon = true; }
+      run = true;
+    }
+    if secret && (c == 61 || c == 58) { return true; }
+    if gap || (!word_byte(c) && c != 45 && c != 46) { secret = false; }
+    gap = false;
+    if secret_at(p,i) { secret = true; }
+    i = i+1;
+  }
+  return false;
+}
+
+// 0 preserve, 1 mask, 2 nested URL, 3 nested scheme-relative URL.
+fn query_action(name: str, value: str, depth: i64) -> i64 {
+  let key: ref [u8] = str_bytes(name);
+  for i in 0..len(key) { if secret_at(key,i) { return 1; } }
+  let p: ref [u8] = str_bytes(value);
+  if text_at(p,0,"//") { return if depth >= 3 { 1 } else { 3 }; }
+  if scheme_url(p) { return if depth >= 3 { 1 } else { 2 }; }
+  if sensitive_value(p) { return 1; }
+  return 0;
+}
+
+// JS owns the WHATWG URL record. One action for each decoded name and value pair.
+pub fn address_actions(pairs: Vec<String>, depth: i64) -> Vec<f64> ! alloc {
+  let mut actions: Vec<f64> = vec_new::<f64>();
+  for i in 0..len(pairs) invariant len(actions) <= i {
+    if i%2 == 1 {
+      let action: i64 = query_action(vec_get::<String>(pairs,i-1),vec_get::<String>(pairs,i),depth);
+      actions = vec_push::<f64>(move actions,f64(action));
+    }
+  }
+  return move actions;
+}
+
+fn tail_byte(c: i64) -> bool {
+  return c == 46 || c == 44 || c == 59 || c == 58 || c == 33 || c == 63 || c == 41 || c == 93 || c == 125;
+}
+
+fn address_stop(p: [u8], i: i64) -> bool requires 0 <= i && i < len(p) {
+  let c: i64 = p[i];
+  return c == 60 || c == 62 || c == 34 || c == 39 || c == 96 || js_space(p,i) > 0;
+}
+
+fn unit_width(c: i64) -> i64 ensures 0 <= result && result <= 2 {
+  if c >= 240 { return 2; }
+  if c < 128 || c >= 192 { return 1; }
+  return 0;
+}
+
+// UTF-16 ranges into the original JS string. Leave trailing punctuation outside each range.
+pub fn address_ranges(text: str) -> Vec<f64> ! alloc {
+  let p: ref [u8] = str_bytes(text);
+  let mut out: Vec<f64> = vec_new::<f64>();
+  let mut i: i64 = 0;
+  let mut units: i64 = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) && 0 <= units && units <= 2*i decreases len(p)-i {
+    let n: i64 = if folded_at(p,i,"http://") { 7 } else if folded_at(p,i,"https://") { 8 } else { 0 };
+    if n == 0 || i+n >= len(p) || address_stop(p,i+n) {
+      units = units+unit_width(p[i]);
+      i = i+1;
+      continue;
+    }
+    let start: i64 = units;
+    units = units+n;
+    i = i+n;
+    let mut end: i64 = units;
+    let head: i64 = i;
+    while i < len(p) invariant head <= i && i <= len(p) && 0 <= units && units <= 2*i decreases len(p)-i {
+      if address_stop(p,i) { break; }
+      units = units+unit_width(p[i]);
+      if !tail_byte(p[i]) { end = units; }
+      i = i+1;
+    }
+    if len(out) > MAX_LEN-2 { break; }
+    out = vec_push::<f64>(move out,f64(start));
+    out = vec_push::<f64>(move out,f64(end));
+  }
+  return move out;
+}

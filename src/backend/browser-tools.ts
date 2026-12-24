@@ -1,6 +1,6 @@
 // Preview browser agent tool definitions, input validation and capture evidence files.
 // service.ts handles approvals, modes, limits and transport. Handle only shapes and files here.
-import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { agentTools, checkFileError } from './agent-tools-native';
 import { join } from 'node:path';
 import { BROWSER_READ_MODES, BROWSER_STEP_LABEL_KEYS, BROWSER_STEP_REASON_LABEL_KEY, type BrowserAction, type BrowserFillField, type BrowserPoint } from '../shared/preview-agent';
 import type { Turn, TurnBrowserStep } from '../shared/contracts';
@@ -164,35 +164,25 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
   return specs.map(spec => ALWAYS_LOADED.has(spec.name) ? spec : { ...spec, deferLoading: true });
 }
 
-const SECRET_NAME = /token|secret|key|session|auth|password|code|sig/i;
-
-// Both checks start only at the head of a run, so a long value without a match stays linear.
-const SECRET_PAIR = /(?<![\w.-])(?=[\w.-]*?(?:token|secret|key|session|auth|password|code|sig))[\w.-]+\s*[=:]/i;
-const CREDENTIALS = /(?<![^\s/])[^\s/][^\s/:]*:[^\s/]*@/;
-const URL_DEPTH = 3;
-
 /** Redact sensitive query values, embedded URLs, fragments and credentials from progress URLs. Keep only the length for unparseable URLs. */
 function urlForDisplay(value: string, depth = 0, language: DisplayLanguage = 'ko'): string {
-  if (depth > URL_DEPTH) return '***';
-  try {
-    const url = new URL(value);
-    if (url.username || url.password) { url.username = '***'; url.password = ''; }
-    if (url.search) {
-      const pairs: Array<[string, string]> = [];
-      for (const [name, raw] of url.searchParams) {
-        let next = raw;
-        if (SECRET_NAME.test(name)) next = '***';
-        // Apply the same redaction to nested scheme-relative URLs (//host) and other schemes.
-        else if (/^\/\//.test(raw)) next = urlForDisplay(`https:${raw}`, depth + 1, language).replace(/^https:/, '');
-        else if (/^[a-z][\w+.-]*:\/\//i.test(raw)) next = urlForDisplay(raw, depth + 1, language);
-        else if (SECRET_PAIR.test(raw) || CREDENTIALS.test(raw)) next = '***';
-        pairs.push([name, next]);
-      }
-      url.search = new URLSearchParams(pairs).toString();
-    }
-    if (url.hash) url.hash = '#***';
-    return url.toString();
-  } catch { return language === 'en' ? `address, ${chars(value.length)}` : `주소 ${value.length}자`; }
+  // The native URL bridge drops user info and empty query and fragment delimiters, so the URL class parses and writes the address.
+  let url: URL;
+  try { url = new URL(value); }
+  catch { return language === 'en' ? `address, ${chars(value.length)}` : `주소 ${value.length}자`; }
+  if (url.username || url.password) { url.username = '***'; url.password = ''; }
+  if (url.search) {
+    const pairs = [...url.searchParams];
+    const actions = agentTools().addressActions(pairs.flat(), depth);
+    pairs.forEach((pair, i) => {
+      if (actions[i] === 1) pair[1] = '***';
+      else if (actions[i] === 2) pair[1] = urlForDisplay(pair[1], depth + 1, language);
+      else if (actions[i] === 3) pair[1] = urlForDisplay(`https:${pair[1]}`, depth + 1, language).replace(/^https:/, '');
+    });
+    url.search = new URLSearchParams(pairs).toString();
+  }
+  if (url.hash) url.hash = '#***';
+  return url.toString();
 }
 
 /** English summary character count (1 char or N chars). */
@@ -202,10 +192,14 @@ function chars(count: number): string { return `${count} ${count === 1 ? 'char' 
 export function browserResultForDisplay(text: string, tool?: string, language: DisplayLanguage = 'ko'): string {
   // Script results contain page data. Record only their length.
   if (tool && /(?:^|__|\.)browser_evaluate$/.test(tool)) return language === 'en' ? `result, ${chars(text.length)}` : `결과 ${text.length}자`;
-  return text.replace(/https?:\/\/[^\s<>"'`]+/gi, found => {
-    const tail = /[.,;:!?)\]}]+$/.exec(found)?.[0] ?? '';
-    return urlForDisplay(tail ? found.slice(0, -tail.length) : found, 0, language) + tail;
-  });
+  const ranges = agentTools().addressRanges(text);
+  let out = '';
+  let start = 0;
+  for (let i = 0; i < ranges.length; i += 2) {
+    out += text.slice(start, ranges[i]) + urlForDisplay(text.slice(ranges[i], ranges[i + 1]), 0, language);
+    start = ranges[i + 1];
+  }
+  return out + text.slice(start);
 }
 
 /** Store Korean progress summaries in detail and include English via detailI18n. */
@@ -554,42 +548,25 @@ export function evidenceFolder(directory: string, sessionId: string, turnId: str
   return join(directory, BROWSER_EVIDENCE_FOLDER, sessionId, turnId);
 }
 
-async function put(path: string, data: Buffer): Promise<void> {
-  const temp = `${path}.${process.pid}.tmp`;
-  try {
-    await writeFile(temp, data, { mode: 0o600 });
-    await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+async function saveCapture(folder: string, id: string, data: string, thumb?: string): Promise<void> {
+  const full = join(folder, `${id}.jpg`);
+  const small = thumb === undefined ? '' : join(folder, `${id}.thumb.jpg`);
+  const temp = `${full}.${process.pid}.tmp`;
+  const preview = `${small}.${process.pid}.tmp`;
+  const issue = await agentTools().captureWrite(folder, full, temp, Buffer.from(data, 'base64'), small, preview, Buffer.from(thumb ?? '', 'base64'));
+  checkFileError(issue, issue.path === temp ? full : small);
 }
 
 /** Write a full capture and thumbnail. Clean up partial files and throw if either write fails. */
 export async function writeCapture(directory: string, sessionId: string, turnId: string, captureId: string, image: { data: string; thumb: string }): Promise<void> {
   if (!CAPTURE_ID.test(captureId)) throw new WireError(wire('wireExtra.browser.badCaptureId'), '캡처 번호를 확인해 줘.');
-  const folder =evidenceFolder(directory, sessionId, turnId);
-  await mkdir(folder, { recursive: true, mode: 0o700 });
-  try {
-    await put(join(folder, `${captureId}.jpg`), Buffer.from(image.data, 'base64'));
-    await put(join(folder, `${captureId}.thumb.jpg`), Buffer.from(image.thumb, 'base64'));
-  } catch (error) {
-    await rm(join(folder, `${captureId}.jpg`), { force: true }).catch(() => undefined);
-    await rm(join(folder, `${captureId}.thumb.jpg`), { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await saveCapture(evidenceFolder(directory, sessionId, turnId), captureId, image.data, image.thumb);
 }
 
 /** Write only the full action step image. Clean up partial files and throw on failure. */
 export async function writeStepImage(directory: string, sessionId: string, turnId: string, id: string, base64: string): Promise<void> {
   if (!CAPTURE_ID.test(id)) throw new WireError(wire('wireExtra.browser.badImageId'), '그림 번호를 확인해 줘.');
-  const folder = evidenceFolder(directory, sessionId, turnId);
-  await mkdir(folder, { recursive: true, mode: 0o700 });
-  try { await put(join(folder, `${id}.jpg`), Buffer.from(base64, 'base64')); }
-  catch (error) {
-    await rm(join(folder, `${id}.jpg`), { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await saveCapture(evidenceFolder(directory, sessionId, turnId), id, base64);
 }
 
 /**
@@ -607,97 +584,39 @@ export function captureListed(turn: Pick<Turn, 'browser' | 'approvals'> | undefi
 export async function readCapture(directory: string, sessionId: string, turnId: string, captureId: string, thumb: boolean): Promise<{ dataUrl: string }> {
   if (!CAPTURE_ID.test(captureId)) throw new WireError(wire('wireExtra.browser.badCaptureId'), '캡처 번호를 확인해 줘.');
   const file =join(evidenceFolder(directory, sessionId, turnId), thumb ? `${captureId}.thumb.jpg` : `${captureId}.jpg`);
-  let bytes: Buffer;
-  try { bytes = await readFile(file); }
-  catch { throw new WireError(wire('wireExtra.browser.captureGone'), '캡처 파일을 찾을 수 없어. 지워졌을 수 있어.'); }
-  return { dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}` };
+  const bytes = await agentTools().captureRead(file);
+  if (!bytes) throw new WireError(wire('wireExtra.browser.captureGone'), '캡처 파일을 찾을 수 없어. 지워졌을 수 있어.');
+  return { dataUrl: `data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}` };
 }
 
-async function folderBytes(folder: string): Promise<{ bytes: number; newest: number }> {
-  let bytes = 0;
-  let newest = 0;
-  for (const name of await readdir(folder).catch(() => [] as string[])) {
-    const info = await stat(join(folder, name)).catch(() => undefined);
-    if (!info?.isFile()) continue;
-    bytes += info.size;
-    newest = Math.max(newest, info.mtimeMs);
-  }
-  return { bytes, newest };
-}
-
-/**
- * Over the evidence limit, remove oldest request folders first. Check isActive with the absolute path immediately before deletion to protect active browser calls.
- * Allow active folders alone to exceed the limit. Each request is bounded by 60 images at 250 KB each and 20 captures.
- */
-export async function pruneEvidence(directory: string, isActive: (path: string) => boolean = () => false): Promise<void> {
-  const root = join(directory, BROWSER_EVIDENCE_FOLDER);
-  const folders: Array<{ path: string; bytes: number; newest: number }> = [];
-  for (const sessionId of await readdir(root).catch(() => [] as string[])) {
-    for (const turnId of await readdir(join(root, sessionId)).catch(() => [] as string[])) {
-      const path = join(root, sessionId, turnId);
-      folders.push({ path, ...await folderBytes(path) });
-    }
-  }
+// Query activity just before each deletion, including after an earlier removal yielded.
+async function pruneFolders(root: string, downloads: boolean, limit: number, isActive: (path: string) => boolean): Promise<void> {
+  const folders = await agentTools().browserFolders(root, downloads);
   let total = folders.reduce((sum, item) => sum + item.bytes, 0);
   for (const item of folders.sort((a, b) => a.newest - b.newest)) {
-    if (total <= BROWSER_EVIDENCE_LIMIT) break;
+    if (total <= limit) break;
     if (isActive(item.path)) continue;
-    await rm(item.path, { recursive: true, force: true }).catch(() => undefined);
+    await agentTools().browserRemove(item.path, downloads, false);
     total -= item.bytes;
   }
 }
 
-/** Remove the chat's evidence directory when deleting the chat. */
+export async function pruneEvidence(directory: string, isActive: (path: string) => boolean = () => false): Promise<void> {
+  await pruneFolders(join(directory, BROWSER_EVIDENCE_FOLDER), false, BROWSER_EVIDENCE_LIMIT, isActive);
+}
+
 export async function removeSessionEvidence(directory: string, sessionId: string): Promise<void> {
   if (!ID.test(sessionId)) return;
-  await rm(join(directory, BROWSER_EVIDENCE_FOLDER, sessionId), { recursive: true, force: true });
+  checkFileError(await agentTools().browserRemove(join(directory, BROWSER_EVIDENCE_FOLDER, sessionId), false, true));
 }
 
-/** Use lstat to require a real directory. Never follow or delete symlinks. */
-async function isRealFolder(path: string): Promise<boolean> {
-  return (await lstat(path).catch(() => null))?.isDirectory() === true;
-}
-
-/** In a real request directory, delete only regular files verified with lstat and remove the empty directory. */
-async function removeDownloadFolder(path: string): Promise<void> {
-  if (!await isRealFolder(path)) return;
-  for (const name of await readdir(path).catch(() => [] as string[])) {
-    const file = join(path, name);
-    if ((await lstat(file).catch(() => null))?.isFile()) await unlink(file).catch(() => undefined);
-  }
-  await rmdir(path).catch(() => undefined);
-}
-
-/** Above 1 GB of downloads, remove oldest request folders first. Recheck isActive with the absolute path just before deletion and skip active folders. */
 export async function pruneDownloads(directory: string, isActive: (path: string) => boolean): Promise<void> {
-  const root = join(directory, BROWSER_DOWNLOADS_FOLDER);
-  if (!await isRealFolder(root)) return;
-  const folders: Array<{ path: string; bytes: number; newest: number }> = [];
-  for (const sessionId of await readdir(root).catch(() => [] as string[])) {
-    if (!await isRealFolder(join(root, sessionId))) continue;
-    for (const turnId of await readdir(join(root, sessionId)).catch(() => [] as string[])) {
-      const path = join(root, sessionId, turnId);
-      if (!await isRealFolder(path)) continue;
-      folders.push({ path, ...await folderBytes(path) });
-    }
-  }
-  let total = folders.reduce((sum, item) => sum + item.bytes, 0);
-  for (const item of folders.sort((a, b) => a.newest - b.newest)) {
-    if (total <= BROWSER_DOWNLOADS_LIMIT) break;
-    if (isActive(item.path)) continue;
-    await removeDownloadFolder(item.path);
-    total -= item.bytes;
-  }
+  await pruneFolders(join(directory, BROWSER_DOWNLOADS_FOLDER), true, BROWSER_DOWNLOADS_LIMIT, isActive);
 }
 
-/** Remove the chat's downloads when deleting it. */
 export async function removeSessionDownloads(directory: string, sessionId: string): Promise<void> {
   if (!ID.test(sessionId)) return;
-  const root = join(directory, BROWSER_DOWNLOADS_FOLDER);
-  const session = join(root, sessionId);
-  if (!await isRealFolder(root) || !await isRealFolder(session)) return;
-  for (const turnId of await readdir(session).catch(() => [] as string[])) await removeDownloadFolder(join(session, turnId));
-  await rmdir(session).catch(() => undefined);
+  await agentTools().browserRemove(join(directory, BROWSER_DOWNLOADS_FOLDER, sessionId), true, true);
 }
 
 /** Localize missing-image reasons via browser.evidence.noImage.* in the export language. Fall back for unknown values. */

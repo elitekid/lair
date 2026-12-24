@@ -1,18 +1,52 @@
 import { join } from 'node:path';
+import { writeIoError } from './checkpoint-native';
 
 /** Cancel flag passed to file calls. */
 export interface Stop { cancel(): void }
 
-/** Skill copies, browser files and upload copies (native/agent-tools/skills.pruv, upload.pruv, browser-files.pruv). */
+/** Skill copies and browser files (native/agent-tools/skills.pruv, browser-files.pruv). */
+export interface FileFailure { code: number; os: number; name: string; path: string }
+export interface SkillSlot { dest: string; boundary: string; hash: string; dev: number; ino: number; account: string; codex: boolean }
+interface SkillEnv { locale: string; platform: number }
+interface SkillReply { issue: FileFailure; slots: SkillSlot[]; folder: string; title: string; state: number }
+interface SkillRequest {
+  global: boolean; project: string; source: string; absolute: string; staging: string; full: boolean;
+  same: string[]; other: string[]; homes: Array<{ home: string; account: string; codex: boolean; extra: boolean }>;
+}
 interface AgentFiles {
+  skillRegister(env: SkillEnv, ask: SkillRequest): Promise<SkillReply>;
+  skillVerify(env: SkillEnv, slot: SkillSlot, expected: string, strict: boolean): Promise<SkillReply>;
+  skillCommit(env: SkillEnv, items: SkillSlot[]): Promise<SkillReply>;
+  skillRollback(env: SkillEnv, items: SkillSlot[]): Promise<FileFailure>;
+  skillRoots(paths: string[]): Promise<string[]>;
+  skillAccountCopy(env: SkillEnv, home: string, folder: string, staging: string, candidates: SkillSlot[]): Promise<SkillReply>;
+  skillRemove(env: SkillEnv, slot: SkillSlot): Promise<FileFailure>;
+  skillNames(stop: Stop, targets: Array<{ destPath: string; root: string; folderName: string }>, platform: number): Promise<string[]>;
+  captureWrite(folder: string, full: string, temp: string, data: Buffer, thumb: string, preview: string, small: Buffer): Promise<FileFailure>;
+  captureRead(path: string): Promise<Uint8Array | null>;
+  browserFolders(root: string, downloads: boolean): Promise<Array<{ path: string; bytes: number; newest: number }>>;
+  browserRemove(path: string, downloads: boolean, session: boolean): Promise<FileFailure>;
   PruvCancel: new () => Stop;
 }
 /** Shared rules, MCP settings and address masking (native/agent-tools/rules.pruv, mcp.pruv, display.pruv). */
-interface AgentText {}
+interface AgentText {
+  normalizeBody(text: string): string;
+  rulesBlock(text: string, remove: boolean): {
+    code: number; startLine: number; endLine: number; markerHash: string; body: string; startText: string; endText: string; removed: string;
+  };
+  mcpTables(text: string, path: string, slash: string, namesOnly: boolean): { user: string; project: string };
+  codexTableNames(text: string): string[];
+  toolFingerprint(text: string): string;
+  addressRanges(text: string): Float64Array;
+  addressActions(pairs: string[], depth: number): Float64Array;
+}
 
 type AgentTools = AgentFiles & AgentText;
-const FILES: (keyof AgentFiles)[] = ['PruvCancel'];
-const TEXT: (keyof AgentText)[] = [];
+const FILES: (keyof AgentFiles)[] = [
+  'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
+  'skillAccountCopy', 'skillRemove', 'skillNames', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
+];
+const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesBlock', 'mcpTables', 'codexTableNames', 'toolFingerprint', 'addressRanges', 'addressActions'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */
@@ -22,4 +56,17 @@ export function agentTools(): AgentTools {
   const api: AgentTools = require(file);
   if ([...FILES, ...TEXT].some(name => typeof api[name] !== 'function')) throw new Error(`Invalid agent-tools module ${file}`);
   return loaded = api;
+}
+
+export function checkFileError(issue: FileFailure, dest?: string): void {
+  if (!issue.code) return;
+  const syscall = ['', 'open', 'read', 'write', 'close', 'rename', 'mkdir', 'rmdir', 'realpath', 'lstat', 'scandir', 'chmod', 'mkdtemp', 'copyfile'][issue.code];
+  const [path, target] = issue.path.split('\0');
+  const error = writeIoError({ os: issue.os, errorName: issue.name }, syscall, path);
+  if (issue.code === 13) dest = target;
+  if ((issue.code === 5 || issue.code === 13) && dest) {
+    error.message += ` -> '${dest}'`;
+    Object.assign(error, { dest });
+  }
+  throw error;
 }

@@ -1,0 +1,130 @@
+fn text_at(p: [u8], i: i64, word: str) -> bool {
+  if i < 0 || i > len(p)-len(word) { return false; }
+  return eq_range(p,i,str_bytes(word),0,len(word));
+}
+
+fn skip_spaces(p: [u8], start: i64) -> i64
+  requires 0 <= start && start <= len(p)
+  ensures start <= result && result <= len(p)
+{
+  let mut i: i64 = start;
+  while i < len(p) invariant start <= i && i <= len(p) decreases len(p)-i {
+    let n: i64 = js_space(p,i);
+    if n == 0 { break; }
+    i = i+n;
+  }
+  return i;
+}
+
+fn word_byte(c: i64) -> bool { return drive_letter(c) || (48 <= c && c <= 57) || c == 95; }
+
+fn line_break(p: [u8], i: i64) -> bool {
+  return text_at(p,i,"\r") || text_at(p,i,"\n") || text_at(p,i," ") || text_at(p,i," ");
+}
+
+// Return the hash offset. Only the intervening comment excludes JS line separators.
+fn marker(p: [u8]) -> i64 {
+  if len(p) < 4 || !text_at(p,0,"<!--") { return -1; }
+  let a: i64 = skip_spaces(p,4);
+  if a+16 >= len(p) || !text_at(p,a,"lair:rules:start") { return -1; }
+  let b: i64 = skip_spaces(p,a+16);
+  if b == a+16 || b+2 >= len(p) || !text_at(p,b,"v1") { return -1; }
+  let c: i64 = skip_spaces(p,b+2);
+  if c == b+2 || c+17 >= len(p) || !text_at(p,c,"hash=") { return -1; }
+  for i in c+5..c+17 {
+    let x: i64 = p[i];
+    if !(48 <= x && x <= 57) && !(97 <= x && x <= 102) { return -1; }
+  }
+  if word_byte(p[c+17]) { return -1; }
+  let mut last: i64 = c+17;
+  for i in c+17..len(p) {
+    if line_break(p,i) { break; }
+    if text_at(p,i,"-->") { last = i+3; }
+  }
+  if last > c+17 && last <= len(p) && skip_spaces(p,last) == len(p) { return c+5; }
+  return -1;
+}
+
+fn put_text(inout dst: [u8], src: [u8]) -> () ! alloc {
+  if len(dst) <= MAX_LEN-len(src) { arr_append(inout dst,src,0,len(src)); }
+}
+
+fn rule_body(p: [u8]) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut end: i64 = 0;
+  for i in 0..len(p) invariant len(out) <= i && 0 <= end && end <= len(out) {
+    if p[i] == 10 && i > 0 && p[i-1] == 13 { continue; }
+    arr_push(inout out,if p[i] == 13 { 10 } else { p[i] });
+    if p[i] != 13 && p[i] != 10 { end = len(out); }
+  }
+  return lossy(subview(out,0,end));
+}
+
+pub fn normalize_body(text: str) -> String ! alloc { return rule_body(str_bytes(text)); }
+
+pub struct RuleScan {
+  code: i64, start_line: i64, end_line: i64, marker_hash: String, body: String,
+  start_text: String, end_text: String, removed: String
+}
+
+pub fn rules_block(text: str, remove: bool) -> RuleScan ! alloc {
+  let p: ref [u8] = str_bytes(text);
+  let mut r: RuleScan = RuleScan { code: 0, start_line: -1, end_line: -1, marker_hash: string_new(),
+    body: string_new(), start_text: string_new(), end_text: string_new(), removed: string_new() };
+  let mut start: i64 = if len(p) >= 3 && text_at(p,0,"﻿") { 3 } else { 0 };
+  let mut line: i64 = 0;
+  let mut body: i64 = 0;
+  let mut balance: i64 = 0;
+  let mut consumed: bool = false;
+  let mut outside: [u8] = no_bytes();
+  let mut kept: bool = false;
+  if start == 3 { put_text(inout outside,str_bytes("﻿")); }
+  for i in 0..len(p)+1
+    invariant 0 <= start && start <= len(p) && 0 <= line && line <= i && -i <= balance && balance <= i
+  {
+    if i < start || (i < len(p) && p[i] != 10 && p[i] != 13) { continue; }
+    let mut next: i64 = i;
+    if i < len(p) {
+      next = i+1;
+      if p[i] == 13 && next < len(p) && p[next] == 10 { next = next+1; balance = balance+1; consumed = false; }
+      // The legacy LF counter consumes the preceding non-CR and LF together.
+      else if p[i] == 10 && (!consumed || i > start) { balance = balance-1; consumed = true; }
+      else { consumed = false; }
+    }
+    let row: ref [u8] = subview(p,start,i);
+    let hash: i64 = marker(row);
+    if hash >= 0 && hash <= len(row)-12 {
+      if r.start_line >= 0 { r.code = if r.end_line >= 0 { 1 } else { 2 }; return r; }
+      r.start_line = line;
+      r.marker_hash = lossy(subview(row,hash,hash+12));
+      r.start_text = lossy(row);
+      body = next;
+    } else if r.start_line >= 0 && r.end_line < 0 {
+      let a: i64 = skip_spaces(row,0);
+      if a+23 <= len(row) && text_at(row,a,"<!-- lair:rules:end -->") && skip_spaces(row,a+23) == len(row) {
+        r.end_line = line;
+        r.end_text = lossy(row);
+        if !remove && 0 <= body && body <= start { r.body = rule_body(subview(p,body,start)); }
+      }
+    } else if remove && !(r.end_line >= 0 && r.end_line == line-1 && start == i && i < len(p)) {
+      if kept { put_text(inout outside,str_bytes("\n")); }
+      put_text(inout outside,row);
+      kept = true;
+    }
+    line = line+1;
+    start = next;
+  }
+  if r.start_line >= 0 && r.end_line < 0 { r.code = 3; }
+  if remove && r.end_line >= 0 {
+    if balance > 0 {
+      let mut crlf: [u8] = no_bytes();
+      for i in 0..len(outside) {
+        if len(crlf) > MAX_LEN-2 { break; }
+        if outside[i] == 10 { arr_push(inout crlf,13); }
+        arr_push(inout crlf,outside[i]);
+      }
+      r.removed = lossy(crlf);
+    } else { r.removed = lossy(outside); }
+  }
+  return r;
+}

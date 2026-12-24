@@ -1,0 +1,679 @@
+pub struct SkillSlot { dest: String, boundary: String, hash: String, dev: f64, ino: f64, account: String, codex: bool }
+pub struct SkillReply { issue: Failure, slots: Vec<SkillSlot>, folder: String, title: String, state: i64 }
+pub struct SkillEnv { locale: String, platform: i64 }
+
+fn skill_reply() -> SkillReply ! alloc {
+  return SkillReply { issue: no_failure(), slots: vec_new::<SkillSlot>(), folder: string_new(), title: string_new(), state: 0 };
+}
+
+fn refused(code: i64) -> Failure ! alloc {
+  return Failure { code: code, os: 0, name: string_new(), path: string_new() };
+}
+
+fn missing(err: i64) -> bool ! fs, alloc {
+  if err == 1 { return true; }
+  let os: i64 = last_os_error();
+  if !is_windows() { return os == 2 || os == 20; }
+  let name: String = os_error_name(true,os,err);
+  return string_eq(name,"ENOENT") || string_eq(name,"ENOTDIR");
+}
+
+// mode 0 ignores failures, 1 ignores absence, 2 propagates all failures.
+fn skill_root(path: str, mode: i64, inout issue: Failure) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let root: String = realpath(path,inout err);
+  if err != 0 {
+    if mode == 2 || (mode == 1 && !missing(err)) { issue = failure(8,err,path); }
+    return string_new();
+  }
+  let Some(info) = lstat(root,inout err) else {
+    if mode == 2 || (mode == 1 && !missing(err)) { issue = failure(9,err,root); }
+    return string_new();
+  };
+  if info.kind != 2 { return string_new(); }
+  return move root;
+}
+
+pub fn skill_roots(paths: Vec<String>) -> Vec<String> ! fs, alloc {
+  let mut issue: Failure = no_failure();
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(paths) invariant len(out) == i {
+    let root: String = skill_root(vec_get::<String>(paths,i),0,inout issue);
+    out = vec_push::<String>(move out,move root);
+  }
+  return move out;
+}
+
+// Keep the whole last scalar across the UTF-8 boundary if it straddles unit 200.
+// The JS wrapper takes the leading surrogate for the key and drops it for display.
+fn skill_title(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut units: i64 = 0;
+  for i in 0..len(b) invariant 0 <= units && units <= 201 {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if units >= 200 { return lossy(subview(b,0,i)); }
+    units = units + if b[i] >= 240 { 2 } else { 1 };
+  }
+  return string_from(text);
+}
+
+fn skill_trim(b: [u8], comment: bool) -> String ! alloc
+  decreases len(b)
+{
+  let mut start: i64 = len(b);
+  let mut end: i64 = 0;
+  let mut skip: i64 = 0;
+  for i in 0..len(b) {
+    if i < skip { continue; }
+    let space: i64 = js_space(b,i);
+    if space > 0 { skip = i+space; continue; }
+    if comment && b[i] == 35 && end > 0 && end < i { break; }
+    if start == len(b) { start = i; }
+    end = i+1;
+  }
+  if start < 0 || end <= start || end > len(b) { return string_new(); }
+  if comment && end-start >= 2 && (b[start] == 34 || b[start] == 39) && b[end-1] == b[start] {
+    return skill_trim(subview(b,start+1,end-1),false);
+  }
+  return lossy(subview(b,start,end));
+}
+
+// A JS dot cannot consume an interior CR, U+2028 or U+2029.
+fn skill_name_line(b: [u8]) -> bool {
+  let mut content: bool = false;
+  let mut terminal: bool = false;
+  let mut skip: i64 = 0;
+  for i in 0..len(b) {
+    if i < skip { continue; }
+    let space: i64 = js_space(b,i);
+    if space > 0 {
+      if content && (b[i] == 13 || (i+2 < len(b) && b[i] == 226 && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169))) {
+        terminal = true;
+      }
+      skip = i+space;
+    } else {
+      if terminal { return false; }
+      content = true;
+    }
+  }
+  return true;
+}
+
+fn skill_front(text: str, folder: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut pos: i64 = 0;
+  if len(b) >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { pos = 3; }
+  if pos+3 > len(b) || b[pos] != 45 || b[pos+1] != 45 || b[pos+2] != 45 { return string_from(folder); }
+  pos = pos+3;
+  let mut title: String = string_from(folder);
+  for line in 0..80 {
+    if pos < 0 || pos >= len(b) { break; }
+    if line > 0 && pos+3 <= len(b) && b[pos] == 45 && b[pos+1] == 45 && b[pos+2] == 45 { break; }
+    let mut end: i64 = len(b);
+    for j in pos..len(b) { if b[j] == 10 { end = j; break; } }
+    if end < pos || end > len(b) { break; }
+    if pos+5 <= end && b[pos] == 110 && b[pos+1] == 97 && b[pos+2] == 109 && b[pos+3] == 101 && b[pos+4] == 58 &&
+       skill_name_line(subview(b,pos+5,end)) {
+      let name: String = skill_trim(subview(b,pos+5,end),true);
+      if len(name) > 0 { title = move name; }
+    }
+    pos = end+1;
+  }
+  return skill_title(title);
+}
+
+pub struct NameTarget { dest_path: String, root: String, folder_name: String }
+fn current_name(target: NameTarget, platform: i64) -> String ! fs, alloc {
+  let path: String = join(is_windows(),target.dest_path,"SKILL.md");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return string_new(); };
+  let real: String = realpath(path,inout err);
+  if err != 0 || info.kind != 1 || info.size > 1048576 || compare_paths(real,path,platform) != 0 ||
+     !within_path(target.root,real,false,platform) { return string_new(); }
+  let mut issue: Failure = no_failure();
+  let bytes: [u8] = read_bytes_all(path,inout issue);
+  if issue.code != 0 { return string_new(); }
+  let text: String = lossy(bytes);
+  return skill_front(text,target.folder_name);
+}
+
+pub fn skill_names(flag: Stop, targets: Vec<NameTarget>, platform: i64) -> Vec<String> ! fs, alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  for i in 0..len(targets) invariant len(names) == i {
+    if cancelled(flag) { break; }
+    names = vec_push::<String>(move names,current_name(vec_get::<NameTarget>(targets,i),platform));
+  }
+  return move names;
+}
+
+struct SkillEntry { rel: String, size: i64, mode: i64 }
+struct SkillTree { dirs: Vec<SkillEntry>, files: Vec<SkillEntry> }
+fn skill_tree() -> SkillTree ! alloc {
+  return SkillTree { dirs: vec_new::<SkillEntry>(), files: vec_new::<SkillEntry>() };
+}
+
+// Depth-first order is part of the stored digest. Keep two streams from one walk.
+fn skill_walk(root: str, rel: str, locale: str, depth: i64, inout tree: SkillTree) -> Failure ! fs, alloc
+  requires depth >= 0
+  decreases depth
+{
+  let mut err: i64 = 0;
+  let dir: String = join(is_windows(),root,rel);
+  let mut entries: Vec<DirItem> = readdir(dir,inout err);
+  if err != 0 { return failure(10,err,dir); }
+  vec_sort_by::<DirItem>(inout entries,|a: DirItem, b: DirItem| -> i64 { return path_order(locale,a.name,b.name,false,false); });
+  for i in 0..len(entries) {
+    let entry: ref DirItem = vec_get::<DirItem>(entries,i);
+    if entry.kind == 3 { return refused(20); }
+    if entry.kind != 1 && entry.kind != 2 { return refused(21); }
+    let key: String = join(false,rel,entry.name);
+    let path: String = join(is_windows(),root,key);
+    let Some(info) = lstat(path,inout err) else { return failure(9,err,path); };
+    let item: SkillEntry = SkillEntry { rel: string_from(key), size: info.size, mode: info.mode & 511 };
+    if entry.kind == 2 {
+      if len(tree.dirs) >= MAX_LEN || depth == 0 { return refused(22); }
+      tree.dirs = vec_push::<SkillEntry>(move tree.dirs,move item);
+      let issue: Failure = skill_walk(root,key,locale,depth-1,inout tree);
+      if issue.code != 0 { return move issue; }
+    } else {
+      if len(tree.files) >= MAX_LEN { return refused(22); }
+      tree.files = vec_push::<SkillEntry>(move tree.files,move item);
+    }
+  }
+  return no_failure();
+}
+
+fn hash_field(inout h: Sha256, text: str) -> () ! alloc {
+  sha256_update(inout h,str_bytes(text));
+  let zero: [u8] = alloc(1,0);
+  sha256_update(inout h,zero);
+}
+
+fn hash_number(inout h: Sha256, value: i64) -> () ! alloc {
+  let text: String = string_push_int(string_new(),value);
+  hash_field(inout h,text);
+}
+
+fn hash_chunk(inout h: Sha256, data: [u8]) -> () { sha256_update(inout h,data); }
+
+fn skill_hash(root: str, tree: SkillTree, directories: SkillTree, inout issue: Failure) -> String ! fs, alloc {
+  let mut h: Sha256 = sha256_begin();
+  for i in 0..len(directories.dirs) {
+    let dir: ref SkillEntry = vec_get::<SkillEntry>(directories.dirs,i);
+    hash_field(inout h,"dir");
+    hash_field(inout h,dir.rel);
+    hash_number(inout h,dir.mode);
+  }
+  let mut err: i64 = 0;
+  let mut buf: [u8] = alloc(65536,0);
+  for i in 0..len(tree.files) {
+    let item: ref SkillEntry = vec_get::<SkillEntry>(tree.files,i);
+    let path: String = join(is_windows(),root,item.rel);
+    let Some(info) = lstat(path,inout err) else { issue = failure(9,err,path); break; };
+    if info.kind != 1 || info.size != item.size { issue = refused(22); break; }
+    hash_field(inout h,item.rel);
+    hash_number(inout h,item.size);
+    hash_number(inout h,info.mode & 511);
+    let Some(handle) = open_read(path,inout err) else { issue = failure(1,err,path); break; };
+    let mut input: ReadFile = move handle;
+    for chunk in 0..MAX_LEN {
+      let n: i64 = read_next(inout input,inout buf,inout err);
+      if err != 0 { issue = failure(2,err,path); break; }
+      if n == 0 { break; }
+      hash_chunk(inout h,subview(buf,0,n));
+    }
+    if issue.code != 0 { break; }
+  }
+  let digest: [u8] = sha256_finish(move h);
+  return hex_text(digest);
+}
+
+fn skill_links(path: str, below: str, platform: i64, existing: bool, code: i64) -> Failure ! fs, alloc {
+  let win: bool = platform == 2;
+  let p: ref [u8] = str_bytes(path);
+  let root: i64 = path_root(p,win);
+  let mut buf: [u8] = owned(subview(p,0,root));
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut first: i64 = 0;
+  for i in root..len(p) {
+    if path_sep(p[i],win) { continue; }
+    if len(buf) >= MAX_LEN-1 { return refused(code); }
+    if (i == root || path_sep(p[i-1],win)) && len(buf) > 0 && !path_sep(buf[len(buf)-1],win) {
+      if win { arr_push(inout buf,92); } else { arr_push(inout buf,47); }
+    }
+    arr_push(inout buf,p[i]);
+    if i+1 == len(p) || path_sep(p[i+1],win) {
+      if len(ends) >= MAX_LEN { return refused(code); }
+      ends = vec_push::<i64>(move ends,len(buf));
+      if first == 0 && len(below) > 0 {
+        let candidate: String = lossy(buf);
+        if compare_paths(candidate,below,platform) == 0 { first = len(ends); }
+      }
+    }
+  }
+  if first < 0 || first > len(ends) { return refused(code); }
+  for k in first..len(ends) {
+    let end: i64 = vec_get::<i64>(ends,k);
+    if end < 0 || end > len(buf) { return refused(code); }
+    let mut err: i64 = 0;
+    let piece: String = lossy(subview(buf,0,end));
+    let Some(info) = lstat(piece,inout err) else {
+      if existing && err == 1 { return no_failure(); }
+      return failure(9,err,piece);
+    };
+    if info.kind == 3 { return refused(code); }
+  }
+  return no_failure();
+}
+
+fn skill_dev(info: Info) -> f64 { return f64(info.dev_hi)*4294967296.0+f64(info.dev_lo); }
+fn skill_ino(info: Info) -> f64 { return f64(info.ino_hi)*4294967296.0+f64(info.ino_lo); }
+fn skill_owned(info: Info, slot: SkillSlot) -> bool {
+  return skill_dev(info) == slot.dev && skill_ino(info) == slot.ino;
+}
+
+fn verify_tree(env: SkillEnv, slot: SkillSlot, real: str, inout tree: SkillTree, inout issue: Failure) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(first) = lstat(slot.dest,inout err) else { issue = failure(9,err,slot.dest); return false; };
+  let Some(second) = lstat(real,inout err) else { issue = failure(9,err,real); return false; };
+  if !skill_owned(first,slot) || !skill_owned(second,slot) { return false; }
+  issue = skill_walk(real,"",env.locale,MAX_LEN,inout tree);
+  if issue.code != 0 { return false; }
+  let hash: String = skill_hash(real,tree,tree,inout issue);
+  return issue.code == 0 && string_eq(hash,slot.hash);
+}
+
+// 0 ok, 1 missing, 2 modified, 3 outside, 4 link, 5 path mismatch.
+fn verify_skill(env: SkillEnv, slot: SkillSlot, expected: str, strict: bool, inout tree: SkillTree, inout issue: Failure) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let root: String = realpath(slot.boundary,inout err);
+  if err != 0 {
+    if strict && !missing(err) { issue = failure(8,err,slot.boundary); }
+    return 3;
+  }
+  if compare_paths(expected,slot.dest,env.platform) != 0 {
+    let a: String = resolve_path(is_windows(),"",expected,inout err);
+    let b: String = resolve_path(is_windows(),"",slot.dest,inout err);
+    if !string_eq(a,b) { return 5; }
+  }
+  if !within_path(root,slot.dest,false,env.platform) && compare_paths(root,slot.dest,env.platform) != 0 { return 3; }
+  let before: Failure = skill_links(slot.dest,root,env.platform,true,41);
+  if before.code == 41 { return 4; }
+  if before.code != 0 { issue = move before; return 4; }
+  let real: String = realpath(slot.dest,inout err);
+  if err != 0 {
+    if strict && !missing(err) { issue = failure(8,err,slot.dest); }
+    return 1;
+  }
+  if compare_paths(real,expected,env.platform) != 0 { return 5; }
+  let parent: String = dirname(is_windows(),real);
+  let after: Failure = skill_links(parent,root,env.platform,false,41);
+  if after.code == 41 { return 4; }
+  if after.code != 0 { issue = move after; return 4; }
+  if verify_tree(env,slot,real,inout tree,inout issue) { return 0; }
+  if !strict || (issue.code <= 10 && (issue.os == 2 || (!is_windows() && issue.os == 20) ||
+      string_eq(issue.name,"ENOENT") || string_eq(issue.name,"ENOTDIR"))) { issue = no_failure(); }
+  return 2;
+}
+
+pub fn skill_verify(env: SkillEnv, slot: SkillSlot, expected: str, strict: bool) -> SkillReply ! fs, alloc {
+  let mut out: SkillReply = skill_reply();
+  let mut tree: SkillTree = skill_tree();
+  let state: i64 = verify_skill(env,slot,expected,strict,inout tree,inout out.issue);
+  out.state = state;
+  return move out;
+}
+
+pub fn skill_commit(env: SkillEnv, items: Vec<SkillSlot>) -> SkillReply ! fs, alloc {
+  let mut out: SkillReply = skill_reply();
+  for i in 0..len(items) {
+    let item: ref SkillSlot = vec_get::<SkillSlot>(items,i);
+    let check: SkillReply = skill_verify(env,item,item.dest,false);
+    if check.issue.code != 0 { return move check; }
+    if check.state != 0 { out.state = 1; continue; }
+    let mut err: i64 = 0;
+    remove_tree(item.dest,false,inout err);
+    if err != 0 { out.state = 1; }
+  }
+  return move out;
+}
+
+fn copy_error(from: str, to: str, err: i64) -> Failure ! fs, alloc {
+  // Neither path can contain NUL. Preserve both operands of Node's copyfile error.
+  let first: ref [u8] = str_bytes(from);
+  let mut paths: [u8] = owned(first);
+  let tail: ref [u8] = str_bytes(to);
+  if len(paths) < MAX_LEN-len(tail) {
+    arr_push(inout paths,0);
+    arr_append(inout paths,tail,0,len(tail));
+  }
+  let pair: String = lossy(paths);
+  return failure(13,err,pair);
+}
+
+fn skill_copy_file(env: SkillEnv, source: str, target: str, boundary: str, item: SkillEntry, publishing: bool) -> Failure ! fs, alloc {
+  let from: String = join(is_windows(),source,item.rel);
+  let to: String = join(is_windows(),target,item.rel);
+  let mut err: i64 = 0;
+  if !publishing {
+    let source_check: Failure = skill_links(from,source,env.platform,false,23);
+    if source_check.code != 0 { return move source_check; }
+    let Some(info) = lstat(from,inout err) else { return failure(9,err,from); };
+    if info.kind != 1 || info.size != item.size { return refused(24); }
+  }
+  let parent: String = dirname(is_windows(),to);
+  mkdir_mode(parent,true,448,inout err);
+  if err != 0 { return failure(6,err,parent); }
+  if publishing {
+    let dest_check: Failure = skill_links(to,boundary,env.platform,true,25);
+    if dest_check.code != 0 { return move dest_check; }
+  }
+  // Clone where supported. Hash the staged bytes independently before publication.
+  copy_exclusive(from,to,inout err);
+  if err != 0 {
+    return copy_error(from,to,err);
+  }
+  chmod(to,item.mode,inout err);
+  if err != 0 { return failure(11,err,to); }
+  return no_failure();
+}
+
+fn copy_skill_tree(env: SkillEnv, source: str, target: str, boundary: str, tree: SkillTree, publishing: bool) -> Failure ! fs, alloc {
+  let mut body: i64 = -1;
+  for i in 0..len(tree.files) {
+    let item: ref SkillEntry = vec_get::<SkillEntry>(tree.files,i);
+    if publishing && string_eq(item.rel,"SKILL.md") { body = i; continue; }
+    let issue: Failure = skill_copy_file(env,source,target,boundary,item,publishing);
+    if issue.code != 0 { return move issue; }
+  }
+  if body >= 0 && body < len(tree.files) {
+    let issue: Failure = skill_copy_file(env,source,target,boundary,vec_get::<SkillEntry>(tree.files,body),true);
+    if issue.code != 0 { return move issue; }
+  }
+  let mut err: i64 = 0;
+  for i in 0..len(tree.dirs) {
+    let dir: ref SkillEntry = vec_get::<SkillEntry>(tree.dirs,i);
+    let path: String = join(is_windows(),target,dir.rel);
+    mkdir_mode(path,true,448,inout err);
+    if err != 0 { return failure(6,err,path); }
+  }
+  for i in 0..len(tree.dirs) {
+    let dir: ref SkillEntry = vec_get::<SkillEntry>(tree.dirs,len(tree.dirs)-1-i);
+    let path: String = join(is_windows(),target,dir.rel);
+    chmod(path,dir.mode,inout err);
+    if err != 0 { return failure(11,err,path); }
+  }
+  return no_failure();
+}
+
+fn reclaim_skill(env: SkillEnv, slot: SkillSlot, staging: str) -> Failure ! fs, alloc {
+  let mut issue: Failure = skill_links(slot.dest,slot.boundary,env.platform,false,26);
+  if issue.code != 0 { return move issue; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(slot.dest,inout err) else { return no_failure(); };
+  if info.kind != 2 || !skill_owned(info,slot) { return refused(27); }
+  let mut original: SkillTree = skill_tree();
+  let mut actual: SkillTree = skill_tree();
+  issue = skill_walk(staging,"",env.locale,MAX_LEN,inout original);
+  if issue.code != 0 { return move issue; }
+  issue = skill_walk(slot.dest,"",env.locale,MAX_LEN,inout actual);
+  if issue.code != 0 { return move issue; }
+  let mut allowed: HashSet<String> = set_new::<String>();
+  for i in 0..len(original.files) {
+    let entry: ref SkillEntry = vec_get::<SkillEntry>(original.files,i);
+    if len(allowed) < MAX_LEN { let added: bool = set_insert::<String>(inout allowed,string_from(entry.rel)); }
+  }
+  for i in 0..len(actual.files) {
+    let entry: ref SkillEntry = vec_get::<SkillEntry>(actual.files,i);
+    if !set_contains::<String>(allowed,entry.rel) { return refused(28); }
+    let a: String = join(is_windows(),staging,entry.rel);
+    let b: String = join(is_windows(),slot.dest,entry.rel);
+    let expected: [u8] = read_bytes_all(a,inout issue);
+    if issue.code != 0 { return move issue; }
+    let content: [u8] = read_bytes_all(b,inout issue);
+    if issue.code != 0 { return move issue; }
+    if len(content) > len(expected) { return refused(29); }
+    for j in 0..len(content) { if content[j] != expected[j] { return refused(29); } }
+  }
+  let Some(again) = lstat(slot.dest,inout err) else { return failure(9,err,slot.dest); };
+  if !skill_owned(again,slot) { return refused(26); }
+  issue = skill_links(slot.dest,slot.boundary,env.platform,false,26);
+  if issue.code != 0 { return move issue; }
+  remove_tree(slot.dest,false,inout err);
+  if err != 0 { return failure(7,err,slot.dest); }
+  return no_failure();
+}
+
+fn publish_skill(env: SkillEnv, staging: str, tree: SkillTree, inout slot: SkillSlot) -> Failure ! fs, alloc {
+  let parent: String = dirname(is_windows(),slot.dest);
+  let mut err: i64 = 0;
+  let mut issue: Failure = skill_links(parent,slot.boundary,env.platform,true,30);
+  if issue.code != 0 { return move issue; }
+  mkdir_mode(parent,true,448,inout err);
+  if err != 0 { return failure(6,err,parent); }
+  issue = skill_links(parent,slot.boundary,env.platform,true,30);
+  if issue.code != 0 { return move issue; }
+  mkdir_mode(slot.dest,false,448,inout err);
+  if err == 4 { return refused(31); }
+  if err != 0 { return failure(6,err,slot.dest); }
+  let Some(info) = lstat(slot.dest,inout err) else { return failure(9,err,slot.dest); };
+  slot.dev = skill_dev(info);
+  slot.ino = skill_ino(info);
+  issue = copy_skill_tree(env,staging,slot.dest,slot.boundary,tree,true);
+  if issue.code != 0 {
+    let cleanup: Failure = reclaim_skill(env,slot,staging);
+    if cleanup.code != 0 { return move cleanup; }
+  }
+  return move issue;
+}
+
+fn planned_slot(root: str, folder: str, hash: str, account: str, codex: bool, global: bool) -> SkillSlot ! alloc {
+  let mut base: String = string_from(root);
+  if codex { base = join(is_windows(),root,".agents"); }
+  else if !global { base = join(is_windows(),root,".claude"); }
+  let parent: String = join(is_windows(),base,"skills");
+  return SkillSlot { dest: join(is_windows(),parent,folder), boundary: string_from(root), hash: string_from(hash),
+    dev: -1.0, ino: -1.0, account: string_from(account), codex: codex };
+}
+
+fn install_skill(env: SkillEnv, source: str, tree: SkillTree, parent: str, account: bool, take slot: SkillSlot, inout slots: Vec<SkillSlot>) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 || len(suffix) > MAX_LEN-11 { return failure(12,err,parent); }
+  let name: String = string_push_str(string_from("lair-skill-"),suffix);
+  let stage: String = join(is_windows(),parent,name);
+  mkdir_mode(stage,false,448,inout err);
+  if err != 0 { return failure(12,err,stage); }
+  let mut published: SkillSlot = move slot;
+  let mut issue: Failure = copy_skill_tree(env,source,stage,"",tree,false);
+  let mut staged: SkillTree = skill_tree();
+  if issue.code == 0 { issue = skill_walk(stage,"",env.locale,MAX_LEN,inout staged); }
+  if issue.code == 0 {
+    // Check the source sizes again against the completed on-disk copies.
+    let hash: String = skill_hash(stage,tree,staged,inout issue);
+    if issue.code == 0 && !string_eq(hash,published.hash) { issue = refused(if account { 43 } else { 32 }); }
+  }
+  if issue.code == 0 {
+    issue = publish_skill(env,stage,staged,inout published);
+    if issue.code == 0 && len(slots) < MAX_LEN { slots = vec_push::<SkillSlot>(move slots,move published); }
+  }
+  remove_tree(stage,account || issue.code != 0,inout err);
+  if err != 0 && !account && issue.code == 0 {
+    issue = failure(7,err,stage);
+    remove_tree(stage,true,inout err);
+  }
+  return move issue;
+}
+
+pub fn skill_rollback(env: SkillEnv, slots: Vec<SkillSlot>) -> Failure ! fs, alloc {
+  let mut kept: String = string_new();
+  for i in 0..len(slots) {
+    let slot: ref SkillSlot = vec_get::<SkillSlot>(slots,len(slots)-1-i);
+    let check: SkillReply = skill_verify(env,slot,slot.dest,false);
+    if check.state == 0 && check.issue.code == 0 {
+      let mut err: i64 = 0;
+      remove_tree(slot.dest,false,inout err);
+      if err == 0 { continue; }
+    }
+    if len(kept) > MAX_LEN-2-len(slot.dest) { break; }
+    if len(kept) > 0 { kept = string_push_str(move kept,", "); }
+    kept = string_push_str(move kept,slot.dest);
+  }
+  if len(kept) > 0 { return failure(33,0,kept); }
+  return no_failure();
+}
+
+pub fn skill_account_copy(env: SkillEnv, home: str, folder: str, staging: str, candidates: Vec<SkillSlot>) -> SkillReply ! fs, alloc {
+  let mut out: SkillReply = skill_reply();
+  let root: String = skill_root(home,2,inout out.issue);
+  if len(root) == 0 { return move out; }
+  let plan: SkillSlot = planned_slot(root,folder,"","",false,true);
+  let mut err: i64 = 0;
+  if let Some(found) = lstat(plan.dest,inout err) { return move out; }
+  if !missing(err) { out.issue = failure(9,err,plan.dest); return move out; }
+  for i in 0..len(candidates) {
+    let item: ref SkillSlot = vec_get::<SkillSlot>(candidates,i);
+    let base: String = skill_root(item.boundary,1,inout out.issue);
+    if out.issue.code != 0 { return move out; }
+    if len(base) == 0 { continue; }
+    let source: SkillSlot = SkillSlot { dest: string_from(item.dest), boundary: move base, hash: string_from(item.hash), dev: item.dev, ino: item.ino,
+      account: string_new(), codex: false };
+    let mut tree: SkillTree = skill_tree();
+    let state: i64 = verify_skill(env,source,item.dest,true,inout tree,inout out.issue);
+    if out.issue.code != 0 { return move out; }
+    if state != 0 { continue; }
+    let real: String = realpath(item.dest,inout err);
+    if err != 0 { out.issue = failure(8,err,item.dest); return move out; }
+    let slot: SkillSlot = planned_slot(root,folder,item.hash,"",false,true);
+    let issue: Failure = install_skill(env,real,tree,staging,true,move slot,inout out.slots);
+    out.issue = move issue;
+    break;
+  }
+  return move out;
+}
+
+pub fn skill_remove(env: SkillEnv, slot: SkillSlot) -> Failure ! fs, alloc {
+  let mut issue: Failure = no_failure();
+  let root: String = skill_root(slot.boundary,0,inout issue);
+  if len(root) == 0 { return move issue; }
+  let item: SkillSlot = SkillSlot { dest: string_from(slot.dest), boundary: move root, hash: string_from(slot.hash), dev: slot.dev, ino: slot.ino,
+    account: string_new(), codex: false };
+  let check: SkillReply = skill_verify(env,item,slot.dest,false);
+  if check.issue.code != 0 || check.state != 0 { return move check.issue; }
+  let mut err: i64 = 0;
+  remove_tree(slot.dest,false,inout err);
+  if err != 0 { return failure(7,err,slot.dest); }
+  return move issue;
+}
+
+pub struct SkillHome { home: String, account: String, codex: bool, extra: bool }
+pub struct SkillRequest {
+  global: bool, project: String, source: String, absolute: String, staging: String, full: bool,
+  same: Vec<String>, other: Vec<String>, homes: Vec<SkillHome>
+}
+
+fn valid_skill_name(name: str) -> bool {
+  let b: ref [u8] = str_bytes(name);
+  if len(b) < 1 || len(b) > 128 { return false; }
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { continue; }
+    if i == 0 || (c != 46 && c != 45 && c != 95) { return false; }
+  }
+  return true;
+}
+
+fn plan_skills(env: SkillEnv, ask: SkillRequest, project: str, folder: str, hash: str) -> Vec<SkillSlot> ! fs, alloc {
+  let mut plan: Vec<SkillSlot> = vec_new::<SkillSlot>();
+  let mut ignored: Failure = no_failure();
+  for i in 0..len(ask.homes) {
+    let home: ref SkillHome = vec_get::<SkillHome>(ask.homes,i);
+    let mut root: String = string_from(project);
+    if ask.global {
+      root = skill_root(home.home,0,inout ignored);
+      if home.extra {
+        if len(root) == 0 { continue; }
+        let mut duplicate: bool = false;
+        for j in 0..len(plan) {
+          let prior: ref SkillSlot = vec_get::<SkillSlot>(plan,j);
+          if !prior.codex && compare_paths(root,prior.boundary,env.platform) == 0 { duplicate = true; break; }
+        }
+        if duplicate { continue; }
+      } else if len(root) == 0 { root = string_from(home.home); }
+    }
+    let slot: SkillSlot = planned_slot(root,folder,hash,home.account,home.codex,ask.global);
+    if len(plan) < MAX_LEN { plan = vec_push::<SkillSlot>(move plan,move slot); }
+  }
+  return move plan;
+}
+
+fn register_disk(env: SkillEnv, ask: SkillRequest, inout out: SkillReply) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut project: String = string_new();
+  if !ask.global {
+    project = realpath(ask.project,inout err);
+    if err != 0 { return refused(44); }
+    let Some(info) = lstat(project,inout err) else { return failure(9,err,project); };
+    if info.kind != 2 { return refused(44); }
+    let check: Failure = skill_links(project,"",env.platform,false,45);
+    if check.code != 0 { return move check; }
+  }
+  let mut issue: Failure = skill_links(ask.absolute,"",env.platform,false,46);
+  if issue.code != 0 { return move issue; }
+  let source: String = realpath(ask.source,inout err);
+  if err != 0 { return refused(47); }
+  let Some(source_info) = lstat(source,inout err) else { return failure(9,err,source); };
+  if source_info.kind != 2 { return refused(48); }
+  issue = skill_links(source,"",env.platform,false,46);
+  if issue.code != 0 { return move issue; }
+  let path: String = join(is_windows(),source,"SKILL.md");
+  let Some(md) = lstat(path,inout err) else { return refused(49); };
+  if md.kind != 1 { return refused(49); }
+  let folder: String = basename(is_windows(),source);
+  if !valid_skill_name(folder) { return refused(50); }
+  if ask.full { return refused(if ask.global { 51 } else { 52 }); }
+  for i in 0..len(ask.same) { if string_eq(vec_get::<String>(ask.same,i),folder) { return refused(53); } }
+  for i in 0..len(ask.other) { if string_eq(vec_get::<String>(ask.other,i),folder) { return refused(54); } }
+  let bytes: [u8] = read_bytes_all(path,inout issue);
+  if issue.code != 0 { return move issue; }
+  let text: String = lossy(bytes);
+  out.folder = string_from(folder);
+  out.title = skill_front(text,folder);
+  let mut tree: SkillTree = skill_tree();
+  issue = skill_walk(source,"",env.locale,MAX_LEN,inout tree);
+  if issue.code != 0 { return move issue; }
+  let hash: String = skill_hash(source,tree,tree,inout issue);
+  if issue.code != 0 { return move issue; }
+  let plan: Vec<SkillSlot> = plan_skills(env,ask,project,folder,hash);
+  for i in 0..len(plan) {
+    let slot: ref SkillSlot = vec_get::<SkillSlot>(plan,i);
+    let mut dest: String = realpath(slot.dest,inout err);
+    if err != 0 { dest = string_from(slot.dest); }
+    if compare_paths(source,dest,env.platform) == 0 || within_path(source,dest,true,env.platform) ||
+       within_path(dest,source,true,env.platform) { return refused(55); }
+  }
+  for i in 0..len(plan) {
+    let slot: ref SkillSlot = vec_get::<SkillSlot>(plan,i);
+    if let Some(found) = lstat(slot.dest,inout err) {
+      if found.kind == 1 || found.kind == 2 { return refused(if slot.codex { 57 } else { 56 }); }
+    } else if err != 1 { return failure(9,err,slot.dest); }
+  }
+  for i in 0..len(plan) {
+    let item: ref SkillSlot = vec_get::<SkillSlot>(plan,i);
+    let slot: SkillSlot = planned_slot(item.boundary,folder,hash,item.account,item.codex,ask.global);
+    issue = install_skill(env,source,tree,ask.staging,false,move slot,inout out.slots);
+    if issue.code != 0 {
+      let rollback: Failure = skill_rollback(env,out.slots);
+      if rollback.code != 0 { return move rollback; }
+      return move issue;
+    }
+  }
+  return move issue;
+}
+
+pub fn skill_register(env: SkillEnv, ask: SkillRequest) -> SkillReply ! fs, alloc {
+  let mut out: SkillReply = skill_reply();
+  let issue: Failure = register_disk(env,ask,inout out);
+  out.issue = move issue;
+  return move out;
+}

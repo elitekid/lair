@@ -13,7 +13,7 @@ trusted rust struct Info {
   atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
 } = "::pruv_fs::Info";
 trusted rust struct DirItem { name: String, kind: i64 } = "::pruv_fs::Entry";
-trusted rust fn readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::readdir" check_each;
+trusted rust fn readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::readdir";
 trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
 trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
 trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
@@ -44,6 +44,7 @@ trusted rust fn sha256_finish(take h: Sha256) -> [u8] ! alloc
 trusted rust fn url_parts(text: str) -> String ! alloc ensures true = "::pruv_text::url_parts";
 // Sign of a.localeCompare(b, locale).
 trusted rust fn path_order(locale: str, a: str, b: str, numeric: bool, base: bool) -> i64 ensures true = "::pruv_collate::locale_compare";
+trusted rust fn copy_exclusive(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::copy_exclusive";
 
 const MAX_LEN: i64 = 1099511627776;
 

@@ -1,0 +1,314 @@
+// Only the single-line header syntax accepted by the import scanner.
+fn table_name(p: [u8]) -> String ! alloc {
+  let start: i64 = skip_spaces(p,0);
+  if start+13 >= len(p) || !text_at(p,start,"[mcp_servers.") { return string_new(); }
+  let q: i64 = p[start+13];
+  let quoted: bool = q == 34 || q == 39;
+  let a: i64 = start+13+if quoted { 1 } else { 0 };
+  let mut i: i64 = a;
+  while i < len(p) invariant a <= i && i <= len(p) decreases len(p)-i {
+    if quoted {
+      if p[i] == q { break; }
+    } else if !word_byte(p[i]) && p[i] != 45 { break; }
+    i = i+1;
+  }
+  let b: i64 = i;
+  if b == a || b == len(p) { return string_new(); }
+  if quoted { i = i+1; }
+  if i < len(p) && p[i] == 46 {
+    while i < len(p) invariant 0 <= i && i <= len(p) decreases len(p)-i {
+      if p[i] == 93 { break; }
+      i = i+1;
+    }
+  }
+  if i == len(p) || p[i] != 93 { return string_new(); }
+  let tail: i64 = skip_spaces(p,i+1);
+  if tail < len(p) {
+    if p[tail] != 35 { return string_new(); }
+    for j in tail..len(p) { if line_break(p,j) { return string_new(); } }
+  }
+  return lossy(subview(p,a,b));
+}
+
+pub fn codex_table_names(text: str) -> Vec<String> ! alloc {
+  let p: ref [u8] = str_bytes(text);
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut seen: HashMap<String,bool> = map_new::<String,bool>();
+  let mut start: i64 = 0;
+  for i in 0..len(p)+1 invariant 0 <= start && start <= i {
+    if i < len(p) && p[i] != 10 { continue; }
+    let end: i64 = if i < len(p) && i > start && p[i-1] == 13 { i-1 } else { i };
+    let name: String = table_name(subview(p,start,end));
+    if len(name) > 0 && !map_contains::<String,bool>(seen,name) && len(out) < MAX_LEN && len(seen) < MAX_LEN {
+      seen = map_insert::<String,bool>(move seen,string_from(name),true);
+      out = vec_push::<String>(move out,move name);
+    }
+    start = i+1;
+  }
+  return move out;
+}
+
+// Scan all values, including ignored branches, so a syntax error anywhere rejects the file.
+// Keep only the spans of selected tables. The JS boundary parses those objects alone,
+// preserving duplicate keys, property enumeration order and unpaired surrogate escapes.
+struct TableSpan { a: i64, b: i64 }
+struct Tables { user: TableSpan, project: TableSpan, exact: bool, user_keys: [u8], project_keys: [u8] }
+struct Scope { object: bool, role: i64, start: i64 }
+
+fn json_atom(p: [u8], inout i: i64) -> bool
+  requires 0 <= i && i < len(p)
+  ensures old(i) <= i && i <= len(p) && (result ==> old(i) < i)
+{
+  if p[i] == 34 {
+    let r: Result<(),crate::lex::Fault> = crate::lex::scan_string(p,inout i,len(p));
+    match r { Ok(_) => { return true; } Err(_) => { return false; } }
+  }
+  if i+4 <= len(p) && (text_at(p,i,"true") || text_at(p,i,"null")) { i = i+4; return true; }
+  if i+5 <= len(p) && text_at(p,i,"false") { i = i+5; return true; }
+  let r: Result<(),crate::lex::Fault> = crate::lex::scan_number(p,inout i,len(p));
+  match r { Ok(_) => { return true; } Err(_) => { return false; } }
+}
+
+fn empty_span() -> TableSpan { return TableSpan { a: 0, b: 0 }; }
+
+// Roles: 1 root, 2 projects, 3 selected project, 4 user servers, 5 project servers.
+fn child_role(p: [u8], a: i64, b: i64, role: i64, path: str, slash: str, inout t: Tables) -> i64 {
+  if a < 0 || b < a || b > len(p) || b > crate::json::MAX_INPUT { return 0; }
+  if role == 1 && crate::jstr::text_equal(p,a,b,"mcpServers") { t.user = empty_span(); return 4; }
+  if role == 1 && crate::jstr::text_equal(p,a,b,"projects") {
+    t.project = empty_span();
+    t.exact = false;
+    return 2;
+  }
+  if role == 2 && len(path) > 0 && len(path) <= crate::json::MAX_INPUT && len(slash) <= crate::json::MAX_INPUT {
+    let exact: bool = crate::jstr::text_equal(p,a,b,path);
+    if exact || (!t.exact && crate::jstr::text_equal(p,a,b,slash)) {
+      t.exact = exact;
+      t.project = empty_span();
+      return 3;
+    }
+  }
+  if role == 3 && crate::jstr::text_equal(p,a,b,"mcpServers") { t.project = empty_span(); return 5; }
+  return 0;
+}
+
+fn add_name(inout keys: [u8], key: [u8]) -> () ! alloc {
+  if len(keys) > 0 { put_text(inout keys,str_bytes(",")); }
+  put_text(inout keys,key);
+  put_text(inout keys,str_bytes(":0"));
+}
+
+fn scan_tables(p: [u8], path: str, slash: str, names_only: bool, inout t: Tables) -> bool ! alloc {
+  let mut stack: Vec<Scope> = vec_new::<Scope>();
+  let mut i: i64 = 0;
+  let mut first: bool = true;
+  let mut after: bool = false;
+  while i < len(p) invariant 0 <= i && i <= len(p) decreases len(p)-i {
+    crate::lex::skip_whitespace(p,inout i,len(p));
+    if i == len(p) { break; }
+    let mut role: i64 = 1;
+    if len(stack) > 0 {
+      let frame: Scope = vec_get::<Scope>(stack,len(stack)-1);
+      if (first || after) && p[i] == (if frame.object { 125 } else { 93 }) {
+        i = i+1;
+        if frame.role == 4 { t.user = TableSpan { a: frame.start, b: i }; }
+        if frame.role == 5 { t.project = TableSpan { a: frame.start, b: i }; }
+        let top: i64 = len(stack)-1;
+        vec_truncate::<Scope>(inout stack,top);
+        first = false;
+        after = true;
+        continue;
+      }
+      if after {
+        if p[i] != 44 { return false; }
+        i = i+1;
+        after = false;
+        continue;
+      }
+      role = 0;
+      if frame.object {
+        let a: i64 = i;
+        if p[i] != 34 { return false; }
+        let valid: bool = json_atom(p,inout i);
+        if !valid { return false; }
+        if names_only && frame.role == 4 { add_name(inout t.user_keys,subview(p,a,i)); }
+        if names_only && frame.role == 5 { add_name(inout t.project_keys,subview(p,a,i)); }
+        if frame.role > 0 && frame.role < 4 { role = child_role(p,a,i,frame.role,path,slash,inout t); }
+        crate::lex::skip_whitespace(p,inout i,len(p));
+        if i >= len(p) || p[i] != 58 { return false; }
+        i = i+1;
+        crate::lex::skip_whitespace(p,inout i,len(p));
+        if i >= len(p) { return false; }
+      }
+    } else if after || p[i] != 123 { return false; }
+    if p[i] == 123 || p[i] == 91 {
+      if len(stack) >= MAX_LEN { return false; }
+      if role == 4 { arr_truncate(inout t.user_keys,0); }
+      if role == 5 { arr_truncate(inout t.project_keys,0); }
+      let object: bool = p[i] == 123;
+      stack = vec_push::<Scope>(move stack,Scope { object: object, role: if object { role } else { 0 }, start: i });
+      i = i+1;
+      first = true;
+      after = false;
+    } else {
+      let valid: bool = json_atom(p,inout i);
+      if !valid { return false; }
+      first = false;
+      after = true;
+    }
+  }
+  return after && len(stack) == 0;
+}
+
+pub struct ServerTables { user: String, project: String }
+
+fn table_text(p: [u8], s: TableSpan, keys: [u8], names_only: bool) -> String ! alloc {
+  if s.a < 0 || s.b <= s.a || s.b > len(p) { return string_from("{}"); }
+  if names_only {
+    let mut out: [u8] = no_bytes();
+    put_text(inout out,str_bytes("{"));
+    put_text(inout out,keys);
+    put_text(inout out,str_bytes("}"));
+    return lossy(out);
+  }
+  return lossy(subview(p,s.a,s.b));
+}
+
+pub fn mcp_tables(text: str, path: str, slash: str, names_only: bool) -> ServerTables ! alloc {
+  let p: ref [u8] = str_bytes(text);
+  let mut t: Tables = Tables { user: empty_span(), project: empty_span(), exact: false, user_keys: no_bytes(), project_keys: no_bytes() };
+  if !scan_tables(p,path,slash,names_only,inout t) { return ServerTables { user: string_from("{}"), project: string_from("{}") }; }
+  return ServerTables { user: table_text(p,t.user,t.user_keys,names_only), project: table_text(p,t.project,t.project_keys,names_only) };
+}
+
+// JSON.stringify already supplied the exact value and escape spellings. Sort only
+// object members, using decoded UTF-16 keys and the JS array-index prefix order.
+struct Member { key: [u16], index: i64, start: i64, end: i64 }
+struct ObjectStart { first: i64, start: i64, arrays: i64, member: i64, colon: i64 }
+
+// A stringified key can exceed the document parser's 32 MiB limit.
+// A JSON escape consumes at most six bytes, a UTF-8 scalar at most four.
+fn key_units(raw: [u8]) -> [u16] ! alloc {
+  let mut units: [u16] = alloc(0,0);
+  let mut i: i64 = 1;
+  while i < len(raw)-1 invariant 1 <= i && i <= len(raw)+1 && len(units) < i decreases len(raw)-i {
+    let n: i64 = if len(raw)-1-i < 6 { len(raw)-1-i } else { 6 };
+    let s: crate::jstr::Step = crate::jstr::step(subview(raw,i,i+n),0,n);
+    if s.value <= 65535 { arr_push(inout units,s.value); }
+    else {
+      arr_push(inout units,55296+(s.value-65536)/1024);
+      arr_push(inout units,56320+(s.value-65536)%1024);
+    }
+    i = i+s.next;
+  }
+  return move units;
+}
+
+fn array_index(key: [u16]) -> i64 {
+  if len(key) == 0 || len(key) > 10 || (len(key) > 1 && key[0] == 48) { return 4294967295; }
+  let mut n: i64 = 0;
+  for i in 0..len(key) invariant 0 <= n && n <= 4294967295 {
+    let c: i64 = key[i];
+    if c < 48 || c > 57 { return 4294967295; }
+    n = n*10+c-48;
+    if n >= 4294967295 { return 4294967295; }
+  }
+  return n;
+}
+
+fn member_order(a: Member, b: Member) -> i64 {
+  if a.index < b.index { return -1; }
+  if a.index > b.index { return 1; }
+  for i in 0..len(a.key) {
+    if i >= len(b.key) { return 1; }
+    if a.key[i] != b.key[i] { return a.key[i]-b.key[i]; }
+  }
+  return len(a.key)-len(b.key);
+}
+
+fn sort_object(inout out: [u8], fields: Vec<Member>, first: i64, start: i64) -> () ! alloc {
+  if first < 0 || first > len(fields) || start < 0 || start > len(out) { return; }
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in first..len(fields) invariant len(order) <= i {
+    order = vec_push::<i64>(move order,i);
+  }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 {
+    if a < 0 || a >= len(fields) || b < 0 || b >= len(fields) { return 0; }
+    return member_order(vec_get::<Member>(fields,a),vec_get::<Member>(fields,b));
+  });
+  let mut sorted: [u8] = no_bytes();
+  for i in 0..len(order) {
+    let j: i64 = vec_get::<i64>(order,i);
+    if j < first || j >= len(fields) { continue; }
+    let m: ref Member = vec_get::<Member>(fields,j);
+    if m.start < start || m.end < m.start || m.end > len(out) { continue; }
+    if i > 0 { put_text(inout sorted,str_bytes(",")); }
+    put_text(inout sorted,subview(out,m.start,m.end));
+  }
+  arr_truncate(inout out,start);
+  put_text(inout out,sorted);
+}
+
+fn canonical(p: [u8]) -> [u8] ! alloc {
+  let mut stack: Vec<ObjectStart> = vec_new::<ObjectStart>();
+  let mut fields: Vec<Member> = vec_new::<Member>();
+  let mut out: [u8] = no_bytes();
+  let mut arrays: i64 = 0;
+  let mut quoted: bool = false;
+  let mut escaped: bool = false;
+  for i in 0..len(p) invariant -i <= arrays && arrays <= i {
+    let c: i64 = p[i];
+    if len(out) >= MAX_LEN { break; }
+    if quoted {
+      if escaped { escaped = false; }
+      else if c == 92 { escaped = true; }
+      else if c == 34 { quoted = false; }
+    } else if c == 34 { quoted = true; }
+    else if c == 91 { arrays = arrays+1; }
+    else if c == 93 { arrays = arrays-1; }
+    else if c == 123 && len(stack) < MAX_LEN {
+      stack = vec_push::<ObjectStart>(move stack,ObjectStart { first: len(fields), start: len(out)+1,
+        arrays: arrays, member: len(out)+1, colon: -1 });
+    } else if len(stack) > 0 && (c == 58 || c == 44 || c == 125) {
+      let top: i64 = len(stack)-1;
+      let frame: ObjectStart = vec_get::<ObjectStart>(stack,top);
+      if arrays == frame.arrays {
+        if c == 58 {
+          match vec_at_mut::<ObjectStart>(inout stack,top) {
+            Some(s) => { s.colon = len(out); }
+            None => {}
+          }
+        } else {
+          if frame.member >= 0 && frame.colon > frame.member && frame.colon <= len(out) && len(fields) < MAX_LEN {
+            let raw: ref [u8] = subview(out,frame.member,frame.colon);
+            if !(len(raw) == 11 && text_at(raw,0,"\"__proto__\"")) {
+              let key: [u16] = key_units(raw);
+              let index: i64 = array_index(key);
+              fields = vec_push::<Member>(move fields,Member { key: move key, index: index, start: frame.member, end: len(out) });
+            }
+          }
+          if c == 125 {
+            sort_object(inout out,fields,frame.first,frame.start);
+            if 0 <= frame.first && frame.first <= len(fields) { vec_truncate::<Member>(inout fields,frame.first); }
+            vec_truncate::<ObjectStart>(inout stack,top);
+          } else {
+            match vec_at_mut::<ObjectStart>(inout stack,top) {
+              Some(s) => { s.member = len(out)+1; }
+              None => {}
+            }
+          }
+        }
+      }
+    }
+    if len(out) < MAX_LEN { arr_push(inout out,c); }
+  }
+  return move out;
+}
+
+pub fn tool_fingerprint(text: str) -> String ! alloc {
+  let data: [u8] = canonical(str_bytes(text));
+  let mut hash: Sha256 = sha256_begin();
+  sha256_update(inout hash,data);
+  let digest: [u8] = sha256_finish(move hash);
+  return hex_text(subview(digest,0,8));
+}

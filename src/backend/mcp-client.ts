@@ -1,7 +1,7 @@
 // Dependency-free MCP client for stdio (line-delimited JSON-RPC) and Streamable HTTP.
 // Never log secrets (environment or headers) or request bodies. Include only the command name or URL host in failure text.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { agentTools } from './agent-tools-native';
 import type { McpToolInfo, McpTransport } from '../shared/contracts';
 import { wire, wire as wireText, WireError, wireLocal, wireOf, type WireText } from '../shared/i18n/wire';
 import { systemTaskkillPath } from './windows-system';
@@ -146,7 +146,9 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
   let isReady = false;
   let isClosed = false;
   let stderrTail = '';
-  let buffer = '';
+  const parts: string[] = [];
+  let pendingChars = 0;
+  let unread = '';
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   const exitWaiters: Array<() => void> = [];
 
@@ -200,14 +202,32 @@ function stdioWire(launch: McpLaunch, command: string, args: string[]): Wire {
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
-      buffer += chunk;
-      for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, at);
-        buffer = buffer.slice(at + 1);
-        if (line.length > MAX_LINE) { failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong'))); return; }
+      // A failed complete line leaves the unexamined tail for the next event.
+      if (unread) { chunk = unread + chunk; unread = ''; }
+      let start = 0;
+      for (let at = chunk.indexOf('\n'); at >= 0; at = chunk.indexOf('\n', start)) {
+        const size = pendingChars + at - start;
+        if (size > MAX_LINE) {
+          parts.length = 0;
+          pendingChars = 0;
+          unread = chunk.slice(at + 1);
+          failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
+          return;
+        }
+        const last = chunk.slice(start, at);
+        if (parts.length) parts.push(last);
+        const line = parts.length ? parts.join('') : last;
+        parts.length = 0;
+        pendingChars = 0;
         onLine(line);
+        start = at + 1;
       }
-      if (buffer.length > MAX_LINE) { buffer = ''; failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong'))); }
+      pendingChars += chunk.length - start;
+      if (pendingChars > MAX_LINE) {
+        parts.length = 0;
+        pendingChars = 0;
+        failAll(new McpFailure('connect', '서버가 너무 긴 줄을 보냈어.', wire('wireMcp.client.lineTooLong')));
+      } else if (start < chunk.length) parts.push(chunk.slice(start));
     });
     child.stderr?.on('data', (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-STDERR_KEEP).replace(/^[\uDC00-\uDFFF]/, ''); });
     child.stdin?.on('error', () => { /* Exit handling covers EPIPE. */ });
@@ -610,20 +630,11 @@ export async function checkMcp(launch: McpLaunch, timeoutMs = 15_000, outer?: Ab
 
 // ───────────────────────── Tool metadata ─────────────────────────
 
-function sortedJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedJson);
-  const record = object(value);
-  if (!record) return value;
-  const out: RecordValue = {};
-  for (const key of Object.keys(record).sort()) out[key] = sortedJson(record[key]);
-  return out;
-}
-
 export function toolFingerprint(raw: Record<string, unknown>): string {
-  const text = JSON.stringify(sortedJson({
+  const text = JSON.stringify({
     name: raw.name, description: raw.description, inputSchema: raw.inputSchema, annotations: raw.annotations,
-  })) ?? '';
-  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+  }) ?? '';
+  return agentTools().toolFingerprint(text);
 }
 
 /** Proxy tool names must contain 1–200 characters and no control characters. */

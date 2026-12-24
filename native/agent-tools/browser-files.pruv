@@ -1,0 +1,167 @@
+// File errors 1..13 identify the failing syscall. Wire errors use separate codes.
+fn no_failure() -> Failure ! alloc {
+  return Failure { code: 0, os: 0, name: string_new(), path: string_new() };
+}
+
+fn read_bytes_all(path: str, inout problem: Failure) -> [u8] ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(handle) = open_read(path,inout err) else {
+    problem = failure(1,err,path);
+    return no_bytes();
+  };
+  let mut f: ReadFile = move handle;
+  let mut buf: [u8] = alloc(65536,0);
+  let mut data: [u8] = no_bytes();
+  for chunk in 0..MAX_LEN {
+    let n: i64 = read_next(inout f,inout buf,inout err);
+    if err != 0 || n > MAX_LEN-len(data) { problem = failure(2,err,path); break; }
+    if n == 0 { break; }
+    arr_append(inout data,buf,0,n);
+  }
+  return move data;
+}
+
+fn write_capture_temp(path: str, data: [u8]) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(handle) = create_new_mode(path,384,inout err) else {
+    if err != 4 { return failure(1,err,path); }
+    // A previous write can leave a temp file with this PID. Preserve its mode on reuse.
+    let file: File = file_create(path);
+    if !file_writable(file) { return failure(1,err,path); }
+    let written: File = file_write_bytes(move file,data);
+    if !file_ok(written) { return failure(3,err,path); }
+    if !file_close(move written) { return failure(4,err,path); }
+    return no_failure();
+  };
+  let mut f: WriteFile = move handle;
+  write_all(inout f,data,inout err);
+  if err != 0 { return failure(3,err,path); }
+  close_write(move f,inout err);
+  if err != 0 { return failure(4,err,path); }
+  return no_failure();
+}
+
+fn capture_put(path: str, temp: str, data: [u8]) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut issue: Failure = write_capture_temp(temp,data);
+  if issue.code == 0 {
+    rename(temp,path,inout err);
+    if err != 0 { issue = failure(5,err,temp); }
+  }
+  if issue.code != 0 { unlink(temp,inout err); }
+  return move issue;
+}
+
+pub fn capture_write(folder: str, full: str, temp: str, data: [u8], thumb: str, preview: str, small: [u8]) -> Failure ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(folder,true,448,inout err);
+  if err != 0 { return failure(6,err,folder); }
+  let mut issue: Failure = capture_put(full,temp,data);
+  if issue.code == 0 && len(thumb) > 0 { issue = capture_put(thumb,preview,small); }
+  if issue.code != 0 {
+    unlink(full,inout err);
+    if len(thumb) > 0 { unlink(thumb,inout err); }
+  }
+  return move issue;
+}
+
+pub fn capture_read(path: str) -> Option<[u8]> ! fs, alloc {
+  let mut issue: Failure = no_failure();
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { return None::<[u8]>; }
+  let data: [u8] = read_bytes_all(real,inout issue);
+  if issue.code != 0 { return None::<[u8]>; }
+  return Some::<[u8]>(move data);
+}
+
+fn real_directory(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  return info.kind == 2;
+}
+
+fn browser_children(path: str) -> Vec<DirItem> ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut entries: Vec<DirItem> = readdir(path,inout err);
+  vec_sort_by::<DirItem>(inout entries,|a: DirItem, b: DirItem| -> i64 { return str_cmp(a.name,b.name); });
+  return move entries;
+}
+
+pub struct BrowserFolder { path: String, bytes: f64, newest: f64 }
+
+fn folder_usage(path: str) -> BrowserFolder ! fs, alloc {
+  let files: Vec<DirItem> = browser_children(path);
+  let mut bytes: f64 = 0.0;
+  let mut newest: f64 = 0.0;
+  for i in 0..len(files) {
+    let mut err: i64 = 0;
+    let child: ref DirItem = vec_get::<DirItem>(files,i);
+    let file: String = join(is_windows(),path,child.name);
+    if child.kind != 1 && child.kind != 3 { continue; }
+    // Only a link needs its real path.
+    let mut target: String = move file;
+    if child.kind == 3 {
+      target = realpath(target,inout err);
+      if err != 0 { continue; }
+    }
+    let Some(info) = lstat(target,inout err) else { continue; };
+    if info.kind == 1 {
+      bytes = bytes+f64(info.size);
+      if info.mtime_ms > newest { newest = info.mtime_ms; }
+    }
+  }
+  return BrowserFolder { path: string_from(path), bytes: bytes, newest: newest };
+}
+
+pub fn browser_folders(root: str, downloads: bool) -> Vec<BrowserFolder> ! fs, alloc {
+  let mut folders: Vec<BrowserFolder> = vec_new::<BrowserFolder>();
+  if downloads && !real_directory(root) { return move folders; }
+  let sessions: Vec<DirItem> = browser_children(root);
+  for i in 0..len(sessions) {
+    let child: ref DirItem = vec_get::<DirItem>(sessions,i);
+    let session: String = join(is_windows(),root,child.name);
+    if downloads && !real_directory(session) { continue; }
+    let turns: Vec<DirItem> = browser_children(session);
+    for j in 0..len(turns) {
+      let turn_entry: ref DirItem = vec_get::<DirItem>(turns,j);
+      let turn: String = join(is_windows(),session,turn_entry.name);
+      if downloads && !real_directory(turn) { continue; }
+      if len(folders) < MAX_LEN { folders = vec_push::<BrowserFolder>(move folders,folder_usage(turn)); }
+    }
+  }
+  return move folders;
+}
+
+fn remove_download(path: str) -> () ! fs, alloc {
+  if !real_directory(path) { return; }
+  let files: Vec<DirItem> = browser_children(path);
+  let mut err: i64 = 0;
+  for i in 0..len(files) {
+    let child: ref DirItem = vec_get::<DirItem>(files,i);
+    let file: String = join(is_windows(),path,child.name);
+    let Some(info) = lstat(file,inout err) else { continue; };
+    if info.kind == 1 { unlink(file,inout err); }
+  }
+  let ignored: bool = rmdir_if_empty(path,inout err);
+}
+
+pub fn browser_remove(path: str, downloads: bool, session: bool) -> Failure ! fs, alloc {
+  let parent: String = dirname(is_windows(),path);
+  let mut err: i64 = 0;
+  if !downloads {
+    remove_tree(path,true,inout err);
+    if err != 0 && session { return failure(7,err,path); }
+  } else if !session {
+    remove_download(path);
+  } else if real_directory(parent) && real_directory(path) {
+    let turns: Vec<DirItem> = browser_children(path);
+    for i in 0..len(turns) {
+      let child: ref DirItem = vec_get::<DirItem>(turns,i);
+      let item: String = join(is_windows(),path,child.name);
+      remove_download(item);
+    }
+    let ignored: bool = rmdir_if_empty(path,inout err);
+  }
+  return no_failure();
+}

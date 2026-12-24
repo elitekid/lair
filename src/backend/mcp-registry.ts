@@ -20,6 +20,7 @@ import { locateCodex } from './engine-locate';
 import { withEngineFolders } from './engine-path';
 import { MCP_PRESETS } from '../shared/mcp-presets';
 import { ENV_NAME, FORBIDDEN_HEADERS, HEADER_NAME, MAX_MCP_SERVERS } from '../shared/mcp-field-rules';
+import { agentTools } from './agent-tools-native';
 import { toolFingerprint } from './mcp-client';
 import { isWireText, wire, WireError, wireLocal, type WireText } from '../shared/i18n/wire';
 
@@ -483,76 +484,58 @@ export function claudeUserFile(): string {
   return dir ? join(dir, '.claude.json') : join(homedir(), '.claude.json');
 }
 
-function readJson(path: string): unknown {
+function readTables(file: string, projectPath: string, namesOnly: boolean) {
+  let text: string;
   try {
-    if (!existsSync(path) || statSync(path).size > 16 * 1024 * 1024) return undefined;
-    return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    if (!existsSync(file) || statSync(file).size > 16 * 1024 * 1024) return undefined;
+    text = readFileSync(file, 'utf8');
   } catch { return undefined; }
-}
-
-function serverTable(value: unknown): RecordValue {
-  return record(value) && record(value.mcpServers) ? value.mcpServers : {};
+  return agentTools().mcpTables(text, projectPath, projectPath.replace(/\\/g, '/'), namesOnly);
 }
 
 /** Claude user mcpServers and project entries. */
-function claudeEntries(projectPath: string | undefined): Array<{ kind: 'claude-user' | 'claude-project'; name: string; entry: unknown; path: string }> {
+function claudeEntries(projectPath: string | undefined, namesOnly = false): Array<{ kind: 'claude-user' | 'claude-project'; name: string; entry: unknown; path: string }> {
   const file = claudeUserFile();
-  const json = readJson(file);
+  const tables = readTables(file, projectPath ?? '', namesOnly);
+  if (!tables) return [];
   const out: Array<{ kind: 'claude-user' | 'claude-project'; name: string; entry: unknown; path: string }> = [];
-  for (const [name, entry] of Object.entries(serverTable(json))) out.push({ kind: 'claude-user', name, entry, path: file });
-  const projects = record(json) && record(json.projects) ? json.projects : {};
-  // Check both Windows path separators (\ and /) as in work-checkup because files may differ.
-  const slashed = projectPath?.replace(/\\/g, '/');
-  const project = projectPath ? (Object.hasOwn(projects, projectPath) ? projects[projectPath] : slashed && Object.hasOwn(projects, slashed) ? projects[slashed] : undefined) : undefined;
-  for (const [name, entry] of Object.entries(serverTable(project))) out.push({ kind: 'claude-project', name, entry, path: file });
+  for (const [name, entry] of Object.entries(JSON.parse(tables.user))) out.push({ kind: 'claude-user', name, entry, path: file });
+  for (const [name, entry] of Object.entries(JSON.parse(tables.project))) out.push({ kind: 'claude-project', name, entry, path: file });
   return out;
 }
 
-function projectMcpEntries(projectPath: string | undefined): Array<{ name: string; entry: unknown; path: string }> {
+function projectMcpEntries(projectPath: string | undefined, namesOnly = false): Array<{ name: string; entry: unknown; path: string }> {
   if (!projectPath || !isAbsolute(projectPath)) return [];
   const file = join(projectPath, '.mcp.json');
-  return Object.entries(serverTable(readJson(file))).map(([name, entry]) => ({ name, entry, path: file }));
+  const tables = readTables(file, '', namesOnly);
+  return tables ? Object.entries(JSON.parse(tables.user)).map(([name, entry]) => ({ name, entry, path: file })) : [];
 }
 
 export function codexHome(): string { return process.env.CODEX_HOME || join(homedir(), '.codex'); }
 
 /** Extract only names from [mcp_servers.<name>] headers in config.toml without reading values. */
 export function codexTableNames(text: string): string[] {
-  const names = new Set<string>();
-  // Isolate header lines and check them with the existing single-line grammar.
-  let end = -1;
-  for (let at = text.indexOf('[mcp_servers.'); at >= 0; at = text.indexOf('[mcp_servers.', end + 1)) {
-    const start = text.lastIndexOf('\n', at) + 1;
-    end = text.indexOf('\n', at);
-    if (end < 0) end = text.length;
-    const line = text.slice(start, end < text.length && text[end - 1] === '\r' ? end - 1 : end);
-    const match = /^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.[^\]]*)?\]\s*(?:#.*)?$/.exec(line);
-    const name = match?.[1] ?? match?.[2] ?? match?.[3];
-    if (name) names.add(name);
-  }
-  return [...names];
+  return agentTools().codexTableNames(text);
 }
 
 /** Codex user settings names from config.toml [mcp_servers.<name>] headers only. Never read values. */
 function codexConfigNames(): string[] {
+  let text: string;
   try {
     const file = join(codexHome(), 'config.toml');
     if (!existsSync(file) || statSync(file).size > 4 * 1024 * 1024) return [];
-    return codexTableNames(readFileSync(file, 'utf8'));
+    text = readFileSync(file, 'utf8');
   } catch { return []; }
+  return codexTableNames(text);
 }
 
 /** Potential engine-visible name conflicts from Claude user and project settings, project .mcp.json and Codex user settings. */
 export function mcpOverlapNames(projectPath: string | undefined): Set<string> {
-  return overlapNames(projectPath, claudeEntries(projectPath));
+  return overlapNames(projectPath, claudeEntries(projectPath, true));
 }
 
 function overlapNames(projectPath: string | undefined, claude: readonly { name: string }[]): Set<string> {
-  const names = new Set<string>();
-  for (const item of claude) names.add(item.name);
-  for (const item of projectMcpEntries(projectPath)) names.add(item.name);
-  for (const name of codexConfigNames()) names.add(name);
-  return names;
+  return new Set([...claude, ...projectMcpEntries(projectPath, true)].map(item => item.name).concat(codexConfigNames()));
 }
 
 /** User-facing notice on conflict, otherwise undefined. */
