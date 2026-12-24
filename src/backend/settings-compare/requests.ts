@@ -3,6 +3,7 @@
 // Inject only required functions without importing the service or runtime.
 import { ENGINE_IDS, type EngineId } from '../../shared/contracts';
 import { WireError, wire } from '../../shared/i18n/wire';
+import { LEGACY_COMPACT_VALUES } from '../../shared/requests/settings-compare';
 import type { SettingsApplyItem, SettingsRequest, SettingsRow, SettingsSnapshot, SettingsValue } from '../../shared/requests/settings-compare';
 import type { AppRequestHandlers } from '../requests/types';
 import type { AppSettings } from '../store';
@@ -30,7 +31,7 @@ const refuse = (): WireError => new WireError(wire('wireWork.request.inputShape'
 export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
   const ready = (): string[] => ENGINE_IDS.filter(engine => deps.engineReady(engine));
 
-  function read(): SettingsSnapshot {
+  function read(autoCompactFree = false): SettingsSnapshot {
     const settings = deps.settings();
     const rows: SettingsRow[] = Object.entries(SETTING_KEYS).map(([key, spec]) => {
       const value = spec.read(settings);
@@ -39,7 +40,11 @@ export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
     });
     const models = savedMap(deps.replySummaryModels());
     rows.push({ key: REPLY_SUMMARY_MODELS_KEY, group: 'replySummary', value: models, ...(Object.keys(models).length ? { needsEngine: mapEngines(models) } : {}) });
-    return { rows, engines: ready() };
+    // Older readers reject the entire write if they pull an unsupported threshold.
+    return {
+      rows: autoCompactFree ? rows : rows.filter(row => row.key !== 'autoCompactTokens' || LEGACY_COMPACT_VALUES.includes(row.value)),
+      engines: ready(),
+    };
   }
 
   function write(request: Extract<SettingsRequest, { kind: 'settings-write' }>): SettingsApplyItem[] {
@@ -91,7 +96,7 @@ export function createSettingsCompareRequests(deps: SettingsCompareDeps) {
 
 export function settingsCompareHandlers(a: ReturnType<typeof createSettingsCompareRequests>): AppRequestHandlers<SettingsCompareKind> {
   return {
-    'settings-read': () => a.read(),
+    'settings-read': request => a.read(request.autoCompactFree),
     'settings-write': request => a.write(request),
   };
 }

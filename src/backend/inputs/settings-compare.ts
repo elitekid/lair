@@ -8,7 +8,7 @@ const CHANGES_MAX = 64;
 const changesSchema = v.pipe(v.array(v.object({ key: v.pipe(v.string(), v.maxLength(100)), value: v.custom<SettingsValue>(() => true) })), v.maxLength(CHANGES_MAX));
 
 export const SETTINGS_COMPARE_INPUTS: InputReaders<SettingsRequest['kind']> = {
-  'settings-read': () => ({ kind: 'settings-read' }),
+  'settings-read': r => ({ kind: 'settings-read', autoCompactFree: r.autoCompactFree === true }),
   'settings-write': r => fits(v.object({ changes: changesSchema, confirmed: v.literal(true) }), r)
     ? { kind: 'settings-write', changes: (r.changes as { key: string; value: SettingsValue }[]).map(change => ({ key: change.key, value: change.value })), confirmed: true } : undefined,
 };

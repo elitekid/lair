@@ -125,6 +125,11 @@
         "kind": "new",
         "ko": "긴 대화를 요약하는 기준을 토큰 수로 직접 입력할 수 있고, 모델마다 적용되는 범위를 볼 수 있습니다. 정한 값은 Grok과 Antigravity에도 적용되며, 하위 대화는 부모 대화의 값을 물려받지 않습니다.",
         "en": "Type any token count for when long chats are summarized and see each model's range. It now also applies to Grok and Antigravity, and sub-conversations no longer take their parent's value."
+      },
+      {
+        "kind": "fixed",
+        "ko": "0.44.1에서 새 판의 설정을 가져올 때 30만 토큰처럼 지원하지 않는 압축 기준만 건너뛰고 나머지 설정은 적용합니다.",
+        "en": "When 0.44.1 imports settings from this version, it skips unsupported compaction thresholds such as 300K tokens and applies the other settings."
       }
     ]
   },

@@ -5,6 +5,9 @@
 /** A scalar or string map (e.g. model or effort per engine). The backend defines the shape per key. */
 export type SettingsValue = boolean | number | string | null | Record<string, string | number | boolean | null>;
 
+/** Values accepted by settings-write before free entry. */
+export const LEGACY_COMPACT_VALUES: readonly SettingsValue[] = [null, 150000, 200000, 250000];
+
 /** Display group. The UI maps its name to a localization key. */
 export type SettingsGroup = 'notifications' | 'chat' | 'run' | 'recovery' | 'app' | 'newChat' | 'replySummary';
 
@@ -35,7 +38,7 @@ export interface SettingsApplyStart { computer: string; choices: SettingsApplyCh
 /** Internal local backend requests, unavailable to AI. The desktop coordinator sends the same requests to the peer via remote lair:request. */
 export type SettingsRequest =
   /** Read public settings without changes. Returns SettingsSnapshot. */
-  | { kind: 'settings-read' }
+  | { kind: 'settings-read'; autoCompactFree?: boolean }
   /** Save selected keys together after all validation passes. Reject the entire request for any unknown key. Returns SettingsApplyItem[]. */
   | { kind: 'settings-write'; changes: { key: string; value: SettingsValue }[]; confirmed: true };
 

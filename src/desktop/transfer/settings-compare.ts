@@ -1,6 +1,7 @@
 import { sameValue } from '../../backend/settings-compare/keys';
 import type { GuestConnection } from '../remote-guest';
 import { GUEST_FEATURE_AUTO_COMPACT_FREE } from '../../remote/shared';
+import { LEGACY_COMPACT_VALUES } from '../../shared/requests/settings-compare';
 import type { AiComputerRoute } from '../targets/ai-computer-route';
 import type { ComputerEntry } from '../../shared/window-bridge';
 import type { SettingsApplyChoice, SettingsApplyItem, SettingsApplyResult, SettingsAppAction, SettingsCompareError, SettingsCompareResult, SettingsCompareRow, SettingsPeer, SettingsRequest, SettingsRow, SettingsSnapshot, SettingsValue } from '../../shared/requests/settings-compare';
@@ -45,11 +46,12 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
   }
 
   /** Hosts before free entry reject the whole request for a threshold outside their fixed ones, so hold that row back. */
-  const remoteRefuses = (hostId: string, key: string, value: SettingsValue): boolean => key === 'autoCompactTokens' && value !== null
-    && ![150000, 200000, 250000].includes(value as number) && !(deps.connection(hostId)?.state.hostFeatures ?? []).includes(GUEST_FEATURE_AUTO_COMPACT_FREE);
+  const remoteRefuses = (hostId: string, key: string, value: SettingsValue): boolean => key === 'autoCompactTokens'
+    && !LEGACY_COMPACT_VALUES.includes(value) && !(deps.connection(hostId)?.state.hostFeatures ?? []).includes(GUEST_FEATURE_AUTO_COMPACT_FREE);
 
-  const readRemote = async (to: { hostId: string; name: string }): Promise<SettingsSnapshot> => await deps.route.call(to, 'lair:request', [{ kind: 'settings-read' } satisfies SettingsRequest], false) as SettingsSnapshot;
-  const readLocal = async (): Promise<SettingsSnapshot> => await deps.local({ kind: 'settings-read' }) as SettingsSnapshot;
+  const readRequest = { kind: 'settings-read', autoCompactFree: true } satisfies SettingsRequest;
+  const readRemote = async (to: { hostId: string; name: string }): Promise<SettingsSnapshot> => await deps.route.call(to, 'lair:request', [readRequest], false) as SettingsSnapshot;
+  const readLocal = async (): Promise<SettingsSnapshot> => await deps.local(readRequest) as SettingsSnapshot;
 
   /** Check that all required engines are ready on the receiver. */
   const hasEngines = (row: SettingsRow | undefined, engines: string[]): boolean => (row?.needsEngine ?? []).every(engine => engines.includes(engine));
