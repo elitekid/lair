@@ -190,20 +190,8 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
   const onUpdate = (params: RpcObject) => {
     if (loading || stopped || lifetime.signal.aborted || (sessionId && params.sessionId && params.sessionId !== sessionId)) return;
     const u = object(params.update); const kind = u.sessionUpdate;
-    if (kind === 'agent_message_chunk') {
-      const body = text(object(u.content).text); if (!body) return;
-      closeThought(); if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n'; replyBreak = false;
-      reply += body; input.onEvent({ kind: 'reply', text: reply });
-    } else if (kind === 'agent_thought_chunk') {
-      const body = text(object(u.content).text); if (!body) return;
-      if (reply) replyBreak = true;
-      thought ??= { id: `thought-${++thoughtNumber}`, kind: 'reasoning', status: 'running', title: '생각', titleI18n: wire('wireWork.activity.thinking'), detail: '', startedAt: new Date().toISOString() };
-      const headLine = (thought.detail = (thought.detail ?? '') + body).trim().split('\n')[0];
-      thought.title = headLine || '생각';
-      // Clear the key when the model's first line becomes the title. Only default titles retain it.
-      if (headLine) delete thought.titleI18n;
-      emit(thought);
-    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (thought) rpc.resetThought();
       closeThought(); if (reply) replyBreak = true;
       const id = text(u.toolCallId); if (!id || id.length > 300) return;
       if (!tools.has(id) && tools.size >= ACTIVITY_LIMIT) { input.onEvent({ kind: 'activity-dropped' }); return; }
@@ -258,6 +246,27 @@ export async function runAcpSession(spec: AcpAgentSpec, bin: string, input: Engi
     } else if (kind === 'usage_update') {
       if (typeof u.used === 'number' && Number.isFinite(u.used) && u.used >= 0 && typeof u.size === 'number' && Number.isFinite(u.size) && u.size > 0) context = { tokens: u.used, max: u.size };
     }
+  };
+  rpc.chunks = {
+    session: () => sessionId,
+    ignore: () => loading || stopped || lifetime.signal.aborted,
+    message(body) {
+      closeThought(); if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n'; replyBreak = false;
+      reply += body; input.onEvent({ kind: 'reply', text: reply });
+    },
+    thought(body, title, _trimmed, needsClip) {
+      if (reply) replyBreak = true;
+      thought ??= { id: `thought-${++thoughtNumber}`, kind: 'reasoning', status: 'running', title: '생각', titleI18n: wire('wireWork.activity.thinking'), detail: '', startedAt: new Date().toISOString() };
+      thought.detail = (thought.detail ?? '') + body;
+      if (title) {
+        thought.title = thought.titleI18n ? title : thought.title + title;
+        delete thought.titleI18n;
+      }
+      // Native fragments end on scalar boundaries. Only registration and overflow need the full check.
+      if (!needsClip && activities.has(thought.id)) {
+        input.onEvent({ kind: 'activity', activity: { ...thought } });
+      } else emit(thought);
+    },
   };
   rpc.onNotification = (method, params) => { if (method === 'session/update') onUpdate(params); };
   /** Worker client fs methods restrict reads to the working directory and writes to validated paths in write mode. */

@@ -1,3 +1,4 @@
+import { rpcReader, type RpcChunks } from '../engine-rpc-native';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { spawnEngine } from '../engine-children';
 import { stdinGone } from '../engine-command';
@@ -32,7 +33,9 @@ export class AcpRpc {
   stderr = '';
   onNotification?: (method: string, params: RpcObject) => void;
   onRequest?: (method: string, params: RpcObject) => Promise<unknown>;
-  private buffer = '';
+  chunks?: RpcChunks;
+  private readonly reader;
+  resetThought() { this.reader.resetThought(); }
   private failure?: Error;
   private closing?: Promise<TerminateResult | undefined>;
   private pending = new PendingCalls<number>();
@@ -45,17 +48,17 @@ export class AcpRpc {
     // On macOS and Linux, track worker descendants even when shell tools launch in separate groups. Stop tracking after close() finishes cleanup.
     if (worker) this.trackKey = trackWorkerRun(engine, this.spawnedPid);
     const fail = (error: Error) => { this.failure ??= error; this.pending.clear(error); };
-    this.child.stdout.setEncoding('utf8'); this.child.stderr.setEncoding('utf8');
-    this.child.stdout.on('data', (chunk: string) => {
-      this.buffer += chunk;
-      let at: number;
-      while ((at = this.buffer.indexOf('\n')) >= 0) {
-        const line = this.buffer.slice(0, at); this.buffer = this.buffer.slice(at + 1);
-        if (Buffer.byteLength(line) > 8 * 1024 * 1024) { fail(new WireError(wire('wireEngine.acp.lineTooLarge'), '엔진 응답 한 줄이 너무 큽니다.')); void this.close().catch(() => {}); return; }
-        try { this.handle(object(JSON.parse(line))); } catch (e) { if (!(e instanceof SyntaxError)) { fail(e instanceof Error ? e : new Error(String(e))); void this.close().catch(() => {}); } }
-      }
-      if (Buffer.byteLength(this.buffer) > 8 * 1024 * 1024) { fail(new WireError(wire('wireEngine.acp.lineTooLarge'), '엔진 응답 한 줄이 너무 큽니다.')); void this.close().catch(() => {}); }
+    this.child.stderr.setEncoding('utf8');
+    this.reader = rpcReader(true, 8 * 1024 * 1024, {
+      session: () => this.chunks?.session(),
+      ignore: () => this.chunks?.ignore() ?? true,
+      message: body => this.chunks?.message(body),
+      thought: (body, title, trimmed, needsClip) => this.chunks?.thought?.(body, title, trimmed, needsClip),
+      raw: value => this.handle(value),
+      over: () => { fail(new WireError(wire('wireEngine.acp.lineTooLarge'), '엔진 응답 한 줄이 너무 큽니다.')); void this.close().catch(() => {}); },
+      failed: e => { if (!(e instanceof SyntaxError)) { fail(e instanceof Error ? e : new Error(String(e))); void this.close().catch(() => {}); } },
     });
+    this.child.stdout.on('data', this.reader.feed);
     this.child.stderr.on('data', (chunk: string) => { this.stderr = Buffer.from(this.stderr + chunk).subarray(-4096).toString('utf8'); });
     const disconnected = (error: Error) => fail(new RpcConnectionError(error.message, wireOf(error)));
     // Save the disconnect error while waiting for exit status and stderr. If exit arrives within LOST_GRACE_MS, settle once with exit diagnostics.

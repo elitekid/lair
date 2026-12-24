@@ -6,6 +6,8 @@ import { wire, WireError } from '../shared/i18n/wire';
 type State = object;
 interface EngineEvents {
   start(limit: number, total: number, mode: number): State;
+  configure(state: State, id: string, ignore: boolean, skipThought: boolean): void;
+  resetThought(state: State): void;
   begin(state: State): void;
   finish(state: State): void;
   markStarted(state: State): void;
@@ -18,7 +20,7 @@ interface EngineEvents {
   latest(state: State): string;
   complete(state: State, last: string, out: Float64Array): string;
 }
-const EXPORTS: (keyof EngineEvents)[] = ['start', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'message', 'addText', 'markTool', 'settle', 'latest', 'complete'];
+const EXPORTS: (keyof EngineEvents)[] = ['start', 'configure', 'resetThought', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'message', 'addText', 'markTool', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
 /** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
@@ -34,13 +36,13 @@ export function engineEvents(): EngineEvents {
 const pool: Float64Array[] = [];
 const CELLS = 4096;
 const NOTHING: Buffer = Buffer.alloc(0);
-function withRecords<T>(use: (out: Float64Array) => T): T {
+export function withRecords<T>(use: (out: Float64Array) => T): T {
   const out = pool.pop() ?? new Float64Array(CELLS);
   try { return use(out); } finally { pool.push(out); }
 }
 
 /** Raw line records as text. A line can come in pieces. */
-function longLine() {
+export function longLine() {
   let text = '';
   let decoder: StringDecoder | undefined;
   function cut(): string {

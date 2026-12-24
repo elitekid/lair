@@ -1,6 +1,7 @@
 // Launch Grok ACP in the app's Grok directory for each delegation. The app checks workspace boundaries on every tool call.
 // On completion try to delete only the worker session directory. Preserve shared prompt_history.jsonl.
 import { spawnEngine } from './engine-children';
+import { rpcReader } from './engine-rpc-native';
 import { realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { EngineFailure, WORKER_PARTIAL_REPLY_MAX, WorkerTimeoutError, withPartial, type WorkerInput, type WorkerResult } from './engine-contract';
@@ -156,7 +157,6 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
     let reply = '';
     let replyBreak = false;
     let stderr = '';
-    let buffer = '';
     let usage: Usage | null = null;
     let ticks: number | undefined;
     let settled = false;
@@ -325,13 +325,7 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       if (sessionId && text(params.sessionId) && params.sessionId !== sessionId) return;
       const update = object(params.update);
       const kind = text(update?.sessionUpdate);
-      if (kind === 'agent_message_chunk') {
-        const body = text(object(update!.content)?.text);
-        if (!body || reply.length > MAX_REPLY) return;
-        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
-        replyBreak = false;
-        reply += body;
-      } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
         if (reply) replyBreak = true;
         const toolId = text(update!.toolCallId);
         // Report progress once per call. Skip updates still missing a title.
@@ -412,20 +406,20 @@ export async function runGrokWorker(input: WorkerInput, binary: string, prepared
       if (method === 'session/update') onUpdate(object(raw.params) ?? {});
     }
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      buffer += chunk;
-      if (buffer.length > MAX_LINE && !buffer.includes('\n')) { stop(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')); return; }
-      let index: number;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
-        if (!line) continue;
-        let parsed: RecordValue | undefined;
-        try { parsed = object(JSON.parse(line)); } catch { continue; }
-        if (parsed) { try { onMessage(parsed); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); } }
-      }
+    const reader = rpcReader(false, MAX_LINE, {
+      session: () => sessionId,
+      ignore: () => false,
+      raw: onMessage,
+      failed: error => stop(error instanceof Error ? error : new Error(String(error))),
+      over: () => stop(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')),
+      message(body) {
+        if (reply.length > MAX_REPLY) return;
+        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
+        replyBreak = false;
+        reply += body;
+      },
     });
+    child.stdout.on('data', reader.feed);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_KEEP); });
     child.stdin.on('error', () => { /* If the child exits first, decide on close. */ });

@@ -4,6 +4,7 @@ import { wire, WireError, wireKo, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
 import { spawn } from 'node:child_process';
 import { spawnEngine } from './engine-children';
+import { rpcReader } from './engine-rpc-native';
 import { stdinGone } from './engine-command';
 import { systemTaskkillPath } from './windows-system';
 import { readFile } from 'node:fs/promises';
@@ -212,7 +213,6 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     /** A tool call or reasoning followed reply text. Start the next fragment as a new paragraph because Grok streams text across calls. */
     let replyBreak = false;
     let stderr = '';
-    let buffer = '';
     let cancelTimer: NodeJS.Timeout | undefined;
     let lostError: Error | undefined;
     let lostTimer: NodeJS.Timeout | undefined;
@@ -222,7 +222,7 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
     /** Show search startup failure once per turn without interrupting it. */
     let searchNoticed = false;
     let contextMax: number | undefined;
-    let thought: { id: string; text: string; startedAt: string } | undefined;
+    let thought: { id: string; detail: ReturnType<typeof clip>; title: ReturnType<typeof clip>; trimmed: string; startedAt: string } | undefined;
     let thoughtCount = 0;
     let activityCount = 0;
     const pending = new PendingCalls<number>();
@@ -324,9 +324,9 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
 
     function closeThought() {
       if (!thought) return;
-      const detail = clip(thought.text.trim(), MAX_DETAIL);
-      const firstLine = thought.text.trim().split('\n')[0] ?? '';
-      emitActivity({ id: thought.id, kind: 'reasoning', status: 'completed', title: clip(firstLine || '생각', MAX_TITLE).value,
+      const detail = clip(thought.trimmed, MAX_DETAIL);
+      const firstLine = thought.title.value;
+      emitActivity({ id: thought.id, kind: 'reasoning', status: 'completed', title: firstLine || '생각',
         ...(firstLine ? {} : { titleI18n: wire('wireWork.activity.thinking') }),
         detail: detail.value, ...(detail.truncated ? { truncated: true } : {}), startedAt: thought.startedAt, completedAt: new Date().toISOString() }, false);
       thought = undefined;
@@ -558,27 +558,8 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       const update = object(params.update);
       if (!update) return;
       const kind = text(update.sessionUpdate);
-      if (kind === 'agent_message_chunk') {
-        const body = text(object(update.content)?.text);
-        if (!body) return;
-        closeThought();
-        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
-        replyBreak = false;
-        reply += body;
-        track(() => input.onEvent({ kind: 'reply', text: reply }));
-      } else if (kind === 'agent_thought_chunk') {
-        const body = text(object(update.content)?.text);
-        if (!body) return;
-        if (reply) replyBreak = true;
-        if (!thought) thought = { id: `thought-${++thoughtCount}`, text: '', startedAt: new Date().toISOString() };
-        const isNew = thought.text === '';
-        thought.text += body;
-        const firstLine = thought.text.trim().split('\n')[0] ?? '';
-        const detail = clip(thought.text, MAX_DETAIL);
-        emitActivity({ id: thought.id, kind: 'reasoning', status: 'running', title: clip(firstLine || '생각', MAX_TITLE).value,
-          ...(firstLine ? {} : { titleI18n: wire('wireWork.activity.thinking') }),
-          detail: detail.value, ...(detail.truncated ? { truncated: true } : {}), startedAt: thought.startedAt }, isNew);
-      } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        if (thought) reader.resetThought();
         closeThought();
         if (reply) replyBreak = true;
         onTool(update, kind === 'tool_call');
@@ -687,20 +668,34 @@ export function runGrokAcp(input: EngineInput, binary: string, env: NodeJS.Proce
       if (method === 'session/update') onUpdate(object(raw.params) ?? {});
     }
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      buffer += chunk;
-      if (buffer.length > MAX_LINE && !buffer.includes('\n')) { fail(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')); return; }
-      let index: number;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
-        if (!line) continue;
-        let parsed: RecordValue | undefined;
-        try { parsed = object(JSON.parse(line)); } catch { continue; }
-        if (parsed) track(() => onMessage(parsed!));
-      }
+    const reader = rpcReader(false, MAX_LINE, {
+      session: () => sessionId,
+      ignore: () => loading,
+      raw: onMessage,
+      failed: error => fail(error),
+      over: () => fail(new WireError(wire('wireEngine.grok.lineTooLong'), 'grok이 너무 긴 한 줄을 보냈어.')),
+      message(body) {
+        closeThought();
+        if (replyBreak && reply && !reply.endsWith('\n\n')) reply += reply.endsWith('\n') ? '\n' : '\n\n';
+        replyBreak = false;
+        reply += body;
+        track(() => input.onEvent({ kind: 'reply', text: reply }));
+      },
+      thought(body, title, trimmed) {
+        if (reply) replyBreak = true;
+        const isNew = !thought;
+        thought ??= { id: `thought-${++thoughtCount}`, detail: { value: '', truncated: false }, title: { value: '', truncated: false }, trimmed: '', startedAt: new Date().toISOString() };
+        if (body && !thought.detail.truncated) thought.detail = clip(thought.detail.value + body, MAX_DETAIL);
+        if (title && !thought.title.truncated) thought.title = clip(thought.title.value + title, MAX_TITLE);
+        thought.trimmed += trimmed;
+        const firstLine = thought.title.value;
+        const detail = thought.detail;
+        emitActivity({ id: thought.id, kind: 'reasoning', status: 'running', title: firstLine || '생각',
+          ...(firstLine ? {} : { titleI18n: wire('wireWork.activity.thinking') }),
+          detail: detail.value, ...(detail.truncated ? { truncated: true } : {}), startedAt: thought.startedAt }, isNew);
+      },
     });
+    child.stdout.on('data', reader.feed);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-MAX_STDERR); });
     child.on('error', error => fail(new WireError(wire('wireEngine.grok.spawnFailed', { reason: error.message }), `grok을 실행하지 못했어. ${error.message}`)));

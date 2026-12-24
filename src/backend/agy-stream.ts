@@ -9,8 +9,7 @@ import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
 import { attachWindowsJob } from './win-job';
 import { AGY_START_WAIT_MS, addAgyMcp, withAgyStart, writeAgyRules, type AgyMcpEntry, type AgyRules } from './agy-home';
-
-type RecordValue = Record<string, unknown>;
+import { agyReader } from './engine-rpc-native';
 
 /** Match the claude-cli.ts and Grok line limit. Fail if a line exceeds it before a newline. */
 const MAX_LINE = 16 * 1024 * 1024;
@@ -39,117 +38,6 @@ export type AgyEvent =
  */
 const AGY_TOOL_KIND: Record<string, WorkerActivityKind> = { view_file: 'read', list_dir: 'list' };
 export function agyActivityKind(name: string): WorkerActivityKind { return AGY_TOOL_KIND[name] ?? 'other'; }
-
-function object(value: unknown): RecordValue | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
-}
-function text(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined; }
-function count(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0; }
-
-/** Search the top level, event key (e.g. agy 1.2.16 nests step_update, result and init under their names), step and data in order. */
-function field(record: RecordValue, name: string): unknown {
-  for (const holder of [record, object(record.step_update), object(record.result), object(record.init), object(record.step), object(record.data)]) {
-    const value = holder?.[name];
-    if (value !== undefined && value !== null) return value;
-  }
-  return undefined;
-}
-
-/** Pick a readable path, command or URL from the tool arguments. */
-function targetOf(parameters: RecordValue | undefined): string | undefined {
-  if (!parameters) return undefined;
-  for (const key of ['AbsolutePath', 'absolute_path', 'path', 'file_path', 'target_file', 'TargetFile', 'CommandLine', 'command', 'Url', 'url', 'query', 'Query', 'pattern', 'Pattern']) {
-    const value = parameters[key];
-    if (typeof value === 'string' && value.trim()) return value.trim().split('\n')[0].slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-  }
-  for (const value of Object.values(parameters)) if (typeof value === 'string' && value.trim()) return value.trim().split('\n')[0].slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-  return undefined;
-}
-
-function parseUsage(usage: RecordValue): AgyUsage {
-  return { inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens), thinkingTokens: count(usage.thinking_tokens), cacheReadTokens: count(usage.cache_read_tokens) };
-}
-
-function parseResult(record: RecordValue): AgyResult {
-  const usage = object(field(record, 'usage'));
-  const denied: AgyDenied[] = [];
-  const list = field(record, 'denied_actions');
-  for (const item of Array.isArray(list) ? list : []) {
-    const entry = object(item);
-    if (!entry) continue;
-    const action = text(entry.action) ?? '';
-    const displayName = text(entry.display_name) ?? '';
-    if (action || displayName) denied.push({ action: action.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''), displayName: displayName.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '') });
-    if (denied.length >= 50) break;
-  }
-  const error = field(record, 'error');
-  return {
-    status: text(field(record, 'status')) ?? '',
-    response: text(field(record, 'response')) ?? '',
-    ...(usage ? { usage: parseUsage(usage) } : {}),
-    denied,
-    ...(typeof error === 'string' ? { error } : object(error) ? { error: text(object(error)!.message) ?? JSON.stringify(error).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '') } : {}),
-  };
-}
-
-/** Parse one JSON line as an event. Return undefined for unknown lines or shapes. */
-export function parseAgyLine(line: string): AgyEvent | undefined {
-  let record: RecordValue | undefined;
-  try { record = object(JSON.parse(line)); } catch { return undefined; }
-  if (!record) return undefined;
-  const kind = text(record.event) ?? text(record.type);
-  if (kind === 'init') {
-    return { kind: 'init', conversationId: text(field(record, 'conversation_id')), model: text(field(record, 'model')), cwd: text(field(record, 'cwd')) };
-  }
-  if (kind === 'result') return { kind: 'result', result: parseResult(record) };
-  if (kind !== 'step_update') return undefined;
-  const stepType = text(field(record, 'step_type'));
-  const stepId = field(record, 'step_id') ?? field(record, 'id') ?? field(record, 'idx') ?? field(record, 'step_index');
-  // Exclude unnumbered steps from worker totals. Compaction uses the single checkpoint's usage directly.
-  const raw = object(field(record, 'usage'));
-  const usage = raw && parseUsage(raw);
-  const stepUsage = usage && stepId !== undefined ? { id: String(stepId).slice(0, 100), usage } : undefined;
-  if (stepType === 'checkpoint' && usage && typeof raw?.input_tokens === 'number' && typeof raw.output_tokens === 'number') {
-    return { kind: 'usage', stepUsage, checkpoint: usage };
-  }
-  if (stepType === 'agent_response') {
-    const delta = text(field(record, 'text_delta'));
-    if (delta) return { kind: 'text', delta, ...(stepUsage ? { stepUsage } : {}) };
-    return stepUsage ? { kind: 'usage', stepUsage } : undefined;
-  }
-  const info = object(field(record, 'tool_info'));
-  const name = text(field(record, 'tool_name')) ?? text(info?.tool_name) ?? text(info?.name);
-  if (stepType !== 'tool' && !name) return stepUsage ? { kind: 'usage', stepUsage } : undefined;
-  if (!name) return stepUsage ? { kind: 'usage', stepUsage } : undefined;
-  const parameters = object(info?.parameters) ?? object(field(record, 'parameters'));
-  const state = String(field(record, 'state') ?? '').toUpperCase();
-  const target = name === 'call_mcp_tool' ? [text(parameters?.ServerName)?.replace(/_\d+_[0-9a-f]{8}$/, ''), text(parameters?.ToolName)].filter(Boolean).join('.') : targetOf(parameters);
-  return { kind: 'tool', id: stepId !== undefined ? String(stepId).slice(0, 100) : `${name}:${target ?? ''}`, name, ...(target ? { target } : {}),
-    state: state === 'ACTIVE' ? 'active' : state === 'DONE' ? 'done' : state === 'ERROR' ? 'error' : 'other', ...(stepUsage ? { stepUsage } : {}) };
-}
-
-/** Feed chunks and call onEvent for each complete line. Set overflow if a line exceeds the limit. */
-export function createAgyParser(onEvent: (event: AgyEvent) => void): { push(chunk: string): void; end(): void; readonly overflow: boolean } {
-  let buffer = '';
-  let overflow = false;
-  const handle = (raw: string) => {
-    const line = raw.trim();
-    if (!line) return;
-    const event = parseAgyLine(line);
-    if (event) onEvent(event);
-  };
-  return {
-    push(chunk) {
-      if (overflow) return;
-      buffer += chunk;
-      let index: number;
-      while ((index = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, index); buffer = buffer.slice(index + 1); handle(line); }
-      if (buffer.length > MAX_LINE) { overflow = true; buffer = ''; }
-    },
-    end() { if (!overflow) handle(buffer); buffer = ''; },
-    get overflow() { return overflow; },
-  };
-}
 
 /** Format denied actions for display, keeping agy's names for unknown actions. */
 function deniedName(item: AgyDenied, language: UiLanguage): string {
@@ -246,7 +134,7 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       let started = false;
       // Startup ends on init (markStarted) or pre-init termination (close or error). On timeout, wait for confirmed exit.
       const markStarted = () => { section.finish(); if (started) return; started = true; clearTimeout(startTimer); resolveRun(run); };
-      const parser = createAgyParser(event => {
+      const parser = agyReader(MAX_LINE, event => {
         if (event.kind === 'init') markStarted();
         else if (event.kind === 'result') result = event.result;
         launch.onEvent(event);
@@ -293,8 +181,7 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
         section.finish(done);
         rejectRun(new WireError(wire('wireEngine.agy.startTimeout', { seconds: Math.round(AGY_START_WAIT_MS / 1000) }), `agy 가 ${Math.round(AGY_START_WAIT_MS / 1000)}초 안에 시작하지 않아 멈췄습니다.`));
       }, AGY_START_WAIT_MS);
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
+      child.stdout.on('data', (chunk: Buffer) => {
         try { parser.push(chunk); } catch (error) { failure = error instanceof Error ? error : new Error(String(error)); stop(); }
         if (parser.overflow) { failure ??= new WireError(wire('wireEngine.agy.lineTooLong'), 'agy 가 너무 긴 한 줄을 보냈습니다.'); stop(); }
       });
