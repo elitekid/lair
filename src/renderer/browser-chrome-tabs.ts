@@ -405,23 +405,19 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     const browsers: MenuGroup = next.browsers.map(item => ({
       label: browserName(item.browserId, item.name),
       shortcut: t(item.outdated ? 'browser.chrome.status.update' : 'browser.chrome.status.connected'),
+      tone: item.outdated ? 'var(--warn)' : 'var(--success)',
       disabled: t(item.outdated ? 'browser.chrome.outdatedTip' : 'browser.chrome.browserRowTip'),
     }));
-    // The shared menu uses shadow DOM. Style right-hand text via a host class and remove it on close.
-    let host: HTMLElement | null = null;
-    const update: MenuGroup = next.updateNeeded ? [{ label: t('browser.chrome.status.update'), disabled: t('browser.chrome.updateRowTip') }] : [];
+    const update: MenuGroup = next.updateNeeded ? [{ label: t('browser.chrome.status.update'), tone: 'var(--warn)', disabled: t('browser.chrome.updateRowTip') }] : [];
     const opened = openContextMenu([browsers, [...update, { label: t('browser.chrome.openGuide'), run: () => openGuide(true) }]], status, {
       label: t('browser.chrome.statusTipList'),
       onClose: () => {
         statusSignature = '';
-        host?.classList.remove('browser-chrome-menu');
         status.setAttribute('aria-expanded', 'false');
       },
     });
     if (!opened) return;
     statusSignature = menuSignature(next);
-    host = status.ownerDocument.getElementById('lair-ctx-menu');
-    host?.classList.add('browser-chrome-menu');
     status.setAttribute('aria-expanded', 'true');
   }
 

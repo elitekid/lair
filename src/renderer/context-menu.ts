@@ -32,6 +32,8 @@ export interface MenuItem {
   danger?: boolean;
   /** CSS color for a 12px swatch before the text, e.g. 'var(--conv-sand)'. Place after the checkmark slot to avoid overlap. Always include a label. */
   swatch?: string;
+  /** CSS color for the last text, e.g. a state at the right. It stays undimmed on a disabled item. */
+  tone?: string;
   /** Reason for disabling. When present the item accepts focus but cannot run. */
   disabled?: string;
   /** Hint for an enabled item. Show in an external tooltip on focus without disabling the item. */
@@ -107,6 +109,9 @@ svg { display: block; }
 .lair-ctx-caret { display: flex; flex: none; color: var(--text-tertiary); }
 .lair-ctx-item.is-danger, .lair-ctx-item.is-danger .lair-ctx-ic { color: var(--danger); }
 .lair-ctx-item[aria-disabled="true"] { opacity: 0.45; }
+.lair-ctx-item.has-tone[aria-disabled="true"] { opacity: 1; }
+.lair-ctx-item.has-tone[aria-disabled="true"] > * { opacity: 0.45; }
+.lair-ctx-item.has-tone[class] > :last-child { color: var(--tone); opacity: 1; }
 .lair-ctx-item[aria-disabled="true"]:hover { background: transparent; }
 .lair-ctx-item[aria-disabled="true"]:focus { background: var(--bg-hover); }
 .lair-ctx-sep { height: 1px; margin: 5px 4px; background: var(--border); }
@@ -426,6 +431,7 @@ function render(level: Level, groups: MenuGroup[], allowSub: boolean, title?: st
       el.setAttribute('role', checkable ? 'menuitemcheckbox' : 'menuitem');
       if (checkable) el.setAttribute('aria-checked', String(item.checked));
       if (item.danger) el.classList.add('is-danger');
+      if (item.tone) { el.classList.add('has-tone'); el.style.setProperty('--tone', item.tone); }
       if (item.disabled) {
         el.setAttribute('aria-disabled', 'true');
         el.setAttribute('aria-describedby', level.tip.id);

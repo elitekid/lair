@@ -5579,8 +5579,6 @@ summary:focus:not(:focus-visible) { outline: none; }
 .browser-panel.is-chrome-covered:has(> .browser-tab-row > .browser-tab-line > .browser-tabs:not([hidden])) > .browser-toolbar,
 .browser-panel.is-chrome-covered > :is(.browser-permission, .browser-find, .browser-choice-band, .browser-agent, .browser-follow, .browser-flash, .browser-engine-note, .browser-lines, .browser-tray, .browser-console),
 .browser-panel.is-chrome-covered > .browser-tab-row > .browser-target { display: none; }
-/* Use success color for connected text at menu right. No other text such as headings shares this variable here. */
-.lair-ctx-host.browser-chrome-menu { --text-tertiary: var(--success); }
 /* Stack the access card above the image. Measure the image against the body occupying remaining space. */
 .browser-chrome-view { position: relative; display: flex; flex-direction: column; align-items: stretch; flex: 1 1 auto; min-height: 120px; overflow: hidden; background: var(--bg-primary); }
 .browser-chrome-view > .browser-site-block { flex: none; }
