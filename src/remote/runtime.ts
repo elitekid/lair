@@ -3517,15 +3517,17 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
     if (client.socket.readyState !== WebSocket.OPEN) return;
     const text = forClient(client, JSON.stringify({ t: 'reply', id, ...(sent ?? { ok: false, error: { code: 'internal', message: '결과를 확인하지 못했어.', i18n: wire('wireDoor.refuse.resultUnconfirmed') } }) }));
     const parts = client.replyParts ? replyParts(id, text) : null;
-    // Check the entire reply at send time, including queued thumbnails and part envelopes.
-    if (message.channel === 'lair:file-thumbnail' && typeof sent?.value === 'string') {
-      const bytes = parts ? parts.reduce((total, part) => total + Buffer.byteLength(part), 0) : Buffer.byteLength(text);
-      if (client.socket.bufferedAmount + bytes >= APP_BUFFER_MAX) {
-        client.socket.send(JSON.stringify({ t: 'reply', id, ok: true, value: null }));
-        return;
-      }
-    }
-    if (parts) { for (const part of parts) client.socket.send(part); } else client.socket.send(text);
+    const send = () => { if (parts) { for (const part of parts) client.socket.send(part); } else client.socket.send(text); };
+    if (message.channel !== 'lair:file-thumbnail' || typeof sent?.value !== 'string') { send(); return; }
+    // A thumbnail waits for the backlog to drain so change notices keep flowing. Answering null would be remembered as "no picture".
+    const bytes = parts ? parts.reduce((total, part) => total + Buffer.byteLength(part), 0) : Buffer.byteLength(text);
+    const sendWhenRoom = () => {
+      if (client.stale || client.socket.readyState !== WebSocket.OPEN) return;
+      const queued = client.socket.bufferedAmount;
+      if (queued > 0 && queued + bytes >= APP_BUFFER_MAX) setTimeout(sendWhenRoom, 100);
+      else send();
+    };
+    sendWhenRoom();
   };
   try {
     const registry = needRegistry();

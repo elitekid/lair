@@ -15,8 +15,10 @@ import { rasterSide, type SvgRaster } from './svg-raster';
 const HAS_OS_THUMBNAIL = typeof nativeImage.createThumbnailFromPath === 'function';
 const WINDOWS = process.platform === 'win32';
 const CACHE_LIMIT = 300;
-/** Skip caching larger data URLs and shrink large remote covers. */
-const LARGE_URL_LIMIT = 4 * 1024 * 1024;
+/** Do not keep longer data URLs (large reply GIF and WebP originals) across CACHE_LIMIT entries. */
+const CACHED_URL_LIMIT = 4 * 1024 * 1024;
+/** Shrink longer covers before sending them to a connected computer. The screen draws them small. */
+const REMOTE_COVER_LIMIT = 1024 * 1024;
 const PARALLEL = 3;
 /** Initial box. Retina scaling can yield 800 pixels for a 400 px reply image at 2x. */
 const BOX = 400;
@@ -244,7 +246,7 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
       const audio = source;
       return inTurn(async () => {
         const art = await audioArt(audio);
-        if (!backendOptions || !art || art.length < LARGE_URL_LIMIT) return art;
+        if (!backendOptions || !art || art.length < REMOTE_COVER_LIMIT) return art;
         return generateFromBytes(Buffer.from(art.slice(art.indexOf(',') + 1), 'base64'));
       });
     }
@@ -298,7 +300,7 @@ export function registerThumbnails(deps: ThumbnailDependencies): { thumbnail(tar
         // Fall back to Windows native thumbnails for unsupported byte formats such as BMP, TIFF and ICO.
         if (media === 'image' && WINDOWS && HAS_OS_THUMBNAIL && !headMime(secondBytes)) return generate(path, media);
         return generateFromBytes(secondBytes, reply);
-      })).then(value => { if (!unremembered && (value?.length ?? 0) <= LARGE_URL_LIMIT) remember(key, value); return value; }).finally(() => making.delete(key));
+      })).then(value => { if (!unremembered && (value?.length ?? 0) <= CACHED_URL_LIMIT) remember(key, value); return value; }).finally(() => making.delete(key));
       making.set(key, job);
     }
     return job;
