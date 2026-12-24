@@ -1,57 +1,21 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "답에 넣은 2MiB 넘는 GIF·WebP 그림이 글자로만 남던 문제를 고쳤습니다. 그림을 보여 줄 수 없으면 이유와 파일 열기 버튼이 나옵니다.",
-        "en": "GIF and WebP images over 2 MiB now show in replies instead of only their label. When an image cannot be shown, the reply gives the reason and an Open file button."
-      },
-      {
-        "kind": "new",
-        "ko": "설정의 '내 규칙'과 '공통 기억'을 '기억' 한 목록으로 합쳤습니다. 항목마다 범위, 엔진, 끝나는 때를 고를 수 있고 긴 글도 넣을 수 있습니다. 저장한 규칙과 기억은 그대로 옮겨집니다.",
-        "en": "My rules and Shared memory in settings are now one Memory list. Choose the scope, engines, and end time for each item, and add longer text. Your saved rules and memory carry over."
-      },
-      {
-        "kind": "improved",
-        "ko": "AI가 답 끝에 기억을 제안하지 않습니다. 기억하라고 말하면 바로 저장하고, 답 아래 표시된 줄에서 되돌릴 수 있습니다.",
-        "en": "The AI no longer suggests memories after a reply. Ask it to remember something and it saves right away, with an undo under the reply."
-      },
-      {
-        "kind": "improved",
-        "ko": "'이 대화의 기억'을 끄면 규칙으로 저장했던 항목도 그 대화의 요청에 붙지 않습니다.",
-        "en": "Turning off memory in a chat now also leaves out items you had saved as rules."
-      },
-      {
-        "kind": "fixed",
-        "ko": "본인인증이나 결제처럼 버튼을 눌러 연 새 창이 뒤쪽 탭에 숨지 않고 바로 앞에 보입니다. 창을 닫으면 원래 탭으로 돌아옵니다. 페이지가 띄우는 입력창에도 답할 수 있습니다.",
-        "en": "New windows opened from a page, such as identity checks and payments, now come to the front, and closing one returns you to the original tab. You can also answer text prompts from a page."
-      },
-      {
-        "kind": "fixed",
-        "ko": "연결한 브라우저의 페이지가 띄운 알림창이 브라우저 패널에 보이고 바로 답할 수 있습니다. 페이지가 연 새 창도 앞에 보이고, 닫으면 원래 탭으로 돌아옵니다.",
-        "en": "Page dialogs from a connected browser now appear in the browser panel, where you can answer them. Windows opened by a page come to the front and closing one returns you to the original tab."
-      },
-      {
-        "kind": "fixed",
-        "ko": "본인인증이나 결제처럼 버튼을 눌러 연 새 창이 뒤쪽 탭에 숨지 않고 바로 앞에 보입니다. 창을 닫으면 원래 탭으로 돌아옵니다. 페이지가 띄우는 입력창에도 답할 수 있습니다.",
-        "en": "New windows opened from a page, such as identity checks and payments, now come to the front, and closing one returns you to the original tab. You can also answer text prompts from a page."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
       "version": "0.45.0",
-      "date": "2026-12-24",
+      "date": "2026-12-25",
       "items": [
         {
           "kind": "new",
-          "ko": "지운 대화는 기본 30일 동안 휴지통에 남아 첨부와 함께 복원할 수 있습니다. 90일 동안 쓰지 않은 대화는 보관되며 새 메시지를 보내면 돌아옵니다.",
-          "en": "Restore deleted chats with attachments from the trash for 30 days by default. Chats unused for 90 days are archived and return when you send a message."
+          "ko": "설정의 '내 규칙'과 '공통 기억'을 '기억' 한 목록으로 합쳤습니다. 항목마다 범위, 엔진, 끝나는 때를 고를 수 있고 긴 글도 넣을 수 있습니다. 저장한 규칙과 기억은 그대로 옮겨집니다.",
+          "en": "My rules and Shared memory in settings are now one Memory list. Choose the scope, engines, and end time for each item, and add longer text. Your saved rules and memory carry over."
         },
         {
           "kind": "new",
-          "ko": "매일 대화 기록을 백업하고 최근 3개를 남깁니다. 설정에서 주기와 개수를 바꾸거나 끌 수 있습니다. macOS와 Linux에서 자료 이름에 역슬래시가 있어도 복원됩니다.",
-          "en": "Daily history backups keep the latest three copies. Change the schedule or count, or turn backups off in settings. Restores on macOS and Linux now handle backslashes in file names."
+          "ko": "지운 대화는 30일 동안 휴지통에 남고 90일 안 쓴 대화는 보관됩니다. 대화 기록은 매일 백업해 최근 3개를 남기며 설정에서 바꾸거나 끌 수 있습니다.",
+          "en": "Deleted chats stay in the trash for 30 days and chats unused for 90 days are archived. History is backed up daily, keeping three copies. Change or turn this off in settings."
         },
         {
           "kind": "new",
@@ -65,13 +29,13 @@
         },
         {
           "kind": "improved",
-          "ko": "자동 압축은 기본적으로 엔진 설정을 따릅니다. 직접 고른 값은 유지하고 ‘끔’은 ‘엔진 기본’으로 바뀝니다. 25만 토큰에서 대화를 새로 시작하지 않습니다.",
-          "en": "Compaction now follows the engine default unless you chose a threshold. “Off” becomes “Engine default”. Chats no longer restart at 250K tokens."
+          "ko": "AI가 답 끝에 기억을 제안하지 않습니다. 기억하라고 말하면 바로 저장하고, 답 아래 표시된 줄에서 되돌릴 수 있습니다.",
+          "en": "The AI no longer suggests memories after a reply. Ask it to remember something and it saves right away, with an undo under the reply."
         },
         {
-          "kind": "fixed",
-          "ko": "0.44.1에서 새 판의 설정을 가져올 때 30만 토큰처럼 지원하지 않는 압축 기준만 건너뛰고 나머지 설정은 적용합니다.",
-          "en": "When 0.44.1 imports settings from this version, it skips unsupported compaction thresholds such as 300K tokens and applies the other settings."
+          "kind": "improved",
+          "ko": "자동 압축은 기본으로 엔진 설정을 따르고 직접 고른 값은 유지합니다. 25만 토큰에서 새로 시작하지 않으며, 0.44.1로 설정을 가져가면 지원하지 않는 값만 건너뜁니다.",
+          "en": "Compaction follows the engine default unless you chose a threshold, and chats no longer restart at 250K tokens. 0.44.1 skips only unsupported values when importing settings."
         },
         {
           "kind": "improved",
@@ -80,13 +44,8 @@
         },
         {
           "kind": "improved",
-          "ko": "맡긴 화면 작업은 해당 대화의 카드에서 열거나 중단할 수 있습니다. AI에게 오른쪽 미리보기를 캡처하거나 녹화해 달라고 하면 그 영역만 담습니다.",
-          "en": "Open or stop delegated screen work from a card in the chat that requested it. When asked to capture or record the preview on the right, the AI now captures only that area."
-        },
-        {
-          "kind": "improved",
-          "ko": "AI가 일을 넘길 때 사용자의 허락과 금지 사항을 원문으로 전합니다. 작업자는 잘못된 전제를 먼저 알리고 요청과 달라진 점이나 빠진 일을 보고합니다.",
-          "en": "AIs now pass on your exact words about permissions and restrictions. Workers flag faulty assumptions first and report deviations or omissions."
+          "ko": "맡긴 화면 작업은 카드에서 열거나 중단합니다. AI는 일을 넘길 때 허락과 금지를 원문으로 전하고, 미리보기 캡처·녹화는 그 영역만 담습니다.",
+          "en": "Open or stop delegated screen work from its card. AIs pass on your exact permissions and restrictions, and capturing or recording the preview covers only that area."
         },
         {
           "kind": "improved",
@@ -95,13 +54,18 @@
         },
         {
           "kind": "fixed",
+          "ko": "페이지가 연 새 창이 앞에 보이고 닫으면 원래 탭으로 돌아옵니다. 입력창과 연결한 브라우저의 알림창에도 브라우저 패널에서 답할 수 있습니다.",
+          "en": "Windows opened by a page now come to the front, and closing one returns you to the original tab. Answer text prompts and connected-browser dialogs in the browser panel."
+        },
+        {
+          "kind": "fixed",
           "ko": "긴 대화와 검색 중 멈춤을 줄이고 저장한 답의 임시 파일을 정리합니다. 구판으로 복귀했다가 다시 업데이트해도 그사이 쓴 글과 파일이 검색에 반영됩니다.",
           "en": "Reduced pauses in long chats and searches and removed temporary files for saved replies. After a rollback and another update, searches include messages and files added in the older version."
         },
         {
           "kind": "fixed",
-          "ko": "답에서 링크로 옮긴 결과 폴더의 파일과 다른 대화의 전체 경로가 열립니다. 잠깐 보기 첨부 목록과 엔진 터미널 우클릭 메뉴가 열리고 영어 + 메뉴의 임시 대화 이름이 잘리지 않습니다.",
-          "en": "Reply links work with symlinked results folders and full paths from other chats. Fixed preview attachment lists, terminal context menus and the clipped Temporary chat label in English."
+          "ko": "2MiB 넘는 GIF·WebP가 답에 보입니다. 옮긴 결과 폴더와 다른 대화의 파일 링크가 열리고, 첨부 목록과 엔진 터미널 우클릭 메뉴가 열립니다.",
+          "en": "GIF and WebP images over 2 MiB show in replies. Links to files in moved results folders and other chats open, as do preview attachment lists and terminal context menus."
         }
       ]
     },
