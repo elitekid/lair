@@ -240,7 +240,7 @@ const ko = defineKo({
   'shell.rowWorktreeRoot.spLabel': '새 작업트리 위치',
   'shell.rowWorktreeRoot.spDesc': '새 작업트리(작업 복사본)를 둘 위치입니다. 비우면 앱 작업 폴더 아래에 만듭니다. 이미 있는 폴더만 고를 수 있고, 외장 디스크가 빠져 있으면 새로 만들지 않고 알려 드립니다. 이미 만든 작업트리는 옮기지 않습니다.',
   'shell.rowAutoCompact.spLabel': '긴 대화 앞부분 요약',
-  'shell.rowAutoCompact.spDesc': '대화의 문맥이 정한 토큰 수를 넘으면 앞부분을 요약해 줄입니다. 요약하는 동안 보낸 글은 끝난 뒤 차례로 전송됩니다. 25만 토큰을 넘으면 이 설정과 상관없이 다음 요청 때 요약을 넘겨 새로 시작합니다.',
+  'shell.rowAutoCompact.spDesc': '대화의 context가 정한 토큰 수를 넘으면 앞부분을 요약해 줄입니다. 요약하는 동안 보낸 글은 끝난 뒤 차례로 전송됩니다. 25만 토큰을 넘으면 이 설정과 상관없이 다음 요청 때 요약을 넘겨 새로 시작합니다.',
   'shell.rowAutoCompact.srOnly': '긴 대화 앞부분 요약 기준',
   'shell.autoCompact.option': '끔',
   'shell.autoCompact.option2': '15만 토큰 넘으면',

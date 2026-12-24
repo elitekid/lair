@@ -127,7 +127,7 @@ const ko = defineKo({
   'diag.failures.empty': '- 없음',
   'diag.what.turn': '요청',
   'diag.what.delegation': '위임',
-  'diag.what.compaction': '문맥 압축',
+  'diag.what.compaction': 'Context 압축',
   'diag.what.summary': '넘길 요약',
   'diag.what.restart': '새로 시작',
   'diag.source.shell': '셸 명령',
@@ -139,7 +139,7 @@ const ko = defineKo({
 
   // Settings
   'diag.settings.newChat': '- 새 대화 기본: {value}',
-  'diag.settings.autoCompact': '- 자동 문맥 줄이기: {value}',
+  'diag.settings.autoCompact': '- 자동 context 줄이기: {value}',
   'diag.settings.autoCompactOff': '끔',
   'diag.settings.autoCompactTokens': '{value} 토큰',
   'diag.settings.delegation': '- 위임: {value}',
