@@ -199,8 +199,9 @@ export function createSearchRequests(deps: SearchDeps) {
       const matchFrom = spot.index - from;
       const matchTo = matchEnd - from;
       // Mark characters for removal except the match itself, even inside a tag.
-      const blank = new Uint8Array(span.length);
+      let blank: Uint8Array | undefined;
       const erase = (start: number, end: number) => {
+        blank ??= new Uint8Array(span.length);
         for (let at = start; at < end; at++) if (at < matchFrom || at >= matchTo) blank[at] = 1;
       };
       SNIPPET_TAG.lastIndex = 0;
@@ -230,12 +231,14 @@ export function createSearchRequests(deps: SearchDeps) {
       const omitRefSyntax = 2;
       if (!hide && span.includes('@[')) {
         for (const ref of span.matchAll(SNIPPET_CHAT_REF)) {
+          blank ??= new Uint8Array(span.length);
           blank[ref.index + 1] = omitRefSyntax;
           blank.fill(omitRefSyntax, ref.index + 2 + ref[1].length, ref.index + ref[0].length);
         }
       }
       // Clean preceding context, match and following context separately to preserve match position.
       const part = (start: number, end: number) => {
+        if (!blank) return span.slice(start, end);
         let text = '';
         for (let at = start; at < end; at++) {
           if (blank[at] !== omitRefSyntax) text += blank[at] ? ' ' : span[at];
