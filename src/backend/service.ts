@@ -2506,18 +2506,18 @@ export class SessionService {
     const taskProblem = taskInputProblem(task, heard); if (taskProblem) return refuse(taskProblem);
     const mode = requestedMode;
     if (!mode) return refuse(R.modeInvalid);
-    let target = session.projectPath;
+    let workPlace = { base: session.projectPath, target: session.projectPath };
     if (args.directory !== undefined && args.directory !== '') {
       if (typeof args.directory !== 'string') return refuse(R.directoryUnknown);
-      target = resolve(session.projectPath, args.directory.trim());
-      if (!within(delegationBase(session, target), target)) return refuse(R.directoryOutside);
-      try { if (!(await lstat(target)).isDirectory()) return refuse(R.directoryNotFolder); }
+      workPlace = delegationBase(session, resolve(session.projectPath, args.directory.trim()), this.store.directory);
+      if (!within(workPlace.base, workPlace.target)) return refuse(R.directoryOutside);
+      try { if (!(await lstat(workPlace.target)).isDirectory()) return refuse(R.directoryNotFolder); }
       catch { return refuse(R.directoryMissing); }
     }
     // After selecting the path (defaulting to the session workspace), resolve its canonical path just before execution and verify it contains no link components
     // and stays inside the session workspace. Do not launch on failure.
     let directory: string;
-    try { directory = delegationFolder(delegationBase(session, target), target); }
+    try { directory = delegationFolder(workPlace.base, workPlace.target); }
     catch (error) { return refuse(R.notStarted(message(error))); }
     // Verification takes a folder write claim like command delegation. Resolve the real path in this final await, then reserve synchronously below.
     let checkKey: string | undefined;

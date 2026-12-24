@@ -233,8 +233,7 @@ export class WriteRunner {
     let base = first.projectPath;
     if (args.directory !== undefined && args.directory !== '') {
       if (typeof args.directory !== 'string') return refuse(R.directoryUnknown);
-      target = resolve(first.projectPath, args.directory.trim());
-      base = delegationBase(first, target);
+      ({ base, target } = delegationBase(first, resolve(first.projectPath, args.directory.trim()), this.deps.store.directory));
       if (!within(base, target)) return refuse(R.directoryOutside);
       try { if (!(await lstat(target)).isDirectory()) return refuse(R.directoryNotFolder); }
       catch { return refuse(R.directoryMissing); }

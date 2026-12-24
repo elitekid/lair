@@ -1,11 +1,14 @@
 // Determine eligibility, compute paths, check overlap and create separate output directories for source sessions.
 // Accept only necessary values. Keep separate from workspace changes in chat-folder.ts.
-import { basename, join } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import { wire, type WireText } from '../shared/i18n/wire';
+import { inside, resolved, tooWideFolder } from './broad-scope';
 import { CHAT_FOLDER_PARENT, LEGACY_CHAT_FOLDER_PARENT } from './chat-folder';
 import { prepareOutputNative } from './checkpoint-native';
-import { withinPath } from './path-compare';
+import { pathStateSync, samePath, withinPath } from './path-compare';
 import { FOLDER_ENGINES } from './project-folders';
+import { sensitiveFolderCheck } from './sensitive-paths';
 import { WORKTREE_FOLDER } from './worktrees';
 
 /** Directory directly below the app workspace root containing output directories */
@@ -21,6 +24,24 @@ export function saveRootScope(settings: { outputRoot?: string; worktreeRoot?: st
 /** <workspace root>/Lair Outputs/<first 10 createdAt characters> <first 8 session ID characters>. Omit mutable titles and recompute from the ID without storing in session history. */
 export function outputFolderPath(root: string, sessionId: string, createdAt: string): string {
   return join(root, OUTPUT_FOLDER_PARENT, `${createdAt.slice(0, 10)} ${sessionId.slice(0, 8)}`);
+}
+
+/**
+ * Real location of a session output directory the user moved elsewhere, leaving a link or Windows junction in its place. Undefined if it is not such a link or is refused.
+ * Same rule as followOutputLink in reply-paths.ts. Callers pass only this session's own directory at a configured root or one recorded on its turns.
+ * Links above it stay refused here, links below it are refused by the usual checks on the real location.
+ * Engines write here, so also refuse network, broad and sensitive locations, app data and any folder that contains the link itself.
+ */
+function linkedOutputFolder(folder: string, dataDirectory: string): string | undefined {
+  try {
+    const parent = dirname(folder);
+    if (basename(parent) !== OUTPUT_FOLDER_PARENT || !lstatSync(folder).isSymbolicLink() || pathStateSync(parent) !== 'ok') return undefined;
+    const real = realpathSync.native(folder);
+    if (/^[\\/]{2}/.test(real) || !statSync(real).isDirectory()) return undefined;
+    const data = resolved(dataDirectory);
+    if (inside(real, folder) || inside(real, data) || inside(data, real) || tooWideFolder(real)) return undefined;
+    return sensitiveFolderCheck({ dataDir: dataDirectory })(real) ? undefined : real;
+  } catch { return undefined; }
 }
 
 /** Only fields required to prepare output directories from service and session state. */
@@ -67,6 +88,14 @@ export async function prepareOutputFolder(input: OutputFolderInput): Promise<Out
   } catch {
     return { problem: PROBLEM };
   }
+  // Native code refuses every link. For a moved directory it checks eligibility at the link's place without creating anything, and overlap is checked below at the real location.
+  const root = input.outputRoot ?? input.workspacePath;
+  let place = root ? outputFolderPath(root, input.sessionId, input.createdAt) : '';
+  let real = place ? linkedOutputFolder(place, input.dataDirectory) : undefined;
+  if (!real && previous) {
+    place = previous;
+    real = linkedOutputFolder(place, input.dataDirectory);
+  }
   const ask = {
     off: input.off,
     workspacePath: input.workspacePath ?? '',
@@ -90,6 +119,7 @@ export async function prepareOutputFolder(input: OutputFolderInput): Promise<Out
     preview: input.preview ?? false,
     chatRootChecked: false,
     chatRoot: false,
+    ...(real ? { outputRoot: dirname(dirname(place)), hasOutputRoot: true, previous: '', preview: true } : {}),
   };
   let reply = await prepareOutputNative(ask);
   if (reply.code === 4) {
@@ -100,6 +130,13 @@ export async function prepareOutputFolder(input: OutputFolderInput): Promise<Out
     }
     ask.chatRootChecked = true;
     reply = await prepareOutputNative(ask);
+  }
+  if (reply.code === 0 && real) {
+    const target = real;
+    const overlaps = (path: string) => { const other = resolved(path); return inside(target, other) || inside(other, target); };
+    if ([input.projectPath, input.projectOrigin, ...input.extraFolders].some(path => path && overlaps(path))) return { skip: true };
+    // Pin the real location so a link changed during the request cannot redirect engine writes or automatic approval.
+    return { path: target };
   }
   if (reply.code === 0) return { path: reply.path };
   if (reply.code === 1) return { skip: true };
@@ -144,17 +181,32 @@ export function ownOutputFolder(session: { id: string; createdAt: string; turns:
 /**
  * Use this session's own output directory as delegation base for targets at or below it. Otherwise use the working directory.
  * Other sessions' outputs are absent from these turns and cannot serve as bases. delegationFolder checks link components and canonical paths against the selected base.
+ * For a moved output directory, targets given through its link or at its real location both resolve to the real location.
  */
-export function delegationBase(session: { id: string; createdAt: string; projectPath: string; turns: ReadonlyArray<{ execution?: { outputFolder?: string } }> }, target: string): string {
+export function delegationBase(session: { id: string; createdAt: string; projectPath: string; turns: ReadonlyArray<{ execution?: { outputFolder?: string } }> }, target: string, dataDirectory: string): { base: string; target: string } {
   const output = ownOutputFolder(session);
-  return output && withinPath(output, target, true) ? output : session.projectPath;
+  if (!output) return { base: session.projectPath, target };
+  const base = linkedOutputFolder(output, dataDirectory) ?? output;
+  if (withinPath(base, target, true)) return { base, target };
+  // Earlier turns recorded the link's place. Accept it only while it leads to the current output directory.
+  for (const { execution } of session.turns) {
+    const place = execution?.outputFolder && ownOutputFolder(session, execution.outputFolder);
+    if (!place || !withinPath(place, target, true)) continue;
+    const real = linkedOutputFolder(place, dataDirectory);
+    if (real && samePath(real, base)) return { base, target: join(base, relative(place, target)) };
+  }
+  return { base: session.projectPath, target };
 }
 
-/** Pass the most recent recorded output directory as previous to prepareOutputFolder to keep outputs together after settings changes. Return an empty object if absent. */
-export function previousOutputFolder(session: { turns: ReadonlyArray<{ execution?: { outputFolder?: string } }> }): { previous?: string } {
+/**
+ * Pass the most recent recorded output directory as previous to prepareOutputFolder to keep outputs together after settings changes. Return an empty object if absent.
+ * Skip directories not named after this session: outputs of a branch's original, and the real location of a moved directory that was also renamed.
+ */
+export function previousOutputFolder(session: { id: string; createdAt: string; turns: ReadonlyArray<{ execution?: { outputFolder?: string } }> }): { previous?: string } {
+  const name = basename(outputFolderPath('', session.id, session.createdAt));
   for (let index = session.turns.length - 1; index >= 0; index--) {
     const folder = session.turns[index].execution?.outputFolder;
-    if (folder) return { previous: folder };
+    if (folder && basename(folder) === name) return { previous: folder };
   }
   return {};
 }
