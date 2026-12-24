@@ -85,7 +85,8 @@ export interface PreviewBrowserBridgeBase<Snap = unknown> {
   /** Hide the tab and return its last frame as a data URL or null on failure. A stale surface gen returns null without changes. */
   cover(tabId: string, gen?: number): Promise<string | null>;
   console(tabId: string): Promise<PreviewConsoleEntry[]>;
-  answerDialog(tabId: string, accept: boolean, text?: string): Promise<void>;
+  /** seq is the number of the dialog the person saw. Ignored unless that dialog is still open. */
+  answerDialog(tabId: string, accept: boolean, text: string | undefined, seq: number | undefined): Promise<void>;
   continueCertificate(tabId: string): Promise<void>;
   /** Clear project cookies, storage and cache after UI confirmation. Return false without clearing if mode differs from expected or is changing. */
   clearData(projectKey: string, expected?: BrowserStorageMode): Promise<boolean>;
@@ -231,7 +232,8 @@ export type RemoteBrowserRequest =
   | { action: 'share'; tabId: string; sessionId: string | null }
   | { action: 'takeover'; tabId: string; on: boolean }
   | { action: 'width'; tabId: string; width: number | null }
-  | { action: 'dialog'; tabId: string; accept: boolean; text?: string }
+  // seq repeats dialog.seq of the tab. Hosts from version 69 refuse answers without it.
+  | { action: 'dialog'; tabId: string; accept: boolean; text?: string; seq?: number }
   | { action: 'certificate'; tabId: string }
   | { action: 'clear-data'; projectKey: string; expectedMode?: BrowserStorageMode }
   | { action: 'download-cancel'; tabId: string }

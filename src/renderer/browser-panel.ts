@@ -292,7 +292,7 @@ function refused(tab: PreviewTab | undefined = currentTab()): boolean {
 
 function answerDialog(tab: PreviewTab, accept: boolean, text?: string): void {
   if (refused(tab)) return;
-  void bridge().answerDialog(tab.id, accept, text).catch((reason: unknown) => { localNotice = messageOf(reason); paint(); });
+  void bridge().answerDialog(tab.id, accept, text, tab.dialog?.seq).catch((reason: unknown) => { localNotice = messageOf(reason); paint(); });
 }
 
 /**

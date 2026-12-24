@@ -38,7 +38,7 @@ export interface PopupWindowDeps<T extends PopupWindowTab> {
   fillable(tab: T): boolean;
   applyLayout(tab: T): void;
   setViewVisible(tab: T, visible: boolean): void;
-  answer(tab: T, accept: boolean, text: string | undefined): Promise<void>;
+  answer(tab: T, accept: boolean, text: string | undefined, seq: number | undefined): Promise<void>;
   /** The person closed the window. */
   closed(tab: T): void;
   /** The tab moved to the panel. Place it in the strip. */
@@ -142,11 +142,11 @@ export function createPopupWindows<T extends PopupWindowTab>(deps: PopupWindowDe
 
   function act(tab: T, value: unknown): void {
     const entry = windows.get(tab);
-    const { kind, accept, text } = (value && typeof value === 'object' ? value : {}) as { kind?: unknown; accept?: unknown; text?: unknown };
+    const { kind, accept, text, seq } = (value && typeof value === 'object' ? value : {}) as { kind?: unknown; accept?: unknown; text?: unknown; seq?: unknown };
     if (!entry) return;
     if (kind === 'ready') { entry.ready = true; paint(tab); }
     else if (kind === 'join') toPanel(tab, true);
-    else if (kind === 'answer' && tab.info.dialog) deps.answer(tab, accept === true, typeof text === 'string' ? text : undefined).catch(error => deps.log(`popup window dialog answer failed · ${(error as Error)?.message ?? error}`));
+    else if (kind === 'answer' && tab.info.dialog) deps.answer(tab, accept === true, typeof text === 'string' ? text : undefined, typeof seq === 'number' ? seq : undefined).catch(error => deps.log(`popup window dialog answer failed · ${(error as Error)?.message ?? error}`));
   }
 
   /** Move a new popup tab into its own window. Return false to keep it in the panel. */

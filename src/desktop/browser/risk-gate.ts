@@ -235,7 +235,8 @@ export function createRiskGate<T extends RiskTab, C extends RiskContext, R exten
     if (action.op === 'dialog') {
       const pending = tab.info.dialog!;
       risks = judgeDialog(pending.type, pending.message);
-      signature = dialogSignature(pending.type, pending.message);
+      // Even an identical subsequent dialog needs its own approval.
+      signature = `${dialogSignature(pending.type, pending.message)}|#${pending.seq}`;
       dialog = pending.message;
     } else {
       const read = await readRisk(call, tab, ctx, action);

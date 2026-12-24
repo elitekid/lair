@@ -26,8 +26,8 @@ export interface PreviewTab {
   ownerSessionId?: string;
   /** Conversation sharing a user tab. */
   sharedSessionId?: string;
-  /** Open page dialog. */
-  dialog?: { type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; message: string; defaultPrompt?: string };
+  /** Open page dialog. seq numbers dialogs so a late answer cannot reach the next one. Older hosts omit it. */
+  dialog?: { type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; message: string; defaultPrompt?: string; seq?: number };
   /** Certificate error awaiting a decision to proceed on a local URL. */
   certificate?: { url: string; error: string };
   /** Single-line notice below the tab, e.g. canceled download or failed read. */

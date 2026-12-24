@@ -5,7 +5,7 @@ import { t } from '../shared/i18n/browser.js';
 import { createDialogPopup } from '../renderer/browser-dialog-popup.js';
 
 interface State { url: string; notice: string; dialog: PreviewTab['dialog'] | null; lang: UiLanguage; theme: string; uiStyle: string }
-type Act = { kind: 'ready' } | { kind: 'join' } | { kind: 'answer'; accept: boolean; text?: string };
+type Act = { kind: 'ready' } | { kind: 'join' } | { kind: 'answer'; accept: boolean; text?: string; seq?: number };
 const bridge = (window as unknown as { lairPopup: { onState(listener: (state: State) => void): void; act(value: Act): void } }).lairPopup;
 
 const host = document.getElementById('host') as HTMLElement;
@@ -35,7 +35,7 @@ bridge.onState(state => {
   join.textContent = t('browser.popupWindow.toTab');
   popup.set(state.dialog ? {
     key: JSON.stringify(state.dialog), dialog: state.dialog, url: state.url,
-    answer: (accept, text) => bridge.act({ kind: 'answer', accept, ...(text === undefined ? {} : { text }) }),
+    answer: (accept, text) => bridge.act({ kind: 'answer', accept, ...(text === undefined ? {} : { text }), seq: state.dialog?.seq }),
   } : null);
 });
 bridge.act({ kind: 'ready' });

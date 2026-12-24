@@ -4,6 +4,7 @@
 import type { HandlerDetails, WebContents, WebContentsView, WebFrameMain, WindowOpenHandlerResponse } from 'electron';
 import type { PreviewTab } from '../../shared/preview-tab';
 import { lastHumanPress, lastPressRemote, noteHumanPress } from './human-input';
+import { noteDialogAnswer } from './page-dialog';
 import type { PopupSize } from './popup-window';
 
 export interface PopupGuard { sessionId: string; origins: Set<string> }
@@ -67,7 +68,10 @@ const POPUP_PRESS_MS = 10_000;
 const justPressed = (tab: object): boolean => Date.now() - lastHumanPress(tab) <= POPUP_PRESS_MS;
 
 /** A person answers a page dialog, here or on another screen (remote). The page may go on to open a window, as after a click. */
-export async function answerPageDialog(tab: { view: WebContentsView }, accept: boolean, text: string | undefined, remote = false): Promise<void> {
+export async function answerPageDialog(tab: { view: WebContentsView; info: Pick<PreviewTab, 'dialog'> }, accept: boolean, text: string | undefined, seq: number | undefined, remote = false): Promise<void> {
+  // A late answer must not reach the page's next dialog, which the person has not seen.
+  if (seq === undefined || tab.info.dialog?.seq !== seq) return;
+  noteDialogAnswer(tab);
   noteHumanPress(tab, remote);
   await tab.view.webContents.debugger.sendCommand('Page.handleJavaScriptDialog', { accept, ...(typeof text === 'string' ? { promptText: text } : {}) });
 }

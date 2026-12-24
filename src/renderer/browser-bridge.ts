@@ -154,7 +154,7 @@ function createMixed(own: PreviewBrowserBridge): Mixed {
     show: (tabId, bounds, gen) => { if (tabId && isHostTabId(tabId)) own.show(null, undefined, gen); else own.show(tabId, bounds, gen); },
     cover: (tabId, gen) => (isHostTabId(tabId) ? Promise.resolve(null) : own.cover(tabId, gen)),
     console: tabId => route(tabId, id => host.console(id), () => own.console(tabId)),
-    answerDialog: (tabId, accept, text) => route(tabId, id => host.answerDialog(id, accept, text), () => own.answerDialog(tabId, accept, text)),
+    answerDialog: (tabId, accept, text, seq) => route(tabId, id => host.answerDialog(id, accept, text, seq), () => own.answerDialog(tabId, accept, text, seq)),
     continueCertificate: tabId => route(tabId, id => host.continueCertificate(id), () => own.continueCertificate(tabId)),
     // Clear only the side displayed in the panel. This clears local data only. Use clearDataOnHost separately for host data.
     clearData: (projectKey, expected) => own.clearData(projectKey, expected),

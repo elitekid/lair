@@ -113,7 +113,7 @@ export function createDialogPopup(): DialogPopup {
       if (ok.disabled || Date.now() - answeredAt < REPEAT_MS) return;
       answeredAt = Date.now();
       const text = accept ? field?.value : undefined;
-      // An identical prompt can follow without a redraw. Do not carry the previous answer over.
+      // Older hosts do not number dialogs, so an identical prompt can follow without a redraw. Do not carry the previous answer over.
       if (field) field.value = defaultPrompt ?? '';
       answer(accept, text);
     };

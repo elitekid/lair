@@ -125,8 +125,9 @@ import type { ScheduleMark } from '../logic/schedule-marks';
  * 66. Removed request modes, plan approval, dismissal and revision actions and associated notices and wire text.
  * 67. Deleting a conversation moves it to the trash. Added read-trash, purge-trash, set-trash-keep, read-auto-backup and set-auto-backup.
  * 68. Old conversations are archived. Added read-archive, set-archive, optional archived on conversation state and optional external on backup results. Kept the minimum since older hosts reject only the new requests and older views ignore the fields.
+ * 69. Page dialogs of browser tabs carry a number (PreviewTab.dialog.seq) and remote:browser dialog answers repeat it. Kept the minimum since hosts refuse only dialog answers from older views, which cannot tell which dialog they showed.
  */
-export const REMOTE_VERSION = 68;
+export const REMOTE_VERSION = 69;
 export const REMOTE_MIN_VERSION = 3;
 /**
  * Clients advertise additive features at connection time without a version bump via desktop headers or web query parameters.

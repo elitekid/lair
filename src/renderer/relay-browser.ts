@@ -475,7 +475,7 @@ export function createRelayBrowser(deps: RelayBrowserDeps): PreviewBrowserBridge
     show: () => undefined,
     cover: () => Promise.resolve(null),
     console: tabId => send({ action: 'console', tabId }) as Promise<PreviewConsoleEntry[]>,
-    answerDialog: async (tabId, accept, text) => { await send({ action: 'dialog', tabId, accept, ...(text === undefined ? {} : { text }) }); },
+    answerDialog: async (tabId, accept, text, seq) => { await send({ action: 'dialog', tabId, accept, ...(text === undefined ? {} : { text }), ...(seq === undefined ? {} : { seq }) }); },
     continueCertificate: async tabId => { await send({ action: 'certificate', tabId }); },
     clearData: async (projectKey, expected) => {
       const got = await send({ action: 'clear-data', projectKey, ...(expected ? { expectedMode: expected } : {}) });

@@ -125,7 +125,9 @@ export function createRemoteBrowserChannels(deps: RemoteBrowserDependencies): Re
           case 'width': await manager.setWidth(str(request.tabId, 200), request.width === null ? null : num(request.width)); return { ok: true };
           case 'dialog':
             if (typeof request.accept !== 'boolean') throw invalid();
-            await manager.answerDialog(str(request.tabId, 200), request.accept, request.text === undefined ? undefined : str(request.text, 10000, true), true);
+            // Views before version 69 omit seq. Refuse them because the dialog they showed cannot be confirmed.
+            if (request.seq === undefined) throw doorRefusal('invalid-args', wire('wireDoor.refuse.appVersionMismatch'), '이 앱과 연결한 컴퓨터의 앱 버전이 맞지 않아.');
+            await manager.answerDialog(str(request.tabId, 200), request.accept, request.text === undefined ? undefined : str(request.text, 10000, true), num(request.seq), true);
             return { ok: true };
           case 'certificate': await manager.continueCertificate(str(request.tabId, 200)); return { ok: true };
           case 'clear-data': {

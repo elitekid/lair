@@ -48,7 +48,7 @@ import { COPY_READY_MS, FRAME_DEPTH, FRAME_LIMIT, MD_FRAMES_MS, MD_MAX_CHARS, MD
 import { protectCopyView, type CopyTab } from './browser/tab-copy';
 import { shownArea, tabVisible, type ShownArea } from './browser/shown-area';
 import { createPageBasics, type RemotePageApi } from './browser/page-basics';
-import { cancelStoredDialog, installPagePrompt, moveDialogFocus, noteDialogAnswer, replaceDialogHandler } from './browser/page-dialog';
+import { cancelStoredDialog, installPagePrompt, moveDialogFocus, nextDialogSeq, replaceDialogHandler } from './browser/page-dialog';
 import { createPageWheel } from './browser/page-wheel';
 import { areaScript, PICK_COLLECT, PICK_SCRIPT, PICK_WORLD } from './browser/pick-script';
 import { createBrowserChoice } from './browser/choice';
@@ -401,7 +401,7 @@ export interface PreviewBrowser extends PreviewLibraryMethods, PreviewNavHistory
   zoomActivePanel(step: PreviewZoomStep, auxOnly?: boolean): boolean | null;
   cover(tabId: string, gen?: number): Promise<string | null>;
   console(tabId: string): Promise<PreviewConsoleEntry[]>;
-  answerDialog(tabId: string, accept: boolean, text?: string, remote?: boolean): Promise<void>;
+  answerDialog(tabId: string, accept: boolean, text: string | undefined, seq: number | undefined, remote?: boolean): Promise<void>;
   continueCertificate(tabId: string): Promise<void>;
   /** Return false without clearing during a mode switch or if the confirmed expected mode differs. Ignore invalid expected values. */
   clearData(projectKey: string, expected?: unknown): Promise<boolean>;
@@ -1084,7 +1084,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     } else if (method === 'Page.javascriptDialogOpening') {
       const type = params.type === 'confirm' || params.type === 'prompt' || params.type === 'beforeunload' ? params.type : 'alert';
       const detail = { message: String(params.message ?? ''), ...(typeof params.defaultPrompt === 'string' ? { defaultPrompt: params.defaultPrompt } : {}) };
-      tab.info.dialog = { type, ...detail };
+      tab.info.dialog = { type, ...detail, seq: nextDialogSeq() };
       changed(tab);
     } else if (method === 'Page.javascriptDialogClosed') {
       // Normal closure. CDP already handled the reply, so drop the callback without calling it.
@@ -4065,10 +4065,9 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       const tab = find(tabId);
       return tab.entries.map(entry => ({ ...entry }));
     },
-    async answerDialog(tabId, accept, text, remote) {
+    async answerDialog(tabId, accept, text, seq, remote) {
       const tab = find(tabId);
-      noteDialogAnswer(tab);
-      await answerPageDialog(tab, accept, text, remote);
+      await answerPageDialog(tab, accept, text, seq, remote);
     },
     async continueCertificate(tabId) {
       const tab = find(tabId);

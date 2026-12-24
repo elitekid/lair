@@ -14,6 +14,10 @@ export interface DialogTab {
 
 const messageOf = (error: unknown): unknown => (error as Error)?.message ?? error;
 
+/** Start at the clock so that a number shown before an app restart matches no later dialog. */
+let dialogSeq = Date.now();
+export const nextDialogSeq = (): number => ++dialogSeq;
+
 /** Cancel the saved dialog callback once with (false, '') and return true if one existed. */
 export function cancelStoredDialog(tab: DialogTab, log: (line: string) => void): boolean {
   const callback = tab.dialogCallback;

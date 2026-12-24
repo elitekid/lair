@@ -101,8 +101,8 @@ export function registerBrowserIpc(deps: BrowserIpcDeps): void {
   deps.ipc.handle('lair:browser-window-front', event => { browser(event).surface.front(); });
   deps.ipc.handle('lair:browser-window-to-primary', event => { browser(event).surface.toPrimary(); });
   deps.ipc.handle('lair:browser-console', (event, tabId: unknown) => browser(event).console(text(tabId)));
-  deps.ipc.handle('lair:browser-answer-dialog', (event, tabId: unknown, accept: unknown, answer: unknown) =>
-    browser(event).answerDialog(text(tabId), accept === true, typeof answer === 'string' ? answer : undefined));
+  deps.ipc.handle('lair:browser-answer-dialog', (event, tabId: unknown, accept: unknown, answer: unknown, seq: unknown) =>
+    browser(event).answerDialog(text(tabId), accept === true, typeof answer === 'string' ? answer : undefined, typeof seq === 'number' ? seq : undefined));
   deps.ipc.handle('lair:browser-continue-certificate', (event, tabId: unknown) => browser(event).continueCertificate(text(tabId)));
   deps.ipc.handle('lair:browser-clear-data', (event, projectKey: unknown, expected: unknown) => browser(event).clearData(text(projectKey), expected));
   deps.ipc.handle('lair:browser-storage-mode', event => browser(event).storageMode());
