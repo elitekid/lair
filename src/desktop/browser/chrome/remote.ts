@@ -59,11 +59,18 @@ function inputOf(raw: unknown): ChromeInput {
   const value = raw as Record<string, unknown> | null;
   if (!value || typeof value !== 'object') throw invalid();
   const id = str(value.id, 200);
-  const streamId = str(value.streamId, 64, value.kind === 'return');
+  const streamId = str(value.streamId, 64, value.kind === 'return' || value.kind === 'dialog');
   const params = value.params as Record<string, unknown> | null;
   if (!params || typeof params !== 'object') throw invalid();
   const modifiers = params.modifiers === undefined ? {} : { modifiers: whole(params.modifiers, 0, 15) };
   if (value.kind === 'return') return { id, streamId, kind: 'return', params: { callId: str(params.callId, 200) } };
+  if (value.kind === 'dialog') {
+    if (typeof params.accept !== 'boolean') throw invalid();
+    return { id, streamId, kind: 'dialog', params: {
+      seq: whole(params.seq, 0, Number.MAX_SAFE_INTEGER), accept: params.accept,
+      ...(params.text === undefined ? {} : { text: str(params.text, CHROME_TEXT_MAX, true) }),
+    } };
+  }
   if (value.kind === 'mouse') {
     const button = params.button === undefined ? undefined : oneOf(params.button, ['left', 'right', 'middle', 'none'] as const);
     return { id, streamId, kind: 'mouse', params: {

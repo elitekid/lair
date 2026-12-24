@@ -3,6 +3,7 @@
 // Build individual rows and track pending handbacks in answering.
 // Access panel notices, signatures and repainting only through callbacks supplied once via setLineRowsDeps.
 import type { PreviewTab } from '../shared/contracts.js';
+import { dialogRow } from './browser-dialog-row.js';
 import { hostTabId, localUrl, previewBridge, relayFor } from './browser-bridge.js';
 import { googleSiteBlockKind, siteBlockKind, siteBlockRow, type GoogleSiteBlockKind, type SiteBlockActions } from './browser-site-block.js';
 import { giveBackCountdown, setGiveBackTabs } from './browser-give-back.js';
@@ -10,7 +11,6 @@ import type { BrowserLibrary } from './browser-library.js';
 import { closeContextMenuIn, type MenuGroup, type MenuItem } from './context-menu.js';
 import { messageOf, node } from './util.js';
 import { t } from '../shared/i18n/browser.js';
-import { t as commonText } from '../shared/i18n/common.js';
 import { t as contextText } from '../shared/i18n/context-menu.js';
 import { t as panelsContextText } from '../shared/i18n/context-menu-panels.js';
 import { chatRefDisplay } from './chat-ref-display.js';
@@ -237,32 +237,6 @@ function googleSiteBlockActions(kind: GoogleSiteBlockKind): SiteBlockActions {
   return { button, external: { label: t('browser.panel.menuExternal'), run: open } };
 }
 
-/** Per-type signatures preserve the same dialog's prompt input, value and focus. */
-function dialogRow(tab: PreviewTab, dialog: NonNullable<PreviewTab['dialog']>): HTMLElement {
-  const { type, message, defaultPrompt } = dialog;
-  const row = node('div', 'browser-line browser-dialog');
-  row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', t('browser.panel.dialogAria'));
-  row.append(node('span', 'browser-line-kind', t(`browser.panel.dialog.${type}`)), node('span', 'browser-line-text', message));
-  let field: HTMLInputElement | null = null;
-  if (type === 'prompt') {
-    field = node('input', 'browser-line-input');
-    field.type = 'text';
-    field.value = defaultPrompt ?? '';
-    row.append(field);
-  }
-  const answer = (accept: boolean) => { if (refused(tab)) return; void bridge().answerDialog(tab.id, accept, accept && field ? field.value : undefined).catch(reason => { setNotice(messageOf(reason)); paint(); }); };
-  const ok = button(commonText('common.confirm'), 'lair-handoff-open primary');
-  ok.addEventListener('click', () => answer(true));
-  row.append(ok);
-  if (type !== 'alert') {
-    const cancel = button(commonText('common.cancel'));
-    cancel.addEventListener('click', () => answer(false));
-    row.append(cancel);
-  }
-  return row;
-}
-
 /** Certificate error row for deciding whether to proceed. */
 function certificateRow(tab: PreviewTab, certificate: NonNullable<PreviewTab['certificate']>): HTMLElement {
   const row = node('div', 'browser-line is-warn');
@@ -341,7 +315,10 @@ export function paintLineRows(input: LinesInput): void {
   const handoff = tab?.handoff;
   if (tab && handoff) put('handoff', [handoff, handoffAnswering(tab.id)], () => [handoffRow(tab, handoff)]);
   const dialog = tab?.dialog;
-  if (tab && dialog) put('dialog', dialog, () => [dialogRow(tab, dialog)]);
+  if (tab && dialog) put('dialog', dialog, () => [dialogRow(dialog, (accept, text) => {
+    if (refused(tab)) return;
+    void bridge().answerDialog(tab.id, accept, text).catch(reason => { setNotice(messageOf(reason)); paint(); });
+  })]);
   const certificate = tab?.certificate;
   if (tab && certificate) put('certificate', certificate, () => [certificateRow(tab, certificate)]);
   const blocked = tab?.blocked;

@@ -4,6 +4,7 @@ import { CHROME_PENDING_STREAM_ID, CHROME_TEXT_MAX, type ChromeBridgeApi, type C
 import { t } from '../shared/i18n/browser.js';
 import { createAgentPointer, type AgentPointerSize } from './browser-agent-pointer.js';
 import { button } from './browser-buttons.js';
+import { dialogRow } from './browser-dialog-row.js';
 import { siteBlockRow, type SiteBlockKind } from './browser-site-block.js';
 import { relayViewport } from './browser-relay-input.js';
 import { isPaneSetKey } from './browser-shortcuts.js';
@@ -43,8 +44,9 @@ const modifiersOf = (event: KeyboardEvent | MouseEvent): number => (event.altKey
 const buttonOf = (code: number): 'left' | 'right' | 'middle' => (code === 1 ? 'middle' : code === 2 ? 'right' : 'left');
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
 
-/** Call follow when the user changes Chrome's active tab and the view should follow. The strip decides selection. */
-export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) => void, onClick: (id: string) => void): ChromeView {
+/** Call follow when the user changes Chrome's active tab and the view should follow. The strip decides selection.
+ * Call onClick after input that can make the page open a window, with null when that input asks for a background tab. */
+export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) => void, onClick: (id: string | null) => void): ChromeView {
   const el = node('div', 'browser-chrome-view');
   el.hidden = true;
   const canvas = node('canvas', 'browser-chrome-canvas');
@@ -75,6 +77,24 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
   const give = button(t('browser.chrome.return'), 'btn');
   turn.append(task, give);
   el.append(turn, band, body, keys);
+  /** Dialog row of the viewed tab and the dialog it was drawn for. */
+  let dialogEl: HTMLElement | null = null;
+  let dialogKey = '';
+  const paintDialog = (tab: ChromeBridgeTab | undefined, locked: boolean): void => {
+    const dialog = tab?.dialog;
+    const key = tab && dialog ? `${tab.id}:${dialog.seq}` : '';
+    if (key !== dialogKey) {
+      dialogKey = key;
+      dialogEl?.remove();
+      dialogEl = tab && dialog ? dialogRow(dialog, (accept, text) => {
+        chrome.input({ id: tab.id, streamId, kind: 'dialog', params: { seq: dialog.seq, accept, ...(text === undefined ? {} : { text: text.slice(0, CHROME_TEXT_MAX) }) } });
+        // The page may go on to open a window, as after a click.
+        onClick(tab.id);
+      }) : null;
+      if (dialogEl) turn.after(dialogEl);
+    }
+    for (const item of dialogEl?.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input') ?? []) if (item.disabled !== locked) item.disabled = locked;
+  };
   let turnId: string | undefined;
   let readOnly = false;
   let inputFailed = false;
@@ -137,6 +157,7 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
       task.title = task.textContent;
     }
     if (give.disabled !== viewOnly) give.disabled = viewOnly;
+    paintDialog(tab, viewOnly);
     if (readOnly !== (viewOnly || tab?.canInput === false)) {
       readOnly = viewOnly || tab?.canInput === false;
       if (readOnly) releaseInput();
@@ -434,7 +455,8 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
       const button = pressed;
       endPress();
       pressAt = null;
-      if (to && button === 'left' && currentId && streamId) onClick(currentId);
+      // A modified or middle click asks for a background tab.
+      if (to && currentId && streamId) onClick(button === 'left' && !later.metaKey && !later.ctrlKey ? currentId : null);
       if (to && button) sendMouse({ kind: 'up', ...to, button, clickCount: later.detail > 0 ? later.detail : 1, ...withModifiers(later) });
     };
     doc.addEventListener('mousemove', move);
@@ -505,6 +527,7 @@ export function createChromeView(chrome: ChromeBridgeApi, follow: (id: string) =
     if (!named && !combo) return;
     event.preventDefault();
     sentDown.set(event.code, event.key);
+    if (event.key === 'Enter') onClick(event.metaKey || event.ctrlKey ? null : currentId);
     chrome.input({ id: currentId, streamId, kind: 'key', params: { kind: 'down', key: event.key, code: event.code, ...(event.key === 'Enter' ? { text: '\r' } : {}), ...withModifiers(event) } });
   });
   on(keys, 'keyup', event => {

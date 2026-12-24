@@ -91,7 +91,7 @@ export function createWebChrome(deps: WebChromeDeps): ChromeBridgeApi {
     },
     input: input => {
       void send({ action: 'chrome-input', input }).catch(() => {
-        if (input.kind === 'return') changedListeners.forEach(listener => listener());
+        if (input.kind === 'return' || input.kind === 'dialog') changedListeners.forEach(listener => listener());
         else stalledListeners.forEach(listener => listener({ streamId: input.streamId, reason: 'input_failed' }));
       });
     },

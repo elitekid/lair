@@ -42,7 +42,7 @@ export interface TabInfo {
   openerTabId?: number;
   conversation?: string;
   transferred?: boolean;
-  dialog?: { type: string; message: string };
+  dialog?: { type: string; message: string; defaultPrompt?: string };
   downloads?: { name: string; state: string }[];
   tabId: number; windowId: number; url: string; title: string; active: boolean; attached: boolean; lairOwned: boolean; status: string }
 interface ReadElement { ref: string; role: string; name: string; value?: string; checked?: boolean; disabled?: boolean; href?: string; type?: string; autocomplete?: string; multiple?: boolean; draggable?: boolean; hidden?: boolean; box?: { x: number; y: number; w: number; h: number } }

@@ -82,7 +82,7 @@ export function leaveChromeView(): void {
   mounted?.leave();
 }
 
-interface Row { el: HTMLElement; mark: HTMLElement; label: HTMLElement; text: string; tip: string }
+interface Row { el: HTMLElement; mark: HTMLElement; label: HTMLElement; dialog: HTMLElement; text: string; tip: string }
 
 /** Window storage key for carrying the viewed Chrome tab across reloads such as language changes */
 const RELOAD_KEY = 'lair.chromeReloadTab';
@@ -137,12 +137,13 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
   // Chrome activation events cannot distinguish popup reactivation from manual switching. Prefer explicit Lair selections.
   let directlySelectedId: string | null = null;
   let click: { id: string; at: number } | null = null;
-  let popup: { id: string; parent: string } | null = null;
+  /** Openers of followed popups, for extensions that do not report them. */
+  const openers = new Map<string, string>();
   const view = createChromeView(chrome, id => {
     if (directlySelectedId !== null || view.current() === id) return;
     view.show(id, false);
     cover();
-  }, id => { click = { id, at: Date.now() }; });
+  }, id => { click = id ? { id, at: Date.now() } : null; });
   const agent = node('div', 'browser-agent');
   agent.hidden = true;
   view.el.prepend(agent);
@@ -252,7 +253,8 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
   function leave(): void {
     heldId = null;
     directlySelectedId = null;
-    click = popup = null;
+    click = null;
+    openers.clear();
     missed = 0;
     if (missTimer) clearTimeout(missTimer);
     missTimer = undefined;
@@ -267,7 +269,7 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     cancelChromeShow();
     guideOpen = false;
     directlySelectedId = id;
-    click = popup = null;
+    click = null;
     view.show(id);
     cover();
   }
@@ -322,15 +324,19 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     const mark = node('span', 'browser-chrome-mark');
     const label = node('span', 'browser-tab-label');
     name.append(mark, label);
-    item.append(name);
+    const dialog = node('span', 'browser-tab-handoff browser-tab-dialog', t('browser.panel.dialogBadge'));
+    dialog.title = t('browser.panel.dialogTitle');
+    dialog.hidden = true;
+    item.append(name, dialog);
     // Attach handlers once per row using its immutable tab ID
     name.addEventListener('click', () => select(tab.id));
-    return { el: item, mark, label, text: '', tip: '' };
+    return { el: item, mark, label, dialog, text: '', tip: '' };
   }
 
   function patchRow(row: Row, tab: ChromeBridgeTab): void {
     const name = browserName(tab.id.split(':')[1]!, tab.browser);
     if (row.mark.textContent !== name) row.mark.textContent = name;
+    if (row.dialog.hidden !== !tab.dialog) row.dialog.hidden = !tab.dialog;
     const text = nameOf(tab);
     if (row.text !== text) { row.text = text; row.label.textContent = text; }
     const tip = [state?.computerName, text, tab.url].filter(Boolean).join('\n');
@@ -361,14 +367,15 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
 
   function paintStatus(next: ChromeBridgeState): void {
     const linked = isLinked(next);
-    const kind = linked ? 'connected' : next.updateNeeded ? 'update' : next.status === 'extension_missing' ? 'missing' : 'offline';
+    const outdated = linked && next.browsers.some(item => item.outdated);
+    const kind = outdated ? 'update' : linked ? 'connected' : next.updateNeeded ? 'update' : next.status === 'extension_missing' ? 'missing' : 'offline';
     const count = next.browsers.length;
-    const text = linked && count >= 2
+    const text = linked && !outdated && count >= 2
       ? t('browser.chrome.status.connectedCount', { n: count })
       : t(`browser.chrome.status.${kind}` as 'browser.chrome.status.connected');
     if (status.textContent !== text) status.textContent = text;
     status.className = `browser-chrome-status is-${kind}`;
-    const tip = linked ? t('browser.chrome.statusTipList') : t('browser.chrome.statusTipGuide');
+    const tip = outdated ? t('browser.chrome.outdatedTip') : linked ? t('browser.chrome.statusTipList') : t('browser.chrome.statusTipGuide');
     if (status.title !== tip) status.title = tip;
     if (linked !== status.hasAttribute('aria-haspopup')) {
       if (linked) status.setAttribute('aria-haspopup', 'menu');
@@ -380,7 +387,7 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
   }
 
   const menuSignature = (next: ChromeBridgeState): string =>
-    [isLinked(next), next.updateNeeded ?? '', ...next.browsers.map(item => `${item.browserId}:${item.name}`).sort()].join('|');
+    [isLinked(next), next.updateNeeded ?? '', ...next.browsers.map(item => `${item.browserId}:${item.name}:${item.outdated ?? ''}`).sort()].join('|');
 
   /** Open the guide. asked indicates a manual menu action while connected. */
   function openGuide(asked: boolean): void {
@@ -397,8 +404,8 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
   function openBrowserMenu(next: ChromeBridgeState): void {
     const browsers: MenuGroup = next.browsers.map(item => ({
       label: browserName(item.browserId, item.name),
-      shortcut: t('browser.chrome.status.connected'),
-      disabled: t('browser.chrome.browserRowTip'),
+      shortcut: t(item.outdated ? 'browser.chrome.status.update' : 'browser.chrome.status.connected'),
+      disabled: t(item.outdated ? 'browser.chrome.outdatedTip' : 'browser.chrome.browserRowTip'),
     }));
     // The shared menu uses shadow DOM. Style right-hand text via a host class and remove it on close.
     let host: HTMLElement | null = null;
@@ -449,6 +456,39 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
     cover();
   }
 
+  /** Switch to a popup the user opened or reopened from the viewed tab, and back to its opener when it closes. Keep other selections. */
+  function followPopup(next: ChromeBridgeState, shown: string): void {
+    const before = new Map(state?.tabs.map(tab => [tab.id, tab]));
+    const parent = before.get(shown);
+    const to = (id: string): void => {
+      click = null;
+      directlySelectedId = id;
+      view.show(id, false);
+    };
+    if (!next.tabs.some(tab => tab.id === shown)) {
+      const openerId = parent?.openerId ?? openers.get(shown);
+      openers.delete(shown);
+      if (openerId && next.tabs.some(tab => tab.id === openerId)) to(openerId);
+      return;
+    }
+    if (!parent) return;
+    const reopened = next.tabs.find(tab => tab.openerId === shown && (tab.raised ?? 0) > (before.get(tab.id)?.raised ?? 0));
+    if (reopened) { to(reopened.id); return; }
+    if (click?.id !== shown || Date.now() - click.at >= 2500) return;
+    const browserId = shown.split(':')[1];
+    const sameOwner = (tab: ChromeBridgeTab) => Boolean(parent.agentSessionId) && tab.id.split(':')[1] === browserId
+      && tab.agentSessionId === parent.agentSessionId && tab.agentProjectHash === parent.agentProjectHash;
+    // If the extension lacks opener IDs, switch automatically only with one possible parent in the conversation.
+    const onlyParent = !state?.tabs.some(tab => tab.id !== shown && sameOwner(tab));
+    // The opener ID can arrive after the tab itself.
+    const candidates = next.tabs.filter(tab => !tab.agentSeq && (tab.openerId
+      ? tab.openerId === shown && !before.get(tab.id)?.openerId
+      : !before.has(tab.id) && onlyParent && sameOwner(tab) && Boolean(tab.transferred) === Boolean(parent.transferred)));
+    if (candidates.length !== 1) return;
+    openers.set(candidates[0]!.id, shown);
+    to(candidates[0]!.id);
+  }
+
   // Do not let stale responses undo actions taken while awaiting the list.
   const updates = new Map<string, ChromeBridgeTab['activity']>();
   async function load(): Promise<void> {
@@ -465,32 +505,8 @@ export function mountChromeTabs(deps: ChromeTabsDeps): () => void {
       for (const tab of next.tabs) if (updates.has(tab.id)) tab.activity = updates.get(tab.id);
       if (mine === sequence) updates.clear();
     }
-    // Follow only new child tabs in the same browser and conversation immediately after a panel click.
-    // Preserve manual selection across activation in another window or separate tabs opened by AI.
     const shown = view.current();
-    if (!pending && popup && popup.id === shown && !next.tabs.some(tab => tab.id === shown)
-      && next.tabs.some(tab => tab.id === popup?.parent)) {
-      directlySelectedId = popup.parent;
-      view.show(popup.parent, false);
-      click = popup = null;
-    } else if (!pending && click && click.id === shown && Date.now() - click.at < 2500) {
-      const parent = state?.tabs.find(tab => tab.id === shown);
-      if (parent?.agentSessionId) {
-        const browserId = parent.id.split(':')[1];
-        const sameOwner = (tab: ChromeBridgeTab) => tab.id.split(':')[1] === browserId
-          && tab.agentSessionId === parent.agentSessionId && tab.agentProjectHash === parent.agentProjectHash;
-        // If the extension lacks opener IDs, switch automatically only with one possible parent in the conversation.
-        const onlyParent = !state?.tabs.some(tab => tab.id !== parent.id && sameOwner(tab));
-        const candidates = next.tabs.filter(tab => !rows.has(tab.id) && !tab.agentSeq && !tab.transferred
-          && sameOwner(tab) && (tab.openerId ? tab.openerId === parent.id : onlyParent));
-        if (candidates.length === 1) {
-          popup = { id: candidates[0]!.id, parent: parent.id };
-          click = null;
-          directlySelectedId = popup.id;
-          view.show(popup.id, false);
-        }
-      }
-    }
+    if (!pending && shown) followPopup(next, shown);
     state = next;
     noteCanceled(next);
     paint();

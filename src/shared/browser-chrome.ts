@@ -42,6 +42,10 @@ export interface ChromeBridgeTab {
   handoff?: { callId: string; reason: string };
   canInput?: boolean;
   openerId?: string;
+  /** Times a person reopened this popup from its opener while watching it in the panel. */
+  raised?: number;
+  /** Dialog open on the page. seq numbers dialogs so a late answer cannot reach the next one. */
+  dialog?: ChromeDialog;
   agentSessionId?: string;
   agentProjectHash?: string;
   transferred?: boolean;
@@ -52,6 +56,8 @@ export interface ChromeBridgeTab {
   /** Request and action that actually operated the tab independently of the opening chat. Excludes input values. */
   activity?: ChromeActivity;
 }
+
+export type ChromeDialog = NonNullable<import('./preview-tab').PreviewTab['dialog']> & { seq: number };
 
 export type ChromeDropAction = 'detach' | 'close';
 
@@ -72,8 +78,8 @@ export interface ChromeBridgeState {
   status: ChromeBridgeStatus;
   /** Version of an incompatible connected extension for the update prompt. */
   updateNeeded: string | null;
-  /** listed false means no tab list has arrived since connection. An empty display does not imply closed tabs. */
-  browsers: Array<{ browserId: string; name: string; version: string; listed?: false }>;
+  /** listed false means no tab list has arrived since connection. An empty display does not imply closed tabs. outdated marks an extension too old to report dialogs and popups. */
+  browsers: Array<{ browserId: string; name: string; version: string; listed?: false; outdated?: true }>;
   /** Tabs opened by Lair or attached to it. */
   tabs: ChromeBridgeTab[];
   /** Panel tabs disconnected in the last minute via the debugging banner or extension popup. seq increments per disconnect so the UI notifies once each. */
@@ -102,6 +108,7 @@ export interface ChromePointer { streamId: string; x: number; y: number; action:
 /** streamId identifies the sending view. Verify stream ownership by window or connection and target the stream's tab, using id only for cross-checking. */
 export type ChromeInput =
   | { id: string; streamId: string; kind: 'return'; params: { callId: string } }
+  | { id: string; streamId: string; kind: 'dialog'; params: { seq: number; accept: boolean; text?: string } }
   | { id: string; streamId: string; kind: 'mouse'; params: { kind: 'move' | 'down' | 'up' | 'wheel'; x: number; y: number; button?: 'left' | 'right' | 'middle' | 'none'; clickCount?: number; deltaX?: number; deltaY?: number; modifiers?: number } }
   | { id: string; streamId: string; kind: 'key'; params: { kind: 'down' | 'up'; key: string; code: string; text?: string; modifiers?: number } }
   | { id: string; streamId: string; kind: 'text'; params: { text: string } };

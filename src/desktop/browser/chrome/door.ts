@@ -12,6 +12,7 @@ import { CHROME_PENDING_STREAM_ID, type AgentPointerAction, type ChromeBridgeSta
 import type { IpcRegister } from '../../ipc-register';
 import { redactAgentTitle, redactAgentUrl } from '../net-redact';
 import { uploadCopies } from '../upload-copies';
+import { createChromeDialogs } from './dialogs';
 import { registerBridgeHost } from './register';
 import { BRIDGE_HOST_SCRIPT } from '../../update/bridge-host';
 import { receiveShare, type BrowserPrefillCall } from './share';
@@ -102,6 +103,10 @@ const CANCELED_MS = 60_000;
 const CANCELED_KEEP = 8;
 /** Attribute disconnect events within this interval after Lair disconnect to Lair for that tab. */
 const DROP_ECHO_MS = 5000;
+/** A closed dialog sends no event, so relist this often while one is open in a watched panel. */
+const DIALOG_CHECK_MS = 1000;
+/** A popup loading this soon after a press on its opener was reopened by that press. */
+const REOPEN_PRESS_MS = 2500;
 const SEEN_FILE = 'seen.json';
 /** Accept only these agent.pointer actions. */
 const POINTER_ACTIONS: ReadonlySet<string> = new Set<AgentPointerAction>(['move', 'click', 'type', 'scroll', 'press']);
@@ -185,6 +190,12 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
   const earlyFrames = new Map<string, NonNullable<Shared['last']> | { ended: Record<string, unknown> }>();
   /** Notify only status subscribers (windows or web connections with open browser panels). Remove on recipient closure. */
   const watchers = new Map<ChromeOwner, () => void>();
+  const dialogs = createChromeDialogs();
+  let dialogTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Latest press by a person through a panel. One press reopens at most one popup. */
+  let pressed: { id: string; at: number } | null = null;
+  /** Reopen counts by popup tab ID. */
+  const raised = new Map<string, number>();
 
   const changed = (): void => {
     if (changedTimer || disposed) return;
@@ -258,6 +269,8 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
     if (method === 'input.failed') {
       if (!Number.isSafeInteger(params.tabId)) return;
       const id = chromeTabId(browserId, params.tabId as number);
+      // The click that opened a dialog fails too. The dialog is what the viewer needs to see.
+      if (dialogs.get(id)) return;
       for (const [streamId, stream] of streams) {
         if (stream.id === id && stream.shared.remoteId === params.streamId) {
           send(streamId, 'lair:browser-chrome-stalled', { streamId, reason: 'input_failed' });
@@ -302,23 +315,32 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
     } else if (method === 'agent.pointer') {
       pointer(browserId, params);
     } else if (method === 'page.dialogOpening' && Number.isSafeInteger(params.tabId)) {
-      chromeDialogOpened(chromeTabId(browserId, params.tabId as number));
+      const id = chromeTabId(browserId, params.tabId as number);
+      chromeDialogOpened(id);
+      dialogs.opened(id, params);
+      for (const [connection, cache] of tabLists) if (connection.browserId === browserId) cache.dirty = true;
+      changed();
     } else if (method === 'tabs.activated') {
       follow(browserId, params);
     } else if (method === 'tabs.updated' || method === 'tabs.removed' || method === 'tab.detached') {
       const removedId = method === 'tabs.removed' && Number.isSafeInteger(params.tabId) ? chromeTabId(browserId, params.tabId as number) : null;
-      if (removedId) forgetChromeTab(removedId);
+      if (removedId) { forgetChromeTab(removedId); dialogs.forget(removedId); raised.delete(removedId); }
       if (method === 'tab.detached' && Number.isSafeInteger(params.tabId)) {
         const id = chromeTabId(browserId, params.tabId as number);
         chromeTabDetached(id, params.reason);
+        dialogs.forget(id);
         const ours = Date.now() - (dropping.get(id) ?? 0) < DROP_ECHO_MS;
         dropping.delete(id);
         if (params.reason === 'canceled_by_user' && !ours) noteCanceled(browserId, id);
       }
       // Release upload copies only on actual tab close. Navigation including pushState and disconnection leave files in the tab.
       if (removedId) uploadCopies.release(removedId);
-      const moved = method === 'tabs.updated' ? params.tab as { tabId?: unknown; url?: unknown } | undefined : undefined;
-      if (moved && Number.isSafeInteger(moved.tabId)) chromeTabMoved(chromeTabId(browserId, moved.tabId as number), moved.url);
+      const moved = method === 'tabs.updated' ? params.tab as { tabId?: unknown; url?: unknown; status?: unknown; openerTabId?: unknown } | undefined : undefined;
+      if (moved && Number.isSafeInteger(moved.tabId)) {
+        const id = chromeTabId(browserId, moved.tabId as number);
+        chromeTabMoved(id, moved.url);
+        if (moved.status === 'loading') noteReopened(browserId, id, moved.openerTabId);
+      }
       for (const [connection, cache] of tabLists) {
         if (connection.browserId !== browserId) continue;
         cache.dirty = true;
@@ -348,6 +370,7 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
         if (connected.has(connection)) continue;
         tabLists.delete(connection);
         forgetChromeBrowser(connection.browserId);
+        dialogs.forgetBrowser(connection.browserId);
       }
       for (const connection of connected) {
         settleChromeConnection(connection);
@@ -392,6 +415,7 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
     cache.dirty = false;
     const epoch = cache.epoch;
     const mark = chromeTabListMark(connection);
+    const dialogMark = dialogs.mark();
     try {
       const result = await current.request(connection.browserId, 'tabs.list', {}, 3000) as { tabs?: TabInfo[] };
       if (tabLists.get(connection) !== cache || !Array.isArray(result.tabs)) return false;
@@ -400,6 +424,7 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
       // Release copies and human control for tabs closed while disconnected. The list covers the entire browser.
       keepListedChromeTabs(connection.browserId, result.tabs, mark);
       const shown = result.tabs.filter(tab => tab.lairOwned || tab.attached);
+      for (const tab of shown) dialogs.listed(chromeTabId(connection.browserId, tab.tabId), tab.dialog, dialogMark);
       cache.tabs = shown.map(tab => ({
         id: chromeTabId(connection.browserId, tab.tabId),
         url: redactAgentUrl(tab.url),
@@ -449,6 +474,34 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
     canceled = [...canceled.filter(item => item.id !== id), { id, title: tab.title || tab.url, seq: ++canceledSeq, at: Date.now() }].slice(-CANCELED_KEEP);
   }
 
+  /** Reusing a named window opens no tab. It shows only as the popup loading right after a press on its opener. */
+  function noteReopened(browserId: string, id: string, openerTabId: unknown): void {
+    if (!pressed || Date.now() - pressed.at > REOPEN_PRESS_MS) return;
+    let known: ChromeBridgeTab | undefined;
+    for (const [connection, cache] of tabLists) if (connection.browserId === browserId) known = cache.tabs.find(tab => tab.id === id);
+    const openerId = known?.openerId ?? (Number.isSafeInteger(openerTabId) ? chromeTabId(browserId, openerTabId as number) : undefined);
+    if (openerId !== pressed.id) return;
+    pressed = null;
+    // The panel follows new popups by itself.
+    if (known) raised.set(id, (raised.get(id) ?? 0) + 1);
+  }
+
+  /** While a dialog is open, notice when it is answered in Chrome itself or by AI. */
+  function watchDialogs(): void {
+    if (dialogTimer || disposed || !watchers.size || !dialogs.signature()) return;
+    dialogTimer = setTimeout(async () => {
+      const before = dialogs.signature();
+      const current = server;
+      if (current) await Promise.all([...tabLists].filter(([connection]) => dialogs.inBrowser(connection.browserId)).map(([connection, cache]) => {
+        cache.dirty = true;
+        return refresh(current, connection, cache);
+      }));
+      dialogTimer = null;
+      if (dialogs.signature() !== before) changed();
+      watchDialogs();
+    }, DIALOG_CHECK_MS);
+  }
+
   async function readState(): Promise<ChromeBridgeState> {
     const current = server;
     if (current) {
@@ -467,19 +520,24 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
       const mark = tab.agentSessionId && tab.agentSessionId !== opened?.sessionId ? undefined : opened;
       const activity = chromeActivity(tab.id);
       const handoff = chromeHandoff(tab.id);
-      if (!pageAccess && !mark && !activity && !handoff) return tab;
+      const dialog = dialogs.get(tab.id);
+      const reopened = raised.get(tab.id);
+      if (!pageAccess && !mark && !activity && !handoff && !dialog && !reopened) return tab;
       return {
         ...tab,
+        ...(dialog ? { dialog } : {}),
+        ...(reopened ? { raised: reopened } : {}),
         ...(handoff ? { handoff } : {}),
         ...(activity ? { activity } : {}),
         ...(pageAccess ? { pageAccess } : {}),
         ...(mark ? { agentSessionId: mark.sessionId, agentSeq: mark.seq, ...(mark.remote ? { agentRemote: true as const } : {}) } : {}),
       };
     });
+    watchDialogs();
     const now = Date.now();
     canceled = canceled.filter(item => now - item.at < CANCELED_MS);
     const notes = canceled.length ? { canceled: canceled.map(({ id, title, seq }) => ({ id, title, seq })) } : {};
-    return { status, computerName, updateNeeded: mismatch, browsers: list.map(item => ({ browserId: item.browserId, name: item.browser.name, version: item.browser.version, ...(tabLists.get(item)?.listedAt ? {} : { listed: false as const }) })), tabs, ...notes };
+    return { status, computerName, updateNeeded: mismatch, browsers: list.map(item => ({ browserId: item.browserId, name: item.browser.name, version: item.browser.version, ...(tabLists.get(item)?.listedAt ? {} : { listed: false as const }), ...(item.capabilities.includes('readSelector') ? {} : { outdated: true as const }) })), tabs, ...notes };
   }
 
   function state(owner: ChromeOwner): Promise<ChromeBridgeState> {
@@ -605,11 +663,18 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
       if (watchers.has(owner) && owner.alive() && typeof input.params?.callId === 'string') returnChromeHandoff(input.id, input.params.callId);
       return;
     }
+    // A dialog can stall the stream, so accept answers from subscribers like handbacks.
+    if (input?.kind === 'dialog') {
+      if (watchers.has(owner) && owner.alive()) void answerDialog(input);
+      return;
+    }
     // Resolve the tab through a stream opened by the sender. Never trust the supplied ID alone.
     const found = typeof input?.streamId === 'string' ? streams.get(input.streamId) : undefined;
     if (!server || !found || found.owner !== owner || found.id !== input.id || !input.params || typeof input.params !== 'object') return;
     const target = parseChromeTabId(found.id);
     if (!target) return;
+    // The page takes no input until its dialog is answered.
+    if (dialogs.get(found.id)) return;
     const method = input.kind === 'mouse' ? 'input.mouse' : input.kind === 'key' ? 'input.key' : input.kind === 'text' ? 'input.text' : null;
     if (!method) return;
     if (!found.shared.connection.capabilities.includes('input') || !server.notify(target.browserId, method, { ...input.params, tabId: target.tabId }, found.inputWritten)) {
@@ -617,7 +682,20 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
       return;
     }
     // Only clicks, key presses and text entry update last-used browser. Ignore movement, wheel and releases including automatic releases on departure.
-    if (input.kind === 'text' || input.params.kind === 'down') chromeBrowserUsed(target.browserId);
+    if (input.kind === 'text' || input.params.kind === 'down') {
+      chromeBrowserUsed(target.browserId);
+      pressed = { id: found.id, at: Date.now() };
+    }
+  }
+
+  async function answerDialog({ id, params }: Extract<ChromeInput, { kind: 'dialog' }>): Promise<void> {
+    const target = parseChromeTabId(id);
+    if (!server || !target || !listed(id) || !params || !dialogs.claim(id, params.seq)) return;
+    pressed = { id, at: Date.now() };
+    const answered = await server.request(target.browserId, 'page.dialog', { tabId: target.tabId, accept: params.accept === true, ...(typeof params.text === 'string' ? { text: params.text } : {}) }, 5000).then(() => true, () => false);
+    dialogs.settle(id, params.seq, answered);
+    for (const [connection, cache] of tabLists) if (connection.browserId === target.browserId) cache.dirty = true;
+    changed();
   }
 
   function listed(id: string): boolean {
@@ -727,6 +805,7 @@ export function startChromeDoor(deps: ChromeDoorDeps): ChromeDoor {
       if (disposed) return;
       disposed = true;
       if (changedTimer) clearTimeout(changedTimer);
+      if (dialogTimer) clearTimeout(dialogTimer);
       for (const stop of stops) stop();
       for (const streamId of [...streams.keys()]) dropStream(streamId, true);
       remoteStreams.clear();
