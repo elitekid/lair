@@ -33,6 +33,8 @@ export interface TransferSessionDeps {
   session(id: string): Session | undefined;
   /** Sessions locked against changes by active or pending turns, running delegations, queued work or similar activity. */
   busy(id: string): boolean;
+  /** Whether a result of the session still waits to be saved. Deletion is refused while it does. */
+  unsaved(id: string): boolean;
   /** Whether the receiver trusts the working root. Otherwise new session imports return write-failed with an advance preview warning. */
   trusted(): boolean;
   /** Map parent IDs to nontemporary children referencing them. Scan sessions once per call. */
@@ -67,6 +69,7 @@ export interface TransferSessionInputs {
   tags: () => readonly ConversationTag[];
   commitSettings: (edit: (draft: ConversationTagDraft) => void) => void;
   busy: (id: string) => boolean;
+  unsaved: (id: string) => boolean;
   trusted: () => boolean;
   create: (request: CreateSessionRequest, seed: (session: Session) => void) => Session;
   commit: (id: string, mutate: (next: Session) => void) => void;
@@ -83,6 +86,7 @@ export function transferSessionDeps(input: TransferSessionInputs): TransferSessi
   return {
     session: id => input.sessions.get(id),
     busy: input.busy,
+    unsaved: input.unsaved,
     trusted: input.trusted,
     childIndex() {
       const index = new Map<string, Session[]>();
@@ -514,7 +518,7 @@ export function undoSessions(store: SessionTransferStore, deps: TransferSessionD
     if (!session) continue;
     const inserted = createdTurns(row);
     if (deps.busy(row.local_id) || session.turns.some(turn => !inserted.has(turn.id))
-      || screenWorkOf(row.local_id, id => children.get(id) ?? []).some(item => deps.busy(item.id))) throw new Error('transfer-undo-blocked');
+      || deps.unsaved(row.local_id) || screenWorkOf(row.local_id, id => children.get(id) ?? []).some(item => deps.busy(item.id) || deps.unsaved(item.id))) throw new Error('transfer-undo-blocked');
   }
   const touched = new Set<string>(turns.keys());
   for (const [sessionId, ids] of turns) {
