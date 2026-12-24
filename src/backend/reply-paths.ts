@@ -1,7 +1,7 @@
 // Pure functions moved from service.ts for resolving paths in replies to local absolute paths.
-import { existsSync, lstatSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Delegation, Session, Turn } from '../shared/contracts';
 import { wire, WireError } from '../shared/i18n/wire';
@@ -73,8 +73,27 @@ export const outsideRel = (rel: string): boolean => rel.split(/[\\/]/)[0] === '.
 const outputParent = OUTPUT_FOLDER_PARENT.toLowerCase();
 // Explicit absolute paths must match the chat-specific subdirectory of outputFolderPath too.
 // Continue opening ordinary same-named directories such as archive/Lair Outputs/manual.pdf.
-const inOutputs = (path: string, requireSession = false) => path.split(sep).some((part, index, parts) =>
+const outputAt = (parts: string[], requireSession: boolean) => parts.findIndex((part, index) =>
   part.toLowerCase() === outputParent && (!requireSession || /^\d{4}-\d{2}-\d{2} [a-f0-9]{8}$/i.test(parts[index + 1] ?? '')));
+const inOutputs = (path: string, requireSession = false) => outputAt(path.split(sep), requireSession) >= 0;
+
+/**
+ * Users move chat output folders to another disk and leave a link or Windows junction behind. If the chat's output folder itself is that link,
+ * return the path at its real location so opening, sensitive location and outside checks all judge the real file.
+ * known confirms the folder belongs to this app, since a cloned repository can contain a link with the same name shape.
+ * Links above the folder or below it, and links to network locations, stay unresolved and are refused at open.
+ */
+export function followOutputLink(abs: string, known: (folder: string) => boolean): string {
+  const parts = resolve(abs).split(sep);
+  const at = outputAt(parts, true);
+  if (at < 0) return abs;
+  const folder = parts.slice(0, at + 2).join(sep);
+  try {
+    if (!lstatSync(folder).isSymbolicLink() || !known(folder) || pathStateSync(dirname(folder)) !== 'ok') return abs;
+    const real = realpathSync.native(folder);
+    return NETWORK_PATH.test(real) ? abs : join(real, ...parts.slice(at + 2));
+  } catch { return abs; }
+}
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'build', '.cache']);
 
 /** Highest score and number of regular files with that name and score. Multiple matches are ambiguous. */
@@ -129,9 +148,10 @@ export function replyPathElsewhere(abs: string, project: string, source: unknown
   roots: () => readonly string[], image = false, viewedImage?: () => boolean): string {
   const relativeSource = typeof source === 'string' && !/^(?:[\\/]|~[\\/]|[a-zA-Z]:|file:)/i.test(source);
   if (relativeSource && source.split(/[\\/]/).includes('..')) {
-    throw new WireError(wire('wireExtra.files.replyPathInvalid'), '답에 적힌 경로를 확인해 줘.');
+    throw new WireError(wire('wireExtra.files.replyPathParent'), '답에 적힌 경로에 상위 폴더(..)가 들어 있어 열지 않았어.');
   }
-  // Allow other chats' outputs only via absolute paths of images actually viewed in this request.
+  // Open other chats' outputs only via a link with the full path in the reply or an image actually viewed in this request.
+  // Never guess one from a relative path. Inline images load without a click, so the full path alone is not enough for them.
   const checkOwner = inOutputs(abs, !relativeSource);
   const directImage = image && !relativeSource;
   if (!checkOwner && (directImage || existsSync(abs))) return abs;
@@ -139,7 +159,12 @@ export function replyPathElsewhere(abs: string, project: string, source: unknown
   const output = recorded && isAbsolute(recorded) && !NETWORK_PATH.test(recorded) ? recorded : undefined;
   const allowed = (path: string) => !inOutputs(path) || (output !== undefined && withinPath(output, path));
   if (checkOwner) {
-    if (!allowed(abs) && !(directImage && viewedImage?.())) throw new WireError(wire('wireExtra.files.replyPathInvalid'), '답에 적힌 경로를 확인해 줘.');
+    if (!allowed(abs)) {
+      // Names such as C:name, or x:/name outside Windows, resolve against the working directory, so they are not full paths either.
+      const fullPath = typeof source === 'string' && (isAbsolute(source) || /^(?:~[\\/]|file:\/\/)/i.test(source));
+      if (!fullPath || (image && !viewedImage?.())) throw new WireError(wire('wireExtra.files.replyPathOtherChat'), '다른 대화의 결과 파일이라 열지 않았어. 답에 전체 경로가 적힌 링크만 열 수 있어.');
+      return abs;
+    }
     if (directImage || existsSync(abs)) return abs;
   }
   const rel = relative(project, abs).replace(/[\\/]/g, sep);
@@ -154,9 +179,10 @@ export function replyPathElsewhere(abs: string, project: string, source: unknown
   if (!folders) return abs;
   let found: string | undefined;
   for (const root of new Set([...exact, ...folders])) {
-    const hit = resolve(root, rel);
-    if (!withinPath(root, hit, false) || !allowed(hit)) continue;
+    const listed = resolve(root, rel);
+    if (!withinPath(root, listed, false) || !allowed(listed)) continue;
     try {
+      const hit = followOutputLink(listed, folder => output !== undefined && samePath(folder, output));
       if (!lstatSync(hit, { throwIfNoEntry: false })?.isFile() || pathStateSync(hit) !== 'ok') continue;
       if (!relativeSource) return hit;
       if (found && !samePath(found, hit)) return abs;

@@ -1,6 +1,12 @@
 {
   "next": {
-    "items": []
+    "items": [
+      {
+        "kind": "fixed",
+        "ko": "결과 폴더를 다른 디스크로 옮기고 링크를 남겨도 답에 적힌 파일이 열립니다. 전체 경로로 적힌 다른 대화의 결과 파일도 열립니다.",
+        "en": "Files in replies now open when their results folder was moved and replaced by a link. Links with a full path to another conversation's result file open too."
+      }
+    ]
   },
   "versions": [
     {

@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { wire, WireError, wireOf } from '../shared/i18n/wire';
 import type { Attachment, FileInfo, FilePreview, Session, ThumbnailSource, Turn } from '../shared/contracts';
 import { noFolderPath } from './no-folder';
 import { attachmentBaseNative, replySourceNative, replyBaseNative, targetRouteNative, targetResultAbsoluteNative, targetMediaNative } from './checkpoint-native';
-import { replyPathAbsolute, replyPathElsewhere, replyPathRoots } from './reply-paths';
+import { outputFolderPath } from './output-folder';
+import { samePath } from './path-compare';
+import { followOutputLink, replyPathAbsolute, replyPathElsewhere, replyPathRoots } from './reply-paths';
 import { identifier } from './requests/common';
 import type { KeptFiles } from './store';
 import { generatedImagesRoot, resolveReplyImage, systemTopLink, type FileAccess } from './files';
@@ -21,6 +23,8 @@ export interface ResolvedFileTarget { sessionId: string | null; file: Attachment
 /** Only the service data needed to resolve file targets. */
 export interface FileTargetDeps {
   workspacePath(): string | null;
+  /** Configured output location, if any. */
+  outputRoot(): string | undefined;
   session(id: string): Session | undefined;
   kept(id: string): KeptFiles | undefined;
   checkedProject(path: string): string;
@@ -67,6 +71,14 @@ function routeOf(deps: FileTargetDeps, value: unknown, resolved: boolean, view: 
   const route = targetRouteNative(flags, text(v.workspacePath));
   return { route, session, kept };
 }
+
+/** Resolve only the links Lair trusts: an OS top-level link and a chat output folder moved elsewhere. Any other link is refused when opening. */
+const openablePath = (deps: Pick<FileTargetDeps, 'workspacePath' | 'outputRoot' | 'sessionList'>, path: string): string => followOutputLink(systemTopLink(path), folder => {
+  if ([deps.workspacePath(), deps.outputRoot()].some(root => root && samePath(dirname(dirname(folder)), root))) return true;
+  // Folders in an earlier location are recognized by the conversation they are named after.
+  for (const session of deps.sessionList()) if (basename(outputFolderPath('', session.id, session.createdAt)) === basename(folder)) return true;
+  return false;
+});
 
 /** copy is true only when saving a copy (file info lookup then save). Allow reply images for this flow as well as previews. */
 export function fileTarget(deps: FileTargetDeps, value: unknown, view = false, copy = false): ResolvedFileTarget {
@@ -131,11 +143,11 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
     if (!turn) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
     const project = turn.execution?.projectPath ?? session.projectPath;
     const found = resolveReplyImage(project, target.replyImage, deps.dataDir(),
-      (abs, src) => replyPathElsewhere(abs, project, src, session, turn, () => replyPathRoots(session, deps.sessionList()), true, () => {
+      (abs, src) => openablePath(deps, replyPathElsewhere(abs, project, src, session, turn, () => replyPathRoots(session, deps.sessionList()), true, () => {
         if (!replySourceNative(src, typeof target.replyImage === 'string' ? target.replyImage : '')) return false;
         if (!turn.activity) deps.fillTurn(session, turn);
         return turn.activity?.some(entry => entry.status === 'completed' && entry.imagePath === src) ?? false;
-      }));
+      })));
     return { sessionId: session.id, file: { path: found.path }, root: found.root, bytes: true, ...(found.svg ? { svgCandidate: true as const } : {}) };
   }
   if (route.kind === 8) {
@@ -154,18 +166,18 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
       return base === project ? list : [...list, project];
     });
     if (!existsSync(abs)) throw new WireError(wire('wireExtra.files.replyPathMissing', { path: abs }), `답에 적힌 파일을 찾지 못했어: ${abs}`, 'file-missing');
-    // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level.
-    // Reject intermediate links, Windows junctions and links at the file itself when opening.
-    return { sessionId: session.id, file: { path: systemTopLink(abs) }, bytes: true };
+    // Replies often use OS-provided top-level links such as /tmp and /var on macOS. Resolve only that first level and a moved output folder.
+    // Reject other intermediate links, Windows junctions and links at the file itself when opening.
+    return { sessionId: session.id, file: { path: openablePath(deps, abs) }, bytes: true };
   }
   // Also allow non-deleted files changed in the request checkpoint beyond engine-reported results. Recheck workspace boundaries and reject links at open.
   const path = target.resultPath;
   const found = typeof path === 'string' && (turn?.resultFiles?.some(file => file.path === path)
     || turn?.checkpoint?.files?.some(file => file.kind !== 'deleted' && file.path === path));
   if (!found) throw new WireError(wire('wireExtra.files.notResultFile'), '이 요청에 연결된 결과 파일이 아니야.');
-  // Engines may report external results via OS-provided top-level links like macOS /tmp. Resolve only that level as for reply images.
+  // Engines may report external results via OS-provided top-level links like macOS /tmp. Resolve only that level and a moved output folder as for reply images.
   // Continue to reject links in lower components or the file itself when opening.
-  return { sessionId: session.id, file: { path: targetResultAbsoluteNative(path) ? systemTopLink(path) : path }, bytes: true };
+  return { sessionId: session.id, file: { path: targetResultAbsoluteNative(path) ? openablePath(deps, path) : path }, bytes: true };
 }
 
 /**
