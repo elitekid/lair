@@ -14,6 +14,8 @@ import { sessionExportName, sessionMarkdown } from '../session-export';
 import { buildDiagnosticsText, type DiagnosticsInput, type FailureWriter } from '../diagnostics';
 import { browserRecordFile, browserRecordName, browserRecordTurn } from '../browser-record';
 import { readLogTail } from '../app-log';
+import { startupRecord } from '../startup-record';
+import { turnCount } from '../turn-facts';
 import type { SessionStore, AppSettings } from '../store';
 import type { McpServerConfig } from '../../shared/contracts';
 import { alignOffset, fitSlice, offsetOf } from './ai-result';
@@ -101,6 +103,12 @@ function keepRecentFailure<T>(list: RecentFailure<T>[], at: string, item: T, ses
 export function createExportRequests(deps: ExportDeps) {
   /** Cache the latest five generated reports and save their exact text by ID. */
   const diagnosticsTexts = new Map<string, string>();
+  startupRecord.countWith(() => {
+    let chats = 0;
+    let requests = 0;
+    for (const session of deps.sessionList()) if (!session.temporary) { chats++; requests += turnCount(session); }
+    return { chats, requests };
+  });
 
   /** Default filename for the save dialog. */
   function sessionExportInfo(sessionId: unknown): { name: string } {
@@ -256,7 +264,7 @@ export function createExportRequests(deps: ExportDeps) {
       const versions = process.versions as NodeJS.ProcessVersions & { electron?: string; chrome?: string };
       return { version: process.env.LAIR_NEXT_APP_VERSION ?? '', packaged: process.env.LAIR_NEXT_PACKAGED === '1',
         chrome: versions.chrome, node: versions.node, platform: process.platform, release: release(), osVersion: process.env.LAIR_NEXT_OS_VERSION ?? '',
-        arch: process.arch, locale: process.env.LAIR_NEXT_LOCALE ?? '', uptimeSeconds: process.uptime() };
+        arch: process.arch, locale: process.env.LAIR_NEXT_LOCALE ?? '', uptimeSeconds: process.uptime(), startups: startupRecord.list() };
     }
     get engines() {
       return ENGINE_IDS.map(id => ({ label: ENGINE_LABELS[id], info: deps.engineInfo(id) }));

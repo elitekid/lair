@@ -3,6 +3,7 @@ import { acceptHiddenPtyEvent, bindHiddenPty } from './hidden-pty';
 import { dropInheritedAgentEnv } from '../host/inherited-env';
 import { UPDATE_JOB_ID } from './backup';
 import { setLogForward } from './app-log';
+import { acceptStartupMark, startupRecord } from './startup-record';
 import { WireError, wireOf } from '../shared/i18n/wire';
 
 /** Raw Electron utilityProcess parentPort and transferred MessagePort types. Normalize only in this adapter. */
@@ -69,6 +70,10 @@ setLogForward((_source, text) => parent.postMessage({ kind: 'log', text: text.le
 // Read the update job ID once and clear it before engine or terminal children inherit it. Accept only UUIDs.
 const updateJobEnv = process.env.LAIR_NEXT_UPDATE_JOB;
 delete process.env.LAIR_NEXT_UPDATE_JOB;
+startupRecord.begin(directory, process.env.LAIR_NEXT_STARTUP_CLOCK, process.env.LAIR_NEXT_APP_VERSION ?? '', Boolean(updateJobEnv));
+delete process.env.LAIR_NEXT_STARTUP_CLOCK;
+// The runtime subscribes to this port more than once. Take each mark in one subscription of its own.
+parent.onMessage(acceptStartupMark);
 
 startBackendRuntime({
   directory,

@@ -51,6 +51,7 @@ export const IPC_AI = {
   // Readiness signals, replies, window controls and capture overlays are internal renderer/main process protocols.
   'lair:first-paint': 'internal',
   'lair:renderer-ready': 'internal',
+  'lair:startup-stall': 'internal',
   'lair:overlay-ready': 'internal',
   'lair:overlay-done': 'internal',
   'lair:overlay-cancel': 'internal',

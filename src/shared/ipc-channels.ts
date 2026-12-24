@@ -40,6 +40,7 @@ export interface MdDiffBridge {
 
 export const IPC_CHANNELS = {
   'lair:first-paint': { kind: 'send', sender: 'window-sender', target: 'app' },
+  'lair:startup-stall': { kind: 'send', sender: 'caller', target: 'app' },
   'lair:renderer-ready': { kind: 'send', sender: 'caller', target: 'app' },
   'lair:overlay-ready': { kind: 'send', sender: 'caller', target: 'app' },
   'lair:overlay-done': { kind: 'send', sender: 'caller', target: 'app' },

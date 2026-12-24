@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { Turn } from '../shared/contracts';
 import { logLine } from './app-log';
+import { startupRecord } from './startup-record';
 
 const BATCH_DELAY_MS = 30_000;
 const BATCH_MAX = 200;
@@ -77,20 +78,24 @@ export function createOutcomeCleanup(deps: OutcomeCleanupDeps): OutcomeCleanup {
     async sweep(closing) {
       const done = () => stopped || closing();
       let since = performance.now();
-      for (const name of await readdir(deps.directory)) {
+      let matched = 0;
+      const names = await readdir(deps.directory);
+      startupRecord.cleanupStarted(names.length);
+      for (const name of names) {
         if (done()) return;
         const match = NAME.exec(name);
         const path = join(deps.directory, name);
         if (!match || queue.has(path)) continue;
         try {
           const turn = deps.finishedTurn(match[1], match[2]);
-          if (turn && deps.matches(await readFile(path, 'utf8'), match[1], turn)) queue.add(path);
+          if (turn && deps.matches(await readFile(path, 'utf8'), match[1], turn)) { queue.add(path); matched++; }
         } catch { /* Keep unreadable files as evidence. */ }
         if (queue.size >= BATCH_MAX) await flush();
         if (performance.now() - since < SLICE_MS) continue;
         await pause(SLICE_PAUSE_MS, undefined, { ref: false });
         since = performance.now();
       }
+      startupRecord.cleanupEnded(matched);
       schedule();
     },
     hold() {

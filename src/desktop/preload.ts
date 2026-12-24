@@ -21,6 +21,7 @@ import { setUiLanguage } from '../shared/i18n/core';
 import { t } from '../shared/i18n/desktop';
 import { wireLocal, type WireText } from '../shared/i18n/wire';
 import { localizeMarkedMessage, wireOfMarkedMessage } from './marked-errors';
+import { STARTUP_STALL_MS, STARTUP_WATCH_MS } from '../shared/startup-record';
 import { copiesToHost } from './targets/storage-copy-keys';
 
 /**
@@ -750,7 +751,7 @@ const bridge: LairBridge = {
   // Send only main-process command IDs listed in commands.ts.
   runMenuCommand: command => { if ((MAIN_COMMANDS as readonly unknown[]).includes(command)) send('lair:run-menu-command', command); },
   quitApp: () => send('lair:quit-app'),
-  rendererReady: () => send('lair:renderer-ready'),
+  rendererReady: () => { send('lair:renderer-ready'); setTimeout(() => longTasks.disconnect(), STARTUP_WATCH_MS); },
   // Subscribe to lair command and link prefills, then send cliReady once to start delivery.
   onPrefillNew(listener) {
     const handler = (_event: unknown, value: PrefillNew) => { if (value && typeof value === 'object' && (value.source === 'link' || value.source === 'cli' || value.source === 'browser')) listener(value); };
@@ -1176,6 +1177,14 @@ window.addEventListener('load', () => {
   if (document.visibilityState === 'visible') requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback(painted, { timeout: 2000 })));
   else painted();
 }, { once: true });
+
+// Report long pauses of this page for the startup record. The main process drops them once startup is over.
+const longTasks = new PerformanceObserver(list => {
+  for (const { startTime, duration } of list.getEntries()) {
+    if (duration > STARTUP_STALL_MS) send('lair:startup-stall', Math.round(performance.timeOrigin + startTime), Math.round(duration));
+  }
+});
+longTasks.observe({ type: 'longtask', buffered: true });
 
 // Pick project material files locally and return only paths. The renderer accesses this narrowly outside LairBridge.
 const chooseSourceFiles = (): Promise<string[] | null> => invoke('lair:choose-source-files');

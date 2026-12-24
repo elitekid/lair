@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { DIAGNOSTICS_SECTIONS, type DiagnosticsSection, type EngineInfo, type EngineState, type LimitWindow } from '../shared/contracts';
 import { uiLocale, type UiLanguage } from '../shared/i18n/core';
 import { t as diagText } from '../shared/i18n/diagnostics';
+import type { StallPlace, StartupRecord, StartupStage, StartupStall } from '../shared/startup-record';
 import { wire, WireError, wireLocal, type WireText } from '../shared/i18n/wire';
 
 type DiagKey = Parameters<typeof diagText.in>[1];
@@ -32,7 +33,7 @@ export interface DiagnosticsInput {
   sections: DiagnosticsSection[];
   now: Date;
   app: { version: string; packaged: boolean; chrome?: string; node: string; platform: string; release: string;
-    osVersion: string; arch: string; locale: string; uptimeSeconds: number };
+    osVersion: string; arch: string; locale: string; uptimeSeconds: number; startups: StartupRecord[] };
   engines: Array<{ label: string; info: EngineInfo }>;
   storage: { dataDir: string; version: number; bytes: number; walBytes: number; check: string; sessions: number; turns: number;
     folders: number; queued: number; held: number; pendingResults: number; storageError: string;
@@ -151,6 +152,43 @@ function appLines(app: DiagnosticsInput['app'], language: UiLanguage, lines: Doc
   lines.line(`- ${OS_NAME[app.platform] ?? app.platform} ${app.osVersion || ''} (${app.platform} ${app.release}) · ${app.arch} · ${
       diagText.in(language, 'diag.app.language', { locale: app.locale || word(language, 'diag.app.localeUnknown') })}`.replace(/\s+\(/, ' ('));
   lines.line(diagText.in(language, 'diag.app.uptime', { duration: duration(app.uptimeSeconds, language) }));
+  app.startups.forEach((item, index) => startupLines(item, index === 0 || item.afterUpdate, language, lines));
+}
+
+const STAGE: Array<[StartupStage, DiagKey]> = [
+  ['open', 'diag.startup.stage.open'], ['backup', 'diag.startup.stage.backup'], ['convert', 'diag.startup.stage.convert'],
+  ['compact', 'diag.startup.stage.compact'], ['load', 'diag.startup.stage.load'], ['prepare', 'diag.startup.stage.prepare'], ['ready', 'diag.startup.stage.ready'],
+];
+const PLACE: Record<StallPlace, DiagKey> = { screen: 'diag.startup.place.screen', main: 'diag.startup.place.main', backend: 'diag.startup.place.backend' };
+
+/** One startup. Ordinary earlier ones take a single line. */
+function startupLines(item: StartupRecord, full: boolean, language: UiLanguage, lines: DocumentParts) {
+  const seconds = (ms: number | undefined) => ms === undefined ? word(language, 'diag.startup.unknown') : diagText.in(language, 'diag.startup.seconds', { value: (ms / 1000).toFixed(1) });
+  const number = (value: number | undefined) => value === undefined ? word(language, 'diag.startup.unknown') : value.toLocaleString(uiLocale(language));
+  const bytes = (value: number | undefined) => value === undefined ? word(language, 'diag.startup.unknown') : size(value);
+  const { stages, stalls, cleanup, memory } = item;
+  const kind = !item.afterUpdate ? word(language, 'diag.startup.ordinary')
+    : diagText.in(language, 'diag.startup.afterUpdate', { previous: item.previous || word(language, 'diag.app.versionUnknown') });
+  lines.line(diagText.in(language, 'diag.startup.head', { time: time(new Date(item.at)), version: item.version || word(language, 'diag.app.versionUnknown'), kind,
+    paint: seconds(item.firstPaint), input: seconds(item.inputReady), stalls: number(stalls.count), stalled: seconds(stalls.ms) }));
+  if (!full) return;
+  let steps = `${word(language, 'diag.startup.stage.appCode')} ${seconds(item.appCode)} · ${word(language, 'diag.startup.stage.backend')} ${seconds(item.backend - item.appCode)}`;
+  for (let i = 0; i < STAGE.length - 1; i++) {
+    const from = stages[STAGE[i][0]];
+    const to = stages[STAGE[i + 1][0]];
+    if (from !== undefined && to !== undefined) steps += ` · ${word(language, STAGE[i][1])} ${seconds(to - from)}`;
+  }
+  lines.line(`  - ${steps}`);
+  if (item.format) lines.line(diagText.in(language, 'diag.startup.format', item.format));
+  if (stalls.list.length) {
+    const one = (stall: StartupStall) => `+${seconds(stall.at)} ${word(language, PLACE[stall.place])} ${diagText.in(language, 'diag.startup.seconds', { value: (stall.ms / 1000).toFixed(2) })}${stall.work ? ` (${stall.work})` : ''}`;
+    lines.line(`  - ${word(language, item.afterUpdate ? 'diag.startup.stalls' : 'diag.startup.longestStalls')}: ${stalls.list.map(one).join(' · ')}`);
+  }
+  if (cleanup) lines.line(cleanup.end === undefined
+    ? diagText.in(language, 'diag.startup.cleanupRunning', { start: seconds(cleanup.start), files: number(cleanup.files) })
+    : diagText.in(language, 'diag.startup.cleanup', { start: seconds(cleanup.start), end: seconds(cleanup.end), files: number(cleanup.files), matched: number(cleanup.matched) }));
+  lines.line(diagText.in(language, 'diag.startup.sizes', { chats: number(item.chats), requests: number(item.requests), app: bytes(memory?.app), backend: bytes(memory?.backend || undefined),
+    free: bytes(memory?.free || undefined), total: bytes(memory?.total || undefined), disk: bytes(item.diskFree) }));
 }
 
 /** Label quota windows by engine-reported duration such as five hours or weekly. Keep the engine label for unknown durations. */

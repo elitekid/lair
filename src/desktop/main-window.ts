@@ -38,6 +38,7 @@ import { createTargetSessions } from './targets/target-sessions';
 import { createWindowSwitch, type SpawnedWindow, type StagedPage } from './targets/window-switch';
 import type { PageContext, PageEntry, WindowRegistry } from './targets/window-registry';
 import type { Send } from './targets/send';
+import { startupMarks } from './startup-marks';
 import type { ThemeWindowApply } from './theme/ipc';
 import { createWorkWindowState, MAX_SAVED, type WindowPlacement } from './work-window-state';
 
@@ -958,10 +959,12 @@ export function createMainWindow(deps: MainWindowDeps) {
       else if (action === 'toggle-maximize') { if (target.isMaximized()) target.unmaximize(); else target.maximize(); }
     });
     // Share one first-paint registration among subscribers for remote startup and in-place switches.
-    const stops: Array<() => void> = [deps.ipc.on('lair:first-paint', event => { for (const item of [...paintListeners]) if (item.accepts(event.sender)) item.run(); })];
+    const stops: Array<() => void> = [deps.ipc.on('lair:first-paint', event => { startupMarks.firstPaint(); for (const item of [...paintListeners]) if (item.accepts(event.sender)) item.run(); })];
     // The renderer signals after painting the first snapshot, later than did-finish-load. Report once from any work page during update health monitoring.
     let paintedSignalled = false;
+    stops.push(deps.ipc.on('lair:startup-stall', (_event, at: unknown, ms: unknown) => startupMarks.screenStall(at, ms), event => registry.ofContents(event.sender) !== null));
     stops.push(deps.ipc.on('lair:renderer-ready', () => {
+      startupMarks.inputReady();
       if (paintedSignalled || !deps.healthWaiting()) return;
       paintedSignalled = true;
       deps.markPainted();

@@ -13,6 +13,7 @@ import type { createBackendLink } from './backend-link';
 import type { PreviewBrowser } from './preview-browser';
 import type { RemoteHost } from './remote-host';
 import type { IpcRegister } from './ipc-register';
+import { startupMarks } from './startup-marks';
 import { releaseTaskFrames } from './browser/task-frames';
 import { abortChromeCalls } from './browser/chrome/tabs';
 import { uploadCopies } from './browser/upload-copies';
@@ -100,6 +101,8 @@ export function createBackendProcess(deps: BackendProcessDeps) {
         LAIR_NEXT_PACKAGED: app.isPackaged ? '1' : '0', LAIR_NEXT_APP_BUILD: deps.appBuild,
         // Clear the job ID outside update trials to prevent inheriting it from the environment.
         LAIR_NEXT_UPDATE_JOB: deps.update().trialJobId() ?? '',
+        // Only the first backend of this run records the startup.
+        LAIR_NEXT_STARTUP_CLOCK: restarting ? '' : startupMarks.clock(deps.hostBootGeneration),
         // Settings warns about workspaces inside the install location (Mac .app bundle or Windows executable directory).
         LAIR_NEXT_INSTALL_DIR: deps.installDirectory() },
       stdio: 'pipe', serviceName: 'Lair Backend',
@@ -108,6 +111,7 @@ export function createBackendProcess(deps: BackendProcessDeps) {
     // Record backend identity in the lock once spawn provides a PID. Require registration for readiness and terminate on failure.
     let backendEntryId: string | undefined;
     const spawned = backend;
+    if (!restarting) startupMarks.attach(mark => spawned.postMessage({ kind: 'startup-mark', mark }));
     spawned.once('spawn', () => {
       const lock = deps.dataLock();
       if (!lock) return;
@@ -147,6 +151,7 @@ export function createBackendProcess(deps: BackendProcessDeps) {
         deps.log(`실행부 준비됨 · Node ${message.node} · ${Date.now() - forkedAt}ms`);
         wasReady = true;
         deps.link.markReady();
+        startupMarks.watch();
         deps.remoteHost()?.connectBackend(spawned);
         if (restarting) deps.toLocal('lair:changed', [null]);
         deps.update().backendReady();
@@ -168,6 +173,7 @@ export function createBackendProcess(deps: BackendProcessDeps) {
     backend.stderr?.on('data', backendErrors.write);
     spawned.once('exit', code => {
       backendExited = true;
+      startupMarks.stop();
       for (const browser of deps.previewBrowsers()) browser.cancelAll();
       abortChromeCalls();
       uploadCopies.dropWaiting();

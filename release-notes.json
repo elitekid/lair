@@ -80,6 +80,11 @@
         "kind": "fixed",
         "ko": "Windows와 Linux에서 기본 Antigravity 계정을 로그아웃할 때, 터미널의 agy 로그인은 그대로라던 확인 창 안내를 고쳤습니다. 함께 로그아웃될 수 있습니다.",
         "en": "Corrected the sign-out confirmation for the default Antigravity account: on Windows and Linux, the agy used in the terminal may be signed out too."
+      },
+      {
+        "kind": "new",
+        "ko": "진단 자료에 앱을 켤 때 걸린 시간을 단계별로 담습니다. 켠 뒤 잠깐씩 멈춘 때와 결과 파일 정리 시각도 함께 보이며, 이 컴퓨터에만 저장됩니다.",
+        "en": "Diagnostics now show how long each startup step took, short pauses after startup and when result files were cleaned up. The record stays on this computer."
       }
     ]
   },

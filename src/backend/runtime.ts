@@ -21,6 +21,7 @@ import { createGrokEngine } from './grok-engine';
 import { FileAccess } from './files';
 import { acceptProviderKeys, releaseProviderKeysEmpty } from './provider-accounts';
 import { recordAppError } from './diagnostics';
+import { startupRecord } from './startup-record';
 import { logNotice, logRequestFailure } from './runtime-log';
 import { FileWatch, WorkspaceWatch } from './workspace-files';
 import { setSortLanguage } from './checkpoint-native';
@@ -178,19 +179,24 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
   const { directory, port, onShutdown, readyMeta } = options;
   // Before upgrading the storage format, create a pre-update backup beside the data directory.
   // If unverified, stop startup without changing anything.
+  startupRecord.stage('open');
   let store = new SessionStore(directory, { upgrade: false });
   // Backups may be slow. Notify the main process to pause the 20-second startup limit only while a pre-update backup actually runs.
   const versionBefore = store.formatVersion();
   const upgrading = versionBefore < STORE_VERSION;
   if (upgrading) port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
+  startupRecord.format(versionBefore, STORE_VERSION);
+  startupRecord.stage('backup');
   const upgradeBackup = await backupBeforeUpgrade(store, STORE_VERSION, options.updateJobId);
   if (upgradeBackup) console.log(`Lair upgrade backup ${upgradeBackup.ok ? 'ok' : 'unverified'} ${upgradeBackup.path}`);
+  startupRecord.stage('convert');
   // Build the startup index once from all existing requests even without a format change.
   const indexing = !upgrading && store.needsTurnStartIndex();
   if (indexing) port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
   store.upgrade();
   // Post-migration cleanup can take time on large databases. Use the same notification only during cleanup to pause the 20-second timer without UI text.
   let paused = upgrading || indexing;
+  startupRecord.stage('compact');
   const compacted = store.compactAfterBulkMigration(versionBefore, () => {
     paused = true;
     port.postMessage({ kind: 'startup-phase', phase: 'upgrade-backup' });
@@ -203,6 +209,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     store = new SessionStore(directory, { upgrade: false });
   }
   if (paused) port.postMessage({ kind: 'startup-phase', phase: 'opening' });
+  startupRecord.stage('load');
   // Keep the app-specific Grok directory under the records directory.
   // Start each runtime with a fresh ID and change sequence zero. Persist neither.
   const changeEpoch = randomUUID();
@@ -319,6 +326,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
   // Likewise forward AI app actions to the main process and receive 'app-action-result'. Without this channel server tools reject with a reason.
   if (!server) service.bindAppActionBridge(message => port.postMessage(message));
   warmResourceSummary(directory);
+  startupRecord.stage('prepare');
   await service.initialize();
   // Give the host window ('window') and remote devices (device IDs) independent subscriptions. Disabling or disconnecting removes only that subscription.
   // Watch the workspace folder while its file library view is open.
@@ -519,6 +527,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     }
     const envelope = data as BackendRequestEnvelope;
     if (!envelope || typeof envelope.id !== 'string') return;
+    startupRecord.working(envelope.request?.kind);
     // Capture the sequence before awaiting. Read responses reflect the change boundary at processing start.
     const startSeq = changeSeq;
     void (async () => {
@@ -695,5 +704,6 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
       }
     })();
   });
+  startupRecord.stage('ready');
   port.postMessage({ kind: 'ready', node: readyMeta.node, pid: readyMeta.pid });
 }
