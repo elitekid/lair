@@ -719,9 +719,9 @@ function listedAction(entry: AppActionEntry, language: EngineLanguage): string {
   return text;
 }
 
-/** Listed action with fewer variants and levels when it alone would exceed a reply page. The margin holds the other-channel hints. */
-function shortAction(entry: AppActionEntry, language: EngineLanguage): string {
-  const fits = (text: string) => Buffer.byteLength(text) <= FIND_BYTES - 720;
+/** Listed action with fewer variants and levels when it alone would exceed a reply page. The default room leaves space for the other-channel hints. */
+function shortAction(entry: AppActionEntry, language: EngineLanguage, room = FIND_BYTES - 720): string {
+  const fits = (text: string) => Buffer.byteLength(text) <= room;
   const full = listedAction(entry, language);
   if (fits(full)) return full;
   const flat = renderAction(entry, language, PARAM_DEPTH, false);
@@ -1359,7 +1359,7 @@ export class AppActionRunner {
     let size = 2;
     const items: string[] = [];
     for (const entry of matches.slice(offset, offset + FIND_LIMIT)) {
-      const item = items.length ? listedAction(entry, language) : shortAction(entry, language);
+      const item = items.length ? listedAction(entry, language) : shortAction(entry, language, budget - size - 1);
       const bytes = Buffer.byteLength(item) + 1;
       if (size + bytes > budget) break;
       items.push(item);
