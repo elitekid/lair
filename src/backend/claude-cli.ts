@@ -38,8 +38,8 @@ const MAX_REPLY = 4 * 1024 * 1024;
 const STOP_TIMEOUT = 15_000;
 /** Bound the wait for pending app tool responses so slow tools cannot delay stopping indefinitely. */
 const TOOL_REPLY_WAIT = 2_000;
-/** Message limit per run including the initial request. Use half of Claude Code's 64 retained result IDs. */
-const MAX_SENT_MESSAGES = 32;
+/** Results list at most 64 message IDs. Only versions that never report per-message states need this limit, including the initial request. */
+const MAX_UNTRACKED_MESSAGES = 32;
 /** Stable fingerprint placeholders for the per-request relay endpoint and token. */
 const DOOR_PLACEHOLDER = '<relay-door>';
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -386,6 +386,10 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     // Sent user messages (initial and injected) and those the result reports as processed.
     const sent = new Set<string>([input.requestId]);
     const covered = new Set<string>();
+    /** Messages Claude started reading. The next result answers all of them, even those beyond its 64 listed IDs. */
+    const taken = new Set<string>();
+    /** This version reports queued, started, completed and cancelled for each message. */
+    let tracked = false;
     const steeredNotified = new Set<string>();
     const messages = new Map<string, { blocks: string[]; kinds: string[]; streamed: boolean }>();
     const order: string[] = [];
@@ -700,8 +704,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       }
       // Read images synchronously and write immediately so completion cannot intervene.
       const images = attachments.length ? readImageBlocks(attachments) : [];
-      // Claude Code retains 64 user_message_uuids per result. Cap sends at half because completion requires all IDs.
-      if (sent.size >= MAX_SENT_MESSAGES) return { kind: 'rejected', reason: '이 답변에는 더 끼워 넣을 수 없어. 다음 차례로 보낼게.', sent: false };
+      if (!tracked && sent.size >= MAX_UNTRACKED_MESSAGES) return { kind: 'rejected', reason: '이 답변에는 더 끼워 넣을 수 없어. 다음 차례로 보낼게.', sent: false };
       const text = attachments.length
         ? `${request.text.trim() ? request.text : engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}${attachmentNotice(attachments, input.instructionLanguage)}`
         : request.text;
@@ -865,6 +868,14 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       }
     }
 
+    /** Claude read an injected message. Echoes and started states both report it, in either order. */
+    function take(id: string): void {
+      taken.add(id);
+      if (id === input.requestId || steeredNotified.has(id)) return;
+      steeredNotified.add(id);
+      input.onEvent({ kind: 'steered', id, ...(lastChainId ? { messageId: lastChainId } : {}) });
+    }
+
     function user(message: RecordValue): void {
       const uuid = text(message.uuid);
       if (message.isReplay === true) {
@@ -872,10 +883,7 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
           markStarted();
           // An echo of our prompt confirms startup with --resume-session-at applied.
           if (input.rewind && !rewoundNotified) { rewoundNotified = true; input.onEvent({ kind: 'rewound' }); }
-        } else if (uuid && sent.has(uuid) && !steeredNotified.has(uuid)) {
-          steeredNotified.add(uuid);
-          input.onEvent({ kind: 'steered', id: uuid, ...(lastChainId ? { messageId: lastChainId } : {}) });
-        }
+        } else if (uuid && sent.has(uuid)) take(uuid);
         return;
       }
       const content = Array.isArray(object(message.message)?.content) ? object(message.message)!.content as unknown[] : [];
@@ -931,10 +939,14 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       const id = text(message.command_uuid);
       const state = text(message.state);
       if (!id || !state || !sent.has(id)) return;
+      tracked = true;
       if (id === input.requestId && state === 'started') markStarted();
+      if (state === 'started') take(id);
       const steerCancelled = state === 'cancelled' && id !== input.requestId && !steeredNotified.has(id);
       if (steerCancelled) input.onEvent({ kind: 'steer-cancelled', id });
       if (stopping && state !== 'queued' && state !== 'started' && !covered.has(id) && !(steerCancelled && !covered.has(input.requestId))) finish(undefined, abortError());
+      // No result will answer a cancelled message, so stop waiting for one.
+      if (steerCancelled) covered.add(id);
     }
 
     function rateLimit(message: RecordValue): void {
@@ -988,8 +1000,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         .filter((id): id is string => typeof id === 'string');
       const ours = ids.filter(id => sent.has(id));
       if (ids.length ? !ours.length : !started) return;
-      if (ours.length) { identified = true; for (const id of ours) covered.add(id); }
-      // Priority next produces no echo. Confirm delivery here for steers covered by the result.
+      if (ours.length) { identified = true; for (const id of [...ours, ...taken]) covered.add(id); }
+      // Versions that neither echo nor report states confirm delivery only here.
       for (const id of ours) {
         if (id === input.requestId || steeredNotified.has(id)) continue;
         steeredNotified.add(id);
