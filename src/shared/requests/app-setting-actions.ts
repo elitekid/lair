@@ -393,7 +393,7 @@ export type AppSettingAppAction =
         enabled: boolean;
         /** Recording key combination. Read record.defaultAccelerator for the default. */
         accelerator: string } }
-  /** Read local displays, global DIP coordinates, OS reserved strips (taskbar, Dock and menu bar), screen recording permission, system picker availability and active recording details. Map regions such as the lower right taskbar to a reserved strip or nearby coordinates for an area target. Use board-list-windows for windows. */
+  /** Read local displays, global DIP coordinates, OS reserved strips (taskbar, Dock and menu bar), screen recording permission, system picker availability and active recording details. To record or capture only the preview (browser) on the right, pass previews[].target unchanged to board-record or board-capture-screen. Map regions such as the lower right taskbar to a reserved strip or nearby coordinates for an area target. Use board-list-windows for windows. */
   | { kind: 'capture-state' }
   /** List capturable and recordable windows by id and name without thumbnails. On systems such as Wayland that use a system picker, picker is system and a person selects the window. */
   | { kind: 'board-list-windows';
@@ -401,13 +401,13 @@ export type AppSettingAppAction =
       forRecord?: boolean;
       /** Item offset. Pass nextOffset from the result. */
       offset?: number }
-  /** Capture a local display, window or area (target) as an image card on boardId. Reject without screen recording permission. A person grants permission in System Settings, accessible via app.board-open-capture-permission. */
+  /** Capture a local display, window or area (target) as an image card on boardId. For only the preview on the right, use previews[].target from app.capture-state. Reject without screen recording permission. A person grants permission in System Settings, accessible via app.board-open-capture-permission. */
   | { kind: 'board-capture-screen';
       /** Destination image board ID from boards-list. */
       boardId: string;
       /** Use display, window or area. For regions such as the taskbar, use area with a reserved strip from capture-state or a nearby rect. */
       target: CaptureAiTarget }
-  /** Start silent recording of a local display, window or area (target) for up to 10 minutes and return once started. Stop with board-record-stop to save a video card on boardId. Always require a user confirmation card and reject without screen recording permission. */
+  /** Start silent recording of a local display, window or area (target) for up to 10 minutes and return once started. Stop with board-record-stop to save a video card on boardId. For only the preview on the right, use previews[].target from app.capture-state: a window or display target also records the chat, so do not use them or a shell screencapture for this. Other windows on top of the preview are recorded too. Always require a user confirmation card and reject without screen recording permission. */
   | { kind: 'board-record';
       /** Destination video board ID from boards-list. */
       boardId: string;

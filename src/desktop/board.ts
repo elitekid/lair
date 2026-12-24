@@ -280,6 +280,8 @@ interface BoardDependencies {
   send: Pick<Send, 'toOwner' | 'raise'>;
   /** Requesting page's preview browser. */
   browserOf(event: IpcMainInvokeEvent): PreviewBrowser | undefined;
+  /** Preview browsers of all work windows. */
+  previewBrowsers(): PreviewBrowser[];
   dataDirectory: string;
   /** OS capture picker files (dist/capture). */
   captureFiles: { page: string; preload: string };
@@ -423,6 +425,7 @@ export function registerBoard(deps: BoardDependencies): BoardChannels {
     log: line => deps.log(line),
     guard,
     browserOf: event => deps.browserOf(event),
+    previewAreas: () => deps.previewBrowsers().flatMap(browser => browser.shownArea() ?? []),
     sourceOf: event => deps.sourceOf(event),
     frontPage: () => deps.frontPage(), raise: ctx => deps.send.raise(ctx),
     appKeys: () => deps.appKeys(),

@@ -1,0 +1,26 @@
+import type { BrowserWindow, Rectangle } from 'electron';
+import { redactUrl } from './net-redact';
+
+// Tell whether a preview tab is visible to the user and where its page is on screen.
+
+interface VisibleTab { shown: boolean; covered: boolean; closed: boolean; viewVisible: boolean }
+interface AreaTab extends VisibleTab { view: { getBounds(): Rectangle; webContents: { getURL(): string } } }
+
+/** Page address and bounds in global DIPs. */
+export interface ShownArea { url: string; bounds: Rectangle }
+
+/** User visibility requires placement (shown), no cover, a visible view and a visible, unminimized host window. */
+export function tabVisible(tab: VisibleTab, host: BrowserWindow): boolean {
+  if (!tab.shown || tab.covered || tab.closed || !tab.viewVisible) return false;
+  try { return !host.isDestroyed() && host.isVisible() && !host.isMinimized(); } catch { return false; }
+}
+
+export function shownArea<T extends AreaTab>(tabs: Iterable<T>, visible: (tab: T) => boolean, host: () => BrowserWindow): ShownArea | null {
+  for (const tab of tabs) {
+    if (!visible(tab)) continue;
+    const window = host().getContentBounds();
+    const view = tab.view.getBounds();
+    return { url: redactUrl(tab.view.webContents.getURL()), bounds: { x: window.x + view.x, y: window.y + view.y, width: view.width, height: view.height } };
+  }
+  return null;
+}

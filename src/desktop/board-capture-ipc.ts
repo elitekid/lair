@@ -6,6 +6,7 @@ import type { CaptureShortcutState } from '../shared/keybindings';
 import { isId } from '../logic/board-changes';
 import { t } from '../shared/i18n/desktop';
 import { createBoardRecording } from './board-recording';
+import type { ShownArea } from './browser/shown-area';
 import { createCaptureAiActions, type CaptureAiActions } from './capture-ai-actions';
 import { createCaptureOverlay, isWayland, PARTITION, type CaptureSink } from './capture-overlay';
 import type { IpcRegister } from './ipc-register';
@@ -50,6 +51,8 @@ export interface BoardCaptureDependencies {
   guard(): void;
   /** Resolve the sender's preview browser once at entry and retain it across awaits. */
   browserOf(event: IpcMainInvokeEvent): PreviewBrowser | undefined;
+  /** Visible preview pages of all work windows. */
+  previewAreas(): ShownArea[];
   /** Resolve sender page context once at entry and use it for routing across awaits. */
   sourceOf(event: IpcMainInvokeEvent | IpcMainEvent): PageContext | null;
   /** Front workspace page when the global shortcut fires. Null routes to the local board. */
@@ -211,7 +214,7 @@ export function registerBoardCapture(deps: BoardCaptureDependencies): BoardCaptu
   });
 
   // AI app actions in the local host main process share renderer overlay and recording functions without extra state or subscriptions.
-  const ai = createCaptureAiActions({ guard, listBoards: () => deps.routeOf(null).listBoards(), overlay: capture, recording });
+  const ai = createCaptureAiActions({ guard, listBoards: () => deps.routeOf(null).listBoards(), overlay: capture, recording, previewAreas: deps.previewAreas });
 
   return { start: () => capture.startShortcut(), dispose: () => { recording.dispose(); capture.dispose(); }, state: () => capture.shortcutState(), set: shortcutSet, ai };
 }

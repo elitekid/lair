@@ -65,6 +65,21 @@ export function listCaptureDisplays(): CaptureDisplayInfo[] {
   }));
 }
 
+/** Ready-made area targets for visible preview pages, clipped to their display. Wayland has no area targets. */
+export function previewTargets(areas: ReadonlyArray<{ url: string; bounds: Rectangle }>): Array<{ url: string; target: CaptureAiTarget }> {
+  if (isWayland()) return [];
+  return areas.flatMap(({ url, bounds }) => {
+    const display = screen.getDisplayMatching(bounds);
+    const whole = displayBounds(display);
+    const x = Math.max(bounds.x, whole.x);
+    const y = Math.max(bounds.y, whole.y);
+    const width = Math.min(bounds.x + bounds.width, whole.x + whole.width) - x;
+    const height = Math.min(bounds.y + bounds.height, whole.y + whole.height) - y;
+    if (width < CAPTURE_MIN_SELECTION || height < CAPTURE_MIN_SELECTION) return [];
+    return [{ url, target: { kind: 'area' as const, displayId: String(display.id), rect: { x, y, width, height } } }];
+  });
+}
+
 // ---- Validate untrusted model arguments ----
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

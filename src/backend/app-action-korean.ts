@@ -10,7 +10,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.board-capture-screen': {
-    doc: '이 컴퓨터 화면·창·영역(target)을 캡처해 보드 boardId 에 그림 카드로 넣는다; 화면 기록 권한이 없으면 거절하며 허용은 사람이 시스템 설정에서 한다(app.board-open-capture-permission 으로 설정 화면을 열 수 있다).',
+    doc: '이 컴퓨터 화면·창·영역(target)을 캡처해 보드 boardId 에 그림 카드로 넣는다; 화면 기록 권한이 없으면 거절하며 허용은 사람이 시스템 설정에서 한다(app.board-open-capture-permission 으로 설정 화면을 열 수 있다). 오른쪽 미리보기만 담으려면 app.capture-state 의 previews[].target 을 쓴다(창·화면 target 은 대화까지 담긴다; 셸 screencapture 로 좌표를 찾지 않는다).',
     args: {
       boardId: '그림을 넣을 보드 id(boards-list 결과)',
       target: '화면(display)·창(window)·영역(area); 작업표시줄 같은 부분은 capture-state 의 reserved 띠 strip 이나 그 근처 rect 로 옮겨 area 로 쓴다',
@@ -31,7 +31,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: 'macOS 에서 화면 기록 권한 시스템 설정 화면을 연다(허용은 사람이 누른다); 다른 운영체제는 열 것이 없어 opened 가 false 다.',
   },
   'app.board-record': {
-    doc: '이 컴퓨터 화면·창·영역(target)의 영상 녹화(소리 없음, 최대 10분)를 시작해 녹화가 시작되면 바로 돌아오고, 멈춤은 board-record-stop 이 하며 영상은 보드 boardId 에 카드로 저장된다; 늘 사용자 확인 카드를 거치고 화면 기록 권한이 없으면 거절한다.',
+    doc: '이 컴퓨터 화면·창·영역(target)의 영상 녹화(소리 없음, 최대 10분)를 시작해 녹화가 시작되면 바로 돌아오고, 멈춤은 board-record-stop 이 하며 영상은 보드 boardId 에 카드로 저장된다; 늘 사용자 확인 카드를 거치고 화면 기록 권한이 없으면 거절한다. 오른쪽 미리보기만 녹화하려면 app.capture-state 의 previews[].target 을 쓴다(창·화면 target 은 대화까지 담긴다; 셸 screencapture 로 좌표를 찾지 않는다). 화면 픽셀을 녹화하므로 위에 겹친 다른 창은 함께 담긴다.',
     args: {
       boardId: '영상 카드를 넣을 보드 id(boards-list 결과)',
       target: '화면(display)·창(window)·영역(area); 작업표시줄 같은 부분은 capture-state 의 reserved 띠 strip 이나 그 근처 rect 로 옮겨 area 로 쓴다',
@@ -196,7 +196,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.capture-state': {
-    doc: '이 컴퓨터 화면 목록·좌표(전역 DIP)와 OS 예약 띠 reserved(작업표시줄·Dock·메뉴 막대), 화면 기록 권한, 시스템 고르기 창 여부, 녹화 중 정보를 읽는다; \'오른쪽 아래 작업표시줄 부분\' 같은 말은 reserved 띠나 그 근처 좌표로 바꿔 target area 로 쓴다.',
+    doc: '이 컴퓨터 화면 목록·좌표(전역 DIP)와 OS 예약 띠 reserved(작업표시줄·Dock·메뉴 막대), 화면 기록 권한, 시스템 고르기 창 여부, 녹화 중 정보를 읽는다; \'오른쪽 아래 작업표시줄 부분\' 같은 말은 reserved 띠나 그 근처 좌표로 바꿔 target area 로 쓴다. 오른쪽 미리보기(브라우저)만 녹화·캡처할 때는 previews[].target 을 그대로 board-record·board-capture-screen 의 target 으로 넘긴다(보이는 미리보기가 없으면 빈 목록).',
   },
   'app.close-behavior': {
     doc: '창 닫기 설정(quit 끝내기·background 알림 영역에 남기기)을 읽는다.',

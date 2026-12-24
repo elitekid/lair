@@ -46,6 +46,7 @@ import { markdownScript, mdCopyFits, mdPage, parseMarkdownRead, settleMarkdownUr
 import { COPY_READY_MS, FRAME_DEPTH, FRAME_LIMIT, MD_FRAMES_MS, MD_MAX_CHARS, MD_MAX_MS, READ_OUTPUT_BYTES, SHOT_BYTES, SHOT_LONG_SIDE,
   SHOT_THUMB_SIDE } from './browser/read-limits';
 import { protectCopyView, type CopyTab } from './browser/tab-copy';
+import { shownArea, tabVisible, type ShownArea } from './browser/shown-area';
 import { createPageBasics, type RemotePageApi } from './browser/page-basics';
 import { createPageWheel } from './browser/page-wheel';
 import { areaScript, PICK_COLLECT, PICK_SCRIPT, PICK_WORLD } from './browser/pick-script';
@@ -461,6 +462,8 @@ export interface PreviewBrowser extends PreviewLibraryMethods, PreviewNavHistory
   thumb(tabId: string): Promise<{ image: string; seq: number } | null>;
   /** Minimal view for tab attachments (browser/tab-copy.ts), or null for missing or closed tabs. */
   copyView?(tabId: string): CopyTab | null;
+  /** The visible page of this window's preview, or null. */
+  shownArea(): ShownArea | null;
   /**
    * zoom adjusts tab zoom one step. find requires a visible tab and rejects active agent operations unless the user has taken over.
    * Results arrive via 'lair:browser-found'. next continues forward/backward for the same text or starts fresh if false. stopFind also works on hidden tabs.
@@ -1004,16 +1007,8 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
     if (visible && isVisible(tab)) noteSeen(tab);
     tab.view.setVisible(visible);
   }
-  /**
-   * User visibility requires placement (shown), no cover or pending move, a visible view and a visible, unminimized host().
-   * Use placement (shown) alone when deciding whether to skip parking.
-   */
-  function isVisible(tab: Tab): boolean {
-    if (!tab.shown || tab.covered || tab.closed || !tab.viewVisible) return false;
-    if (aux && !aux.ready) return false;
-    const target = host();
-    try { return !target.isDestroyed() && target.isVisible() && !target.isMinimized(); } catch { return false; }
-  }
+  /** Use placement (shown) alone, not this, when deciding whether to skip parking. A pending window move also hides the tab. */
+  const isVisible = (tab: Tab): boolean => !(aux && !aux.ready) && tabVisible(tab, host());
   const { shownText, shownShortText, tabListLine, noteSeen } = createShownText<Tab>({ surface: () => surface, isVisible, allTabs: () => tabs.values(), hostMinimized: () => host().isMinimized(), remoteShown: tab => remoteShown(tab), replaced: unknownSecretNodes });
   /** Batch tab updates over 100ms. */
   function changed(tab: Tab): void {
@@ -4627,6 +4622,7 @@ export function createPreviewBrowser(options: PreviewBrowserOptions): PreviewBro
       }
     },
     surface: surfaceApi,
+    shownArea: () => shownArea(tabs.values(), isVisible, host),
     dispose() {
       if (disposed) return;
       panelActive = false;

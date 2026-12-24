@@ -4,9 +4,10 @@ import type { BoardCard, BoardScreenCaptureKind, BoardSummary, BoardWindowList, 
 import { t } from '../shared/i18n/desktop';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import { isId } from '../logic/board-changes';
+import type { ShownArea } from './browser/shown-area';
 import type { BoardRecording, RecordingStatus, RecordSaveResult } from './board-recording';
 import { isWayland, type CaptureOverlay } from './capture-overlay';
-import { listCaptureDisplays, resolveCaptureTarget } from './capture-target';
+import { listCaptureDisplays, previewTargets, resolveCaptureTarget } from './capture-target';
 
 // Implement app.capture-state, board-list-windows, board-capture-screen, board-record, board-record-stop,
 // board-record-retry, board-record-cancel and board-open-capture-permission using existing host main process capture and recording functions.
@@ -18,6 +19,7 @@ interface CaptureAiDependencies {
   guard(): void;
   /** List board summaries to check existence. */
   listBoards(): Promise<BoardSummary[]>;
+  previewAreas(): ShownArea[];
   overlay: Pick<CaptureOverlay, 'captureScreen' | 'listWindows' | 'permissionState' | 'openPermission'>;
   recording: Pick<BoardRecording, 'start' | 'stopAndWait' | 'retry' | 'cancel' | 'active' | 'saving' | 'retryWaiting' | 'status' | 'ownedBy'>;
 }
@@ -75,6 +77,7 @@ export function createCaptureAiActions(deps: CaptureAiDependencies): CaptureAiAc
     const recording = mine() ? deps.recording.status() : null;
     return {
       displays: listCaptureDisplays(),
+      previews: previewTargets(deps.previewAreas()),
       permission: deps.overlay.permissionState(),
       systemPicker: isWayland(),
       recording: recording ? { boardId: recording.boardId, startedAt: recording.startedAt, target: recordingTarget(recording) } : null,

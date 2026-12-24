@@ -965,7 +965,7 @@ function startInstance(): void {
       callBackend: (request, origin) => callBackend(request, remoteOptions(origin, requestGate.backendBeforePost(origin))),
       isClosing: () => lifecycle.backendClosing() || backendProcess.closedNormally() || lifecycle.quitting(),
       isBackendClosing: () => lifecycle.backendClosing() || backendProcess.closedNormally(),
-      sourceOf: event => windowRegistry.fromSender(event), browserOf: event => mainWindow.previewBrowserFor(event.sender),
+      sourceOf: event => windowRegistry.fromSender(event), browserOf: event => mainWindow.previewBrowserFor(event.sender), previewBrowsers: mainWindow.previewBrowsers,
       frontPage: () => windowRegistry.lastFocused()?.ctx ?? null, connectionOf: hostId => connections.get(hostId), send: windowSend,
       publish: (origin, change, toSender, notifyAll, source) => {
         const from = origin.kind === 'window' && !toSender && !notifyAll ? source : null;
