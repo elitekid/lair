@@ -1,6 +1,6 @@
 {
   "next": {
-    "items": []
+    "items": [{"kind": "fixed", "ko": "AI가 띄어쓰기 없이 긴 값이 든 주소를 열 때 앱이 잠시 멈추던 문제를 고쳤습니다.", "en": "Fixed a freeze when the AI opened an address containing a very long value without spaces."}]
   },
   "versions": [
     {

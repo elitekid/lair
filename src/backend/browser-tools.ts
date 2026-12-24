@@ -166,7 +166,9 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
 
 const SECRET_NAME = /token|secret|key|session|auth|password|code|sig/i;
 
-const SECRET_PAIR = /(?:token|secret|key|session|auth|password|code|sig)[\w.-]*\s*[=:]/i;
+// Both checks start only at the head of a run, so a long value without a match stays linear.
+const SECRET_PAIR = /(?<![\w.-])(?=[\w.-]*?(?:token|secret|key|session|auth|password|code|sig))[\w.-]+\s*[=:]/i;
+const CREDENTIALS = /(?<![^\s/])[^\s/][^\s/:]*:[^\s/]*@/;
 const URL_DEPTH = 3;
 
 /** Redact sensitive query values, embedded URLs, fragments and credentials from progress URLs. Keep only the length for unparseable URLs. */
@@ -183,7 +185,7 @@ function urlForDisplay(value: string, depth = 0, language: DisplayLanguage = 'ko
         // Apply the same redaction to nested scheme-relative URLs (//host) and other schemes.
         else if (/^\/\//.test(raw)) next = urlForDisplay(`https:${raw}`, depth + 1, language).replace(/^https:/, '');
         else if (/^[a-z][\w+.-]*:\/\//i.test(raw)) next = urlForDisplay(raw, depth + 1, language);
-        else if (SECRET_PAIR.test(raw) || /[^\s/]+:[^\s/]*@/.test(raw)) next = '***';
+        else if (SECRET_PAIR.test(raw) || CREDENTIALS.test(raw)) next = '***';
         pairs.push([name, next]);
       }
       url.search = new URLSearchParams(pairs).toString();
