@@ -50,6 +50,11 @@
         "kind": "fixed",
         "ko": "잠깐 보기에서 첨부 목록이 열리지 않고 엔진 터미널의 우클릭 메뉴가 뜨지 않던 문제를 고쳤습니다.",
         "en": "Fixed the attachment list not opening and the engine terminal's right-click menu not appearing in a preview."
+      },
+      {
+        "kind": "fixed",
+        "ko": "영어 화면의 + 메뉴에서 ‘Temporary chat’ 이름이 잘리던 문제를 고쳤습니다.",
+        "en": "Fixed the “Temporary chat” name being cut off in the + menu."
       }
     ]
   },

@@ -151,7 +151,7 @@ const en = defineEn(ko, {
   'convo.newMenu.chatHere': 'New chat in this pane',
   'convo.newMenu.temporary': 'Temporary chat',
   'convo.newMenu.temporaryBlocked': (p: { engine: string }) => `Not with ${p.engine}`,
-  'convo.newMenu.temporaryNote': 'Not saved to history',
+  'convo.newMenu.temporaryNote': 'Not saved',
   'convo.newMenu.temporaryNoteRemote': "Kept only in the connected computer's memory. It disappears when the app on the connected computer quits or restarts.",
   'convo.newMenu.shell': 'Shell terminal',
   'convo.newMenu.issue': 'Start from GitHub issue',
