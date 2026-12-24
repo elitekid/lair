@@ -6,7 +6,7 @@ import { copyText } from './context-menu-actions.js';
 import { toast } from './modals.js';
 import { narrowHint } from './pane-tree.js';
 import { keyOf } from './keys.js';
-import { app, closePane, splitPane, splitVertically, type Pane } from './state.js';
+import { app, closePane, peekPane, sessionPanes, splitPane, splitVertically, type Pane } from './state.js';
 import { openTerminalSearch } from './terminal.js';
 import { sendSelectionToChat } from './terminal-chat.js';
 import { messageOf } from './util.js';
@@ -36,7 +36,7 @@ async function pasteFromClipboard(pane: Pane): Promise<void> {
 
 function terminalGroups(el: Element): MenuGroup[] | null {
   const id = el.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId;
-  const pane: Pane | undefined = id ? app.panes.find(item => item.id === id) : undefined;
+  const pane: Pane | undefined = id ? sessionPanes().find(item => item.id === id) : undefined;
   const state = pane?.terminal;
   const term = state?.term;
   if (!pane || !state || !term) return null;
@@ -57,9 +57,12 @@ function terminalGroups(el: Element): MenuGroup[] | null {
 
   // Share pane header actions and restrictions with context-menu-lists.ts. Terminal panes can always close.
   const narrow = app.display.narrow ? narrowHint() : undefined;
+  // A preview is not a set pane, so it cannot be split.
   const layout: MenuItem[] = [
-    { label: panesText('panes.host.splitH'), disabled: narrow, run: () => splitPane(pane.id, 'h') },
-    { label: panesText('panes.host.splitV'), run: () => splitVertically(pane) },
+    ...(pane === peekPane ? [] : [
+      { label: panesText('panes.host.splitH'), disabled: narrow, run: () => splitPane(pane.id, 'h') },
+      { label: panesText('panes.host.splitV'), run: () => splitVertically(pane) },
+    ]),
     { label: panesText('panes.host.close'), run: () => closePane(pane) },
   ];
   return [clip, chat, layout];

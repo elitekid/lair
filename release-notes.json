@@ -45,6 +45,11 @@
         "kind": "improved",
         "ko": "맡긴 화면 작업이 대화 목록 대신 맡긴 대화 안에 카드로 보입니다. 카드에서 과정을 열거나 중단할 수 있고, 대화를 지우거나 되살리면 함께 따라갑니다.",
         "en": "Delegated screen work now shows as a card in the chat that asked for it, not in the chat list. Open or stop it from the card; it is deleted and restored with that chat."
+      },
+      {
+        "kind": "fixed",
+        "ko": "잠깐 보기에서 첨부 목록이 열리지 않고 엔진 터미널의 우클릭 메뉴가 뜨지 않던 문제를 고쳤습니다.",
+        "en": "Fixed the attachment list not opening and the engine terminal's right-click menu not appearing in a preview."
       }
     ]
   },

@@ -10,7 +10,7 @@ import { icon } from './icon-render.js';
 import { closeContextMenuIn } from './context-menu.js';
 import type { ViewerItem } from './image-viewer.js';
 import { toast } from './modals.js';
-import { app, focusedPane, paneSession, refreshAllAndWait, scheduleRender, setAttachmentBusy, type Pane } from './state.js';
+import { app, focusedPane, paneSession, refreshAllAndWait, scheduleRender, sessionPanes, setAttachmentBusy, type Pane } from './state.js';
 import { messageOf, node } from './util.js';
 
 // Grouping (pure functions)
@@ -212,7 +212,7 @@ function toggleClip(paneId: string, clipId: string) {
   else {
     openByPane.set(paneId, clipId);
     // Forget expansion state for closed panes.
-    for (const id of openByPane.keys()) if (!app.panes.some(pane => pane.id === id)) openByPane.delete(id);
+    for (const id of openByPane.keys()) if (!sessionPanes().some(pane => pane.id === id)) openByPane.delete(id);
   }
   paintChips();
   syncClipPop(lastContext);
