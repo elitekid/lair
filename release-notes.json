@@ -1,17 +1,6 @@
 {
   "next": {
-    "items": [
-      {
-        "kind": "fixed",
-        "ko": "업데이트 전에 첨부 내용이 바뀌었어도 이전 버전에서 경고를 확인하고 대화를 복원할 수 있습니다. 바뀐 파일도 함께 복원됩니다.",
-        "en": "If an attachment changed before an update, you can acknowledge the warning in the previous version and restore your chats along with the changed file."
-      },
-      {
-        "kind": "fixed",
-        "ko": "결과 폴더를 다른 디스크로 옮기고 링크를 남겨도 답에 적힌 파일이 열립니다. 전체 경로로 적힌 다른 대화의 결과 파일도 열립니다.",
-        "en": "Files in replies now open when their results folder was moved and replaced by a link. Links with a full path to another conversation's result file open too."
-      }
-    ]
+    "items": []
   },
   "versions": [
     {
@@ -65,8 +54,8 @@
         },
         {
           "kind": "improved",
-          "ko": "업데이트 뒤 기록을 바꾸기 전에 백업을 확인하고, 첨부와 결과 파일은 앱이 열린 뒤 복사합니다. 시작 화면에서 진행 단계를, 진단 자료에서 단계별 소요 시간을 볼 수 있습니다.",
-          "en": "After an update, Lair verifies a backup before converting records and copies attachments and results after opening. See progress on the startup screen and step timings in diagnostics."
+          "ko": "기록 변환 전에 백업을 확인하고 앱이 열린 뒤 파일을 복사합니다. 첨부가 바뀌었어도 구판에서 경고를 확인하면 대화와 변경된 파일을 복원할 수 있습니다. 시작 화면에 진행 단계가, 진단 자료에 소요 시간이 나옵니다.",
+          "en": "Lair checks backups before conversion and copies files after launch. On rollback, confirm a warning to restore chats with changed attachments. Startup shows progress and diagnostics show timings."
         },
         {
           "kind": "fixed",
@@ -75,8 +64,8 @@
         },
         {
           "kind": "fixed",
-          "ko": "잠깐 보기에서 첨부 목록이 열리지 않던 문제와 엔진 터미널의 우클릭 메뉴가 뜨지 않던 문제를 고쳤습니다. 영어 + 메뉴에서 임시 대화 이름이 잘리지 않습니다.",
-          "en": "Fixed the attachment list in chat previews and the right-click menu in the engine terminal. The English + menu now shows the full “Temporary chat” label."
+          "ko": "답에서 링크로 옮긴 결과 폴더의 파일과 다른 대화의 전체 경로가 열립니다. 잠깐 보기 첨부 목록과 엔진 터미널 우클릭 메뉴가 열리고 영어 + 메뉴의 임시 대화 이름이 잘리지 않습니다.",
+          "en": "Reply links work with symlinked results folders and full paths from other chats. Fixed preview attachment lists, terminal context menus and the clipped Temporary chat label in English."
         }
       ]
     },
