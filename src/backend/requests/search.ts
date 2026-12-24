@@ -16,6 +16,10 @@ const LISTED_NAMES = 3;
 
 /** Remote phone read budget in milliseconds. Scan to completion if absent or invalid. */
 function budgetOf(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Infinity; }
+/** Whether the budget is spent. Reads no clock without a budget: it is asked per conversation and field. */
+function overOf(started: number, budget: number): () => boolean { return budget === Infinity ? () => false : () => performance.now() - started > budget; }
+/** Conversations passed between two yields when none of them has a match. */
+const YIELD_EVERY = 32;
 /** Run to completion without yielding for the app window. */
 function finishRun<T>(run: Generator<void, T>): T { for (;;) { const step = run.next(); if (step.done) return step.value; } }
 /** Yield roughly every 20 ms for expensive remote phone reads. */
@@ -177,7 +181,7 @@ export function createSearchRequests(deps: SearchDeps) {
   function* searchRun(query: unknown, budget: number, skip = 0, hide = false): Generator<void, SearchResult> {
     const { text, needle } = searchPattern(query);
     const started = performance.now();
-    const over = () => performance.now() - started > budget;
+    const over = overOf(started, budget);
     const snippet = (value: string, spot: SearchSpot): string => {
       // Keep leading context short so matches fit within two lines in a narrow sidebar.
       // Replace tag-like tokens with spaces while preserving matches even inside tags.
@@ -265,8 +269,8 @@ export function createSearchRequests(deps: SearchDeps) {
     const mayContain = deps.mayContain(text, sessions);
     for (let pos = 0; pos < sessions.length; pos++) {
       const session = sessions[pos];
-      // Check budgets and allow yielding per session and field to handle many empty sessions or large fields.
-      yield;
+      // Check the budget per session and field, and yield every few sessions and after each field, to handle many empty sessions or large fields.
+      if (pos % YIELD_EVERY === 0) yield;
       if (over()) { truncated = true; break; }
       const titleMatch = needle.test(session.title) || needle.test(session.projectPath.normalize('NFC'));
       // For skipped sessions only confirm a match. Skip requests on title matches and otherwise stop at the first hit.
@@ -348,7 +352,7 @@ export function createSearchRequests(deps: SearchDeps) {
     const listing = detail && typeof query === 'string' && !query.trim();
     const { text, needle } = listing ? { text: '', needle: /(?:)/ } : searchPattern(query);
     const started = performance.now();
-    const over = () => performance.now() - started > budget;
+    const over = overOf(started, budget);
     const turnIds: string[] = [];
     const items: FindItem[] = [];
     let truncated = false;
