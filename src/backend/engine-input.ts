@@ -58,6 +58,13 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   // Tell child conversations about their parent and forwarding status on every request. Include reporting only when its app channel is enabled.
   const childT = session.parent && deps.appActionsOn() ? engineText(ENGINE_TEXT.childLine, language) : undefined;
   const childLine = childT && (turn.noParentReport ? childT.fromUser : childT.fromParent)(session.parent!.sessionId);
+  // Approvals relayed by another chat's AI need the user's own words. A remote AI's chat lives on another computer, so no link.
+  // Later turns inherit an origin: skip it when the first turn carrying it only delivered results, since no AI wrote a request here.
+  const sent = deps.appActionsOn() && turn.prompt ? turn.sentFrom : undefined;
+  const first = sent && session.turns.find(item => JSON.stringify(item.sentFrom) === JSON.stringify(sent));
+  const from = first && first.delivery && !first.prompt.trim() ? undefined : sent;
+  const relayedLine = (from?.via === 'ai' && from.sessionId !== session.id) || (from?.via === 'remote' && from.ai)
+    ? engineText(ENGINE_TEXT.relayedApproval, language)(from.via === 'ai' ? from.sessionId : undefined) : undefined;
   // Include only when the request receives the fresh-start tool. For delegation results without user text, also include the continuation check.
   const restartTool = Boolean(appTools?.some(tool => tool.name === 'restart_and_continue'));
   const longLine = restartLines(language, { long: restartTool && deps.restartLong(session, turn), deliveryOnly: restartTool && !turn.prompt.trim() && Boolean(turn.delivery) });
@@ -84,7 +91,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
   const after = [
     session.settingsAssistant ? deps.catalogContext(session) : undefined, longLine,
     // Prefix for scheduled request completion conditions. Keep it out of the user prompt.
-    stopLine, blocks.rules, childLine, answerLine,
+    stopLine, blocks.rules, childLine, relayedLine, answerLine,
     reattached.length ? engineText(SERVICE_ENGINE_TEXT.temporaryReattach, language)(reattached.length) : undefined];
   input.preview?.(before, after);
   const context = [...before, common?.text, blocks.memory, ...after]

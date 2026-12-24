@@ -48,6 +48,8 @@ export const DELEGATION_TEXT = {
       reportExample: (runId: string): string => `<<<${REPORT_MARKER} ${REPORT_VERSION} ${runId}>>>\n{"outcome":"done","summary":"한두 문장","missing":[],"evidence":["파일:줄, 주소, 실행한 명령"]}\n${REPORT_END}`,
       reportFields: 'outcome 은 done(완료 조건을 다 채움)·partial(일부만)·blocked(막혀서 시작하지 못함) 중 하나다. missing 항목은 {"item":"못 채운 완료 조건","reason":"이유"} 모양이다.',
       writeConditions: '(쓰기 모드용) 완료 조건과 돌려줄 형식은 아래와 같다.',
+      premise: '맡은 일의 전제가 틀려 보이면 근거와 함께 결과 맨 앞에 적는다.',
+      writeTests: '시험이나 검사를 느슨하게 고쳐 통과시키지 않는다.',
     },
     en: {
       goalHead: '## Goal',
@@ -69,6 +71,8 @@ export const DELEGATION_TEXT = {
       reportExample: (runId: string): string => `<<<${REPORT_MARKER} ${REPORT_VERSION} ${runId}>>>\n{"outcome":"done","summary":"one or two sentences","missing":[],"evidence":["file:line, address, command you ran"]}\n${REPORT_END}`,
       reportFields: 'outcome is one of done (every done condition met), partial (only some met), blocked (blocked, could not start). Each missing item has the shape {"item":"unmet done condition","reason":"why"}.',
       writeConditions: '(For write mode) The done conditions and the format to return are below.',
+      premise: 'If a premise of the job looks wrong, say so with your evidence at the very start of the result.',
+      writeTests: 'Do not loosen a test or check to make it pass.',
     },
   },
   // Report lines in delivery text.

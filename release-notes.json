@@ -110,6 +110,11 @@
         "kind": "fixed",
         "ko": "남긴 임시 파일 안내가 결과 카드의 '확인 못 함'에 들어가지 않도록 답 작성 규칙을 고쳤습니다.",
         "en": "Notes about leftover temporary files are no longer meant to appear under 'Not verified' on the result card."
+      },
+      {
+        "kind": "improved",
+        "ko": "AI끼리 일을 넘길 때 사용자가 허락하거나 금지한 말을 원문으로 전하고, 위임 작업자는 틀려 보이는 전제를 먼저 알립니다. 결과 보고에는 요청과 다르게 했거나 뺀 것도 적습니다.",
+        "en": "AIs handing work over now pass on your own words about what is allowed, workers flag a wrong premise first, and result reports list what was changed or left out."
       }
     ]
   },

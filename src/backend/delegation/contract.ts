@@ -72,12 +72,12 @@ export function workerTask(input: { task: string; folder?: string; mode: 'resear
 
   if (input.mode === 'write') {
     // Evaluate writing via changed files and cleanup verification without requiring a report block.
-    if (!doneSection && !returnsSection) return reference.length ? [...reference, input.task].join('\n\n') : input.task;
-    return [...reference, input.task, text.writeConditions, ...[doneSection, returnsSection].filter((part): part is string => Boolean(part))].join('\n\n');
+    const conditions = [doneSection, returnsSection].filter((part): part is string => Boolean(part));
+    return [...reference, input.task, `${text.premise}\n${text.writeTests}`, ...(conditions.length ? [text.writeConditions, ...conditions] : [])].join('\n\n');
   }
 
   const withScope = input.mode !== 'generate' && Boolean(input.folder);
-  const finish = [text.finishAll, ...(input.mode === 'generate' || !input.capabilities ? [] : methodLines(input.capabilities, text)), text.finishPartial, text.finishScope];
+  const finish = [text.premise, text.finishAll, ...(input.mode === 'generate' || !input.capabilities ? [] : methodLines(input.capabilities, text)), text.finishPartial, text.finishScope];
   const parts = [
     ...reference,
     `${text.goalHead}\n${input.task}`,
