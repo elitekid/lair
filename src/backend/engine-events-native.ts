@@ -10,16 +10,15 @@ interface EngineEvents {
   finish(state: State): void;
   markStarted(state: State): void;
   feed(state: State, bytes: Uint8Array, from: number, fresh: number, end: boolean, out: Float64Array): string;
-  takeLine(state: State): string;
   streamLine(state: State, bytes: Uint8Array, out: Float64Array): string;
-  message(state: State, id: string): boolean;
+  message(state: State, id: string): void;
   addText(state: State, id: string, text: string, out: Float64Array): string;
   markTool(state: State, id: string, out: Float64Array): string;
   settle(state: State, text: string, out: Float64Array): string;
   latest(state: State): string;
   complete(state: State, last: string, out: Float64Array): string;
 }
-const EXPORTS: (keyof EngineEvents)[] = ['start', 'begin', 'finish', 'markStarted', 'feed', 'takeLine', 'streamLine', 'message', 'addText', 'markTool', 'settle', 'latest', 'complete'];
+const EXPORTS: (keyof EngineEvents)[] = ['start', 'begin', 'finish', 'markStarted', 'feed', 'streamLine', 'message', 'addText', 'markTool', 'settle', 'latest', 'complete'];
 
 let loaded: EngineEvents | undefined;
 /** Native engine output module (native/engine-events). Throw if missing or incompatible. No TypeScript fallback. */
@@ -40,10 +39,31 @@ function withRecords<T>(use: (out: Float64Array) => T): T {
   try { return use(out); } finally { pool.push(out); }
 }
 
-/** The text of a raw line record at a cell. It is in the bytes of the call, or the native side holds it. */
-function rawLine(api: EngineEvents, state: State, bytes: Buffer, out: Float64Array, at: number): string {
-  const index = out[at + 1];
-  return index >= 0 ? bytes.toString('utf8', index, index + out[at + 8]) : api.takeLine(state);
+/** Raw line records as text. A line can come in pieces. */
+function longLine() {
+  let text = '';
+  let decoder: StringDecoder | undefined;
+  function cut(): string {
+    const whole = decoder ? text + decoder.end() : '';
+    text = '';
+    decoder = undefined;
+    return whole;
+  }
+  return {
+    /** The line that ends in the record at a cell, undefined while it goes on. given is text that began in an earlier call. */
+    read(bytes: Buffer, out: Float64Array, at: number, given: string): string | undefined {
+      const index = out[at + 1], end = index + out[at + 8];
+      if (out[at] === 1 && !decoder) return index >= 0 ? bytes.toString('utf8', index, end) : given;
+      if (index < 0) text = given;
+      decoder ??= new StringDecoder('utf8');
+      if (index >= 0) text += decoder.write(bytes.subarray(index, end));
+      return out[at] === 1 ? cut() : undefined;
+    },
+    /** What came of a line so far. */
+    cut,
+    /** UTF-16 units of the pieces so far. */
+    units: () => text.length,
+  };
 }
 
 export interface EngineLineOptions {
@@ -68,30 +88,37 @@ export interface EngineLineReader {
 export function engineLineReader(options: EngineLineOptions): EngineLineReader {
   const api = engineEvents();
   const state = api.start(options.limit, options.total ?? 0, options.unfinishedOnly ? 2 : 1);
-  let left: Buffer = NOTHING;
+  const long = longLine();
+  /** Lines not handled yet. */
+  let waiting: string[] = [];
 
-  function read(out: Float64Array, bytes: Buffer, fresh: number, end: boolean): void {
-    for (;;) {
-      api.feed(state, bytes, 0, fresh, end, out);
-      const error = out[2];
+  function drain(): void {
+    let at = 0;
+    try { while (at < waiting.length) options.line(waiting[at++]); } finally { waiting = at < waiting.length ? waiting.slice(at) : []; }
+  }
+  function read(bytes: Buffer, end: boolean): void {
+    let from = 0;
+    do {
+      const error = withRecords(out => {
+        const all = api.feed(state, bytes, from, from ? 0 : bytes.length, end, out);
+        from = out[1];
+        for (let at = 4; at < out[0]; at += 12) { const line = long.read(bytes, out, at, all); if (line !== undefined) waiting.push(line); }
+        return out[2];
+      });
       if (error === 3) { options.over('output'); return; }
-      left = out[1] ? bytes.subarray(out[1]) : NOTHING;
-      if (out[0] > 4) options.line(rawLine(api, state, bytes, out, 4));
-      if (error === 2) { options.over('line'); return; }
-      if (error) throw new Error(`engine-events failed with code ${error}`);
-      if (!left.length) return;
-      bytes = left;
-      fresh = 0;
-    }
+      drain();
+      if (error === 2) { if (!options.unfinishedOnly || long.units() > options.limit) options.over('line'); }
+      else if (error) throw new Error(`engine-events failed with code ${error}`);
+    } while (from);
   }
 
   return {
-    feed: chunk => withRecords(out => read(out, left.length ? Buffer.concat([left, chunk]) : chunk, chunk.length, false)),
+    feed: chunk => read(chunk, false),
     flush: () => {
-      if (!left.length) { withRecords(out => read(out, NOTHING, 0, true)); return; }
-      const last = left;
-      left = NOTHING;
-      if (last.length <= options.limit) options.line(last.toString('utf8'));
+      if (!waiting.length) { read(NOTHING, true); return; }
+      const last = [...waiting, long.cut()].join('\n');
+      waiting = [];
+      if (options.unfinishedOnly || Buffer.byteLength(last) <= options.limit) options.line(last);
     },
   };
 }
@@ -120,10 +147,11 @@ export interface ClaudeEventReader {
   stream(line: string): void;
   /** Claude started this request. Earlier stream events belong to other turns. */
   markStarted(): void;
-  /** Know a complete message. Return whether stream events supply its text. */
-  message(id: string): boolean;
+  /** Know a complete message that has neither text nor a tool call. */
+  message(id: string): void;
+  /** Know a complete message and add its text unless stream events supply it. */
   addText(id: string, text: string): void;
-  /** The message has a tool call. Return its text. */
+  /** Know a complete message with a tool call. Return its text. */
   markTool(id: string): string;
   /** Keep an answer before the ones of later results. */
   settle(text: string): void;
@@ -150,8 +178,9 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
   let on: ClaudeStreamHandlers | undefined;
   /** The visible reply. Fragments extend it. */
   let shown = '';
-  /** A long raw line whose pieces are still coming. */
-  let long: { text: string; decoder: StringDecoder } | undefined;
+  const long = longLine();
+  /** Where to read on when a raw line changed the request. */
+  let resume = 0;
 
   function usageAt(out: Float64Array, at: number): ClaudeCallUsage {
     return { input_tokens: out[at + 8], cache_creation_input_tokens: out[at + 9], cache_read_input_tokens: out[at + 10], output_tokens: out[at + 11] };
@@ -166,14 +195,15 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
     for (let at = 4; at < used;) {
       const kind = out[at], index = out[at + 1], count = out[at + 6], mask = out[at + 7];
       if (retired()) return '';
-      if (kind === 9 || (kind === 1 && long)) {
-        if (index < 0) long = { text: api.takeLine(state), decoder: new StringDecoder('utf8') };
-        else if (long) long.text += long.decoder.write(bytes.subarray(index, index + out[at + 8]));
-        if (kind === 1 && long) { const whole = long.text + long.decoder.end(); long = undefined; line(whole); }
+      if (kind === 1 || kind === 9) {
+        const text = long.read(bytes, out, at, next(out[at + 2]));
+        const after = out[at + 9];
         at += 12;
+        if (text !== undefined) line(text);
+        // The lines after this one were chosen for the earlier request.
+        if (on !== to && after) { resume = after; return ''; }
         continue;
       }
-      if (kind === 1) { line(rawLine(api, state, bytes, out, at)); at += 12; continue; }
       // A handler can end the request. Its remaining records are dropped.
       if (kind === 2) {
         at += 12;
@@ -185,14 +215,15 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
         }
         continue;
       }
-      const texts = [next(out[at + 2]), next(out[at + 3]), next(out[at + 4]), next(out[at + 5])];
+      const first = next(out[at + 2]);
+      const id = next(out[at + 3]), name = next(out[at + 4]), lead = next(out[at + 5]);
       const usage = mask & 16 ? usageAt(out, at) : undefined;
       at += 12;
       if (on !== to) continue;
-      if (kind === 3) { shown = mask ? given : texts[0]; to?.reply(shown); }
-      else if (kind === 4) to?.toolStart(texts[0], { id: texts[1], name: texts[2] }, texts[3]);
-      else if (kind === 5 || kind === 6) to?.thinking(texts[0], index, kind === 6);
-      else if (kind === 7) to?.callStart(texts[0], usage);
+      if (kind === 3) { shown = mask ? given : first; to?.reply(shown); }
+      else if (kind === 4) to?.toolStart(first, { id, name }, lead);
+      else if (kind === 5 || kind === 6) to?.thinking(first, index, kind === 6);
+      else if (kind === 7) to?.callStart(first, usage);
       else if (kind === 8 && usage) to?.callUsage(usage);
     }
     if (error && !retired()) throw claudeError(error);
@@ -205,14 +236,16 @@ export function claudeEventReader(limit: number, line: (text: string) => void, r
       do {
         const all = api.feed(state, bytes, from, 0, end, out);
         from = out[1];
+        resume = 0;
         deliver(all, out, bytes);
+        if (resume) from = resume;
       } while (from && !retired());
     });
   }
 
   return {
     begin: handlers => { on = handlers; shown = ''; api.begin(state); },
-    finish: () => { on = undefined; shown = ''; api.finish(state); },
+    finish: () => { if (on) api.finish(state); on = undefined; shown = ''; },
     feed: bytes => read(bytes, false),
     flush: () => read(NOTHING, true),
     stream: text => withRecords(out => { deliver(api.streamLine(state, Buffer.from(text), out), out); }),
