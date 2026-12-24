@@ -1,11 +1,11 @@
 // Upcoming request queue and hold bar follow the .message-queue and .held-queue-bar structure and wording.
 // Add edit and send-now buttons.
-import type { AppRequest, QueuedRequest } from '../shared/contracts.js';
+import type { AppRequest, QueuedRequest, Session, Turn } from '../shared/contracts.js';
 import { t as convoText } from '../shared/i18n/convo.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { asyncReplyDisplay } from '../shared/async-reply.js';
-import { chatRefPlain, hasChatRef } from '../shared/chat-ref.js';
+import { chatRefPlain } from '../shared/chat-ref.js';
 import { ChatRefField } from './chat-ref-field.js';
 import { heldReasonText } from './backend-text.js';
 import { wireLocal } from '../shared/i18n/wire.js';
@@ -26,6 +26,30 @@ async function queueRequest(sessionId: string, request: Extract<AppRequest, { ki
   try { await window.lair.request(request); }
   catch (reason) { toast(`${failure} ${messageOf(reason)}`, 5000); }
   finally { await refreshAllAndWait(); busy.delete(sessionId); scheduleRender(); }
+}
+
+/** The request this queue waits behind, if one is running. */
+function runningTurn(session: Session | null): Turn | undefined {
+  const turn = session?.turns.at(-1);
+  return turn && (turn.status === 'running' || turn.status === 'waiting-approval' || turn.status === 'stopping') ? turn : undefined;
+}
+
+/** A schedule run keeps its own engine, model and account, which a running request cannot change. */
+function otherTarget(turn: Turn, item: QueuedRequest): boolean {
+  const run = turn.execution, pick = item.execution;
+  return Boolean(pick && (pick.engine !== run?.engine || pick.model !== run.model || pick.account !== run.account?.id));
+}
+
+/** Why a queued item has not gone to the engine yet. Empty when nothing is running, because it starts right away. */
+function pendingReason(session: Session, item: QueuedRequest, steerable: boolean, files: boolean): string {
+  const turn = runningTurn(session);
+  if (!turn) return '';
+  if (turn.status === 'stopping') return composerText('composer.queue.reason.ending');
+  if (turn.execution && !app.snapshot?.engines?.[turn.execution.engine]?.capabilities?.steer) return composerText('composer.queue.reason.engine');
+  if (otherTarget(turn, item)) return composerText('composer.queue.reason.target');
+  if (!steerable) return composerText('composer.queue.reason.starting');
+  if (item.attachments?.length && !files) return composerText('composer.queue.reason.files');
+  return composerText('composer.queue.reason.refused');
 }
 
 async function editItem(sessionId: string, item: QueuedRequest) {
@@ -51,13 +75,14 @@ export function renderQueueBars(pane: Pane, host: HTMLElement) {
   if (!heldBar || !normal) return;
   const session = pane.showingNew ? null : paneSession(pane);
   const queue = session?.queue ?? [];
+  const running = runningTurn(session);
   // Attach a single pending delivery to progress. Keep editing, holds and multi-item ordering in the existing queue.
   const inline = queue.length === 1 && queue[0].delivery && queue[0].state === 'pending'
     ? host.querySelector<HTMLElement>('.work-progress-current > .progress-queue') : null;
   const list = inline ?? normal;
   const disabled = !session || busy.has(session.id) || app.backendUnavailable;
   const steerFiles = steerFilesOf(pane);
-  const key = JSON.stringify([session?.id ?? '', queue, disabled, pane.steerable, steerFiles, app.snapshot?.worktrees?.map(item => [item.id, item.stage, item.error])]);
+  const key = JSON.stringify([session?.id ?? '', queue, disabled, pane.steerable, steerFiles, running?.id, running?.status, app.snapshot?.worktrees?.map(item => [item.id, item.stage, item.error])]);
   if (host.dataset.queueKey === key && !list.classList.contains('hidden') === Boolean(queue.length)) return;
   host.dataset.queueKey = key;
   const old = inline ? normal : host.querySelector<HTMLElement>('.progress-queue:not(.hidden)');
@@ -132,8 +157,9 @@ export function renderQueueBars(pane: Pane, host: HTMLElement) {
   list.innerHTML = (inline ? `<div class="queue-header">${escapeHtml(convoText('convo.progress.queued', { n: queue.length }))}</div>` : `<div class="queue-header">${icon('clipboard', undefined, 'ic-inline')} ${escapeHtml(composerText('composer.queue.header', { n: queue.length }))}</div>`)
     + queue.map((item, index) => {
       const wait = item.state === 'held' ? 'held' : item.state === 'waiting' ? (item.waitingFor?.prep ? 'prep' : item.waitingFor?.admin ? 'admin' : item.waitingFor?.children ? 'children' : 'folder') : 'queued';
-      // Indicate next-turn delivery for queued user text, excluding app-inserted delegation results and AI instructions.
-      const waitText = composerText(`composer.queue.wait.${wait}`) + (item.state === 'pending' && !item.delivery && !item.continuation ? ` · ${composerText('composer.queue.nextTurn')}` : '');
+      // Say why queued text waits, excluding app-inserted delegation results and AI instructions.
+      const reason = item.state === 'pending' && !item.delivery && !item.continuation ? pendingReason(session, item, pane.steerable, steerFiles) : '';
+      const waitText = composerText(`composer.queue.wait.${wait}`) + (reason ? ` · ${reason}` : '');
       const shownText = item.delivery ? queuedDeliveryText(session, item) : chatRefPlain(asyncReplyDisplay(item.text)) || composerText('composer.queue.attachmentsOnly');
       // Show the wait target on hover like the pause reason.
       const waitTitle = item.state === 'held' && item.heldReason ? wireLocal(item.heldReasonI18n, heldReasonText(item.heldReason))
@@ -143,7 +169,7 @@ export function renderQueueBars(pane: Pane, host: HTMLElement) {
         <span class="queue-item-text" title="${escapeHtml(shownText)}">${item.continuation ? `<span class="lair-queue-chip">${escapeHtml(composerText('composer.queue.aiInstruction'))}</span>` : ''}${escapeHtml(shownText)}</span>
         ${inline ? '' : `<span class="queue-item-wait"${waitTitle ? ` title="${escapeHtml(waitTitle)}"` : ''}>${waitText}</span>`}
         ${item.attachments?.length ? `<span class="queue-item-files">${icon('paperclip', undefined, 'ic-inline')} ${item.attachments.length}</span>` : ''}
-        ${pane.steerable && !item.continuation && item.state !== 'waiting' && (item.text.trim() || item.attachments?.length) && (!item.attachments?.length || steerFiles) && !hasChatRef(item.text) ? `<button type="button" class="queue-item-send" data-qid="${escapeHtml(item.id)}" title="${composerText('composer.queue.sendNow')}" aria-label="${composerText('composer.queue.sendNow')}">${icon('paper-plane-tilt', undefined, 'ic-inline')}</button>` : ''}
+        ${pane.steerable && !item.continuation && item.state !== 'waiting' && (item.text.trim() || item.attachments?.length) && (!item.attachments?.length || steerFiles) && !(running && otherTarget(running, item)) ? `<button type="button" class="queue-item-send" data-qid="${escapeHtml(item.id)}" title="${composerText('composer.queue.sendNow')}" aria-label="${composerText('composer.queue.sendNow')}">${icon('paper-plane-tilt', undefined, 'ic-inline')}</button>` : ''}
         ${item.delivery ? '' : `<button type="button" class="queue-item-edit" data-qid="${escapeHtml(item.id)}" title="${commonText('common.edit')}" aria-label="${commonText('common.edit')}">${icon('pencil-simple', undefined, 'ic-inline')}</button>`}
         <button type="button" class="queue-item-cancel" data-qid="${escapeHtml(item.id)}" title="${item.delivery ? composerText('composer.queue.cancelDelivery') : commonText('common.cancel')}" aria-label="${commonText('common.cancel')}">${icon('x', undefined, 'ic-inline')}</button>
       </div>`;

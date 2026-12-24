@@ -152,7 +152,7 @@ function targetElement(pane: Pane, target: AttentionTarget): HTMLElement | null 
     if (card) return card;
   }
   if (!target.turnId) return null;
-  return find(`[data-msg-id="${CSS.escape(`${target.turnId}:reply`)}"]`) ?? find(`[data-msg-id="${CSS.escape(target.turnId)}"]`);
+  return find(`[data-msg-id="${CSS.escape(`${target.turnId}:reply`)}"]`) ?? find(`[data-msg-id="${CSS.escape(target.turnId)}"]`) ?? find(`[data-msg-id="${CSS.escape(`steer:${target.turnId}`)}"]`);
 }
 
 /** Open the conversation using the list rules and jump to the exact item location. */

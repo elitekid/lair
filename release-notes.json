@@ -1,6 +1,22 @@
 {
   "next": {
-    "items": [{"kind": "fixed", "ko": "AI가 띄어쓰기 없이 긴 값이 든 주소를 열 때 앱이 잠시 멈추던 문제를 고쳤습니다.", "en": "Fixed a freeze when the AI opened an address containing a very long value without spaces."}]
+    "items": [
+      {
+        "kind": "improved",
+        "ko": "실행 중에 보낸 글이 바로 엔진에 전달됩니다. 다른 대화, 하위 대화, 위임 결과, 예약, 휴대폰에서 온 글도 앞의 일이 끝나기를 기다리지 않습니다.",
+        "en": "Messages sent while a request is running now go to the engine right away. This includes messages from other chats, sub-chats, delegation results, schedules and your phone."
+      },
+      {
+        "kind": "improved",
+        "ko": "실행 중에 보낸 글이 엔진에 들어갔는지, 엔진이 읽었는지 말풍선에 표시합니다. 기다리는 글에는 기다리는 이유를 보여 줍니다.",
+        "en": "Messages sent while a request is running show whether the engine has received or read them, and waiting messages show why they are waiting."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 띄어쓰기 없이 긴 값이 든 주소를 열 때 앱이 잠시 멈추던 문제를 고쳤습니다.",
+        "en": "Fixed a freeze when the AI opened an address containing a very long value without spaces."
+      }
+    ]
   },
   "versions": [
     {
