@@ -1,6 +1,6 @@
 import { rmSync } from 'node:fs';
 import type { Turn } from '../shared/contracts';
-import type { PackReader } from './pack-reader';
+import type { PackPlace, PackReader } from './pack-reader';
 import { sqliteError, storeNative, type SessionDb, type StoreResult } from './store-native';
 import { readDelegationTasks } from './store-native-load';
 
@@ -54,6 +54,9 @@ function rowsOf(cells: string[], width: number): string[][] {
   return rows;
 }
 
+/** Archived conversations whose found turns stay in memory. More than the 50 a search lists, so searching again does not open their packs again. */
+const FOUND_MAX = 64;
+
 /**
  * Reads of the records database that fill the index (native/checkpoints/store_index.pruv). The turns of an archived conversation come from its
  * pack, one block at a time, and a pack that cannot be read throws PackUnreadable.
@@ -61,6 +64,23 @@ function rowsOf(cells: string[], width: number): string[][] {
 export function contentRows(db: SessionDb, packs: PackReader) {
   const native = storeNative<IndexNative>();
   let compared: { edition: number; stamp: string; stale: Set<string> } | undefined;
+  /** Turns of archived conversations that searches found, by position. Least recently used first. They only change with the place of the pack. */
+  const found = new Map<string, { place: PackPlace; turns: Map<number, Turn> }>();
+
+  function foundIn(session: string, place: PackPlace): Map<number, Turn> {
+    let entry = found.get(session);
+    if (entry?.place !== place) entry = { place, turns: new Map() };
+    found.delete(session);
+    found.set(session, entry);
+    if (found.size > FOUND_MAX) found.delete(found.keys().next().value!);
+    return entry.turns;
+  }
+
+  function read(source: SessionDb, session: string, positions: number[]): Turn[] {
+    const { data, ends } = checked(native.sxRecords(source, session, JSON.stringify(positions)));
+    return ends.map((end, i) => JSON.parse(data.toString('utf8', i ? ends[i - 1] : 0, end)) as Turn);
+  }
+
   return {
     /** Conversations whose rows in the index are missing or old. `edition` changes with every write to the index. Read only. */
     stale(path: string, edition: number): ReadonlySet<string> {
@@ -68,14 +88,23 @@ export function contentRows(db: SessionDb, packs: PackReader) {
       if (compared?.edition !== edition || compared.stamp !== stamp) compared = { edition, stamp, stale: new Set(checked(native.sxStale(db, path)).cells) };
       return compared.stale;
     },
-    records: (session: string, positions: number[]) => {
-      const packed = packs.has(session);
-      try {
-        let source = db;
-        if (packed) for (const position of positions) source = packs.slice(session, position);
-        const { data, ends } = checked(native.sxRecords(source, session, JSON.stringify(positions)));
-        return ends.map((end, i) => JSON.parse(data.toString('utf8', i ? ends[i - 1] : 0, end)) as Turn);
-      } finally { if (packed) packs.sliceDone(); }
+    /** The turns at these positions in turn order. Read only. Fewer when one of them needs the full recovery reader. */
+    records(session: string, positions: number[]): Turn[] {
+      const place = packs.place(session);
+      if (!place) return read(db, session, positions);
+      const turns = foundIn(session, place);
+      const sorted = [...positions].sort((a, b) => a - b);
+      const missing = sorted.filter(position => !turns.has(position));
+      if (missing.length) {
+        try {
+          let source = db;
+          for (const position of missing) source = packs.slice(session, position);
+          const records = read(source, session, missing);
+          if (records.length !== missing.length) return [];
+          missing.forEach((position, i) => turns.set(position, records[i]));
+        } finally { packs.sliceDone(); }
+      }
+      return sorted.map(position => turns.get(position)!);
     },
     /** Save number of every stored conversation. It changes with each write to its turns, delegations or summaries, not to its title or read mark. */
     seqs: () => new Map(JSON.parse(checked(native.sxSeqs(db)).cells[0]) as Array<[string, number]>),
