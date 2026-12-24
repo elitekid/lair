@@ -4,8 +4,8 @@ import { isPublicEngine } from '../../logic/engines.js';
 import { openSettingsAssistant } from '../quick-setup.js';
 import { t as quickText } from '../../shared/i18n/quick-setup.js';
 import { renderRolePolicy } from '../role-policy-view.js';
-import { AUTO_COMPACT_LEGACY, COMMAND_CONSENT_VERSION, ENGINE_LABELS, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
-import { AUTO_COMPACT_CHOICES, globalAutoCompact, overrideSupported } from '../auto-compact-settings.js';
+import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, COMMAND_CONSENT_VERSION, ENGINE_LABELS, type AutoCompactTokens, type EngineId, type Snapshot } from '../../shared/contracts.js';
+import { compactChoices, exactTokens, freeCompactSupported, globalAutoCompact, readCompactInput, renderCompactRanges } from '../auto-compact-settings.js';
 import type { AnswerLanguageSetting } from '../../shared/engine-text.js';
 import type { AnswerDetail } from '../../shared/requests/answer-detail.js';
 import { type EmptyPaneOpen, type MentionKind } from '../../shared/requests/view-options.js';
@@ -88,6 +88,8 @@ const BUDGET_FIELDS = [
 ] as const satisfies readonly { key: keyof BudgetLimits; id: string; name: string }[];
 /** Preserve numeric fields against snapshot updates during editing or before saving. */
 let budgetDraftDirty = false;
+/** Typed auto-compaction threshold not saved yet. */
+let compactDraftDirty = false;
 
 function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
@@ -299,7 +301,7 @@ export function renderSettings() {
   if (on('terminal')) renderTerminalSettings();
   if (on('conversation')) {
     // Preserve the selected auto-compaction threshold during saving.
-    const compactNow = String(autoCompactNow(snapshot) ?? ''), compactLayers = overrideSupported();
+    const compactTokens = autoCompactNow(snapshot), compactNow = String(compactTokens ?? ''), choices = compactChoices(), compactFree = freeCompactSupported();
     document.querySelectorAll<HTMLButtonElement>('[data-auto-compact]').forEach(button => {
       if (!app.autoCompactSaving) {
         const active = button.dataset.autoCompact === compactNow;
@@ -307,10 +309,18 @@ export function renderSettings() {
         button.setAttribute('aria-pressed', String(active));
       }
       button.disabled = !snapshot || app.backendUnavailable || app.autoCompactSaving;
-      // Only newer hosts support 200k. Older hosts send just the legacy percentage field for 150k or 250k.
-      button.hidden = button.dataset.autoCompact === '200000' && !compactLayers;
+      button.hidden = Boolean(button.dataset.autoCompact) && !choices.includes(Number(button.dataset.autoCompact));
       lockWhy(button);
     });
+    // Older hosts take only the listed thresholds.
+    const compactInput = el<HTMLInputElement>('auto-compact-custom');
+    el('auto-compact-custom-field').hidden = !compactFree;
+    el('auto-compact-ranges').hidden = !compactFree;
+    if (!compactDraftDirty && !app.autoCompactSaving && compactInput.value !== compactNow) compactInput.value = compactNow;
+    compactInput.disabled = !snapshot || app.backendUnavailable || app.autoCompactSaving;
+    lockWhy(compactInput);
+    setText(el('auto-compact-custom-range'), shellText('shell.autoCompact.custom.range', { min: exactTokens(AUTO_COMPACT_MIN_TOKENS), max: exactTokens(AUTO_COMPACT_MAX_TOKENS) }));
+    if (compactFree) renderCompactRanges(el('auto-compact-range-list'), compactTokens);
     // Render resume after interruption separately for inline editing.
     renderRecoverySettings();
     // Preserve answer language selection during saving. Show the effective language in the current value field.
@@ -1137,13 +1147,25 @@ export function wireSettingsWorkspace() {
     saving: () => app.workspaceSaving,
     discard: () => { workspaceEdited = false; el<HTMLInputElement>('workspace-path').value = savedWorkspace(); clearRowSave('row-workspace'); scheduleRender(); },
   });
-  // Three choices store '' (off), '150000' or '250000' tokens. Lock during saving and restore the refreshed value on failure.
+  // Each choice stores '' (engine default) or a token count. Lock during saving and restore the refreshed value on failure.
   document.querySelectorAll<HTMLButtonElement>('[data-auto-compact]').forEach(button => button.addEventListener('click', () => {
-    const tokens = AUTO_COMPACT_CHOICES.find(item => String(item) === button.dataset.autoCompact) ?? null;
-    if (button.getAttribute('aria-pressed') === 'true') return;
-    if (tokens === 200000 && !overrideSupported()) return;
-    void saveAutoCompact(tokens);
+    compactDraftDirty = false;
+    el('auto-compact-error').hidden = true;
+    if (button.getAttribute('aria-pressed') === 'true') { scheduleRender(); return; }
+    void saveAutoCompact(button.dataset.autoCompact ? Number(button.dataset.autoCompact) : null);
   }));
+  const compactInput = el<HTMLInputElement>('auto-compact-custom');
+  compactInput.min = String(AUTO_COMPACT_MIN_TOKENS);
+  compactInput.max = String(AUTO_COMPACT_MAX_TOKENS);
+  compactInput.addEventListener('input', () => { compactDraftDirty = true; el('auto-compact-error').hidden = true; });
+  compactInput.addEventListener('change', () => {
+    // Clearing the field returns to the saved value.
+    if (!compactInput.value && !compactInput.validity.badInput) { compactDraftDirty = false; scheduleRender(); return; }
+    const read = readCompactInput(compactInput.value);
+    if ('error' in read) { setText(el('auto-compact-error'), read.error); el('auto-compact-error').hidden = false; return; }
+    compactDraftDirty = false;
+    void saveAutoCompact(read.tokens);
+  });
   el<HTMLInputElement>('output-folder').addEventListener('change', () => { void saveOutputFolder(el<HTMLInputElement>('output-folder').checked); });
   el<HTMLSelectElement>('sub-session-running').addEventListener('change', () => {
     const limit = Number(el<HTMLSelectElement>('sub-session-running').value);

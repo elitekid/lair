@@ -1717,6 +1717,16 @@ html[data-theme-icons] :is(.attention-btn:has(> .attention-count:not(.hidden)), 
 .rc-actions .btn { padding: 5px 12px; font-size: 0.8rem; }
 /* Automatic context compaction threshold picker. */
 .lair-input.lair-auto-compact { flex: none; width: auto; padding: 4px 8px; font-size: var(--ux-fs-sm); }
+.lair-input.lair-compact-input, .budget-field .lair-input.lair-compact-input { flex: none; width: 9em; padding: 4px 8px; font-size: var(--ux-fs-sm); }
+#auto-compact-custom-field { font-size: var(--ux-fs-sm); }
+.lair-model-picker .lair-session-compact-row { flex-wrap: wrap; }
+.lair-model-picker .lair-web-sites.lair-compact-input { flex: 1 0 100%; box-sizing: border-box; }
+.budget-field[hidden] { display: none; }
+#auto-compact-range-list { max-height: 260px; overflow-y: auto; }
+.lair-compact-range-engine { margin: 8px 0 2px; color: var(--text-primary); font-size: var(--ux-fs-sm); }
+.lair-compact-range-list { margin: 0; padding: 0; list-style: none; }
+.lair-compact-range-model { color: var(--text-primary); }
+.lair-compact-range-over { color: var(--warn); }
 
 /* Move shared delegation tray rows (dot, mode, engine, title, elapsed time with emphasis at three and seven minutes)
    into cards below the delegating request. Also spell out delays. Reuse .lair-compaction for result arrival. */

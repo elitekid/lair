@@ -272,6 +272,11 @@ export const GUEST_FEATURE_SESSION_APPROVAL = 'session-approval';
  */
 export const GUEST_FEATURE_AUTO_COMPACT_LAYERS = 'auto-compact-layers';
 /**
+ * Host handshake only. Accepts any auto-compaction threshold within AUTO_COMPACT_MIN_TOKENS and AUTO_COMPACT_MAX_TOKENS and reports model ranges.
+ * Older hosts accept only the fixed 150k, 200k and 250k, so hide 300k and free entry there. Phone contract unchanged.
+ */
+export const GUEST_FEATURE_AUTO_COMPACT_FREE = 'auto-compact-free';
+/**
  * Host handshake only. Supports the whole branch argument for session duplication.
  * Older hosts drop whole and perform a normal rewind. Block duplication and prompt an update. Phone contract unchanged.
  */

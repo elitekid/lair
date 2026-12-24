@@ -21,7 +21,7 @@ export interface AccountStatusDeps {
   /** Whether settings.engineLogins[engine].removed is set. */
   engineLoginRemoved(engine: EngineId): boolean;
   /** Engine instance from the service table. Call inspect and readLimits on it to preserve this. */
-  engine(engine: EngineId): Pick<CodingEngine, 'inspect' | 'readLimits' | 'consumeResetCredit'>;
+  engine(engine: EngineId): Pick<CodingEngine, 'inspect' | 'readLimits' | 'readCompactRanges' | 'consumeResetCredit'>;
   /** Per-engine and per-account model cache from the engine request module. */
   models: EngineModelCache;
   /** Startup concurrency slots managed by the engine request module. */
@@ -85,6 +85,51 @@ export function createAccountStatus(deps: AccountStatusDeps) {
     return deps.engine(engine).inspect(signal, ref);
   }
 
+  /** Compaction range reads, one at a time across accounts. Failed or unanswered models wait for the next app start, interrupted reads for the next check. */
+  const rangeReads = new Map<string, { done: Promise<void>; controller: AbortController }>();
+  const rangesTried = new Set<string>();
+  let rangeTail: Promise<void> = Promise.resolve();
+
+  /**
+   * After a check, fill compaction ranges missing from the reported models in the background. The model cache keeps them until the CLI version changes.
+   * Omit accountId for the default login. Connected accounts are skipped because their endpoint decides the window.
+   */
+  function fillCompactRanges(engine: EngineId, accountId?: string): void {
+    const key = modelKey(engine, accountId);
+    const infoOf = () => accountId ? accountInfo.get(accountId) : deps.engineInfo(engine);
+    const target = deps.engine(engine);
+    const info = infoOf();
+    const missing = info?.models?.filter(model => !model.compact);
+    const attempt = `${key} ${info?.version}`;
+    if (!target.readCompactRanges || !missing?.length || (info?.state !== 'ready' && info?.state !== 'usage-limit') || !info.version
+      || deps.closing() || engineLocked(engine) || rangeReads.has(key) || rangesTried.has(attempt)) return;
+    const account = accountId ? deps.accountById(accountId) : undefined;
+    if (accountId ? !account || account.provider || account.providerInvalid : deps.engineLoginRemoved(engine)) return;
+    rangesTried.add(attempt);
+    const seen = engineGeneration(engine);
+    const generation = accountId ? accountGenerationOf(accountId) : 0;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stale = () => signal.aborted || deps.closing() || engineGeneration(engine) !== seen || (accountId !== undefined && accountGenerationOf(accountId) !== generation);
+    // Cancelling ends the wait for earlier reads at once, so logout and deletion never wait for another account.
+    const previous = rangeTail;
+    const turn = new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); void previous.then(resolve); });
+    const done = turn.then(async () => {
+      if (stale()) return;
+      if (engineLocked(engine)) { rangesTried.delete(attempt); return; }
+      const ranges = await target.readCompactRanges!(missing, signal, account && deps.accountRef(account));
+      const current = infoOf();
+      if (stale() || !current?.models?.length || !ranges.size) return;
+      const models = current.models.map(model => !model.compact && ranges.has(model.id) ? { ...model, compact: ranges.get(model.id)! } : model);
+      deps.models.remember(key, models, current.version);
+      if (accountId) setAccountInfo(accountId, { ...current, models }); else deps.setEngineInfo(engine, { ...current, models });
+      deps.changed();
+    }).catch(error => { if (!signal.aborted) console.error(`[lair-engine] 모델별 압축 범위를 읽지 못했어(${key}). ${message(error)}`); })
+      .finally(() => { if (stale()) rangesTried.delete(attempt); rangeReads.delete(key); });
+    rangeTail = Promise.all([previous, done]).then(() => undefined);
+    rangeReads.set(key, { done, controller });
+  }
+
   /** Read limits on the engine instance, or return undefined if unsupported. */
   function limitReader(engine: EngineId): ((signal: AbortSignal, ref?: AccountRef) => ReturnType<NonNullable<CodingEngine['readLimits']>>) | undefined {
     const target = deps.engine(engine);
@@ -125,9 +170,11 @@ export function createAccountStatus(deps: AccountStatusDeps) {
   async function stopAccountChecks(id: string): Promise<void> {
     const check = accountChecks.get(id);
     const limit = accountLimitChecks.get(id);
+    const ranges = [...rangeReads].find(([key]) => key.endsWith(`:${id}`))?.[1];
     if (check) check.controller.abort();
     if (limit) limit.controller.abort();
-    await Promise.all([check?.done, limit?.done].filter(Boolean) as Promise<void>[]);
+    if (ranges) ranges.controller.abort();
+    await Promise.all([check?.done, limit?.done, ranges?.done].filter(Boolean) as Promise<void>[]);
   }
 
   /** Additional account view. Include only email and limits verified using that account's directory. */
@@ -224,6 +271,7 @@ export function createAccountStatus(deps: AccountStatusDeps) {
       }
       // Cache lists only after generation and account checks pass. Use cached lists when absent. Connected accounts already store lists in settings.
       setAccountInfo(id, account.provider || account.providerInvalid ? info : deps.models.applied(modelKey(account.engine, id), info));
+      fillCompactRanges(account.engine, id);
     };
     const inspect = () => account.provider || account.providerInvalid ? inspectLinked(account, controller.signal)
       : ensureAccountHome(deps.directory, account.engine, id).then(home => inspectWith(account.engine, controller.signal, { id, home }));
@@ -616,13 +664,18 @@ export function createAccountStatus(deps: AccountStatusDeps) {
     },
     /** Refresh additional account subscription limits (checkAccountLimits). */
     accountLimits: checkAccountLimits,
+    /** Fill missing compaction ranges after a check (fillCompactRanges). */
+    compactRanges: fillCompactRanges,
     /** Refresh engine subscription limits (checkLimits). */
     engineLimits: checkLimits,
     /** After default logout, cancel and await limit reads, discard late results and clear the former account's limits. */
     async forgetEngineLimits(id: EngineId): Promise<void> {
       const running = limitChecks.get(id);
+      const ranges = rangeReads.get(id);
       running?.controller.abort();
+      ranges?.controller.abort();
       await running?.done.catch(() => undefined);
+      await ranges?.done;
       const info = deps.engineInfo(id);
       if (!info.limits) return;
       const { limits: _limits, ...rest } = info;
@@ -641,8 +694,9 @@ export function createAccountStatus(deps: AccountStatusDeps) {
     },
     /** Total active engine limit reads, account checks and account limit reads for the status view. */
     checkCount(): number { return limitChecks.size + accountChecks.size + accountLimitChecks.size; },
-    /** Cancel active engine limit reads during service shutdown. */
+    /** Cancel active engine limit and compaction range reads during service shutdown. */
     abortEngineLimitsForClose(): void {
+      for (const read of rangeReads.values()) read.controller.abort();
       for (const check of limitChecks.values()) check.controller.abort();
     },
     /** Cancel account checks, limit reads and reset credit calls at shutdown. */
@@ -650,9 +704,9 @@ export function createAccountStatus(deps: AccountStatusDeps) {
       resetCredit.abortForClose();
       for (const check of [...accountChecks.values(), ...accountLimitChecks.values()]) check.controller.abort();
     },
-    /** Collect promises for engine limit reads from the current Map at shutdown. */
+    /** Collect promises for engine limit and compaction range reads from the current Maps at shutdown. */
     pendingEngineLimits(): Promise<void>[] {
-      return [...limitChecks.values()].map(check => check.done);
+      return [...limitChecks.values(), ...rangeReads.values()].map(check => check.done);
     },
     /** Collect promises for account checks and limit reads from the current Maps at shutdown. */
     pendingAccountChecks(): Promise<void>[] {

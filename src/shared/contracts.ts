@@ -431,7 +431,7 @@ export type { Relocation } from './relocation';
 
 import type { AutoCompactFields } from './context-limits';
 import type { AutoCompactReadResult, AutoCompactRequest, CreateSessionAutoCompact, SessionAutoCompactFields } from './requests/auto-compact';
-export { AUTO_COMPACT_LEGACY, AUTO_COMPACT_TOKENS, CONTEXT_CAP_TOKENS, type AutoCompactFields, type AutoCompactTokens, type SetAutoCompactBody } from './context-limits';
+export { AUTO_COMPACT_LEGACY, AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, AUTO_COMPACT_TOKENS, type AutoCompactFields, type AutoCompactTokens, type ModelCompactRange, type SetAutoCompactBody } from './context-limits';
 
 export type { EngineId, AcpEngineId } from './core-types';
 export type {
@@ -993,7 +993,7 @@ export type AppCommand = ScreenCommandId;
 
 export interface SessionSummary extends SessionUnreadOutcome, ConversationSummaryAvailability,
   SessionParentSummary,
-  Partial<Pick<Session, 'createdAt' | 'autoCompactTokens' | 'effectiveAutoCompactTokens'>> {
+  Partial<Pick<Session, 'createdAt' | 'autoCompactTokens' | 'effectiveAutoCompactTokens' | 'autoCompactOver'>> {
   id: string;
   title: string;
   /** Assigned tag ID. Missing IDs or entries absent from tags mean untagged. */

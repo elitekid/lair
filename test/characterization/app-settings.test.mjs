@@ -96,7 +96,9 @@ test('A1 단순 앱 설정 요청', async () => {
     // Legacy phone value (percent 70 maps to 250,000 tokens).
     must(await call('auto-compact-phone-70', { kind: 'set-auto-compact', percent: 70 }), 'auto-compact-phone-70');
     await stored(session, 'stored-auto-compact-phone-70');
-    rejected(await call('auto-compact-300000', { kind: 'set-auto-compact', tokens: 300000 }), 'auto-compact-300000');
+    must(await call('auto-compact-175000', { kind: 'set-auto-compact', tokens: 175000 }), 'auto-compact-175000');
+    await stored(session, 'stored-auto-compact-175000');
+    rejected(await call('auto-compact-49999', { kind: 'set-auto-compact', tokens: 49999 }), 'auto-compact-49999');
     rejected(await call('auto-compact-phone-60', { kind: 'set-auto-compact', percent: 60 }), 'auto-compact-phone-60');
     rejected(await call('auto-compact-string', { kind: 'set-auto-compact', tokens: '150000' }), 'auto-compact-string');
     rejected(await call('auto-compact-missing', { kind: 'set-auto-compact' }), 'auto-compact-missing');

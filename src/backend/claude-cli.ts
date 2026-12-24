@@ -233,7 +233,7 @@ function relaysOf(input: EngineInput): McpRelay[] | undefined {
 }
 
 /** Claude Code subtracts 20k response tokens and 13k headroom from AUTO_COMPACT_WINDOW. Add both back so a 150k threshold triggers at 150k instead of about 117k. */
-const CLAUDE_COMPACT_RESERVE_TOKENS = 33000;
+export const CLAUDE_COMPACT_RESERVE_TOKENS = 33000;
 
 /** Build the specification and run synchronous checks such as channel discovery once. */
 function buildSpec(input: EngineInput, binary: string, env: NodeJS.ProcessEnv): ClaudeLaunchSpec {

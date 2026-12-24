@@ -1,5 +1,6 @@
 import { sameValue } from '../../backend/settings-compare/keys';
 import type { GuestConnection } from '../remote-guest';
+import { GUEST_FEATURE_AUTO_COMPACT_FREE } from '../../remote/shared';
 import type { AiComputerRoute } from '../targets/ai-computer-route';
 import type { ComputerEntry } from '../../shared/window-bridge';
 import type { SettingsApplyChoice, SettingsApplyItem, SettingsApplyResult, SettingsAppAction, SettingsCompareError, SettingsCompareResult, SettingsCompareRow, SettingsPeer, SettingsRequest, SettingsRow, SettingsSnapshot, SettingsValue } from '../../shared/requests/settings-compare';
@@ -42,6 +43,10 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
     peer(resolved.hostId);
     return { hostId: resolved.hostId, name: resolved.name };
   }
+
+  /** Hosts before free entry reject the whole request for a threshold outside their fixed ones, so hold that row back. */
+  const remoteRefuses = (hostId: string, key: string, value: SettingsValue): boolean => key === 'autoCompactTokens' && value !== null
+    && ![150000, 200000, 250000].includes(value as number) && !(deps.connection(hostId)?.state.hostFeatures ?? []).includes(GUEST_FEATURE_AUTO_COMPACT_FREE);
 
   const readRemote = async (to: { hostId: string; name: string }): Promise<SettingsSnapshot> => await deps.route.call(to, 'lair:request', [{ kind: 'settings-read' } satisfies SettingsRequest], false) as SettingsSnapshot;
   const readLocal = async (): Promise<SettingsSnapshot> => await deps.local({ kind: 'settings-read' }) as SettingsSnapshot;
@@ -102,6 +107,7 @@ export function createSettingsCompareCoordinator(deps: Dependencies) {
       for (const { key, toward } of choices) {
         const from = (toward === 'local' ? theirs : mine).get(key);
         if (!from || !(toward === 'local' ? mine : theirs).has(key)) { items.push({ key, status: 'rejected', reason: 'unknown-key' }); continue; }
+        if (toward === 'remote' && remoteRefuses(to.hostId, key, from.value)) { items.push({ key, status: 'rejected', reason: 'invalid-value' }); continue; }
         (toward === 'local' ? toLocal : toRemote).push({ key, value: from.value });
       }
       items.push(...await write('local', to, toLocal), ...await write('remote', to, toRemote));

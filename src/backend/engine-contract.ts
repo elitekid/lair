@@ -4,7 +4,7 @@ import type { InstructionLanguage } from '../shared/engine-text';
 import type { Boundary } from '../shared/delegation-types';
 import type { WorkerCapabilities } from '../shared/worker-capabilities';
 import type { EngineRewind } from '../shared/send-cancel-types';
-import type { Activity, AsyncQuestion, Approval, ApprovalQuestion, Attachment, DelegationToolFailure, ElicitationRequest, ElicitationValue, WorkerMode, ApprovalMode, EngineCapabilities, EngineCredits, EngineId, EngineInfo, EngineModel, EngineResetCredits, FailureCause, FailureKind, FileChangeSummary, LimitWindow, NativeAgent, ResetCreditOutcome, RuleFile, SessionWebPolicy, Usage, WorkerActivityKind, WorkerActivityState } from '../shared/contracts';
+import type { Activity, AsyncQuestion, Approval, ApprovalQuestion, Attachment, DelegationToolFailure, ElicitationRequest, ElicitationValue, WorkerMode, ApprovalMode, EngineCapabilities, EngineCredits, EngineId, EngineInfo, EngineModel, EngineResetCredits, FailureCause, FailureKind, FileChangeSummary, LimitWindow, ModelCompactRange, NativeAgent, ResetCreditOutcome, RuleFile, SessionWebPolicy, Usage, WorkerActivityKind, WorkerActivityState } from '../shared/contracts';
 
 /** Set repeat only for approvals the adapter confirms are shell commands. Otherwise disallow standing approval for this conversation. */
 export interface EngineApproval extends Pick<Approval, 'kind' | 'itemId' | 'command' | 'commandI18n' | 'cwd' | 'reason' | 'details' | 'reasonI18n' | 'detailsI18n' | 'repeat'> {
@@ -162,8 +162,13 @@ export interface EngineInput {
   ephemeral?: true;
   /** Additional environment variables for the engine child process (worktree LAIR_PORT). */
   extraEnv?: Record<string, string>;
-  /** Auto-compaction token threshold. Pass only when enabled and present, to Claude (CLAUDE_CODE_AUTO_COMPACT_WINDOW) or Codex (model_auto_compact_token_limit). */
+  /**
+   * Chosen auto-compaction threshold. Without one, pass nothing so the engine compacts at its own point.
+   * Claude takes CLAUDE_CODE_AUTO_COMPACT_WINDOW, Codex model_auto_compact_token_limit, agy AGY_CLI_AUTO_COMPACT_OVERRIDE and Grok GROK_AUTO_COMPACT_THRESHOLD_PERCENT.
+   */
   autoCompactTokens?: number;
+  /** Highest threshold of this model (EngineModel.compact.max) when known. Grok converts the threshold to a percentage of it. */
+  autoCompactMax?: number;
   signal: AbortSignal;
   onEvent(event: EngineEvent): void;
   /** Engine web search and page open events. Discard unless the runner supplies this collector. */
@@ -558,6 +563,8 @@ export interface CodingEngine extends Pick<EngineInfo, 'loginConfirmed'> {
    * whether ordinary use is blocked. Omit if unknown.
    */
   readLimits?(signal?: AbortSignal, account?: AccountRef): Promise<{ windows: LimitWindow[]; credits?: EngineCredits; resetCredits?: EngineResetCredits; limited?: boolean; models?: EngineModel[] }>;
+  /** Claude only. Read threshold ranges for these models without calling one. Slow, so callers run it in the background. Omit models without an answer. */
+  readCompactRanges?(models: readonly EngineModel[], signal?: AbortSignal, account?: AccountRef): Promise<Map<string, ModelCompactRange>>;
   /**
    * Codex only. Spend one limit reset credit exclusively on a manual confirmation dialog or card action. Never automate.
    * An exception means the outcome is unknown. Do not assume the credit was spent.

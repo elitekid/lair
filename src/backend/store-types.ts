@@ -75,7 +75,7 @@ export interface AppSettings {
   accounts?: EngineAccount[];
   /** Engine login (primary account) display name and removal marker in Lair. Exclude credentials. */
   engineLogins?: Partial<Record<EngineId, EngineLoginSetting>>;
-  /** Auto-compaction token threshold. Defaults to 150,000. Zero disables it. Read legacy autoCompactPercent values 50 and 70 as 150,000. */
+  /** Auto-compaction token threshold. Zero or absence uses the engine default. Read legacy autoCompactPercent values 50 and 70 as 150,000. */
   autoCompactTokens?: AutoCompactTokens | 0;
   /** Disable the dedicated output folder for source conversations. Enabled by default. Store only true. */
   outputFolderOff?: true;

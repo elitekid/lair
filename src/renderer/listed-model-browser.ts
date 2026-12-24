@@ -1,6 +1,6 @@
 import { bindListedModelIndex, type ListedModelIndex } from '../logic/listed-model.js';
 
-export { displayedModel, engineListedModel, listedModel, sameListedModel, withStored } from '../logic/listed-model.js';
+export { displayedModel, engineListedModel, listedModel, modelCompactRange, sameListedModel, withStored } from '../logic/listed-model.js';
 
 function familyOf(id: string): string | undefined {
   return id.startsWith('claude-') ? /^claude-(opus|sonnet|haiku)-\d+(?:-\d+)*$/.exec(id)?.[1] : undefined;

@@ -1,7 +1,9 @@
 import { spawnEngine } from './engine-children';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import type { EngineCredits, EngineModel, EngineResetCredits, LimitWindow } from '../shared/contracts';
+import { join } from 'node:path';
+import { AUTO_COMPACT_MIN_TOKENS, type EngineCredits, type EngineModel, type EngineResetCredits, type LimitWindow, type ModelCompactRange } from '../shared/contracts';
 import { spawnCodexOwned } from './codex-owned-runner';
 import { codexAccountProcessesStopping, CODEX_CLEANUP_UNKNOWN_MESSAGE, codexCleanupResultWire, codexOwnedCloseSuccess, logCodexAccountProcess, trackCodexAccountWork } from './codex-home';
 import type { CodexOwnedCloseResult } from './codex-owned-runner';
@@ -11,6 +13,8 @@ import { EngineFailure } from './engine-contract';
 
 const PROBE_TIMEOUT = 20_000;
 const LIMITS_TIMEOUT = 8_000;
+/** The settings only refine compaction ranges, so a slow answer must not use up the probe's time. */
+const CONFIG_TIMEOUT = 2_000;
 const MAX_LINE = 1024 * 1024;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const MAX_DIAGNOSTIC = 16 * 1024;
@@ -109,6 +113,29 @@ function readLimits(value: unknown): NonNullable<AccountProbe['limits']> {
   const { windows, credits, resetCredits } = codexLimitUpdate(snapshot, result.rateLimitResetCredits);
   return { limited, ...(limited && ends.length ? { resetsAt: new Date(Math.max(...ends) * 1000).toISOString() } : {}), windows,
     ...(credits ? { credits } : {}), ...(resetCredits ? { resetCredits } : {}) };
+}
+
+/**
+ * Compaction ranges by model slug from the catalog Codex caches in its home, because model/list omits context windows.
+ * Codex caps model_auto_compact_token_limit at 90% of the window and compacts there by default (codex-rs/protocol/src/openai_models.rs, auto_compact_token_limit).
+ * A context window or limit in the user's Codex settings applies here too.
+ */
+async function catalogRanges(home: string, config: RecordValue | undefined): Promise<Map<string, ModelCompactRange>> {
+  const ranges = new Map<string, ModelCompactRange>();
+  const count = (value: unknown): number | undefined => typeof value === 'number' && value > 0 ? value : undefined;
+  let catalog: RecordValue | undefined;
+  try { catalog = object(JSON.parse(await readFile(join(home, 'models_cache.json'), 'utf8'))); } catch { return ranges; }
+  for (const entry of Array.isArray(catalog?.models) ? catalog.models : []) {
+    const item = object(entry);
+    const largest = count(item?.max_context_window);
+    const configured = count(config?.model_context_window);
+    const window = configured ? Math.min(configured, largest ?? configured) : count(item?.context_window) ?? largest;
+    if (typeof item?.slug !== 'string' || !window) continue;
+    const max = Math.floor(window * 0.9);
+    const limit = count(config?.model_auto_compact_token_limit) ?? count(item.auto_compact_token_limit) ?? max;
+    if (max > AUTO_COMPACT_MIN_TOKENS) ranges.set(item.slug, { min: AUTO_COMPACT_MIN_TOKENS, max, default: Math.min(limit, max) });
+  }
+  return ranges;
 }
 
 /**
@@ -368,10 +395,15 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
       } finally { if (limitTimer) clearTimeout(limitTimer); }
       let models: EngineModel[] | undefined;
       let modelTimer: ReturnType<typeof setTimeout> | undefined;
+      let configTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const listed = object(await Promise.race([request('model/list', {}),
           new Promise((_, failed) => { modelTimer = setTimeout(() => failed(new Error('모델 목록 확인 시간 초과')), LIMITS_TIMEOUT); })]));
         const data = Array.isArray(listed?.data) ? listed.data : [];
+        const read = await Promise.race([request('config/read', {}).catch(() => ({})),
+          new Promise(resolve => { configTimer = setTimeout(resolve, CONFIG_TIMEOUT); })]);
+        // On timeout leave the ranges out so the saved ones, which include the user's settings, are kept.
+        const ranges = read ? await catalogRanges(env.CODEX_HOME?.trim() || join(homedir(), '.codex'), object(object(read)?.config)) : new Map<string, ModelCompactRange>();
         models = data.map(object).filter((item): item is RecordValue => Boolean(item) && item!.hidden !== true)
           .map(item => {
             const id = typeof item.model === 'string' ? item.model : typeof item.id === 'string' ? item.id : '';
@@ -396,10 +428,10 @@ export function probeCodexAccount(binary: string, env: NodeJS.ProcessEnv, signal
               return [{ id: speedId, label: speedLabel, ...(description ? { description } : {}) }];
             }).slice(0, 12);
             return { id, label, ...(note ? { note } : {}), ...(efforts.length ? { efforts } : {}), ...(efforts.length && defaultEffort ? { defaultEffort } : {}),
-              ...(speeds.length ? { speeds } : {}) };
+              ...(speeds.length ? { speeds } : {}), ...(ranges.has(id) ? { compact: ranges.get(id)! } : {}) };
           })
           .filter(model => model.id && model.id.length <= 120).slice(0, 40);
-      } catch { models = undefined; } finally { if (modelTimer) clearTimeout(modelTimer); }
+      } catch { models = undefined; } finally { if (modelTimer) clearTimeout(modelTimer); if (configTimer) clearTimeout(configTimer); }
       let credentialsStore: AccountProbe['credentialsStore'];
       let managedStore: AccountProbe['managedStore'];
       let chatgptLoginAllowed: boolean | undefined;

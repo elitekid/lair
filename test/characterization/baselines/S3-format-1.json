@@ -28,7 +28,7 @@
         ],
         "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
-        "effectiveAutoCompactTokens": 150000
+        "effectiveAutoCompactTokens": null
       },
       "sessions": [
         {
@@ -47,7 +47,7 @@
           "lockedReasonI18n": {
             "key": "wireWork.lock.noWorkspace"
           },
-          "effectiveAutoCompactTokens": 150000
+          "effectiveAutoCompactTokens": null
         }
       ],
       "projects": [
@@ -183,7 +183,7 @@
         ],
         "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
-        "effectiveAutoCompactTokens": 150000
+        "effectiveAutoCompactTokens": null
       },
       "sessions": [
         {
@@ -202,7 +202,7 @@
           "lockedReasonI18n": {
             "key": "wireWork.lock.noWorkspace"
           },
-          "effectiveAutoCompactTokens": 150000
+          "effectiveAutoCompactTokens": null
         }
       ],
       "projects": [

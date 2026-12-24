@@ -1,4 +1,4 @@
-import { ENGINE_IDS, type EngineId, type EngineInfo, type Session, type SettingsProposalItem } from '../shared/contracts';
+import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, ENGINE_IDS, type EngineId, type EngineInfo, type Session, type SettingsProposalItem } from '../shared/contracts';
 import { isEngineOn, visibleEngineIds } from '../logic/engines';
 import type { EngineEnabled } from '../shared/engine-release-data';
 import { topicDone } from '../logic/settings-topics';
@@ -61,6 +61,7 @@ export function settingValueAllowed(id: SettingId, value: unknown, models: reado
     const slash = choice.indexOf('/');
     return !speed || (speedListed?.(choice.slice(0, slash) as EngineId, choice.slice(slash + 1), speed) ?? false);
   }
+  if (id === 'auto-compact' && typeof value === 'string' && /^\d+$/.test(value)) return Number(value) >= AUTO_COMPACT_MIN_TOKENS && Number(value) <= AUTO_COMPACT_MAX_TOKENS;
   return typeof value === 'string' && (def.dynamic ? models : def.values ?? []).includes(value);
 }
 export function sameSetting(read: ReturnType<typeof readSetting>, value: SettingValue | undefined, key?: string): boolean {
@@ -118,7 +119,8 @@ export function catalogText(context: SettingContext, models: readonly string[], 
   return SETTING_IDS.filter(id => fromSession || SETTINGS[id].scope === 'global').map(id => {
     const def = SETTINGS[id], read = readSetting(id, context);
     const caution = CAUTION_IDS.has(id);
-    let speedNote = '';
+    let valueNote = '';
+    if (id === 'auto-compact') valueNote = `; or any whole number of tokens from ${AUTO_COMPACT_MIN_TOKENS} to ${AUTO_COMPACT_MAX_TOKENS}, off=the engine compacts at its own point`;
     if (id === 'new-chat-model') {
       const speeds: Record<string, readonly string[]> = {};
       for (const choice of new Set(models.map(value => value.split(NEW_CHAT_EFFORT_SEP)[0]))) {
@@ -126,9 +128,9 @@ export function catalogText(context: SettingContext, models: readonly string[], 
         const ids = speedIds?.(choice.slice(0, slash) as EngineId, choice.slice(slash + 1)) ?? [];
         if (ids.length) speeds[choice] = ids;
       }
-      speedNote = `; speed=append "${NEW_CHAT_EFFORT_SEP}<speedId>" as a third field ("engine/model${NEW_CHAT_EFFORT_SEP}${NEW_CHAT_EFFORT_SEP}<speedId>" without effort), empty third field resets to the default speed, omit it to keep the current speed; speeds=${JSON.stringify(speeds)}`;
+      valueNote = `; speed=append "${NEW_CHAT_EFFORT_SEP}<speedId>" as a third field ("engine/model${NEW_CHAT_EFFORT_SEP}${NEW_CHAT_EFFORT_SEP}<speedId>" without effort), empty third field resets to the default speed, omit it to keep the current speed; speeds=${JSON.stringify(speeds)}`;
     }
-    return `${id}: scope=${def.scope}; apply=${def.apply}; allowed=${JSON.stringify(def.type === 'bool' ? ['true', 'false'] : def.dynamic ? models : def.values ?? [])}${speedNote}; current=${JSON.stringify(typeof read.value === 'boolean' ? String(read.value) : read.value ?? null)}; cautionPossible=${caution}`;
+    return `${id}: scope=${def.scope}; apply=${def.apply}; allowed=${JSON.stringify(def.type === 'bool' ? ['true', 'false'] : def.dynamic ? models : def.values ?? [])}${valueNote}; current=${JSON.stringify(typeof read.value === 'boolean' ? String(read.value) : read.value ?? null)}; cautionPossible=${caution}`;
   }).join('\n');
 }
 /** Check both the answer indicator and actual persistence. */

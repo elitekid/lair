@@ -1,7 +1,7 @@
 // Validate 22 settings requests. Schemas check shape via fits and readers build results.
 import * as v from 'valibot';
 import { SCHEDULE_MODEL_TIERS } from '../../shared/schedules';
-import { AUTO_COMPACT_LEGACY, AUTO_COMPACT_TOKENS, ENGINE_IDS, type AppRequest, type AutoCompactTokens, type EngineId, type RecoveryStep } from '../../shared/contracts';
+import { AUTO_COMPACT_LEGACY, ENGINE_IDS, type AppRequest, type AutoCompactTokens, type EngineId, type RecoveryStep } from '../../shared/contracts';
 import { RECOVERY_ORDER_MAX } from '../../shared/recovery-types';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
 import { ANSWER_DETAILS, type AnswerDetail } from '../../shared/requests/answer-detail';
@@ -13,6 +13,7 @@ import { ROLE_POLICY_MAX_BYTES } from '../../shared/role-policy';
 import { SUB_SESSION_LIMITS } from '../../shared/sub-session-types';
 import { validAccountId } from '../accounts';
 import { autoCompactFromPhone } from '../context-cap';
+import { autoCompactTokensSchema } from './auto-compact';
 import { normalizeLocalProviderSettings } from '../local-providers';
 import { readRolePolicy } from '../store';
 import { RELEASE_VERSION_PATTERN } from '../release-notes-state';
@@ -81,7 +82,7 @@ const setRequestBudgetSchema = v.object({
     reviews: budgetUnitSchema('reviews'), checks: budgetUnitSchema('checks') })),
 });
 const releaseNotesSeenSchema = v.object({ version: v.pipe(v.string(), v.regex(RELEASE_VERSION_PATTERN)) });
-const setAutoCompactSchema =v.object({ tokens: v.nullable(v.picklist(AUTO_COMPACT_TOKENS)) });
+const setAutoCompactSchema = v.object({ tokens: v.nullable(autoCompactTokensSchema) });
 const setAutoCompactPhoneSchema = v.object({ percent: v.nullable(v.picklist(AUTO_COMPACT_LEGACY.map(([percent]) => percent))) });
 const scheduleDefaultSchema = v.strictObject({
   engine: v.optional(engineSchema),

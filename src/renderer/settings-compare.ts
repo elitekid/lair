@@ -47,7 +47,7 @@ const engineName = (id: string): string => ENGINE_LABELS[id as EngineId] ?? id;
 function valueText(key: string, value: SettingsValue | undefined): string {
   if (value === undefined) return t('settingsCompare.value.none');
   if (typeof value === 'boolean') return t(value ? 'settingsCompare.value.on' : 'settingsCompare.value.off');
-  if (value === null) return t(key === 'autoCompactTokens' ? 'settingsCompare.value.off' : key === 'requestBudget' ? 'settingsCompare.value.unlimited' : 'settingsCompare.value.unset');
+  if (value === null) return t(key === 'autoCompactTokens' ? 'settingsCompare.value.engineDefault' : key === 'requestBudget' ? 'settingsCompare.value.unlimited' : 'settingsCompare.value.unset');
   if (typeof value === 'number') return key === 'autoCompactTokens' ? t('settingsCompare.value.tokens', { n: value.toLocaleString() }) : t('settingsCompare.value.count', { n: value });
   if (typeof value === 'string') return key === 'newChat.engine' ? engineName(value) : lookup(`settingsCompare.enum.${key}.${value}`) ?? value;
   if (key === 'requestBudget') return t('settingsCompare.value.budget', { time: Number(value.timeMinutes), delegations: Number(value.delegations), commands: Number(value.commands), reviews: Number(value.reviews), checks: Number(value.checks) });

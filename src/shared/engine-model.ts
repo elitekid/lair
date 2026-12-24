@@ -1,4 +1,5 @@
 // Engine model entries and local provider types re-exported by contracts.ts.
+import type { ModelCompactRange } from './context-limits';
 import type { WireText } from './i18n/wire';
 
 /** Default engine login display name and removal flag in Lair. Leave authentication and user HOME untouched. */
@@ -27,6 +28,8 @@ export interface EngineModel { id: string; label: string; note?: string;
   defaultEffort?: string;
   /** Speed tiers in engine account order. If absent, hide the speed row and omit it from requests. */
   speeds?: EngineSpeed[];
+  /** Auto-compaction thresholds this model accepts. Absent when the engine does not report its context window. */
+  compact?: ModelCompactRange;
   /** Local model provider and context populated by the runtime from provider checks. */
   local?: { providerId: string; kind?: LocalProviderKind; context?: number; warn?: LocalModelWarn } }
 

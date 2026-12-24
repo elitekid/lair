@@ -140,7 +140,7 @@ const ko = defineKo({
   // Settings
   'diag.settings.newChat': '- 새 대화 기본: {value}',
   'diag.settings.autoCompact': '- 자동 context 줄이기: {value}',
-  'diag.settings.autoCompactOff': '끔',
+  'diag.settings.autoCompactOff': '엔진 기본',
   'diag.settings.autoCompactTokens': '{value} 토큰',
   'diag.settings.delegation': '- 위임: {value}',
   'diag.settings.claudeMcp': '- 내 Claude Code MCP도 쓰기: {value}',
@@ -286,7 +286,7 @@ const en = defineEn(ko, {
 
   'diag.settings.newChat': '- New chat default: {value}',
   'diag.settings.autoCompact': '- Automatic context trimming: {value}',
-  'diag.settings.autoCompactOff': 'Off',
+  'diag.settings.autoCompactOff': 'Engine default',
   'diag.settings.autoCompactTokens': '{value} tokens',
   'diag.settings.delegation': '- Delegation: {value}',
   'diag.settings.claudeMcp': '- Also use my Claude Code MCP: {value}',

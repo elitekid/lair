@@ -1,6 +1,7 @@
 // Shared UI helpers follow original Lair relative time, elapsed time and sidebar date grouping rules. Use the current UI language.
 import { uiLanguage, uiLocale } from '../shared/i18n/core.js';
 import { t } from '../shared/i18n/common.js';
+import { t as fpText } from '../shared/i18n/file-preview.js';
 
 const messageJumps = new WeakMap<Element, number>();
 
@@ -152,4 +153,11 @@ export function timeElement(iso: string | undefined, extraTitle = ''): HTMLTimeE
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || path;
+}
+
+/** Abbreviate token counts from 10,000 upward in Korean ten-thousands or English thousands (19K). */
+export function tokenLabel(value: number): string {
+  if (value < 10_000) return value.toLocaleString(uiLocale());
+  if (uiLanguage() !== 'ko') return new Intl.NumberFormat(uiLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+  return fpText('filePreview.tokenMan', { n: (Math.round(value / 1000) / 10).toLocaleString(uiLocale()) });
 }

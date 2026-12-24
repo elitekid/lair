@@ -80,7 +80,8 @@ export interface SettingDef {
 
 export const ANSWER_LANGUAGE_VALUES = ['screen', 'written', 'ko', 'en', 'ja', 'zh'] as const;
 export const APPROVAL_VALUES = ['ask', 'workspace', 'full'] as const;
-export const AUTO_COMPACT_VALUES = ['off', '150000', '200000', '250000'] as const;
+/** Suggested thresholds. off is the engine default. The auto-compact item also accepts any whole number within AUTO_COMPACT_MIN_TOKENS and AUTO_COMPACT_MAX_TOKENS. */
+export const AUTO_COMPACT_VALUES = ['off', '150000', '200000', '300000'] as const;
 export const ON_LIMIT_VALUES = ['stop', 'wait', 'fallback'] as const;
 /** Delegation preset none clears this scope (no global policy or inheritance for projects and sessions). custom is display-only and cannot be proposed. */
 export const PRESET_VALUES = ['none', 'save', 'balanced', 'best', 'lair-dev'] as const;

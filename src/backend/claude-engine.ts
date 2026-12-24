@@ -6,9 +6,9 @@ import { spawnEngine, startEngine } from './engine-children';
 import { choiceAttempt, LOCATE_RUN_BUDGET_MS, locateClaude, locateForRun, retryInterpreter } from './engine-locate';
 import { withEngineFolders } from './engine-path';
 import { EngineFailure, WorkerTimeoutError, type AccountRef, type CodingEngine } from './engine-contract';
-import type { EngineInfo, EngineModel, EngineState, LimitWindow } from '../shared/contracts';
+import type { EngineInfo, EngineModel, EngineState, LimitWindow, ModelCompactRange } from '../shared/contracts';
 import { claudeProviderEnv } from './provider-accounts';
-import { notSentError as runStopped, prepareClaudeLaunch, runClaudeCli } from './claude-cli';
+import { CLAUDE_COMPACT_RESERVE_TOKENS, notSentError as runStopped, prepareClaudeLaunch, runClaudeCli } from './claude-cli';
 import { channelSettings } from './claude-channels';
 import { compactClaude } from './claude-compact';
 import { summarizeClaude } from './claude-summary';
@@ -116,7 +116,7 @@ function older(version: number[], minimum: readonly number[]): boolean {
 
 /** Stream one child's stdout by line and await exit. Terminate only that child on timeout or cancellation. */
 async function runChild(binary: string, args: string[], signal: AbortSignal | undefined,
-  onLine: (line: string, end: () => void) => void, write?: (stdin: NodeJS.WritableStream) => void, env: NodeJS.ProcessEnv = claudeEnvironment()): Promise<string> {
+  onLine: (line: string, end: () => void) => void, write?: (stdin: NodeJS.WritableStream) => void, env: NodeJS.ProcessEnv = claudeEnvironment(), timeout = INSPECT_TIMEOUT): Promise<string> {
   if (signal?.aborted) throw interrupted();
   const child = await startEngine('claude', () => spawnEngine('claude', binary, args, { cwd: tmpdir(), env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }), signal, interrupted);
   return new Promise((resolvePromise, rejectPromise) => {
@@ -129,7 +129,7 @@ async function runChild(binary: string, args: string[], signal: AbortSignal | un
       if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGTERM'); } catch { /* Check on close. */ } }
       setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* Ignore termination errors. */ } } }, 2000).unref();
     };
-    const deadline = setTimeout(() => kill(new WireError(wire('wireEngine.claude.timeout'), 'Claude Code가 제한 시간 안에 응답하지 않았어.')), INSPECT_TIMEOUT);
+    const deadline = setTimeout(() => kill(new WireError(wire('wireEngine.claude.timeout'), 'Claude Code가 제한 시간 안에 응답하지 않았어.')), timeout);
     const onAbort = () => kill(interrupted());
     signal?.addEventListener('abort', onAbort, { once: true });
     const end = () => { try { child.stdin.end(); } catch { /* Ignore input close errors. */ } };
@@ -395,6 +395,66 @@ async function readClaudeLimits(signal?: AbortSignal, account?: AccountRef): Pro
   throw new WireError(wire(text === undefined ? 'wireEngine.claude.usageNoReply' : 'wireEngine.claude.usageFormat'), text === undefined ? 'Claude Code가 사용량 조회에 답하지 않았어' : '사용량 글의 형식을 알 수 없어');
 }
 
+/** Each model takes one to two seconds. */
+const RANGES_TIMEOUT = 90_000;
+/** Claude Code raises CLAUDE_CODE_AUTO_COMPACT_WINDOW to at least this (measured with 2.1.357). */
+const CLAUDE_MIN_COMPACT_WINDOW = 100_000;
+
+/**
+ * Ask one control session for the context window of each model (get_context_usage after set_model) without calling a model.
+ * Leave out user settings, tools and inherited compaction overrides, which would change the reported window.
+ */
+async function readClaudeCompactRanges(models: readonly EngineModel[], signal?: AbortSignal, account?: AccountRef): Promise<Map<string, ModelCompactRange>> {
+  const ranges = new Map<string, ModelCompactRange>();
+  // Aliases of one model share an answer.
+  const groups = new Map<string, string[]>();
+  for (const { id, resolvedModel } of models) {
+    const run = resolvedModel ?? claudeRunModel(id, account);
+    groups.set(run, [...(groups.get(run) ?? []), id]);
+  }
+  const queue = [...groups];
+  if (!queue.length) return ranges;
+  const env = claudeEnvironment(account);
+  for (const key of Object.keys(env)) if (/^(CLAUDE_CODE_AUTO_COMPACT_WINDOW|CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)$/i.test(key)) delete env[key];
+  let input: NodeJS.WritableStream | undefined;
+  const send = (id: string, request: RecordValue) => { input?.write(`${JSON.stringify({ type: 'control_request', request_id: id, request })}\n`); };
+  let at = -1;
+  const next = (end: () => void) => {
+    at += 1;
+    if (at < queue.length) send(`set-${at}`, { subtype: 'set_model', model: queue[at][0] });
+    else end();
+  };
+  try {
+    await runChild(await findClaudeBinary(), ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio',
+      '--strict-mcp-config', '--setting-sources', '', '--tools', '', '--system-prompt', 'x', '--disable-slash-commands', '--no-session-persistence'], signal, (line, end) => {
+      let message: RecordValue | undefined;
+      try { message = object(JSON.parse(line)); } catch { return; }
+      const response = message?.type === 'control_response' ? object(message.response) : undefined;
+      if (!response) return;
+      const failed = response.subtype === 'error';
+      if (response.request_id === 'init') { if (failed) end(); else next(end); return; }
+      // The model change applies only once answered, so ask for usage afterwards.
+      if (response.request_id === `set-${at}`) { if (failed) next(end); else send(`usage-${at}`, { subtype: 'get_context_usage' }); return; }
+      if (response.request_id !== `usage-${at}`) return;
+      const usage = object(response.response);
+      const { rawMaxTokens, autoCompactThreshold, autoWindowAhead } = usage ?? {};
+      if (typeof rawMaxTokens === 'number' && rawMaxTokens >= CLAUDE_MIN_COMPACT_WINDOW) {
+        const point = typeof autoWindowAhead === 'number' && autoWindowAhead > CLAUDE_COMPACT_RESERVE_TOKENS ? autoWindowAhead - CLAUDE_COMPACT_RESERVE_TOKENS
+          : typeof autoCompactThreshold === 'number' && autoCompactThreshold > 0 ? autoCompactThreshold : undefined;
+        const range = { min: CLAUDE_MIN_COMPACT_WINDOW - CLAUDE_COMPACT_RESERVE_TOKENS, max: rawMaxTokens - CLAUDE_COMPACT_RESERVE_TOKENS, ...(point ? { default: point } : {}) };
+        for (const id of queue[at][1]) ranges.set(id, range);
+        // The CLI learns autoWindowAhead shortly after it starts, so ask once more at the end about models answered without it.
+        if (autoWindowAhead === undefined && at < groups.size) queue.push(queue[at]);
+      }
+      next(end);
+    }, stdin => { input = stdin; send('init', { subtype: 'initialize' }); }, env, RANGES_TIMEOUT);
+  } catch (error) {
+    // Keep the answers received before a timeout.
+    if (signal?.aborted || !ranges.size) throw error;
+  }
+  return ranges;
+}
+
 export function createClaudeEngine(): CodingEngine {
   return {
     id: 'claude',
@@ -411,6 +471,7 @@ export function createClaudeEngine(): CodingEngine {
     appRules: 'system',
     inspect: inspectClaude,
     readLimits: readClaudeLimits,
+    readCompactRanges: readClaudeCompactRanges,
     async run(input) {
       // Background commands die with the per-request process and cannot be tracked by the app.
       // Keep commands in the foreground for activity tracking and cancellation.

@@ -1148,7 +1148,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
       projectId: '이 프로젝트의 새 대화로 만든다.',
       isolation: '첫 실행 요청을 보낼 때 projectPath 의 저장소에서 새 작업트리를 만든다.',
       parentSessionId: '부모 대화 번호.',
-      autoCompactTokens: '이 대화의 자동 압축 기준: 150000·200000·250000 은 그 기준, null 은 이 대화에서 끔, 생략하면 부모 대화·프로젝트·전역을 따른다.',
+      autoCompactTokens: '이 대화의 자동 압축 기준: 50000~2000000 사이 정수는 그 토큰 수, null 은 엔진 기본, 생략하면 프로젝트·전역을 따른다(부모 대화 값은 물려받지 않음).',
     },
   },
   'request.create-session-folder': {

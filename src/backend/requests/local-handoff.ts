@@ -53,7 +53,7 @@ export interface LocalHandoffDeps {
   session(id: string): Session | undefined;
   account(id: string): EngineAccount | undefined;
   textLanguageOf(session: Session): InstructionLanguage;
-  /** Resolve the token threshold in conversation, parent, project and global order. Return undefined when disabled. */
+  /** Resolve the token threshold in conversation, project and global order. Return undefined for the engine default. */
   autoCompact(session: Session): number | undefined;
 }
 

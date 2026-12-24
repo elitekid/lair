@@ -1,4 +1,5 @@
 import type { EngineId } from '../shared/contracts';
+import type { ModelCompactRange } from '../shared/context-limits';
 import { STORED_MODEL_FALLBACKS, type EngineModel } from '../shared/engine-model';
 
 export type ListedModelIndex = (models: readonly EngineModel[], engine: string, id: string,
@@ -85,4 +86,11 @@ export function withStored(models: EngineModel[], current: string | undefined, e
     unique?.push(item);
   }
   return present ? unique ?? models : [...models, entry];
+}
+
+/** Threshold range of a model in the engine's list, or undefined if unknown. A 1M variant matched to its base entry has a different window. */
+export function modelCompactRange(engine: EngineId, models: readonly EngineModel[] | undefined, model: string): ModelCompactRange | undefined {
+  const listed = engineListedModel(engine, models, model);
+  if (engine === 'claude' && /\[1m\]$/i.test(model) && listed && !/\[1m\]$/i.test(listed.resolvedModel ?? listed.id)) return undefined;
+  return listed?.compact;
 }

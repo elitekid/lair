@@ -1,9 +1,10 @@
 // Validate 11 conversation creation and settings requests. Schemas check shape via fits and readers build results.
 import * as v from 'valibot';
-import { AUTO_COMPACT_TOKENS, type AppRequest, type EngineId, type SessionWebPolicy } from '../../shared/contracts';
+import { type AppRequest, type EngineId, type SessionWebPolicy } from '../../shared/contracts';
 import { WireError, wire, type WireText } from '../../shared/i18n/wire';
 import { parseSites } from '../../shared/web-sources';
 import { assertEngineOn } from '../engine-switch';
+import { autoCompactTokensSchema } from './auto-compact';
 import { CONTROL_CHARS, defaultOrAccountSchema, effortSchema, engineSchema, fits, idSchema, modelSchema, optionalAccountSchema, optionalEffortSchema, parentUnavailable, pathTextSchema, rejectInput, sessionSchema, validEffort, type InputReaders } from './common';
 
 type SessionsInputKind = 'create-session' | 'set-session-model' | 'set-session-sources' | 'set-session-web' | 'set-session-memory'
@@ -40,7 +41,7 @@ const createSessionSchema = v.object({
   temporary: v.optional(v.literal(true)),
   place: v.optional(v.picklist(['chat-folder', 'here'])),
   memoryOff: v.optional(v.boolean()),
-  autoCompactTokens: v.optional(v.nullable(v.picklist(AUTO_COMPACT_TOKENS))),
+  autoCompactTokens: v.optional(v.nullable(autoCompactTokensSchema)),
   effort: optionalEffortSchema,
   effortStrict: v.optional(v.literal(true)),
   speed: v.optional(v.nullable(speedSchema)),

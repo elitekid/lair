@@ -41,8 +41,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -97,8 +97,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -145,8 +145,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -229,8 +229,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": false
         }
       }
@@ -286,8 +286,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -520,10 +520,67 @@
       ]
     },
     {
-      "step": "auto-compact-300000",
+      "step": "auto-compact-175000",
       "request": {
         "kind": "set-auto-compact",
-        "tokens": 300000
+        "tokens": 175000
+      },
+      "response": {
+        "value": {
+          "notifications": {
+            "os": false
+          },
+          "approvalConsented": false,
+          "newChatDefault": {
+            "engine": "codex",
+            "model": "gpt-6-astra",
+            "models": {
+              "codex": "gpt-6-astra",
+              "claude": "default",
+              "agy": "default",
+              "grok": "default",
+              "opencode": "default",
+              "kiro": "default",
+              "qwen": "default",
+              "gemini": "gemini-2.5-flash",
+              "copilot": "default",
+              "cursor": "auto"
+            },
+            "saved": false,
+            "accounts": {},
+            "approval": "full"
+          },
+          "answerLanguage": {
+            "setting": "screen",
+            "screen": {
+              "code": "en",
+              "name": "English"
+            },
+            "current": {
+              "code": "en",
+              "name": "English"
+            }
+          },
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
+          "appActionsEnabled": true
+        }
+      }
+    },
+    {
+      "step": "stored-auto-compact-175000",
+      "stored": [
+        {
+          "osNotifications": false,
+          "autoCompactTokens": 175000
+        }
+      ]
+    },
+    {
+      "step": "auto-compact-49999",
+      "request": {
+        "kind": "set-auto-compact",
+        "tokens": 49999
       },
       "response": {
         "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
@@ -630,8 +687,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -641,7 +698,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "answerLanguage": "en",
           "quickSetup": {
             "answered": [
@@ -693,8 +750,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -704,7 +761,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "quickSetup": {
             "answered": [
               "answer-language"
@@ -801,8 +858,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -812,7 +869,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -872,8 +929,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -939,8 +996,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1021,8 +1078,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1032,7 +1089,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -1152,8 +1209,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1163,7 +1220,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -1223,8 +1280,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1273,8 +1330,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1284,7 +1341,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -1350,8 +1407,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1361,7 +1418,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -1425,8 +1482,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1500,8 +1557,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1511,7 +1568,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "newChat": {
             "engine": "codex",
             "models": {
@@ -1575,8 +1632,8 @@
               "name": "한국어"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1637,8 +1694,8 @@
               "name": "한국어"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -1648,7 +1705,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "answerLanguage": "ko",
           "newChat": {
             "engine": "codex",
@@ -1721,8 +1778,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -1786,8 +1843,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -1850,8 +1907,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -1899,8 +1956,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -1968,8 +2025,8 @@
               "name": "English"
             }
           },
-          "autoCompactTokens": 150000,
-          "autoCompact": 50,
+          "autoCompactTokens": null,
+          "autoCompact": null,
           "appActionsEnabled": true
         }
       }
@@ -2032,8 +2089,8 @@
               "name": "한국어"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -2079,8 +2136,8 @@
               "name": "한국어"
             }
           },
-          "autoCompactTokens": 250000,
-          "autoCompact": 70,
+          "autoCompactTokens": 175000,
+          "autoCompact": 50,
           "appActionsEnabled": true
         }
       }
@@ -2090,7 +2147,7 @@
       "stored": [
         {
           "osNotifications": false,
-          "autoCompactTokens": 250000,
+          "autoCompactTokens": 175000,
           "answerLanguage": "ko",
           "newChat": {
             "engine": "codex",

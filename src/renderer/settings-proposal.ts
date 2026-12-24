@@ -27,6 +27,7 @@ function valueLabel(id: SettingId, value: SettingValue | undefined): string {
   }
   const group = id === 'answer-language' ? 'answer' : id === 'answer-detail' ? 'detail' : id === 'empty-pane-open' ? 'emptyPane' : id === 'approval' ? 'approval'
     : id === 'auto-compact' ? 'compact' : id === 'recovery-on-limit' ? 'limit' : id.endsWith('delegation-preset') ? 'preset' : '';
+  if (id === 'auto-compact' && /^\d{4,}$/.test(value)) return t('settingsAi.value.compact.tokens', { n: Number(value).toLocaleString() });
   return t.plain(`settingsAi.value.${group}.${value}`) ?? value;
 }
 

@@ -2,6 +2,7 @@
 import type { WireText } from '../shared/i18n/wire';
 import type { ApprovalMode, AttentionItem, Session, SessionSummary } from '../shared/contracts';
 import { canSummarizeConversation } from './requests/conversation-summary';
+import type { AppliedAutoCompact } from './context-cap';
 import { hasOpenQuestion, progressParentTurn } from './sub-sessions';
 import { turnCount, unreadFacts } from './turn-facts';
 
@@ -19,8 +20,8 @@ export interface SummaryParts {
   parentLive: boolean;
   /** this.subSessionDeps.isRunning(session.id) indicates an active turn for openQuestion */
   running: boolean;
-  /** Effective compaction threshold after parent, project and global inheritance (null disables). Display inherited parent values in children. */
-  effectiveAutoCompact: number | null;
+  /** Compaction threshold after project and global inheritance, fitted to the current model. */
+  autoCompact: AppliedAutoCompact;
 }
 
 // Map order breaks ties. Fall back to standard stable sorting for additions, deletions, reordering or multiple changed rows.
@@ -115,7 +116,7 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
     session.projectId, session.tagId, session.noFolder, session.projectPath, session.engine, session.model, session.createdAt, session.updatedAt,
     status, parts.approval, parts.locked.lockedReason, session.chatFolder?.made, session.chatFolder?.path, session.worktreeId, parts.sourceRoot,
     unread, outcome?.at, outcome?.kind, attention.length, asking, session.parent?.sessionId, session.parent?.role, parts.parentLive, parentTurnId, parentTurnId && last?.id, session.autoCompactTokens,
-    parts.effectiveAutoCompact, openQuestion, session.approvalOverride, turnCount(session),
+    parts.autoCompact.tokens, parts.autoCompact.over?.tokens, parts.autoCompact.over?.max, openQuestion, session.approvalOverride, turnCount(session),
     queued, held, compacting, summarizing, workingSince, delegating,
     delegatingCommands, session.importedFrom?.source, session.terminal?.state, session.terminal?.started, session.terminal?.doneAt,
   ] : null;
@@ -142,7 +143,8 @@ export function sessionSummary(session: Session, attention: AttentionItem[], can
     ...(session.parent && parts.parentLive ? { parentId: session.parent.sessionId, ...(session.parent.role === 'screen' ? { parentRole: 'screen' as const } : {}) } : {}),
     ...(parentTurnId ? { parentTurnId, childTurnId: last?.id } : {}),
     ...(session.autoCompactTokens !== undefined ? { autoCompactTokens: session.autoCompactTokens } : {}),
-    effectiveAutoCompactTokens: parts.effectiveAutoCompact as SessionSummary['effectiveAutoCompactTokens'],
+    effectiveAutoCompactTokens: parts.autoCompact.tokens,
+    ...(parts.autoCompact.over ? { autoCompactOver: parts.autoCompact.over } : {}),
     ...(openQuestion ? { openQuestion: true as const } : {}),
     ...(session.scheduled ? { scheduled: { scheduleId: session.scheduled.scheduleId, name: session.scheduled.name, ...(canDeleteWithSchedule(session) ? { onlyScheduled: true as const } : {}) } } : {}),
     ...(session.approvalOverride ? { approvalOverride: session.approvalOverride } : {}),

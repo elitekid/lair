@@ -89,6 +89,15 @@ export function modelKey(engine: EngineId, accountId?: string): string {
   return accountId ? `${engine}:${accountId}` : engine;
 }
 
+/** Carry saved compaction ranges over to a list reported without them by the same engine version. A name that fell back to the ID is still the same model. */
+function withRanges(models: EngineModel[], saved: { models: EngineModel[]; version?: string } | undefined, version: string | undefined): EngineModel[] {
+  if (!saved || !version || saved.version !== version || models.every(model => model.compact)) return models;
+  return models.map(model => {
+    const compact = model.compact ? undefined : saved.models.find(item => item.id === model.id && (item.label === model.label || model.label === model.id) && item.resolvedModel === model.resolvedModel)?.compact;
+    return compact ? { ...model, compact } : model;
+  });
+}
+
 function readSavedModels(value: unknown): EngineModel[] | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { models } = value as Record<string, unknown>;
@@ -101,8 +110,8 @@ function readSavedModels(value: unknown): EngineModel[] | undefined {
 }
 
 export function createEngineModelCache(store: EngineModelStore) {
-  // Only stored rows need version and timestamp. Keep just the list for comparison and restoration.
-  const saved = new Map<string, { models: EngineModel[]; fingerprint?: string }>();
+  // Only stored rows need the timestamp.
+  const saved = new Map<string, { models: EngineModel[]; version?: string; fingerprint?: string }>();
   /** Keys using saved lists in current status. Remove when a reported list takes effect. */
   const showingSaved = new Set<string>();
   let loaded = false;
@@ -115,12 +124,12 @@ export function createEngineModelCache(store: EngineModelStore) {
     // Serialize once as in the DB to avoid enumerating the previous list again on the next check.
     const fingerprint = JSON.stringify(models);
     if (before && processes().sameModels(before.fingerprint ??= JSON.stringify(before.models),
-      fingerprint, before.models.length, models.length)) return;
+      fingerprint, before.models.length, models.length) && before.version === version) return;
     const checkedAt = new Date().toISOString();
     const row: SavedModels = version ? { models, version, checkedAt } : { models, checkedAt };
     try {
       store.saveEngineModels(key, row);
-      saved.set(key, { models, fingerprint });
+      saved.set(key, { models, version, fingerprint });
     } catch (error) { console.error(`[lair-engine] 모델 목록을 저장하지 못했어(${key}). ${error instanceof Error ? error.message : String(error)}`); }
   }
 
@@ -154,7 +163,8 @@ export function createEngineModelCache(store: EngineModelStore) {
           }
         }
         const models = readSavedModels(value);
-        if (models) saved.set(key, { models });
+        const version = (value as Partial<SavedModels>)?.version;
+        if (models) saved.set(key, { models, ...(typeof version === 'string' ? { version } : {}) });
       });
     },
     /** Prefill at startup and reuse when checks fail. */
@@ -166,10 +176,10 @@ export function createEngineModelCache(store: EngineModelStore) {
      * Call synchronously just before applying. Filter deleted accounts and late results first to avoid reviving rows.
      */
     applied(key: string, info: EngineInfo): EngineInfo {
-      const models = info.models;
-      if (!models?.length) return restoreMissing(key, info);
+      if (!info.models?.length) return restoreMissing(key, info);
+      const models = withRanges(info.models, saved.get(key), info.version);
       remember(key, models, info.version);
-      return info;
+      return models === info.models ? info : { ...info, models };
     },
     remember,
     /** Delete the saved row on account removal, locating it by account ID even without the engine. */

@@ -152,7 +152,7 @@ import { moveSession, type SessionMoveDeps } from './session-moves';
 import { claudeSkillOverrides, codexSkillsOffArgs, setSkillsOff } from './skills-off';
 import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_TEXT, ENDING_WIRE, sessionRunOf, type SessionRunBlock } from './session-run';
 import { askWithFreshNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk, settleRestartNotices } from './restart-blockers';
-import { compactedAlready, contextReading, restartAfterCompaction, restartAtCap, startGuardedRestart, type CapRestartDeps } from './context-cap';
+import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
 import { cancelAskForSteer, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, withoutSentContext, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
@@ -596,19 +596,18 @@ export class SessionService {
     delegationApprovalPending: id => [...this.delegationApprovals.values()].some(entry => entry.sessionId === id && (entry.pending !== undefined || entry.waiting > 0)), childRunning: id => childrenOf(id, this.subSessionDeps).some(child => this.subSessionDeps.isRunning(child.id)),
     mainApplying: id => this.mainApplies.applying.has(id), start: (session, spec) => this.startTurn(session, spec), log: text => logLine('backend', text),
   };
-  /** Dependencies for restarting at the context cap (src/backend/context-cap.ts). */
-  private readonly capRestartDeps: CapRestartDeps = {
-    blocked: session => Boolean(this.maintenance || this.closing || this.storage.error || this.active.has(session.id) || this.preparing.has(session.id) || this.budget.sessionHalted(session)),
-    slotOf: turn => this.turnSlot(turn), isUserTurn: turn => this.isUserTurn(turn), restarting: () => this.restarting, isActive: id => this.active.has(id), live: id => this.sessions.get(id),
-    begin: session => void this.beginRestart(session, { requestId: randomUUID(), auto: true }), drain: session => this.drain(session),
+  /** Dependencies for reserving the slot of a fresh start (src/backend/context-cap.ts). */
+  private readonly guardedRestartDeps: GuardedRestartDeps = {
+    restarting: () => this.restarting, isActive: id => this.active.has(id), live: id => this.sessions.get(id), drain: session => this.drain(session),
   };
   /** Attach, detach, and list child sessions (src/backend/requests/session-parent.ts). */
   private readonly recoverySettingsRequests = createRecoverySettingsRequests({
     settings: () => this.settings, saveSettings: next => this.store.saveSettings(next), replaceSettings: next => this.replaceSettings(next),
     clearPlanning: () => this.planning.clear(), sessions: () => this.sessions.values(), dropRecovery: session => this.dropRecovery(session, 'cancelled'),
     changed: () => this.changed(), snapshot: () => this.snapshot() });
-  private readonly autoCompactRequests = createAutoCompactRequests({ settings: () => this.settings, projects: () => this.projects, session: id => this.sessions.get(id), isTemporary: id => this.store.isTemporary(id), commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, saveHead: next => this.saveHead(next), changed: id => this.changed(id), snapshot: id => this.snapshot(id) });
-  private readonly sessionParent = createSessionParentRequests({ sub: this.subSessionDeps, account: id => this.accountById(id), autoCompact: session => this.autoCompactRequests.resolve(session) ?? undefined, release: id => this.childIndex.release(id), wake: () => wakeFolderWaiters(this.folderWakeDeps),
+  private readonly autoCompactRequests = createAutoCompactRequests({ settings: () => this.settings, projects: () => this.projects, session: id => this.sessions.get(id), isTemporary: id => this.store.isTemporary(id),
+    models: (engine, account) => account && !this.accountById(account) ? undefined : this.targetInfo(engine, this.accountById(account)).models, commitProject: next => { this.store.saveProject(next); this.projects.set(next.id, next); }, saveHead: next => this.saveHead(next), changed: id => this.changed(id), snapshot: id => this.snapshot(id) });
+  private readonly sessionParent = createSessionParentRequests({ sub: this.subSessionDeps, account: id => this.accountById(id), autoCompact: session => this.autoCompactRequests.resolve(session).tokens ?? undefined, release: id => this.childIndex.release(id), wake: () => wakeFolderWaiters(this.folderWakeDeps),
     changed: () => this.changed(), snapshot: id => this.snapshot(id), folderExists: id => this.folders.has(id),
     busy: id => this.sendPreparing.has(id) || this.planning.has(id) || [...this.directInFlight.keys()].some(key => key.startsWith(`${id}:`)) });
   /** Multi-send attachments linked into the target store by request ID. Present only during send and checked first by selectedAttachments. */
@@ -1279,6 +1278,7 @@ export class SessionService {
       engineInfo: id => this.engineInfo[id],
       settings: () => ({ engineEnabled: this.settings.engineEnabled, engineAutoUpdate: this.settings.engineAutoUpdate }),
       setEngineInfo: (id, info) => { this.setEngineInfo(id, info); this.delegationPolicy.applyFirstLoginDefaults(id, info.state === 'ready', firstRunOpen(this.firstRun), () => this.engineViews()); },
+      checkApplied: id => this.accountStatus.compactRanges(id),
       closing: () => this.closing,
       changed: () => this.changed(),
       dataDir: store.directory,
@@ -3527,7 +3527,7 @@ export class SessionService {
       sourceRoot: session.worktreeId ? this.worktrees.get(session.worktreeId)?.sourceRoot : undefined,
       parentLive: session.parent !== undefined && this.sessions.has(session.parent.sessionId),
       running: this.subSessionDeps.isRunning(session.id),
-      effectiveAutoCompact: this.autoCompactRequests.resolve(session),
+      autoCompact: this.autoCompactRequests.resolve(session),
     }, reuse);
   }
 
@@ -6189,8 +6189,6 @@ export class SessionService {
   /** Remaining afterRun steps cover compaction and queue release or hold. waiting indicates scheduled continuation, so only hold without compaction. */
   private afterRunRest(session: Session, turn: Turn, waiting: boolean): void {
     if (!waiting && !session.temporary && this.maybeAutoCompact(this.sessions.get(session.id) ?? session, turn)) return;
-    // If compaction did not start and context reached 250,000, open a fresh engine conversation with a summary handoff before the next request.
-    if (!waiting && !session.temporary && restartAtCap(this.sessions.get(session.id) ?? session, turn, this.capRestartDeps)) return;
     // Continue unfinished Codex task cards automatically. Skip queue handling on launch. Silently drop failed attempts and process the queue below (auto-continue.ts).
     if (!waiting && startAutoContinue(this.autoContinueDeps, this.sessions.get(session.id) ?? session, turn, () => this.afterRunQueue(this.sessions.get(session.id) ?? session, turn, waiting))) return;
     this.afterRunQueue(session, turn, waiting);
@@ -7665,16 +7663,16 @@ export class SessionService {
    */
   private maybeAutoCompact(session: Session, turn: Turn): boolean {
     if (this.maintenance) return false;
-    const limit = this.autoCompactRequests.resolve(session);
     const engineId = turn.execution?.engine;
     const context = turn.context;
-    if (!limit || !engineId || !context || turn.status !== 'completed' || this.closing || this.storage.error || this.restarting.has(session.id) || this.budget.sessionHalted(session)) return false;
-    if (context.tokens < limit) return false;
+    if (!engineId || !context || turn.status !== 'completed' || this.closing || this.storage.error || this.restarting.has(session.id) || this.budget.sessionHalted(session)) return false;
     // Compact only when the next request will use the same engine and account conversation.
     // For per-request targets evaluate that request's slot and model independently of session defaults.
     const scoped = turn.execution?.requestScoped ? turn.execution : undefined;
     const target = scoped ? this.recoveryTargetOf(scoped.engine, scoped.account?.id) : this.targetOf(session);
     const model = scoped?.model ?? session.model;
+    const limit = this.autoCompactRequests.resolve(session, { engine: engineId, account: target?.account?.id, model }).tokens;
+    if (!limit || context.tokens < limit) return false;
     const slot = this.turnSlot(turn);
     if (!target || threadSlot(target.engine, target.account?.id) !== slot || this.active.has(session.id) || this.preparing.has(session.id)
       || this.lockReasonOf(session)?.text) return false;
@@ -7738,7 +7736,7 @@ export class SessionService {
     // Compaction released the slot. Run pending applies first. drain skips applying sessions and settleMainApplies drains after completion.
     this.mainApplies.settleAll();
     if (record.status === 'interrupted') { const stopped = stoppedHold(); this.holdQueue(session, stopped.text, false, undefined, stopped.i18n); }
-    else if (!restartAfterCompaction(this.sessions.get(session.id) ?? session, record, this.capRestartDeps)) this.drain(session, session.turns.some(t => t.id === record.afterTurnId && this.budget.segmentEnded(t))); // Restart before queue processing if context remains at the cap after auto-compaction.
+    else this.drain(session, session.turns.some(t => t.id === record.afterTurnId && this.budget.segmentEnded(t)));
     this.budget.afterCompaction(this.autoContinueDeps, this.sessions.get(session.id) ?? session, record.afterTurnId); // Evaluate interrupted turn continuation and close the budget held by compaction if no work remains.
     checkReport(session.id, this.subSessionDeps);
   }
@@ -8126,7 +8124,7 @@ export class SessionService {
     if (ask.next && blockers.notices.length) this.restartNoticeIds.set(ask.id, [...new Set([...known, ...blockers.notices.map(item => item.id)])]);
     // Hold the slot synchronously from evaluation through launch. drain, compaction, and manual restart return when they see this flag.
     // Send next instructions immediately after summary reuse. For active summaries runSummary processes the queue on completion.
-    return startGuardedRestart(this.capRestartDeps, session, () => void this.beginRestart(session, { requestId: randomUUID(), ask: startAsk, auto: true, documents: startAsk.documents }), error => {
+    return startGuardedRestart(this.guardedRestartDeps, session, () => void this.beginRestart(session, { requestId: randomUUID(), ask: startAsk, auto: true, documents: startAsk.documents }), error => {
       this.setAskState(session, current.id, 'skipped', message(error));
       this.recordFailedRestart(session, current, ask, message(error));
     });
@@ -9243,7 +9241,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
   sessionBrief(sessionId: string, recent: number): SessionBrief | null {
     return buildSessionBrief(this.sessions.get(sessionId), recent, { lockedReason: session => this.lockReasonOf(session)?.text, relocatable: session => this.relocatable(session), running: id => this.active.has(id),
       usage: directUsageOf, handoff: session => this.active.has(session.id) || this.preparing.has(session.id) || this.lockReasonOf(session)?.text ? 'not-now' : this.handoffPlan(session),
-      context: session => contextReading(session, item => this.turnSlot(item), item => this.isUserTurn(item), this.autoCompactRequests.resolve(session)), accountName: account => this.accountById(account)?.name });
+      context: session => contextReading(session, item => this.turnSlot(item), item => this.isUserTurn(item), this.autoCompactRequests.resolve(session).tokens), accountName: account => this.accountById(account)?.name });
   }
 
   /** Narrow dependencies for session-relocation.ts. Read mutable values on each call. */
@@ -9273,7 +9271,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       engineFor: id => this.engines[id], keepalive: this.keepalive,
       appActionsOn: () => this.appActionsOn(),
       claudeUserMcp: () => this.settings.claudeUserMcp === true,
-      autoCompactTokens: session => this.autoCompactRequests.resolve(session) ?? undefined,
+      autoCompact: (session, run) => this.autoCompactRequests.resolve(session, run),
       codexUserMcp: () => this.settings.codexUserMcp !== false,
       appRulesInfo: (session, engine, run, memoryOff) => this.appRulesInfo(session, engine, run, memoryOff),
       appToolsFor: (session, turn) => this.appToolsFor(session, turn),

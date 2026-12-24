@@ -91,6 +91,8 @@ export interface EngineRequestDeps {
   settings(): Readonly<Pick<AppSettings, 'engineEnabled' | 'engineAutoUpdate'>>;
   /** Replace the entire service engineInfo[id] entry. */
   setEngineInfo(id: EngineId, info: EngineInfo): void;
+  /** Called after a check result of the default login is applied. */
+  checkApplied(id: EngineId): void;
   closing(): boolean;
   changed(): void;
   dataDir: string;
@@ -240,6 +242,7 @@ export function createEngineRequests(input: EngineRequestDeps) {
         const info: EngineInfo = models.applied(id, requests.withBinaryPath(id, deps.loginRemoved(id) ? installOnly : found));
         const install = engineInstallJob(id) || updates.has(id) ? deps.engineInfo(id).install : undefined;
         deps.setEngineInfo(id, install ? { ...info, install } : info);
+        deps.checkApplied(id);
       };
       const engine = deps.engine(id);
       const inspect = () => engine.inspect(controller.signal);

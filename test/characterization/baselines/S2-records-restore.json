@@ -39,7 +39,7 @@
       "customTitle": true,
       "turns": [],
       "policyProjectId": "<id-3>",
-      "effectiveAutoCompactTokens": 150000
+      "effectiveAutoCompactTokens": null
     },
     "sessions": [
       {
@@ -53,7 +53,7 @@
         "updatedAt": "<t>",
         "status": "idle",
         "approval": "full",
-        "effectiveAutoCompactTokens": 150000
+        "effectiveAutoCompactTokens": null
       }
     ],
     "folders": [],

@@ -15,7 +15,7 @@ import type { APP_SETTING_CHANNELS } from './requests/app-setting-actions';
 // and the delegate tool's child chat creation flow without additional IPC.
 // role-policy-read reads scoped delegation policies without a card. Pass its revision as expectedRevision to set-role-policy.
 // new-chat-default-read reads new chat defaults without a card.
-// auto-compact-read reads global, project and chat thresholds without a card. set-auto-compact-override changes one project or chat layer. Its mode-dependent card shows the layer and old/new values (inherit, off or a number).
+// auto-compact-read reads global, project and chat thresholds without a card. set-auto-compact-override changes one project or chat layer. Its mode-dependent card shows the layer and old/new values (inherit, engine default or a number).
 // set-default-account changes an engine's default account for new chats subject to approval mode. set-new-chat-default always shows a card when account is present.
 // app.remote-enable (lair:remote-enable) follows approval mode. AI_APP_REMOTE_ONLY_IF in request-gate.ts blocks remote callers. Use remote-pairing-code, remote-device-full and remote-screen-on for pairing, elevation and screen sharing.
 // local-model-scan lists running local model servers and model names without a card.

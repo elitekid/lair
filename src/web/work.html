@@ -590,14 +590,19 @@
           <section class="cv-section" aria-labelledby="cv-h-long">
             <div class="cv-section-head"><h3 id="cv-h-long" data-i18n="shell.cv.sectionLong"></h3><span class="cv-scope" data-i18n="shell.cv.scopeAll"></span></div>
             <div class="sp-card cv-card">
-            <div id="row-auto-compact" class="sp-row">
+            <div id="row-auto-compact" class="sp-row sp-stack">
               <div class="sp-label"><span class="cv-name"><span data-i18n="shell.rowAutoCompact.spLabel"></span></span><span class="cv-desc" data-cv-desc="shell.rowAutoCompact.spDesc"></span></div>
               <div id="auto-compact" class="sp-seg ux-seg cv-seg3" role="group" data-i18n-aria-label="shell.rowAutoCompact.srOnly">
                 <button type="button" class="se-opt" data-auto-compact="" aria-pressed="false" data-i18n="shell.autoCompact.option"></button>
                 <button type="button" class="se-opt" data-auto-compact="150000" aria-pressed="false" data-i18n="shell.autoCompact.option2"></button>
                 <button type="button" class="se-opt" data-auto-compact="200000" aria-pressed="false" data-i18n="shell.autoCompact.option4"></button>
-                <button type="button" class="se-opt" data-auto-compact="250000" aria-pressed="false" data-i18n="shell.autoCompact.option3"></button>
+                <button type="button" class="se-opt" data-auto-compact="250000" aria-pressed="false" data-i18n="shell.autoCompact.option3" hidden></button>
+                <button type="button" class="se-opt" data-auto-compact="300000" aria-pressed="false" data-i18n="shell.autoCompact.option5"></button>
               </div>
+              <label id="auto-compact-custom-field" class="budget-field" for="auto-compact-custom"><span data-i18n="shell.autoCompact.custom.label"></span><input id="auto-compact-custom" class="lair-input lair-compact-input" type="number" inputmode="numeric" step="1" data-i18n-placeholder="shell.autoCompact.custom.placeholder" /><span id="auto-compact-custom-range" class="budget-field-range"></span></label>
+              <p id="auto-compact-error" class="sp-note lair-folder-problem" role="alert" hidden></p>
+              <p class="sp-desc" data-i18n="shell.autoCompact.hint"></p>
+              <details id="auto-compact-ranges" class="cv-more"><summary data-i18n="shell.autoCompact.ranges"></summary><div id="auto-compact-range-list"></div></details>
             </div>
             </div>
           </section>

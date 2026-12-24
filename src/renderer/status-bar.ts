@@ -2,7 +2,7 @@
 // Show current conversation context at right. All cells are buttons. Chips and running tasks open upward popovers.
 // Read existing snapshots, check-limits requests and remote access notifications without backend or contract changes.
 import { uiLanguage } from '../shared/i18n/core.js';
-import { CONTEXT_CAP_TOKENS, ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineInfo, type LimitWindow, type SessionSummary } from '../shared/contracts.js';
+import { ENGINE_IDS, ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineInfo, type LimitWindow, type SessionSummary } from '../shared/contracts.js';
 import { engineIdOf } from './engine-label.js';
 import { isEngineOn, managedDefaultAccount } from '../logic/engines.js';
 import { webOpenUrl, type RemoteHostAction, type RemoteStatus } from '../remote/shared.js';
@@ -18,7 +18,8 @@ import { confirmDialog, toast } from './modals.js';
 import { accountProbe, resetCreditBusy, resetCreditOffered, resetCreditsLabel, useResetCredit } from './reset-credit.js';
 import { openSettings } from './settings-view.js';
 import { tokenLabel } from './panels.js';
-import { effectiveAutoCompact } from './auto-compact-settings.js';
+import type { AutoCompactOver } from '../shared/requests/auto-compact.js';
+import { autoCompactOverOf, compactOverText, effectiveAutoCompact, exactTokens, sessionCompactRange } from './auto-compact-settings.js';
 import { app, focusedPane, onStateAccepted, paneSession, refreshAllAndWait, revealSession } from './state.js';
 import { createBusyGroup, SLOW_CHECK_DELAY } from './busy.js';
 import { t as engineText } from '../shared/i18n/engines.js';
@@ -328,9 +329,13 @@ function computeRunningRows(): RunningRow[] {
 /** Use only context data reported by completed turns in the focused conversation. Never estimate. */
 interface ContextView {
   tokens: number; max: number; limit: number | null;
-  /** At or above the compaction threshold, false when disabled. */
+  /** The engine's own compaction point when known. */
+  engineDefault: number | undefined;
+  /** Chosen threshold the current model does not accept. */
+  over: AutoCompactOver | undefined;
+  /** At or above the chosen threshold, false for the engine default. */
   warn: boolean;
-  /** At or above the limit. */
+  /** Close to what the model accepts. */
   danger: boolean;
   title: string;
   sessionId: string;
@@ -365,24 +370,27 @@ function contextView(live: boolean): ContextView | null {
     return item.afterTurnId === turn.id || turns.findIndex(entry => entry.id === item.afterTurnId) > at;
   });
   if (reduced) return null;
-  // Prefer conversation effectiveAutoCompactTokens. Null disables locally without fallback. Only missing values use global settings, mapping older host ratios via table.
+  // Prefer conversation effectiveAutoCompactTokens. Null is the engine default without fallback. Only missing values use global settings, mapping older host ratios via table.
   const limit = effectiveAutoCompact(session);
   const warn = limit !== null && tokens >= limit;
-  const danger = tokens >= CONTEXT_CAP_TOKENS;
+  // The model's highest usable threshold marks the danger zone. Without one below the window use the last tenth of the window.
+  const range = sessionCompactRange(session), over = autoCompactOverOf(session);
+  const danger = tokens >= (range && range.max < max ? range.max : max * 0.9);
   const engine = engineIdOf(session.engine);
   const head = panesText('panes.context.head', { used: tokenLabel(tokens), max: tokenLabel(max) });
   const tail = limit === null
-    ? (engine === 'claude' ? panesText('panes.context.autoOffClaude') : panesText('panes.context.autoOff'))
+    ? (over?.max ? panesText('panes.context.autoTooHigh', { limit: exactTokens(over.tokens), max: exactTokens(over.max) })
+      : over ? panesText('panes.context.autoUnsent', { limit: exactTokens(over.tokens) }) : panesText('panes.context.autoDefault'))
     : (warn ? panesText('panes.context.autoOver', { limit: tokenLabel(limit) }) : panesText('panes.context.autoOn', { limit: tokenLabel(limit) }));
   const title = `${head} · ${tail}${live ? '' : ` · ${panesText('panes.context.stale')}`}`;
   const summary = app.snapshot?.sessions.find(item => item.id === session.id);
   const running = Boolean(summary && (summary.status === 'running' || summary.status === 'stopping' || summary.status === 'waiting-approval' || summary.compacting || summary.summarizing));
   const canCompact = !session.temporary && Boolean(infoOf(engine)?.capabilities?.compaction);
-  const next = danger ? panesText('panes.context.nextCap')
-    : limit === null ? panesText('panes.context.nextOff')
+  const next = danger ? panesText(canCompact ? 'panes.context.nextLimit' : 'panes.context.nextLimitNoCompact')
+    : limit === null ? panesText('panes.context.nextDefault')
     : warn ? panesText(canCompact ? 'panes.context.nextOver' : 'panes.context.nextOverNoCompact')
     : panesText('panes.context.nextOk');
-  return { tokens, max, limit, warn, danger, title, sessionId: session.id, running, canCompact, next, stale: !live };
+  return { tokens, max, limit, engineDefault: range?.default, over, warn, danger, title, sessionId: session.id, running, canCompact, next, stale: !live };
 }
 
 let remote: RemoteStatus | null = null;
@@ -743,10 +751,10 @@ function contextPopHtml(live: boolean): string {
   const view = contextView(live);
   const title = `<p class="status-pop-title">${escapeHtml(panesText('panes.context.popTitle'))}</p>`;
   if (!view) return `${title}<p class="lair-model-note">${escapeHtml(panesText('panes.context.popCant'))}</p>`;
-  const row = (key: 'panes.context.popUsed' | 'panes.context.popLimit' | 'panes.context.popCap' | 'panes.context.popWindow', value: string, tone = '') => `<p class="lair-model-note${tone}">${escapeHtml(panesText(key, { value }))}</p>`;
+  const row = (key: 'panes.context.popUsed' | 'panes.context.popLimit' | 'panes.context.popLimitDefaultAt' | 'panes.context.popWindow', value: string, tone = '') => `<p class="lair-model-note${tone}">${escapeHtml(panesText(key, { value }))}</p>`;
   const rows = row('panes.context.popUsed', tokenLabel(view.tokens), view.danger ? ' is-danger' : view.warn ? ' is-warn' : '')
-    + (view.limit === null ? `<p class="lair-model-note">${escapeHtml(panesText('panes.context.popLimitOff'))}</p>` : row('panes.context.popLimit', tokenLabel(view.limit)))
-    + row('panes.context.popCap', tokenLabel(CONTEXT_CAP_TOKENS))
+    + (view.limit !== null ? row('panes.context.popLimit', tokenLabel(view.limit)) : view.engineDefault ? row('panes.context.popLimitDefaultAt', tokenLabel(view.engineDefault)) : `<p class="lair-model-note">${escapeHtml(panesText('panes.context.popLimitDefault'))}</p>`)
+    + (view.over ? `<p class="lair-model-note">${escapeHtml(compactOverText(view.over))}</p>` : '')
     + row('panes.context.popWindow', tokenLabel(view.max));
   // Disable controls during contextBusy requests or active conversations.
   const off = view.running || !live || contextBusy ? ' disabled' : '';

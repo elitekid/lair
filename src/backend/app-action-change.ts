@@ -97,9 +97,8 @@ export function appActionChange(deps: AppActionChangeDeps, name: string, args: R
 
 function changeParts(deps: AppActionChangeDeps, name: string, args: Record<string, unknown>, language: EngineLanguage): { from: Parts; to: Parts; narrows?: boolean; denied?: 'no-consent'; pin?: Record<string, unknown>; details?: string } | undefined {
   const onOff = (value: boolean): Parts => [value ? wire('wireWork.appActionChange.on') : wire('wireWork.appActionChange.off')];
-  // Label null as off and format 150k, 200k and 250k separately. Show other numbers literally if they ever pass validation.
-  const compactKeys = { 150000: 'wireWork.appActionChange.compactTokens150', 200000: 'wireWork.appActionChange.compactTokens200', 250000: 'wireWork.appActionChange.compactTokens250' } as const;
-  const compactText = (tokens: number | null): Parts => tokens === null ? onOff(false) : tokens in compactKeys ? [wire(compactKeys[tokens as keyof typeof compactKeys])] : [String(tokens)];
+  // null is the engine default.
+  const compactText = (tokens: number | null): Parts => [tokens === null ? wire('wireWork.appActionChange.compactDefault') : wire('wireWork.appActionChange.compactTokens', { value: tokens.toLocaleString('en-US') })];
   const inheritText: Parts = [wire('wireWork.appActionChange.compactInherit')];
   const settings = deps.settings();
   // Match BudgetLimits order across the five card fields. Time is in minutes.
@@ -159,7 +158,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
     case 'request.set-claude-user-mcp': return typeof args.enabled === 'boolean' ? { from: onOff(settings.claudeUserMcp === true), to: onOff(args.enabled) } : undefined;
     case 'request.set-app-actions': return typeof args.enabled === 'boolean' ? { from: onOff(deps.appActionsOn()), to: onOff(args.enabled) } : undefined;
     case 'request.set-auto-compact': return args.tokens === null || typeof args.tokens === 'number' ? { from: compactText(effectiveAutoCompact(settings.autoCompactTokens)), to: compactText(args.tokens) } : undefined;
-    // Show the single project or conversation override and its stored values before and after (inherit, off or numeric).
+    // Show the single project or conversation override and its stored values before and after (inherit, engine default or numeric).
     case 'request.set-auto-compact-override': {
       const project = typeof args.projectId === 'string' ? deps.projects().get(args.projectId) : undefined;
       const target = typeof args.sessionId === 'string' ? deps.session(args.sessionId) : undefined;

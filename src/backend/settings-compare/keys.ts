@@ -2,7 +2,7 @@
 // Each key defines how to read a stored value, validate and normalize input or return undefined, and write to a draft.
 // Match setter and inputs/settings.ts validation. Exclude account IDs, paths, secrets and device-specific values.
 // Copy nested objects before writing because the settings draft is a shallow copy.
-import { AUTO_COMPACT_TOKENS, ENGINE_IDS, type AutoCompactTokens, type EngineId, type RecoverySettings } from '../../shared/contracts';
+import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, ENGINE_IDS, type AutoCompactTokens, type EngineId, type RecoverySettings } from '../../shared/contracts';
 import { ANSWER_LANGUAGE_SETTINGS, type AnswerLanguageSetting } from '../../shared/engine-text';
 import { ANSWER_DETAILS } from '../../shared/requests/answer-detail';
 import { EMPTY_PANE_OPENS } from '../../shared/requests/view-options';
@@ -97,7 +97,7 @@ export const SETTING_KEYS: Readonly<Record<string, SettingKeySpec>> = {
   },
   autoCompactTokens: {
     group: 'run', read: s => effectiveAutoCompact(s.autoCompactTokens),
-    parse: value => (value === null ? null : typeof value === 'number' && (AUTO_COMPACT_TOKENS as readonly number[]).includes(value) ? value : undefined),
+    parse: value => (value === null ? null : typeof value === 'number' && Number.isInteger(value) && value >= AUTO_COMPACT_MIN_TOKENS && value <= AUTO_COMPACT_MAX_TOKENS ? value : undefined),
     write: (d, v) => { d.autoCompactTokens = (v as AutoCompactTokens | null) ?? 0; },
   },
   outputFolderOff: { group: 'run', read: s => s.outputFolderOff === true, parse: bool, write: (d, v) => { if (v) d.outputFolderOff = true; else delete d.outputFolderOff; } },

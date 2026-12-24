@@ -10,6 +10,7 @@ import type { AccountRef, AppTool, ApprovalDecision, CodingEngine, ElicitationDe
 import type { EngineKeepalive, KeptScope } from './engine-keepalive';
 import { appInstructionsInfo, appRulesPending } from './app-rules-delivery';
 import { sheetAttachments } from './clip-sheets';
+import type { AppliedAutoCompact } from './context-cap';
 import { canReadMoreOn } from './delivery-queue';
 import type { ImageFit } from './engine-image-fit';
 import { engineRequestText, type EngineInputDeps } from './engine-input';
@@ -40,8 +41,8 @@ export interface EngineRunDeps {
   appActionsOn(): boolean;
   claudeUserMcp(): boolean;
   codexUserMcp(): boolean;
-  /** Auto-compaction token threshold for this session (undefined when disabled). Resolve once during preparation in session, parent, project, global order. */
-  autoCompactTokens(session: Session): number | undefined;
+  /** Auto-compaction threshold of this session for the model that runs. Resolve once during preparation in session, project, global order. */
+  autoCompact(session: Session, run: { engine: EngineId; account?: string; model: string }): AppliedAutoCompact;
   /** run: session ID to resume, which determines core or full instructions. memoryOff: version for runs omitting shared memory (lightweight local runs). */
   appRulesInfo(session: Session, engine: EngineId, run: { threadId: string | undefined }, memoryOff?: boolean): ReturnType<typeof appInstructionsInfo>;
   appToolsFor(session: Session, turn: Turn): AppTool[] | undefined;
@@ -179,7 +180,7 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
   const resumeThreadId = session.temporary ? undefined : session.engineThreads?.[deps.turnSlot(turn)]?.threadId;
   const text = launchOnly ? undefined : await engineRequestText(deps.engineInput, { session, turn, language, appTools, reattached, resumeThreadId });
   const prompt = text?.prompt ?? '', context = text?.context, appToolsContext = text?.appToolsContext;
-  const compactTokens = deps.autoCompactTokens(session); // Resolve precedence once.
+  const compact = deps.autoCompact(session, { engine, account: turn.execution!.account?.id, model: turn.execution!.model }); // Resolve precedence once.
   return { requestId: turn.id, attemptId: turn.attemptId!, instructionLanguage: language, textLanguage: deps.textLanguageOf(session), appActions: deps.appActionsOn(), appGuides, commonMemory: !session.temporary && !session.memoryOff && !localLightRun(provider),
     projectPath: turn.execution!.projectPath, ...(runFoldersOf(turn.execution) ? { folders: runFoldersOf(turn.execution)! } : {}), model: turn.execution!.model,
     approval: session.settingsAssistant ? 'ask' : turn.execution!.approval ?? 'ask', approvalNow: () => session.settingsAssistant ? 'ask' : turn.execution?.approval ?? 'ask', ...(turn.execution!.effort ? { effort: turn.execution!.effort } : {}),
@@ -192,7 +193,7 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
     ...(session.temporary ? { ephemeral: true as const } : threadInput(session.engineThreads?.[deps.turnSlot(turn)])),
     appRulesPending: appRulesPending(deps.engineFor(engine).appRules, session.engineThreads?.[deps.turnSlot(turn)], session.turns, deps.appRulesInfo(session, engine, guideRun, localLightRun(provider)).version),
     ...(Object.keys(deps.worktreeEnvFor(turn.execution!.projectPath)).length ? { extraEnv: deps.worktreeEnvFor(turn.execution!.projectPath) } : {}),
-    ...(compactTokens ? { autoCompactTokens: localCompactTokens(compactTokens, deps.refOf(turn.execution!.account?.id, turn.id)?.provider) } : {}),
+    ...(compact.tokens ? { autoCompactTokens: localCompactTokens(compact.tokens, deps.refOf(turn.execution!.account?.id, turn.id)?.provider), ...(compact.max ? { autoCompactMax: compact.max } : {}) } : {}),
     account: deps.refOf(turn.execution!.account?.id, turn.id),
     // Claude's quiet-turn notice uses this turn's effective response language.
     ...(turn.answerLanguage ? { answerLanguage: { code: turn.answerLanguage.code, name: turn.answerLanguage.name } } : {}),

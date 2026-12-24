@@ -1,13 +1,15 @@
 // Validate scoped auto-compaction reads and overrides. Schemas check shape via fits and readers build results. settings.ts handles global set-auto-compact.
 import * as v from 'valibot';
-import { AUTO_COMPACT_TOKENS, type AutoCompactTokens } from '../../shared/contracts';
+import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, type AutoCompactTokens } from '../../shared/contracts';
 import { fits, idSchema, type InputReaders } from './common';
 
+/** Whole token count within the range every engine can store. Model limits apply when the threshold is used. */
+export const autoCompactTokensSchema = v.pipe(v.number(), v.integer(), v.minValue(AUTO_COMPACT_MIN_TOKENS), v.maxValue(AUTO_COMPACT_MAX_TOKENS));
 const readSchema = v.object({ scope: v.picklist(['global', 'project', 'session']), projectId: v.optional(idSchema), sessionId: v.optional(idSchema) });
 const overrideSchema = v.object({
   projectId: v.optional(idSchema),
   sessionId: v.optional(idSchema),
-  tokens: v.union([v.null(), v.picklist(AUTO_COMPACT_TOKENS), v.strictObject({ inherit: v.literal(true) })]),
+  tokens: v.union([v.null(), autoCompactTokensSchema, v.strictObject({ inherit: v.literal(true) })]),
 });
 
 export const AUTO_COMPACT_INPUTS = {

@@ -77,7 +77,7 @@
         ],
         "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
-        "effectiveAutoCompactTokens": 150000
+        "effectiveAutoCompactTokens": null
       },
       "sessions": [
         {
@@ -97,7 +97,7 @@
           "lockedReasonI18n": {
             "key": "wireWork.lock.noWorkspace"
           },
-          "effectiveAutoCompactTokens": 150000
+          "effectiveAutoCompactTokens": null
         }
       ],
       "projects": [
@@ -231,17 +231,17 @@
         {
           "id": 1,
           "record": {
-            "localProviders": null,
             "osNotifications": true,
-            "folderRootHistory": [
-              "<root>/home/LairWork"
-            ],
             "tags": [
               {
                 "id": "<id-3>",
                 "color": "moss",
                 "name": "조사"
               }
+            ],
+            "localProviders": null,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
             ]
           }
         }
@@ -328,7 +328,7 @@
         ],
         "seenAt": "<t>",
         "rolePolicyRevision": "190a7e83433fbc613036a0a20bd568d2",
-        "effectiveAutoCompactTokens": 150000
+        "effectiveAutoCompactTokens": null
       },
       "sessions": [
         {
@@ -348,7 +348,7 @@
           "lockedReasonI18n": {
             "key": "wireWork.lock.noWorkspace"
           },
-          "effectiveAutoCompactTokens": 150000
+          "effectiveAutoCompactTokens": null
         }
       ],
       "projects": [
@@ -482,17 +482,17 @@
         {
           "id": 1,
           "record": {
-            "localProviders": null,
             "osNotifications": true,
-            "folderRootHistory": [
-              "<root>/home/LairWork"
-            ],
             "tags": [
               {
                 "id": "<id-3>",
                 "color": "moss",
                 "name": "조사"
               }
+            ],
+            "localProviders": null,
+            "folderRootHistory": [
+              "<root>/home/LairWork"
             ]
           }
         }

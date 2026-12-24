@@ -1,9 +1,10 @@
 // Read auto-compaction thresholds by layer and write project or conversation overrides. app-settings.ts handles global set-auto-compact.
-// Access service state through deps only. effectiveAutoCompact in context-cap.ts defines precedence.
+// Access service state through deps only. effectiveAutoCompact and appliedAutoCompact in context-cap.ts define precedence and model limits.
 import { WireError, wire } from '../../shared/i18n/wire';
-import type { AppRequest, AutoCompactTokens, Project, Session, Snapshot } from '../../shared/contracts';
+import type { AppRequest, AutoCompactTokens, EngineId, EngineModel, Project, Session, Snapshot } from '../../shared/contracts';
 import type { AutoCompactReadResult } from '../../shared/requests/auto-compact';
-import { effectiveAutoCompact } from '../context-cap';
+import { modelCompactRange } from '../../logic/listed-model';
+import { appliedAutoCompact, effectiveAutoCompact, type AppliedAutoCompact } from '../context-cap';
 import type { AppSettings } from '../store';
 import { TEMPORARY_UNAVAILABLE } from './common';
 import type { AppRequestHandlers } from './types';
@@ -19,6 +20,8 @@ export interface AutoCompactDeps {
   session(id: string): Session | undefined;
   /** Check store.isTemporary. */
   isTemporary(id: string): boolean;
+  /** Models listed for an engine login or additional account. */
+  models(engine: EngineId, account: string | undefined): readonly EngineModel[] | undefined;
   /** Call store.saveProject before projects.set. */
   commitProject(next: Project): void;
   /** Save only the conversation header via saveHead and throw on failure. */
@@ -28,12 +31,12 @@ export interface AutoCompactDeps {
   snapshot(sessionId?: string): Snapshot;
 }
 
-/** Convert the stored value to the stored result field. Zero disables and absence inherits. */
+/** Convert the stored value to the stored result field. Zero is the engine default and absence inherits. */
 function storedOf(value: AutoCompactTokens | 0 | undefined): AutoCompactReadResult['stored'] {
   return value === undefined ? 'inherit' : value === 0 ? 'off' : value;
 }
 
-/** Convert create-session thresholds to conversation storage. Zero disables and an empty object inherits. */
+/** Convert create-session thresholds to conversation storage. Zero is the engine default and an empty object inherits. */
 export function createLayerField(request: { autoCompactTokens?: AutoCompactTokens | null }): Pick<Session, 'autoCompactTokens'> {
   return request.autoCompactTokens === undefined ? {} : { autoCompactTokens: request.autoCompactTokens ?? 0 };
 }
@@ -49,7 +52,12 @@ export function createAutoCompactRequests(deps: AutoCompactDeps) {
     if (!project) throw new WireError(wire('wireWork.projectFolders.noProject'), '프로젝트를 찾을 수 없어.');
     return project;
   };
-  const resolve = (session: Session) => effectiveAutoCompact(deps.settings().autoCompactTokens, { session, sessionById: id => deps.session(id), projects: deps.projects() });
+  /** Threshold for this session with the model that runs, by default the session's own selection. */
+  const resolve = (session: Session, run: { engine: EngineId; account?: string; model: string } = { engine: session.engine ?? 'codex', account: session.account, model: session.model }): AppliedAutoCompact => {
+    const chosen = effectiveAutoCompact(deps.settings().autoCompactTokens, { session, projects: deps.projects() });
+    // Grok takes a percentage of the window, so an unknown window leaves nothing to pass.
+    return chosen === null ? { tokens: null } : appliedAutoCompact(chosen, modelCompactRange(run.engine, deps.models(run.engine, run.account), run.model), run.engine === 'grok');
+  };
 
   /** Read each layer without writing. */
   function read(request: Extract<AppRequest, { kind: 'auto-compact-read' }>): AutoCompactReadResult {
@@ -59,7 +67,8 @@ export function createAutoCompactRequests(deps: AutoCompactDeps) {
     }
     if (request.scope === 'session') {
       const session = sessionOf(request.sessionId);
-      return { scope: 'session', id: session.id, stored: storedOf(session.autoCompactTokens), effective: resolve(session) };
+      const { tokens, over } = resolve(session);
+      return { scope: 'session', id: session.id, stored: storedOf(session.autoCompactTokens), effective: tokens, ...(over ? { over } : {}) };
     }
     const global = deps.settings().autoCompactTokens;
     return { scope: 'global', id: null, stored: storedOf(global), effective: effectiveAutoCompact(global) };
@@ -86,8 +95,7 @@ export function createAutoCompactRequests(deps: AutoCompactDeps) {
     if (stored === undefined) delete next.autoCompactTokens; else next.autoCompactTokens = stored;
     deps.saveHead(next);
     if (stored === undefined) delete session.autoCompactTokens; else session.autoCompactTokens = stored;
-    // Notify all windows to refresh child status lines because children inherit this conversation's effective value.
-    deps.changed();
+    deps.changed(session.id);
     return deps.snapshot(session.id);
   }
 

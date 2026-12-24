@@ -7,8 +7,8 @@ import { spawnEngine } from './engine-children';
 import { runCollectedCommand, stdinGone } from './engine-command';
 import { choiceAttempt, LOCATE_RUN_BUDGET_MS, locateForRun, locateGrok, retryInterpreter } from './engine-locate';
 import { OFFICIAL_DOWNLOAD_FILE, grokOfficialCopy, parseGrokCli, realHome } from './engine-source';
-import { EngineFailure, WorkerTimeoutError, type AccountRef, type CodingEngine } from './engine-contract';
-import type { EngineInfo, EngineModel, EngineState, LimitWindow } from '../shared/contracts';
+import { EngineFailure, WorkerTimeoutError, type AccountRef, type CodingEngine, type EngineInput } from './engine-contract';
+import { AUTO_COMPACT_MIN_TOKENS, type EngineInfo, type EngineModel, type EngineState, type LimitWindow } from '../shared/contracts';
 import { grokBillingWindows } from './limits';
 import { prepareGrokHome, prepareGrokWorker } from './grok-home';
 import { redactProviderKeys } from './provider-accounts';
@@ -69,13 +69,31 @@ function older(version: number[], minimum: readonly number[]): boolean {
   return false;
 }
 
+/** Grok compacts at this percentage of the context window unless the model catalog sets another (measured with 1.0.116). */
+const GROK_DEFAULT_COMPACT_PERCENT = 85;
+
+/** Compaction percentages the model catalog in the Grok home sets, by model ID. */
+async function readCompactPercents(home: string): Promise<Map<string, number>> {
+  const percents = new Map<string, number>();
+  try {
+    const { models } = JSON.parse(await readFile(join(home, 'models_cache.json'), 'utf8')) as { models?: Record<string, { info?: { auto_compact_threshold_percent?: unknown } } | null> };
+    for (const [id, entry] of Object.entries(models ?? {})) {
+      const percent = entry?.info?.auto_compact_threshold_percent;
+      if (typeof percent === 'number' && percent > 0 && percent <= 100) percents.set(id, percent);
+    }
+  } catch { /* No catalog before the first login. */ }
+  return percents;
+}
+
+interface GrokModelInfo { name: string; description?: string; window?: number }
+
 /**
- * Read display names and descriptions from the model list in the Grok ACP initialization response.
+ * Read display names, descriptions and context windows from the model list in the Grok ACP initialization response.
  * `grok models` prints only IDs. Initialization calls no model. Return an empty map on failure so the UI uses IDs.
  */
-function readModelNames(binary: string, env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal): Promise<Map<string, { name: string; description?: string }>> {
+function readModelNames(binary: string, env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal): Promise<Map<string, GrokModelInfo>> {
   return new Promise(resolvePromise => {
-    const names = new Map<string, { name: string; description?: string }>();
+    const names = new Map<string, GrokModelInfo>();
     if (signal?.aborted) { resolvePromise(names); return; }
     const child = spawnEngine('grok', binary, ['agent', '--no-leader', 'stdio'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     let buffer = '';
@@ -107,9 +125,11 @@ function readModelNames(binary: string, env: NodeJS.ProcessEnv, cwd: string, sig
         if (message?.id !== 1) continue;
         const models = message.result?._meta?.modelState?.availableModels;
         for (const item of Array.isArray(models) ? models : []) {
-          const { modelId, name, description } = (item ?? {}) as { modelId?: unknown; name?: unknown; description?: unknown };
+          const { modelId, name, description, _meta } = (item ?? {}) as { modelId?: unknown; name?: unknown; description?: unknown; _meta?: { totalContextTokens?: unknown } | null };
+          const window = _meta?.totalContextTokens;
           if (typeof modelId !== 'string' || typeof name !== 'string' || !name.trim() || name.length > 80) continue;
-          names.set(modelId, { name: name.trim(), ...(typeof description === 'string' && description.trim() ? { description: description.trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') } : {}) });
+          names.set(modelId, { name: name.trim(), ...(typeof description === 'string' && description.trim() ? { description: description.trim().slice(0, 300).replace(/[\uD800-\uDBFF]$/, '') } : {}),
+            ...(typeof window === 'number' && window > AUTO_COMPACT_MIN_TOKENS ? { window } : {}) });
         }
         done();
         return;
@@ -369,14 +389,20 @@ async function inspectGrok(dataDir: string, signal?: AbortSignal, account?: Acco
   // Read display names and descriptions from ACP initialization. Fall back to IDs on failure.
   const names = await readModelNames(binary, prepared.env, prepared.home, signal);
   if (signal?.aborted) throw Object.assign(new Error('Grok 상태 확인을 멈췄어.'), { name: 'AbortError' });
+  const percents = await readCompactPercents(prepared.home);
+  // Grok accepts up to 100% of the window.
+  const rangeOf = (id: string | undefined): Pick<EngineModel, 'compact'> => {
+    const window = id ? names.get(id)?.window : undefined;
+    return window ? { compact: { min: AUTO_COMPACT_MIN_TOKENS, max: window, default: Math.floor(window * (percents.get(id!) ?? GROK_DEFAULT_COMPACT_PERCENT) / 100) } } : {};
+  };
   const named = models.map(model => {
     const found = names.get(model.id);
-    return found ? { id: model.id, label: found.name, ...(found.description ? { note: found.description } : {}) } : model;
+    return found ? { id: model.id, label: found.name, ...(found.description ? { note: found.description } : {}), ...rangeOf(model.id) } : model;
   });
   // New sessions follow Grok's default model. Put default first as in Claude's initialization response.
   const defaultLabel = defaultId ? names.get(defaultId)?.name ?? defaultId : undefined;
   const fallback: EngineModel = { id: 'default', label: defaultLabel ? `기본 모델(${defaultLabel})` : '기본 모델', note: 'grok이 정한 기본 모델을 써.',
-    labelI18n: defaultLabel ? wire('wireEngine.model.defaultNamed', { name: defaultLabel }) : wire('wireEngine.model.default'), noteI18n: wire('wireEngine.model.defaultNoteGrok') };
+    labelI18n: defaultLabel ? wire('wireEngine.model.defaultNamed', { name: defaultLabel }) : wire('wireEngine.model.default'), noteI18n: wire('wireEngine.model.defaultNoteGrok'), ...rangeOf(defaultId) };
   return info('ready', `grok ${version} · ${account ? '추가 Grok 계정' : 'Lair 전용 Grok 계정'}`, { version, account: { kind: 'grok' }, detailI18n: wire(account ? 'wireEngine.detail.grokReady' : 'wireEngine.detail.grokReadyOwn', { head: `grok ${version}` }), models: [fallback, ...named] });
 }
 
@@ -490,6 +516,12 @@ async function readGrokLimits(dataDir: string, signal?: AbortSignal, account?: A
   return { windows: grokBillingWindows(await queryGrokBilling(binary, prepared.env, prepared.home, signal)) };
 }
 
+/** Grok takes the threshold as a whole percentage of the window. Pass nothing without a known window. Local models keep the percentage in their own settings. */
+function grokCompactEnv(input: Pick<EngineInput, 'autoCompactTokens' | 'autoCompactMax'>): Record<string, string> {
+  if (!input.autoCompactTokens || !input.autoCompactMax) return {};
+  return { GROK_AUTO_COMPACT_THRESHOLD_PERCENT: String(Math.min(100, Math.max(1, Math.floor(input.autoCompactTokens / input.autoCompactMax * 100)))) };
+}
+
 export function createGrokEngine(dataDir: string): CodingEngine {
   return {
     id: 'grok',
@@ -508,7 +540,7 @@ export function createGrokEngine(dataDir: string): CodingEngine {
     async run(input) {
       const binary = await findGrokBinaryForRun(input.signal);
       const prepared = await prepareGrokHome(dataDir, input.account);
-      return runGrokAcp(input, binary, prepared.env, prepared.searchIssue ? { searchIssue: prepared.searchIssue.message } : {});
+      return runGrokAcp(input, binary, { ...prepared.env, ...grokCompactEnv(input) }, prepared.searchIssue ? { searchIssue: prepared.searchIssue.message } : {});
     },
     // Read-only delegated workers use the main app Grok directory and login unless an account supplies its own directory.
     async runWorker(input) {

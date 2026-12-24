@@ -43,7 +43,7 @@ import { inputBlockReason, inputOpen, onInputOpenChange } from './view-only.js';
 import { temporaryGrokNote, app, approvalUnchosen, chooseNewChatTarget, focusedPane, newChatAccount, newChoice, newChatAccountId, paneSession, refreshAllAndWait, scheduleRender, type Pane } from './state.js';
 import { GUEST_FEATURE_ACCOUNTS_V2, GUEST_FEATURE_COMMAND_ALLOWS, GUEST_FEATURE_SESSION_APPROVAL } from '../remote/shared.js';
 import { keepPickedConsent, setSessionApproval } from './session-approval.js';
-import { compactSelectHtml, inheritedAutoCompact, overrideSupported, saveAutoCompactOverride, sessionChoice } from './auto-compact-settings.js';
+import { autoCompactOverOf, COMPACT_CUSTOM, compactInputHtml, compactOverText, compactRangeText, compactSelectHtml, effectiveAutoCompact, exactTokens, inheritedAutoCompact, overrideSupported, readCompactInput, saveAutoCompactOverride, sessionChoice, sessionCompactRange } from './auto-compact-settings.js';
 import { closeContextMenuIn, registerContextMenu } from './context-menu.js';
 import { renderBudgetSizeChip } from './budget-size-chip.js';
 import { escapeHtml, messageOf, node } from './util.js';
@@ -708,23 +708,53 @@ function compactRowShown(session: Session | null): session is Session {
   return Boolean(session && !session.settingsAssistant && !session.temporary && overrideSupported());
 }
 
-/** Offer five dropdown choices including inherit (show current value), off, 150k, 200k and 250k. */
+/** Free threshold entry that is open but not saved. */
+let compactDraft: { sessionId: string; text: string; error?: string } | null = null;
+
+/** Threshold dropdown with inherit (show current value), engine default, suggestions and free entry, plus the range of the current model. */
 function sessionCompactRowHtml(session: Session | null, disabled: boolean): string {
   if (!compactRowShown(session)) return '';
   const label = shellText('shell.autoCompact.override.label');
-  const select = compactSelectHtml(sessionChoice(session), inheritedAutoCompact(session.projectId ?? session.policyProjectId, session.parent?.sessionId), { className: 'skills-model-select lair-effort-select', label, attrs: 'data-compact-select', disabled });
-  return `<div class="skills-model-options lair-effort-options lair-effort-select-row lair-session-compact-row"><span class="se-cap">${escapeHtml(label)}</span><div class="skills-model-select-wrap">${select}</div></div>`
-    + `<p class="lair-model-note">${escapeHtml(shellText('shell.autoCompact.override.next'))}</p>`;
+  const range = sessionCompactRange(session), over = autoCompactOverOf(session), draft = compactDraft?.sessionId === session.id ? compactDraft : null;
+  const chosen = Number(sessionChoice(session)) || inheritedAutoCompact(session.projectId ?? session.policyProjectId);
+  const select = compactSelectHtml(sessionChoice(session), inheritedAutoCompact(session.projectId ?? session.policyProjectId), { className: 'skills-model-select lair-effort-select', label, attrs: 'data-compact-select', disabled, max: range?.max, custom: Boolean(draft) });
+  const input = draft ? compactInputHtml(draft.text, { className: 'lair-web-sites lair-compact-input', attrs: 'data-compact-input', disabled, range }) : '';
+  const notes = [
+    ...(draft?.error ? [draft.error] : []),
+    ...(over && !draft?.error ? [compactOverText(over)] : []),
+    ...(range && chosen && chosen < range.min && effectiveAutoCompact(session) === range.min ? [shellText('shell.autoCompact.under', { min: exactTokens(range.min) })] : []),
+    ...(over ? [] : [compactRangeText(range)]), shellText('shell.autoCompact.override.next'),
+  ];
+  return `<div class="skills-model-options lair-effort-options lair-effort-select-row lair-session-compact-row"><span class="se-cap">${escapeHtml(label)}</span><div class="skills-model-select-wrap">${select}</div>${input}</div>`
+    + `<p class="lair-model-note"${draft?.error ? ' role="alert"' : ''}>${escapeHtml(notes.join('\n'))}</p>`;
 }
 
 /** Save the chat's automatic compaction threshold and redraw the popover afterward. */
 async function saveSessionCompact(choice: string) {
   const current = target();
   const session = current.session;
-  if (saving || !compactRowShown(session) || choice === sessionChoice(session)) return;
+  if (saving || !compactRowShown(session)) return;
+  if (choice === COMPACT_CUSTOM) {
+    const stored = sessionChoice(session);
+    compactDraft = { sessionId: session.id, text: Number(stored) ? stored : '' };
+    renderPopover(); popover?.querySelector<HTMLInputElement>('[data-compact-input]')?.focus();
+    return;
+  }
+  compactDraft = null;
+  if (choice === sessionChoice(session)) { renderPopover(); return; }
   saving = true; renderPopover();
   try { await saveAutoCompactOverride({ sessionId: session.id }, choice); }
   finally { saving = false; renderedKey = ''; renderPopover(); scheduleRender(); popover?.querySelector<HTMLSelectElement>('select[data-compact-select]')?.focus(); }
+}
+
+/** Save a typed threshold, or keep the field open with the reason when the current model does not accept it. */
+function saveCompactInput(text: string) {
+  const { session } = target();
+  if (!session || compactDraft?.sessionId !== session.id) return;
+  const read = readCompactInput(text, sessionCompactRange(session));
+  if ('tokens' in read) { void saveSessionCompact(String(read.tokens)); return; }
+  compactDraft = { sessionId: session.id, text, error: read.error };
+  renderPopover(); popover?.querySelector<HTMLInputElement>('[data-compact-input]')?.focus();
 }
 
 /** Allow removing approved commands remotely only when this computer advertises command-allows and input is enabled. */
@@ -1024,7 +1054,7 @@ function renderPopover() {
   const newer = newerEngineNote(shown);
   // Retain disabled engine tabs only for the actual engine of a saved chat. Filter new chat selections and preview tabs (shown) by enabled state.
   const keptEngine = session ? engine : undefined;
-  const key = JSON.stringify([visibleEngineIds(app.snapshot?.engines, keptEngine, app.snapshot?.engineEnabled), ENGINE_IDS.map(id => app.snapshot?.engines?.[id]?.state), newer?.key ?? null, temporaryTarget, webOn, currentWeb() ?? null, webCapability(engine) ?? null, webError, currentMemoryOff(), (() => { const approval = sessionApprovalSummary(session); return approval ? [approval.approvalOverride ?? null, approval.approval ?? null, app.snapshot?.newChatDefault.approval ?? null, app.snapshot?.approvalConsented ?? null] : null; })(), compactRowShown(session) ? [sessionChoice(session), inheritedAutoCompact(session.projectId ?? session.policyProjectId, session.parent?.sessionId)] : null, (session?.commandAllows ?? []).map(item => item.id), allowsRemovable(), sessionMcpServers(session).map(item => [item.id, item.label, item.auth?.state ?? null]), session?.mcpOff ?? null, running(session), session?.id, engine, model, account, accountPicked ?? false, effort, speed, shown, shownAccount, shownNone, app.snapshot?.engineLogins?.[shown] ?? null, accountsOf(shown), models, problem, notes, usage, limits, scoped, saving, chatLocked(), inputBlockReason(), localKey(localList), localView ? localList.map(row => localBlock(row.engine, row.account.id, session, engine)) : null]);
+  const key = JSON.stringify([visibleEngineIds(app.snapshot?.engines, keptEngine, app.snapshot?.engineEnabled), ENGINE_IDS.map(id => app.snapshot?.engines?.[id]?.state), newer?.key ?? null, temporaryTarget, webOn, currentWeb() ?? null, webCapability(engine) ?? null, webError, currentMemoryOff(), (() => { const approval = sessionApprovalSummary(session); return approval ? [approval.approvalOverride ?? null, approval.approval ?? null, app.snapshot?.newChatDefault.approval ?? null, app.snapshot?.approvalConsented ?? null] : null; })(), compactRowShown(session) ? [sessionChoice(session), inheritedAutoCompact(session.projectId ?? session.policyProjectId), effectiveAutoCompact(session), autoCompactOverOf(session) ?? null, sessionCompactRange(session) ?? null, compactDraft && [compactDraft.sessionId, compactDraft.error]] : null, (session?.commandAllows ?? []).map(item => item.id), allowsRemovable(), sessionMcpServers(session).map(item => [item.id, item.label, item.auth?.state ?? null]), session?.mcpOff ?? null, running(session), session?.id, engine, model, account, accountPicked ?? false, effort, speed, shown, shownAccount, shownNone, app.snapshot?.engineLogins?.[shown] ?? null, accountsOf(shown), models, problem, notes, usage, limits, scoped, saving, chatLocked(), inputBlockReason(), localKey(localList), localView ? localList.map(row => localBlock(row.engine, row.account.id, session, engine)) : null]);
   if (key === renderedKey) return;
   renderedKey = key;
   const disabled = Boolean(problem) || saving;
@@ -1368,10 +1398,14 @@ function open() {
       if (fold && isFoldKey(key)) foldOpen[key] = fold.open;
     }, true);
     popover.addEventListener('input', event => {
+      const compactInput = (event.target as HTMLElement).closest<HTMLInputElement>('[data-compact-input]');
+      if (compactInput) { if (compactDraft) compactDraft.text = compactInput.value; return; }
       const input = (event.target as HTMLElement).closest<HTMLInputElement>('.lair-web-sites');
       if (input) webDraft = { sessionId: target().session?.id ?? '', text: input.value };
     });
     popover.addEventListener('keydown', event => {
+      // The browser reports Enter in the threshold field as a change.
+      if ((event.target as HTMLElement).closest('[data-compact-input]')) return;
       const input = (event.target as HTMLElement).closest<HTMLInputElement>('.lair-web-sites');
       if (input && event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); if (!chatLocked()) void saveWeb({ sitesText: input.value }); }
       else tabKeydown(event, event.currentTarget as HTMLElement);
@@ -1389,6 +1423,8 @@ function open() {
       if (chatLocked()) return;
       const localSelect = (event.target as HTMLElement).closest<HTMLSelectElement>('select[data-local-select]');
       if (localSelect) { if (localSelect.value) void chooseLocal(localSelect.dataset.localEngine as EngineId, localSelect.dataset.localId ?? '', localSelect.value); return; }
+      const compactInput = (event.target as HTMLElement).closest<HTMLInputElement>('[data-compact-input]');
+      if (compactInput) { saveCompactInput(compactInput.value); return; }
       const sites = (event.target as HTMLElement).closest<HTMLInputElement>('.lair-web-sites');
       if (sites) { void saveWeb({ sitesText: sites.value }); return; }
       const compactSelect = (event.target as HTMLElement).closest<HTMLSelectElement>('select[data-compact-select]');
@@ -1405,6 +1441,7 @@ function open() {
   }
   viewing = null;
   viewingAccount = null;
+  compactDraft = null;
   renderedKey = '';
   // Refresh local server status on each open. Show local view first for chats with local accounts.
   const opening = target();

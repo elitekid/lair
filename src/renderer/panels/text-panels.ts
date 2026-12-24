@@ -11,7 +11,8 @@ import { wireLocal } from '../../shared/i18n/wire.js';
 import { appToolsBlock } from '../app-action-approval.js';
 import { confirmDialog, toast } from '../modals.js';
 import { app, scheduleRender, setRightPanel } from '../state.js';
-import { basename, formatElapsed, messageOf, node } from '../util.js';
+import { basename, formatElapsed, messageOf, node, tokenLabel } from '../util.js';
+export { tokenLabel };
 import { onRulesStamp } from '../rules-stamp.js';
 import { openMemory } from '../memory.js';
 export { openInstructions } from '../common-rules.js';
@@ -88,13 +89,6 @@ export async function openHandoff(sessionId: string, turn: Turn, opener: HTMLEle
   } catch (reason) {
     if (stillCurrent()) el('file-preview-content').replaceChildren(node('p', 'lair-inline-error', fpText('filePreview.handoff.loadFailed', { reason: messageOf(reason) })));
   } finally { scheduleRender(); }
-}
-
-/** Abbreviate token counts from 10,000 upward in Korean ten-thousands or English thousands (19K). */
-export function tokenLabel(value: number): string {
-  if (value < 10_000) return value.toLocaleString(uiLocale());
-  if (uiLanguage() !== 'ko') return new Intl.NumberFormat(uiLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(value);
-  return fpText('filePreview.tokenMan', { n: (Math.round(value / 1000) / 10).toLocaleString(uiLocale()) });
 }
 
 /**

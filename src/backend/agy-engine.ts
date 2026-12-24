@@ -348,7 +348,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
       ...(relays ?? []).map(relay => ({ name: `lair_${relay.slug}_${mcpKey}`, url: door.relayUrl(relay.slug), authorization: door.authorization }))] : undefined;
     const outcome = await launchAgy({
       mcp, prepareHooks: auxiliary ? undefined : prepareHooks,
-      binary, args, cwd: input.projectPath, env: { ...prepared.env, ...(input.extraEnv ?? {}) }, home: prepared.home, rules, signal: input.signal,
+      binary, args, cwd: input.projectPath, env: { ...prepared.env, ...(input.extraEnv ?? {}), ...(input.autoCompactTokens ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(input.autoCompactTokens) } : {}) }, home: prepared.home, rules, signal: input.signal,
       onEvent: event => {
         try {
           if (event.kind === 'usage' && event.checkpoint) checkpoint = event.checkpoint;

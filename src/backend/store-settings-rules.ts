@@ -5,7 +5,7 @@ import { SHELL_SCRIPT_MAX, SHELL_SCRIPT_NAME } from '../shared/delegation-types'
 import { BROWSER_ACTION_RISKS } from '../shared/browser-origins';
 import { BUDGET_UNIT_RANGE } from '../shared/request-budget';
 import { SUB_SESSION_LIMITS } from '../shared/sub-session-types';
-import { AUTO_COMPACT_TOKENS, ENGINE_IDS, RULE_SCOPES, LOCAL_PROVIDER_KINDS, RETIRED_ENGINE_IDS } from '../shared/contracts';
+import { AUTO_COMPACT_MAX_TOKENS, AUTO_COMPACT_MIN_TOKENS, ENGINE_IDS, RULE_SCOPES, LOCAL_PROVIDER_KINDS, RETIRED_ENGINE_IDS } from '../shared/contracts';
 import { ROLE_IDS, ROLE_USES, ROLE_POLICY_MAX_BYTES, PRESET_IDS } from '../shared/role-policy';
 import { QUICK_SETUP_IDS } from '../shared/settings-catalog';
 import { MAX_ACCOUNTS } from './accounts';
@@ -41,7 +41,7 @@ export function settingsRuleValues(): Record<string, unknown> {
     S_MAX_PROVIDER_URL: MAX_PROVIDER_URL,
     S_SHELL_SCRIPT_MAX: SHELL_SCRIPT_MAX,
     S_BROWSER_ACTION_RISKS: BROWSER_ACTION_RISKS,
-    S_AUTO_COMPACT_TOKENS: AUTO_COMPACT_TOKENS,
+    S_AUTO_COMPACT_TOKENS: { n: [AUTO_COMPACT_MIN_TOKENS, AUTO_COMPACT_MAX_TOKENS] },
     S_TRASH_KEEP_DAYS: TRASH_KEEP_DAYS, S_AUTO_BACKUP_DAYS: AUTO_BACKUP_DAYS, S_AUTO_BACKUP_KEEP: AUTO_BACKUP_KEEP,
     S_ARCHIVE_DAYS_MAX: ARCHIVE_DAYS_MAX,
     S_ENGINE_IDS: ENGINE_IDS,

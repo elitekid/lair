@@ -115,6 +115,16 @@
         "kind": "improved",
         "ko": "AI끼리 일을 넘길 때 사용자가 허락하거나 금지한 말을 원문으로 전하고, 위임 작업자는 틀려 보이는 전제를 먼저 알립니다. 결과 보고에는 요청과 다르게 했거나 뺀 것도 적습니다.",
         "en": "AIs handing work over now pass on your own words about what is allowed, workers flag a wrong premise first, and result reports list what was changed or left out."
+      },
+      {
+        "kind": "improved",
+        "ko": "긴 대화를 요약하는 기준의 기본값이 15만 토큰에서 ‘엔진 기본’으로 바뀌었습니다. 직접 고른 값은 그대로이고 ‘끔’은 ‘엔진 기본’으로 이어지며, 25만 토큰에서 새로 시작하던 동작은 없앴습니다.",
+        "en": "Long chats are now summarized at the engine's own default, not 150K tokens. Values you chose stay, “Off” is now “Engine default”, and chats no longer start fresh at 250K tokens."
+      },
+      {
+        "kind": "new",
+        "ko": "긴 대화를 요약하는 기준을 토큰 수로 직접 입력할 수 있고, 모델마다 적용되는 범위를 볼 수 있습니다. 정한 값은 Grok과 Antigravity에도 적용되며, 하위 대화는 부모 대화의 값을 물려받지 않습니다.",
+        "en": "Type any token count for when long chats are summarized and see each model's range. It now also applies to Grok and Antigravity, and sub-conversations no longer take their parent's value."
       }
     ]
   },

@@ -248,7 +248,7 @@ export function createAppSettingRequests(deps: AppSettingDeps) {
       return deps.snapshot();
     },
 
-    /** Auto-compaction token threshold (null disables, stored as 0). Apply at the next evaluation and pass to the engine at next launch. */
+    /** Auto-compaction token threshold (null uses the engine default, stored as 0). Apply at the next evaluation and pass to the engine at next launch. */
     setAutoCompact(tokens: AutoCompactTokens | null): Snapshot {
       deps.commitSettings(draft => {
         draft.autoCompactTokens = tokens ?? 0;
