@@ -45,6 +45,11 @@
         "kind": "fixed",
         "ko": "컴퓨터의 시간대가 바뀌어 예약한 시각이 이미 지난 것이 되면 한 번만 실행하는 예약이 실행되지 않고 끝나던 문제를 고쳤습니다.",
         "en": "Fixed one-time schedules that ended without running when the computer's time zone changed and the scheduled time had already passed there."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Codex 대화를 중지하면 돌던 명령이 '실행 중'으로 남고 출력 첫 줄이 빠지던 문제를 고쳤습니다.",
+        "en": "Fixed commands that stayed marked as running, without the first line of their output, after you stopped a Codex conversation."
       }
     ]
   },

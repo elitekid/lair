@@ -125,6 +125,8 @@ export const EPHEMERAL_CODEX_ARGS = ['-c', 'features.memories=false', '-c', 'fea
 const WINDOWS_SANDBOX_ARGS = ['-c', 'windows.sandbox="unelevated"', '-c', 'features.prefer_mxc=true'];
 const EPHEMERAL_REFUSED = '이 Codex 버전에서는 임시 대화를 기록 없이 실행할 수 없어.';
 const STOP_TIMEOUT = 15_000;
+/** Longest wait for the ends of commands that an interrupted turn left running. */
+const COMMAND_END_TIMEOUT = 2_000;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type RecordValue = Record<string, unknown>;
 type RpcId = string | number;
@@ -458,6 +460,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     let interruptSent = false;
     let failure: Error | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Set while an interrupted turn waits for the ends of its commands. */
+    let commandsEnded: (() => void) | undefined;
     let termTimer: ReturnType<typeof setTimeout> | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     /** Allow 20 seconds to read user MCP names. Clear the deadline on lookup or run completion. */
@@ -631,6 +635,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       expireApprovals();
       if (stopTimer) clearTimeout(stopTimer);
       stopTimer = undefined;
+      commandsEnded = undefined;
       if (deferTimer) clearTimeout(deferTimer);
       deferTimer = undefined;
       deferredCompletion = undefined;
@@ -686,6 +691,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
 
     function fail(error: unknown): void {
       if (terminal || closed) return;
+      // The interruption is already confirmed. An error while its commands end does not change that.
+      if (commandsEnded) { commandsEnded(); return; }
       const reason = errorOf(error);
       const { reason: reasonKo, reasonEn } = wireReason(reason);
       finish(undefined, dispatched ? Object.assign(new ExecutionUnknownError(`Codex 실행의 종료 여부를 확인하지 못했어. ${reason.message}`), { i18n: wire('wireEngine.codex.endUnknown', { reason: reasonKo, ...{ reasonEn } }) }) : reason);
@@ -832,6 +839,21 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (!turnId || !threadId || terminal || interruptSent) return;
       interruptSent = true;
       void request('turn/interrupt', { threadId, turnId }).catch(fail);
+    }
+
+    /**
+     * Finish an interrupted turn. Codex leaves its commands running without reporting their end, and never sends their first output as a fragment.
+     * End them here, as closing the connection does, so that their last item event brings the status and the whole output.
+     */
+    function finishInterrupted(): void {
+      const done = () => finish(undefined, abortError());
+      if (!activity.commandRunning()) { done(); return; }
+      // The interruption is confirmed even if the connection closes during the wait.
+      failure = abortError();
+      commandsEnded = done;
+      if (stopTimer) clearTimeout(stopTimer);
+      stopTimer = setTimeout(done, COMMAND_END_TIMEOUT);
+      void request('thread/backgroundTerminals/clean', { threadId }).catch(done);
     }
 
     function onAbort(): void {
@@ -1287,7 +1309,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           if (turn?.status === 'completed') {
             if (finalError) finish(undefined, new EngineFailure(finalError.reason, finalError.failure, finalError.cause, finalError.i18n));
             else finish({ reply: events.reply(), threadId, usage: withChildUsage(usage), ...(context ? { context } : {}), ...(threadModel ? { models: [threadModel] } : {}) });
-          } else if (turn?.status === 'interrupted') finish(undefined, abortError());
+          } else if (turn?.status === 'interrupted') finishInterrupted();
           else if (turn?.status === 'failed') {
             const error = object(turn.error);
             const reason = typeof error?.message === 'string' && error.message.trim() ? error.message : undefined;
@@ -1398,7 +1420,10 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         try { if (active) notification(method, params); } finally { fromReader = false; }
       },
       reply: text => input.onEvent({ kind: 'reply', text }),
-      progress: value => track(() => activity.progress(value)),
+      progress: value => {
+        track(() => activity.progress(value));
+        if (commandsEnded && !activity.commandRunning()) commandsEnded();
+      },
       tool: call => {
         const failure = call.dynamic && call.completedAt !== undefined ? takeAppFailure(call.id) : undefined;
         track(() => activity.tool(call, failure));

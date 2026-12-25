@@ -70,6 +70,8 @@ export interface CodexActivity {
   picture(picture: CodexPicture): void;
   /** Show an activity that native code read. */
   progress(progress: CodexProgress): void;
+  /** Whether a shown command has no end yet. */
+  commandRunning(): boolean;
   /** Report an activity that was left out because the turn is full. */
   dropped(): void;
   /** Ask native code for the state of a row after the wait. */
@@ -154,6 +156,8 @@ export function createCodexActivity(emit: (event: ActivityEvent) => void, native
     else if (what === 'image') show(row, { ...base, kind: what, ...(paths[0] ? { imagePath: paths[0] } : {}) });
     else show(row, { ...base, kind: what, ...(lines ? { diffStat: lines } : {}), ...text });
   }
+
+  function commandRunning(): boolean { return rows.some(row => row.kind === 'command' && row.status === 'running'); }
 
   /** Whether an activity read by native code has a place. Report one that is left out. */
   function seated(row: number): boolean {
@@ -285,5 +289,5 @@ export function createCodexActivity(emit: (event: ActivityEvent) => void, native
     timers.clear();
   }
 
-  return { compaction, progress, tool, picture, crew, agent, dropped, later, plan, retry, rerouted, close };
+  return { compaction, progress, commandRunning, tool, picture, crew, agent, dropped, later, plan, retry, rerouted, close };
 }
