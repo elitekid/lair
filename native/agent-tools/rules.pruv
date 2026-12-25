@@ -49,13 +49,23 @@ fn put_text(inout dst: [u8], src: [u8]) -> () ! alloc {
   if len(dst) <= MAX_LEN-len(src) { arr_append(inout dst,src,0,len(src)); }
 }
 
+// LF line ends without trailing ones.
 fn rule_body(p: [u8]) -> String ! alloc {
-  let mut out: [u8] = alloc(0,0);
-  let mut end: i64 = 0;
-  for i in 0..len(p) invariant len(out) <= i && 0 <= end && end <= len(out) {
-    if p[i] == 10 && i > 0 && p[i-1] == 13 { continue; }
-    arr_push(inout out,if p[i] == 13 { 10 } else { p[i] });
-    if p[i] != 13 && p[i] != 10 { end = len(out); }
+  let mut out: [u8] = no_bytes();
+  arr_reserve(inout out,len(p));
+  let mut i: i64 = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) decreases len(p)-i {
+    let r: i64 = find_byte(p,13,i,len(p));
+    put_text(inout out,subview(p,i,r));
+    if r == len(p) { break; }
+    put_text(inout out,str_bytes("\n"));
+    i = r+1;
+    if i < len(p) && p[i] == 10 { i = i+1; }
+  }
+  let mut end: i64 = len(out);
+  while end > 0 invariant 0 <= end && end <= len(out) decreases end {
+    if out[end-1] != 10 { break; }
+    end = end-1;
   }
   return lossy(subview(out,0,end));
 }
@@ -63,14 +73,25 @@ fn rule_body(p: [u8]) -> String ! alloc {
 pub fn normalize_body(text: str) -> String ! alloc { return rule_body(str_bytes(text)); }
 
 pub struct RuleScan {
-  code: i64, start_line: i64, end_line: i64, marker_hash: String, body: String,
-  start_text: String, end_text: String, removed: String
+  code: i64, start_line: i64, end_line: i64, body: String
+}
+pub struct RuleRemoval { code: i64, text: String }
+
+pub fn rules_find(text: str) -> RuleScan ! alloc {
+  let mut unused: String = string_new();
+  return rules_block(text,false,inout unused);
 }
 
-pub fn rules_block(text: str, remove: bool) -> RuleScan ! alloc {
+// Code -1 without a block.
+pub fn rules_remove(text: str) -> RuleRemoval ! alloc {
+  let mut left: String = string_new();
+  let found: RuleScan = rules_block(text,true,inout left);
+  return RuleRemoval { code: if found.code == 0 && found.start_line < 0 { -1 } else { found.code }, text: move left };
+}
+
+fn rules_block(text: str, remove: bool, inout removed: String) -> RuleScan ! alloc {
   let p: ref [u8] = str_bytes(text);
-  let mut r: RuleScan = RuleScan { code: 0, start_line: -1, end_line: -1, marker_hash: string_new(),
-    body: string_new(), start_text: string_new(), end_text: string_new(), removed: string_new() };
+  let mut r: RuleScan = RuleScan { code: 0, start_line: -1, end_line: -1, body: string_new() };
   let mut start: i64 = if len(p) >= 3 && text_at(p,0,"﻿") { 3 } else { 0 };
   let mut line: i64 = 0;
   let mut body: i64 = 0;
@@ -78,6 +99,7 @@ pub fn rules_block(text: str, remove: bool) -> RuleScan ! alloc {
   let mut consumed: bool = false;
   let mut outside: [u8] = no_bytes();
   let mut kept: bool = false;
+  if remove { arr_reserve(inout outside,len(p)); }
   if start == 3 { put_text(inout outside,str_bytes("﻿")); }
   for i in 0..len(p)+1
     invariant 0 <= start && start <= len(p) && 0 <= line && line <= i && -i <= balance && balance <= i
@@ -96,14 +118,11 @@ pub fn rules_block(text: str, remove: bool) -> RuleScan ! alloc {
     if hash >= 0 && hash <= len(row)-12 {
       if r.start_line >= 0 { r.code = if r.end_line >= 0 { 1 } else { 2 }; return r; }
       r.start_line = line;
-      r.marker_hash = lossy(subview(row,hash,hash+12));
-      r.start_text = lossy(row);
       body = next;
     } else if r.start_line >= 0 && r.end_line < 0 {
       let a: i64 = skip_spaces(row,0);
       if a+23 <= len(row) && text_at(row,a,"<!-- lair:rules:end -->") && skip_spaces(row,a+23) == len(row) {
         r.end_line = line;
-        r.end_text = lossy(row);
         if !remove && 0 <= body && body <= start { r.body = rule_body(subview(p,body,start)); }
       }
     } else if remove && !(r.end_line >= 0 && r.end_line == line-1 && start == i && i < len(p)) {
@@ -123,8 +142,8 @@ pub fn rules_block(text: str, remove: bool) -> RuleScan ! alloc {
         if outside[i] == 10 { arr_push(inout crlf,13); }
         arr_push(inout crlf,outside[i]);
       }
-      r.removed = lossy(crlf);
-    } else { r.removed = lossy(outside); }
+      removed = lossy(crlf);
+    } else { removed = lossy(outside); }
   }
   return r;
 }

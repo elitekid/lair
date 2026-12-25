@@ -164,25 +164,35 @@ export function browserTools(language: EngineLanguage): BrowserToolSpec[] {
   return specs.map(spec => ALWAYS_LOADED.has(spec.name) ? spec : { ...spec, deferLoading: true });
 }
 
+const SECRET_NAME = /token|secret|key|session|auth|password|code|sig/i;
+
+// Both checks start only at the head of a run, so a long value without a match stays linear.
+const SECRET_PAIR = /(?<![\w.-])(?=[\w.-]*?(?:token|secret|key|session|auth|password|code|sig))[\w.-]+\s*[=:]/i;
+const CREDENTIALS = /(?<![^\s/])[^\s/][^\s/:]*:[^\s/]*@/;
+const URL_DEPTH = 3;
+
 /** Redact sensitive query values, embedded URLs, fragments and credentials from progress URLs. Keep only the length for unparseable URLs. */
 function urlForDisplay(value: string, depth = 0, language: DisplayLanguage = 'ko'): string {
-  // The native URL bridge drops user info and empty query and fragment delimiters, so the URL class parses and writes the address.
-  let url: URL;
-  try { url = new URL(value); }
-  catch { return language === 'en' ? `address, ${chars(value.length)}` : `주소 ${value.length}자`; }
-  if (url.username || url.password) { url.username = '***'; url.password = ''; }
-  if (url.search) {
-    const pairs = [...url.searchParams];
-    const actions = agentTools().addressActions(pairs.flat(), depth);
-    pairs.forEach((pair, i) => {
-      if (actions[i] === 1) pair[1] = '***';
-      else if (actions[i] === 2) pair[1] = urlForDisplay(pair[1], depth + 1, language);
-      else if (actions[i] === 3) pair[1] = urlForDisplay(`https:${pair[1]}`, depth + 1, language).replace(/^https:/, '');
-    });
-    url.search = new URLSearchParams(pairs).toString();
-  }
-  if (url.hash) url.hash = '#***';
-  return url.toString();
+  if (depth > URL_DEPTH) return '***';
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) { url.username = '***'; url.password = ''; }
+    if (url.search) {
+      const pairs: Array<[string, string]> = [];
+      for (const [name, raw] of url.searchParams) {
+        let next = raw;
+        if (SECRET_NAME.test(name)) next = '***';
+        // Apply the same redaction to nested scheme-relative URLs (//host) and other schemes.
+        else if (/^\/\//.test(raw)) next = urlForDisplay(`https:${raw}`, depth + 1, language).replace(/^https:/, '');
+        else if (/^[a-z][\w+.-]*:\/\//i.test(raw)) next = urlForDisplay(raw, depth + 1, language);
+        else if (SECRET_PAIR.test(raw) || CREDENTIALS.test(raw)) next = '***';
+        pairs.push([name, next]);
+      }
+      url.search = new URLSearchParams(pairs).toString();
+    }
+    if (url.hash) url.hash = '#***';
+    return url.toString();
+  } catch { return language === 'en' ? `address, ${chars(value.length)}` : `주소 ${value.length}자`; }
 }
 
 /** English summary character count (1 char or N chars). */
@@ -192,14 +202,10 @@ function chars(count: number): string { return `${count} ${count === 1 ? 'char' 
 export function browserResultForDisplay(text: string, tool?: string, language: DisplayLanguage = 'ko'): string {
   // Script results contain page data. Record only their length.
   if (tool && /(?:^|__|\.)browser_evaluate$/.test(tool)) return language === 'en' ? `result, ${chars(text.length)}` : `결과 ${text.length}자`;
-  const ranges = agentTools().addressRanges(text);
-  let out = '';
-  let start = 0;
-  for (let i = 0; i < ranges.length; i += 2) {
-    out += text.slice(start, ranges[i]) + urlForDisplay(text.slice(ranges[i], ranges[i + 1]), 0, language);
-    start = ranges[i + 1];
-  }
-  return out + text.slice(start);
+  return text.replace(/https?:\/\/[^\s<>"'`]+/gi, found => {
+    const tail = /[.,;:!?)\]}]+$/.exec(found)?.[0] ?? '';
+    return urlForDisplay(tail ? found.slice(0, -tail.length) : found, 0, language) + tail;
+  });
 }
 
 /** Store Korean progress summaries in detail and include English via detailI18n. */
@@ -586,7 +592,7 @@ export async function readCapture(directory: string, sessionId: string, turnId: 
   const file =join(evidenceFolder(directory, sessionId, turnId), thumb ? `${captureId}.thumb.jpg` : `${captureId}.jpg`);
   const bytes = await agentTools().captureRead(file);
   if (!bytes) throw new WireError(wire('wireExtra.browser.captureGone'), '캡처 파일을 찾을 수 없어. 지워졌을 수 있어.');
-  return { dataUrl: `data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}` };
+  return { dataUrl: `data:image/jpeg;base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString('base64')}` };
 }
 
 // Query activity just before each deletion, including after an earlier removal yielded.

@@ -22,24 +22,27 @@ export function normalizeBody(body: string): string {
   return agentTools().normalizeBody(body);
 }
 
-export interface RulesBlock { startLine: number; endLine: number; markerHash: string; body: string; startText: string; endText: string }
+export interface RulesBlock { startLine: number; endLine: number; body: string }
 
-function scanBlock(text: string, remove: boolean) {
-  const { code, startLine, endLine, markerHash, body, startText, endText, removed } = agentTools().rulesBlock(text, remove);
+function blockError(code: number): { error: string; errorI18n: WireText } | undefined {
   if (code === 1) return { error: /* i18n-keep: Fallback for older clients without errorI18n support */ '공통 규칙 구역이 둘 이상이야.', errorI18n: wire('wireWork.rules.blockMultiple') };
   if (code === 2) return { error: /* i18n-keep: Fallback for older clients without errorI18n support */ '공통 규칙 구역이 끝나기 전에 다른 구역이 시작돼.', errorI18n: wire('wireWork.rules.blockNested') };
   if (code === 3) return { error: /* i18n-keep: Fallback for older clients without errorI18n support */ '공통 규칙 구역의 끝 표식이 없어.', errorI18n: wire('wireWork.rules.blockNoEnd') };
-  if (startLine < 0) return {};
-  if (remove) return { removed };
-  return { block: { startLine, endLine, markerHash, body, startText, endText } };
+  return undefined;
 }
 
+/** Find the block. Omit block if absent and return an error for multiple blocks or a missing end marker. */
 export function findBlock(text: string): { block?: RulesBlock; error?: string; errorI18n?: WireText } {
-  return scanBlock(text, false);
+  if (!text.includes('lair:rules:start')) return {};
+  const { code, startLine, endLine, body } = agentTools().rulesFind(text);
+  return blockError(code) ?? (startLine < 0 ? {} : { block: { startLine, endLine, body } });
 }
 
+/** Remove the block and one following blank line. Return the original text if absent. */
 export function removeBlock(text: string): string {
-  const found = scanBlock(text, true);
-  if (found.error) throw new WireError(found.errorI18n, found.error);
-  return found.removed ?? text;
+  if (!text.includes('lair:rules:start')) return text;
+  const found = agentTools().rulesRemove(text);
+  const failed = blockError(found.code);
+  if (failed) throw new WireError(failed.errorI18n, failed.error);
+  return found.code < 0 ? text : found.text;
 }

@@ -10,10 +10,17 @@ fn read_bytes_all(path: str, inout problem: Failure) -> [u8] ! fs, alloc {
     return no_bytes();
   };
   let mut f: ReadFile = move handle;
-  let mut buf: [u8] = alloc(65536,0);
-  let mut data: [u8] = no_bytes();
+  // Read a file of the expected size in one piece without growing the buffer.
+  let mut size: i64 = 0;
+  if let Some(info) = stat(f,inout err) { if 0 < info.size && info.size <= 67108864 { size = info.size; } }
+  let mut data: [u8] = alloc(size+1,0);
+  let mut n: i64 = read_next(inout f,inout data,inout err);
+  if err != 0 { problem = failure(2,err,path); return no_bytes(); }
+  arr_truncate(inout data,n);
+  if n == 0 { return move data; }
+  let mut buf: [u8] = alloc(if n == size { 4096 } else { 65536 },0);
   for chunk in 0..MAX_LEN {
-    let n: i64 = read_next(inout f,inout buf,inout err);
+    n = read_next(inout f,inout buf,inout err);
     if err != 0 || n > MAX_LEN-len(data) { problem = failure(2,err,path); break; }
     if n == 0 { break; }
     arr_append(inout data,buf,0,n);

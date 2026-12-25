@@ -28,17 +28,16 @@ interface AgentFiles {
   browserRemove(path: string, downloads: boolean, session: boolean): Promise<FileFailure>;
   PruvCancel: new () => Stop;
 }
-/** Shared rules, MCP settings and address masking (native/agent-tools/rules.pruv, mcp.pruv, display.pruv). */
+/** Shared rules and MCP settings (native/agent-tools/rules.pruv, mcp.pruv). */
 interface AgentText {
   normalizeBody(text: string): string;
-  rulesBlock(text: string, remove: boolean): {
-    code: number; startLine: number; endLine: number; markerHash: string; body: string; startText: string; endText: string; removed: string;
-  };
-  mcpTables(text: string, path: string, slash: string, namesOnly: boolean): { user: string; project: string };
+  rulesFind(text: string): { code: number; startLine: number; endLine: number; body: string };
+  rulesRemove(text: string): { code: number; text: string };
+  mcpTables(file: string, path: string, slash: string): { user: string; project: string };
+  codexFileNames(file: string): string[];
+  mcpNameUsed(claude: string, shared: string, codex: string, path: string, slash: string, name: string): boolean;
   codexTableNames(text: string): string[];
   toolFingerprint(text: string): string;
-  addressRanges(text: string): Float64Array;
-  addressActions(pairs: string[], depth: number): Float64Array;
 }
 
 type AgentTools = AgentFiles & AgentText;
@@ -46,7 +45,7 @@ const FILES: (keyof AgentFiles)[] = [
   'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
   'skillAccountCopy', 'skillRemove', 'skillNames', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
 ];
-const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesBlock', 'mcpTables', 'codexTableNames', 'toolFingerprint', 'addressRanges', 'addressActions'];
+const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint'];
 
 let loaded: AgentTools | undefined;
 /** Native agent tools module (native/agent-tools). Throw if missing or incompatible. No TypeScript fallback. */
