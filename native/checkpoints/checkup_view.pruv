@@ -1,0 +1,515 @@
+// The scan row check entry: folder, settings, verdicts, facts, views and MCP counts.
+// Personal MCP of other tools, rule and memory move summaries and the sensitive location list stay in TS.
+
+// mode: 0 the whole check, 1 rule facts only, 2 the file list only. line holds the row engines in row order.
+pub struct CwAsk {
+  mode: i64, folder: String, platform: i64, line: Vec<String>, engines: Vec<CwEngine>,
+  claude_home: String, codex_home: String, user_home: String,
+  keys: Vec<String>, fresh: Vec<String>, has_fresh: bool, text_limit: i64, rule_limit: i64, codex_limit: i64,
+  claude_names: Vec<String>, claude_failed: bool,
+  opencode_home: String, qwen_home: String, locs: Vec<CwLoc>, readers: Vec<CwReader>, sorted_line: Vec<String>, safe: bool, skills_off: Vec<String>
+}
+
+// problem: 0 none, 1 broken, 2 too-large. verdict: 0 used, 1 only, 2 shadowed, 3 unknown, 4 unread.
+pub struct CwFile {
+  key: String, user: bool, path: String, display: String, above: bool, in_folder: bool, link: bool, problem: i64,
+  has_size: bool, size: i64, verdict: i64, states: Vec<i64>, home: String
+}
+
+// problem: 0 none, 1 missing, 2 sensitive, 3 unreadable. need_fresh asks for a fresh sensitive list.
+// verdicts per row engine: 0 reads, 1 unknown, 2 unread, 3 none. agents_claude is -1 for none.
+// opencode_above: 0 none, 1 agents, 2 claude. codex_state: 0 ok, 1 missing, 2 failed, -1 not read.
+pub struct CwOut {
+  problem: i64, need_fresh: bool, mode: i64, files: Vec<CwFile>, files_more: i64, verdicts: Vec<i64>,
+  claude_failed: bool, claude_servers: i64, codex_state: i64, codex_text: String,
+  agents: bool, override_file: bool, claude: bool, nested: bool, local: bool, qwen: bool, opencode_above: i64,
+  claude_above: bool, linked: bool, agents_claude: i64, codex_above: i64,
+  extras: Vec<CwLine>, extras_more: i64
+}
+
+fn cw_out(problem: i64) -> CwOut ! alloc {
+  return CwOut {
+    problem: problem, need_fresh: false, mode: 0, files: vec_new::<CwFile>(), files_more: 0, verdicts: vec_new::<i64>(),
+    claude_failed: false, claude_servers: 0, codex_state: -1, codex_text: string_new(),
+    agents: false, override_file: false, claude: false, nested: false, local: false, qwen: false, opencode_above: 0,
+    claude_above: false, linked: false, agents_claude: -1, codex_above: 0, extras: vec_new::<CwLine>(), extras_more: 0
+  };
+}
+
+fn cw_problem_of(code: i64) -> i64 { return if code == 3 { 1 } else { 3 }; }
+
+fn cw_folder_problem(folder: str, platform: i64, keys: Vec<String>) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  if !om_absolute(folder,win) { return 1; }
+  let info: CwStat = cw_stat(folder);
+  if info.code != 0 { return cw_problem_of(info.code); }
+  if info.kind != 2 {
+    // Outside Windows, stat("file/") fails with ENOTDIR in Node, while lstat here drops the trailing separator.
+    let b: ref [u8] = str_bytes(folder);
+    let slashed: bool = !win && len(b) > 0 && b[len(b)-1] == 47;
+    return if slashed { 3 } else { 1 };
+  }
+  let mut err: i64 = 0;
+  let real: String = realpath(folder,inout err);
+  if err != 0 {
+    let failed: i64 = fail_code(err);
+    return cw_problem_of(failed);
+  }
+  return if cw_sensitive(real,keys,platform) { 2 } else { 0 };
+}
+
+// The folder check alone, so other folder reads start only for a usable folder.
+pub fn cw_folder_state(flag: Stop, folder: str, platform: i64, take keys: Vec<String>) -> i64 ! fs, alloc {
+  return cw_folder_problem(folder,platform,keys);
+}
+
+struct CwCodex { state: i64, skills: bool, agents_off: bool, hooks_off: bool, hooks: i64, events: Vec<String>, fallback: bool, max_bytes: bool, text: String }
+
+fn cw_codex_state(state: i64) -> CwCodex ! alloc {
+  return CwCodex { state: state, skills: false, agents_off: false, hooks_off: false, hooks: 0, events: vec_new::<String>(), fallback: false, max_bytes: false, text: string_new() };
+}
+
+fn cw_codex_read(path: str, limit: i64, keep: bool) -> CwCodex ! fs, alloc {
+  let capped: i64 = if 0 <= limit && limit <= 67108864 { limit } else { 0 };
+  let mut read: CwText = cw_read(path,capped);
+  if read.state != 0 { return cw_codex_state(read.state); }
+  let view: ref str = read.text;
+  let b: ref [u8] = str_bytes(view);
+  let mut facts: CwToml = cw_toml(b);
+  let fallback: bool = cw_key_line(b,"project_doc_fallback_filenames");
+  let max_bytes: bool = cw_key_line(b,"project_doc_max_bytes");
+  let events: Vec<String> = replace(inout facts.events,vec_new::<String>());
+  let mut text: String = string_new();
+  if keep { text = replace(inout read.text,string_new()); }
+  return CwCodex { state: 0, skills: facts.skills, agents_off: facts.agents_off, hooks_off: facts.hooks_off, hooks: facts.hooks, events: move events, fallback: fallback, max_bytes: max_bytes, text: move text };
+}
+
+// Local Claude rules importing @AGENTS.md make Claude read the shadowed or uncertain AGENTS.md.
+// 0 no, 1 linked, 2 a linked file needs the fresh sensitive list.
+fn cw_apply_link(ask: CwAsk, rows: CwRows, count: i64, inout states: [u8], mode: i64) -> i64 ! fs, alloc
+  requires 0 <= count && count <= 16
+{
+  let li: i64 = cw_engine_slot(ask.line,"claude");
+  if li < 0 || li >= count { return 0; }
+  let mut agents: i64 = -1;
+  for p in 0..len(rows.project) {
+    let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+    if entry.at == 0 && len(entry.folder) == 0 && entry.problem != 1 && cw_has_rel(rows,p,"AGENTS.md") { agents = p; break; }
+  }
+  if agents < 0 { return 0; }
+  let state: i64 = cw_state_at(states,agents,count,li);
+  if !(state == 3 || (state == 4 && mode == 1)) { return 0; }
+  for p in 0..len(rows.project) {
+    let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+    if entry.at != 0 || len(entry.folder) > 0 || entry.problem != 0 { continue; }
+    let mut declaring: i64 = -1;
+    for i in 0..len(rows.rels) {
+      if i >= len(rows.rel_entry) { break; }
+      if vec_get::<i64>(rows.rel_entry,i) != p { continue; }
+      let rel: ref str = vec_get::<String>(rows.rels,i);
+      if string_eq(rel,"CLAUDE.md") || string_eq(rel,".claude/CLAUDE.md") { declaring = i; break; }
+    }
+    if declaring < 0 || declaring >= len(rows.rels) { continue; }
+    if entry.link {
+      // Linked files resolving to sensitive places are skipped.
+      if !ask.has_fresh { return 2; }
+      let mut err: i64 = 0;
+      let real: String = realpath(entry.path,inout err);
+      if err != 0 || cw_sensitive(real,ask.fresh,ask.platform) { continue; }
+    }
+    let limit: i64 = if 0 <= ask.rule_limit && ask.rule_limit <= 67108864 { ask.rule_limit } else { 0 };
+    let read: CwText = cw_read(entry.path,limit);
+    if read.state == 0 && cw_agents_link(read.text,vec_get::<String>(rows.rels,declaring)) {
+      if agents <= MAX_LEN / 32 {
+        let slot: i64 = agents*count+li;
+        if slot < len(states) { states[slot] = 1; }
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
+fn cw_verdicts(ask: CwAsk, rows: CwRows, states: [u8], count: i64, fallback: bool) -> Vec<i64> ! alloc
+  requires 0 <= count && count <= 16
+{
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for li in 0..count {
+    if li >= len(ask.line) { break; }
+    let mut reads: bool = false;
+    let mut unknown: bool = false;
+    for p in 0..len(rows.project) {
+      let state: i64 = cw_state_at(states,p,count,li);
+      if state == 1 || state == 2 { reads = true; }
+      if state == 4 { unknown = true; }
+    }
+    let codex: bool = string_eq(vec_get::<String>(ask.line,li),"codex");
+    let verdict: i64 = if reads { 0 } else if (codex && fallback) || unknown { 1 } else if len(rows.project) > 0 { 2 } else { 3 };
+    if len(out) < MAX_LEN { out = vec_push::<i64>(move out,verdict); }
+  }
+  return move out;
+}
+
+// A project entry outside the row folder with this name, within the first scope folders.
+fn cw_above(rows: CwRows, scope: i64, name: str) -> bool {
+  for p in 0..len(rows.project) {
+    let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+    if entry.at > 0 && entry.at < scope && len(entry.folder) == 0 && cw_has_rel(rows,p,name) { return true; }
+  }
+  return false;
+}
+
+fn cw_here(rows: CwRows, name: str) -> i64 ensures -1 <= result {
+  for p in 0..len(rows.project) {
+    let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+    if entry.at == 0 && len(entry.folder) == 0 && cw_has_rel(rows,p,name) { return p; }
+  }
+  return -1;
+}
+
+fn cw_line_scope(ask: CwAsk, chain: CwChain, name: str) -> i64 {
+  if cw_engine_slot(ask.line,name) < 0 { return 0; }
+  let e: i64 = cw_engine(ask.engines,name);
+  if e < 0 || e >= len(ask.engines) { return 0; }
+  return cw_scope(vec_get::<CwEngine>(ask.engines,e).walk,len(chain.chain),chain.git);
+}
+
+// The first-file sizes Codex reads in ancestors through the Git root.
+fn cw_codex_above(ask: CwAsk, chain: CwChain, rows: CwRows) -> i64 {
+  let scope: i64 = cw_line_scope(ask,chain,"codex");
+  if scope <= 0 { return 0; }
+  let e: i64 = cw_engine(ask.engines,"codex");
+  if e < 0 || e >= len(ask.engines) { return 0; }
+  let engine: ref CwEngine = vec_get::<CwEngine>(ask.engines,e);
+  let mut sum: i64 = 0;
+  for i in 1..len(chain.chain) {
+    if i >= scope { break; }
+    for f in 0..len(engine.files) {
+      let name: ref str = vec_get::<String>(engine.files,f);
+      let mut hit: i64 = -1;
+      for p in 0..len(rows.project) {
+        let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+        if entry.at == i && len(entry.folder) == 0 && entry.problem != 1 && !(entry.has_size && entry.size == 0) && cw_has_rel(rows,p,name) { hit = p; break; }
+      }
+      if hit >= 0 && hit < len(rows.project) {
+        let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,hit);
+        if entry.has_size && entry.size > 0 { sum = ar_add(sum,entry.size); }
+        break;
+      }
+    }
+  }
+  return sum;
+}
+
+fn cw_facts(ask: CwAsk, chain: CwChain, rows: CwRows, states: [u8], count: i64, inout out: CwOut) -> () ! alloc
+  requires 0 <= count && count <= 16
+{
+  let agents: i64 = cw_here(rows,"AGENTS.md");
+  out.agents = agents >= 0;
+  out.override_file = cw_here(rows,"AGENTS.override.md") >= 0;
+  out.claude = cw_here(rows,"CLAUDE.md") >= 0;
+  out.nested = cw_here(rows,".claude/CLAUDE.md") >= 0;
+  out.local = cw_here(rows,"CLAUDE.local.md") >= 0;
+  out.qwen = cw_here(rows,"QWEN.md") >= 0;
+  out.codex_above = cw_codex_above(ask,chain,rows);
+  let li: i64 = cw_engine_slot(ask.line,"claude");
+  if agents >= 0 && li >= 0 && li < count { out.agents_claude = cw_state_at(states,agents,count,li); }
+  let scope: i64 = cw_line_scope(ask,chain,"opencode");
+  out.opencode_above = if cw_above(rows,scope,"AGENTS.md") { 1 } else if cw_above(rows,scope,"CLAUDE.md") { 2 } else { 0 };
+  let all: i64 = len(chain.chain);
+  out.claude_above = cw_above(rows,all,"CLAUDE.md") || cw_above(rows,all,".claude/CLAUDE.md") || cw_above(rows,all,"CLAUDE.local.md");
+}
+
+fn cw_verdict_of(states: Vec<i64>) -> i64 {
+  let mut ok: i64 = 0;
+  let mut shadowed: bool = false;
+  let mut unknown: bool = false;
+  for i in 0..len(states) invariant 0 <= ok && ok <= i {
+    let state: i64 = vec_get::<i64>(states,i);
+    if state == 1 || state == 2 { ok = ok+1; }
+    if state == 3 { shadowed = true; }
+    if state == 4 { unknown = true; }
+  }
+  if ok > 0 { return if ok == len(states) { 0 } else { 1 }; }
+  if shadowed { return 2; }
+  return if unknown { 3 } else { 4 };
+}
+
+fn cw_view(ask: CwAsk, entry: CwEntry, take states: Vec<i64>) -> CwFile ! fs, alloc {
+  let mut display: String = string_new();
+  let mut above: bool = false;
+  if entry.user {
+    display = cw_home_display(ask.user_home,entry.path);
+  } else {
+    display = cw_folder_display(ask.folder,entry.path);
+    above = cw_up(display);
+  }
+  let verdict: i64 = cw_verdict_of(states);
+  return CwFile {
+    key: cw_key(entry.path), user: entry.user, path: string_from(entry.path), display: move display, above: above,
+    in_folder: len(entry.folder) > 0, link: entry.link, problem: entry.problem, has_size: entry.has_size, size: entry.size,
+    verdict: verdict, states: move states, home: string_from(entry.home)
+  };
+}
+
+// Project files sharing dev:ino with personal rules show only under the personal rules.
+fn cw_shown(rows: CwRows, p: i64) -> bool {
+  if p < 0 || p >= len(rows.project) { return false; }
+  let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+  for u in 0..len(rows.user) {
+    if cw_entry_ids(entry,vec_get::<CwEntry>(rows.user,u)) { return false; }
+  }
+  return true;
+}
+
+// Project files before personal ones. limit keeps the first files; files_more counts the rest.
+fn cw_files(ask: CwAsk, rows: CwRows, states: [u8], count: i64, limit: i64, inout out: CwOut) -> () ! fs, alloc
+  requires 0 <= count && count <= 16
+{
+  let mut total: i64 = 0;
+  for p in 0..len(rows.project) {
+    if !cw_shown(rows,p) { continue; }
+    total = ar_add(total,1);
+    if len(out.files) >= limit || len(out.files) >= MAX_LEN { continue; }
+    let mut own: Vec<i64> = vec_new::<i64>();
+    for li in 0..count {
+      let state: i64 = cw_state_at(states,p,count,li);
+      if len(own) < MAX_LEN { own = vec_push::<i64>(move own,state); }
+    }
+    let view: CwFile = cw_view(ask,vec_get::<CwEntry>(rows.project,p),move own);
+    out.files = vec_push::<CwFile>(move out.files,move view);
+  }
+  for u in 0..len(rows.user) {
+    total = ar_add(total,1);
+    if len(out.files) >= limit || len(out.files) >= MAX_LEN { continue; }
+    let mut own: Vec<i64> = vec_new::<i64>();
+    for li in 0..count {
+      let mut state: i64 = -1;
+      if u <= MAX_LEN / 32 {
+        let slot: i64 = u*count+li;
+        if slot < len(rows.slots) { state = vec_get::<i64>(rows.slots,slot); }
+      }
+      if len(own) < MAX_LEN { own = vec_push::<i64>(move own,if state < 0 { 0 } else { state }); }
+    }
+    let view: CwFile = cw_view(ask,vec_get::<CwEntry>(rows.user,u),move own);
+    out.files = vec_push::<CwFile>(move out.files,move view);
+  }
+  out.files_more = if total > len(out.files) { total-len(out.files) } else { 0 };
+}
+
+// The keys of an mcpServers object.
+fn cw_server_names(doc: crate::json::JsonDocument, inout names: HashMap<String, bool>) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 6 { return; }
+  let servers: i64 = cw_object(doc,0,"mcpServers");
+  if servers < 0 { return; }
+  let members: Vec<MsMember> = ms_members(doc,servers);
+  for i in 0..len(members) {
+    if len(names) >= MAX_LEN { return; }
+    let key: String = string_from(vec_get::<MsMember>(members,i).key);
+    names = map_insert::<String, bool>(move names,move key,true);
+  }
+}
+
+// false when a .mcp.json cannot be read or parsed.
+fn cw_shared_names(path: str, inout names: HashMap<String, bool>) -> bool ! fs, alloc {
+  let read: CwText = cw_read(path,16777216);
+  if read.state == 1 { return true; }
+  if read.state != 0 { return false; }
+  let view: ref str = read.text;
+  let input: ref [u8] = str_bytes(view);
+  if cw_bom(input) { return false; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      cw_server_names(document,inout names);
+      return true;
+    }
+    crate::json::JsonParse::Failed(error) => { return false; }
+  }
+}
+
+fn cw_claude_mcp(ask: CwAsk, chain: CwChain, inout out: CwOut) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let mut names: HashMap<String, bool> = map_new::<String, bool>();
+  let mut failed: bool = ask.claude_failed;
+  for i in 0..len(ask.claude_names) {
+    if len(names) >= MAX_LEN { break; }
+    let name: String = string_from(vec_get::<String>(ask.claude_names,i));
+    names = map_insert::<String, bool>(move names,move name,true);
+  }
+  for i in 0..len(chain.chain) {
+    if !(i == 0 || (chain.git > 0 && i == chain.git)) { continue; }
+    let path: String = join(win,vec_get::<String>(chain.chain,i),".mcp.json");
+    if !cw_shared_names(path,inout names) { failed = true; }
+  }
+  out.claude_failed = failed;
+  out.claude_servers = len(names);
+}
+
+// The folders from the row folder through the Git root (the folder alone outside Git).
+fn cw_repo(chain: CwChain) -> Vec<String> ! alloc {
+  let scope: i64 = cw_scope(1,len(chain.chain),chain.git);
+  let mut repo: Vec<String> = vec_new::<String>();
+  for i in 0..len(chain.chain) {
+    if i >= scope { break; }
+    cw_push(inout repo,string_from(vec_get::<String>(chain.chain,i)));
+  }
+  return move repo;
+}
+
+pub fn cw_check(flag: Stop, take ask: CwAsk) -> CwOut ! fs, alloc {
+  let problem: i64 = cw_folder_problem(ask.folder,ask.platform,ask.keys);
+  if problem != 0 { return cw_out(problem); }
+  let count: i64 = len(ask.line);
+  if count > 16 { return cw_out(3); }
+  let chain: CwChain = cw_climb(ask.folder);
+  let mut rows: CwRows = cw_collect(ask,flag,chain);
+  let mut out: CwOut = cw_out(0);
+  if ask.mode == 2 {
+    // Body reads need no states.
+    cw_collect_user(ask,flag,inout rows,0);
+    let none: [u8] = alloc(0,0);
+    cw_files(ask,rows,none,count,MAX_LEN,inout out);
+    return move out;
+  }
+  let win: bool = is_windows();
+  let claude_on: bool = cw_engine_slot(ask.line,"claude") >= 0;
+  let codex_on: bool = cw_engine_slot(ask.line,"codex") >= 0;
+  let mut settings: CwSet = cw_set_state(1);
+  if claude_on {
+    let path: String = join(win,ask.claude_home,"settings.json");
+    settings = cw_settings(path);
+  }
+  let mut codex: CwCodex = cw_codex_state(1);
+  if codex_on {
+    let path: String = join(win,ask.codex_home,"config.toml");
+    codex = cw_codex_read(path,ask.codex_limit,true);
+  }
+  let mode: i64 = if claude_on { settings.mode } else { 0 };
+  out.mode = mode;
+  if len(rows.project) > MAX_LEN / 32 { return cw_out(3); }
+  let mut states: [u8] = alloc(len(rows.project)*count,0);
+  for li in 0..count {
+    cw_engine_states(ask,rows,chain,li,count,mode,codex_on && codex.max_bytes,inout states);
+  }
+  let linked: i64 = cw_apply_link(ask,rows,count,inout states,mode);
+  if linked == 2 {
+    let mut again: CwOut = cw_out(0);
+    again.need_fresh = true;
+    return move again;
+  }
+  out.linked = linked == 1;
+  out.verdicts = cw_verdicts(ask,rows,states,count,codex_on && codex.fallback);
+  cw_facts(ask,chain,rows,states,count,inout out);
+  if ask.mode == 1 { return move out; }
+  cw_collect_user(ask,flag,inout rows,mode);
+  cw_files(ask,rows,states,count,40,inout out);
+  if claude_on { cw_claude_mcp(ask,chain,inout out); }
+  let repo: Vec<String> = cw_repo(chain);
+  let found: CwExtras = cw_extras(ask,flag,move repo,claude_on,settings,codex_on,codex);
+  let mut lines: CwExtras = move found;
+  out.extras_more = lines.more;
+  let shown: Vec<CwLine> = replace(inout lines.lines,vec_new::<CwLine>());
+  out.extras = move shown;
+  if codex_on {
+    out.codex_state = codex.state;
+    let kept: String = replace(inout codex.text,string_new());
+    out.codex_text = move kept;
+  }
+  return move out;
+}
+
+// ---- Claude .claude.json server names
+
+// state: 0 ok, 1 missing, 2 failed. unchanged keeps the caller's cached names. Folder k of projects holds
+// names[ends[k-1]..ends[k]].
+pub struct CwNames { state: i64, unchanged: bool, mtime: f64, size: i64, user: Vec<String>, projects: Vec<String>, names: Vec<String>, ends: Vec<i64> }
+
+fn cw_names_state(state: i64) -> CwNames ! alloc {
+  return CwNames { state: state, unchanged: false, mtime: 0.0, size: 0, user: vec_new::<String>(), projects: vec_new::<String>(), names: vec_new::<String>(), ends: vec_new::<i64>() };
+}
+
+fn cw_keys(doc: crate::json::JsonDocument, id: i64, inout out: Vec<String>) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if id < 0 || id >= len(doc.tape)/6 || doc.tape[6*id] != 6 { return; }
+  let servers: i64 = cw_object(doc,id,"mcpServers");
+  if servers < 0 { return; }
+  let members: Vec<MsMember> = ms_members(doc,servers);
+  for i in 0..len(members) { cw_push(inout out,string_from(vec_get::<MsMember>(members,i).key)); }
+}
+
+fn cw_claude_doc(doc: crate::json::JsonDocument, inout out: CwNames) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 6 { return; }
+  cw_keys(doc,0,inout out.user);
+  let projects: i64 = cw_object(doc,0,"projects");
+  if projects < 0 { return; }
+  let members: Vec<MsMember> = ms_members(doc,projects);
+  for i in 0..len(members) {
+    let value: i64 = vec_get::<MsMember>(members,i).value;
+    let before: i64 = len(out.names);
+    cw_keys(doc,value,inout out.names);
+    if len(out.names) > before && len(out.ends) < MAX_LEN {
+      cw_push(inout out.projects,string_from(vec_get::<MsMember>(members,i).key));
+      let end: i64 = len(out.names);
+      out.ends = vec_push::<i64>(move out.ends,end);
+    }
+  }
+}
+
+fn cw_names_parse(input: [u8], take given: CwNames) -> CwNames ! alloc {
+  let mut out: CwNames = move given;
+  if cw_bom(input) { return cw_names_state(2); }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      cw_claude_doc(document,inout out);
+      return move out;
+    }
+    crate::json::JsonParse::Failed(error) => { return cw_names_state(2); }
+  }
+}
+
+pub fn cw_claude_names(flag: Stop, path: str, cached: bool, mtime: f64, size: i64) -> CwNames ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(found) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    return cw_names_state(if code == 3 { 1 } else { 2 });
+  };
+  let mut kind: i64 = found.kind;
+  let mut bytes: i64 = found.size;
+  let mut stamp: f64 = found.mtime_ms;
+  let mut real: String = string_new();
+  if kind == 3 {
+    real = realpath(path,inout err);
+    if err != 0 {
+      let code: i64 = fail_code(err);
+      return cw_names_state(if code == 3 { 1 } else { 2 });
+    }
+    let Some(target) = lstat(real,inout err) else { return cw_names_state(2); };
+    kind = target.kind;
+    bytes = target.size;
+    stamp = target.mtime_ms;
+  }
+  if kind != 1 || bytes > 16777216 { return cw_names_state(2); }
+  let mut out: CwNames = cw_names_state(0);
+  out.mtime = stamp;
+  out.size = bytes;
+  if cached && mtime == stamp && size == bytes {
+    out.unchanged = true;
+    return move out;
+  }
+  let from: String = if len(real) > 0 { string_from(real) } else { string_from(path) };
+  let mut data: [u8] = alloc(0,0);
+  let read_ok: bool = ot_bytes(from,16777216,inout data);
+  if !read_ok || len(data) > 16777216 { return cw_names_state(2); }
+  // A valid file is parsed in place; only broken UTF-8 needs the replaced copy.
+  if let Some(view) = str_from_utf8_view(data) { return cw_names_parse(str_bytes(view),move out); }
+  let text: String = lossy(data);
+  let view: ref str = text;
+  return cw_names_parse(str_bytes(view),move out);
+}

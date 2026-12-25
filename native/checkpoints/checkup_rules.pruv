@@ -1,0 +1,488 @@
+// Rule files of a scan row (migrate/work-checkup.ts): candidates, per engine states and their views.
+// The engine table, engine homes, sensitive keys and limits come from TS.
+
+// One engine of ENGINE_RULE_FILES. walk: 0 root, 1 git, 2 folder. home is the engine home, empty for none.
+pub struct CwEngine {
+  name: String, walk: i64, files: Vec<String>, first: bool, fallback: Vec<String>, folders: Vec<String>, root_only: Vec<String>,
+  has_limit: bool, limit: i64, has_home: bool, home: String, home_files: Vec<String>, home_folders: Vec<String>, home_first: bool
+}
+
+struct CwFolderList { paths: Vec<String>, rels: Vec<String> }
+
+fn cw_md(name: str) -> bool {
+  let b: ref [u8] = str_bytes(name);
+  return len(b) >= 3 && ms_at_ci(b,len(b)-3,".md");
+}
+
+fn cw_folder_walk(inout out: CwFolderList, flag: Stop, dir: str, prefix: str, depth: i64) -> () ! fs, alloc
+  requires 1 <= depth && depth <= 3
+  decreases 3-depth
+{
+  let mut err: i64 = 0;
+  let mut items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+  if err != 0 { return; }
+  ot_sorted(inout items);
+  let win: bool = is_windows();
+  for i in 0..len(items) {
+    if len(out.paths) >= 30 { return; }
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    if item.kind == 2 {
+      if depth < 3 {
+        let child: String = join(win,dir,item.name);
+        let head: String = cw_concat(prefix,item.name);
+        let next: String = cw_concat(head,"/");
+        cw_folder_walk(inout out,flag,child,next,depth+1);
+      }
+    } else if (item.kind == 1 || item.kind == 3) && cw_md(item.name) {
+      let path: String = join(win,dir,item.name);
+      let rel: String = cw_concat(prefix,item.name);
+      cw_push(inout out.paths,move path);
+      cw_push(inout out.rels,move rel);
+    }
+  }
+}
+
+// Up to 30 .md files of a rule folder through depth 3, skipping linked folders.
+fn cw_rule_folder(flag: Stop, folder: str) -> CwFolderList ! fs, alloc {
+  let mut out: CwFolderList = CwFolderList { paths: vec_new::<String>(), rels: vec_new::<String>() };
+  let mut err: i64 = 0;
+  let Some(info) = lstat(folder,inout err) else { return move out; };
+  if info.kind != 2 { return move out; }
+  cw_folder_walk(inout out,flag,folder,"",1);
+  return move out;
+}
+
+pub struct CwFolderFiles { paths: Vec<String>, rels: Vec<String> }
+
+pub fn cw_folder_files(flag: Stop, folder: str) -> CwFolderFiles ! fs, alloc {
+  let mut found: CwFolderList = cw_rule_folder(flag,folder);
+  let paths: Vec<String> = replace(inout found.paths,vec_new::<String>());
+  let rels: Vec<String> = replace(inout found.rels,vec_new::<String>());
+  return CwFolderFiles { paths: move paths, rels: move rels };
+}
+
+// ---- Probes and candidates
+
+// found is false for a folder, a missing path and a special file. problem: 0 none, 1 broken, 2 too-large.
+struct CwProbe { found: bool, link: bool, has_size: bool, size: i64, problem: i64, has_id: bool, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64 }
+
+fn cw_no_probe() -> CwProbe {
+  return CwProbe { found: false, link: false, has_size: false, size: 0, problem: 0, has_id: false, dev_hi: 0, dev_lo: 0, ino_hi: 0, ino_lo: 0 };
+}
+
+fn cw_probe(path: str, text_limit: i64) -> CwProbe ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return cw_no_probe(); };
+  let link: bool = info.kind == 3;
+  let has_id: bool = info.ino_hi != 0 || info.ino_lo != 0;
+  let dev_hi: i64 = info.dev_hi;
+  let dev_lo: i64 = info.dev_lo;
+  let ino_hi: i64 = info.ino_hi;
+  let ino_lo: i64 = info.ino_lo;
+  let mut kind: i64 = info.kind;
+  let mut size: i64 = info.size;
+  if link {
+    let broken: CwProbe = CwProbe { found: true, link: true, has_size: false, size: 0, problem: 1, has_id: has_id, dev_hi: dev_hi, dev_lo: dev_lo, ino_hi: ino_hi, ino_lo: ino_lo };
+    let real: String = realpath(path,inout err);
+    if err != 0 { return broken; }
+    let Some(target) = lstat(real,inout err) else { return broken; };
+    kind = target.kind;
+    size = target.size;
+  }
+  if kind != 1 { return cw_no_probe(); }
+  let problem: i64 = if size > text_limit { 2 } else { 0 };
+  return CwProbe { found: true, link: link, has_size: true, size: size, problem: problem, has_id: has_id, dev_hi: dev_hi, dev_lo: dev_lo, ino_hi: ino_hi, ino_lo: ino_lo };
+}
+
+// at is the chain index for project files and -1 for personal rules. folder names the rule folder, empty for none.
+struct CwEntry {
+  user: bool, path: String, at: i64, home: String, folder: String, link: bool, has_size: bool, size: i64, problem: i64,
+  has_id: bool, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+}
+
+fn cw_entry(user: bool, path: str, at: i64, home: str, folder: str, probe: CwProbe) -> CwEntry ! alloc {
+  return CwEntry {
+    user: user, path: string_from(path), at: at, home: string_from(home), folder: string_from(folder), link: probe.link,
+    has_size: probe.has_size, size: probe.size, problem: probe.problem, has_id: probe.has_id,
+    dev_hi: probe.dev_hi, dev_lo: probe.dev_lo, ino_hi: probe.ino_hi, ino_lo: probe.ino_lo
+  };
+}
+
+fn cw_same_id(e: CwEntry, probe: CwProbe) -> bool {
+  return e.has_id && probe.has_id && e.dev_hi == probe.dev_hi && e.dev_lo == probe.dev_lo && e.ino_hi == probe.ino_hi && e.ino_lo == probe.ino_lo;
+}
+
+fn cw_entry_ids(a: CwEntry, b: CwEntry) -> bool {
+  return a.has_id && b.has_id && a.dev_hi == b.dev_hi && a.dev_lo == b.dev_lo && a.ino_hi == b.ino_hi && a.ino_lo == b.ino_lo;
+}
+
+// Project candidates with the names of each (rel_entry pairs rels with entries) and the personal ones with
+// per line engine states (-1 none) in slots.
+struct CwRows {
+  project: Vec<CwEntry>, rel_entry: Vec<i64>, rels: Vec<String>, user: Vec<CwEntry>, user_rel: Vec<String>, slots: Vec<i64>
+}
+
+fn cw_rows() -> CwRows ! alloc {
+  return CwRows { project: vec_new::<CwEntry>(), rel_entry: vec_new::<i64>(), rels: vec_new::<String>(), user: vec_new::<CwEntry>(), user_rel: vec_new::<String>(), slots: vec_new::<i64>() };
+}
+
+fn cw_has_rel(rows: CwRows, e: i64, name: str) -> bool {
+  for i in 0..len(rows.rels) {
+    if i >= len(rows.rel_entry) { break; }
+    if vec_get::<i64>(rows.rel_entry,i) == e && string_eq(vec_get::<String>(rows.rels,i),name) { return true; }
+  }
+  return false;
+}
+
+fn cw_add_rel(inout rows: CwRows, e: i64, name: str) -> () ! alloc {
+  if len(rows.rels) >= MAX_LEN || len(rows.rel_entry) >= MAX_LEN { return; }
+  rows.rel_entry = vec_push::<i64>(move rows.rel_entry,e);
+  rows.rels = vec_push::<String>(move rows.rels,string_from(name));
+}
+
+// Append a name for a matching folder and dev:ino, else add a candidate.
+fn cw_merge(inout rows: CwRows, at: i64, folder: str, rel: str, path: str, probe: CwProbe) -> () ! alloc {
+  if probe.has_id {
+    for i in 0..len(rows.project) {
+      if i >= len(rows.project) { break; }
+      let item: ref CwEntry = vec_get::<CwEntry>(rows.project,i);
+      if item.at != at || !cw_same_id(item,probe) || !string_eq(item.folder,folder) { continue; }
+      if !cw_has_rel(rows,i,rel) { cw_add_rel(inout rows,i,rel); }
+      return;
+    }
+  }
+  if len(rows.project) >= MAX_LEN { return; }
+  let index: i64 = len(rows.project);
+  rows.project = vec_push::<CwEntry>(move rows.project,cw_entry(false,path,at,"",folder,probe));
+  cw_add_rel(inout rows,index,rel);
+}
+
+// ---- Folder chain
+
+struct CwChain { chain: Vec<String>, git: i64 }
+
+fn cw_climb(folder: str) -> CwChain ! fs, alloc {
+  let win: bool = is_windows();
+  let mut chain: Vec<String> = vec_new::<String>();
+  let mut git: i64 = -1;
+  let mut dir: String = string_from(folder);
+  for step in 0..64 {
+    cw_push(inout chain,string_from(dir));
+    if git < 0 {
+      let mut err: i64 = 0;
+      let marker: String = join(win,dir,".git");
+      if let Some(info) = lstat(marker,inout err) { git = len(chain)-1; }
+    }
+    let up: String = project_dirname(win,dir);
+    if string_eq(up,dir) { break; }
+    dir = move up;
+  }
+  return CwChain { chain: move chain, git: git };
+}
+
+fn cw_engine(engines: Vec<CwEngine>, name: str) -> i64 {
+  for i in 0..len(engines) { if string_eq(vec_get::<CwEngine>(engines,i).name,name) { return i; } }
+  return -1;
+}
+
+// How many folders of the chain an engine on the row searches.
+fn cw_scope(walk: i64, count: i64, git: i64) -> i64 {
+  if walk == 0 { return count; }
+  if walk == 1 {
+    let last: i64 = if 0 <= git && git < 1000000 { git } else { 0 };
+    return if last < count { last+1 } else { count };
+  }
+  return if count > 0 { 1 } else { 0 };
+}
+
+// Table indexes of the row engines first, then the others in table order.
+fn cw_engine_order(engines: Vec<CwEngine>, line: Vec<String>) -> Vec<i64> ! alloc {
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(line) {
+    let e: i64 = cw_engine(engines,vec_get::<String>(line,i));
+    if e >= 0 && len(order) < MAX_LEN { order = vec_push::<i64>(move order,e); }
+  }
+  for e in 0..len(engines) {
+    if !cw_has(line,vec_get::<CwEngine>(engines,e).name) && len(order) < MAX_LEN { order = vec_push::<i64>(move order,e); }
+  }
+  return move order;
+}
+
+fn cw_add_all(inout list: Vec<String>, items: Vec<String>) -> () ! alloc {
+  for i in 0..len(items) {
+    if !cw_has(list,vec_get::<String>(items,i)) { cw_push(inout list,string_from(vec_get::<String>(items,i))); }
+  }
+}
+
+// Whether engine e searches the chain folder i: its row scope, else the folder and the Git root.
+fn cw_searches(ask: CwAsk, chain: CwChain, e: i64, i: i64) -> bool {
+  if e < 0 || e >= len(ask.engines) { return false; }
+  let engine: ref CwEngine = vec_get::<CwEngine>(ask.engines,e);
+  if cw_has(ask.line,engine.name) { return i < cw_scope(engine.walk,len(chain.chain),chain.git); }
+  return i == 0 || (chain.git > 0 && i == chain.git);
+}
+
+fn cw_under_home(ask: CwAsk, path: str) -> bool ! fs, alloc {
+  return within_path(ask.claude_home,path,true,ask.platform) || within_path(ask.codex_home,path,true,ask.platform);
+}
+
+fn cw_merge_probe(ask: CwAsk, inout rows: CwRows, at: i64, folder: str, rel: str, path: str) -> () ! fs, alloc {
+  let probe: CwProbe = cw_probe(path,ask.text_limit);
+  if probe.found { cw_merge(inout rows,at,folder,rel,path,probe); }
+}
+
+fn cw_collect_dir(ask: CwAsk, flag: Stop, chain: CwChain, order: Vec<i64>, inout rows: CwRows, i: i64) -> () ! fs, alloc {
+  if i < 0 || i >= len(chain.chain) { return; }
+  let win: bool = is_windows();
+  let dir: String = string_from(vec_get::<String>(chain.chain,i));
+  let mut rels: Vec<String> = vec_new::<String>();
+  let mut folders: Vec<String> = vec_new::<String>();
+  let near: bool = i == 0 || (chain.git > 0 && i == chain.git);
+  for k in 0..len(order) {
+    let e: i64 = vec_get::<i64>(order,k);
+    if e < 0 || e >= len(ask.engines) { continue; }
+    let engine: ref CwEngine = vec_get::<CwEngine>(ask.engines,e);
+    if cw_searches(ask,chain,e,i) {
+      cw_add_all(inout rels,engine.files);
+      cw_add_all(inout rels,engine.fallback);
+    }
+    if near { cw_add_all(inout folders,engine.folders); }
+  }
+  for r in 0..len(rels) {
+    let rel: ref str = vec_get::<String>(rels,r);
+    let path: String = join(win,dir,rel);
+    // ~/.claude/CLAUDE.md met on the way up is a personal rule; it does not shadow AGENTS.md.
+    if !cw_under_home(ask,path) { cw_merge_probe(ask,inout rows,i,"",rel,path); }
+  }
+  for f in 0..len(folders) {
+    let folder: ref str = vec_get::<String>(folders,f);
+    let path: String = join(win,dir,folder);
+    if cw_under_home(ask,path) { continue; }
+    let found: CwFolderList = cw_rule_folder(flag,path);
+    for n in 0..len(found.paths) {
+      if n >= len(found.rels) { break; }
+      let prefix: String = cw_concat(folder,"/");
+      let rel: String = cw_concat(prefix,vec_get::<String>(found.rels,n));
+      cw_merge_probe(ask,inout rows,i,folder,rel,vec_get::<String>(found.paths,n));
+    }
+  }
+}
+
+fn cw_collect(ask: CwAsk, flag: Stop, chain: CwChain) -> CwRows ! fs, alloc {
+  let order: Vec<i64> = cw_engine_order(ask.engines,ask.line);
+  let mut rows: CwRows = cw_rows();
+  for i in 0..len(chain.chain) {
+    if cancelled(flag) { break; }
+    cw_collect_dir(ask,flag,chain,order,inout rows,i);
+  }
+  return move rows;
+}
+
+// ---- Personal rules
+
+// A file already listed by another engine, or with the same dev:ino, only gets this engine's state.
+fn cw_user_push(inout rows: CwRows, count: i64, li: i64, home: str, path: str, rel: str, probe: CwProbe, state: i64, folder: str) -> () ! alloc
+  requires 0 <= li && li < count && count <= 16
+{
+  for u in 0..len(rows.user) {
+    if u >= len(rows.user) || u > MAX_LEN / 32 { break; }
+    let item: ref CwEntry = vec_get::<CwEntry>(rows.user,u);
+    let slot: i64 = u*count+li;
+    if slot >= len(rows.slots) || vec_get::<i64>(rows.slots,slot) != -1 { continue; }
+    if string_eq(item.path,path) || cw_same_id(item,probe) {
+      let previous: i64 = replace(inout rows.slots[slot],state);
+      return;
+    }
+  }
+  if len(rows.user) >= MAX_LEN / 32 || len(rows.user_rel) >= MAX_LEN { return; }
+  rows.user = vec_push::<CwEntry>(move rows.user,cw_entry(true,path,-1,home,folder,probe));
+  rows.user_rel = vec_push::<String>(move rows.user_rel,string_from(rel));
+  for k in 0..count {
+    if len(rows.slots) >= MAX_LEN { return; }
+    let value: i64 = if k == li { state } else { -1 };
+    rows.slots = vec_push::<i64>(move rows.slots,value);
+  }
+}
+
+fn cw_collect_user(ask: CwAsk, flag: Stop, inout rows: CwRows, mode: i64) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let count: i64 = len(ask.line);
+  if count > 16 { return; }
+  for li in 0..count {
+    if li >= len(ask.line) { break; }
+    let e: i64 = cw_engine(ask.engines,vec_get::<String>(ask.line,li));
+    if e < 0 || e >= len(ask.engines) { continue; }
+    let engine: ref CwEngine = vec_get::<CwEngine>(ask.engines,e);
+    if !engine.has_home || len(engine.home) == 0 { continue; }
+    let claude: bool = string_eq(engine.name,"claude");
+    // Unreadable or managed-only Claude settings leave personal rule loading uncertain.
+    let reading: i64 = if claude && mode == 2 { 4 } else { 1 };
+    let mut taken: bool = false;
+    let mut config: bool = false;
+    for f in 0..len(engine.home_files) {
+      let file: ref str = vec_get::<String>(engine.home_files,f);
+      let path: String = join(win,engine.home,file);
+      let probe: CwProbe = cw_probe(path,ask.text_limit);
+      if !probe.found { continue; }
+      config = true;
+      // Engines taking only the first file skip zero-byte files.
+      if probe.problem == 1 || (engine.home_first && probe.has_size && probe.size == 0) {
+        cw_user_push(inout rows,count,li,engine.home,path,file,probe,0,"");
+        continue;
+      }
+      cw_user_push(inout rows,count,li,engine.home,path,file,probe,if engine.home_first && taken { 3 } else { reading },"");
+      taken = true;
+    }
+    for f in 0..len(engine.home_folders) {
+      let folder: ref str = vec_get::<String>(engine.home_folders,f);
+      let top: String = join(win,engine.home,folder);
+      let found: CwFolderList = cw_rule_folder(flag,top);
+      for n in 0..len(found.paths) {
+        if n >= len(found.rels) { break; }
+        let path: ref str = vec_get::<String>(found.paths,n);
+        let probe: CwProbe = cw_probe(path,ask.text_limit);
+        if !probe.found { continue; }
+        let prefix: String = cw_concat(folder,"/");
+        let rel: String = cw_concat(prefix,vec_get::<String>(found.rels,n));
+        cw_user_push(inout rows,count,li,engine.home,path,rel,probe,if probe.problem == 1 { 0 } else { reading },folder);
+      }
+    }
+    // OpenCode 1.19.5 falls back to ~/.claude/CLAUDE.md when its config has no AGENTS.md.
+    if string_eq(engine.name,"opencode") && !config {
+      let claude_dir: String = join(win,ask.user_home,".claude");
+      let path: String = join(win,claude_dir,"CLAUDE.md");
+      let probe: CwProbe = cw_probe(path,ask.text_limit);
+      if probe.found {
+        let state: i64 = if probe.problem == 1 || (probe.has_size && probe.size == 0) { 0 } else { 1 };
+        cw_user_push(inout rows,count,li,claude_dir,path,"CLAUDE.md",probe,state,"");
+      }
+    }
+  }
+}
+
+// ---- Project states
+// 0 unread, 1 reads, 2 default, 3 shadowed, 4 unknown.
+
+fn cw_names(rows: CwRows, e: i64, names: Vec<String>) -> bool {
+  for i in 0..len(names) { if cw_has_rel(rows,e,vec_get::<String>(names,i)) { return true; } }
+  return false;
+}
+
+fn cw_primary(rows: CwRows, e: i64, engine: CwEngine) -> bool {
+  if e < 0 || e >= len(rows.project) { return false; }
+  return len(vec_get::<CwEntry>(rows.project,e).folder) == 0 && cw_names(rows,e,engine.files);
+}
+
+fn cw_fallback(rows: CwRows, e: i64, engine: CwEngine) -> bool {
+  if e < 0 || e >= len(rows.project) { return false; }
+  return len(vec_get::<CwEntry>(rows.project,e).folder) == 0 && !cw_primary(rows,e,engine) && cw_names(rows,e,engine.fallback);
+}
+
+// Searched and not a broken link.
+fn cw_in_scope(rows: CwRows, e: i64, scope: i64) -> bool {
+  if e < 0 || e >= len(rows.project) { return false; }
+  let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,e);
+  return entry.at >= 0 && entry.at < scope && entry.problem != 1;
+}
+
+// The first nonempty file of the table order in folder i.
+fn cw_first_at(rows: CwRows, engine: CwEngine, scope: i64, i: i64) -> i64 ensures -1 <= result {
+  for f in 0..len(engine.files) {
+    let name: ref str = vec_get::<String>(engine.files,f);
+    for e in 0..len(rows.project) {
+      let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,e);
+      if cw_in_scope(rows,e,scope) && entry.at == i && len(entry.folder) == 0 && !(entry.has_size && entry.size == 0) && cw_has_rel(rows,e,name) { return e; }
+    }
+  }
+  return -1;
+}
+
+// Only root names, so a subfolder entry is not read there.
+fn cw_off_root(rows: CwRows, e: i64, engine: CwEngine, scope: i64) -> bool {
+  if e < 0 || e >= len(rows.project) || len(engine.root_only) == 0 { return false; }
+  let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,e);
+  if scope <= 0 || entry.at == scope-1 { return false; }
+  if len(entry.folder) > 0 { return cw_has(engine.root_only,entry.folder); }
+  for i in 0..len(rows.rels) {
+    if i >= len(rows.rel_entry) { break; }
+    if vec_get::<i64>(rows.rel_entry,i) != e { continue; }
+    let rel: ref str = vec_get::<String>(rows.rels,i);
+    if !cw_has(engine.root_only,rel) && cw_has(engine.files,rel) { return false; }
+  }
+  return true;
+}
+
+// The states of every project candidate for one row engine, written at slot li of count.
+fn cw_engine_states(ask: CwAsk, rows: CwRows, chain: CwChain, li: i64, count: i64, mode: i64, max_bytes: bool, inout states: [u8]) -> () ! alloc
+  requires 0 <= li && li < count && count <= 16
+{
+  if li >= len(ask.line) { return; }
+  let e: i64 = cw_engine(ask.engines,vec_get::<String>(ask.line,li));
+  if e < 0 || e >= len(ask.engines) { return; }
+  let engine: ref CwEngine = vec_get::<CwEngine>(ask.engines,e);
+  let scope: i64 = cw_scope(engine.walk,len(chain.chain),chain.git);
+  let mut first: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(chain.chain) {
+    let hit: i64 = if engine.first && i < scope { cw_first_at(rows,engine,scope,i) } else { -1 };
+    if len(first) < MAX_LEN { first = vec_push::<i64>(move first,hit); }
+  }
+  // Sum first-file sizes from the Git root down; past the limit the file may be skipped.
+  let mut over: [u8] = alloc(len(rows.project),0);
+  if engine.has_limit {
+    let mut sum: i64 = 0;
+    for step in 0..len(chain.chain) {
+      let i: i64 = len(chain.chain)-1-step;
+      if i < 0 || i >= scope || i >= len(first) { continue; }
+      let hit: i64 = vec_get::<i64>(first,i);
+      if hit < 0 || hit >= len(rows.project) || hit >= len(over) { continue; }
+      let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,hit);
+      let size: i64 = if entry.has_size && entry.size > 0 { entry.size } else { 0 };
+      let total: i64 = ar_add(sum,size);
+      if sum >= engine.limit || total > engine.limit { over[hit] = 1; }
+      sum = total;
+    }
+  }
+  let limit_unknown: bool = string_eq(engine.name,"codex") && max_bytes;
+  let claude: bool = string_eq(engine.name,"claude");
+  let mut has_primary: bool = false;
+  for p in 0..len(rows.project) {
+    if cw_in_scope(rows,p,scope) && cw_primary(rows,p,engine) { has_primary = true; break; }
+  }
+  for p in 0..len(rows.project) {
+    let entry: ref CwEntry = vec_get::<CwEntry>(rows.project,p);
+    let in_dirs: bool = entry.at >= 0 && entry.at < scope;
+    let primary: bool = cw_primary(rows,p,engine);
+    let mine: bool = if len(entry.folder) > 0 { cw_has(engine.folders,entry.folder) } else { primary || cw_fallback(rows,p,engine) };
+    let mut state: i64 = 0;
+    if !in_dirs || entry.problem == 1 || !mine || cw_off_root(rows,p,engine,scope) { state = 0; }
+    else if claude && mode == 2 { state = 4; }
+    else if len(entry.folder) > 0 { state = 1; }
+    else if primary {
+      let mut own: i64 = -1;
+      if entry.at >= 0 && entry.at < len(first) { own = vec_get::<i64>(first,entry.at); }
+      if engine.first && entry.has_size && entry.size == 0 { state = 0; }
+      else if engine.first && own != p { state = 3; }
+      else if (p < len(over) && over[p] == 1) || limit_unknown { state = 4; }
+      else { state = 1; }
+    } else if claude && mode == 1 { state = 4; }
+    else { state = if has_primary { 3 } else { 2 }; }
+    if p <= MAX_LEN / 32 {
+      let slot: i64 = p*count+li;
+      if slot < len(states) { states[slot] = state; }
+    }
+  }
+}
+
+fn cw_state_at(states: [u8], p: i64, count: i64, li: i64) -> i64
+  requires 0 <= li && li < count && count <= 16
+{
+  if p < 0 || p > MAX_LEN / 32 { return 0; }
+  let slot: i64 = p*count+li;
+  if slot >= len(states) { return 0; }
+  return states[slot];
+}
+
+fn cw_engine_slot(line: Vec<String>, name: str) -> i64 ensures -1 <= result && result < len(line) {
+  for i in 0..len(line) { if string_eq(vec_get::<String>(line,i),name) { return i; } }
+  return -1;
+}

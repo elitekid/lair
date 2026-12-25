@@ -79,6 +79,11 @@ export function isToolResultFile(realPath: string, dataDir: string | undefined):
   return false;
 }
 
+/** Containment keys of the sensitive locations, for checks that run natively (native/checkpoints). */
+export function sensitiveKeys(options: SensitiveOptions = {}): string[] {
+  return sensitiveTargets(options, options.platform ?? process.platform).keys;
+}
+
 /** Is this resolved path at or inside a sensitive location? home is the user home and dataDir is the app data directory. */
 export function sensitivePath(realPath: string, options: SensitiveOptions = {}): boolean {
   const platform = options.platform ?? process.platform;

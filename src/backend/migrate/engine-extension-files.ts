@@ -1,4 +1,4 @@
-// Engine locations for skills, commands, subagents and hooks. Only data and types belong here. work-checkup-extras.ts evaluates them.
+// Engine locations for skills, commands, subagents and hooks. Only data and types belong here. native/checkpoints/checkup_extras.pruv evaluates them.
 // Official sources
 //   Claude  https://code.claude.com/docs/en/skills
 //           https://code.claude.com/docs/en/sub-agents

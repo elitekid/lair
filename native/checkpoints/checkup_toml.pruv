@@ -1,0 +1,480 @@
+// Codex config.toml facts for the scan row check: skill settings presence, agent and hook disable flags and hook counts.
+// Only those are taken; values and commands are never kept.
+
+// multi: 0 outside, 1 inside ''' and 2 inside """. bare is the text outside comments and strings, each string as "".
+struct CwBare { bare: [u8], multi: i64 }
+
+fn cw_at(b: [u8], at: i64, word: str) -> i64
+  requires 0 <= at
+  ensures -1 <= result && (result >= 0 ==> at <= result && result <= len(b))
+{
+  let w: ref [u8] = str_bytes(word);
+  if at > len(b)-len(w) { return -1; }
+  for k in 0..len(w) { if b[at+k] != w[k] { return -1; } }
+  return at+len(w);
+}
+
+fn cw_take(inout out: [u8], b: [u8], from: i64, n: i64) -> () ! alloc
+  requires 0 <= from && 0 <= n && from <= len(b) && n <= len(b)-from
+{
+  if len(out) < MAX_LEN && n < MAX_LEN-len(out) { arr_append(inout out,b,from,n); }
+}
+
+fn cw_toml_scan(b: [u8], multi: i64) -> CwBare ! alloc {
+  let mut mode: i64 = multi;
+  let mut bare: [u8] = alloc(0,0);
+  let quotes: ref [u8] = str_bytes("\"\"");
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i && i <= len(b)+2
+    decreases len(b)+2-i
+  {
+    let c: i64 = b[i];
+    if mode == 1 {
+      if cw_at(b,i,"'''") >= 0 { mode = 0; i = i+3; } else { i = i+1; }
+    } else if mode == 2 {
+      if c == 92 { if i < len(b)-1 { i = i+2; } else { i = i+1; } }
+      else if cw_at(b,i,"\"\"\"") >= 0 { mode = 0; i = i+3; }
+      else { i = i+1; }
+    } else if c == 35 {
+      break;
+    } else if cw_at(b,i,"'''") >= 0 {
+      mode = 1; cw_take(inout bare,quotes,0,len(quotes)); i = i+3;
+    } else if cw_at(b,i,"\"\"\"") >= 0 {
+      mode = 2; cw_take(inout bare,quotes,0,len(quotes)); i = i+3;
+    } else if c == 34 {
+      cw_take(inout bare,quotes,0,len(quotes));
+      let at: i64 = i;
+      i = i+1;
+      while i < len(b) && b[i] != 34
+        invariant 0 <= at && at < i && i <= len(b)+1
+        decreases len(b)+1-i
+      {
+        if b[i] == 92 { i = i+2; } else { i = i+1; }
+        if i > len(b) { break; }
+      }
+      if i < len(b) { i = i+1; } else { i = len(b); }
+    } else if c == 39 {
+      cw_take(inout bare,quotes,0,len(quotes));
+      let end: i64 = find_byte(b,39,i+1,len(b));
+      i = if end >= len(b) { len(b) } else { end+1 };
+    } else {
+      cw_take(inout bare,b,i,1);
+      i = i+1;
+    }
+  }
+  return CwBare { bare: move bare, multi: mode };
+}
+
+// \s* from at.
+fn cw_ws(b: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(b)
+  ensures at <= result && result <= len(b)
+{
+  let mut i: i64 = at;
+  while i < len(b)
+    invariant at <= i && i <= len(b)
+    decreases len(b)-i
+  {
+    let w: i64 = ar_space(b,i,len(b));
+    if w == 0 { break; }
+    i = i+w;
+  }
+  return i;
+}
+
+// ^\s*word[0] \s* word[1] … from the line start: the end of the last word, or -1.
+fn cw_next(b: [u8], at: i64, word: str) -> i64
+  ensures -1 <= result && result <= len(b)
+{
+  if at < 0 || at > len(b) { return -1; }
+  let from: i64 = cw_ws(b,at);
+  return cw_at(b,from,word);
+}
+
+fn cw_only_space(b: [u8], at: i64) -> bool
+  requires 0 <= at && at <= len(b)
+{
+  return cw_ws(b,at) == len(b);
+}
+
+// ^\s*name\s*=
+fn cw_assigns(b: [u8], name: str) -> i64
+  ensures -1 <= result && result <= len(b)
+{
+  let a: i64 = cw_next(b,0,name);
+  if a < 0 { return -1; }
+  return cw_next(b,a,"=");
+}
+
+// ^\s*name\s*=\s*false\s*$
+fn cw_false(b: [u8], name: str) -> bool {
+  let a: i64 = cw_assigns(b,name);
+  if a < 0 { return false; }
+  let f: i64 = cw_next(b,a,"false");
+  return f >= 0 && cw_only_space(b,f);
+}
+
+// No line terminator that . does not match (\r, U+2028 and U+2029).
+fn cw_dotted(b: [u8], from: i64) -> bool
+  requires 0 <= from && from <= len(b)
+{
+  for i in from..len(b) {
+    if b[i] == 13 || b[i] == 10 { return false; }
+    if b[i] == 226 && i <= len(b)-3 && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return false; }
+  }
+  return true;
+}
+
+fn cw_letter(c: i64) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+
+// ^\s*\[\[\s*hooks\.([A-Za-z]+)(\.hooks)?\s*\]\] : kind 0 none, 1 group, 2 handler, with the event span.
+struct CwHookHead { kind: i64, from: i64, to: i64 }
+
+fn cw_hook_head(b: [u8]) -> CwHookHead
+  ensures 0 <= result.from && result.from <= result.to && result.to <= len(b)
+{
+  let none: CwHookHead = CwHookHead { kind: 0, from: 0, to: 0 };
+  let open: i64 = cw_next(b,0,"[[");
+  if open < 0 { return none; }
+  let from: i64 = cw_next(b,open,"hooks.");
+  if from < 0 { return none; }
+  let mut to: i64 = from;
+  while to < len(b) && cw_letter(b[to])
+    invariant from <= to && to <= len(b)
+    decreases len(b)-to
+  {
+    to = to+1;
+  }
+  if to == from { return none; }
+  let inner: i64 = cw_at(b,to,".hooks");
+  let after: i64 = if inner >= 0 { inner } else { to };
+  if cw_next(b,after,"]]") < 0 { return none; }
+  return CwHookHead { kind: if inner >= 0 { 2 } else { 1 }, from: from, to: to };
+}
+
+// Inline and handler hooks of the group being read.
+struct CwHookState { group: bool, nested: i64, listed: i64, open: bool, depth: i64, brace: i64, total: i64 }
+
+// Finish a group: the handler tables and inline elements, counting none as one.
+fn cw_close_group(inout state: CwHookState) -> () {
+  if state.group {
+    let n: i64 = ar_add(state.nested,state.listed);
+    state.total = ar_add(state.total,if n == 0 { 1 } else { n });
+  }
+  state.group = false;
+}
+
+// Part of inline hooks = [ ... ]: count the top level elements until the closing bracket.
+fn cw_feed(inout state: CwHookState, b: [u8], from: i64) -> ()
+  requires 0 <= from && from <= len(b)
+{
+  if !state.group || !state.open { state.open = false; return; }
+  for i in from..len(b) {
+    let c: i64 = b[i];
+    if c == 91 { if state.depth < 1000000000 { state.depth = state.depth+1; } }
+    else if c == 93 { if state.depth > -1000000000 { state.depth = state.depth-1; } }
+    else if c == 123 {
+      if state.brace == 0 { state.listed = ar_add(state.listed,1); }
+      if state.brace < 1000000000 { state.brace = state.brace+1; }
+    } else if c == 125 { if state.brace > -1000000000 { state.brace = state.brace-1; } }
+  }
+  if state.depth <= 0 { state.open = false; }
+}
+
+// table: 0 other, 1 top level, 2 hooks.group, 3 hooks.handler, 4 features, 5 skills, 6 agents or agents.*, 7 skills.config.
+fn cw_table(b: [u8]) -> i64 {
+  let open: i64 = cw_next(b,0,"[");
+  if open < 0 { return 0; }
+  let mut close: i64 = -1;
+  for i in open..len(b) {
+    if b[i] == 91 { break; }
+    if b[i] == 93 { close = i; break; }
+  }
+  if close < 0 || close < open || close >= len(b) || !cw_only_space(b,close+1) { return 0; }
+  let s: ArSpan = ar_trim(b,open,close);
+  if s.lo == s.hi { return 1; }
+  let inner: ref [u8] = subview(b,s.lo,s.hi);
+  if cw_at(inner,0,"hooks.group") == len(inner) { return 2; }
+  if cw_at(inner,0,"hooks.handler") == len(inner) { return 3; }
+  if cw_at(inner,0,"features") == len(inner) { return 4; }
+  if cw_at(inner,0,"skills") == len(inner) { return 5; }
+  if cw_at(inner,0,"agents") == len(inner) { return 6; }
+  if len(inner) > 7 && cw_at(inner,0,"agents.") == 7 && cw_dotted(inner,7) { return 6; }
+  if cw_at(inner,0,"skills.config") == len(inner) { return 7; }
+  return 0;
+}
+
+struct CwToml { skills: bool, agents_off: bool, hooks_off: bool, hooks: i64, events: Vec<String> }
+
+struct CwReading { table: i64, multi: i64, skills: bool, agents_off: bool, hooks_off: bool }
+
+fn cw_toml_line(inout reading: CwReading, inout state: CwHookState, inout events: Vec<String>, inout seen: HashMap<String, bool>, line: [u8]) -> () ! alloc {
+  // Headers and keys inside multiline strings are not read.
+  let scan: CwBare = cw_toml_scan(line,reading.multi);
+  let opened: i64 = reading.multi;
+  reading.multi = scan.multi;
+  let bare: ref [u8] = subview(scan.bare,0,len(scan.bare));
+  // The closing }] line still counts inline hooks.
+  if state.open { cw_feed(inout state,bare,0); return; }
+  if opened != 0 { return; }
+  let open: i64 = cw_next(bare,0,"[[");
+  if open >= 0 {
+    let skills: i64 = cw_next(bare,open,"skills.config");
+    if skills >= 0 && cw_next(bare,skills,"]]") >= 0 {
+      cw_close_group(inout state);
+      reading.skills = true;
+      reading.table = 7;
+      return;
+    }
+  }
+  let hook: CwHookHead = cw_hook_head(bare);
+  if hook.kind != 0 {
+    let event: String = ms_text(bare,hook.from,hook.to);
+    // A repository file can name hundreds of thousands of events, so the lookup is hashed.
+    let key: String = string_from(event);
+    if let None = map_get::<String, bool>(seen,key) {
+      if len(seen) < MAX_LEN { seen = map_insert::<String, bool>(move seen,string_from(event),true); }
+      cw_push(inout events,move event);
+    }
+    if hook.kind == 2 {
+      if !state.group { state.group = true; state.nested = 0; state.listed = 0; }
+      state.nested = ar_add(state.nested,1);
+      reading.table = 3;
+    } else {
+      cw_close_group(inout state);
+      state.group = true;
+      state.nested = 0;
+      state.listed = 0;
+      reading.table = 2;
+    }
+    return;
+  }
+  if cw_next(bare,0,"[") >= 0 {
+    cw_close_group(inout state);
+    reading.table = cw_table(bare);
+    return;
+  }
+  if reading.table == 2 && state.group {
+    let value: i64 = cw_assigns(bare,"hooks");
+    if value >= 0 && cw_dotted(bare,value) {
+      state.open = true;
+      state.depth = 0;
+      state.brace = 0;
+      cw_feed(inout state,bare,value);
+    }
+  }
+  if reading.table == 4 && cw_false(bare,"hooks") { reading.hooks_off = true; }
+  if reading.table == 1 && cw_false(bare,"features.hooks") { reading.hooks_off = true; }
+  if reading.table == 5 && cw_assigns(bare,"config") >= 0 { reading.skills = true; }
+  if reading.table == 1 && cw_assigns(bare,"skills.config") >= 0 { reading.skills = true; }
+  if reading.table == 6 && cw_false(bare,"enabled") { reading.agents_off = true; }
+  if reading.table == 1 && cw_false(bare,"agents.enabled") { reading.agents_off = true; }
+}
+
+fn cw_toml(b: [u8]) -> CwToml ! alloc {
+  let mut reading: CwReading = CwReading { table: 1, multi: 0, skills: false, agents_off: false, hooks_off: false };
+  let mut state: CwHookState = CwHookState { group: false, nested: 0, listed: 0, open: false, depth: 0, brace: 0, total: 0 };
+  let mut events: Vec<String> = vec_new::<String>();
+  let mut seen: HashMap<String, bool> = map_new::<String, bool>();
+  let mut from: i64 = 0;
+  // Lines split at \r?\n; the text after the last \n is a line too.
+  while from <= len(b)
+    invariant 0 <= from && from <= len(b)+1
+    decreases len(b)+1-from
+  {
+    let found: i64 = if from < len(b) { find_byte(b,10,from,len(b)) } else { len(b) };
+    let end: i64 = if found > len(b) { len(b) } else if found < from { from } else { found };
+    let mut to: i64 = end;
+    if end < len(b) && to > from && b[to-1] == 13 { to = to-1; }
+    cw_toml_line(inout reading,inout state,inout events,inout seen,subview(b,from,to));
+    from = end+1;
+  }
+  cw_close_group(inout state);
+  return CwToml {
+    skills: reading.skills, agents_off: reading.agents_off, hooks_off: reading.hooks_off, hooks: state.total,
+    events: cw_sorted_unique(events,MAX_LEN)
+  };
+}
+
+// /^\s*name\s*=/m somewhere in the text.
+fn cw_key_line(b: [u8], name: str) -> bool {
+  let w: ref [u8] = str_bytes(name);
+  if len(w) == 0 { return false; }
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let hit: i64 = find_byte(b,w[0],at,len(b));
+    if hit < at || hit >= len(b) { break; }
+    at = hit+1;
+    let end: i64 = cw_at(b,hit,name);
+    if end < 0 || cw_next(b,end,"=") < 0 { continue; }
+    if cw_line_start(b,hit) { return true; }
+  }
+  return false;
+}
+
+// Only white space lies between a line start and at.
+fn cw_line_start(b: [u8], at: i64) -> bool
+  requires 0 <= at && at <= len(b)
+{
+  let mut j: i64 = at;
+  while j > 0
+    invariant 0 <= j && j <= at
+    decreases j
+  {
+    if b[j-1] == 10 || b[j-1] == 13 { return true; }
+    let mut w: i64 = 0;
+    if ar_space(b,j-1,j) == 1 { w = 1; }
+    else if j >= 2 && ar_space(b,j-2,j) == 2 { w = 2; }
+    else if j >= 3 && ar_space(b,j-3,j) == 3 { w = 3; }
+    if w == 0 { return false; }
+    // U+2028 and U+2029 end a line.
+    if w == 3 && j >= 3 && b[j-3] == 226 && b[j-2] == 128 && (b[j-1] == 168 || b[j-1] == 169) { return true; }
+    j = j-w;
+  }
+  return true;
+}
+
+// ---- @AGENTS.md links
+
+fn cw_fence(b: [u8], from: i64, to: i64) -> i64
+  requires 0 <= from && from <= to && to <= len(b)
+  ensures from <= result && result <= to
+{
+  let mut i: i64 = from;
+  while i < to && i-from < 3 && b[i] == 32
+    invariant from <= i && i <= to
+    decreases to-i
+  {
+    i = i+1;
+  }
+  return i;
+}
+
+fn cw_run(b: [u8], from: i64, to: i64, c: i64) -> i64
+  requires 0 <= from && from <= to && to <= len(b)
+  ensures 0 <= result && result <= to-from
+{
+  let mut i: i64 = from;
+  while i < to && b[i] == c
+    invariant from <= i && i <= to
+    decreases to-i
+  {
+    i = i+1;
+  }
+  return i-from;
+}
+
+// Lines outside ``` and ~~~ fences, joined with \n.
+fn cw_outside_fences(b: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let newline: ref [u8] = str_bytes("\n");
+  let mut mark: i64 = 0;
+  let mut size: i64 = 0;
+  let mut kept: bool = false;
+  let mut from: i64 = 0;
+  while from <= len(b)
+    invariant 0 <= from && from <= len(b)+2
+    decreases len(b)+2-from
+  {
+    let mut to: i64 = from;
+    while to < len(b) && b[to] != 10 && b[to] != 13
+      invariant from <= to && to <= len(b)
+      decreases len(b)-to
+    {
+      to = to+1;
+    }
+    if to > len(b) { break; }
+    let at: i64 = cw_fence(b,from,to);
+    if mark != 0 {
+      let n: i64 = cw_run(b,at,to,mark);
+      if n >= size {
+        let mut rest: i64 = at+n;
+        while rest < to && (b[rest] == 32 || b[rest] == 9)
+          invariant at+n <= rest && rest <= to
+          decreases to-rest
+        {
+          rest = rest+1;
+        }
+        if rest == to { mark = 0; }
+      }
+    } else {
+      let back: i64 = cw_run(b,at,to,96);
+      let tilde: i64 = cw_run(b,at,to,126);
+      if back >= 3 { mark = 96; size = back; }
+      else if tilde >= 3 { mark = 126; size = tilde; }
+      else {
+        if kept { cw_take(inout out,newline,0,len(newline)); }
+        cw_take(inout out,b,from,to-from);
+        kept = true;
+      }
+    }
+    if to >= len(b) { break; }
+    from = if b[to] == 13 && to < len(b)-1 && b[to+1] == 10 { to+2 } else { to+1 };
+  }
+  return move out;
+}
+
+// Drop `inline code` within each line.
+fn cw_drop_code(b: [u8]) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 0;
+  // No closing backtick before this end of line.
+  let mut open_until: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i && i <= len(b)
+    decreases len(b)-i
+  {
+    if b[i] == 96 && i >= open_until {
+      let mut j: i64 = i+1;
+      while j < len(b) && b[j] != 96 && b[j] != 10
+        invariant i < j && j <= len(b)
+        decreases len(b)-j
+      {
+        j = j+1;
+      }
+      if j < len(b) && b[j] == 96 { i = j+1; continue; }
+      open_until = j;
+    }
+    cw_take(inout out,b,i,1);
+    i = i+1;
+  }
+  return move out;
+}
+
+fn cw_word(c: i64) -> bool { return ot_word(c) || c == 46 || c == 45; }
+
+// @AGENTS.md (or the given relative form) not preceded by a word, @, / . or - byte and not followed by a word, . or - byte.
+fn cw_import(b: [u8], first: str, second: str) -> bool {
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let hit: i64 = find_byte(b,64,at,len(b));
+    if hit < at || hit >= len(b) { break; }
+    at = hit+1;
+    if hit > 0 && (cw_word(b[hit-1]) || b[hit-1] == 64 || b[hit-1] == 47) { continue; }
+    let mut end: i64 = cw_at(b,at,first);
+    if end < 0 || (end < len(b) && cw_word(b[end])) { end = cw_at(b,at,second); }
+    if end >= 0 && (end == len(b) || !cw_word(b[end])) { return true; }
+  }
+  return false;
+}
+
+pub fn cw_outside(text: str) -> String ! alloc {
+  return lossy(cw_outside_fences(str_bytes(text)));
+}
+
+// Does the Claude file at rel import this folder's AGENTS.md?
+pub fn cw_agents_link(text: str, rel: str) -> bool ! alloc {
+  let top: bool = string_eq(rel,"CLAUDE.md");
+  if !top && !string_eq(rel,".claude/CLAUDE.md") { return false; }
+  let outside: [u8] = cw_outside_fences(str_bytes(text));
+  let visible: [u8] = cw_drop_code(outside);
+  if top { return cw_import(visible,"AGENTS.md","./AGENTS.md"); }
+  return cw_import(visible,"../AGENTS.md","../AGENTS.md");
+}

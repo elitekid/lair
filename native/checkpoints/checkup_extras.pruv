@@ -1,0 +1,741 @@
+// Skills, commands, subagents and hooks of a scan row (migrate/work-checkup.ts). The location table comes from TS.
+// Lists names and reads small settings files; bodies, commands and values are never returned.
+
+// scope user or project. base: 0 none, 1 claude-home, 2 codex-home, 3 home, 4 opencode-config, 5 qwen-home.
+// shape: 0 skill-dirs, 1 md-tree, 2 md-flat, 3 toml-flat, 4 json-flat, 5 claude-settings, 6 codex-hooks-json, 7 codex-config.
+// walk: 0 repo, 1 folder, 2 claude-local. kind: 0 skill, 1 command, 2 agent, 3 hook.
+pub struct CwLoc { kind: i64, label: String, rel: String, user: bool, base: i64, shape: i64, walk: i64, account: String }
+pub struct CwReader { loc: i64, engine: String, state: String, why: String, has_parent: bool, parent_state: String, parent_why: String }
+
+// problem: empty, unreadable or sensitive. verdict is a CheckupExtVerdict; states and whys are per sorted row engine.
+pub struct CwLine {
+  key: String, kind: String, user: bool, path: String, display: String, above: bool, link: bool, count: i64, count_more: bool,
+  names: Vec<String>, problem: String, account: String, verdict: String, states: Vec<String>, whys: Vec<String>
+}
+
+struct CwExtras { lines: Vec<CwLine>, more: i64 }
+
+// Home folders, the settings files read once and the local Claude settings folders.
+struct CwPlaces {
+  homes: Vec<String>, user_paths: Vec<String>, repo: Vec<String>, local: Vec<String>, local_failed: bool,
+  blocked: HashMap<String, bool>, set_at: HashMap<String, i64>, sets: Vec<CwSet>, toml_at: HashMap<String, i64>, tomls: Vec<CwCodex>
+}
+
+fn cw_base_dir(ask: CwAsk, base: i64) -> String ! alloc {
+  if base == 1 { return string_from(ask.claude_home); }
+  if base == 2 { return string_from(ask.codex_home); }
+  if base == 4 { return string_from(ask.opencode_home); }
+  if base == 5 { return string_from(ask.qwen_home); }
+  return string_from(ask.user_home);
+}
+
+fn cw_in_home(homes: Vec<String>, real: str, platform: i64) -> bool ! fs, alloc {
+  for i in 0..len(homes) {
+    let dir: ref str = vec_get::<String>(homes,i);
+    if within_path(dir,real,true,platform) { return true; }
+    let mut err: i64 = 0;
+    let resolved: String = realpath(dir,inout err);
+    if err == 0 && within_path(resolved,real,true,platform) { return true; }
+  }
+  return false;
+}
+
+// Is a sensitive place reached after resolving links, outside the engine homes? Missing paths are not.
+fn cw_blocked(ask: CwAsk, inout places: CwPlaces, path: str) -> bool ! fs, alloc {
+  let key: String = string_from(path);
+  if let Some(hit) = map_get::<String, bool>(places.blocked,key) { return hit; }
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  let mut result: bool = false;
+  if err != 0 {
+    // A real name that is not UTF-8 is refused without an OS code. Node resolves it, so it cannot be cleared here.
+    let b: ref [u8] = str_bytes(path);
+    result = last_os_error() == 0 && find_byte(b,0,0,len(b)) >= len(b);
+  } else if cw_sensitive(real,ask.keys,ask.platform) { result = !cw_in_home(places.homes,real,ask.platform); }
+  if len(places.blocked) < MAX_LEN { places.blocked = map_insert::<String, bool>(move places.blocked,move key,result); }
+  return result;
+}
+
+fn cw_keep_set(inout places: CwPlaces, path: str, take set: CwSet) -> i64 ! alloc {
+  let at: i64 = len(places.sets);
+  if at >= MAX_LEN || len(places.set_at) >= MAX_LEN { return -1; }
+  places.sets = vec_push::<CwSet>(move places.sets,move set);
+  places.set_at = map_insert::<String, i64>(move places.set_at,string_from(path),at);
+  return at;
+}
+
+fn cw_settings_at(ask: CwAsk, inout places: CwPlaces, path: str) -> i64 ! fs, alloc {
+  let key: String = string_from(path);
+  if let Some(at) = map_get::<String, i64>(places.set_at,key) { return at; }
+  let mut set: CwSet = cw_set_state(2);
+  if !cw_blocked(ask,inout places,path) { set = cw_settings(path); }
+  return cw_keep_set(inout places,path,move set);
+}
+
+fn cw_toml_at(ask: CwAsk, inout places: CwPlaces, path: str) -> i64 ! fs, alloc {
+  let key: String = string_from(path);
+  if let Some(at) = map_get::<String, i64>(places.toml_at,key) { return at; }
+  let mut read: CwCodex = cw_codex_state(2);
+  if !cw_blocked(ask,inout places,path) { read = cw_codex_read(path,ask.codex_limit,false); }
+  let at: i64 = len(places.tomls);
+  if at >= MAX_LEN || len(places.toml_at) >= MAX_LEN { return -1; }
+  places.tomls = vec_push::<CwCodex>(move places.tomls,move read);
+  places.toml_at = map_insert::<String, i64>(move places.toml_at,move key,at);
+  return at;
+}
+
+fn cw_one(folder: str) -> Vec<String> ! alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  cw_push(inout dirs,string_from(folder));
+  return move dirs;
+}
+
+fn cw_two(first: str, second: str) -> Vec<String> ! alloc {
+  let mut dirs: Vec<String> = cw_one(first);
+  cw_push(inout dirs,string_from(second));
+  return move dirs;
+}
+
+// gitdir: <main>/.git/worktrees/<name> in the first line of a worktree .git file. Empty when not that form.
+fn cw_gitdir(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let found: i64 = find_byte(b,10,0,len(b));
+  let mut end: i64 = if found > len(b) { len(b) } else if found < 0 { 0 } else { found };
+  if end < len(b) && end > 0 && b[end-1] == 13 { end = end-1; }
+  let start: i64 = cw_at(subview(b,0,end),0,"gitdir:");
+  if start < 0 || start > end { return string_new(); }
+  let s: ArSpan = ar_trim(b,start,end);
+  if s.lo >= s.hi || !cw_dotted(subview(b,s.lo,s.hi),0) { return string_new(); }
+  return ms_text(b,s.lo,s.hi);
+}
+
+// Folders of .claude/settings.local.json in priority order; local_failed when they cannot be told.
+fn cw_local_dirs(ask: CwAsk, inout places: CwPlaces) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  places.local = cw_one(ask.folder);
+  let mut root: String = string_from(ask.folder);
+  if len(places.repo) > 0 { root = string_from(vec_get::<String>(places.repo,len(places.repo)-1)); }
+  if ask.platform == 2 || cw_same_path(root,ask.user_home,ask.platform) { return; }
+  let marker: String = join(win,root,".git");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(marker,inout err) else {
+    let code: i64 = fail_code(err);
+    if !cw_gone(code) { places.local_failed = true; }
+    return;
+  };
+  if info.kind != 1 {
+    if !cw_same_path(root,ask.folder,ask.platform) { places.local = cw_two(root,ask.folder); }
+    return;
+  }
+  let read: CwText = cw_read(marker,65536);
+  if read.state != 0 { places.local_failed = true; return; }
+  let named: String = cw_gitdir(read.text);
+  if len(named) == 0 { places.local_failed = true; return; }
+  let gitdir: String = resolve_path(win,root,named,inout err);
+  let worktrees: String = project_dirname(win,gitdir);
+  let git: String = project_dirname(win,worktrees);
+  let first: String = basename(win,worktrees);
+  let second: String = basename(win,git);
+  if !string_eq(first,"worktrees") || !string_eq(second,".git") { places.local_failed = true; return; }
+  let main: String = project_dirname(win,git);
+  if cw_same_path(main,ask.user_home,ask.platform) || cw_same_path(main,ask.folder,ask.platform) { return; }
+  places.local = cw_two(main,ask.folder);
+}
+
+// Claude settings applied in local, project and user order.
+struct CwClaude { on: bool, all_unknown: bool, hooks_off: bool, skill_unknown: bool, agent_unknown: bool }
+
+fn cw_apply_layer(inout facts: CwClaude, inout decided: bool, set: CwSet) -> () {
+  if set.state == 2 { facts.all_unknown = true; return; }
+  if set.state != 0 { return; }
+  if !decided && set.hooks_off >= 0 { facts.hooks_off = set.hooks_off == 1; decided = true; }
+  if set.skill_over || set.deny_skill { facts.skill_unknown = true; }
+  if set.deny_agent { facts.agent_unknown = true; }
+}
+
+fn cw_layer(ask: CwAsk, inout places: CwPlaces, inout facts: CwClaude, inout decided: bool, path: str) -> () ! fs, alloc {
+  let at: i64 = cw_settings_at(ask,inout places,path);
+  if at < 0 || at >= len(places.sets) { facts.all_unknown = true; return; }
+  cw_apply_layer(inout facts,inout decided,vec_get::<CwSet>(places.sets,at));
+}
+
+fn cw_claude_facts(ask: CwAsk, inout places: CwPlaces) -> CwClaude ! fs, alloc {
+  let win: bool = is_windows();
+  let mut facts: CwClaude = CwClaude { on: true, all_unknown: ask.safe || places.local_failed, hooks_off: false, skill_unknown: false, agent_unknown: false };
+  let mut decided: bool = false;
+  for i in 0..len(places.local) {
+    if i >= len(places.local) { break; }
+    let path: String = join(win,vec_get::<String>(places.local,i),".claude/settings.local.json");
+    cw_layer(ask,inout places,inout facts,inout decided,path);
+  }
+  let project: String = join(win,ask.folder,".claude/settings.json");
+  cw_layer(ask,inout places,inout facts,inout decided,project);
+  let user: String = join(win,ask.claude_home,"settings.json");
+  cw_layer(ask,inout places,inout facts,inout decided,user);
+  return facts;
+}
+
+struct CwJudging { claude: CwClaude, codex_failed: bool, codex_skills: bool, codex_agents_off: bool, codex_hooks_off: bool }
+
+// ---- Scanning a location
+
+// used entries against limit; partial when the limit or an unreadable subtree hides some.
+struct CwBudget { used: i64, limit: i64, partial: bool }
+
+// Direct children, stopping at the budget, sorted.
+fn cw_list(flag: Stop, dir: str, inout budget: CwBudget, inout err: i64) -> Vec<DirItem> ! fs, alloc {
+  let room: i64 = if 0 <= budget.used && budget.used < budget.limit { budget.limit-budget.used } else { 0 };
+  let mut limited: i64 = 0;
+  let cap: i64 = if room < 1000000 { room+1 } else { 1000000 };
+  let mut all: Vec<DirItem> = readdir_bounded(dir,cap,600000,flag,inout limited,inout err);
+  let mut items: Vec<DirItem> = vec_new::<DirItem>();
+  if err != 0 { return move items; }
+  for i in 0..len(all) {
+    if budget.used >= budget.limit { budget.partial = true; break; }
+    budget.used = ar_add(budget.used,1);
+    let item: ref DirItem = vec_get::<DirItem>(all,i);
+    if len(items) < MAX_LEN { items = vec_push::<DirItem>(move items,DirItem { name: string_from(item.name), kind: item.kind }); }
+  }
+  ot_sorted(inout items);
+  return move items;
+}
+
+// A regular file after links; other failures than absence mark the budget partial.
+fn cw_file_at(path: str, inout budget: CwBudget) -> bool ! fs, alloc {
+  let info: CwStat = cw_stat(path);
+  if info.code != 0 {
+    if !cw_gone(info.code) { budget.partial = true; }
+    return false;
+  }
+  return info.kind == 1;
+}
+
+// Folders or links holding a regular SKILL.md, one past the cap.
+fn cw_skill_dirs(flag: Stop, root: str, inout budget: CwBudget, inout err: i64) -> Vec<String> ! fs, alloc {
+  let items: Vec<DirItem> = cw_list(flag,root,inout budget,inout err);
+  let mut out: Vec<String> = vec_new::<String>();
+  let win: bool = is_windows();
+  for i in 0..len(items) {
+    if len(out) > 200 { break; }
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    if item.kind != 2 && item.kind != 3 { continue; }
+    let child: String = join(win,root,item.name);
+    let path: String = join(win,child,"SKILL.md");
+    if cw_file_at(path,inout budget) { cw_push(inout out,string_from(item.name)); }
+  }
+  return move out;
+}
+
+fn cw_has_ext(name: str, ext: str) -> bool {
+  let b: ref [u8] = str_bytes(name);
+  return len(b) >= len(str_bytes(ext)) && ms_at_ci(b,len(b)-len(str_bytes(ext)),ext);
+}
+
+fn cw_stem(name: str, ext: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(name);
+  let cut: i64 = len(str_bytes(ext));
+  if cut > len(b) { return string_from(name); }
+  return ms_text(b,0,len(b)-cut);
+}
+
+// Matching files through max levels. Linked subfolders are skipped and links count only to regular files.
+fn cw_tree(flag: Stop, dir: str, prefix: str, depth: i64, max: i64, ext: str, inout budget: CwBudget, inout out: Vec<String>) -> () ! fs, alloc
+  requires 1 <= depth && depth <= 6 && max <= 6
+  decreases 13-2*depth
+{
+  let mut err: i64 = 0;
+  let items: Vec<DirItem> = cw_list(flag,dir,inout budget,inout err);
+  if err != 0 { budget.partial = true; return; }
+  cw_tree_items(flag,dir,prefix,depth,max,ext,items,inout budget,inout out);
+}
+
+fn cw_tree_items(flag: Stop, dir: str, prefix: str, depth: i64, max: i64, ext: str, items: Vec<DirItem>, inout budget: CwBudget, inout out: Vec<String>) -> () ! fs, alloc
+  requires 1 <= depth && depth <= 6 && max <= 6
+  decreases 12-2*depth
+{
+  let win: bool = is_windows();
+  for i in 0..len(items) {
+    if len(out) > 200 { return; }
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    if item.kind == 2 {
+      // At max 1 the engine skips subfolders too, so coverage is complete.
+      if depth < max && depth < 6 {
+        let child: String = join(win,dir,item.name);
+        let head: String = cw_concat(prefix,item.name);
+        let next: String = cw_concat(head,"/");
+        cw_tree(flag,child,next,depth+1,max,ext,inout budget,inout out);
+      } else if max > 1 { budget.partial = true; }
+    } else if (item.kind == 1 || item.kind == 3) && cw_has_ext(item.name,ext) {
+      let path: String = join(win,dir,item.name);
+      if cw_file_at(path,inout budget) {
+        let stem: String = cw_stem(item.name,ext);
+        cw_push(inout out,cw_concat(prefix,stem));
+      }
+    }
+  }
+}
+
+// The count, whether more exist and the leading names.
+struct CwPack { some: bool, count: i64, more: bool, names: Vec<String> }
+
+fn cw_no_pack() -> CwPack ! alloc {
+  return CwPack { some: false, count: 0, more: false, names: vec_new::<String>() };
+}
+
+fn cw_pack_names(found: Vec<String>) -> CwPack ! alloc {
+  if len(found) == 0 { return cw_no_pack(); }
+  let order: Vec<i64> = cw_order(found);
+  let mut names: Vec<String> = vec_new::<String>();
+  for k in 0..len(order) {
+    if len(names) >= 8 { break; }
+    let i: i64 = vec_get::<i64>(order,k);
+    if i < 0 || i >= len(found) { continue; }
+    cw_push(inout names,string_from(vec_get::<String>(found,i)));
+  }
+  let count: i64 = if len(found) < 200 { len(found) } else { 200 };
+  return CwPack { some: true, count: count, more: len(found) > 200, names: move names };
+}
+
+fn cw_pack_hooks(count: i64, events: Vec<String>) -> CwPack ! alloc {
+  if count <= 0 { return cw_no_pack(); }
+  let names: Vec<String> = cw_sorted_unique(events,8);
+  return CwPack { some: true, count: if count < 200 { count } else { 200 }, more: count > 200, names: move names };
+}
+
+// problem: 0 none, 1 unreadable, 2 sensitive, 3 nothing there.
+struct CwScan { problem: i64, link: bool, pack: bool, count: i64, more: bool, names: Vec<String> }
+
+fn cw_scan_of(problem: i64, link: bool) -> CwScan ! alloc {
+  return CwScan { problem: problem, link: link, pack: false, count: 0, more: false, names: vec_new::<String>() };
+}
+
+fn cw_scan_pack(link: bool, take pack: CwPack, partial: bool) -> CwScan ! alloc {
+  if !pack.some { return cw_scan_of(if partial { 1 } else { 3 },link); }
+  let mut owned_pack: CwPack = move pack;
+  let names: Vec<String> = replace(inout owned_pack.names,vec_new::<String>());
+  return CwScan { problem: 0, link: link, pack: true, count: owned_pack.count, more: owned_pack.more || partial, names: move names };
+}
+
+// A hooks.json file: 0 read, 1 missing, 2 unreadable.
+struct CwHookFile { state: i64, count: i64, events: Vec<String> }
+
+fn cw_hook_state(state: i64) -> CwHookFile ! alloc {
+  return CwHookFile { state: state, count: 0, events: vec_new::<String>() };
+}
+
+fn cw_hooks_file(path: str) -> CwHookFile ! fs, alloc {
+  let read: CwText = cw_read(path,1048576);
+  if read.state != 0 { return cw_hook_state(read.state); }
+  let view: ref str = read.text;
+  let input: ref [u8] = str_bytes(view);
+  if cw_bom(input) { return cw_hook_state(2); }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      let mut events: Vec<String> = vec_new::<String>();
+      let mut count: i64 = 0;
+      if crate::access::kind(document,0) == 6 { count = cw_hooks(document,inout events); }
+      return CwHookFile { state: 0, count: count, events: move events };
+    }
+    crate::json::JsonParse::Failed(error) => { return cw_hook_state(2); }
+  }
+}
+
+struct CwCand { loc: i64, path: String, dir: String, rank: i64 }
+
+// Count one location. used entries are added to the budget.
+fn cw_scan(ask: CwAsk, flag: Stop, inout places: CwPlaces, loc: i64, path: str, user_codex: CwCodex, codex_on: bool, inout budget: CwBudget) -> CwScan ! fs, alloc {
+  if loc < 0 || loc >= len(ask.locs) { return cw_scan_of(3,false); }
+  let shape: i64 = vec_get::<CwLoc>(ask.locs,loc).shape;
+  let user: bool = vec_get::<CwLoc>(ask.locs,loc).user;
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    return cw_scan_of(if cw_gone(code) { 3 } else { 1 },false);
+  };
+  let link: bool = info.kind == 3;
+  // Judge the real place after resolving every link.
+  if cw_blocked(ask,inout places,path) { return cw_scan_of(2,link); }
+  let mut kind: i64 = info.kind;
+  if link {
+    let target: CwStat = cw_stat(path);
+    if target.code != 0 {
+      if cw_gone(target.code) { return cw_scan_of(3,true); }
+      return cw_scan_of(1,true);
+    }
+    kind = target.kind;
+  }
+  let dirs: bool = shape >= 0 && shape <= 4;
+  if (dirs && kind != 2) || (!dirs && kind != 1) { return cw_scan_of(3,link); }
+  if shape == 0 {
+    let found: Vec<String> = cw_skill_dirs(flag,path,inout budget,inout err);
+    if err != 0 { return cw_scan_failed(err,link); }
+    return cw_scan_pack(link,cw_pack_names(found),budget.partial);
+  }
+  if shape >= 1 && shape <= 4 {
+    let ext: str = if shape == 3 { ".toml" } else if shape == 4 { ".json" } else { ".md" };
+    let max: i64 = if shape == 1 { 6 } else { 1 };
+    let items: Vec<DirItem> = cw_list(flag,path,inout budget,inout err);
+    if err != 0 { return cw_scan_failed(err,link); }
+    let mut found: Vec<String> = vec_new::<String>();
+    cw_tree_items(flag,path,"",1,max,ext,items,inout budget,inout found);
+    return cw_scan_pack(link,cw_pack_names(found),budget.partial);
+  }
+  if shape == 5 {
+    let at: i64 = cw_settings_at(ask,inout places,path);
+    if at < 0 || at >= len(places.sets) { return cw_scan_of(1,link); }
+    let set: ref CwSet = vec_get::<CwSet>(places.sets,at);
+    if set.state == 1 { return cw_scan_of(3,link); }
+    if set.state != 0 { return cw_scan_of(1,link); }
+    return cw_scan_pack(link,cw_pack_hooks(set.hook_count,set.events),budget.partial);
+  }
+  if shape == 6 {
+    let read: CwHookFile = cw_hooks_file(path);
+    if read.state == 1 { return cw_scan_of(3,link); }
+    if read.state != 0 { return cw_scan_of(1,link); }
+    return cw_scan_pack(link,cw_pack_hooks(read.count,read.events),budget.partial);
+  }
+  if user && codex_on {
+    if user_codex.state == 1 { return cw_scan_of(3,link); }
+    if user_codex.state != 0 { return cw_scan_of(1,link); }
+    return cw_scan_pack(link,cw_pack_hooks(user_codex.hooks,user_codex.events),budget.partial);
+  }
+  let at: i64 = cw_toml_at(ask,inout places,path);
+  if at < 0 || at >= len(places.tomls) { return cw_scan_of(1,link); }
+  let read: ref CwCodex = vec_get::<CwCodex>(places.tomls,at);
+  if read.state == 1 { return cw_scan_of(3,link); }
+  if read.state != 0 { return cw_scan_of(1,link); }
+  return cw_scan_pack(link,cw_pack_hooks(read.hooks,read.events),budget.partial);
+}
+
+fn cw_scan_failed(err: i64, link: bool) -> CwScan ! fs, alloc {
+  let code: i64 = fail_code(err);
+  return cw_scan_of(if cw_gone(code) { 3 } else { 1 },link);
+}
+
+// ---- Verdicts
+
+struct CwResolved { state: String, why: String }
+
+fn cw_resolved(state: str, why: str) -> CwResolved ! alloc {
+  return CwResolved { state: string_from(state), why: string_from(why) };
+}
+
+fn cw_reader(ask: CwAsk, merged: Vec<i64>, engine: str) -> i64 {
+  for m in 0..len(merged) {
+    let loc: i64 = vec_get::<i64>(merged,m);
+    for r in 0..len(ask.readers) {
+      let reader: ref CwReader = vec_get::<CwReader>(ask.readers,r);
+      if reader.loc == loc && string_eq(reader.engine,engine) { return r; }
+    }
+  }
+  return -1;
+}
+
+fn cw_resolve(ask: CwAsk, judging: CwJudging, merged: Vec<i64>, kind: i64, engine: str, parent: bool) -> CwResolved ! alloc {
+  let r: i64 = cw_reader(ask,merged,engine);
+  if r < 0 || r >= len(ask.readers) { return cw_resolved("unread",""); }
+  let reader: ref CwReader = vec_get::<CwReader>(ask.readers,r);
+  let mut state: CwResolved = cw_resolved(reader.state,reader.why);
+  if parent && reader.has_parent { state = cw_resolved(reader.parent_state,reader.parent_why); }
+  if string_eq(state.state,"reads") {
+    if string_eq(engine,"claude") && judging.claude.on {
+      if judging.claude.all_unknown { state = cw_resolved("unknown","settings"); }
+      else if kind == 3 && judging.claude.hooks_off { state = cw_resolved("off",""); }
+      else if (kind == 0 || kind == 1) && judging.claude.skill_unknown { state = cw_resolved("unknown","settings"); }
+      else if kind == 2 && judging.claude.agent_unknown { state = cw_resolved("unknown","settings"); }
+    }
+    if string_eq(engine,"codex") && string_eq(state.state,"reads") {
+      if judging.codex_failed { state = cw_resolved("unknown","settings"); }
+      else if kind == 0 && judging.codex_skills { state = cw_resolved("unknown","settings"); }
+      else if kind == 2 && judging.codex_agents_off { state = cw_resolved("unknown","settings"); }
+    }
+    if string_eq(state.state,"reads") && kind == 0 && cw_has(ask.skills_off,engine) { state = cw_resolved("unknown","settings"); }
+  }
+  if string_eq(engine,"codex") && kind == 3 && judging.codex_hooks_off && string_eq(state.state,"unknown") && string_eq(state.why,"trust") { state = cw_resolved("off",""); }
+  return move state;
+}
+
+fn cw_line_verdict(states: Vec<String>) -> String ! alloc {
+  let mut reads: i64 = 0;
+  let mut off: bool = false;
+  let mut unknown: bool = false;
+  for i in 0..len(states) invariant 0 <= reads && reads <= i {
+    let state: ref str = vec_get::<String>(states,i);
+    if string_eq(state,"reads") { reads = reads+1; }
+    if string_eq(state,"off") { off = true; }
+    if string_eq(state,"unknown") { unknown = true; }
+  }
+  if reads > 0 { return string_from(if reads == len(states) { "used" } else { "only" }); }
+  if off { return string_from("off"); }
+  return string_from(if unknown { "unknown" } else { "unread" });
+}
+
+// ---- Candidates
+
+// Candidates with the location indexes whose readers they combine (cand_merge pairs merge_cand with candidates).
+struct CwCands { list: Vec<CwCand>, merge_cand: Vec<i64>, merge_loc: Vec<i64> }
+
+fn cw_merge_loc(inout cands: CwCands, cand: i64, loc: i64) -> () ! alloc {
+  if len(cands.merge_cand) >= MAX_LEN || len(cands.merge_loc) >= MAX_LEN { return; }
+  cands.merge_cand = vec_push::<i64>(move cands.merge_cand,cand);
+  cands.merge_loc = vec_push::<i64>(move cands.merge_loc,loc);
+}
+
+fn cw_merged_of(cands: CwCands, c: i64) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(cands.merge_cand) {
+    if i >= len(cands.merge_loc) { break; }
+    if vec_get::<i64>(cands.merge_cand,i) == c && len(out) < MAX_LEN { out = vec_push::<i64>(move out,vec_get::<i64>(cands.merge_loc,i)); }
+  }
+  return move out;
+}
+
+fn cw_add_cand(inout cands: CwCands, loc: i64, path: str, dir: str, rank: i64) -> () ! alloc {
+  if len(cands.list) >= MAX_LEN { return; }
+  let at: i64 = len(cands.list);
+  cands.list = vec_push::<CwCand>(move cands.list,CwCand { loc: loc, path: string_from(path), dir: string_from(dir), rank: rank });
+  cw_merge_loc(inout cands,at,loc);
+}
+
+fn cw_index_of(list: Vec<String>, value: str) -> i64 ensures -1 <= result {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),value) { return i; } }
+  return -1;
+}
+
+// A user location reached by several names becomes one candidate that keeps the first readers.
+fn cw_user_twin(ask: CwAsk, cands: CwCands, l: i64, path: str) -> i64 ! fs, alloc {
+  if l < 0 || l >= len(ask.locs) { return -1; }
+  let loc: ref CwLoc = vec_get::<CwLoc>(ask.locs,l);
+  for c in 0..len(cands.list) {
+    let item: ref CwCand = vec_get::<CwCand>(cands.list,c);
+    if item.loc < 0 || item.loc >= len(ask.locs) { continue; }
+    let own: ref CwLoc = vec_get::<CwLoc>(ask.locs,item.loc);
+    if own.user && own.kind == loc.kind && own.shape == loc.shape && cw_same_path(item.path,path,ask.platform) { return c; }
+  }
+  return -1;
+}
+
+fn cw_read_by_line(ask: CwAsk, l: i64) -> bool {
+  for r in 0..len(ask.readers) {
+    let reader: ref CwReader = vec_get::<CwReader>(ask.readers,r);
+    if reader.loc == l && cw_has(ask.sorted_line,reader.engine) { return true; }
+  }
+  return false;
+}
+
+// Paths that are user locations or lie in an engine home count only under the user scope.
+fn cw_under_user(places: CwPlaces, path: str, platform: i64) -> bool ! fs, alloc {
+  for i in 0..len(places.user_paths) { if cw_same_path(vec_get::<String>(places.user_paths,i),path,platform) { return true; } }
+  for i in 0..len(places.homes) { if within_path(vec_get::<String>(places.homes,i),path,true,platform) { return true; } }
+  return false;
+}
+
+fn cw_candidates(ask: CwAsk, places: CwPlaces) -> CwCands ! fs, alloc {
+  let win: bool = is_windows();
+  let mut cands: CwCands = CwCands { list: vec_new::<CwCand>(), merge_cand: vec_new::<i64>(), merge_loc: vec_new::<i64>() };
+  for l in 0..len(ask.locs) {
+    let loc: ref CwLoc = vec_get::<CwLoc>(ask.locs,l);
+    if loc.user {
+      // Only user locations read by an engine on the row.
+      if !cw_read_by_line(ask,l) { continue; }
+      let base: String = cw_base_dir(ask,loc.base);
+      let path: String = join(win,base,loc.rel);
+      let twin: i64 = cw_user_twin(ask,cands,l,path);
+      if twin >= 0 { cw_merge_loc(inout cands,twin,l); }
+      else { cw_add_cand(inout cands,l,path,base,0); }
+      continue;
+    }
+    let walk: i64 = loc.walk;
+    let size: i64 = if walk == 2 { len(places.local) } else { len(places.repo) };
+    let count: i64 = if walk == 1 { cw_scope(2,size,-1) } else { size };
+    for d in 0..count {
+      let mut dir: String = string_new();
+      if walk == 2 { if d < len(places.local) { dir = string_from(vec_get::<String>(places.local,d)); } }
+      else if d < len(places.repo) { dir = string_from(vec_get::<String>(places.repo,d)); }
+      if len(dir) == 0 { break; }
+      let path: String = join(win,dir,loc.rel);
+      if cw_under_user(places,path,ask.platform) { continue; }
+      let found: i64 = cw_index_of(places.repo,dir);
+      let rank: i64 = if found < 0 { len(places.repo) } else { found };
+      cw_add_cand(inout cands,l,path,dir,rank);
+    }
+  }
+  return move cands;
+}
+
+// Kind, scope, rank and table order.
+fn cw_cand_cmp(ask: CwAsk, cands: CwCands, a: i64, b: i64) -> i64 {
+  if a < 0 || a >= len(cands.list) || b < 0 || b >= len(cands.list) { return 0; }
+  let x: ref CwCand = vec_get::<CwCand>(cands.list,a);
+  let y: ref CwCand = vec_get::<CwCand>(cands.list,b);
+  if x.loc < 0 || x.loc >= len(ask.locs) || y.loc < 0 || y.loc >= len(ask.locs) { return 0; }
+  let p: ref CwLoc = vec_get::<CwLoc>(ask.locs,x.loc);
+  let q: ref CwLoc = vec_get::<CwLoc>(ask.locs,y.loc);
+  if p.kind != q.kind { return if p.kind < q.kind { -1 } else { 1 }; }
+  if p.user != q.user { return if p.user { 1 } else { -1 }; }
+  if x.rank != y.rank { return if x.rank < y.rank { -1 } else { 1 }; }
+  if x.loc != y.loc { return if x.loc < y.loc { -1 } else { 1 }; }
+  return 0;
+}
+
+fn cw_display_cand(ask: CwAsk, user: bool, path: str, inout above: bool) -> String ! fs, alloc {
+  if user { above = false; return cw_home_display(ask.user_home,path); }
+  let display: String = cw_folder_display(ask.folder,path);
+  above = cw_up(display);
+  return move display;
+}
+
+fn cw_emit(ask: CwAsk, judging: CwJudging, cands: CwCands, c: i64, take scan: CwScan, inout out: CwExtras) -> () ! fs, alloc {
+  if c < 0 || c >= len(cands.list) { return; }
+  let cand: ref CwCand = vec_get::<CwCand>(cands.list,c);
+  if cand.loc < 0 || cand.loc >= len(ask.locs) { return; }
+  let loc: ref CwLoc = vec_get::<CwLoc>(ask.locs,cand.loc);
+  let merged: Vec<i64> = cw_merged_of(cands,c);
+  let parent: bool = !loc.user && !string_eq(cand.dir,ask.folder);
+  let mut states: Vec<String> = vec_new::<String>();
+  let mut whys: Vec<String> = vec_new::<String>();
+  for i in 0..len(ask.sorted_line) {
+    let engine: ref str = vec_get::<String>(ask.sorted_line,i);
+    let mut resolved: CwResolved = cw_resolved("unread","");
+    if scan.problem != 0 {
+      if cw_reader(ask,merged,engine) >= 0 { resolved = cw_resolved("unknown",""); }
+    } else {
+      resolved = cw_resolve(ask,judging,merged,loc.kind,engine,parent);
+    }
+    cw_push(inout states,string_from(resolved.state));
+    cw_push(inout whys,string_from(resolved.why));
+  }
+  let mut above: bool = false;
+  let display: String = cw_display_cand(ask,loc.user,cand.path,inout above);
+  let tag: String = cw_concat(loc.label,":");
+  let named: String = cw_concat(tag,cand.path);
+  let verdict: String = cw_line_verdict(states);
+  let problem: str = if scan.problem == 1 { "unreadable" } else if scan.problem == 2 { "sensitive" } else { "" };
+  let mut taken: CwScan = move scan;
+  let names: Vec<String> = replace(inout taken.names,vec_new::<String>());
+  if len(out.lines) >= MAX_LEN { return; }
+  let line: CwLine = CwLine {
+    key: cw_key(named), kind: string_from(loc.label), user: loc.user, path: string_from(cand.path), display: move display, above: above,
+    link: taken.link, count: taken.count, count_more: taken.more, names: move names, problem: string_from(problem),
+    account: string_from(loc.account), verdict: move verdict, states: move states, whys: move whys
+  };
+  out.lines = vec_push::<CwLine>(move out.lines,move line);
+}
+
+// Every candidate, stopping at the total inspection budget; the rest are counted.
+fn cw_walk_cands(ask: CwAsk, flag: Stop, inout places: CwPlaces, judging: CwJudging, cands: CwCands, order: Vec<i64>, user_codex: CwCodex, codex_on: bool) -> CwExtras ! fs, alloc {
+  let mut out: CwExtras = CwExtras { lines: vec_new::<CwLine>(), more: 0 };
+  let mut left: i64 = 20000;
+  let mut skipped: i64 = 0;
+  let mut total: i64 = 0;
+  for position in 0..len(order) {
+    if left <= 0 { skipped = len(order)-position; break; }
+    if cancelled(flag) { break; }
+    let c: i64 = vec_get::<i64>(order,position);
+    if c < 0 || c >= len(cands.list) { continue; }
+    let mut budget: CwBudget = CwBudget { used: 0, limit: if left < 2000 { left } else { 2000 }, partial: false };
+    let loc: i64 = vec_get::<CwCand>(cands.list,c).loc;
+    let path: ref str = vec_get::<CwCand>(cands.list,c).path;
+    let scan: CwScan = cw_scan(ask,flag,inout places,loc,path,user_codex,codex_on,inout budget);
+    let used: i64 = if 0 <= budget.used { budget.used } else { 0 };
+    left = if used < left { left-used } else { 0 };
+    if scan.problem == 3 { continue; }
+    total = ar_add(total,1);
+    // Lines past the cap are only counted.
+    if len(out.lines) >= 40 { continue; }
+    cw_emit(ask,judging,cands,c,move scan,inout out);
+  }
+  out.more = ar_add(if total > len(out.lines) { total-len(out.lines) } else { 0 },if skipped > 0 { skipped } else { 0 });
+  return move out;
+}
+
+fn cw_places(ask: CwAsk, take repo: Vec<String>) -> CwPlaces ! fs, alloc {
+  let win: bool = is_windows();
+  let mut homes: Vec<String> = vec_new::<String>();
+  cw_push(inout homes,string_from(ask.claude_home));
+  cw_push(inout homes,string_from(ask.codex_home));
+  cw_push(inout homes,join(win,ask.user_home,".grok"));
+  cw_push(inout homes,string_from(ask.opencode_home));
+  cw_push(inout homes,string_from(ask.qwen_home));
+  let mut user_paths: Vec<String> = vec_new::<String>();
+  for l in 0..len(ask.locs) {
+    let loc: ref CwLoc = vec_get::<CwLoc>(ask.locs,l);
+    if !loc.user { continue; }
+    let base: String = cw_base_dir(ask,loc.base);
+    cw_push(inout user_paths,join(win,base,loc.rel));
+  }
+  return CwPlaces {
+    homes: move homes, user_paths: move user_paths, repo: move repo, local: vec_new::<String>(), local_failed: false,
+    blocked: map_new::<String, bool>(), set_at: map_new::<String, i64>(), sets: vec_new::<CwSet>(),
+    toml_at: map_new::<String, i64>(), tomls: vec_new::<CwCodex>()
+  };
+}
+
+fn cw_copy_events(events: Vec<String>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(events) { cw_push(inout out,string_from(vec_get::<String>(events,i))); }
+  return move out;
+}
+
+fn cw_copy_set(set: CwSet) -> CwSet ! alloc {
+  return CwSet {
+    state: set.state, mode: set.mode, hooks_off: set.hooks_off, skill_over: set.skill_over, deny_skill: set.deny_skill,
+    deny_agent: set.deny_agent, hook_count: set.hook_count, events: cw_copy_events(set.events)
+  };
+}
+
+fn cw_copy_codex(codex: CwCodex) -> CwCodex ! alloc {
+  return CwCodex {
+    state: codex.state, skills: codex.skills, agents_off: codex.agents_off, hooks_off: codex.hooks_off, hooks: codex.hooks,
+    events: cw_copy_events(codex.events), fallback: codex.fallback, max_bytes: codex.max_bytes, text: string_new()
+  };
+}
+
+fn cw_extras(ask: CwAsk, flag: Stop, take repo: Vec<String>, claude_on: bool, claude: CwSet, codex_on: bool, codex: CwCodex) -> CwExtras ! fs, alloc {
+  let win: bool = is_windows();
+  let mut places: CwPlaces = cw_places(ask,move repo);
+  // The cached user settings pass the same check; a blocked layer counts as failed.
+  if claude_on {
+    let path: String = join(win,ask.claude_home,"settings.json");
+    let mut set: CwSet = cw_set_state(2);
+    if !cw_blocked(ask,inout places,path) { set = cw_copy_set(claude); }
+    let at: i64 = cw_keep_set(inout places,path,move set);
+  }
+  cw_local_dirs(ask,inout places);
+  let mut none: CwClaude = CwClaude { on: false, all_unknown: false, hooks_off: false, skill_unknown: false, agent_unknown: false };
+  if claude_on { none = cw_claude_facts(ask,inout places); }
+  let mut project_skills: bool = false;
+  let mut project_agents_off: bool = false;
+  if codex_on {
+    for i in 0..len(places.repo) {
+      if i >= len(places.repo) { break; }
+      let path: String = join(win,vec_get::<String>(places.repo,i),".codex/config.toml");
+      if cw_under_user(places,path,ask.platform) { continue; }
+      let at: i64 = cw_toml_at(ask,inout places,path);
+      if at < 0 || at >= len(places.tomls) { continue; }
+      let read: ref CwCodex = vec_get::<CwCodex>(places.tomls,at);
+      if read.skills { project_skills = true; }
+      if read.agents_off { project_agents_off = true; }
+      // An unreadable file may hold skill or agent settings.
+      if read.state == 2 { project_skills = true; project_agents_off = true; }
+    }
+  }
+  let mut user_codex: CwCodex = cw_codex_state(1);
+  if codex_on {
+    let path: String = join(win,ask.codex_home,"config.toml");
+    if cw_blocked(ask,inout places,path) { user_codex = cw_codex_state(2); }
+    else { user_codex = cw_copy_codex(codex); }
+  }
+  let judging: CwJudging = CwJudging {
+    claude: none, codex_failed: codex_on && user_codex.state == 2,
+    codex_skills: (codex_on && user_codex.skills) || project_skills,
+    codex_agents_off: (codex_on && user_codex.agents_off) || project_agents_off,
+    codex_hooks_off: codex_on && user_codex.hooks_off
+  };
+  let cands: CwCands = cw_candidates(ask,places);
+  let mut order: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(cands.list) { if len(order) < MAX_LEN { order = vec_push::<i64>(move order,i); } }
+  vec_sort_by::<i64>(inout order,|a: i64, b: i64| -> i64 { return cw_cand_cmp(ask,cands,a,b); });
+  return cw_walk_cands(ask,flag,inout places,judging,cands,order,user_codex,codex_on);
+}

@@ -2,6 +2,7 @@
 // Use row engines, local files, ancestor Claude files and link status with the engine-rule-files.ts lookup table.
 import type { EngineImportEngine } from '../../shared/engine-import';
 import type { RuleNoteCode, RuleWriteAction } from '../../shared/requests/migrate';
+import { migrateNative } from './native';
 
 /** Possible target names within the folder. */
 export type TargetRel = 'AGENTS.md' | 'AGENTS.override.md' | 'CLAUDE.md' | '.claude/CLAUDE.md' | 'QWEN.md';
@@ -109,30 +110,11 @@ export function bridgeSourceOf(has: TargetFolderFacts): TargetRel | undefined {
 }
 
 /** Text excluding lines in triple-backtick or triple-tilde code fences. */
-export function outsideFences(text: string): string {
-  const out: string[] = [];
-  let fence: { char: string; size: number } | undefined;
-  for (const line of text.split(/\r\n|\n|\r/)) {
-    if (fence) {
-      const close = new RegExp(`^ {0,3}\\${fence.char}{${fence.size},}[ \\t]*$`).exec(line);
-      if (close) fence = undefined;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (open) { fence = { char: open[1]![0]!, size: open[1]!.length }; continue; }
-    out.push(line);
-  }
-  return out.join('\n');
-}
+export const outsideFences = (text: string): string => migrateNative().cwOutside(text);
 
 /**
  * Does the Claude file at declaringRel import this folder's AGENTS.md? Accept only imports resolving to that file.
  * CLAUDE.md accepts @AGENTS.md or @./AGENTS.md and .claude/CLAUDE.md accepts @../AGENTS.md. Exclude other AGENTS files.
- * Ignore fenced and inline code when detecting imports.
+ * Ignore fenced and inline code when detecting imports. The rule check reads it in the same native module.
  */
-export function hasAgentsLink(text: string, declaringRel: string): boolean {
-  const path = declaringRel === 'CLAUDE.md' ? '(?:\\./)?' : declaringRel === '.claude/CLAUDE.md' ? '\\.\\./' : undefined;
-  if (path === undefined) return false;
-  const visible = outsideFences(text).replace(/`[^`\n]*`/g, '');
-  return new RegExp(`(?:^|[^\\w@/.-])@${path}AGENTS\\.md(?![\\w.-])`, 'm').test(visible);
-}
+export const hasAgentsLink = (text: string, declaringRel: string): boolean => migrateNative().cwAgentsLink(text, declaringRel);

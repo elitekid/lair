@@ -1,4 +1,4 @@
-// TypeScript bindings for native/checkpoints/{other_tool,other_tool_memory,memory_split}.pruv.
+// TypeScript bindings for native/checkpoints/{other_tool,other_tool_memory,memory_split,checkup*}.pruv.
 import { checkpoints } from '../checkpoint-native';
 
 interface Stop { cancel(): void }
@@ -36,8 +36,44 @@ export interface NativeMemoryStep {
 }
 export interface NativeMemory { readonly __omCollector: unique symbol }
 
+export interface NativeCheckEngine {
+  name: string; walk: number; files: string[]; first: boolean; fallback: string[]; folders: string[]; rootOnly: string[];
+  hasLimit: boolean; limit: number; hasHome: boolean; home: string; homeFiles: string[]; homeFolders: string[]; homeFirst: boolean;
+}
+export interface NativeExtLoc { kind: number; label: string; rel: string; user: boolean; base: number; shape: number; walk: number; account: string }
+export interface NativeExtReader { loc: number; engine: string; state: string; why: string; hasParent: boolean; parentState: string; parentWhy: string }
+export interface NativeCheckAsk {
+  mode: number; folder: string; platform: number; line: string[]; engines: NativeCheckEngine[];
+  claudeHome: string; codexHome: string; userHome: string; keys: string[]; fresh: string[]; hasFresh: boolean;
+  textLimit: number; ruleLimit: number; codexLimit: number; claudeNames: string[]; claudeFailed: boolean;
+  opencodeHome: string; qwenHome: string; locs: NativeExtLoc[]; readers: NativeExtReader[]; sortedLine: string[]; safe: boolean; skillsOff: string[];
+}
+export interface NativeCheckFile {
+  key: string; user: boolean; path: string; display: string; above: boolean; inFolder: boolean; link: boolean; problem: number;
+  hasSize: boolean; size: number; verdict: number; states: number[]; home: string;
+}
+export interface NativeExtLine {
+  key: string; kind: string; user: boolean; path: string; display: string; above: boolean; link: boolean; count: number; countMore: boolean;
+  names: string[]; problem: string; account: string; verdict: string; states: string[]; whys: string[];
+}
+export interface NativeCheckOut {
+  problem: number; needFresh: boolean; mode: number; files: NativeCheckFile[]; filesMore: number; verdicts: number[];
+  claudeFailed: boolean; claudeServers: number; codexState: number; codexText: string;
+  agents: boolean; overrideFile: boolean; claude: boolean; nested: boolean; local: boolean; qwen: boolean; opencodeAbove: number;
+  claudeAbove: boolean; linked: boolean; agentsClaude: number; codexAbove: number; extras: NativeExtLine[]; extrasMore: number;
+}
+export interface NativeClaudeNames {
+  state: number; unchanged: boolean; mtime: number; size: number; user: string[]; projects: string[]; names: string[]; ends: number[];
+}
+
 interface Native {
   PruvCancel: new () => Stop;
+  cwCheck(flag: Stop, ask: NativeCheckAsk): Promise<NativeCheckOut>;
+  cwFolderState(flag: Stop, folder: string, platform: number, keys: string[]): Promise<number>;
+  cwFolderFiles(flag: Stop, folder: string): Promise<{ paths: string[]; rels: string[] }>;
+  cwClaudeNames(flag: Stop, path: string, cached: boolean, mtime: number, size: number): Promise<NativeClaudeNames>;
+  cwOutside(text: string): string;
+  cwAgentsLink(text: string, rel: string): boolean;
   frontSplit(raw: string): NativeFrontSplit;
   memorySplit(input: string, limit: number): NativeMemorySplit;
   otRulesNew(ask: NativeRulesAsk): NativeRules;
