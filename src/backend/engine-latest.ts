@@ -1,8 +1,7 @@
 // Query only the official latest-version endpoint for the installed engine's update channel.
 // Use a five-second timeout and six-hour memory cache. Send only engine version and type, with no user data in URLs. Failures must not block status checks.
-import { readFileSync } from 'node:fs';
+import { processes } from './process-native';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
 import type { EngineId, EngineLatestView } from '../shared/contracts';
 import type { EngineLatestTarget } from './engine-source';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
@@ -38,67 +37,17 @@ const pending = new Map<string, Promise<Cached>>();
 /** Sequence number of the last lookup started per key. */
 const latestStart = new Map<string, number>();
 
-interface SemVer { core: number[]; pre: string[] }
-
-function parseSemver(text: string | undefined): SemVer | undefined {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec((text ?? '').trim());
-  return match ? { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ? match[4].split('.') : [] } : undefined;
-}
-
-/** Compare semver versions. A suffixed version sorts below the same release without a suffix. Return undefined on parse failure. */
 export function compareVersions(a: string | undefined, b: string | undefined): number | undefined {
-  const left = parseSemver(a);
-  const right = parseSemver(b);
-  if (!left || !right) return undefined;
-  for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return left.core[i] < right.core[i] ? -1 : 1;
-  if (!left.pre.length || !right.pre.length) return left.pre.length === right.pre.length ? 0 : left.pre.length ? -1 : 1;
-  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
-    const x = left.pre[i];
-    const y = right.pre[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    if (x === y) continue;
-    const xn = /^\d+$/.test(x);
-    const yn = /^\d+$/.test(y);
-    if (xn && yn) return Number(x) < Number(y) ? -1 : 1;
-    if (xn !== yn) return xn ? -1 : 1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
+  const order = processes().versionOrder(a ?? '', b ?? '');
+  return order === 2 ? undefined : order;
 }
 
-type ChannelRead = { channel: string } | { unknown: true };
-
-function readChannelFile(path: string): ChannelRead | 'none' {
-  let text: string;
-  try { text = readFileSync(path, 'utf8'); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : { unknown: true }; }
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { unknown: true };
-    const value = (parsed as Record<string, unknown>).autoUpdatesChannel;
-    if (value === undefined) return 'none';
-    return value === 'latest' || value === 'stable' ? { channel: value } : { unknown: true };
-  } catch { return { unknown: true }; }
-}
-
-/** Read the same Claude configuration directory as `claude update`, which honors CLAUDE_CONFIG_DIR in the app environment. */
 export function claudeConfigDir(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string {
-  const dir = env.CLAUDE_CONFIG_DIR?.trim();
-  return dir ? dir : join(home, '.claude');
+  return processes().latestPlan('claude', 'directory', '', '', '', process.platform, process.arch, home, env.CLAUDE_CONFIG_DIR ?? '').directory;
 }
 
-/** Resolve the Claude channel from managed settings, then user settings, then latest. Return undefined if uncertain, including on read errors. */
 export function claudeChannel(platform: NodeJS.Platform = process.platform, home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const managed = platform === 'win32' ? 'C:\\Program Files\\ClaudeCode\\managed-settings.json'
-    : platform === 'darwin' ? '/Library/Application Support/ClaudeCode/managed-settings.json'
-      : '/etc/claude-code/managed-settings.json';
-  for (const path of [managed, join(claudeConfigDir(home, env), 'settings.json')]) {
-    const read = readChannelFile(path);
-    if (read === 'none') continue;
-    return 'channel' in read ? read.channel : undefined;
-  }
-  return 'latest';
+  return processes().latestPlan('claude', 'official', '', '', '', platform, process.arch, home, env.CLAUDE_CONFIG_DIR ?? '').channel || undefined;
 }
 
 /** Throw distinct keys for lookup failures. The final catch passes them on via problem and problemI18n. */
@@ -122,62 +71,28 @@ async function body(url: string, fetcher: typeof fetch): Promise<string> {
   } finally { clearTimeout(timer); }
 }
 
-function json(text: string): Record<string, unknown> {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); }
-  catch { throw new WireError(wire('wireEngine.latest.invalidFormat')); }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new WireError(wire('wireEngine.latest.invalidFormat'));
-  return parsed as Record<string, unknown>;
-}
-
-function pick(value: unknown): string {
-  const text = typeof value === 'string' ? value.trim() : '';
-  if (!parseSemver(text)) throw new WireError(wire('wireEngine.latest.invalidFormat'));
-  return text.replace(/^v/, '');
-}
-
 interface Plan { key: string; from: string; fromI18n?: WireText; url: string; read(text: string): string }
 
 /** Lookup URL and parser. Types without lookups have no plan. An unresolved channel yields a problem message. */
 type Problem = { problem: string; problemI18n: WireText; from: string; fromI18n?: WireText };
 function planFor(input: EngineLatestInput): Plan | Problem {
   const { engine, target } = input;
-  if (engine === 'kiro') return { problem: 'Kiro의 최신 버전 조회는 아직 지원하지 않습니다.', problemI18n: wire('wireEngine.latest.kiroUnsupported'), from: '공식 설치기', fromI18n: wire('wireEngine.latest.fromInstaller') };
-  const packages = { opencode: 'opencode-ai', qwen: '@qwen-code/qwen-code', gemini: '@google/gemini-cli', copilot: '@github/copilot' };
-  const npm = (name: string): Plan => ({
-    key: `${engine}|npm||${name}`, from: 'npm', url: `https://registry.npmjs.org/-/package/${name}/dist-tags`,
-    read: text => pick(json(text).latest),
-  });
-  if (engine in packages) return npm(packages[engine as keyof typeof packages]);
-  if (target.kind === 'npm' && target.packageName) return npm(target.packageName);
-  if (target.kind === 'brew' && target.cask) {
-    return { key: `${engine}|brew||${target.cask}`, from: 'Homebrew', url: `https://formulae.brew.sh/api/cask/${target.cask}.json`,
-      read: text => pick(String(json(text).version ?? '').split(',')[0]) };
+  const { reader, key, url, channel } = processes().latestPlan(engine, target.kind, target.packageName ?? '', target.cask ?? '',
+    input.channel ?? '', input.platform ?? process.platform, process.arch, input.home ?? homedir(), (input.env ?? process.env).CLAUDE_CONFIG_DIR ?? '');
+  const installer = { from: '공식 설치기', fromI18n: wire('wireEngine.latest.fromInstaller') };
+  switch (reader) {
+    case 'kiroUnsupported': return { ...installer, problem: 'Kiro의 최신 버전 조회는 아직 지원하지 않습니다.', problemI18n: wire('wireEngine.latest.kiroUnsupported') };
+    case 'claudeChannelUnknown': return { ...installer, problem: `${PROBLEM}(Claude 업데이트 채널을 확정하지 못했어)`, problemI18n: wire('wireEngine.latest.claudeChannelUnknown') };
+    case 'grokChannelUnknown': return { ...installer, problem: `${PROBLEM}(Grok 채널을 확인하지 못했어)`, problemI18n: wire('wireEngine.latest.grokChannelUnknown') };
+    case 'unknownHere': return { problem: '최신 버전은 여기서 알 수 없어', problemI18n: wire('wireEngine.latest.unknownHere'), from: '조회하지 않음', fromI18n: wire('wireEngine.latest.fromNone') };
   }
-  if (target.kind === 'official') {
-    if (engine === 'claude') {
-      const channel = claudeChannel(input.platform, input.home, input.env);
-      const from = `공식 설치기 ${channel ?? '?'} 채널`;
-      if (!channel) return { problem: `${PROBLEM}(Claude 업데이트 채널을 확정하지 못했어)`, problemI18n: wire('wireEngine.latest.claudeChannelUnknown'), from: '공식 설치기', fromI18n: wire('wireEngine.latest.fromInstaller') };
-      return { fromI18n: wire('wireEngine.latest.fromInstallerChannel', { channel }), key: `claude|official|${channel}|${claudeConfigDir(input.home, input.env)}`, from, url: `https://downloads.claude.ai/claude-code-releases/${channel}`, read: text => pick(text.trim().split(/\s+/)[0]) };
-    }
-    if (engine === 'codex') {
-      return { key: 'codex|official|latest|', from: '공식 설치기 latest 채널', fromI18n: wire('wireEngine.latest.fromInstallerChannel', { channel: 'latest' }), url: 'https://releases.openai.com/codex/channels/latest',
-        read: text => pick(String(json(text).tag_name ?? '').replace(/^rust-v/, '')) };
-    }
-    if (engine === 'agy') {
-      // Use the URL and platform names from the official install.sh and install.ps1 scripts.
-      const system = input.platform ?? process.platform;
-      const os = system === 'win32' ? 'windows' : system === 'darwin' ? 'darwin' : 'linux';
-      const platform = `${os}_${process.arch === 'arm64' ? 'arm64' : 'amd64'}`;
-      return { key: `agy|official|manifest|${platform}`, from: '공식 설치기', fromI18n: wire('wireEngine.latest.fromInstaller'), url: `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${platform}.json`,
-        read: text => pick(json(text).version) };
-    }
-    if (!input.channel) return { problem: `${PROBLEM}(Grok 채널을 확인하지 못했어)`, problemI18n: wire('wireEngine.latest.grokChannelUnknown'), from: '공식 설치기', fromI18n: wire('wireEngine.latest.fromInstaller') };
-    return { key: `grok|official|${input.channel}|`, fromI18n: wire('wireEngine.latest.fromInstallerChannel', { channel: input.channel }), from: `공식 설치기 ${input.channel} 채널`, url: `https://x.ai/cli/${input.channel}`,
-      read: text => pick(text.trim().split(/\r?\n/)[0]) };
-  }
-  return { problem: '최신 버전은 여기서 알 수 없어', problemI18n: wire('wireEngine.latest.unknownHere'), from: '조회하지 않음', fromI18n: wire('wireEngine.latest.fromNone') };
+  const origin = reader === 'npm' ? { from: 'npm' } : reader === 'brew' ? { from: 'Homebrew' } : channel
+    ? { from: `공식 설치기 ${channel} 채널`, fromI18n: wire('wireEngine.latest.fromInstallerChannel', { channel }) } : installer;
+  return { key, url, ...origin, read(text) {
+    const version = processes().latestRead(reader, text);
+    if (!version) throw new WireError(wire('wireEngine.latest.invalidFormat'));
+    return version;
+  } };
 }
 
 /** Fetch the latest version. Report all failures in problem without throwing. */

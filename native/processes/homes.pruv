@@ -1,0 +1,744 @@
+// Engine homes the app owns: folders, managed files, rules, hooks and login file checks.
+trusted rust fn ho_remove_tree(path: str, force: bool, inout err: i64) -> () ! fs ensures true = "::pruv_fs::remove_tree";
+
+fn ho_join(a: str, b: str) -> String ! alloc { return join(is_windows(),a,b); }
+
+fn ho_add(inout out: String, s: str) -> () ! alloc {
+  if len(out) + len(s) <= ES_MAX { out = string_push_str(move out,s); }
+}
+
+fn ho_folder(path: str) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(path,false,448,inout err);
+  if err != 0 && err != 4 { return es_failed(ES_MKDIR,err,path); }
+  let Some(info) = lstat(path,inout err) else { return es_failed(ES_LSTAT,err,path); };
+  if info.kind != 2 { return es_refuse(2,path); }
+  if !owned_by_user(path) { return es_refuse(3,path); }
+  return es_ok();
+}
+
+fn ho_missing(fail: EsFail) -> bool {
+  return fail.code == 1 && (fail.name == "ENOENT" || (!is_windows() && fail.os == 2));
+}
+
+fn ho_write(path: str, content: str) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  match lstat(path,inout err) {
+    Some(info) => {
+      if info.kind != 1 { return es_refuse(4,path); }
+      let mut fail: EsFail = es_ok();
+      let data: [u8] = es_read(path,inout fail);
+      if fail.code != 0 {
+        if !ho_missing(fail) { return move fail; }
+      } else {
+        let text: String = string_from_utf8_lossy(data);
+        if text == content { return es_ok(); }
+      }
+    }
+    None => { if err != 1 { return es_failed(ES_LSTAT,err,path); } }
+  }
+  return es_replace(path,str_bytes(content),384);
+}
+
+fn ho_put(folder: str, name: str, text: str) -> EsFail ! fs, alloc {
+  let path: String = ho_join(folder,name);
+  return ho_write(path,text);
+}
+
+fn ho_home(base: str, kind: str, home: str) -> EsFail ! fs, alloc {
+  let first: EsFail = ho_folder(base);
+  if first.code != 0 { return move first; }
+  let parent: String = ho_join(base,kind);
+  let second: EsFail = ho_folder(parent);
+  if second.code != 0 || len(home) == 0 { return move second; }
+  let last: EsFail = ho_folder(home);
+  if last.code != 0 || is_windows() { return move last; }
+  let mut err: i64 = 0;
+  chmod(home,448,inout err);
+  if err != 0 { return es_failed(ES_CHMOD,err,home); }
+  return es_ok();
+}
+
+fn ho_escape(inout out: String, c: i64, toml: bool) -> () ! alloc {
+  if c == 34 { ho_add(inout out,"\\\""); }
+  else if c == 92 { ho_add(inout out,"\\\\"); }
+  else if c == 9 { ho_add(inout out,"\\t"); }
+  else if c == 10 { ho_add(inout out,"\\n"); }
+  else if c == 13 { ho_add(inout out,"\\r"); }
+  else if !toml && c == 8 { ho_add(inout out,"\\b"); }
+  else if !toml && c == 12 { ho_add(inout out,"\\f"); }
+  else if c >= 0 && c <= 65535 && len(out) <= ES_MAX-18 {
+    let hex: str = "0123456789abcdef";
+    out = string_push_str(move out,"\\u");
+    out = string_push_char(move out,hex[c/4096]);
+    out = string_push_char(move out,hex[(c/256)%16]);
+    out = string_push_char(move out,hex[(c/16)%16]);
+    out = string_push_char(move out,hex[c%16]);
+  }
+}
+
+fn ho_sandbox(home: str) -> EsFail ! fs, alloc {
+  let vendor: String = ho_join(home,"vendor");
+  let ready: EsFail = ho_folder(vendor);
+  if ready.code != 0 { return move ready; }
+  let mut out: String = string_from("# Lair가 관리하는 파일이다. 앱이 요청마다 이 내용으로 다시 쓴다.\n[profiles.lair-worker-strict]\nextends = \"strict\"\nread_write = [\"");
+  let mut start: i64 = 0;
+  let path: str = string_into_str(move vendor);
+  for i in 0..len(path) {
+    let c: i64 = path[i];
+    if c < 32 || c == 127 || c == 34 || c == 92 {
+      ho_add(inout out,es_span(path,start,i));
+      ho_escape(inout out,c,true);
+      start = i+1;
+    }
+  }
+  ho_add(inout out,es_span(path,start,len(path)));
+  ho_add(inout out,"\"]\n");
+  return ho_put(home,"sandbox.toml",out);
+}
+
+fn ho_approval() -> str {
+  if is_windows() { return "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"^(run_terminal_command|write|search_replace|use_tool|image_gen|image_edit|image_to_video|reference_to_video|workflow)$|__\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"echo '{\\\"decision\\\":\\\"ask\\\",\\\"reason\\\":\\\"Lair approval\\\"}'\",\n            \"timeout\": 10\n          }\n        ]\n      },\n      {\n        \"matcher\": \"^(scheduler_create|scheduler_delete|send_feedback|ask_user_question)$\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"echo '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is not available in Lair. Continue without it and explain in your reply if needed.\\\"}'\",\n            \"timeout\": 10\n          }\n        ]\n      }\n    ]\n  }\n}\n"; }
+  return "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"^(run_terminal_command|write|search_replace|use_tool|image_gen|image_edit|image_to_video|reference_to_video|workflow)$|__\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"printf '%s' '{\\\"decision\\\":\\\"ask\\\",\\\"reason\\\":\\\"Lair approval\\\"}'\",\n            \"timeout\": 10\n          }\n        ]\n      },\n      {\n        \"matcher\": \"^(scheduler_create|scheduler_delete|send_feedback|ask_user_question)$\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"printf '%s' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is not available in Lair. Continue without it and explain in your reply if needed.\\\"}'\",\n            \"timeout\": 10\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+}
+
+fn ho_profile(tools: str, body: str) -> String ! alloc {
+  let mut out: String = string_from("---\nname: lair-worker\ndescription: Lair delegation worker\nprompt_mode: full\nmodel: inherit\npermission_mode: default\nagents_md: false\ntools: ");
+  ho_add(inout out,tools);
+  ho_add(inout out,"\n---\n\n");
+  ho_add(inout out,body);
+  ho_add(inout out,"\n");
+  return move out;
+}
+
+fn ho_worker(home: str, mode: str) -> EsFail ! fs, alloc {
+  let dir: String = ho_join(home,"lair");
+  let ready: EsFail = ho_folder(dir);
+  if ready.code != 0 { return move ready; }
+  if mode == "research" {
+    let body: String = ho_profile("read_file, list_dir, grep","You are a read-only delegation worker for the Lair app. Another model handed you a task. Read and search files inside the working folder to answer it. Never create, edit or delete files and never run commands.");
+    return ho_put(dir,"worker-research.md",body);
+  }
+  if mode == "generate" {
+    let body: String = ho_profile("todo_write","You are a delegation worker for the Lair app. Another model handed you a writing task. Answer with text only. Do not read files, run commands or use any tool.");
+    return ho_put(dir,"worker-generate.md",body);
+  }
+  if mode == "write" {
+    let body: String = ho_profile("read_file, list_dir, grep, write, search_replace","You are a delegation worker for the Lair app working in a separate copy of the project. Edit files only inside the working folder to complete the task. You cannot run commands. At the end, briefly say what you changed and what you could not verify.");
+    return ho_put(dir,"worker-write.md",body);
+  }
+  if mode == "check" {
+    let body: String = ho_profile("read_file, list_dir, grep, run_terminal_command","You are a verification worker for the Lair app working in the project folder. Read files and run commands to check the task. Every command needs the user's approval, so keep commands few and focused. Never create, edit or delete files. At the end, briefly say what you ran and what you observed.");
+    return ho_put(dir,"worker-check.md",body);
+  }
+  if mode == "research-web" {
+    let body: String = ho_profile("read_file, list_dir, grep, web_search, web_fetch","You are a read-only delegation worker for the Lair app. Another model handed you a task. Read and search files inside the working folder, and search the web or open web pages when the task needs outside sources, to answer it. Never create, edit or delete files and never run commands.");
+    return ho_put(dir,"worker-research-web.md",body);
+  }
+  return es_refuse(4,dir);
+}
+
+fn ho_grok(home: str, hooks: str, session: str, toml: str, skills: str, terminal: str) -> EsFail ! fs, alloc {
+  let mut config: String = string_from("# Lair가 관리하는 파일이다. 앱이 요청마다 이 내용으로 다시 쓴다.\n[cli]\nauto_update = false\n\n[marketplace]\nofficial_marketplace_auto_installed = true\ndefault_skills_installs_purged = true\n\n[features]\ntelemetry = false\nfeedback = false\n\n[telemetry]\ntrace_upload = false\n\n[compat.claude]\nmcps = false\nhooks = false\n\n[compat.cursor]\nmcps = false\nhooks = false\n\n[session]\nload_envrc = false\n");
+  if len(toml) > 0 { ho_add(inout config,session); }
+  ho_add(inout config,"\n[toolset.bash]\nauto_background_on_timeout = false\n\n[ui]\npermission_mode = \"ask\"\n");
+  ho_add(inout config,toml);
+  ho_add(inout config,skills);
+  let saved: EsFail = ho_put(home,"config.toml",config);
+  if saved.code != 0 { return move saved; }
+  let ask: str = ho_approval();
+  let approval: EsFail = ho_put(hooks,"lair-approval.json",ask);
+  if approval.code != 0 || len(terminal) == 0 { return move approval; }
+  return ho_put(hooks,"lair-terminal.json",terminal);
+}
+
+// A vendor failure is nonfatal. Finish the other files before returning it.
+pub fn prepare_home(kind: str, base: str, home: str, mode: str, session: str, toml: str, skills: str, terminal: str) -> EsFail ! fs, alloc {
+  let ready: EsFail = ho_home(base,kind,home);
+  if ready.code != 0 || kind != "grok" || len(home) == 0 { return move ready; }
+  let hooks: String = ho_join(home,"hooks");
+  let checked: EsFail = ho_folder(hooks);
+  if checked.code != 0 { return move checked; }
+  let parent: String = ho_join(base,"grok");
+  let channels: String = ho_join(parent,"channels-empty");
+  let empty: EsFail = ho_folder(channels);
+  if empty.code != 0 { return move empty; }
+  let mut vendor: EsFail = ho_sandbox(home);
+  let saved: EsFail = ho_grok(home,hooks,session,toml,skills,terminal);
+  if saved.code != 0 { return move saved; }
+  if vendor.code > 0 && vendor.code <= 4 { vendor.code = vendor.code + 10; }
+  if len(mode) == 0 || (vendor.code != 0 && mode != "generate") { return move vendor; }
+  let profile: EsFail = ho_worker(home,mode);
+  if profile.code != 0 { return move profile; }
+  return move vendor;
+}
+
+// Keep the first position and last value, including escaped duplicate keys.
+struct HoFields { keys: Vec<String>, values: HashMap<String,String>, valid: bool }
+
+fn ho_fields(valid: bool) -> HoFields ! alloc {
+  return HoFields { keys: vec_new::<String>(), values: map_new::<String,String>(), valid: valid };
+}
+
+fn ho_set(inout obj: HoFields, key: str, value: str) -> () ! alloc {
+  if len(obj.keys) >= ES_MAX || len(obj.values) >= ES_MAX { obj.valid = false; return; }
+  if !map_contains::<String,String>(obj.values,key) { obj.keys = vec_push::<String>(move obj.keys,string_from(key)); }
+  obj.values = map_insert::<String,String>(move obj.values,string_from(key),string_from(value));
+}
+
+fn ho_get(obj: HoFields, key: str) -> String ! alloc {
+  match map_get::<String,String>(obj.values,key) {
+    Some(value) => { return string_from(value); }
+    None => { return string_new(); }
+  }
+}
+
+fn ho_line(inout out: String, depth: i64) -> () ! alloc {
+  if depth < 0 || depth > 132 { return; }
+  ho_add(inout out,"\n");
+  for i in 0..depth { ho_add(inout out,"  "); }
+}
+
+fn ho_encode(obj: HoFields, depth: i64) -> String ! alloc {
+  let mut out: String = string_from("{");
+  for i in 0..len(obj.keys) {
+    let key: ref str = vec_get::<String>(obj.keys,i);
+    let value: String = ho_get(obj,key);
+    if len(value) == 0 { continue; }
+    if len(out) > 1 { ho_add(inout out,","); }
+    if depth >= 0 && depth <= 130 { ho_line(inout out,depth+1); }
+    ho_add(inout out,key);
+    ho_add(inout out,if depth < 0 { ":" } else { ": " });
+    ho_add(inout out,value);
+  }
+  if len(out) > 1 { ho_line(inout out,depth); }
+  ho_add(inout out,"}");
+  return move out;
+}
+
+fn ho_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if id < 0 || id >= len(doc.tape)/6 { return string_new(); }
+  let units: [u16] = crate::jstr::string_units(doc.source,doc.tape[6*id+1],doc.tape[6*id+2]);
+  let mut out: String = string_from("\"");
+  let mut skip: bool = false;
+  for i in 0..len(units) {
+    if skip { skip = false; continue; }
+    let mut c: i64 = i64(units[i]);
+    if c >= 55296 && c <= 56319 && i+1 < len(units) {
+      let low: i64 = i64(units[i+1]);
+      if low >= 56320 && low <= 57343 {
+        c = 65536+(c-55296)*1024+(low-56320);
+        skip = true;
+      }
+    }
+    if c < 32 || c == 34 || c == 92 || (c >= 55296 && c <= 57343) { ho_escape(inout out,c,false); }
+    else if c <= 1114111 && len(out) <= ES_MAX-4 { out = string_push_char(move out,c); }
+  }
+  ho_add(inout out,"\"");
+  return move out;
+}
+
+// First record after this one and everything inside it.
+fn ho_skip(doc: crate::json::JsonDocument, id: i64) -> i64
+  requires 0 <= id && id < len(doc.tape)/6
+  ensures id < result && result <= len(doc.tape)/6
+{ return doc.tape[6*id+3]; }
+
+fn ho_object(doc: crate::json::JsonDocument, id: i64, depth: i64, left: i64) -> HoFields ! alloc
+  requires 0 <= left && left <= 130
+  decreases 2*left
+{
+  if id < 0 || id >= len(doc.tape)/6 || doc.tape[6*id] != 6 || left == 0 { return ho_fields(false); }
+  let mut obj: HoFields = ho_fields(true);
+  let stop: i64 = ho_skip(doc,id);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(doc.tape)/6
+    decreases stop-j
+  {
+    if j+1 >= len(doc.tape)/6 { return ho_fields(false); }
+    let key: String = ho_string(doc,j);
+    let item: String = ho_render(doc,j+1,ho_child(depth),left-1);
+    ho_set(inout obj,key,item);
+    j = ho_skip(doc,j+1);
+  }
+  return obj;
+}
+
+fn ho_child(depth: i64) -> i64 {
+  if depth < 0 || depth > 130 { return -1; }
+  return depth+1;
+}
+
+fn ho_render(doc: crate::json::JsonDocument, id: i64, depth: i64, left: i64) -> String ! alloc
+  requires 0 <= left && left <= 130
+  decreases 2*left+1
+{
+  if id < 0 || id >= len(doc.tape)/6 || left == 0 { return string_new(); }
+  let kind: i64 = doc.tape[6*id];
+  if kind == 4 { return ho_string(doc,id); }
+  if kind < 4 {
+    return es_text(subview(doc.source,doc.tape[6*id+1],doc.tape[6*id+2]));
+  }
+  if kind == 6 {
+    let obj: HoFields = ho_object(doc,id,depth,left);
+    return ho_encode(obj,depth);
+  }
+  let mut out: String = string_from("[");
+  let stop: i64 = ho_skip(doc,id);
+  let mut j: i64 = id+1;
+  while j < stop
+    invariant 0 <= j && j <= len(doc.tape)/6
+    decreases stop-j
+  {
+    if j != id+1 { ho_add(inout out,","); }
+    ho_line(inout out,ho_child(depth));
+    let value: String = ho_render(doc,j,ho_child(depth),left-1);
+    ho_add(inout out,value);
+    j = ho_skip(doc,j);
+  }
+  if len(out) > 1 { ho_line(inout out,depth); }
+  ho_add(inout out,"]");
+  return move out;
+}
+
+fn ho_parse(text: str, depth: i64) -> HoFields ! alloc {
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return ho_fields(false); }
+    crate::json::JsonParse::Parsed(doc) => { return ho_object(doc,0,depth,130); }
+  }
+}
+
+fn ho_save(path: str, obj: HoFields, depth: i64) -> EsFail ! fs, alloc {
+  if !obj.valid { return es_refuse(5,path); }
+  let mut text: String = ho_encode(obj,depth);
+  ho_add(inout text,"\n");
+  return ho_write(path,text);
+}
+
+fn ho_blank(s: str) -> bool {
+  let mut at: i64 = 0;
+  while at < len(s)
+    invariant 0 <= at && at <= len(s)
+    decreases len(s)-at
+  {
+    let width: i64 = es_space(s,at);
+    if width < 1 || width > len(s)-at { return false; }
+    at = at+width;
+  }
+  return true;
+}
+
+// Only reads that followed links in the original code use this path.
+fn ho_read_config(path: str, inout fail: EsFail) -> [u8] ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(path,inout err) {
+    if info.kind == 3 {
+      let target: String = realpath(path,inout err);
+      if err != 0 {
+        fail = es_failed(ES_OPEN,err,path);
+        return alloc(0,0);
+      }
+      return es_read(target,inout fail);
+    }
+  }
+  return es_read(path,inout fail);
+}
+
+fn ho_load(path: str, depth: i64) -> HoFields ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let mut bytes: [u8] = alloc(0,0);
+  if depth < 0 { bytes = ho_read_config(path,inout fail); }
+  else { bytes = es_read(path,inout fail); }
+  if fail.code != 0 { return ho_fields(ho_missing(fail)); }
+  let text: String = string_from_utf8_lossy(bytes);
+  if ho_blank(text) { return ho_fields(true); }
+  return ho_parse(text,depth);
+}
+
+fn ho_rules(folder: str, extra: str, rules: str) -> EsFail ! fs, alloc {
+  let file: String = ho_join(folder,"settings.json");
+  let mut config: HoFields = ho_parse(extra,0);
+  let input: HoFields = ho_parse(rules,1);
+  if !input.valid { return es_refuse(5,file); }
+  let mut permissions: HoFields = ho_fields(true);
+  let allow: String = ho_get(input,"\"allow\"");
+  let deny: String = ho_get(input,"\"deny\"");
+  if len(allow) > 2 { ho_set(inout permissions,"\"allow\"",allow); }
+  if len(deny) > 2 { ho_set(inout permissions,"\"deny\"",deny); }
+  let encoded: String = ho_encode(permissions,1);
+  ho_set(inout config,"\"toolPermission\"","\"request-review\"");
+  ho_set(inout config,"\"permissions\"",encoded);
+  return ho_save(file,config,0);
+}
+
+fn ho_hook_client() -> str {
+  return "\nconst http = require('node:http');\nconst event = process.argv[2];\nconst tool = event === 'PreToolUse';\nconst env = process.env;\nconst url = env.LAIR_AGY_HOOK_URL || (!tool && env.LAIR_AGY_STEER_URL);\nconst token = env.LAIR_AGY_HOOK_TOKEN || (!tool && env.LAIR_AGY_STEER_TOKEN);\nlet finished = false;\nfunction output(body) {\n  if (finished) return;\n  finished = true;\n  process.stdout.write(body);\n}\nfunction fail() { output(tool ? '{\"decision\":\"deny\",\"reason\":\"Lair approval unavailable\"}' : '{}'); }\nlet raw = '';\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', part => { raw += part; });\nprocess.stdin.on('error', fail);\nprocess.stdin.on('end', () => {\n  try {\n    const body = JSON.stringify({ token, event, input: JSON.parse(raw) });\n    const request = http.request(url, { method: 'POST', agent: false,\n      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }\n    }, response => {\n      let data = '';\n      response.setEncoding('utf8');\n      response.on('data', part => { data += part; });\n      response.on('error', fail);\n      response.on('end', () => response.statusCode === 200 && data ? output(data) : fail());\n    });\n    request.on('error', fail);\n    request.end(body);\n  } catch { fail(); }\n});\n";
+}
+
+fn ho_wrapper(exe: str) -> String ! alloc {
+  let win: bool = is_windows();
+  let mut out: String = string_new();
+  if win { ho_add(inout out,"@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\nif \"%~1\"==\"PreToolUse\" if not defined LAIR_AGY_HOOK_URL goto skip\r\nif \"%~1\"==\"PreInvocation\" if not defined LAIR_AGY_STEER_FLAG goto skip\r\nif \"%~1\"==\"PreInvocation\" if not exist \"%LAIR_AGY_STEER_FLAG%\" goto skip\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\""); }
+  else { ho_add(inout out,"#!/bin/sh\ncase \"$1\" in\n  PreToolUse) [ -n \"$LAIR_AGY_HOOK_URL\" ] || { echo '{}'; exit 0; } ;;\n  PreInvocation) [ -f \"$LAIR_AGY_STEER_FLAG\" ] || { echo '{}'; exit 0; } ;;\nesac\nELECTRON_RUN_AS_NODE=1 exec '"); }
+  let mut start: i64 = 0;
+  for i in 0..len(exe) {
+    if (win && exe[i] == 37) || (!win && exe[i] == 39) {
+      ho_add(inout out,es_span(exe,start,i));
+      ho_add(inout out,if win { "%%" } else { "'\\''" });
+      start = i+1;
+    }
+  }
+  ho_add(inout out,es_span(exe,start,len(exe)));
+  if win { ho_add(inout out,"\" lair-agy-hook.cjs \"%~1\"\r\nexit /b %errorlevel%\r\n:skip\r\necho {}\r\nexit /b 0\r\n"); }
+  else { ho_add(inout out,"' lair-agy-hook.cjs \"$1\"\n"); }
+  return move out;
+}
+
+fn ho_handler(matcher: str) -> String ! alloc {
+  let cmd: str = if is_windows() { "lair-agy-hook.cmd " } else { "sh ./lair-agy-hook.sh " };
+  let mut out: String = string_from("{\"PreToolUse\":[{\"matcher\":");
+  ho_add(inout out,matcher);
+  ho_add(inout out,",\"hooks\":[{\"type\":\"command\",\"command\":\"");
+  ho_add(inout out,cmd);
+  ho_add(inout out,"PreToolUse\",\"timeout\":86400}]}],\"PreInvocation\":[{\"type\":\"command\",\"command\":\"");
+  ho_add(inout out,cmd);
+  ho_add(inout out,"PreInvocation\",\"timeout\":30}]}");
+  let obj: HoFields = ho_parse(out,1);
+  return ho_encode(obj,1);
+}
+
+fn ho_slug(c: i64) -> bool { return es_digit(c) || c == 95 || (97 <= c && c <= 122); }
+
+// Input is a normalized JSON string, including quotes.
+fn ho_command(s: str) -> bool {
+  if len(s) < 2 || s[0] != 34 || s[len(s)-1] != 34 { return false; }
+  let start: i64 = if es_span(s,1,6) == "sh ./" { 6 } else { 1 };
+  let mut end: i64 = start+17;
+  if es_span(s,start,end) != "lair-agy-hook.sh " {
+    end = end+1;
+    if es_span(s,start,end) != "lair-agy-hook.cmd " { return false; }
+  }
+  if end >= len(s)-1 { return false; }
+  for i in end..len(s)-1 {
+    let c: i64 = s[i];
+    if !ho_slug(c) && (c < 65 || c > 90) { return false; }
+  }
+  return true;
+}
+
+fn ho_owned(text: str) -> bool ! alloc {
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return false; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let mut found: bool = false;
+      for i in 0..len(doc.tape)/6 {
+        if doc.tape[6*i] != 7 { continue; }
+        let key: String = ho_string(doc,i);
+        if key != "\"command\"" { continue; }
+        if i+1 >= len(doc.tape)/6 || doc.tape[6*(i+1)] != 4 { return false; }
+        let cmd: String = ho_string(doc,i+1);
+        if !ho_command(cmd) { return false; }
+        found = true;
+      }
+      return found;
+    }
+  }
+}
+
+fn ho_hooks(folder: str, exe: str, matcher: str) -> EsFail ! fs, alloc {
+  let file: String = ho_join(folder,"hooks.json");
+  let mut err: i64 = 0;
+  match lstat(file,inout err) {
+    Some(info) => { if info.kind != 1 { return es_refuse(4,file); } }
+    None => { if err != 1 { return es_failed(ES_LSTAT,err,file); } }
+  }
+  let mut config: HoFields = ho_load(file,0);
+  if !config.valid { return es_refuse(5,file); }
+  for i in 0..len(config.keys) {
+    let entry: String = ho_get(config,vec_get::<String>(config.keys,i));
+    if es_octet(entry,0) != 123 { return es_refuse(5,file); }
+  }
+  let current: String = ho_get(config,"\"lair\"");
+  let wanted: String = ho_handler(matcher);
+  let same: bool = string_eq(current,wanted);
+  if !same && len(current) > 0 && !ho_owned(current) { return es_refuse(5,file); }
+  let script: str = ho_hook_client();
+  let client: EsFail = ho_put(folder,"lair-agy-hook.cjs",script);
+  if client.code != 0 { return move client; }
+  let wrapper: String = ho_wrapper(exe);
+  let name: str = if is_windows() { "lair-agy-hook.cmd" } else { "lair-agy-hook.sh" };
+  let saved: EsFail = ho_put(folder,name,wrapper);
+  if saved.code != 0 || same { return move saved; }
+  ho_set(inout config,"\"lair\"",wanted);
+  return ho_save(file,config,0);
+}
+
+// The final decimal component owns the entry, even for numeric slug suffixes.
+fn ho_pid(name: str) -> i64 {
+  let n: i64 = len(name);
+  if n < 17 || es_span(name,0,5) != "lair_" || name[n-9] != 95 { return -1; }
+  for i in n-8..n {
+    if !es_digit(name[i]) && (name[i] < 97 || name[i] > 102) { return -1; }
+  }
+  let mut sep: i64 = -1;
+  for i in 5..n-9 {
+    if !ho_slug(name[i]) { return -1; }
+    if name[i] == 95 { sep = i; }
+  }
+  if sep < 6 || sep >= n-10 { return -1; }
+  let mut pid: i64 = 0;
+  for i in sep+1..n-9
+    invariant 0 <= pid && pid <= 21474836480
+  {
+    let c: i64 = name[i];
+    if c < 48 || c > 57 { return -1; }
+    if pid <= 2147483647 { pid = pid*10+(c-48); }
+  }
+  return pid;
+}
+
+fn ho_stale(name: str) -> bool ! proc {
+  if name == "lair_app" { return true; }
+  let pid: i64 = ho_pid(name);
+  if pid <= 0 { return false; }
+  if pid > 2147483647 { return true; }
+  let status: i64 = proc_signal_raw(pid,false,0);
+  return status != 0 && status != 2;
+}
+
+fn ho_unquote(key: str) -> ref str from(key) {
+  return es_span(key,1,len(key)-1);
+}
+
+fn ho_cleanup(home: str, stale: Vec<String>, scan: bool) -> () ! proc, fs, alloc {
+  let dir: String = ho_join(home,".gemini/antigravity-cli/mcp");
+  let mut err: i64 = 0;
+  for i in 0..len(stale) {
+    let name: ref str = vec_get::<String>(stale,i);
+    if name == "lair_app" || ho_pid(name) >= 0 {
+      let path: String = ho_join(dir,name);
+      ho_remove_tree(path,true,inout err);
+    }
+  }
+  if scan {
+    let entries: Vec<Entry> = readdir(dir,inout err);
+    for i in 0..len(entries) {
+      let entry: ref Entry = vec_get::<Entry>(entries,i);
+      if ho_stale(entry.name) {
+        let path: String = ho_join(dir,entry.name);
+        ho_remove_tree(path,true,inout err);
+      }
+    }
+  }
+}
+
+fn ho_merge(inout servers: HoFields, changes: HoFields, adding: bool) -> Vec<String> ! proc, alloc {
+  let mut stale: Vec<String> = vec_new::<String>();
+  if adding {
+    let mut kept: HoFields = ho_fields(true);
+    for i in 0..len(servers.keys) {
+      let key: ref str = vec_get::<String>(servers.keys,i);
+      let name: ref str = ho_unquote(key);
+      if ho_stale(name) {
+        if len(stale) < ES_MAX { stale = vec_push::<String>(move stale,string_from(name)); }
+      } else {
+        let value: String = ho_get(servers,key);
+        ho_set(inout kept,key,value);
+      }
+    }
+    servers = kept;
+  }
+  for i in 0..len(changes.keys) {
+    let key: ref str = vec_get::<String>(changes.keys,i);
+    if adding {
+      let raw: String = ho_get(changes,key);
+      let entry: HoFields = ho_parse(raw,-1);
+      let url: String = ho_get(entry,"\"url\"");
+      let auth: String = ho_get(entry,"\"authorization\"");
+      let mut value: String = string_from("{\"serverUrl\":");
+      ho_add(inout value,url);
+      ho_add(inout value,",\"headers\":{\"Authorization\":");
+      ho_add(inout value,auth);
+      ho_add(inout value,"},\"disabled\":false}");
+      if len(url) == 0 || len(auth) == 0 { servers.valid = false; }
+      ho_set(inout servers,key,value);
+    } else {
+      ho_set(inout servers,key,"");
+      if len(stale) < ES_MAX { stale = vec_push::<String>(move stale,string_from(ho_unquote(key))); }
+    }
+  }
+  return move stale;
+}
+
+fn ho_mcp(home: str, folder: str, payload: str, adding: bool) -> EsFail ! proc, fs, alloc {
+  let file: String = ho_join(folder,"mcp_config.json");
+  let mut config: HoFields = ho_load(file,-1);
+  if !config.valid { return es_refuse(5,file); }
+  let current: String = ho_get(config,"\"mcpServers\"");
+  let mut servers: HoFields = ho_fields(true);
+  if len(current) > 0 { servers = ho_parse(current,-1); }
+  let changes: HoFields = ho_parse(payload,-1);
+  if !servers.valid || !changes.valid { return es_refuse(5,file); }
+  let stale: Vec<String> = ho_merge(inout servers,changes,adding);
+  if !servers.valid { return es_refuse(5,file); }
+  let text: String = ho_encode(servers,-1);
+  ho_set(inout config,"\"mcpServers\"",text);
+  let saved: EsFail = ho_save(file,config,-1);
+  if saved.code == 0 { ho_cleanup(home,stale,adding); }
+  return move saved;
+}
+
+fn ho_login(home: str, save: bool, store: str) -> EsFail ! fs, alloc {
+  let file: String = ho_join(home,".lair-agy-login");
+  if save { return ho_write(file,store); }
+  let mut fail: EsFail = es_ok();
+  let data: [u8] = ho_read_config(file,inout fail);
+  if fail.code == 0 {
+    if es_same(data,str_bytes("file")) { return es_refuse(6,file); }
+    if es_same(data,str_bytes("keyring")) { return es_refuse(7,file); }
+  }
+  return es_ok();
+}
+
+// 5 invalid config, 6 file login, 7 keyring login.
+pub fn agy_config(action: str, home: str, payload: str, extra: str) -> EsFail ! proc, fs, alloc {
+  if action == "read" || action == "save" { return ho_login(home,action == "save",payload); }
+  let root: String = ho_join(home,".gemini");
+  if action == "rules" || action == "hooks" {
+    let ready: EsFail = ho_folder(root);
+    if ready.code != 0 { return move ready; }
+  }
+  let folder: String = ho_join(root,if action == "rules" { "antigravity-cli" } else { "config" });
+  let checked: EsFail = ho_folder(folder);
+  if checked.code != 0 { return move checked; }
+  if action == "rules" { return ho_rules(folder,extra,payload); }
+  if action == "hooks" { return ho_hooks(folder,payload,extra); }
+  if action == "add" || action == "remove" { return ho_mcp(home,folder,payload,action == "add"); }
+  return es_refuse(5,folder);
+}
+
+fn ho_jwt(units: [u16]) -> bool {
+  let mut dots: i64 = 0;
+  let mut part: bool = false;
+  for i in 0..len(units)
+    invariant 0 <= dots && dots <= 2
+  {
+    if units[i] == 46 {
+      if !part || dots == 2 { return false; }
+      dots = dots+1;
+      part = false;
+    } else { part = true; }
+  }
+  return dots == 2 && part;
+}
+
+fn ho_damaged(path: str) -> bool ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let data: [u8] = es_read(path,inout fail);
+  if fail.code != 0 { return false; }
+  let decoded: String = string_from_utf8_lossy(data);
+  let text: str = string_into_str(move decoded);
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return true; }
+    crate::json::JsonParse::Parsed(doc) => {
+      let tokens: i64 = crate::access::field(doc,0,"tokens");
+      let refresh: i64 = crate::access::field(doc,tokens,"refresh_token");
+      if crate::access::kind(doc,refresh) != 4 { return true; }
+      let id: i64 = crate::access::field(doc,tokens,"id_token");
+      let token: crate::access::Units = crate::access::string_units(doc,id);
+      return !ho_jwt(token.units);
+    }
+  }
+}
+
+// Only the damage probe reads bytes. Code 6 means the requested predicate holds.
+pub fn codex_auth_state(home: str, probe: str, started: f64) -> EsFail ! fs, alloc {
+  let path: String = ho_join(home,"auth.json");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    if err == 1 || probe == "damaged" { return es_ok(); }
+    return es_failed(ES_LSTAT,err,path);
+  };
+  if info.kind != 1 { return es_ok(); }
+  if probe == "damaged" {
+    if ho_damaged(path) { return es_refuse(6,path); }
+    return es_ok();
+  }
+  if info.size < 1 || info.size > 1048576 || (!is_windows() && info.mode%512 != 384) { return es_ok(); }
+  if probe == "fresh" {
+    let Some(latest) = lstat(path,inout err) else {
+      if err == 1 { return es_ok(); }
+      return es_failed(ES_LSTAT,err,path);
+    };
+    if !(latest.mtime_ms + 1500.0 >= started) { return es_ok(); }
+  }
+  return es_refuse(6,path);
+}
+
+// Identity of the file a path reaches, empty when it cannot be read.
+fn ho_identity(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut target: String = realpath(path,inout err);
+  let resolved: bool = err == 0;
+  if !resolved { target = string_from(path); }
+  let Some(info) = lstat(target,inout err) else { return string_new(); };
+  if !resolved && info.kind == 3 { return string_new(); }
+  let mut out: String = string_from("dev:");
+  for part in 0..4 {
+    let n: i64 = if part == 0 { info.dev_hi } else if part == 1 { info.dev_lo } else if part == 2 { info.ino_hi } else { info.ino_lo };
+    let text: String = string_push_int(string_new(),n);
+    ho_add(inout out,text);
+    ho_add(inout out,":");
+  }
+  return move out;
+}
+
+// Resolved path, with the missing rest appended to the nearest existing folder.
+// A folder that exists but cannot be resolved is named by its identity.
+fn ho_canonical(path: str) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  let mut current: String = string_from(path);
+  let mut rest: String = string_new();
+  while len(current) > 0
+    decreases len(current)
+  {
+    let mut err: i64 = 0;
+    let real: String = realpath(current,inout err);
+    if err == 0 {
+      if len(rest) == 0 { return move real; }
+      return ho_join(real,rest);
+    }
+    if err != 1 {
+      let mut id: String = ho_identity(current);
+      if len(id) > 0 {
+        if len(rest) > 0 { ho_add(inout id,"/"); ho_add(inout id,rest); }
+        return move id;
+      }
+    }
+    let parent: String = dirname(win,current);
+    if len(parent) >= len(current) { break; }
+    let name: String = basename(win,current);
+    if len(rest) == 0 { rest = move name; }
+    else { let longer: String = ho_join(name,rest); rest = move longer; }
+    current = move parent;
+  }
+  return string_from(path);
+}
+
+fn ho_matches(id: str, canonical: str, other: str) -> bool ! fs, alloc {
+  let same: String = ho_identity(other);
+  if len(id) > 0 && string_eq(id,same) { return true; }
+  let path: String = ho_canonical(other);
+  return string_eq(path,canonical);
+}
+
+// Paths are absolute. The home must not be the host CODEX_HOME or ~/.codex.
+pub fn same_codex_home(home: str, host: str, dot: str) -> bool ! fs, alloc {
+  let id: String = ho_identity(home);
+  let path: String = ho_canonical(home);
+  return ho_matches(id,path,host) || ho_matches(id,path,dot);
+}

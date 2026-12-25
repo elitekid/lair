@@ -1,6 +1,7 @@
 // Selected engine and login shell directories to prepend to its child process PATH.
 import type { EngineId, EngineLocateView } from '../shared/contracts';
 import { wire, type WireText } from '../shared/i18n/wire';
+import type { LocateResult } from './process-native-locates';
 
 /** Installation source. env means an environment override and setting means a path saved through the UI. */
 export type EngineChoiceSource = 'env' | 'setting' | 'standalone' | 'npm' | 'other';
@@ -76,7 +77,7 @@ export function forgetEngineChoice(engine: EngineId): void {
 }
 
 /** Verdict code for one engine binary candidate. Use this code for decisions and LOCATE_LABEL text only for diagnostics. */
-export type LocateResult = 'missing' | 'not-exe' | 'broken-link' | 'shim' | 'no-exec' | 'found';
+export type { LocateResult };
 
 /** Verdict text for diagnostics. */
 export const LOCATE_LABEL: Record<LocateResult, string> = { missing: '없음', 'not-exe': '확장자 아님', 'broken-link': '링크 끊김', shim: '셈만', 'no-exec': '실행 권한 없음', found: '찾음' };

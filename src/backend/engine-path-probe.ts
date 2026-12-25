@@ -2,7 +2,7 @@
 // Run only the candidate with --version without changing global selection, engine status or child tracking.
 // Check file type and access (missing, directory, link, executable permission and Windows .exe), version output, engine marker and minimum version in order.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { type EngineId, type EnginePathReason } from '../shared/contracts';
@@ -16,7 +16,7 @@ import { MINIMUM_VERSION as CODEX_MINIMUM } from './codex-engine';
 import { MINIMUM_VERSION as GROK_MINIMUM } from './grok-engine';
 import { realPathWithoutTraversal } from './codex-install';
 import { engineShellPrefix, interpreterMissing } from './engine-choice';
-import { compareVersions } from './engine-latest';
+import { processes } from './process-native';
 import { readLoginShell, resolveChosenBinary } from './engine-locate';
 import { enginePathKey, withEngineFolders } from './engine-path';
 import { usableEnginePath } from './engine-paths';
@@ -31,20 +31,6 @@ const MINIMUM_VERSIONS: Partial<Record<EngineId, readonly number[]>> = {
   grok: GROK_MINIMUM,
   agy: AGY_MINIMUM,
 };
-
-/** Require a name marker only when version output includes one. agy, opencode and qwen report only numbers, so check just the version. */
-const NAME_MARK: Partial<Record<EngineId, RegExp>> = {
-  codex: /codex/i,
-  claude: /Claude Code/i,
-  grok: /grok/i,
-  kiro: /kiro/i,
-};
-
-/**
- * Paths inside version directories (versions/<version>, Cellar/<version> or releases/<version>) may break after updates. Inspect the selected path itself
- * so a stable symlink location triggers no warning when its target version changes.
- */
-const VERSION_FOLDER = [/[\\/]versions[\\/]v?\d/i, /[\\/]Cellar[\\/][^\\/]+[\\/]v?\d/, /[\\/]releases[\\/]v?\d/i];
 
 type ProbeReason = Exclude<EnginePathReason, 'installing' | 'env-locked' | 'not-absolute' | 'write-failed'>;
 
@@ -136,24 +122,14 @@ function runVersion(engine: EngineId, binary: string, env: NodeJS.ProcessEnv, si
  */
 export async function probeEngineBinary(engine: EngineId, chosen: string, signal?: AbortSignal): Promise<EngineProbe> {
   if (!usableEnginePath(chosen)) return fail('missing');
+  const native = processes();
   const real = realPathWithoutTraversal(chosen);
-  if (!real) {
-    let link = false;
-    try { link = lstatSync(chosen).isSymbolicLink(); } catch { /* Missing path */ }
-    return fail(link ? 'broken-link' : 'missing');
-  }
-  let info;
-  try { info = statSync(real); } catch { return fail('missing'); }
-  if (info.isDirectory()) return fail('directory');
-  if (!info.isFile()) return fail('missing');
+  const file = native.engineProbe('file', engine, chosen, real ?? '', false, '');
+  if (file.reason) return fail(file.reason);
   const picked = resolveChosenBinary(engine, chosen);
-  if (!picked.binary) {
-    if (picked.result === 'broken-link') return fail('broken-link');
-    if (picked.result === 'no-exec') return fail('not-executable');
-    if (picked.result === 'not-exe' || picked.result === 'shim') return fail('windows-exe');
-    return fail('missing');
-  }
-  const binary = picked.binary;
+  const selection = native.engineProbe('selection', engine, chosen, picked.result ?? '', !!picked.binary, '');
+  if (selection.reason) return fail(selection.reason);
+  const binary = picked.binary!;
 
   // Remove temporary homes for agy and grok after probing.
   let home: string | undefined;
@@ -187,13 +163,9 @@ export async function probeEngineBinary(engine: EngineId, chosen: string, signal
         return fail(code === 'EACCES' || code === 'EPERM' || code === 'ENOEXEC' ? 'not-executable' : 'wrong-program');
       }
     }
-    const version = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?/.exec(output.text)?.[0];
-    if (output.code !== 0 || !version) return fail('wrong-program');
-    const mark = NAME_MARK[engine];
-    if (mark && !mark.test(output.text)) return fail('wrong-program');
     const minimum = isAcpEngine(engine) ? AGENTS[engine].minimumVersion : MINIMUM_VERSIONS[engine]?.join('.');
-    if (minimum && (compareVersions(version, minimum) ?? -1) < 0) return fail('too-old', { version, minimum });
-    const warn = VERSION_FOLDER.some(pattern => pattern.test(chosen));
+    const { reason, version, warn } = native.engineProbe('output', engine, chosen, output.text, output.code === 0, minimum ?? '');
+    if (reason) return fail(reason, reason === 'too-old' ? { version, minimum } : {});
     return { ok: true, binary, version, ...(warn ? { warning: 'version-folder' as const } : {}) };
   } finally {
     if (home) { try { rmSync(home, { recursive: true, force: true }); } catch { /* Ignore temporary directory cleanup failures */ } }

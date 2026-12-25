@@ -2,10 +2,11 @@
 // Avoid pipes. Capture descendants in a process group on macOS or via a supervisor in a dedicated Windows job object.
 // runEngineUpdate takes one execution plan through the same steps.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, win32, posix } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
+import { join, win32 } from 'node:path';
+import { processes } from './process-native';
+import type { OutputSnap } from './process-native-installs';
 import { ENGINE_LABELS, type EngineId, type EngineInstallPhase } from '../shared/contracts';
 import { logLine } from './app-log';
 import { systemPowerShellPath, windowsSystemRoot } from './windows-system';
@@ -29,38 +30,12 @@ export const OUTPUT_OMITTED_NOTE = '\n…(일부 출력 생략)';
 /** If job creation fails, terminate only the parent tree. Children cannot be tracked once the parent exits. Send wireSetup.install.jobFallback via tailI18n. */
 export const JOB_OBJECT_FALLBACK = '작업 개체를 만들지 못했어. 부모 나무 끝내기(taskkill /T /F)로 대신한다. 부모가 먼저 끝나면 남은 자식은 추적하지 못한다.';
 
-const POLICY = /executionpolicy|running scripts is disabled|PSSecurityException|AppLocker|application control|WDAC|0x800704ec|blocked by your organization|schannel|SSL certificate problem|curl: \(60\)|curl: \(35\)|proxy authentication|407 Proxy|access is denied/i;
-/** Execution policy blocked the supervisor itself. Distinguish this from download failure. */
-const EXEC_POLICY = /executionpolicy|running scripts is disabled|PSSecurityException|cannot be loaded because running scripts|UnauthorizedAccess/i;
 /** Keep cleanup pending while the group survives SIGKILL. After this limit, notify and keep watching with the lock held. */
 const CLEANUP_CAP_MS = 30_000;
 /** Maximum wait for stdout/stderr end or close in macOS runGrouped finish. */
 const STREAM_END_WAIT_MS = 100;
 /** Overall installer cleanup deadline on shutdown, ahead of the 25-second desktop close limit. */
 export const SHUTDOWN_CLEANUP_MS = 8_000;
-/** Read at most this many bytes from the current output file position. */
-const OUTPUT_READ_BYTES = 8 * 1024;
-/** Per-file byte budget for each pull or finish round, renewed on every call. */
-const DRAIN_BYTES_PER_CALL = OUTPUT_READ_BYTES * 4;
-/** Total byte limit for the finish drain. Append an omission notice to the tail if exceeded. */
-const DRAIN_FINISH_MAX_BYTES = DRAIN_BYTES_PER_CALL * 64;
-/** Display buffer limit in UTF-16 units. */
-const DISPLAY_UTF16_MAX = 8000;
-/** Strip leading decorations (U+2705, U+274C, U+26A0, U+2713, U+2714, U+2717, U+2718, U+2022, U+25CF, U+2728, U+1F680, U+1F389, U+1F4E6) only before space, tab or line end. */
-const LINE_DECORATION = new Set([
-  0x2705, 0x274c, 0x26a0, 0x2713, 0x2714, 0x2717, 0x2718, 0x2022, 0x25cf, 0x2728, 0x1f680, 0x1f389, 0x1f4e6,
-]);
-/** Map 8-bit C1 controls to ESC forms (xterm/ECMA-48). Handle CSI (0x9b) separately in csi mode. */
-const C1_KIND: Record<number, string> = { 0x9d: ']', 0x90: 'P', 0x9f: '_', 0x9e: '^', 0x98: 'X' };
-/** Per-stream limit in UTF-16 units for decoded raw tails used in policy checks. */
-const RAW_POLICY_MAX = 8000;
-/** Four Windows stage files keyed by InstallOutput stream names. */
-const STAGE_FILES: ReadonlyArray<{ suffix: string; key: string }> = [
-  { suffix: 'download.out.txt', key: 'download.out' },
-  { suffix: 'download.err.txt', key: 'download.err' },
-  { suffix: 'execute.out.txt', key: 'execute.out' },
-  { suffix: 'execute.err.txt', key: 'execute.err' },
-];
 
 interface InstallProc { engine: EngineId; jobId: string; pid: number; pgid: number }
 const liveProcs: InstallProc[] = [];
@@ -202,348 +177,62 @@ function installLog(engine: EngineId, text: string): void {
   logLine('backend', line);
 }
 
-interface AnsState { mode: 'plain' | 'esc' | 'csi' | 'str'; kind?: string; stEsc: boolean; escInt: boolean }
-
-function freshAnsState(): AnsState {
-  return { mode: 'plain', stEsc: false, escInt: false };
-}
-
-function resetAns(state: AnsState): void {
-  state.mode = 'plain';
-  state.kind = undefined;
-  state.stEsc = false;
-  state.escInt = false;
-}
-
-function charStep(data: string, index: number): number {
-  const code = data.charCodeAt(index);
-  if (code >= 0xd800 && code <= 0xdbff && index + 1 < data.length) {
-    const low = data.charCodeAt(index + 1);
-    if (low >= 0xdc00 && low <= 0xdfff) return 2;
-  }
-  return 1;
-}
-
-/** ESC plus backslash (ST) ends OSC/DCS/SOS/PM/APC. Carry a trailing ESC into the next chunk via stEsc. */
-function tryStEnd(state: AnsState, data: string, index: number): number | null {
-  if (data.charCodeAt(index) !== 0x1b) return null;
-  if (index + 1 < data.length) {
-    if (data[index + 1] === '\\') { resetAns(state); return index + 2; }
-    return index + 1;
-  }
-  state.stEsc = true;
-  return index + 1;
-}
-
-/** Strip CSI, OSC (BEL/ST), DCS/SOS/PM/APC and C0/C1/DEL, preserving only tab, LF and CR among controls. Handle CR in applyCrLf. */
-function plainFromAnsi(state: AnsState, data: string): string {
-  let out = '';
-  for (let index = 0; index < data.length; ) {
-    if (state.stEsc) {
-      state.stEsc = false;
-      if (data.charCodeAt(index) === 0x5c) { resetAns(state); index += 1; continue; }
-    }
-    const code = data.charCodeAt(index);
-    const step = charStep(data, index);
-    const ch = step === 2 ? data.slice(index, index + 2) : data[index];
-    if (state.mode === 'plain') {
-      if (code === 0x1b && step === 1) { state.mode = 'esc'; index += 1; continue; }
-      if (code === 0x9b && step === 1) { state.mode = 'csi'; index += 1; continue; }
-      const eight = C1_KIND[code];
-      if (eight && step === 1) { state.mode = 'str'; state.kind = eight; index += 1; continue; }
-      if (code === 0x09 || code === 0x0a || code === 0x0d) { out += ch; index += step; continue; }
-      if (code >= 0xdc00 && code <= 0xdfff) { index += step; continue; }
-      if (code >= 0xd800 && code <= 0xdbff) {
-        if (step === 2) { out += ch; index += 2; continue; }
-        index += 1;
-        continue;
-      }
-      if (code < 0x20 || code === 0x7f || (step === 1 && code >= 0x80 && code <= 0x9f)) { index += step; continue; }
-      out += ch;
-      index += step;
-      continue;
-    }
-    if (state.mode === 'esc') {
-      if (code >= 0x20 && code <= 0x2f) { state.escInt = true; index += step; continue; }
-      if (!state.escInt) {
-        if (ch === '[') { state.mode = 'csi'; index += step; continue; }
-        if (ch === ']') { state.mode = 'str'; state.kind = ']'; index += step; continue; }
-        if ('PX^_'.includes(ch)) { state.mode = 'str'; state.kind = ch; index += step; continue; }
-      }
-      if (code >= 0x30 && code <= 0x7e) { resetAns(state); index += step; continue; }
-      resetAns(state);
-      continue;
-    }
-    if (state.mode === 'csi') {
-      if (code >= 0x40 && code <= 0x7e) resetAns(state);
-      index += step;
-      continue;
-    }
-    if (code === 0x07 || code === 0x9c) { resetAns(state); index += step; continue; }
-    const st = tryStEnd(state, data, index);
-    if (st !== null) { index = st; continue; }
-    index += step;
-  }
-  return out;
-}
-
-/** Convert CR to LF and skip just one immediately following LF to collapse CRLF. */
-function applyCrLf(skipLf: boolean, text: string): { text: string; skipLf: boolean } {
-  let out = '';
-  let skip = skipLf;
-  for (let index = 0; index < text.length; ) {
-    const code = text.charCodeAt(index);
-    const step = charStep(text, index);
-    const ch = step === 2 ? text.slice(index, index + 2) : text[index];
-    if (skip) {
-      skip = false;
-      if (code === 0x0a) { index += step; continue; }
-    }
-    if (code === 0x0d) {
-      out += '\n';
-      skip = true;
-      index += step;
-      continue;
-    }
-    out += ch;
-    index += step;
-  }
-  return { text: out, skipLf: skip };
-}
-
-/** Strip standalone decorations after leading indentation only before space, tab or line end. */
-function stripOneDecorationLine(line: string): string {
-  let index = 0;
-  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) index += 1;
-  const cp = line.codePointAt(index);
-  if (cp === undefined || !LINE_DECORATION.has(cp)) return line;
-  let end = index + (cp > 0xffff ? 2 : 1);
-  const after = line[end];
-  if (after !== undefined && after !== ' ' && after !== '\t') return line;
-  while (end < line.length && (line[end] === ' ' || line[end] === '\t')) end += 1;
-  return line.slice(0, index) + line.slice(end);
-}
-
-function trimUtf16Safe(text: string): string {
-  if (text.length <= DISPLAY_UTF16_MAX) return text;
-  let start = text.length - DISPLAY_UTF16_MAX;
-  const lead = text.charCodeAt(start);
-  if (lead >= 0xdc00 && lead <= 0xdfff) start += 1;
-  return text.slice(start);
-}
-
-function boundedTail(current: string, piece: string): string {
-  if (!piece) return current;
-  const merged = current + piece;
-  if (merged.length <= RAW_POLICY_MAX) return merged;
-  let start = merged.length - RAW_POLICY_MAX;
-  const lead = merged.charCodeAt(start);
-  if (lead >= 0xdc00 && lead <= 0xdfff) start += 1;
-  return merged.slice(start);
-}
-
-function lastLines(text: string, count = 8): string {
-  const lines = text.split('\n');
-  let end = lines.length;
-  while (end > 0 && lines[end - 1] === '') end -= 1;
-  return lines.slice(Math.max(0, end - count), end).join('\n');
-}
-
-/** Apply the same ANSI, CRLF and decoration rules to one-off inputs such as exception messages without streaming. */
-function sanitizeDisplayText(text: string): string {
-  const state = freshAnsState();
-  const cr = applyCrLf(false, plainFromAnsi(state, text));
-  const lines = cr.text.split('\n');
-  const body = lines.slice(0, Math.max(0, lines.length - 1)).map(stripOneDecorationLine).join('\n');
-  const pending = lines.length ? stripOneDecorationLine(lines[lines.length - 1]) : '';
-  const merged = lines.length > 1 ? `${body}\n${pending}` : pending;
-  return trimUtf16Safe(merged);
-}
-
-interface StreamRow {
-  decoder: StringDecoder;
-  ansi: AnsState;
-  skipLf: boolean;
-  linePending: string;
-  /** False when truncation (e.g. at 8000 characters) or similar leaves the line start uncertain. */
-  lineStartKnown: boolean;
-  rawTail: string;
-}
-
-/** Collect plain display text with per-stream StringDecoder, ANSI, CRLF and line state. */
 class InstallOutput {
-  private readonly streams = new Map<string, StreamRow>();
-  private buffer = '';
-  private activeKey?: string;
+  private readonly api = processes();
+  private readonly state = this.api.installStart();
+  private current = '';
 
-  private slot(key: string): StreamRow {
-    let row = this.streams.get(key);
-    if (!row) {
-      row = {
-        decoder: new StringDecoder('utf8'),
-        ansi: freshAnsState(),
-        skipLf: false,
-        linePending: '',
-        lineStartKnown: true,
-        rawTail: '',
-      };
-      this.streams.set(key, row);
-    }
-    return row;
+  pushBytes(stream: number, chunk: Buffer): void {
+    this.current = this.api.installFeed(this.state, stream, chunk) ?? this.current;
   }
 
-  /** Discard pending data on replacement or reset to avoid merging it with the new file. */
-  resetStream(key: string): void {
-    const row = this.streams.get(key);
-    if (row) this.finalizePendingRow(row, true);
-    this.streams.delete(key);
-    if (this.activeKey === key) this.activeKey = undefined;
+  poll(base: string, status: string, mode: 0 | 1 | 2) {
+    const result = this.api.installPoll(this.state, base, status, mode);
+    this.current = result.tail ?? this.current;
+    return result;
   }
 
-  private finalizePendingRow(row: StreamRow, discard: boolean): void {
-    if (!row.linePending) {
-      if (discard) row.lineStartKnown = true;
-      return;
-    }
-    if (discard) {
-      row.linePending = '';
-      row.lineStartKnown = true;
-      return;
-    }
-    this.buffer = trimUtf16Safe(this.buffer + row.linePending + '\n');
-    row.linePending = '';
-    row.lineStartKnown = false;
+  tail(): string {
+    return this.current;
   }
 
-  private ensureActive(key: string): void {
-    if (this.activeKey === key) return;
-    if (this.activeKey) {
-      const prev = this.streams.get(this.activeKey);
-      if (prev) this.finalizePendingRow(prev, false);
-    }
-    this.activeKey = key;
-  }
-
-  private feedPlain(row: StreamRow, plain: string): void {
-    if (!plain) return;
-    row.linePending += plain;
-    if (row.linePending.length > DISPLAY_UTF16_MAX) {
-      row.linePending = trimUtf16Safe(row.linePending);
-      row.lineStartKnown = false;
-    }
-    const lines = row.linePending.split('\n');
-    row.linePending = lines.pop() ?? '';
-    let known = row.lineStartKnown;
-    for (const line of lines) {
-      const text = known ? stripOneDecorationLine(line) : line;
-      this.buffer = trimUtf16Safe(this.buffer + text + '\n');
-      known = true;
-    }
-    if (lines.length > 0) row.lineStartKnown = true;
-  }
-
-  pushBytes(key: string, chunk: Buffer): void {
-    if (!chunk.length) return;
-    this.ensureActive(key);
-    const row = this.slot(key);
-    const piece = row.decoder.write(chunk);
-    if (!piece) return;
-    row.rawTail = boundedTail(row.rawTail, piece);
-    const ansi = plainFromAnsi(row.ansi, piece);
-    const cr = applyCrLf(row.skipLf, ansi);
-    row.skipLf = cr.skipLf;
-    this.feedPlain(row, cr.text);
-  }
-
-  flushDecoders(): void {
-    for (const row of this.streams.values()) {
-      const rest = row.decoder.end();
-      if (!rest) continue;
-      row.rawTail = boundedTail(row.rawTail, rest);
-      const ansi = plainFromAnsi(row.ansi, rest);
-      const cr = applyCrLf(row.skipLf, ansi);
-      row.skipLf = cr.skipLf;
-      this.feedPlain(row, cr.text);
-    }
-  }
-
-  rawTails(): ReadonlyMap<string, string> {
-    return new Map([...this.streams.entries()].map(([key, row]) => [key, row.rawTail]));
-  }
-
-  tail(count = 8): string {
-    let pending = '';
-    if (this.activeKey) {
-      const row = this.streams.get(this.activeKey);
-      if (row?.linePending) pending = row.lineStartKnown ? stripOneDecorationLine(row.linePending) : row.linePending;
-    }
-    return trimUtf16Safe(lastLines(this.buffer + pending, count));
+  finish(): OutputSnap {
+    return this.api.installFinish(this.state, OUTPUT_OMITTED_NOTE, '', 0);
   }
 }
 
-interface OutputSnap { tail: string; rawTails: ReadonlyMap<string, string> }
-
-function buildSnap(output: InstallOutput, omission = false): OutputSnap {
-  let tail = output.tail();
-  if (omission) {
-    const note = OUTPUT_OMITTED_NOTE;
-    const merged = tail + note;
-    tail = merged.length <= DISPLAY_UTF16_MAX ? merged : trimUtf16Safe(merged);
-  }
-  return { tail, rawTails: output.rawTails() };
+function sanitizeDisplayText(text: string): string {
+  const api = processes();
+  return api.installFinish(api.installStart(), '', text, 1).tail;
 }
 
-function snapOutput(output: InstallOutput, omission = false): OutputSnap {
-  output.flushDecoders();
-  return buildSnap(output, omission);
+function notFoundLine(tail: string): string {
+  const api = processes();
+  return api.installFinish(api.installStart(), '', tail, 2).line;
 }
 
-function policySuffix(tails: ReadonlyMap<string, string>, engine: EngineId): string {
-  for (const text of tails.values()) {
-    if (POLICY.test(text)) return ` 회사 컴퓨터면 관리자가 허용한 설치 방법을 써 줘. 직접 설치: ${manualInstallCommand(engine)}`;
-  }
-  return '';
-}
-
-/** Manual install command only for corporate policy blocks, using the same check as policySuffix. */
-function policyCommand(tails: ReadonlyMap<string, string>, engine: EngineId): string | undefined {
-  for (const text of tails.values()) if (POLICY.test(text)) return manualInstallCommand(engine);
-  return undefined;
-}
-
-function execPolicyHit(tails: ReadonlyMap<string, string>): boolean {
-  for (const text of tails.values()) if (EXEC_POLICY.test(text)) return true;
-  return false;
+function policySuffix(command?: string): string {
+  return command ? ` 회사 컴퓨터면 관리자가 허용한 설치 방법을 써 줘. 직접 설치: ${command}` : '';
 }
 
 function detailOf(engine: EngineId, kind: InstallResult['kind'], snap: OutputSnap, fallbackLine?: string): { detail: string; detailI18n?: WireText } {
-  const clean = snap.tail;
-  const head = kind === 'download' ? '받기 실패.'
-    : kind === 'execute' ? '실행 실패.'
-      : kind === 'timeout' ? '설치가 10분을 넘겼어.'
-        : kind === 'cancel' ? '설치를 취소했어.'
-          : '';
-  let body = '';
-  if (kind === 'cancel') body = head;
-  else if (kind === 'execute') {
-    const lines = lastLines(clean, 3);
-    body = lines ? `${head}\n${lines}` : head;
-  } else {
-    const line = lastLines(clean, 1) || fallbackLine || '';
-    body = head ? `${head}${line ? ` ${line}` : ''}` : '';
+  const command = snap.policy ? manualInstallCommand(engine) : undefined;
+  const suffix = policySuffix(command);
+  if (kind === 'ok') return { detail: suffix };
+  if (kind === 'cancel') {
+    const detail = `설치를 취소했어.${suffix}`;
+    return { detail, detailI18n: command ? wire('wireEngine.install.fail.cancelPolicy', { command }) : wire('wireEngine.install.fail.cancel') };
   }
-  const command = policyCommand(snap.rawTails, engine);
-  const detail = `${body}${policySuffix(snap.rawTails, engine)}`;
-  if (kind === 'ok') return { detail };
-  if (kind === 'cancel') return { detail, detailI18n: command ? wire('wireEngine.install.fail.cancelPolicy', { command }) : wire('wireEngine.install.fail.cancel') };
-  const extra = kind === 'execute' ? lastLines(clean, 3) : lastLines(clean, 1) || fallbackLine || '';
   if (kind === 'execute') {
-    const lines = extra ? `\n${extra}` : '';
+    const lines = snap.lines ? `\n${snap.lines}` : '';
+    const detail = `실행 실패.${lines}${suffix}`;
     return { detail, detailI18n: command ? wire('wireEngine.install.fail.executePolicy', { lines, command }) : wire('wireEngine.install.fail.execute', { lines }) };
   }
+  const extra = snap.line || fallbackLine || '';
   const line = extra ? ` ${extra}` : '';
+  const detail = `${kind === 'timeout' ? '설치가 10분을 넘겼어.' : '받기 실패.'}${line}${suffix}`;
   if (kind === 'timeout') return { detail, detailI18n: command ? wire('wireEngine.install.fail.timeoutPolicy', { line, command }) : wire('wireEngine.install.fail.timeout', { line }) };
-  if (kind === 'download' && !lastLines(clean, 1) && fallbackLine) return { detail, detailI18n: command ? wire('wireEngine.install.fail.downloadCurlPolicy', { command }) : wire('wireEngine.install.fail.downloadCurl') };
+  if (!snap.line && fallbackLine) return { detail, detailI18n: command ? wire('wireEngine.install.fail.downloadCurlPolicy', { command }) : wire('wireEngine.install.fail.downloadCurl') };
   return { detail, detailI18n: command ? wire('wireEngine.install.fail.downloadPolicy', { line, command }) : wire('wireEngine.install.fail.download', { line }) };
 }
 
@@ -663,8 +352,8 @@ function runGrouped(command: string, args: string[], env: NodeJS.ProcessEnv, onT
   const tracked = watchChild(engine, jobId, child);
   const output = new InstallOutput();
   const emit = () => { onTail(output.tail()); };
-  const onStdout = (chunk: Buffer) => { output.pushBytes('stdout', chunk); emit(); };
-  const onStderr = (chunk: Buffer) => { output.pushBytes('stderr', chunk); emit(); };
+  const onStdout = (chunk: Buffer) => { output.pushBytes(0, chunk); emit(); };
+  const onStderr = (chunk: Buffer) => { output.pushBytes(1, chunk); emit(); };
   child.stdout?.on('data', onStdout);
   child.stderr?.on('data', onStderr);
   return new Promise(resolvePromise => {
@@ -687,7 +376,7 @@ function runGrouped(command: string, args: string[], env: NodeJS.ProcessEnv, onT
       settled = true;
       clearInterval(timer);
       dropWatch(tracked);
-      resolvePromise({ ...value, snap: snapOutput(output) });
+      resolvePromise({ ...value, snap: output.finish() });
     };
     const timer = setInterval(() => {
       if (stopping || !child.pid) return;
@@ -715,10 +404,6 @@ function runGrouped(command: string, args: string[], env: NodeJS.ProcessEnv, onT
   });
 }
 
-function rawOf(snap: OutputSnap): string {
-  return [...snap.rawTails.values()].join('\n');
-}
-
 async function runMac(engine: EngineId, jobId: string, dir: string, onPhase: (phase: EngineInstallPhase, tail: string) => void, deadline: number, cancelled: () => boolean, onStuck: () => void, extraEnv: Record<string, string> = {}): Promise<InstallResult> {
   const file = join(dir, 'install.sh');
   const source = installerSource(engine);
@@ -739,7 +424,7 @@ async function runMac(engine: EngineId, jobId: string, dir: string, onPhase: (ph
     const ran = await runGrouped(source.shell, [file], installerEnv(engine, extraEnv), text => { tail = text; onPhase('installing', text); }, deadline, cancelled, hold, onStuck, engine, jobId);
     tail = ran.snap.tail || tail;
     if (ran.why === 'cancel' || ran.why === 'timeout') return { ok: false, kind: ran.why, ...detailOf(engine, ran.why, ran.snap), tail };
-    if (ran.code !== 0 || ran.why === 'error') return { ok: false, kind: 'execute', ...detailOf(engine, 'execute', ran.snap), tail, raw: rawOf(ran.snap) };
+    if (ran.code !== 0 || ran.why === 'error') return { ok: false, kind: 'execute', ...detailOf(engine, 'execute', ran.snap), tail, raw: ran.snap.raw };
     return { ok: true, kind: 'ok', detail: '', tail };
   } finally {
     try { rmSync(file, { force: true }); } catch { /* Already gone. */ }
@@ -881,10 +566,6 @@ function watcherScript(plan = false): string {
   return [...head, ...(plan ? planTail : installTail)].join('\r\n');
 }
 
-function readStage(path: string): string {
-  try { return readFileSync(path, 'utf8').trim(); } catch { return ''; }
-}
-
 /** Quote one Windows argument per MSVCRT rules, doubling backslashes before quotes and at the end. */
 function quoteWinArg(arg: string): string {
   if (arg !== '' && !/[\s"]/.test(arg)) return arg;
@@ -916,21 +597,21 @@ async function runWindows(engine: EngineId, jobId: string, dir: string, onPhase:
   }
   onPhase(plan ? 'installing' : 'receiving', '');
   const watched = await runWatcher(env, onPhase, deadline, cancelled, engine, jobId, plan !== undefined);
-  const stage = readStage(status);
-  if (stage === 'no-job' || watched.code === 81) {
+  const { stage, download } = new InstallOutput().poll('', status, 0);
+  if (stage === 3 || watched.code === 81) {
     installLog(engine, 'job-object unavailable');
     const fallback = await runWindowsFallback(engine, jobId, env, onPhase, deadline, cancelled, plan);
     return { ...fallback, jobFallback: JOB_OBJECT_FALLBACK, detail: fallback.ok ? fallback.detail : `${fallback.detail} ${JOB_OBJECT_FALLBACK}`, ...(fallback.ok ? {} : { detailI18n: undefined }) };
   }
-  if (!stage && execPolicyHit(watched.snap.rawTails)) {
+  if (stage === 0 && watched.snap.blocked) {
     installLog(engine, 'policy');
-    const line = lastLines(watched.snap.tail, 1);
-    const detail = `실행 정책이 감시 단계를 막았어.${line ? ` ${line}` : ''}${plan ? '' : policySuffix(watched.snap.rawTails, engine)}`;
-    const command = plan ? undefined : policyCommand(watched.snap.rawTails, engine);
+    const line = watched.snap.line;
+    const command = !plan && watched.snap.policy ? manualInstallCommand(engine) : undefined;
+    const detail = `실행 정책이 감시 단계를 막았어.${line ? ` ${line}` : ''}${policySuffix(command)}`;
     const detailI18n = command ? wire('wireEngine.install.fail.watchBlockedPolicy', { line: line ? ` ${line}` : '', command }) : wire('wireEngine.install.fail.watchBlocked', { line: line ? ` ${line}` : '' });
     return { ok: false, kind: 'execute', detail, detailI18n, tail: watched.snap.tail };
   }
-  return mapWindows(engine, watched, stage, plan !== undefined);
+  return mapWindows(engine, watched, download, plan !== undefined);
 }
 
 interface WinEnd { code: number | null; why: 'ok' | 'timeout' | 'cancel' | 'error'; snap: OutputSnap }
@@ -977,137 +658,33 @@ async function runWindowsFallback(engine: EngineId, jobId: string, env: NodeJS.P
     cwd: tmpdir(), env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   }), tail => onPhase('installing', tail), deadline, cancelled, true, engine, jobId);
   if (ran.why === 'cancel' || ran.why === 'timeout') return { ok: false, kind: ran.why, ...detailOf(engine, ran.why, ran.snap), tail: ran.snap.tail };
-  if (ran.code !== 0 || ran.why === 'error') return { ok: false, kind: 'execute', ...detailOf(engine, 'execute', ran.snap), tail: ran.snap.tail, raw: rawOf(ran.snap) };
+  if (ran.code !== 0 || ran.why === 'error') return { ok: false, kind: 'execute', ...detailOf(engine, 'execute', ran.snap), tail: ran.snap.tail, raw: ran.snap.raw };
   return { ok: true, kind: 'ok', detail: '', tail: ran.snap.tail };
 }
 
 interface WinWatch { status: string; file: string }
 
-interface FileStat { size: number; mtimeMs: number; dev: number; ino: number }
-
-interface FileTrack { pos: number; stat: FileStat }
-
-function statFile(path: string): FileStat | undefined {
-  try {
-    const st = statSync(path);
-    return { size: st.size, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino };
-  } catch { return undefined; }
-}
-
-function fileReplaced(track: FileTrack, stat: FileStat): boolean {
-  if (stat.size < track.pos) return true;
-  if (stat.dev !== track.stat.dev || stat.ino !== track.stat.ino) return true;
-  return false;
-}
-
-/** Read a bounded number of bytes from pos and advance it by the actual count. */
-function readSlice(path: string, pos: number): { data: Buffer; next: number } {
-  let fd: number | undefined;
-  try {
-    const size = statSync(path).size;
-    if (size <= pos) return { data: Buffer.alloc(0), next: pos };
-    const length = Math.min(OUTPUT_READ_BYTES, size - pos);
-    fd = openSync(path, 'r');
-    const buf = Buffer.alloc(length);
-    const got = readSync(fd, buf, 0, length, pos);
-    return { data: buf.subarray(0, got), next: pos + got };
-  } catch {
-    return { data: Buffer.alloc(0), next: pos };
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* Already gone. */ } }
-  }
-}
-
-/** Read one stage file incrementally within byteBudget. Return true if more bytes remain. */
-function ingestOneStageFile(
-  base: string,
-  entry: { suffix: string; key: string },
-  output: InstallOutput,
-  tracks: Map<string, FileTrack>,
-  byteBudget: { left: number },
-): boolean {
-  const path = `${base}.${entry.suffix}`;
-  let track = tracks.get(entry.key);
-  while (byteBudget.left > 0) {
-    const stat = statFile(path);
-    if (!stat) return false;
-    if (!track) {
-      track = { pos: 0, stat };
-      tracks.set(entry.key, track);
-    } else if (fileReplaced(track, stat)) {
-      output.resetStream(entry.key);
-      track = { pos: 0, stat };
-      tracks.set(entry.key, track);
-    }
-    if (track.pos >= stat.size) return false;
-    const part = readSlice(path, track.pos);
-    track.pos = part.next;
-    track.stat = stat;
-    if (!part.data.length) return false;
-    output.pushBytes(entry.key, part.data);
-    byteBudget.left -= part.data.length;
-  }
-  const stat = statFile(path);
-  return !!stat && !!track && track.pos < stat.size;
-}
-
-/** Read four stage files incrementally. Reset only the affected stream on replacement, shrinkage or dev/ino change. */
-function ingestStageFiles(base: string, output: InstallOutput, tracks: Map<string, FileTrack>, byteBudget: { left: number }): void {
-  for (const entry of STAGE_FILES) {
-    ingestOneStageFile(base, entry, output, tracks, byteBudget);
-    if (byteBudget.left <= 0) return;
-  }
-}
-
-/** At finish, read all four files round-robin until EOF and stable size. Return true if over budget. */
-async function drainStageFilesFinish(base: string, output: InstallOutput, tracks: Map<string, FileTrack>): Promise<boolean> {
-  let totalRead = 0;
-  const prevSizes = new Map<string, number>();
-  while (totalRead < DRAIN_FINISH_MAX_BYTES) {
-    let grew = false;
-    let anyHasMore = false;
-    for (const entry of STAGE_FILES) {
-      const budget = { left: DRAIN_BYTES_PER_CALL };
-      if (ingestOneStageFile(base, entry, output, tracks, budget)) anyHasMore = true;
-      totalRead += DRAIN_BYTES_PER_CALL - budget.left;
-      const stat = statFile(`${base}.${entry.suffix}`);
-      const size = stat?.size ?? 0;
-      if (prevSizes.get(entry.key) !== size) grew = true;
-      prevSizes.set(entry.key, size);
-    }
-    if (!anyHasMore && !grew) break;
-    await delay(0);
-  }
-  return totalRead >= DRAIN_FINISH_MAX_BYTES;
-}
-
-/** Only download and execute in the stage file indicate downloading and installing. Never infer stages from output words. */
-function phaseOfStage(stage: string): EngineInstallPhase {
-  return stage === 'execute' ? 'installing' : 'receiving';
+async function drainStageFilesFinish(base: string, output: InstallOutput): Promise<void> {
+  while (output.poll(base, '', 2).more) await delay(0);
 }
 
 function finishWindowsChild(child: ChildProcess, onTail: (tail: string, phase: EngineInstallPhase) => void, deadline: number, cancelled: () => boolean, treeKill: boolean, engine: EngineId, jobId: string, watch?: WinWatch): Promise<WinEnd> {
   const tracked = watchChild(engine, jobId, child);
   const output = new InstallOutput();
-  const fileTracks = new Map<string, FileTrack>();
-  const pull = () => {
-    if (!watch) return;
-    ingestStageFiles(watch.file, output, fileTracks, { left: DRAIN_BYTES_PER_CALL });
-  };
   let sentTail = '';
   let sentPhase: EngineInstallPhase | '' = '';
-  const emit = () => {
-    const phase = watch ? phaseOfStage(readStage(watch.status)) : 'receiving';
+  const emit = (pull = false) => {
+    const installing = watch && output.poll(watch.file, watch.status, pull ? 1 : 0).installing;
+    const phase = installing ? 'installing' : 'receiving';
     const tail = output.tail();
     if (tail === sentTail && phase === sentPhase) return;
     sentTail = tail;
     sentPhase = phase;
     onTail(tail, phase);
   };
-  const publish = () => { pull(); emit(); };
-  const add = (key: string) => (chunk: Buffer) => { output.pushBytes(key, chunk); emit(); };
-  child.stdout?.on('data', add('pipe.out'));
-  child.stderr?.on('data', add('pipe.err'));
+  const add = (stream: number) => (chunk: Buffer) => { output.pushBytes(stream, chunk); emit(); };
+  child.stdout?.on('data', add(0));
+  child.stderr?.on('data', add(1));
   return new Promise(resolvePromise => {
     let settled = false;
     let stopping = false;
@@ -1115,11 +692,10 @@ function finishWindowsChild(child: ChildProcess, onTail: (tail: string, phase: E
       if (settled) return;
       settled = true;
       clearInterval(timer);
-      let omission = false;
-      if (watch) omission = await drainStageFilesFinish(watch.file, output, fileTracks);
-      output.flushDecoders();
+      if (watch) await drainStageFilesFinish(watch.file, output);
+      const snap = output.finish();
       dropWatch(tracked);
-      resolvePromise({ ...value, snap: buildSnap(output, omission) });
+      resolvePromise({ ...value, snap });
     };
     const stop = () => {
       if (stopping) return;
@@ -1131,7 +707,7 @@ function finishWindowsChild(child: ChildProcess, onTail: (tail: string, phase: E
     };
     let abandoning = false;
     const timer = setInterval(() => {
-      if (watch) publish();
+      if (watch) emit(true);
       if (shutdownExpired()) {
         if (abandoning) return;
         abandoning = true;
@@ -1153,19 +729,19 @@ function finishWindowsChild(child: ChildProcess, onTail: (tail: string, phase: E
     }, 200);
     child.once('error', () => { void finish({ code: null, why: 'error' }); });
     child.once('close', code => {
-      if (watch) { pull(); emit(); }
+      if (watch) emit(true);
       const why = cancelled() ? 'cancel' : Date.now() >= deadline || code === 99 ? 'timeout' : 'ok';
       void finish({ code, why });
     });
   });
 }
 
-function mapWindows(engine: EngineId, ended: WinEnd, stage: string, plan = false): InstallResult {
+function mapWindows(engine: EngineId, ended: WinEnd, download: boolean, plan = false): InstallResult {
   if (plan) return planResult(ended);
   if (ended.why === 'cancel' || ended.why === 'timeout') return { ok: false, kind: ended.why, ...detailOf(engine, ended.why, ended.snap), tail: ended.snap.tail };
   if (ended.code === 0 && ended.why === 'ok') return { ok: true, kind: 'ok', detail: '', tail: ended.snap.tail };
-  const kind = stage === 'download' || stage === '' ? 'download' : 'execute';
-  return { ok: false, kind, ...detailOf(engine, kind, ended.snap), tail: ended.snap.tail, raw: rawOf(ended.snap) };
+  const kind = download ? 'download' : 'execute';
+  return { ok: false, kind, ...detailOf(engine, kind, ended.snap), tail: ended.snap.tail, raw: ended.snap.raw };
 }
 
 /** Convert plan completion to a result without installer-specific download errors or manual install commands. */
@@ -1174,20 +750,17 @@ function planResult(ended: ChildEnd | WinEnd): InstallResult {
   if (ended.why === 'cancel') return { ok: false, kind: 'cancel', detail: '업데이트를 취소했어.', detailI18n: wire('wireEngine.update.cancelled'), tail };
   if (ended.why === 'timeout') return { ok: false, kind: 'timeout', detail: '업데이트가 10분을 넘겼어.', detailI18n: wire('wireEngine.update.timeout'), tail };
   if (ended.code === 0 && ended.why === 'ok') return { ok: true, kind: 'ok', detail: '', tail };
-  const lines = lastLines(tail, 3);
-  return { ok: false, kind: 'execute', detail: lines ? `실행 실패.\n${lines}` : '실행 실패.', detailI18n: wire('wireEngine.update.failed', { lines: lines ? `\n${lines}` : '' }), tail, raw: rawOf(ended.snap) };
+  const lines = ended.snap.lines;
+  return { ok: false, kind: 'execute', detail: lines ? `실행 실패.\n${lines}` : '실행 실패.', detailI18n: wire('wireEngine.update.failed', { lines: lines ? `\n${lines}` : '' }), tail, raw: ended.snap.raw };
 }
-
-const BUSY_OUTPUT = /EBUSY|being used by another process|sharing violation/i;
-const PERMISSION_OUTPUT = /EACCES|EPERM|permission denied/i;
 
 /** Classify update failures from output without assuming a permission issue. Return manual commands separately from messages. */
 export function classifyUpdateFailure(result: InstallResult, command?: string): { detail: string; detailI18n?: WireText; command?: string } {
   const same = { detail: result.detail, ...(result.detailI18n ? { detailI18n: result.detailI18n } : {}) };
   if (result.ok || result.kind === 'cancel' || result.kind === 'timeout') return same;
-  const text = `${result.raw ?? ''}\n${result.tail}\n${result.detail}`;
-  if (BUSY_OUTPUT.test(text)) return { detail: '이 엔진이 다른 곳(터미널·데스크톱 앱)에서 실행 중이라 파일을 바꾸지 못했어. 그 프로그램을 끈 뒤 다시 눌러 줘.', detailI18n: wire('wireEngine.update.busy') };
-  if (PERMISSION_OUTPUT.test(text)) return { detail: '설치 폴더에 쓸 권한이 없거나 다른 프로그램이 파일을 잡고 있어. 아래 명령을 직접 실행해 줘.', detailI18n: wire('wireEngine.update.permission'), ...(command ? { command } : {}) };
+  const failure = processes().installFailure(result.raw ?? '', result.tail, result.detail);
+  if (failure === 1) return { detail: '이 엔진이 다른 곳(터미널·데스크톱 앱)에서 실행 중이라 파일을 바꾸지 못했어. 그 프로그램을 끈 뒤 다시 눌러 줘.', detailI18n: wire('wireEngine.update.busy') };
+  if (failure === 2) return { detail: '설치 폴더에 쓸 권한이 없거나 다른 프로그램이 파일을 잡고 있어. 아래 명령을 직접 실행해 줘.', detailI18n: wire('wireEngine.update.permission'), ...(command ? { command } : {}) };
   return same;
 }
 
@@ -1212,16 +785,9 @@ function mergePlanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 export function runEngineInstall(engine: EngineId, jobId: string, onPhase: (phase: EngineInstallPhase, tail: string) => void, onStuck: () => void, extraEnv: Record<string, string> = {}): InstallHandle {
   if (NPM_INSTALL[engine]) {
     const win = process.platform === 'win32';
-    const pathApi = win ? win32 : posix;
     const env = { ...process.env, ...extraEnv };
-    const folders = [...(env.PATH ?? env.Path ?? '').split(win ? ';' : ':'), ...(win ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])].filter(Boolean);
-    let file: string | undefined; let prefix: string[] = []; let nodeFolder: string | undefined;
-    for (const folder of folders) {
-      const node = pathApi.join(folder, win ? 'node.exe' : 'node');
-      const cli = win ? pathApi.join(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js') : pathApi.join(folder, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
-      try { if (statSync(node).isFile() && statSync(cli).isFile()) { file = node; prefix = [cli]; nodeFolder = folder; break; } } catch { /* Next candidate. */ }
-      if (!win) { const npm = pathApi.join(folder, 'npm'); try { if (statSync(npm).isFile()) { file = npm; nodeFolder = folder; break; } } catch { /* Next candidate. */ } }
-    }
+    const { file, cli, folder: nodeFolder } = processes().installNpm(win, env.PATH ?? env.Path ?? '');
+    const prefix = cli ? [cli] : [];
     if (!file || !nodeFolder) return { cancel: () => {}, done: Promise.resolve({ ok: false, kind: 'execute', detail: 'npm을 찾지 못했습니다. 터미널에서 설치 명령을 실행하세요.', detailI18n: wire('wireEngine.install.npmNotFound'), tail: '', command: manualInstallCommand(engine) }) };
     const pathKey = win ? Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'Path' : 'PATH';
     const plan: UpdatePlan = { engine, file, args: [...prefix, 'install', '-g', `--allow-scripts=${NPM_INSTALL[engine]}`, NPM_INSTALL[engine]!], env: { ...extraEnv, [pathKey]: `${nodeFolder}${win ? ';' : ':'}${env[pathKey] ?? ''}` }, installer: false, command: manualInstallCommand(engine) };
@@ -1293,11 +859,11 @@ function startJob(engine: EngineId, jobId: string, tag: string, run: (dir: strin
 
 /** Key and arguments for notFoundDetail. The service stores them alongside detail. */
 export function notFoundWire(engine: EngineId, tail: string): WireText {
-  const line = lastLines(tail, 1);
+  const line = notFoundLine(tail);
   return wire('wireEngine.install.notFound', { name: ENGINE_LABELS[engine], line: line ? ` ${line}` : '' });
 }
 
 export function notFoundDetail(engine: EngineId, tail: string): string {
-  const line = lastLines(tail, 1);
+  const line = notFoundLine(tail);
   return `${ENGINE_LABELS[engine]} 설치기는 끝났지만 실행 파일을 찾지 못했어.${line ? ` ${line}` : ''}`;
 }

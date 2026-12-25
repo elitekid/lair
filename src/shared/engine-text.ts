@@ -1342,15 +1342,6 @@ Rules
     silentTurn: (name: string) => `The user has not heard from you for a while. Report what you are doing now in one line in ${name}, starting the line with '${MARK.trim()} ' (write this marker exactly as shown). If the app has told you to end this turn, finish the step you are on and end your reply; otherwise continue.`,
   } },
 
-  /**
-   * Grok tool block reasons (grok-home.ts PreToolUse hook stdout JSON reason). Preserve existing English in keep as described for verbatim.
-   * 'Lair approval' names the confirmation hook reason.
-   */
-  grokHook: verbatim({
-    ask: 'Lair approval',
-    deny: 'This tool is not available in Lair. Continue without it and explain in your reply if needed.',
-  }),
-
   /** Grok ripgrep startup failure shown as main chat activity or a worker stop reason (grok-acp.ts and grok-worker.ts). detail contains truncated output with keys redacted. */
   grokSearch: { ko: {
     mainNotice: (detail: string) => `검색 프로그램(ripgrep)을 시작하지 못했습니다. Grok 이 앱 폴더에 검색 프로그램을 풀지 못했거나 실행이 막혔습니다: ${detail}`,

@@ -1,11 +1,5 @@
 mod rating;
 
-pub fn codex_bin_source(custom: bool, local: bool) -> i64 {
-  if custom { return 1; }
-  if local { return 2; }
-  return 0;
-}
-
 pub fn start_account_flags(engine: str, kind: str, state: str) -> i64 {
   let metered: bool = kind == "api-key" || kind == "bedrock" || (kind == "other" && engine == "claude");
   let unavailable: bool = state == "missing" || state == "login-required" || state == "unsupported-version";

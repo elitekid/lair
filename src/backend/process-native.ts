@@ -3,17 +3,22 @@ import { join } from 'node:path';
 import type { Session } from '../shared/contracts';
 import { ACCOUNTS_NATIVE, type AccountsNative } from './process-native-accounts';
 import { DIAGNOSTICS_NATIVE, type DiagnosticsNative } from './process-native-diagnostics';
+import { FINDS_NATIVE, type FindsNative } from './process-native-finds';
+import { HOMES_NATIVE, type HomesNative } from './process-native-homes';
+import { INSTALLS_NATIVE, type InstallsNative } from './process-native-installs';
 import { LIMITS_NATIVE, type LimitsNative } from './process-native-limits';
+import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
 import { PROC_NATIVE, type ProcNative } from './process-native-proc';
+import { SOURCES_NATIVE, type SourcesNative } from './process-native-sources';
 import { SYSTEM_NATIVE, systemReaders, type SystemNative } from './process-native-system';
 
 export interface Processes {
-  codexBinSource(custom: boolean, local: boolean): 0 | 1 | 2;
   /** 1 indicates metered authentication, 2 indicates startup is unavailable. */
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative {}
+interface NativeProcesses extends Processes, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
+  InstallsNative, SourcesNative, HomesNative, FindsNative, LocatesNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
 let loaded: ProcessApi | undefined;
@@ -37,9 +42,10 @@ export function processes(): ProcessApi {
     const api: NativeProcesses = require(file);
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
-      'codexBinSource', 'startAccountFlags',
+      'startAccountFlags',
       ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE,
+      ...INSTALLS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length
       && entries.every(name => Object.hasOwn(api, name) && typeof api[name] === 'function')) {

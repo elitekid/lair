@@ -1,0 +1,703 @@
+// Streams 0/1 are pipes, 2..5 are download and execute out/err.
+const IN_LIMIT: i64 = 8000;
+const IN_ROUND: i64 = 32768;
+const IN_TOTAL: i64 = 2097152;
+const IN_KEEP: i64 = 65536;
+
+fn in_put(take out: String, cp: i64) -> String ! alloc {
+  if len(out) > ES_MAX-4 || cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { return move out; }
+  return string_push_char(move out,cp);
+}
+
+fn in_width(cp: i64) -> i64 ensures 1 <= result && result <= 2 {
+  return if cp > 65535 { 2 } else { 1 };
+}
+
+// Count only leading bytes, retaining whole scalars.
+fn in_trim(text: str) -> String ! alloc {
+  if len(text) <= IN_LIMIT { return string_from(text); }
+  let mut start: i64 = len(text);
+  let mut left: i64 = IN_LIMIT;
+  for i in (0..len(text)).rev() invariant 0 <= left && left <= IN_LIMIT {
+    let b: i64 = i64(text[i]);
+    if b >= 128 && b < 192 { continue; }
+    let width: i64 = if b >= 240 { 2 } else { 1 };
+    if width > left { break; }
+    left = left-width;
+    start = i;
+  }
+  return string_from(es_span(text,start,len(text)));
+}
+
+// Keep trailing line breaks when a pending line follows.
+fn in_lines(text: str, count: i64, prefix: bool) -> String ! alloc {
+  let mut end: i64 = len(text);
+  let mut left: i64 = count;
+  for i in (0..len(text)).rev() {
+    if text[i] != 10 { continue; }
+    if !prefix && end == i+1 { end = i; continue; }
+    if left <= 1 { return string_from(es_span(text,i+1,end)); }
+    left = left-1;
+  }
+  return string_from(es_span(text,0,end));
+}
+
+fn in_units(text: str) -> i64
+  ensures 0 <= result && result <= 2*len(text)
+{
+  let mut n: i64 = 0;
+  for i in 0..len(text) invariant 0 <= n && n <= 2*i {
+    let b: i64 = i64(text[i]);
+    if b < 128 || b >= 192 { n = n+(if b >= 240 { 2 } else { 1 }); }
+  }
+  return n;
+}
+
+fn in_decor(c: i64) -> bool {
+  return c == 9989 || c == 10060 || c == 9888 || c == 10003 || c == 10004 ||
+    c == 10007 || c == 10008 || c == 8226 || c == 9679 || c == 10024 ||
+    c == 128640 || c == 127881 || c == 128230;
+}
+
+// Keep the original line for forced closure. A lone decoration can become literal later.
+pub struct InLine { original: String, shown: String, units: i64, mode: i64, mark: i64 }
+
+fn in_line(known: bool) -> InLine ! alloc {
+  return InLine { original: string_new(), shown: string_new(), units: 0, mode: if known { 0 } else { 3 }, mark: 0 };
+}
+
+fn in_letter(inout line: InLine, c: i64) -> () ! alloc {
+  line.original = in_put(move line.original,c);
+  if line.units < ES_MAX { line.units = line.units+in_width(c); }
+  let space: bool = c == 32 || c == 9;
+  if line.mode == 0 && in_decor(c) { line.mark = c; line.mode = 1; return; }
+  if space && (line.mode == 1 || line.mode == 2) { line.mode = 2; return; }
+  if line.mode == 1 {
+    let mark: i64 = line.mark;
+    line.shown = in_put(move line.shown,mark);
+  }
+  if !space { line.mode = 3; }
+  line.shown = in_put(move line.shown,c);
+}
+
+pub struct InScreen {
+  history: String, prefix: String, closed: String, line: InLine,
+  active: i64, dirty: bool, sent: String, appended: i64
+}
+
+fn in_commit(inout history: String, text: str) -> () ! alloc {
+  history = es_add(move history,text);
+  history = in_put(move history,10);
+}
+
+fn in_refresh(inout d: InScreen) -> () ! alloc {
+  d.history = in_trim(d.history);
+  d.appended = -1;
+  d.closed = in_lines(d.history,8,false);
+  d.prefix = in_lines(d.history,8,true);
+  d.dirty = true;
+}
+
+fn in_display(inout d: InScreen, c: i64) -> () ! alloc {
+  if c == 10 {
+    in_commit(inout d.history,d.line.shown);
+    d.line = in_line(true);
+  } else { in_letter(inout d.line,c); }
+}
+
+pub struct InTrack { seen: bool, pos: i64, dh: i64, dl: i64, ih: i64, il: i64, previous: i64 }
+
+// ansi: 0 plain, 1 ESC, 2 ESC intermediate, 3 CSI, 4 control string, 5 possible ST.
+// raw is the policy tail. It is cut back to its last IN_LIMIT units whenever it grows past IN_KEEP bytes.
+pub struct InStream { ansi: i64, skip: bool, carry: [u8], known: bool, order: i64, raw: String, file: InTrack }
+fn in_stream() -> InStream ! alloc {
+  let track: InTrack = InTrack { seen: false, pos: 0, dh: 0, dl: 0, ih: 0, il: 0, previous: -1 };
+  let carry: [u8] = alloc(0,0);
+  return InStream { ansi: 0, skip: false, carry: move carry, known: true, order: 0, raw: string_new(), file: track };
+}
+
+fn in_keep(inout tail: String, text: str) -> () ! alloc {
+  tail = es_add(move tail,text);
+  if len(tail) > IN_KEEP { tail = in_trim(tail); }
+}
+
+fn in_visible(inout r: InStream, c: i64) -> i64 {
+  if r.ansi == 4 || r.ansi == 5 {
+    if c == 7 || c == 156 || (r.ansi == 5 && c == 92) { r.ansi = 0; }
+    else { r.ansi = if c == 27 { 5 } else { 4 }; }
+    return -1;
+  }
+  if r.ansi == 3 {
+    if c >= 64 && c <= 126 { r.ansi = 0; }
+    return -1;
+  }
+  if r.ansi == 1 || r.ansi == 2 {
+    if c >= 32 && c <= 47 { r.ansi = 2; return -1; }
+    if r.ansi == 1 {
+      if c == 91 { r.ansi = 3; return -1; }
+      if c == 93 || c == 80 || c == 88 || c == 94 || c == 95 { r.ansi = 4; return -1; }
+    }
+    r.ansi = 0;
+    if c >= 48 && c <= 126 { return -1; }
+  }
+  if c == 27 { r.ansi = 1; return -1; }
+  if c == 155 { r.ansi = 3; return -1; }
+  if c == 157 || c == 144 || c == 159 || c == 158 || c == 152 { r.ansi = 4; return -1; }
+  if (c < 32 && c != 9 && c != 10 && c != 13) || (c >= 127 && c <= 159) { return -1; }
+  let skip: bool = r.skip;
+  r.skip = c == 13;
+  if skip && c == 10 { return -1; }
+  return if c == 13 { 10 } else { c };
+}
+
+// StringDecoder defers short sequences even for invalid lead bytes.
+fn in_complete(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  for i in (0..len(b)).rev() {
+    if len(b)-i > 3 { break; }
+    let c: i64 = i64(b[i]);
+    if c >= 128 && c < 192 { continue; }
+    if c < 192 || c >= 248 { break; }
+    let width: i64 = if c < 224 { 2 } else { if c < 240 { 3 } else { 4 } };
+    if len(b)-i < width { return i; }
+    break;
+  }
+  return len(b);
+}
+
+fn in_decode(inout r: InStream, b: [u8]) -> String ! alloc {
+  let end: i64 = in_complete(b);
+  r.carry = alloc(0,0);
+  if end < len(b) { arr_append(inout r.carry,b,end,len(b)-end); }
+  return es_text(subview(b,0,end));
+}
+
+fn in_write(inout r: InStream, b: [u8]) -> String ! alloc {
+  if len(r.carry) == 0 { return in_decode(inout r,b); }
+  let mut joined: [u8] = alloc(0,0);
+  if len(r.carry) > ES_MAX-len(b) { return string_new(); }
+  arr_append(inout joined,r.carry,0,len(r.carry));
+  arr_append(inout joined,b,0,len(b));
+  return in_decode(inout r,joined);
+}
+
+pub struct InState { slots: Vec<InStream>, screen: InScreen, serial: i64, drained: i64 }
+
+fn in_screen() -> InScreen ! alloc {
+  return InScreen { history: string_new(), prefix: string_new(), closed: string_new(),
+    line: in_line(true), active: -1, dirty: false, sent: string_new(), appended: -1 };
+}
+
+pub fn install_start() -> InState ! alloc {
+  let mut slots: Vec<InStream> = vec_new::<InStream>();
+  for i in 0..6 invariant len(slots) == i {
+    slots = vec_push::<InStream>(move slots,in_stream());
+  }
+  return InState { slots: move slots, screen: in_screen(), serial: 0, drained: 0 };
+}
+
+// Truncation precedes line splitting. chunk holds the visible text of a piece that may overflow the line.
+fn in_large(inout r: InStream, inout d: InScreen, chunk: str, units: i64) -> () ! alloc
+  requires 0 <= units && units <= 2*IN_LIMIT+2
+{
+  if units <= IN_LIMIT && d.line.units <= IN_LIMIT-units {
+    for ch in chunk.chars() { in_display(inout d,i64(ch)); }
+    if chunk.contains("\n") { r.known = true; in_refresh(inout d); }
+    return;
+  }
+  let merged: String = if units <= IN_LIMIT { es_add(string_from(d.line.original),chunk) } else { string_from(chunk) };
+  let cut: String = in_trim(merged);
+  r.known = cut.contains("\n");
+  if r.known {
+    d.line = in_line(false);
+    for ch in cut.chars() { in_display(inout d,i64(ch)); }
+    in_refresh(inout d);
+  } else {
+    d.line.original = string_from(cut);
+    d.line.shown = move cut;
+    d.line.mode = 3;
+    d.line.units = in_units(d.line.original);
+    d.dirty = true;
+    d.appended = -1;
+  }
+}
+
+// End of the run that needs no control, decoration or line handling. U+0080 to U+00BF stop it.
+fn in_run(text: str, at: i64) -> i64
+  requires 0 <= at && at <= len(text)
+  ensures at <= result && result <= len(text)
+{
+  for i in at..len(text) {
+    let b: i64 = i64(text[i]);
+    if b < 32 || b == 127 || b == 194 { return i; }
+  }
+  return len(text);
+}
+
+fn in_scalar(text: str, at: i64) -> i64 {
+  let a: i64 = es_octet(text,at);
+  if a < 128 { return a; }
+  let b: i64 = es_octet(text,at+1)%64;
+  if a < 224 { return (a%32)*64+b; }
+  let c: i64 = es_octet(text,at+2)%64;
+  if a < 240 { return (a%16)*4096+b*64+c; }
+  return (a%8)*262144+b*4096+c*64+es_octet(text,at+3)%64;
+}
+
+fn in_bytes(cp: i64) -> i64 ensures 1 <= result && result <= 4 {
+  if cp < 128 { return 1; }
+  if cp < 2048 { return 2; }
+  return if cp < 65536 { 3 } else { 4 };
+}
+
+// Append a run to the open line. Only a line past its decoration takes whole runs.
+fn in_append(inout line: InLine, run: str) -> () ! alloc {
+  line.original = es_add(move line.original,run);
+  line.shown = es_add(move line.shown,run);
+  if line.units < ES_MAX { line.units = line.units+in_units(run); }
+}
+
+fn in_piece(inout r: InStream, inout d: InScreen, text: str, active: bool) -> () ! alloc {
+  in_keep(inout r.raw,text);
+  let before: i64 = len(d.line.shown);
+  let large: bool = d.line.units > IN_LIMIT-len(text);
+  let mut units: i64 = 0;
+  let mut chunk: String = string_new();
+  let mut newline: bool = false;
+  let mut at: i64 = 0;
+  while at < len(text)
+    invariant 0 <= at && at <= len(text) && 0 <= units && units <= 2*IN_LIMIT+2
+    decreases len(text)-at
+  {
+    let end: i64 = if r.ansi == 0 && (!active || large || d.line.mode == 3) { in_run(text,at) } else { at };
+    if end > at {
+      r.skip = false;
+      if active {
+        let run: ref str = es_span(text,at,end);
+        if large {
+          if units <= IN_LIMIT { let more: i64 = in_units(run); units = units+(if more > IN_LIMIT { IN_LIMIT+1 } else { more }); }
+          in_keep(inout chunk,run);
+        } else { in_append(inout d.line,run); }
+      }
+      at = end;
+      continue;
+    }
+    let cp: i64 = in_scalar(text,at);
+    let width: i64 = in_bytes(cp);
+    if width > len(text)-at { break; }
+    at = at+width;
+    let c: i64 = in_visible(inout r,cp);
+    if c < 0 || !active { continue; }
+    if c == 10 { newline = true; }
+    if large {
+      if units <= IN_LIMIT { units = units+in_width(c); }
+      chunk = in_put(move chunk,c);
+    } else { in_display(inout d,c); }
+  }
+  if large {
+    if units == 0 { return; }
+    let overflow: bool = units > IN_LIMIT || d.line.units > IN_LIMIT-units;
+    in_large(inout r,inout d,chunk,units);
+    if overflow || newline { return; }
+  } else if newline {
+    r.known = true;
+    in_refresh(inout d);
+    return;
+  }
+  if before == len(d.line.shown) { return; }
+  if !d.dirty && before > 0 { d.appended = before; }
+  d.dirty = true;
+}
+
+fn in_switch(inout s: InState, key: i64) -> () ! alloc {
+  let prev: i64 = s.screen.active;
+  if prev == key { return; }
+  if prev >= 0 && len(s.screen.line.original) > 0 {
+    match vec_at_mut::<InStream>(inout s.slots,prev) {
+      Some(slot) => { slot.known = false; }
+      None => {}
+    }
+    in_commit(inout s.screen.history,s.screen.line.original);
+    in_refresh(inout s.screen);
+  }
+  s.screen.active = key;
+  if key >= 0 && key < len(s.slots) {
+    s.screen.line = in_line(vec_get::<InStream>(s.slots,key).known);
+  }
+}
+
+fn in_feed(inout s: InState, key: i64, b: [u8]) -> () ! alloc {
+  if len(b) == 0 || key < 0 || key >= len(s.slots) { return; }
+  in_switch(inout s,key);
+  match vec_at_mut::<InStream>(inout s.slots,key) {
+    Some(slot) => {
+      if slot.order == 0 && s.serial < ES_MAX {
+        s.serial = s.serial+1;
+        slot.order = s.serial;
+      }
+      let piece: String = in_write(inout slot,b);
+      in_piece(inout slot,inout s.screen,piece,true);
+    }
+    None => {}
+  }
+}
+
+fn in_tail(d: InScreen) -> String ! alloc {
+  if len(d.line.shown) == 0 { return string_from(d.closed); }
+  let full: String = es_add(string_from(d.prefix),d.line.shown);
+  return in_trim(full);
+}
+
+fn in_extend(inout sent: String, shown: str, start: i64) -> () ! alloc {
+  sent = es_add(move sent,es_span(shown,start,len(shown)));
+}
+
+fn in_changed(inout d: InScreen) -> Option<String> ! alloc {
+  if !d.dirty { return None::<String>; }
+  d.dirty = false;
+  let start: i64 = d.appended;
+  d.appended = -1;
+  if start > 0 && start < len(d.line.shown) && len(d.sent) <= IN_LIMIT-(len(d.line.shown)-start) {
+    in_extend(inout d.sent,d.line.shown,start);
+    return Some::<String>(string_from(d.sent));
+  }
+  let tail: String = in_tail(d);
+  if string_eq(tail,d.sent) { return None::<String>; }
+  d.sent = string_from(tail);
+  return Some::<String>(move tail);
+}
+
+pub fn install_feed(inout s: InState, stream: i64, bytes: [u8]) -> Option<String> ! alloc {
+  in_feed(inout s,stream,bytes);
+  return in_changed(inout s.screen);
+}
+
+// Phrases found in installer output. ASCII case is folded, as JS /i without /u does.
+struct InMarks { busy: bool, permission: bool, policy: bool, corporate: bool, blocked: bool }
+
+fn in_marks() -> InMarks {
+  return InMarks { busy: false, permission: false, policy: false, corporate: false, blocked: false };
+}
+
+fn in_at(t: str, i: i64, phrase: str) -> bool { return es_matches(t,i,phrase,true); }
+
+fn in_mark_policy(t: str, i: i64, c: i64, inout m: InMarks) -> () {
+  if (c == 101 && in_at(t,i,"executionpolicy")) || (c == 114 && in_at(t,i,"running scripts is disabled")) ||
+    (c == 112 && in_at(t,i,"pssecurityexception")) { m.policy = true; }
+  if (c == 99 && in_at(t,i,"cannot be loaded because running scripts")) || (c == 117 && in_at(t,i,"unauthorizedaccess")) { m.blocked = true; }
+}
+
+fn in_mark_corporate(t: str, i: i64, c: i64, inout m: InMarks) -> () {
+  if (c == 97 && (in_at(t,i,"applocker") || in_at(t,i,"application control") || in_at(t,i,"access is denied"))) ||
+    (c == 119 && in_at(t,i,"wdac")) || (c == 48 && in_at(t,i,"0x800704ec")) || (c == 52 && in_at(t,i,"407 proxy")) ||
+    (c == 98 && in_at(t,i,"blocked by your organization")) || (c == 112 && in_at(t,i,"proxy authentication")) ||
+    (c == 115 && (in_at(t,i,"schannel") || in_at(t,i,"ssl certificate problem"))) ||
+    (c == 99 && (in_at(t,i,"curl: (60)") || in_at(t,i,"curl: (35)"))) { m.corporate = true; }
+}
+
+fn in_scan(t: str, inout m: InMarks) -> () {
+  for i in 0..len(t) {
+    let c: i64 = es_fold(i64(t[i]));
+    if (c < 97 && c != 48 && c != 52) || c > 119 { continue; }
+    in_mark_policy(t,i,c,inout m);
+    in_mark_corporate(t,i,c,inout m);
+  }
+}
+
+fn in_scan_failure(t: str, inout m: InMarks) -> () {
+  for i in 0..len(t) {
+    let c: i64 = es_fold(i64(t[i]));
+    if c != 101 && c != 98 && c != 115 && c != 112 { continue; }
+    let d: i64 = es_fold(es_octet(t,i+1));
+    if d != 101 && d != 98 && d != 97 && d != 112 && d != 104 { continue; }
+    if c == 101 {
+      if in_at(t,i,"ebusy") { m.busy = true; }
+      if in_at(t,i,"eacces") || in_at(t,i,"eperm") { m.permission = true; }
+    } else if c == 98 {
+      if in_at(t,i,"being used by another process") { m.busy = true; }
+    } else if c == 115 {
+      if in_at(t,i,"sharing violation") { m.busy = true; }
+    } else if c == 112 {
+      if in_at(t,i,"permission denied") { m.permission = true; }
+    }
+  }
+}
+
+pub fn install_failure(raw: str, tail: str, detail: str) -> i64 {
+  let mut m: InMarks = in_marks();
+  in_scan_failure(raw,inout m);
+  in_scan_failure(tail,inout m);
+  in_scan_failure(detail,inout m);
+  if m.busy { return 1; }
+  return if m.permission { 2 } else { 0 };
+}
+
+pub struct InSnap {
+  tail: String, raw: String, policy: bool, blocked: bool, omitted: bool, line: String, lines: String
+}
+
+fn in_next(slots: Vec<InStream>, after: i64) -> i64 {
+  let mut best: i64 = -1;
+  let mut order: i64 = 0;
+  for i in 0..len(slots) {
+    let n: i64 = vec_get::<InStream>(slots,i).order;
+    if n > after && (best < 0 || n < order) { best = i; order = n; }
+  }
+  return best;
+}
+
+fn in_collect(inout s: InState, inout snap: InSnap) -> () ! alloc {
+  let mut after: i64 = 0;
+  for i in 0..6 {
+    let key: i64 = in_next(s.slots,after);
+    if key < 0 { break; }
+    let active: bool = s.screen.active == key;
+    match vec_at_mut::<InStream>(inout s.slots,key) {
+      Some(slot) => {
+        after = slot.order;
+        if len(slot.carry) > 0 {
+          let rest: String = string_from_utf8_lossy(slot.carry);
+          slot.carry = alloc(0,0);
+          in_piece(inout slot,inout s.screen,rest,active);
+        }
+        let raw: String = in_trim(slot.raw);
+        let mut marks: InMarks = in_marks();
+        in_scan(raw,inout marks);
+        snap.policy = snap.policy || marks.policy || marks.corporate;
+        snap.blocked = snap.blocked || marks.policy || marks.blocked;
+        if i > 0 { snap.raw = in_put(move snap.raw,10); }
+        snap.raw = es_add(move snap.raw,raw);
+      }
+      None => { break; }
+    }
+  }
+}
+
+fn in_sanitize(text: str) -> String ! alloc {
+  let mut r: InStream = in_stream();
+  let mut d: InScreen = in_screen();
+  for ch in text.chars() {
+    let c: i64 = in_visible(inout r,i64(ch));
+    if c >= 0 { in_display(inout d,c); }
+  }
+  let full: String = es_add(string_from(d.history),d.line.shown);
+  return in_trim(full);
+}
+
+// Mode 1 cleans a standalone error, 2 extracts detail lines from an existing tail.
+pub fn install_finish(inout s: InState, note: str, text: str, mode: i64) -> InSnap ! alloc {
+  let mut snap: InSnap = InSnap { tail: string_new(), raw: string_new(), policy: false,
+    blocked: false, omitted: s.drained >= IN_TOTAL, line: string_new(), lines: string_new() };
+  if mode == 1 { snap.tail = in_sanitize(text); }
+  else if mode == 2 { snap.tail = string_from(text); }
+  else {
+    in_collect(inout s,inout snap);
+    snap.tail = in_tail(s.screen);
+    if snap.omitted {
+      let full: String = es_add(string_from(snap.tail),note);
+      snap.tail = in_trim(full);
+    }
+  }
+  snap.line = in_lines(snap.tail,1,false);
+  snap.lines = in_lines(snap.tail,3,false);
+  return move snap;
+}
+
+// Follow final links for the statSync and readFileSync paths.
+fn in_path(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  if let Some(info) = lstat(path,inout err) {
+    if info.kind == 3 { return realpath(path,inout err); }
+  }
+  return string_from(path);
+}
+
+fn in_stage(status: str) -> i64 ! fs, alloc {
+  if len(status) == 0 { return 0; }
+  let path: String = in_path(status);
+  let mut fail: EsFail = es_ok();
+  let bytes: [u8] = es_read(path,inout fail);
+  if fail.code != 0 { return 0; }
+  let text: String = string_from_utf8_lossy(bytes);
+  let mut start: i64 = -1;
+  let mut end: i64 = 0;
+  for (i,c) in text.char_indices() {
+    if (c.is_whitespace() && i64(c) != 133) || i64(c) == 65279 { continue; }
+    if start < 0 { start = i; }
+    let cp: i64 = i64(c);
+    end = i+(if cp < 128 { 1 } else { if cp < 2048 { 2 } else { if cp < 65536 { 3 } else { 4 } } });
+  }
+  if start < 0 { return 0; }
+  let token: ref str = es_span(text,start,end);
+  if string_eq(token,"download") { return 1; }
+  if string_eq(token,"execute") { return 2; }
+  if string_eq(token,"no-job") { return 3; }
+  return 4;
+}
+
+fn in_filename(base: str, key: i64) -> String ! alloc {
+  if key == 2 { return es_add(string_from(base),".download.out.txt"); }
+  if key == 3 { return es_add(string_from(base),".download.err.txt"); }
+  if key == 4 { return es_add(string_from(base),".execute.out.txt"); }
+  return es_add(string_from(base),".execute.err.txt");
+}
+
+fn in_reset(inout s: InState, key: i64) -> () ! alloc {
+  match vec_at_mut::<InStream>(inout s.slots,key) {
+    Some(slot) => {
+      let kept: InTrack = slot.file;
+      slot = in_stream();
+      slot.file = kept;
+    }
+    None => {}
+  }
+  if key == s.screen.active {
+    s.screen.line = in_line(true);
+    s.screen.active = -1;
+    s.screen.appended = -1;
+    s.screen.dirty = true;
+  }
+}
+
+fn in_position(inout s: InState, key: i64, info: Info) -> i64 ! alloc {
+  if key < 0 || key >= len(s.slots) { return -1; }
+  let t: InTrack = vec_get::<InStream>(s.slots,key).file;
+  if t.seen {
+    if info.size >= t.pos && t.dh == info.dev_hi && t.dl == info.dev_lo &&
+       t.ih == info.ino_hi && t.il == info.ino_lo { return t.pos; }
+    in_reset(inout s,key);
+  }
+  match vec_at_mut::<InStream>(inout s.slots,key) {
+    Some(slot) => {
+      slot.file = InTrack { seen: true, pos: 0, dh: info.dev_hi, dl: info.dev_lo,
+        ih: info.ino_hi, il: info.ino_lo, previous: t.previous };
+    }
+    None => {}
+  }
+  return 0;
+}
+
+fn in_read(path: str, pos: i64, inout buf: [u8]) -> i64 ! fs
+  ensures 0 <= result && result <= len(buf)
+{
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return 0; };
+  if pos < 0 || info.size <= pos { return 0; }
+  let n: i64 = if info.size-pos < len(buf) { info.size-pos } else { len(buf) };
+  let Some(opened) = open_read(path,inout err) else { return 0; };
+  let mut f: ReadFile = move opened;
+  let got: i64 = pread_into(inout f,pos,inout buf,n,inout err);
+  close(move f);
+  return if err == 0 { got } else { 0 };
+}
+
+fn in_size(name: str) -> i64 ! fs, alloc {
+  let path: String = in_path(name);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return 0; };
+  return info.size;
+}
+
+fn in_ingest(inout s: InState, key: i64, name: str, inout left: i64) -> bool ! fs, alloc {
+  let mut buf: [u8] = alloc(8192,0);
+  while left > 0
+    invariant len(buf) == 8192
+    decreases left
+  {
+    let path: String = in_path(name);
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else { return false; };
+    let pos: i64 = in_position(inout s,key,info);
+    if pos < 0 || pos >= info.size || pos > ES_MAX { return false; }
+    let n: i64 = in_read(path,pos,inout buf);
+    if n == 0 { return false; }
+    match vec_at_mut::<InStream>(inout s.slots,key) {
+      Some(slot) => { slot.file.pos = pos+n; }
+      None => { return false; }
+    }
+    in_feed(inout s,key,subview(buf,0,n));
+    left = left-n;
+  }
+  if key < 0 || key >= len(s.slots) { return false; }
+  return vec_get::<InStream>(s.slots,key).file.pos < in_size(name);
+}
+
+// Normal polls share one budget. Finish yields to JS after each full round.
+fn in_round(inout s: InState, base: str, finish: bool) -> bool ! fs, alloc {
+  if finish && s.drained >= IN_TOTAL { return false; }
+  let mut left: i64 = IN_ROUND;
+  let mut more: bool = false;
+  for key in 2..6 {
+    let name: String = in_filename(base,key);
+    if finish { left = IN_ROUND; }
+    let pending: bool = in_ingest(inout s,key,name,inout left);
+    if !finish {
+      if left <= 0 { break; }
+      continue;
+    }
+    if left >= -8192 && left <= IN_ROUND && s.drained >= 0 && s.drained < ES_MAX {
+      s.drained = s.drained+(IN_ROUND-left);
+    }
+    let size: i64 = in_size(name);
+    match vec_at_mut::<InStream>(inout s.slots,key) {
+      Some(slot) => {
+        if pending || slot.file.previous != size { more = true; }
+        slot.file.previous = size;
+      }
+      None => {}
+    }
+  }
+  return more;
+}
+
+pub struct InPoll { tail: Option<String>, stage: i64, installing: bool, download: bool, more: bool }
+
+// 0 status only, 1 periodic pull, 2 one finish round.
+pub fn install_poll(inout s: InState, base: str, status: str, mode: i64) -> InPoll ! fs, alloc {
+  let mut more: bool = false;
+  if mode == 1 || mode == 2 { more = in_round(inout s,base,mode == 2); }
+  let stage: i64 = in_stage(status);
+  let tail: Option<String> = in_changed(inout s.screen);
+  return InPoll { tail: move tail, stage: stage, installing: stage == 2, download: stage == 0 || stage == 1, more: more };
+}
+
+pub struct InNpm { file: String, cli: String, folder: String }
+
+fn in_regular(name: str) -> bool ! fs, alloc {
+  let path: String = in_path(name);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  return info.kind == 1;
+}
+
+fn in_candidate(win: bool, folder: str) -> InNpm ! fs, alloc {
+  let node: String = if win { join(true,folder,"node.exe") } else { join(false,folder,"node") };
+  let cli: String = if win { join(true,folder,"node_modules/npm/bin/npm-cli.js") }
+    else { join(false,folder,"../lib/node_modules/npm/bin/npm-cli.js") };
+  if in_regular(node) && in_regular(cli) {
+    return InNpm { file: move node, cli: move cli, folder: string_from(folder) };
+  }
+  if !win {
+    let npm: String = join(false,folder,"npm");
+    if in_regular(npm) { return InNpm { file: move npm, cli: string_new(), folder: string_from(folder) }; }
+  }
+  return InNpm { file: string_new(), cli: string_new(), folder: string_new() };
+}
+
+pub fn install_npm(win: bool, path: str) -> InNpm ! fs, alloc {
+  let sep: i64 = if win { 59 } else { 58 };
+  let mut start: i64 = 0;
+  for i in 0..len(path)+1 {
+    if i < len(path) && i64(path[i]) != sep { continue; }
+    if start < i {
+      let hit: InNpm = in_candidate(win,es_span(path,start,i));
+      if len(hit.file) > 0 { return move hit; }
+    }
+    start = i+1;
+  }
+  if !win {
+    let first: InNpm = in_candidate(false,"/opt/homebrew/bin");
+    if len(first.file) > 0 { return move first; }
+    return in_candidate(false,"/usr/local/bin");
+  }
+  return InNpm { file: string_new(), cli: string_new(), folder: string_new() };
+}

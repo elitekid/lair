@@ -1,0 +1,453 @@
+// Read junction targets without following them through protected processes.
+trusted rust fn fi_link(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::readlink";
+trusted rust fn fi_resolve(win: bool, a: str, b: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn fi_reparse(path: str) -> [u8] ! fs, alloc ensures true = "::lair_processes::locates_host::reparse";
+trusted rust fn fi_wide(data: [u8], start: i64, end: i64) -> String ! alloc ensures true = "::lair_processes::locates_host::wide";
+trusted rust fn fi_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+
+fn fi_absolute(base: str, path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  return fi_resolve(is_windows(),base,path,inout err);
+}
+
+fn fi_root(s: str) -> i64 {
+  if is_windows() {
+    if so_alpha(es_octet(s,0)) && es_octet(s,1) == 58 {
+      return if so_sep(es_octet(s,2)) { 3 } else { 2 };
+    }
+    if s.starts_with("\\\\") {
+      let mut server: bool = true;
+      for i in 2..len(s) {
+        if so_sep(i64(s[i])) {
+          if !server { return i+1; }
+          server = false;
+        }
+      }
+      if !server { return len(s); }
+    }
+  }
+  return if so_absolute(is_windows(),s) { 1 } else { 0 };
+}
+
+// A zero delimiter splits both slash styles, including on POSIX.
+fn fi_split(s: str, start: i64, delim: i64) -> Vec<String> ! alloc {
+  let mut parts: Vec<String> = vec_new::<String>();
+  if start < 0 || start > len(s) { return move parts; }
+  let mut at: i64 = start;
+  for i in start..len(s) invariant 0 <= at && at <= i {
+    let c: i64 = s[i];
+    if (if delim == 0 { so_sep(c) } else { c == delim }) {
+      if at < i { so_add(inout parts,es_span(s,at,i)); }
+      at = i+1;
+    }
+  }
+  if at < len(s) { so_add(inout parts,es_span(s,at,len(s))); }
+  return move parts;
+}
+
+fn fi_target(raw: str) -> String ! alloc {
+  if es_matches(raw,0,"\\\\?\\unc\\",true) { return so_cat("\\\\",es_span(raw,8,len(raw))); }
+  if raw.starts_with("\\\\?\\") { return string_from(es_span(raw,4,len(raw))); }
+  return string_from(raw);
+}
+
+// End of the NUL-terminated UTF-16 string at start, or -1 when the data ends first.
+fn fi_wide_end(d: [u8], start: i64) -> i64
+  ensures result == -1 || (start <= result && result+1 < len(d))
+{
+  if start < 0 { return -1; }
+  let mut at: i64 = start;
+  while at < len(d)-1 invariant start <= at && 0 <= at decreases len(d)-at {
+    if d[at] == 0 && d[at+1] == 0 { return at; }
+    at = at+2;
+  }
+  return -1;
+}
+
+// A Windows app execution alias names its program in the third string of the reparse data.
+fn fi_alias(path: str) -> String ! fs, alloc {
+  let d: [u8] = fi_reparse(path);
+  if len(d) < 12 || d[0] != 27 || d[1] != 0 || d[2] != 0 || d[3] != 128 { return string_new(); }
+  let first: i64 = fi_wide_end(d,12);
+  if first < 0 { return string_new(); }
+  let second: i64 = fi_wide_end(d,first+2);
+  if second < 0 { return string_new(); }
+  let end: i64 = fi_wide_end(d,second+2);
+  if end < 0 { return string_new(); }
+  return fi_wide(d,second+2,end);
+}
+
+fn fi_next(parent: str, path: str, parts: Vec<String>, start: i64, node: bool) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut raw: String = fi_link(path,inout err);
+  if err != 0 {
+    if is_windows() { raw = fi_alias(path); }
+    if len(raw) == 0 { return string_new(); }
+  }
+  let target: String = fi_target(raw);
+  let base: String = if !node && so_absolute(is_windows(),target) { string_from(target) } else { fi_absolute(parent,target) };
+  if len(base) == 0 || start < 0 || start > len(parts) { return string_new(); }
+  let mut tail: String = string_new();
+  for i in start..len(parts) {
+    if i > start { ho_add(inout tail,"/"); }
+    ho_add(inout tail,vec_get::<String>(parts,i));
+  }
+  return ho_join(base,tail);
+}
+
+pub fn codex_real_path(input: str, cwd: str) -> String ! fs, alloc { return fi_real(input,cwd,false); }
+
+// Resolve links only. Drive letters, short names and case stay as given, unlike the system call.
+// With node, follow Node realpathSync: a rooted target keeps its link's drive and the root must exist.
+fn fi_real(input: str, cwd: str, node: bool) -> String ! fs, alloc {
+  let delim: i64 = if node && !is_windows() { 47 } else { 0 };
+  let mut pending: String = fi_absolute(cwd,input);
+  for hop in 0..33 {
+    if len(pending) == 0 { return string_new(); }
+    let root: i64 = fi_root(pending);
+    let parts: Vec<String> = fi_split(pending,root,delim);
+    let mut current: String = string_from(es_span(pending,0,root));
+    if node && len(parts) == 0 && so_kind(current) == 0 { return string_new(); }
+    let mut again: bool = false;
+    for i in 0..len(parts) {
+      let path: String = ho_join(current,vec_get::<String>(parts,i));
+      let kind: i64 = so_kind(path);
+      if kind == 0 { return string_new(); }
+      if kind == 3 {
+        pending = fi_next(current,path,parts,i+1,node);
+        again = true;
+        break;
+      }
+      current = move path;
+    }
+    if !again { return move current; }
+  }
+  return string_new();
+}
+
+// POSIX lstat follows a final link when the input ends in a slash.
+// The bridge strips trailing separators, so check the directory explicitly.
+fn fi_leaf(path: str) -> i64 ! fs, alloc {
+  let kind: i64 = so_kind(path);
+  if is_windows() || !path.ends_with("/") { return kind; }
+  if kind == 2 { return 2; }
+  if kind == 3 {
+    let mut err: i64 = 0;
+    let target: String = realpath(path,inout err);
+    if err == 0 && so_kind(target) == 2 { return 2; }
+  }
+  return 0;
+}
+
+fn fi_file(path: str) -> bool ! fs, alloc {
+  if len(path) == 0 { return false; }
+  let kind: i64 = so_kind(path);
+  if kind != 3 { return kind == 1; }
+  let mut err: i64 = 0;
+  let target: String = realpath(path,inout err);
+  return err == 0 && so_kind(target) == 1;
+}
+
+pub fn codex_bin_folder(install: str, local: str) -> String ! alloc {
+  let custom: ref str = so_trimmed(install);
+  if so_absolute(is_windows(),custom) { return string_from(custom); }
+  let dir: ref str = so_trimmed(local);
+  if so_absolute(is_windows(),dir) { return ho_join(dir,"Programs/OpenAI/Codex/bin"); }
+  return string_new();
+}
+
+pub fn codex_terminal_bin(install: str, local: str, cwd: str) -> String ! fs, alloc {
+  let visible: String = codex_bin_folder(install,local);
+  if len(visible) == 0 || fi_leaf(visible) != 3 { return string_new(); }
+  let real: String = codex_real_path(visible,cwd);
+  if len(real) > 0 {
+    let exe: String = ho_join(real,"codex.exe");
+    if fi_file(exe) { return move real; }
+  }
+  return string_new();
+}
+
+pub struct FiAsk {
+  explicit: String, stored: String, codex_home: String, install: String, local: String,
+  app_data: String, path: String, home: String, arch: String, cwd: String
+}
+pub struct FiLine { path: String, verdict: String }
+// Code: success, override, saved, broken link, app only, wrapper only, absent.
+pub struct FiFound {
+  binary: String, source: String, npm: String, chosen: String, visible: String,
+  code: i64, stage: String, official: i64, path_count: i64, extra: i64, lines: Vec<FiLine>
+}
+
+fn fi_line(inout out: FiFound, path: str, verdict: str) -> () ! alloc {
+  if len(out.lines) < 41 {
+    let line: FiLine = FiLine { path: string_from(path), verdict: string_from(verdict) };
+    out.lines = vec_push::<FiLine>(move out.lines,move line);
+  }
+}
+
+fn fi_suffix(s: str, tail: str) -> bool { return es_matches(s,len(s)-len(tail),tail,true); }
+
+fn fi_cmd(path: str) -> bool { return fi_suffix(path,".cmd") || fi_suffix(path,".bat"); }
+
+fn fi_shim(path: str) -> bool { return fi_cmd(path) || fi_suffix(path,".ps1"); }
+
+fn fi_ext(path: str) -> ref str from(path) {
+  let mut start: i64 = if is_windows() && so_alpha(es_octet(path,0)) && es_octet(path,1) == 58 { 2 } else { 0 };
+  let mut dot: i64 = -1;
+  let mut end: i64 = start;
+  for i in 0..len(path) {
+    if i < start { continue; }
+    let c: i64 = path[i];
+    if c == 47 || (is_windows() && c == 92) { continue; }
+    if i > end { start = i; dot = -1; }
+    if c == 46 { dot = i; }
+    end = i+1;
+  }
+  if dot <= start || es_span(path,start,end) == ".." { return subview(path,0,0); }
+  return es_span(path,dot,end);
+}
+
+fn fi_exe(path: str) -> bool {
+  let ext: ref str = fi_ext(path);
+  return len(ext) == 4 && fi_suffix(ext,".exe");
+}
+
+fn fi_explain(path: str, cwd: str, inout out: FiFound) -> bool ! fs, alloc {
+  let real: String = codex_real_path(path,cwd);
+  if fi_file(real) && fi_exe(real) {
+    fi_line(inout out,path,"found");
+    out.binary = move real;
+    return true;
+  }
+  let kind: i64 = fi_leaf(path);
+  if kind == 3 { fi_line(inout out,path,"broken-link"); }
+  else if kind == 0 || fi_exe(path) { fi_line(inout out,path,"missing"); }
+  else if fi_shim(path) { fi_line(inout out,path,"shim"); }
+  else { fi_line(inout out,path,"not-exe"); }
+  return false;
+}
+
+fn fi_executable(path: str, cwd: str) -> String ! fs, alloc {
+  if !fi_exe(path) { return string_new(); }
+  let real: String = codex_real_path(path,cwd);
+  if fi_file(real) { return move real; }
+  return string_new();
+}
+
+fn fi_package(q: FiAsk) -> String ! alloc {
+  let custom: ref str = so_trimmed(q.codex_home);
+  if so_absolute(is_windows(),custom) { return ho_join(custom,"packages/standalone"); }
+  return ho_join(q.home,".codex/packages/standalone");
+}
+
+fn fi_release(root: str, cwd: str) -> String ! fs, alloc {
+  let link: String = ho_join(root,"current");
+  let current: String = codex_real_path(link,cwd);
+  if len(current) > 0 {
+    let exe: String = ho_join(current,"bin/codex.exe");
+    let real: String = fi_executable(exe,cwd);
+    if len(real) > 0 { return move real; }
+  }
+  let version: String = ho_join(root,"auto-update-version");
+  let mut err: i64 = 0;
+  if !fi_access(version,0,inout err) { return string_new(); }
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(version,inout fail);
+  let name: ref str = so_trimmed(text);
+  if fail.code != 0 || len(name) == 0 || so_suffix(name,0,true,false) != len(name) { return string_new(); }
+  let tail: String = so_wrap("releases/",name,"/bin/codex.exe");
+  let path: String = ho_join(root,tail);
+  return fi_executable(path,cwd);
+}
+
+fn fi_under(real: str, root: str) -> bool ! alloc {
+  if len(root) == 0 { return false; }
+  let releases: String = ho_join(root,"releases");
+  let lower: String = releases.to_lowercase();
+  let prefix: String = so_cat(lower,"\\");
+  return real.starts_with(prefix);
+}
+
+fn fi_classify(real: str, root: str, cwd: str) -> String ! fs, alloc {
+  let lower: String = real.to_lowercase();
+  let resolved: String = codex_real_path(root,cwd);
+  if fi_under(lower,root) || fi_under(lower,resolved) { return string_from("standalone"); }
+  return string_from("other");
+}
+
+// npm and supplemental candidates explicitly use path.win32 on every host.
+fn fi_candidate(root: str, arm: bool, index: i64) -> String ! alloc {
+  let package: str = if arm { "codex-win32-arm64" } else { "codex-win32-x64" };
+  let tail: str = if arm { "vendor/aarch64-pc-windows-msvc/bin/codex.exe" } else { "vendor/x86_64-pc-windows-msvc/bin/codex.exe" };
+  if index == 2 { return join(true,root,tail); }
+  let parent: String = if index == 0 { join(true,root,"node_modules/@openai") } else { dirname(true,root) };
+  let folder: String = join(true,parent,package);
+  return join(true,folder,tail);
+}
+
+// 0 absent, 1 shim only, 2 resolved.
+fn fi_npm(folder: str, q: FiAsk, inout out: FiFound) -> i64 ! fs, alloc {
+  let shim: String = ho_join(folder,"codex.cmd");
+  if !fi_file(shim) { return 0; }
+  let package: String = ho_join(folder,"node_modules/@openai/codex");
+  let root: String = codex_real_path(package,q.cwd);
+  if len(root) > 0 {
+    let manifest: String = ho_join(root,"package.json");
+    if fi_file(manifest) {
+      for i in 0..3 {
+        let path: String = fi_candidate(root,q.arch == "arm64",i);
+        let real: String = fi_executable(path,q.cwd);
+        if len(real) > 0 {
+          fi_line(inout out,path,"found");
+          out.binary = move real;
+          out.npm = string_from(root);
+          return 2;
+        }
+        fi_line(inout out,path,"missing");
+      }
+    }
+  }
+  fi_line(inout out,shim,"shim");
+  return 1;
+}
+
+fn fi_override(value: str, folders: Vec<String>, cwd: str, inout out: FiFound) -> () ! fs, alloc {
+  out.stage = string_from("env");
+  out.source = string_from("env");
+  out.chosen = string_from(value);
+  if fi_cmd(value) { fi_line(inout out,value,"shim"); }
+  else if so_absolute(is_windows(),value) || value.contains("/") || value.contains("\\") {
+    let path: String = fi_absolute(cwd,value);
+    if fi_explain(path,cwd,inout out) { out.chosen = move path; return; }
+  } else {
+    for i in 0..len(folders) {
+      let path: String = ho_join(vec_get::<String>(folders,i),value);
+      if fi_explain(path,cwd,inout out) { out.chosen = move path; return; }
+    }
+  }
+  out.code = 1;
+}
+
+fn fi_saved(q: FiAsk, inout out: FiFound) -> () ! fs, alloc {
+  out.stage = string_from("setting");
+  out.source = string_from("setting");
+  out.chosen = string_from(q.stored);
+  if fi_explain(q.stored,q.cwd,inout out) { return; }
+  if fi_shim(q.stored) || len(fi_ext(q.stored)) == 0 {
+    let folder: String = dirname(is_windows(),q.stored);
+    if fi_npm(folder,q,inout out) == 2 { return; }
+  }
+  out.code = 2;
+}
+
+struct FiSearch { seen: HashMap<String,String>, skipped: HashMap<String,String>, wrapper: bool }
+
+fn fi_consider(folder: str, q: FiAsk, root: str, inout search: FiSearch, inout out: FiFound) -> bool ! fs, alloc {
+  let resolved: String = fi_absolute(q.cwd,folder);
+  let key: String = resolved.to_lowercase();
+  if map_contains::<String,String>(search.seen,key) {
+    if len(search.skipped) < ES_MAX {
+      search.skipped = map_insert::<String,String>(move search.skipped,string_from(folder),string_new());
+    }
+    return false;
+  }
+  if len(search.seen) < ES_MAX {
+    search.seen = map_insert::<String,String>(move search.seen,move key,string_new());
+  }
+  let exe: String = ho_join(folder,"codex.exe");
+  if fi_explain(exe,q.cwd,inout out) {
+    let source: String = fi_classify(out.binary,root,q.cwd);
+    out.source = move source;
+    return true;
+  }
+  let npm: i64 = fi_npm(folder,q,inout out);
+  if npm == 2 { out.source = string_from("npm"); return true; }
+  if npm == 1 && out.stage != "official" { search.wrapper = true; }
+  return false;
+}
+
+fn fi_wrappers(folders: Vec<String>, inout search: FiSearch) -> bool ! fs, alloc {
+  for i in 0..len(folders) {
+    let folder: ref str = vec_get::<String>(folders,i);
+    if map_remove::<String,String>(inout search.skipped,folder) {
+      let cmd: String = ho_join(folder,"codex.cmd");
+      if fi_file(cmd) { return true; }
+    }
+    let bat: String = ho_join(folder,"codex.bat");
+    if fi_file(bat) { return true; }
+  }
+  return false;
+}
+
+fn fi_extras(q: FiAsk) -> Vec<String> ! alloc {
+  let mut items: Vec<String> = vec_new::<String>();
+  let app: ref str = so_trimmed(q.app_data);
+  let local: ref str = so_trimmed(q.local);
+  if so_absolute(is_windows(),app) {
+    let npm: String = join(true,app,"npm");
+    so_add(inout items,npm);
+  }
+  if so_absolute(is_windows(),local) {
+    let links: String = join(true,local,"Microsoft/WinGet/Links");
+    so_add(inout items,links);
+  }
+  return move items;
+}
+
+fn fi_missing(visible: str, local: str, wrapper: bool) -> i64 ! fs, alloc {
+  if len(visible) > 0 && fi_leaf(visible) == 3 { return 3; }
+  if so_absolute(is_windows(),local) {
+    let app: String = ho_join(local,"OpenAI/Codex/bin");
+    let mut err: i64 = 0;
+    if fi_access(app,0,inout err) { return 4; }
+  }
+  return if wrapper { 5 } else { 6 };
+}
+
+fn fi_auto(q: FiAsk, folders: Vec<String>, inout out: FiFound) -> () ! fs, alloc {
+  let root: String = fi_package(q);
+  let mut search: FiSearch = FiSearch { seen: map_new::<String,String>(), skipped: map_new::<String,String>(), wrapper: false };
+  let visible: String = codex_bin_folder(q.install,q.local);
+  out.stage = string_from("official");
+  out.official = 1;
+  if len(visible) > 0 {
+    if fi_consider(visible,q,root,inout search,inout out) { return; }
+    out.official = 2;
+  }
+  let release: String = fi_release(root,q.cwd);
+  if len(release) > 0 {
+    fi_line(inout out,release,"found");
+    out.binary = move release;
+    out.source = string_from("standalone");
+    return;
+  }
+  fi_line(inout out,"","package");
+  out.stage = string_from("path");
+  for i in 0..len(folders) {
+    if fi_consider(vec_get::<String>(folders,i),q,root,inout search,inout out) { return; }
+  }
+  let extras: Vec<String> = fi_extras(q);
+  out.stage = string_from("extra");
+  out.extra = len(extras);
+  for i in 0..len(extras) {
+    if fi_consider(vec_get::<String>(extras,i),q,root,inout search,inout out) { return; }
+  }
+  let mut wrapper: bool = search.wrapper;
+  if !wrapper { wrapper = fi_wrappers(extras,inout search); }
+  if !wrapper { wrapper = fi_wrappers(folders,inout search); }
+  out.code = fi_missing(visible,so_trimmed(q.local),wrapper);
+  out.visible = move visible;
+}
+
+pub fn codex_find(q: FiAsk) -> FiFound ! fs, alloc {
+  let folders: Vec<String> = fi_split(q.path,0,if is_windows() { 59 } else { 58 });
+  let mut out: FiFound = FiFound {
+    binary: string_new(), source: string_new(), npm: string_new(), chosen: string_new(), visible: string_new(),
+    code: 0, stage: string_new(), official: 0, path_count: len(folders), extra: 0, lines: vec_new::<FiLine>()
+  };
+  let value: ref str = so_trimmed(q.explicit);
+  if len(value) > 0 { fi_override(value,folders,q.cwd,inout out); }
+  else if len(q.stored) > 0 { fi_saved(q,inout out); }
+  else { fi_auto(q,folders,inout out); }
+  return move out;
+}

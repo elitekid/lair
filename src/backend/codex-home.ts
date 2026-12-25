@@ -2,10 +2,11 @@ import { refreshDecisionAccount } from './process-decision-state';
 // Codex directories and environments for additional accounts.
 // Set CODEX_HOME to engine-homes/codex/<id> and leave HOME unchanged.
 // Never start login or force storage, login method or provider for the default account (~/.codex).
-import { realpathSync, statSync } from 'node:fs';
-import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises';
+import { lstat, rm } from 'node:fs/promises';
+import { homeError, prepareFolders } from './engine-homes';
+import type { AuthProbe } from './process-native-homes';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { accountHome } from './accounts';
 import type { CodexOwnedCloseResult, CodexOwnedRun, CodexTreeGone } from './codex-owned-runner';
 import type { AccountRef } from './engine-contract';
@@ -30,9 +31,6 @@ export const CODEX_ACCOUNT_ARGS = [
 ];
 
 const AUTH_NAME = 'auth.json';
-/** Empty credential files and files over 1 MB do not count as evidence. */
-const AUTH_MIN = 1;
-const AUTH_MAX = 1024 * 1024;
 
 export const CODEX_CLEANUP_UNKNOWN_MESSAGE = 'Codex 계정 프로세스 정리를 확인하지 못했어. 앱을 다시 시작한 뒤 다시 해 줘.';
 
@@ -43,50 +41,8 @@ export function hostCodexHome(): string {
   return process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
 }
 
-/**
- * Resolve existing paths with realpath. For missing paths, append the remainder to an existing ancestor's realpath.
- * If permissions or a loop prevent resolution, distinguish paths by device and inode at that point.
- */
-function canonicalPath(path: string): string {
-  const missing: string[] = [];
-  let current = resolve(path);
-  for (;;) {
-    try {
-      const real = realpathSync(current);
-      return missing.length === 0 ? real : join(real, ...missing);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT') {
-        try {
-          const info = statSync(current);
-          const id = `dev:${String(info.dev)}:ino:${String(info.ino)}`;
-          return missing.length === 0 ? id : `${id}/${missing.join('/')}`;
-        } catch { /* Try the parent. */ }
-      }
-      const parent = dirname(current);
-      if (parent === current) return resolve(path);
-      missing.unshift(basename(current));
-      current = parent;
-    }
-  }
-}
-
-/** Compare device and inode only when both exist. Follow links. */
-function sameFile(left: string, right: string): boolean {
-  try {
-    const a = statSync(left);
-    const b = statSync(right);
-    return a.dev === b.dev && a.ino === b.ino;
-  } catch { return false; }
-}
-
-/** Reject execution, login and deletion for additional accounts sharing the default home. Compare resolved paths. */
 export function isHostCodexHome(home: string): boolean {
-  const target = canonicalPath(home);
-  const host = canonicalPath(hostCodexHome());
-  const dot = canonicalPath(join(homedir(), '.codex'));
-  if (target === host || target === dot) return true;
-  return sameFile(home, hostCodexHome()) || sameFile(home, join(homedir(), '.codex'));
+  return processes().sameCodexHome(resolve(home), resolve(hostCodexHome()), join(homedir(), '.codex'));
 }
 
 /** Write only if the path matches the one derived from the ID. Reject the default home. */
@@ -95,14 +51,6 @@ export function codexAccountFolder(dataDir: string, account: AccountRef): string
   if (account.home !== expected) throw new Error('Codex 계정 폴더를 확인하지 못해 쓰지 않았어.');
   if (isHostCodexHome(expected)) throw new WireError(wire('wireEngine.account.folder.codexHostExecution'), '기본 Codex 계정 폴더에서는 추가 계정으로 실행하지 않아.');
   return expected;
-}
-
-async function ensureFolder(path: string): Promise<void> {
-  try { await mkdir(path, { mode: 0o700 }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  const info = await lstat(path);
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new WireError(wire('wireEngine.account.folder.codexNotFolder', { path }), `Codex 계정 폴더 자리에 폴더가 아닌 것이 있어: ${path}`);
-  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new WireError(wire('wireEngine.account.folder.codexWrongOwner', { path }), `Codex 계정 폴더의 주인이 이 사용자가 아니야: ${path}`);
 }
 
 interface ChildPlan {
@@ -177,11 +125,7 @@ export function codexAccountEnvironment(home: string, base?: NodeJS.ProcessEnv):
 export async function prepareCodexAccount(dataDir: string, account: AccountRef, baseEnv?: NodeJS.ProcessEnv): Promise<{ home: string; env: NodeJS.ProcessEnv; args: string[]; apiKey?: string }> {
   assertCodexAccountSpawnAllowed(account.id);
   const base = join(dataDir, 'engine-homes');
-  await ensureFolder(base);
-  await ensureFolder(join(base, 'codex'));
-  const home = codexAccountFolder(dataDir, account);
-  await ensureFolder(home);
-  if (process.platform !== 'win32') await chmod(home, 0o700);
+  const { home } = await prepareFolders('codex', base, () => codexAccountFolder(dataDir, account));
   // Connected accounts use connection-specific arguments and environment. Use apiKey only for in-memory login immediately after app server startup.
   if (account.provider) {
     const linked = codexProviderPrepare(account.provider);
@@ -191,67 +135,23 @@ export async function prepareCodexAccount(dataDir: string, account: AccountRef, 
   return { home, env: codexAccountEnvironment(home, baseEnv), args: [...CODEX_ACCOUNT_ARGS] };
 }
 
-/**
- * Status and existing login checks require a regular 0600 credential file of 1 byte to 1 MB.
- * Reject symlinks, other modes and empty files. Check freshness for a new login separately.
- */
-export async function codexAuthFileReady(home: string): Promise<boolean> {
-  try {
-    const info = await lstat(codexAuthPath(home));
-    if (info.isSymbolicLink() || !info.isFile()) return false;
-    if (info.size < AUTH_MIN || info.size > AUTH_MAX) return false;
-    if (process.platform !== 'win32' && (info.mode & 0o777) !== 0o600) return false;
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-/**
- * Login success also requires a write since this attempt started.
- * Allow just 1.5 seconds of slack for filesystems with whole-second timestamps.
- */
-function isJwtThreeParts(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
-  const parts = value.split('.');
-  return parts.length === 3 && parts.every(part => part.length > 0);
-}
-
-function authJsonRoot(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-/** Inspect only auth.json structure. Missing, unreadable or structurally valid files do not indicate corruption. */
-export async function codexAuthFileDamaged(home: string): Promise<boolean> {
-  let info;
-  try { info = await lstat(codexAuthPath(home)); }
-  catch { return false; }
-  if (info.isSymbolicLink() || !info.isFile()) return false;
-  let raw: string;
-  try { raw = await readFile(codexAuthPath(home), 'utf8'); }
-  catch { return false; }
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); }
-  catch { return true; }
-  const root = authJsonRoot(parsed);
-  if (!root) return true;
-  const tokens = authJsonRoot(root.tokens);
-  if (!tokens) return true;
-  if (typeof tokens.refresh_token !== 'string') return true;
-  if (!isJwtThreeParts(tokens.id_token)) return true;
+async function authState(home: string, probe: AuthProbe, started = 0): Promise<boolean> {
+  const result = await processes().codexAuthState(home, probe, started);
+  if (result.code === 6) return true;
+  if (result.code) throw homeError('codex', result);
   return false;
 }
 
-export async function codexAuthFileFresh(home: string, startedAtMs: number): Promise<boolean> {
-  if (!await codexAuthFileReady(home)) return false;
-  try {
-    const info = await lstat(codexAuthPath(home));
-    return info.mtimeMs + 1500 >= startedAtMs;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
+export function codexAuthFileReady(home: string): Promise<boolean> {
+  return authState(home, 'ready');
+}
+
+export function codexAuthFileDamaged(home: string): Promise<boolean> {
+  return authState(home, 'damaged');
+}
+
+export function codexAuthFileFresh(home: string, startedAtMs: number): Promise<boolean> {
+  return authState(home, 'fresh', startedAtMs);
 }
 
 /** Managed policy forces credential storage outside a file. */

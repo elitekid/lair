@@ -1,15 +1,10 @@
 // Store explicit engine executable paths.
 // Load engine-paths.json from the backend data directory into memory at startup for synchronous lookups such as findWindowsCodex.
 // This file lives outside SQLite and history backups. Ignore machine-specific settings if the platform or home differs.
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { chmod, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 import { ENGINE_IDS, type EngineId } from '../shared/contracts';
-import { ENGINE_PATH_MAX } from './input-limits';
-
-const FILE_NAME = 'engine-paths.json';
+import { processes } from './process-native';
 
 interface StoredFile {
   version: 1;
@@ -25,25 +20,17 @@ let writeTail: Promise<void> = Promise.resolve();
 const locks = new Map<EngineId, Promise<unknown>>();
 
 export function usableEnginePath(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= ENGINE_PATH_MAX && isAbsolute(value);
+  return typeof value === 'string' && !processes().engineProbe('path', '', value, '', false, '').reason;
 }
 
 /** Load once at startup. Use automatic discovery if missing, corrupt or from a different platform or home. */
 export function initEnginePaths(dataDirectory: string): void {
   directory = dataDirectory;
+  const entries = processes().enginePathsRead(dataDirectory, process.platform, homedir(), ENGINE_IDS);
   paths = {};
-  try {
-    const parsed = JSON.parse(readFileSync(join(dataDirectory, FILE_NAME), 'utf8')) as Partial<StoredFile> | null;
-    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return;
-    if (parsed.platform !== process.platform || parsed.home !== homedir()) return;
-    const record = parsed.paths;
-    if (!record || typeof record !== 'object' || Array.isArray(record)) return;
-    for (const id of ENGINE_IDS) {
-      const value = (record as Record<string, unknown>)[id];
-      if (usableEnginePath(value)) paths[id] = value;
-    }
-  } catch { /* Fall back to discovery if missing or corrupt. */ }
+  for (let i = 0; i < entries.length; i += 2) paths[entries[i] as EngineId] = entries[i + 1];
 }
+
 
 /** Saved override as selected, without resolving links. Undefined if absent. */
 export function getEnginePath(engine: EngineId): string | undefined {
@@ -66,15 +53,16 @@ function writeCause(error: unknown): string {
 
 async function persist(): Promise<void> {
   if (!directory) throw new EnginePathWriteError('data folder is not set');
-  const target = join(directory, FILE_NAME);
   const body: StoredFile = { version: 1, platform: process.platform, home: homedir(), paths };
-  const temp = `${target}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-    if (process.platform !== 'win32') await chmod(temp, 0o600).catch(() => undefined);
-    await rename(temp, target);
+    const result = await processes().enginePathsWrite(directory, `${JSON.stringify(body, null, 2)}\n`);
+    if (result.code) {
+      const errors = getSystemErrorMap();
+      const error = result.name ? [...errors.values()].find(([name]) => name === result.name) : errors.get(-result.os);
+      const [name, message] = error ?? [result.name || 'EIO', 'unknown error'];
+      throw new Error(`${name}: ${message}`);
+    }
   } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
     throw new EnginePathWriteError(writeCause(error));
   }
 }

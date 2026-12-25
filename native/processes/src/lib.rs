@@ -18,11 +18,6 @@ mod tree {
 }
 
 #[allow(warnings)]
-mod paths {
-    include!(concat!(env!("OUT_DIR"), "/paths.rs"));
-}
-
-#[allow(warnings)]
 mod run {
     include!(concat!(env!("OUT_DIR"), "/run.rs"));
 }
@@ -35,20 +30,28 @@ mod os {
 extern crate self as lair_processes;
 extern crate self as pruv_fs;
 extern crate self as path_host;
+extern crate self as pruv_str;
 include!(concat!(env!("OUT_DIR"), "/bridges.rs"));
 mod path {
     pub(crate) use crate::filesystem::*;
 }
-pub use filesystem::{Cancel, cancelled, new_cancel};
+pub use filesystem::*;
+pub use strings::{utf8_error_at, utf8_to_string};
 #[cfg(unix)]
 pub use filesystem::cancel_wake_fd;
 #[cfg(windows)]
 pub use filesystem::cancel_wake_handle;
 
+#[allow(warnings)]
+mod setup {
+    include!(concat!(env!("OUT_DIR"), "/setup.rs"));
+}
+pub mod setup_host;
+pub mod locates_host;
+
 mod resource_io;
 mod limits;
 mod rating;
-mod executable;
 mod usage;
 mod models;
 

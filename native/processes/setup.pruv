@@ -1,0 +1,184 @@
+// Shared base of the engine setup module: file calls, result codes and text helpers.
+// native/build.rs joins this file with installs.pruv, sources.pruv and homes.pruv into one module,
+// so they call each other directly. Names in each file carry its prefix: es_ here, in_, so_ and ho_.
+trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
+// kind: 1 file, 2 folder, 3 symbolic link, others special. mode holds the permission bits.
+trusted rust struct Info {
+  kind: i64, size: i64, mtime_ms: f64, mode: i64,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64
+} = "::pruv_fs::Info";
+trusted rust struct Entry { name: String, kind: i64 } = "::pruv_fs::Entry";
+// err after a file call: 0 success, 1 missing, 3 loop, 4 exists, others see last_os_error.
+trusted rust fn last_os_error() -> i64 ! fs ensures true = "::pruv_fs::last_os_error";
+trusted rust fn lstat(path: str, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::lstat";
+trusted rust fn stat(f: ReadFile, inout err: i64) -> Option<Info> ! fs ensures true = "::pruv_fs::stat";
+trusted rust fn open_read(path: str, inout err: i64) -> Option<ReadFile> ! fs ensures true = "::pruv_fs::open_read";
+trusted rust fn pread_into(inout f: ReadFile, offset: i64, inout buf: [u8], count: i64, inout err: i64) -> i64 ! fs
+  requires offset >= 0 && 0 <= count && count <= len(buf)
+  ensures 0 <= result && result <= count && result <= len(buf) = "::pruv_fs::pread_into";
+trusted rust fn close(take f: ReadFile) -> () ! fs ensures true = "::pruv_fs::close";
+trusted rust fn realpath(path: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::realpath";
+trusted rust fn readdir(path: str, inout err: i64) -> Vec<Entry> ! fs, alloc ensures true = "::pruv_fs::readdir";
+trusted rust fn mkdir_mode(path: str, recursive: bool, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::mkdir_mode";
+trusted rust fn chmod(path: str, mode: i64, inout err: i64) -> () ! fs ensures true = "::pruv_fs::chmod";
+trusted rust fn unlink(path: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::unlink";
+trusted rust fn rename_replace(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::rename_replace";
+trusted rust fn create_new_mode(path: str, mode: i64, inout err: i64) -> Option<WriteFile> ! fs ensures true = "::pruv_fs::create_new_mode";
+trusted rust fn write_all(inout f: WriteFile, data: [u8], inout err: i64) -> () ! fs ensures true = "::pruv_fs::write_all";
+trusted rust fn close_write(take f: WriteFile, inout err: i64) -> () ! fs ensures true = "::pruv_fs::close_write";
+trusted rust fn temp_suffix(inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::temp_suffix";
+trusted rust fn join(win: bool, a: str, b: str) -> String ! alloc ensures true = "::pruv_fs::join";
+trusted rust fn dirname(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::dirname";
+trusted rust fn basename(win: bool, path: str) -> String ! alloc ensures true = "::pruv_fs::basename";
+trusted rust fn is_windows() -> bool ensures true = "::pruv_fs::is_windows";
+// Whether this user owns the entry itself. Always true on Windows.
+trusted rust fn owned_by_user(path: str) -> bool ! fs ensures true = "::lair_processes::setup_host::owned_by_user";
+
+const ES_MAX: i64 = 1099511627776;
+const ES_PATH: i64 = 1048576;
+// EsFail.call: which file call failed, named by TypeScript in the error text.
+const ES_OPEN: i64 = 1;
+const ES_WRITE: i64 = 2;
+const ES_RENAME: i64 = 3;
+const ES_LSTAT: i64 = 4;
+const ES_READ: i64 = 5;
+const ES_MKDIR: i64 = 6;
+const ES_CHMOD: i64 = 7;
+const ES_UNLINK: i64 = 8;
+const ES_READDIR: i64 = 9;
+
+// code 0 success, 1 a failed file call, 2 not a folder, 3 folder of another user, 4 not a plain file.
+// os is the OS error number, name its Node code on Windows or for failures without a number.
+// dest is the second path of a rename.
+pub struct EsFail { code: i64, call: i64, os: i64, name: String, path: String, dest: String }
+
+fn es_ok() -> EsFail ! alloc ensures result.code == 0 {
+  return EsFail { code: 0, call: 0, os: 0, name: string_new(), path: string_new(), dest: string_new() };
+}
+
+fn es_refuse(code: i64, path: str) -> EsFail ! alloc ensures result.code == code {
+  return EsFail { code: code, call: 0, os: 0, name: string_new(), path: string_from(path), dest: string_new() };
+}
+
+// Call right after the failed file call so the OS error number is still its own.
+fn es_failed(call: i64, err: i64, path: str) -> EsFail ! fs, alloc ensures result.code == 1 {
+  let os: i64 = last_os_error();
+  return EsFail { code: 1, call: call, os: os, name: os_error_name(is_windows(),os,err), path: string_from(path), dest: string_new() };
+}
+
+// Read the whole file. fail stays 0 on success.
+fn es_read(path: str, inout fail: EsFail) -> [u8] ! fs, alloc
+  ensures len(result) <= ES_MAX
+{
+  let mut err: i64 = 0;
+  let mut data: [u8] = alloc(0,0);
+  let Some(opened) = open_read(path,inout err) else { fail = es_failed(ES_OPEN,err,path); return move data; };
+  let mut f: ReadFile = move opened;
+  let mut chunk: [u8] = alloc(16384,0);
+  while len(data) <= ES_MAX-16384
+    invariant len(chunk) == 16384 && len(data) <= ES_MAX
+    decreases ES_MAX-len(data)
+  {
+    let n: i64 = pread_into(inout f,len(data),inout chunk,16384,inout err);
+    if err != 0 { fail = es_failed(ES_READ,err,path); break; }
+    if n == 0 { break; }
+    arr_append(inout data,chunk,0,n);
+  }
+  close(move f);
+  return move data;
+}
+
+fn es_text(b: [u8]) -> String ! alloc { return string_from_utf8_lossy(b); }
+
+// JSON text to a parsed document.
+fn es_json(text: str) -> crate::json::JsonParse from(text) ! alloc
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_local(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_members(variant_field(result, crate::json::JsonParse::Parsed, document))
+  ensures is_variant(result, crate::json::JsonParse::Parsed) ==> crate::json::doc_counts(variant_field(result, crate::json::JsonParse::Parsed, document))
+{
+  return crate::parse::parse_json(str_bytes(text));
+}
+
+fn es_add(take out: String, text: str) -> String ! alloc {
+  if len(out) > ES_MAX-len(text) { return move out; }
+  return string_push_str(move out,text);
+}
+
+fn es_digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+
+fn es_octet(s: str, i: i64) -> i64 {
+  if i < 0 || i >= len(s) { return -1; }
+  return i64(s[i]);
+}
+
+fn es_fold(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c + 32; }
+  return c;
+}
+
+fn es_matches(s: str, at: i64, pattern: str, insensitive: bool) -> bool {
+  if at < 0 || at > len(s) - len(pattern) { return false; }
+  for j in 0..len(pattern) {
+    let c: i64 = es_octet(s, at + j);
+    if (if insensitive { es_fold(c) } else { c }) != i64(pattern[j]) { return false; }
+  }
+  return true;
+}
+
+// Width of the JS whitespace character at this byte, 0 when it is something else.
+fn es_space(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return 0; }
+  let a: i64 = es_octet(s, at);
+  if a == 32 || (a >= 9 && a <= 13) { return 1; }
+  if a < 194 { return 0; }
+  let b: i64 = es_octet(s, at + 1);
+  if a == 194 && b == 160 { return 2; }
+  let c: i64 = es_octet(s, at + 2);
+  if (a == 225 && b == 154 && c == 128) || (a == 239 && b == 187 && c == 191)
+    || (a == 227 && b == 128 && c == 128) || (a == 226 && b == 129 && c == 159)
+    || (a == 226 && b == 128 && ((c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175)) { return 3; }
+  return 0;
+}
+
+fn es_span(s: str, a: i64, b: i64) -> ref str from(s) {
+  if a >= 0 && a <= b && b <= len(s) && is_char_boundary(s,a) && is_char_boundary(s,b) {
+    return subview(s,a,b);
+  }
+  return subview(s,0,0);
+}
+
+fn es_same(a: [u8], b: [u8]) -> bool {
+  if len(a) != len(b) { return false; }
+  for i in 0..len(a) { if a[i] != b[i] { return false; } }
+  return true;
+}
+
+// Write a new sibling file, then rename it over path. The sibling is removed when a step fails.
+fn es_replace(path: str, data: [u8], mode: i64) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 { return es_failed(ES_OPEN,err,path); }
+  if len(path) > ES_PATH || len(suffix) > 64 { return es_refuse(4,path); }
+  let mut temp: String = string_from(path);
+  temp = string_push_str(move temp,".");
+  temp = string_push_str(move temp,suffix);
+  temp = string_push_str(move temp,".tmp");
+  let Some(opened) = create_new_mode(temp,mode,inout err) else { return es_failed(ES_OPEN,err,temp); };
+  let mut f: WriteFile = move opened;
+  write_all(inout f,data,inout err);
+  let mut out: EsFail = es_ok();
+  if err != 0 { out = es_failed(ES_WRITE,err,temp); }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if out.code == 0 && closed != 0 { out = es_failed(ES_WRITE,closed,temp); }
+  if out.code == 0 {
+    rename_replace(temp,path,inout err);
+    if err == 0 { return move out; }
+    out = es_failed(ES_RENAME,err,temp);
+    out.dest = string_from(path);
+  }
+  let mut gone: i64 = 0;
+  unlink(temp,inout gone);
+  return move out;
+}

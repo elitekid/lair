@@ -1,0 +1,1066 @@
+// One lookup per search phase. No file state survives a call.
+trusted rust fn lo_file(path: str) -> bool ! fs ensures true = "::lair_processes::locates_host::is_file";
+trusted rust fn lo_access(path: str, mode: i64, inout err: i64) -> bool ! fs ensures true = "::pruv_fs::access";
+trusted rust fn lo_resolve(win: bool, a: str, b: str, inout err: i64) -> String ! fs, alloc ensures true = "::pruv_fs::resolve";
+trusted rust fn lo_link(path: str) -> String ! fs, alloc ensures true = "::lair_processes::resource_io::link";
+trusted rust fn lo_head(path: str, inout buffer: [u8]) -> i64 ! fs ensures true = "::lair_processes::resource_io::head";
+trusted rust fn lo_bytes(path: str, inout err: i64) -> [u8] ! fs, alloc ensures true = "::lair_processes::resource_io::bytes";
+
+// shell: 0 stops before the shell folders, 1 visits only them, 2 visits everything in one call.
+struct LoAsk {
+  engine: String, explicit: String, stored: String, chosen: bool, home: String,
+  local: String, app: String, host_local: String, brew_bin: String, local_bin: String,
+  platform: String, arch: String,
+  shell: i64, folders: Vec<String>, wrapper: i64
+}
+
+struct LoFound {
+  binary: String, candidate: String, npm_root: String, result: i64, source: String,
+  official: i64, path_count: i64, extra: i64, wrapper: i64, shell: bool,
+  lines: String, count: i64
+}
+
+// Verdict codes, named by TypeScript in the same order.
+const LO_MISSING: i64 = 0;
+const LO_NOT_EXE: i64 = 1;
+const LO_BROKEN: i64 = 2;
+const LO_SHIM: i64 = 3;
+const LO_NO_EXEC: i64 = 4;
+const LO_FOUND: i64 = 5;
+
+struct LoVerdict {
+  code: i64,
+  script: bool,
+  keep_real: bool
+}
+
+// Decide before opening the file. On -1, check permissions and read only the required headers.
+fn lo_reject(regular: bool, leaf_link: bool, win32: bool, operation: i64, path: [u8]) -> i64 {
+  if !regular || len(path) == 0 {
+    if leaf_link {
+      return LO_BROKEN;
+    }
+    return LO_MISSING;
+  }
+  if !win32 || operation == 0 {
+    return -1;
+  }
+
+  // .exe, .cmd, .bat and .ps1 all have three letters. Read only the necessary trailing bytes.
+  let n: i64 = len(path);
+  if n >= 4 && path[n - 4] == 46 {
+    let a: i64 = es_fold(i64(path[n - 3]));
+    let b: i64 = es_fold(i64(path[n - 2]));
+    let c: i64 = es_fold(i64(path[n - 1]));
+    // extname is empty when the filename itself is .exe.
+    if n > 4 && a == 101 && b == 120 && c == 101 {
+      let before: i64 = path[n - 5];
+      if before != 47 && before != 92 {
+        return -1;
+      }
+    }
+    if (a == 99 && b == 109 && c == 100)
+      || (a == 98 && b == 97 && c == 116)
+      || (a == 112 && b == 115 && c == 49) {
+      return LO_SHIM;
+    }
+  }
+  return LO_NOT_EXE;
+}
+
+fn lo_finish(win32: bool, grok: bool, allowed: bool, header: [u8]) -> LoVerdict {
+  let script: bool = len(header) >= 2 && header[0] == 35 && header[1] == 33;
+  if win32 {
+    if !allowed || script {
+      return LoVerdict { code: LO_SHIM, script: false, keep_real: false };
+    }
+  } else if !allowed {
+    return LoVerdict { code: LO_NO_EXEC, script: grok && script, keep_real: true };
+  }
+  return LoVerdict { code: LO_FOUND, script: grok && script, keep_real: true };
+}
+
+fn lo_link_path(path: str) -> Option<String> ! alloc {
+  if !path.starts_with("\\\\?\\") || len(path) < 4 { return None::<String>; }
+  if len(path) >= 8 && es_fold(i64(path[4])) == 117 && es_fold(i64(path[5])) == 110
+    && es_fold(i64(path[6])) == 99 && path[7] == 92 && is_char_boundary(path,8) {
+    return Some::<String>(string_push_str(string_from("\\\\"),subview(path,8,len(path))));
+  }
+  if is_char_boundary(path,4) { return Some::<String>(string_from(subview(path,4,len(path)))); }
+  return None::<String>;
+}
+
+// Check npm paths before join normalizes them.
+fn lo_npm_path(bin: str, absolute: bool, windows: bool) -> bool {
+  if len(bin) == 0 || absolute { return false; }
+  if windows && (bin[0] == 92 || bin[0] == 47) { return false; }
+  let mut start: i64 = 0;
+  for i in 0..(len(bin)+1) {
+    if i == len(bin) || bin[i] == 47 || bin[i] == 92 {
+      if start >= 0 && start < i && i-start == 2 && bin[start] == 46 && bin[i-1] == 46 { return false; }
+      start = i+1;
+    }
+  }
+  return true;
+}
+
+// 0 regular executable, 1 explicit Windows JS, 2 package JS.
+fn lo_launcher(candidate: str, win32: bool, mode: i64) -> i64 {
+  if !win32 || mode == 0 { return 0; }
+  let n: i64 = len(candidate);
+  if n < 3 { return 0; }
+  let mut j: i64 = candidate[n-2];
+  let mut s: i64 = candidate[n-1];
+  let mut prefix: i64 = candidate[n-3];
+  if mode == 1 { j = es_fold(j); s = es_fold(s); prefix = es_fold(prefix); }
+  if j != 106 || s != 115 { return 0; }
+  if prefix == 46 || (n >= 4 && candidate[n-4] == 46 && (prefix == 99 || prefix == 109)) {
+    return if mode == 1 { 1 } else { 2 };
+  }
+  return 0;
+}
+
+// Read package.json in one pass. Validate syntax and UTF-8 even for ignored strings.
+struct LoManifestCursor { at: i64, text: String }
+
+fn lo_manifest_byte(b: [u8], i: i64) -> i64
+  ensures -1 <= result && result <= 255
+{
+  if i < 0 || i >= len(b) { return -1; }
+  return i64(b[i]);
+}
+
+fn lo_manifest_escape(b: [u8], inout p: LoManifestCursor) -> i64 {
+  if p.at < 0 || p.at >= len(b) { return -1; }
+  let c: i64 = lo_manifest_byte(b,p.at);
+  p.at = p.at + 1;
+  if c == 34 || c == 47 || c == 92 { return c; }
+  if c == 98 { return 8; }
+  if c == 102 { return 12; }
+  if c == 110 { return 10; }
+  if c == 114 { return 13; }
+  if c == 116 { return 9; }
+  if c != 117 { return -1; }
+  let mut unit: i64 = 0;
+  for j in 0..4
+    invariant 0 <= unit && unit <= 65535
+  {
+    if p.at < 0 || p.at >= len(b) || unit > 4095 { return -1; }
+    let d: i64 = es_fold(lo_manifest_byte(b,p.at));
+    p.at = p.at + 1;
+    if d >= 48 && d <= 57 { unit = unit * 16 + (d - 48); }
+    else if d >= 97 && d <= 102 { unit = unit * 16 + (d - 87); }
+    else { return -1; }
+  }
+  return unit;
+}
+
+fn lo_manifest_scalar(b: [u8], inout p: LoManifestCursor, c: i64) -> i64 {
+  if c == 92 { return lo_manifest_escape(b,inout p); }
+  if c < 32 { return -1; }
+  if c < 128 { return c; }
+  if c < 194 || c > 244 { return -1; }
+  let mut n: i64 = 1;
+  let mut cp: i64 = c - 192;
+  if c >= 240 { n = 3; cp = c - 240; }
+  else if c >= 224 { n = 2; cp = c - 224; }
+  for j in 0..n {
+    if p.at < 0 || p.at >= len(b) || cp < 0 || cp > 17407 { return -1; }
+    let d: i64 = lo_manifest_byte(b,p.at);
+    if d < 128 || d > 191 { return -1; }
+    p.at = p.at + 1;
+    cp = cp * 64 + (d - 128);
+  }
+  if (n == 2 && cp < 2048) || (n == 3 && cp < 65536) || (cp >= 55296 && cp <= 57343) { return -1; }
+  return cp;
+}
+
+fn lo_manifest_char(inout p: LoManifestCursor, cp: i64) -> () ! alloc {
+  if cp >= 0 && cp <= 1114111 && (cp < 55296 || cp > 57343) && len(p.text) <= 1099511627772 {
+    p.text = string_push_char(move p.text,cp);
+  }
+}
+
+// Distinguish lone surrogates only in keys. Double literal U+FFFD to avoid collisions.
+fn lo_manifest_unpaired(inout p: LoManifestCursor, unit: i64, key: bool) -> () ! alloc {
+  lo_manifest_char(inout p,65533);
+  if key && unit >= 55296 && unit <= 57343 { lo_manifest_char(inout p,unit - 55296); }
+}
+
+fn lo_manifest_string(b: [u8], inout p: LoManifestCursor, keep: bool, key: bool) -> bool ! alloc {
+  let mut high: i64 = 0;
+  for step in 0..len(b) {
+    if p.at < 0 || p.at >= len(b) { return false; }
+    let c: i64 = lo_manifest_byte(b,p.at);
+    p.at = p.at + 1;
+    if c == 34 {
+      if keep && high != 0 { lo_manifest_unpaired(inout p,high,key); }
+      return true;
+    }
+    let cp: i64 = lo_manifest_scalar(b,inout p,c);
+    if cp < 0 || cp > 1114111 { return false; }
+    if !keep { continue; }
+    if high >= 55296 && high <= 56319 {
+      if cp >= 56320 && cp <= 57343 {
+        lo_manifest_char(inout p,65536 + (high - 55296) * 1024 + (cp - 56320));
+        high = 0;
+        continue;
+      }
+      lo_manifest_unpaired(inout p,high,key);
+      high = 0;
+    }
+    if cp >= 55296 && cp <= 56319 { high = cp; }
+    else if cp >= 56320 && cp <= 57343 { lo_manifest_unpaired(inout p,cp,key); }
+    else {
+      if key && cp == 65533 { lo_manifest_char(inout p,65533); }
+      lo_manifest_char(inout p,cp);
+    }
+  }
+  return false;
+}
+
+fn lo_manifest_digits(b: [u8], inout p: LoManifestCursor) -> bool {
+  let start: i64 = p.at;
+  for j in 0..len(b) {
+    if p.at < 0 || p.at >= len(b) { break; }
+    let c: i64 = lo_manifest_byte(b,p.at);
+    if c < 48 || c > 57 { break; }
+    p.at = p.at + 1;
+  }
+  return p.at > start;
+}
+
+fn lo_manifest_literal(b: [u8], inout p: LoManifestCursor, word: str) -> bool {
+  for i in 0..len(word) {
+    if p.at < 0 || p.at >= len(b) || lo_manifest_byte(b,p.at) != i64(word[i]) { return false; }
+    p.at = p.at + 1;
+  }
+  return true;
+}
+
+fn lo_manifest_atom(b: [u8], inout p: LoManifestCursor, c: i64) -> bool {
+  if c == 116 { return lo_manifest_literal(b,inout p,"rue"); }
+  if c == 102 { return lo_manifest_literal(b,inout p,"alse"); }
+  if c == 110 { return lo_manifest_literal(b,inout p,"ull"); }
+  let mut first: i64 = c;
+  if c == 45 {
+    if p.at < 0 || p.at >= len(b) { return false; }
+    first = lo_manifest_byte(b,p.at);
+    p.at = p.at + 1;
+  }
+  if first < 48 || first > 57 { return false; }
+  if first != 48 { let rest: bool = lo_manifest_digits(b,inout p); }
+  if p.at >= 0 && p.at < len(b) && lo_manifest_byte(b,p.at) == 46 {
+    p.at = p.at + 1;
+    if !lo_manifest_digits(b,inout p) { return false; }
+  }
+  if p.at >= 0 && p.at < len(b) && es_fold(lo_manifest_byte(b,p.at)) == 101 {
+    p.at = p.at + 1;
+    let sign: i64 = lo_manifest_byte(b,p.at);
+    if p.at >= 0 && p.at < len(b) && (sign == 43 || sign == 45) { p.at = p.at + 1; }
+    return lo_manifest_digits(b,inout p);
+  }
+  return true;
+}
+
+struct LoBinEntry { name: String, value: String, quoted: bool }
+
+// ECMAScript treats the array index boundary 2^32-1 as an ordinary property name.
+fn lo_bin_order(name: str) -> i64 {
+  if name == "grok" { return -1; }
+  if len(name) == 0 || len(name) > 10 || (len(name) > 1 && name[0] == 48) { return 4294967295; }
+  let mut value: i64 = 0;
+  for i in 0..len(name)
+    invariant 0 <= value && value < 4294967295
+  {
+    let digit: i64 = name[i];
+    if digit < 48 || digit > 57 { return 4294967295; }
+    value = 10 * value + digit - 48;
+    if value >= 4294967295 { return 4294967295; }
+  }
+  return value;
+}
+
+// Duplicate names retain their first position and last value.
+fn lo_choose_bin(entries: Vec<LoBinEntry>) -> String ! alloc {
+  let mut last: HashMap<ref str,i64> = map_new::<ref str,i64>();
+  for i in 0..len(entries)
+    invariant len(last) <= i
+  {
+    let row: ref LoBinEntry = vec_get::<LoBinEntry>(entries,i);
+    let key: ref str = row.name;
+    last = map_insert::<ref str,i64>(move last,key,i);
+  }
+  let mut best: i64 = 4294967296;
+  let mut selected: i64 = -1;
+  for i in 0..len(entries) {
+    let row: ref LoBinEntry = vec_get::<LoBinEntry>(entries,i);
+    let key: ref str = row.name;
+    let Some(id) = map_get::<ref str,i64>(last,key) else { return string_new(); };
+    if id < 0 || id >= len(entries) { return string_new(); }
+    let item: ref LoBinEntry = vec_get::<LoBinEntry>(entries,id);
+    if !item.quoted { continue; }
+    let order: i64 = lo_bin_order(key);
+    if order < best { best = order; selected = id; }
+  }
+  if selected < 0 || selected >= len(entries) { return string_new(); }
+  return string_from(vec_get::<LoBinEntry>(entries,selected).value);
+}
+
+const LO_ROOT: i64 = 0;
+const LO_OBJECT_START: i64 = 1;
+const LO_KEY: i64 = 2;
+const LO_COLON: i64 = 3;
+const LO_VALUE: i64 = 4;
+const LO_OBJECT_END: i64 = 5;
+const LO_ARRAY_START: i64 = 6;
+const LO_ELEMENT: i64 = 7;
+const LO_ARRAY_END: i64 = 8;
+const LO_DONE: i64 = 9;
+
+// Stack only the state to resume after closing the current container.
+fn lo_manifest_bin(b: [u8], engine: str) -> String ! alloc {
+  let mut p: LoManifestCursor = LoManifestCursor { at: 0, text: string_new() };
+  let mut stack: Vec<i64> = vec_new::<i64>();
+  let mut state: i64 = LO_ROOT;
+  let mut bin: bool = false;
+  let mut key: String = string_new();
+  let mut result_text: String = string_new();
+  let mut entries: Vec<LoBinEntry> = vec_new::<LoBinEntry>();
+  let mut array_pick: bool = false;
+  for step in 0..len(b) {
+    if p.at < 0 || p.at >= len(b) { break; }
+    let c: i64 = lo_manifest_byte(b,p.at);
+    p.at = p.at + 1;
+    if c == 32 || c == 9 || c == 10 || c == 13 { continue; }
+    let depth: i64 = len(stack);
+    if state == LO_DONE || (state == LO_ROOT && c != 123) { return string_new(); }
+    if (c == 125 && (state == LO_OBJECT_START || state == LO_OBJECT_END))
+      || (c == 93 && (state == LO_ARRAY_START || state == LO_ARRAY_END)) {
+      let Some(parent) = vec_pop::<i64>(inout stack) else { return string_new(); };
+      state = parent;
+      continue;
+    }
+    if state == LO_OBJECT_END || state == LO_ARRAY_END {
+      if c != 44 { return string_new(); }
+      state = if state == LO_OBJECT_END { LO_KEY } else { LO_ELEMENT };
+      continue;
+    }
+    if state == LO_COLON {
+      if c != 58 { return string_new(); }
+      state = LO_VALUE;
+      continue;
+    }
+    let field: bool = state == LO_OBJECT_START || state == LO_KEY;
+    let top: bool = depth == 1;
+    let member: bool = depth == 2 && bin;
+    if field && c != 34 { return string_new(); }
+    if c == 34 {
+      let read: bool = lo_manifest_string(b,inout p,(top && (field || bin)) || member,field);
+      if !read { return string_new(); }
+    }
+    if field {
+      if top { bin = string_eq(p.text,"bin"); }
+      if member { key = replace(inout p.text,string_new()); }
+      else { p.text = string_new(); }
+      state = LO_COLON;
+      continue;
+    }
+    let array: bool = state == LO_ARRAY_START || state == LO_ELEMENT;
+    if top && bin {
+      entries = vec_new::<LoBinEntry>();
+      array_pick = false;
+      result_text = replace(inout p.text,string_new());
+    } else if member && engine != "grok" {
+      // ACP accepts only a string or the exact command property.
+      if !array && string_eq(key,engine) { result_text = replace(inout p.text,string_new()); }
+    } else if member && !array {
+      let value: String = replace(inout p.text,string_new());
+      let name: String = replace(inout key,string_new());
+      if len(entries) >= 1099511627776 { return string_new(); }
+      entries = vec_push::<LoBinEntry>(move entries,LoBinEntry { name: move name, value: move value, quoted: c == 34 });
+    } else if member && array && c == 34 && !array_pick {
+      // Grok picks the first string even in arrays.
+      result_text = replace(inout p.text,string_new());
+      array_pick = true;
+    }
+    p.text = string_new();
+    if state == LO_ROOT { state = LO_DONE; }
+    else if array { state = LO_ARRAY_END; }
+    else { state = LO_OBJECT_END; }
+    if c == 123 || c == 91 {
+      if len(stack) >= 1099511627776 { return string_new(); }
+      stack = vec_push::<i64>(move stack,state);
+      state = if c == 123 { LO_OBJECT_START } else { LO_ARRAY_START };
+    } else if c != 34 {
+      let atom: bool = lo_manifest_atom(b,inout p,c);
+      if !atom { return string_new(); }
+    }
+  }
+  if state != LO_DONE || p.at != len(b) { return string_new(); }
+  if len(entries) > 0 { return lo_choose_bin(entries); }
+  return move result_text;
+}
+
+fn lo_absolute(path: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  return lo_resolve(is_windows(),"",path,inout err);
+}
+
+fn lo_root(path: str) -> i64 {
+  if !is_windows() { return 1; }
+  if es_octet(path,1) == 58 { return 3; }
+  if path.starts_with("\\\\") {
+    let server: i64 = so_find(path,2,"\\",false);
+    if server < 0 || server >= len(path) { return len(path); }
+    let share: i64 = so_find(path,server+1,"\\",false);
+    if share < 0 || share >= len(path) { return len(path); }
+    return share+1;
+  }
+  return 1;
+}
+
+fn lo_target(parent: str, raw: str, rest: str) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let mut target: String = string_from(raw);
+  if win {
+    if let Some(clean) = lo_link_path(raw) { target = move clean; }
+  }
+  let path: String = lo_resolve(win,parent,target,inout err);
+  if err != 0 { return string_new(); }
+  if len(path) == lo_root(path) && len(rest) > 0 { return so_cat(path,es_span(rest,1,len(rest))); }
+  return so_cat(path,rest);
+}
+
+// Reuse the checked prefix even for targets starting with "..".
+fn lo_resume(parent: str, path: str, win: bool) -> i64 {
+  let mut start: i64 = lo_root(path);
+  let sep: i64 = if win { 92 } else { 47 };
+  for i in 0..len(path) {
+    if i > len(parent) { break; }
+    let c: i64 = path[i];
+    if i < len(parent) && i64(parent[i]) != c { break; }
+    if c == sep && i >= start { start = i+1; }
+  }
+  return start;
+}
+
+// Inspect each component once. Resume at the resolved parent after a relative link.
+fn lo_walk(candidate: str, leaf: i64) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  let mut path: String = if !win && lo_plain(candidate) { string_from(candidate) } else { lo_absolute(candidate) };
+  let mut start: i64 = lo_root(path);
+  let mut cached: bool = leaf > 0 && (win || so_absolute(false,candidate));
+  for depth in 0..33 {
+    if start < 0 || start >= len(path) { break; }
+    let mut next: String = string_new();
+    for i in start..len(path)+1 {
+      if i < len(path) && es_octet(path,i) != (if win { 92 } else { 47 }) { continue; }
+      let part: ref str = es_span(path,0,i);
+      let kind: i64 = if cached && i == len(path) && string_eq(part,candidate) { leaf } else { so_kind(part) };
+      if kind == 0 { return string_new(); }
+      if kind == 3 {
+        if depth == 32 { return string_new(); }
+        let raw: String = lo_link(part);
+        if len(raw) == 0 {
+          // An app execution alias is not a link here: the alias itself is the program to start.
+          if win && i == len(path) && lo_file(part) { return string_from(part); }
+          return string_new();
+        }
+        let parent: String = dirname(win,part);
+        next = lo_target(parent,raw,es_span(path,i,len(path)));
+        start = if so_absolute(win,raw) { lo_root(next) } else { lo_resume(parent,next,win) };
+        break;
+      }
+      if i == len(path) && kind == 1 { return string_from(part); }
+    }
+    if len(next) == 0 { break; }
+    cached = false;
+    path = move next;
+  }
+  return string_new();
+}
+
+struct LoFile { result: i64, real: String, script: bool }
+
+fn lo_original(path: str) -> LoFile ! alloc {
+  return LoFile { result: LO_FOUND, real: string_from(path), script: false };
+}
+
+fn lo_classify(path: str, win: bool, js: i64, grok: bool) -> LoFile ! fs, alloc {
+  if path.ends_with("/") || (is_windows() && path.ends_with("\\")) {
+    return LoFile { result: LO_MISSING, real: string_new(), script: false };
+  }
+  if js == 2 && lo_file(path) { return lo_original(path); }
+  let mut err: i64 = 0;
+  let mut leaf: i64 = 0;
+  if let Some(info) = lstat(path,inout err) { leaf = info.kind; }
+  if err == 1 || (err != 0 && !is_windows() && last_os_error() == 20) {
+    return LoFile { result: LO_MISSING, real: string_new(), script: false };
+  }
+  let mut real: String = lo_walk(path,leaf);
+  if js == 1 && len(real) == 0 && lo_file(path) { return lo_original(path); }
+  let op: i64 = if js == 1 { 0 } else if win { 1 } else if grok { 2 } else { 3 };
+  let code: i64 = lo_reject(len(real) > 0,leaf == 3,win,op,str_bytes(es_span(real,0,len(real))));
+  if code >= 0 { return LoFile { result: code, real: string_new(), script: false }; }
+  let mut allowed: bool = true;
+  let mut header: [u8] = alloc(0,0);
+  if op == 1 || op == 2 {
+    header = alloc(2,0);
+    let n: i64 = lo_head(real,inout header);
+    // On Windows only existence matters, and a file that opened exists.
+    if op == 1 && n < 0 { allowed = lo_access(real,0,inout err); }
+    if n != 2 { header = alloc(0,0); }
+  }
+  if op > 1 { allowed = lo_access(real,1,inout err); }
+  let verdict: LoVerdict = lo_finish(win,grok,allowed,header);
+  if !verdict.keep_real { real = string_new(); }
+  return LoFile { result: verdict.code, real: move real, script: verdict.script };
+}
+
+
+struct LoVersion { date: i64, name: String }
+
+fn lo_cursor_date(s: str) -> i64 {
+  let mut field: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut value: i64 = 0;
+  let mut date: i64 = 0;
+  let mut tail: i64 = -1;
+  for i in 0..len(s)
+    invariant 0 <= digits && digits <= 4
+    invariant 0 <= value && value <= 9999
+    invariant 0 <= date && date <= 99999999
+  {
+    let c: i64 = s[i];
+    if field == 3 { tail = i; break; }
+    if c >= 48 && c <= 57 {
+      if digits >= 4 || value > 999 { return -1; }
+      digits = digits+1;
+      value = value*10+(c-48);
+    } else {
+      if field < 0 || field > 2 || date > 999999 { return -1; }
+      if field == 0 && digits != 4 { return -1; }
+      if field > 0 && (digits < 1 || digits > 2 || value > 99) { return -1; }
+      if (field < 2 && c != 46) || (field == 2 && c != 45) { return -1; }
+      date = if field == 0 { value } else { date*100+value };
+      field = field+1;
+      digits = 0;
+      value = 0;
+    }
+  }
+  if tail < 0 || tail >= len(s) { return -1; }
+  let timed: bool = tail+9 < len(s) && s[tail+2] == 45;
+  for i in tail..len(s) {
+    let c: i64 = s[i];
+    let k: i64 = i-tail;
+    if timed && k < 9 {
+      if k == 2 || k == 5 || k == 8 {
+        if c != 45 { return -1; }
+      } else if c < 48 || c > 57 { return -1; }
+    } else if (c < 48 || c > 57) && (c < 97 || c > 102) { return -1; }
+  }
+  return date;
+}
+
+fn lo_cursor_compare(a: LoVersion, b: LoVersion) -> i64 {
+  if a.date != b.date { return if a.date > b.date { -1 } else { 1 }; }
+  let x: ref str = a.name;
+  let y: ref str = b.name;
+  for i in 0..len(x) {
+    if i >= len(y) { return -1; }
+    if x[i] != y[i] { return if x[i] > y[i] { -1 } else { 1 }; }
+  }
+  return if len(x) == len(y) { 0 } else { 1 };
+}
+
+
+fn lo_cursor_launch(dir: str) -> String ! fs, alloc {
+  let node: String = join(true,dir,"node.exe");
+  if lo_file(node) {
+    let path: String = join(true,dir,"index.js");
+    if lo_file(path) { return move path; }
+  }
+  return string_new();
+}
+
+fn lo_cursor(dir: str) -> String ! fs, alloc {
+  let cmd: String = join(true,dir,"cursor-agent.cmd");
+  if !lo_file(cmd) { return string_new(); }
+  let local: String = lo_cursor_launch(dir);
+  if len(local) > 0 { return move local; }
+  let versions: String = join(true,dir,"versions");
+  let mut err: i64 = 0;
+  let entries: Vec<Entry> = readdir(versions,inout err);
+  let mut items: Vec<LoVersion> = vec_new::<LoVersion>();
+  for i in 0..len(entries) invariant len(items) <= i {
+    let row: ref Entry = vec_get::<Entry>(entries,i);
+    if row.kind != 2 { continue; }
+    let date: i64 = lo_cursor_date(row.name);
+    if date >= 0 {
+      items = vec_push::<LoVersion>(move items,LoVersion { date: date, name: string_from(row.name) });
+    }
+  }
+  vec_sort_by::<LoVersion>(inout items,lo_cursor_compare);
+  for i in 0..len(items) {
+    let item: ref LoVersion = vec_get::<LoVersion>(items,i);
+    let folder: String = join(true,versions,item.name);
+    let launcher: String = lo_cursor_launch(folder);
+    if len(launcher) > 0 { return move launcher; }
+  }
+  return string_new();
+}
+
+fn locate_codex_paths(win: bool, root: str, arch: str, platform: str) -> Vec<String> ! alloc {
+  let linux: bool = !win && platform == "linux";
+  let arm: bool = arch == "arm64";
+  let pkg: String = so_cat(if win { "codex-win32-" } else if linux { "codex-linux-" } else { "codex-darwin-" },
+    if arm { "arm64" } else { "x64" });
+  let sibling: String = dirname(win,root);
+  let peer: String = join(win,sibling,pkg);
+  let scope: String = join(win,root,"node_modules/@openai");
+  let nested: String = join(win,scope,pkg);
+  let mut paths: Vec<String> = vec_new::<String>();
+  for i in 0..2 {
+    if i > 0 && !linux { break; }
+    let os: str = if win { "-pc-windows-msvc" } else if !linux { "-apple-darwin" }
+      else if i == 0 { "-unknown-linux-musl" } else { "-unknown-linux-gnu" };
+    let triple: String = so_cat(if arm { "aarch64" } else { "x86_64" },os);
+    let tail: String = so_wrap("vendor/",triple,if win { "/bin/codex.exe" } else { "/bin/codex" });
+    let a: String = join(win,nested,tail);
+    let b: String = join(win,peer,tail);
+    let c: String = join(win,root,tail);
+    so_add(inout paths,a);
+    so_add(inout paths,b);
+    so_add(inout paths,c);
+  }
+  return move paths;
+}
+
+fn lo_acp(engine: str) -> bool {
+  return engine != "claude" && engine != "grok" && engine != "codex" && engine != "agy";
+}
+
+fn lo_bin(manifest: str, engine: str) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let bytes: [u8] = lo_bytes(manifest,inout err);
+  if err != 0 { return string_new(); }
+  let text: String = es_text(bytes);
+  return lo_manifest_bin(str_bytes(es_span(text,0,len(text))),engine);
+}
+
+// Lines go straight into the reply text: NUL, verdict digit, path.
+fn lo_trace(inout out: LoFound, path: str, code: i64) -> () ! alloc {
+  if out.result < 0 { out.result = code; }
+  if out.count < 0 || out.count >= 41 { return; }
+  out.count = out.count+1;
+  let mut lines: String = es_add(replace(inout out.lines,string_new()),"\0");
+  let digit: str = lo_code(code);
+  lines = es_add(move lines,digit);
+  out.lines = es_add(move lines,path);
+}
+
+// Verdicts and counts here never pass five.
+fn lo_code(code: i64) -> str {
+  if code == LO_MISSING { return "0"; }
+  if code == LO_NOT_EXE { return "1"; }
+  if code == LO_BROKEN { return "2"; }
+  if code == LO_SHIM { return "3"; }
+  if code == LO_NO_EXEC { return "4"; }
+  return "5";
+}
+
+fn lo_record(inout out: LoFound, path: str, take file: LoFile) -> bool ! alloc {
+  lo_trace(inout out,path,file.result);
+  if file.result != LO_FOUND || len(file.real) == 0 { return false; }
+  let mut picked: LoFile = move file;
+  let real: String = replace(inout picked.real,string_new());
+  out.binary = move real;
+  out.candidate = string_from(path);
+  out.result = LO_FOUND;
+  return true;
+}
+
+fn lo_launch(inout out: LoFound, path: str, acp: bool) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let js: i64 = lo_launcher(path,win,if acp { 2 } else { 0 });
+  let file: LoFile = lo_classify(path,win,js,false);
+  return lo_record(inout out,path,move file);
+}
+
+fn lo_package(q: LoAsk, root: str, manifest: str, inout out: LoFound) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  if q.engine == "claude" {
+    let file: String = join(win,root,"bin/claude.exe");
+    return lo_launch(inout out,file,false);
+  }
+  if q.engine == "codex" {
+    let paths: Vec<String> = locate_codex_paths(win,root,q.arch,q.platform);
+    for i in 0..len(paths) {
+      if lo_launch(inout out,vec_get::<String>(paths,i),false) { return true; }
+    }
+    return false;
+  }
+  let bin: String = lo_bin(manifest,q.engine);
+  if !lo_npm_path(bin,so_absolute(win,bin),win) { return false; }
+  let candidate: String = join(win,root,bin);
+  return lo_launch(inout out,candidate,true);
+}
+
+// Windows tries the read first. Only a non-missing read failure needs a stat.
+fn lo_wrapper(root: str, manifest: str) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  if !win && !lo_file(manifest) { return 0; }
+  let mut err: i64 = 0;
+  let bytes: [u8] = lo_bytes(manifest,inout err);
+  if err != 0 {
+    if win && (err == 2 || err == 3 || !lo_file(manifest)) { return 0; }
+    return 1;
+  }
+  let bin: String = lo_manifest_bin(bytes,"grok");
+  if len(bin) == 0 || bin.contains("..") || so_absolute(win,bin) { return 1; }
+  let launcher: String = join(win,root,bin);
+  return if lo_file(launcher) { 2 } else { 1 };
+}
+
+struct LoRoots { direct: String, library: String }
+
+fn lo_roots(engine: str) -> LoRoots ! alloc {
+  let name: str = so_package(engine);
+  let direct: String = so_wrap("node_modules/",name,"/package.json");
+  let library: String = so_cat("lib/",direct);
+  return LoRoots { direct: move direct, library: move library };
+}
+
+fn lo_manifest(folder: str, tail: str) -> String ! alloc {
+  if !is_windows() && lo_plain(folder) {
+    if folder == "/" { return so_cat("/",tail); }
+    return lo_append(folder,"/",tail);
+  }
+  return join(is_windows(),folder,tail);
+}
+
+// Only the first existing manifest is authoritative, even when invalid.
+fn lo_npm(q: LoAsk, folder: str, roots: LoRoots, shim: bool, inout out: LoFound) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let grok: bool = q.engine == "grok";
+  let mut parent: String = string_new();
+  for i in 0..3 {
+    if i == 1 { parent = dirname(win,folder); }
+    let base: ref str = if i == 0 { folder } else { es_span(parent,0,len(parent)) };
+    let manifest: String = if i == 1 { lo_manifest(base,roots.library) } else { lo_manifest(base,roots.direct) };
+    if !grok && !lo_file(manifest) { continue; }
+    let root: ref str = es_span(manifest,0,len(manifest)-13);
+    if grok {
+      let state: i64 = lo_wrapper(root,manifest);
+      if state == 0 { continue; }
+      if state == 2 { out.wrapper = 2; return true; }
+      break;
+    }
+    if lo_package(q,root,manifest,inout out) {
+      out.npm_root = string_from(root);
+      return true;
+    }
+    if shim { lo_trace(inout out,root,LO_SHIM); }
+    break;
+  }
+  if grok && out.wrapper == 0 { out.wrapper = 1; }
+  return false;
+}
+
+fn lo_append(a: str, sep: str, b: str) -> String ! alloc {
+  if len(a)+len(sep)+len(b) > ES_MAX { return string_new(); }
+  let mut path: String = string_with_capacity(len(a)+len(sep)+len(b));
+  path = string_push_str(move path,a);
+  path = string_push_str(move path,sep);
+  return string_push_str(move path,b);
+}
+
+fn lo_extension(path: str) -> bool ! alloc {
+  let name: String = basename(true,path);
+  return name != ".." && so_find(name,1,".",false) >= 1;
+}
+
+fn lo_try(q: LoAsk, roots: LoRoots, folder: str, path: str, stored: bool, inout out: LoFound) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let js: i64 = lo_launcher(path,win,if stored && lo_acp(q.engine) { 1 } else { 0 });
+  let grok: bool = !stored && q.engine == "grok";
+  let file: LoFile = lo_classify(path,win,js,grok);
+  let code: i64 = file.result;
+  if grok && file.script {
+    if lo_npm(q,folder,roots,false,inout out) {
+      lo_trace(inout out,path,LO_SHIM);
+      return false;
+    }
+  }
+  if lo_record(inout out,path,move file) { return true; }
+  if stored && (!win || (code != LO_SHIM && (code != LO_NOT_EXE || lo_extension(path)))) { return false; }
+  if win && q.engine == "cursor" {
+    let launcher: String = lo_cursor(folder);
+    if len(launcher) == 0 { return false; }
+    return lo_launch(inout out,launcher,true);
+  }
+  let package: str = so_package(q.engine);
+  if len(package) == 0 || q.engine == "grok" { return false; }
+  return lo_npm(q,folder,roots,!stored && code != LO_SHIM,inout out);
+}
+
+fn lo_windows_shims(q: LoAsk, roots: LoRoots, folders: Vec<String>, inout out: LoFound) -> () ! fs, alloc {
+  for i in 0..len(folders) {
+    let folder: ref str = vec_get::<String>(folders,i);
+    for slot in 0..3 {
+      let name: str = if slot == 0 { "grok.cmd" } else if slot == 1 { "grok.bat" } else { "grok.ps1" };
+      let path: String = join(true,folder,name);
+      if lo_file(path) {
+        if lo_npm(q,folder,roots,false,inout out) { return; }
+        break;
+      }
+    }
+  }
+}
+
+fn lo_under(base: str, tail: str) -> String ! alloc {
+  if !is_windows() && lo_plain(base) && base != "/" { return lo_append(base,"/",tail); }
+  return join(is_windows(),base,tail);
+}
+
+fn lo_command(engine: str) -> String ! alloc {
+  let name: ref str = if engine == "cursor" { "cursor-agent" } else if engine == "kiro" { "kiro-cli" } else { engine };
+  if is_windows() && engine != "codex" { return so_cat(name,".exe"); }
+  return string_from(name);
+}
+
+fn lo_official(q: LoAsk) -> Vec<String> ! alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  let win: bool = is_windows();
+  if q.engine == "grok" {
+    let grok: String = lo_under(q.home,".grok/bin");
+    so_add(inout dirs,grok);
+  } else if win && q.engine == "agy" {
+    let local: String = if len(q.host_local) > 0 { string_from(q.host_local) } else { join(true,q.home,"AppData/Local") };
+    let agy: String = join(true,local,"agy/bin");
+    so_add(inout dirs,agy);
+  } else if !lo_acp(q.engine) || q.engine == "kiro" || q.engine == "cursor" {
+    let local: String = lo_under(q.home,".local/bin");
+    so_add(inout dirs,local);
+    if q.engine == "claude" {
+      let claude: String = lo_under(q.home,".claude/local");
+      so_add(inout dirs,claude);
+    }
+    if win && q.engine == "cursor" && so_absolute(true,q.host_local) {
+      let cursor: String = join(true,q.host_local,"cursor-agent");
+      so_add(inout dirs,cursor);
+    }
+  }
+  return move dirs;
+}
+
+struct LoScan { seen: HashMap<String,i64>, deferred: Vec<String>, command: String, roots: LoRoots }
+
+fn lo_extras(q: LoAsk, scan: LoScan) -> Vec<String> ! alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  if is_windows() {
+    let app: ref str = so_trimmed(q.app);
+    let local: ref str = so_trimmed(q.local);
+    if so_absolute(true,app) {
+      let npm: String = join(true,app,"npm");
+      so_add(inout dirs,npm);
+    }
+    if so_absolute(true,local) {
+      let links: String = join(true,local,"Microsoft/WinGet/Links");
+      so_add(inout dirs,links);
+    }
+  } else {
+    if q.platform == "darwin" && !map_contains::<String,i64>(scan.seen,q.brew_bin) {
+      so_add(inout dirs,q.brew_bin);
+    }
+    if (q.platform == "darwin" || q.platform == "linux") && !map_contains::<String,i64>(scan.seen,q.local_bin) {
+      so_add(inout dirs,q.local_bin);
+    }
+  }
+  return move dirs;
+}
+
+fn lo_plain(folder: str) -> bool {
+  if len(folder) < 1 || folder[0] != 47 { return false; }
+  if len(folder) == 1 { return true; }
+  for i in 0..len(folder) {
+    if folder[i] != 47 { continue; }
+    let next: i64 = es_octet(folder,i+1);
+    if next < 0 || next == 47 { return false; }
+    if next == 46 {
+      let c: i64 = es_octet(folder,i+2);
+      if c < 0 || c == 47 { return false; }
+      if c == 46 && (i+3 == len(folder) || es_octet(folder,i+3) == 47) { return false; }
+    }
+  }
+  return true;
+}
+
+// Rebuild keys only on shell continuation. Do not revisit files.
+fn lo_visit(q: LoAsk, folder: str, shell: bool, inout scan: LoScan, inout out: LoFound) -> bool ! fs, alloc {
+  let win: bool = is_windows();
+  let plain: bool = !win && lo_plain(folder);
+  if plain && map_contains::<String,i64>(scan.seen,folder) { return false; }
+  let mut key: String = if plain { string_from(folder) } else { lo_absolute(folder) };
+  if win {
+    let lower: String = key.to_lowercase();
+    key = move lower;
+  }
+  if (!plain && map_contains::<String,i64>(scan.seen,key)) || len(scan.seen) >= ES_MAX { return false; }
+  let mut path: String = string_new();
+  if shell || q.shell != 1 {
+    if !win && so_absolute(false,folder) {
+      path = if key == "/" { so_cat(key,scan.command) } else { lo_append(key,"/",scan.command) };
+    } else { path = join(win,folder,scan.command); }
+  }
+  scan.seen = map_insert::<String,i64>(move scan.seen,move key,1);
+  if !shell && q.shell == 1 { return false; }
+  if win && q.engine == "grok" { so_add(inout scan.deferred,folder); }
+  return lo_try(q,scan.roots,folder,path,false,inout out);
+}
+
+fn lo_direct(q: LoAsk, raw: str, name: str, inout out: LoFound) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let mode: i64 = if lo_acp(q.engine) { 1 } else { 0 };
+  out.source = string_from("env");
+  out.candidate = string_from(name);
+  if so_absolute(win,name) || name.contains("/") || name.contains("\\") {
+    let path: String = lo_absolute(name);
+    let js: i64 = lo_launcher(path,win,mode);
+    let file: LoFile = lo_classify(path,win,js,false);
+    let picked: bool = lo_record(inout out,path,move file);
+    return;
+  }
+  let sep: char = if win { ';' } else { ':' };
+  for folder in raw.split(sep) {
+    if len(folder) == 0 { continue; }
+    let path: String = if !win && lo_plain(folder) && folder != "/" && name != "." && name != ".." {
+      lo_append(folder,"/",name)
+    } else { join(win,folder,name) };
+    let js: i64 = lo_launcher(path,win,mode);
+    let file: LoFile = lo_classify(path,win,js,false);
+    if lo_record(inout out,path,move file) { return; }
+  }
+}
+
+fn lo_automatic(q: LoAsk, raw: str, inout out: LoFound) -> () ! fs, alloc {
+  let mut scan: LoScan = LoScan { seen: map_new::<String,i64>(), deferred: vec_new::<String>(), command: lo_command(q.engine), roots: lo_roots(q.engine) };
+  let official: Vec<String> = lo_official(q);
+  out.official = len(official);
+  for i in 0..len(official) {
+    if lo_visit(q,vec_get::<String>(official,i),false,inout scan,inout out) { break; }
+  }
+  let sep: char = if is_windows() { ';' } else { ':' };
+  for folder in raw.split(sep) {
+    if len(folder) == 0 { continue; }
+    if out.path_count < ES_MAX { out.path_count = out.path_count+1; }
+    if len(out.binary) == 0 {
+      let picked: bool = lo_visit(q,folder,false,inout scan,inout out);
+    }
+  }
+  if len(out.binary) != 0 { return; }
+  let extras: Vec<String> = lo_extras(q,scan);
+  out.extra = len(extras);
+  for i in 0..len(extras) {
+    if lo_visit(q,vec_get::<String>(extras,i),false,inout scan,inout out) { return; }
+  }
+  if q.shell > 0 {
+    out.shell = true;
+    for i in 0..len(q.folders) {
+      if lo_visit(q,vec_get::<String>(q.folders,i),true,inout scan,inout out) { return; }
+    }
+  }
+  if len(scan.deferred) > 0 { lo_windows_shims(q,scan.roots,scan.deferred,inout out); }
+}
+
+pub fn locate_shell_folders(raw: str) -> Vec<String> ! alloc {
+  let mut dirs: Vec<String> = vec_new::<String>();
+  for entry in raw.split(":") {
+    let folder: ref str = so_trimmed(entry);
+    if len(folder) > 0 { so_add(inout dirs,folder); }
+  }
+  return move dirs;
+}
+
+fn lo_find(q: LoAsk, search: str) -> LoFound ! fs, alloc {
+  let mut out: LoFound = LoFound { binary: string_new(), candidate: string_new(), npm_root: string_new(),
+    result: -1, source: string_new(), official: 0, path_count: 0, extra: 0, wrapper: q.wrapper,
+    shell: false, lines: string_new(), count: 0 };
+  let explicit: ref str = so_trimmed(q.explicit);
+  if len(explicit) > 0 { lo_direct(q,search,explicit,inout out); }
+  else if q.chosen || len(q.stored) > 0 {
+    out.source = string_from("setting");
+    let folder: String = dirname(is_windows(),q.stored);
+    let roots: LoRoots = lo_roots(q.engine);
+    let picked: bool = lo_try(q,roots,folder,q.stored,true,inout out);
+    out.candidate = string_from(q.stored);
+  } else { lo_automatic(q,search,inout out); }
+  if out.result < 0 { out.result = LO_MISSING; }
+  return move out;
+}
+
+fn lo_digit(text: str, at: i64) -> i64 ensures 0 <= result && result <= 9 {
+  let c: i64 = es_octet(text,at);
+  return if c >= 48 && c <= 57 { c-48 } else { 0 };
+}
+
+fn lo_mark(take s: String, n: i64) -> String ! alloc {
+  let digit: str = lo_code(n);
+  return es_add(move s,digit);
+}
+
+// One text of NUL-separated fields crosses each way: this runs at every request start.
+fn lo_ask(text: str) -> LoAsk ! alloc {
+  let mut q: LoAsk = LoAsk { engine: string_new(), explicit: string_new(), stored: string_new(), chosen: false,
+    home: string_new(), local: string_new(), app: string_new(), host_local: string_new(),
+    brew_bin: string_new(), local_bin: string_new(), platform: string_new(), arch: string_new(),
+    shell: 0, folders: vec_new::<String>(), wrapper: 0 };
+  let mut at: i64 = 0;
+  for part in text.split('\0') invariant 0 <= at && at <= 12 {
+    if at == 0 {
+      q.chosen = es_octet(part,0) == 49;
+      q.shell = lo_digit(part,1);
+      q.wrapper = lo_digit(part,2);
+    }
+    else if at == 1 { q.engine = string_from(part); }
+    else if at == 2 { q.explicit = string_from(part); }
+    else if at == 3 { q.stored = string_from(part); }
+    else if at == 4 { q.home = string_from(part); }
+    else if at == 5 { q.brew_bin = string_from(part); }
+    else if at == 6 { q.local_bin = string_from(part); }
+    else if at == 7 { q.platform = string_from(part); }
+    else if at == 8 { q.arch = string_from(part); }
+    else if at == 9 { q.local = string_from(part); }
+    else if at == 10 { q.app = string_from(part); }
+    else if at == 11 { q.host_local = string_from(part); }
+    else { so_add(inout q.folders,part); }
+    if at < 12 { at = at+1; }
+  }
+  return move q;
+}
+
+// The head holds one digit each for the verdict, source, wrapper, official and extra counts and
+// shell use, then the PATH count.
+fn lo_reply(out: LoFound) -> String ! alloc {
+  let mut s: String = string_with_capacity(256);
+  s = lo_mark(move s,out.result);
+  s = lo_mark(move s,if len(out.source) == 0 { 0 } else if string_eq(out.source,"env") { 1 } else { 2 });
+  s = lo_mark(move s,out.wrapper);
+  s = lo_mark(move s,out.official);
+  s = lo_mark(move s,out.extra);
+  s = lo_mark(move s,if out.shell { 1 } else { 0 });
+  let total: String = string_push_int(string_new(),out.path_count);
+  s = so_field(move s,total);
+  s = so_field(move s,out.binary);
+  s = so_field(move s,out.candidate);
+  s = es_add(move s,out.npm_root);
+  return es_add(move s,out.lines);
+}
+
+pub fn engine_find(text: str, search: str) -> String ! fs, alloc {
+  let q: LoAsk = lo_ask(text);
+  let out: LoFound = lo_find(q,search);
+  return lo_reply(out);
+}

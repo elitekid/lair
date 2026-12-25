@@ -1,0 +1,1213 @@
+// Byte scans use ASCII delimiters and JS whitespace.
+fn so_alpha(c: i64) -> bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn so_skip_spaces(s: str, at: i64) -> i64 {
+  let mut p: i64 = at;
+  for i in 0..len(s) {
+    let width: i64 = es_space(s, p);
+    if width <= 0 || width > 3 || p < 0 || p >= len(s) { break; }
+    p = p + width;
+  }
+  return p;
+}
+
+fn so_trimmed(s: str) -> ref str from(s) {
+  let start: i64 = so_skip_spaces(s,0);
+  let mut end: i64 = len(s);
+  for i in 0..len(s) invariant 0 <= end && end <= len(s) {
+    if end <= start || end <= 0 || end > len(s) { break; }
+    if end >= 1 && es_space(s,end - 1) == 1 { end = end - 1; }
+    else if end >= 2 && es_space(s,end - 2) == 2 { end = end - 2; }
+    else if end >= 3 && es_space(s,end - 3) == 3 { end = end - 3; }
+    else { break; }
+  }
+  return es_span(s,start,end);
+}
+
+fn so_digits_end(s: str, start: i64) -> i64 {
+  if start < 0 || start >= len(s) { return start; }
+  for i in start..len(s) {
+    if !es_digit(i64(s[i])) { return i; }
+  }
+  return len(s);
+}
+
+trusted rust fn so_absolute(win: bool, path: str) -> bool ensures true = "::pruv_fs::is_absolute";
+
+fn so_cat(a: str, b: str) -> String ! alloc {
+  if len(a) > ES_MAX || len(b) > ES_MAX-len(a) { return string_new(); }
+  return string_push_str(string_from(a),b);
+}
+
+fn so_wrap(a: str, b: str, c: str) -> String ! alloc {
+  let ab: String = so_cat(a,b);
+  return so_cat(ab,c);
+}
+
+fn so_add(inout items: Vec<String>, text: str) -> () ! alloc {
+  if len(items) < ES_MAX { items = vec_push::<String>(move items,string_from(text)); }
+}
+
+fn so_find(s: str, start: i64, pattern: str, folded: bool) -> i64 {
+  if start < 0 || start >= len(s) { return -1; }
+  for i in start..len(s) {
+    if es_matches(s,i,pattern,folded) { return i; }
+  }
+  return -1;
+}
+
+fn so_before(s: str, delim: i64) -> ref str from(s) {
+  for i in 0..len(s) { if i64(s[i]) == delim { return es_span(s,0,i); } }
+  return subview(s,0,len(s));
+}
+
+fn so_core(s: str, start: i64) -> i64 {
+  if start < 0 || start > len(s) { return -1; }
+  let mut at: i64 = start;
+  for i in 0..3 invariant 0 <= at && at <= len(s) {
+    if at < 0 || at >= len(s) || !es_digit(es_octet(s,at)) { return -1; }
+    at = so_digits_end(s,at);
+    if i == 2 { return at; }
+    if at < 0 || at >= len(s) || es_octet(s,at) != 46 { return -1; }
+    at = at+1;
+  }
+  return -1;
+}
+
+fn so_suffix(s: str, start: i64, underscore: bool, plus: bool) -> i64 {
+  if start < 0 || start >= len(s) { return start; }
+  for i in start..len(s) {
+    let c: i64 = i64(s[i]);
+    if !so_alpha(c) && !es_digit(c) && c != 45 && c != 46 && !(underscore && c == 95) && !(plus && c == 43) { return i; }
+  }
+  return len(s);
+}
+
+// Ignore build metadata after validating the entire version.
+fn so_version(s: str) -> ref str from(s) {
+  let start: i64 = if es_octet(s,0) == 118 { 1 } else { 0 };
+  let mut end: i64 = so_core(s,start);
+  if end < 0 || end > len(s) { return subview(s,0,0); }
+  if es_octet(s,end) == 45 {
+    let pre: i64 = so_suffix(s,end+1,false,false);
+    if pre <= end+1 || pre > len(s) { return subview(s,0,0); }
+    end = pre;
+  }
+  if end < len(s) && (es_octet(s,end) != 43 || end+1 == len(s) || so_suffix(s,end+1,false,false) != len(s)) {
+    return subview(s,0,0);
+  }
+  return es_span(s,start,len(s));
+}
+
+fn so_number(s: str) -> f64 {
+  let Some(n) = str_parse_f64(s) else { return 0.0; };
+  return n;
+}
+
+fn so_part_end(s: str, at: i64) -> i64 {
+  if at < 0 || at >= len(s) { return len(s); }
+  for i in at..len(s) { if s[i] == 46 { return i; } }
+  return len(s);
+}
+
+fn so_pre_order(a: str, b: str) -> i64 {
+  if len(a) == 0 { return if len(b) == 0 { 0 } else { 1 }; }
+  if len(b) == 0 { return -1; }
+  let mut left: i64 = 0;
+  let mut right: i64 = 0;
+  for i in 0..len(a)+1
+    invariant 0 <= left && left <= len(a)+1 && 0 <= right && right <= len(b)+1
+  {
+    if left < 0 || left > len(a) { return -1; }
+    if right < 0 || right > len(b) { return 1; }
+    let x: i64 = so_part_end(a,left);
+    let y: i64 = so_part_end(b,right);
+    let u: ref str = es_span(a,left,x);
+    let v: ref str = es_span(b,right,y);
+    if !string_eq(u,v) {
+      let un: bool = len(u) > 0 && so_digits_end(u,0) == len(u);
+      let vn: bool = len(v) > 0 && so_digits_end(v,0) == len(v);
+      if un && vn { return if so_number(u) < so_number(v) { -1 } else { 1 }; }
+      if un != vn { return if un { -1 } else { 1 }; }
+      return str_cmp(u,v);
+    }
+    if x == len(a) { return if y == len(b) { 0 } else { -1 }; }
+    if y == len(b) { return 1; }
+    if x < left || x >= len(a) || y < right || y >= len(b) { break; }
+    left = x+1;
+    right = y+1;
+  }
+  return 0;
+}
+
+// 2 means incomparable.
+pub fn version_order(first: str, second: str) -> i64 {
+  let a: ref str = so_version(so_trimmed(first));
+  let b: ref str = so_version(so_trimmed(second));
+  if len(a) == 0 || len(b) == 0 { return 2; }
+  let mut left: i64 = 0;
+  let mut right: i64 = 0;
+  for i in 0..3
+    invariant 0 <= left && left <= len(a)+1 && 0 <= right && right <= len(b)+1
+  {
+    let x: i64 = so_digits_end(a,left);
+    let y: i64 = so_digits_end(b,right);
+    let u: f64 = so_number(es_span(a,left,x));
+    let v: f64 = so_number(es_span(b,right,y));
+    if u != v { return if u < v { -1 } else { 1 }; }
+    if x < 0 || x > len(a) || y < 0 || y > len(b) { return 2; }
+    left = x+1;
+    right = y+1;
+  }
+  if left <= 0 || right <= 0 { return 2; }
+  let ap: bool = es_octet(a,left-1) == 45;
+  let bp: bool = es_octet(b,right-1) == 45;
+  if ap != bp { return if ap { -1 } else { 1 }; }
+  if !ap { return 0; }
+  return so_pre_order(so_before(es_span(a,left,len(a)),43),so_before(es_span(b,right,len(b)),43));
+}
+
+fn so_real(path: str) -> String ! fs, alloc {
+  let resolved: String = fi_real(path,"",true);
+  if len(resolved) == 0 { return string_from(path); }
+  return move resolved;
+}
+
+fn so_read(path: str, inout fail: EsFail) -> String ! fs, alloc {
+  // The open does not follow a link, so only a refused path is resolved first.
+  let plain: [u8] = es_read(path,inout fail);
+  if fail.code == 0 { return string_from_utf8_lossy(plain); }
+  if string_eq(fail.name,"ENOENT") || (!is_windows() && fail.os == 2) { return string_new(); }
+  let mut err: i64 = 0;
+  let resolved: String = realpath(path,inout err);
+  if err != 0 { fail = es_failed(ES_OPEN,err,path); return string_new(); }
+  fail = es_ok();
+  let data: [u8] = es_read(resolved,inout fail);
+  return string_from_utf8_lossy(data);
+}
+
+fn so_value(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  match crate::access::string_text_owned(doc,id) {
+    crate::jstr::Text::Decoded(text) => { return string_from(text); }
+    crate::jstr::Text::InternalInvariant(code) => { return string_new(); }
+  }
+}
+
+fn so_channel(path: str) -> String ! fs, alloc {
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 {
+    if string_eq(fail.name,"ENOENT") || (!is_windows() && fail.os == 2) { return string_new(); }
+    return string_from("?");
+  }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_from("?"); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if crate::access::kind(doc,0) != 6 { return string_from("?"); }
+      let id: i64 = crate::access::field(doc,0,"autoUpdatesChannel");
+      if id == -1 { return string_new(); }
+      let value: String = so_value(doc,id);
+      if string_eq(value,"stable") || string_eq(value,"latest") { return move value; }
+      return string_from("?");
+    }
+  }
+}
+
+fn so_claude(platform: str, dir: str) -> String ! fs, alloc {
+  let managed: str = if string_eq(platform,"win32") { "C:\\Program Files\\ClaudeCode\\managed-settings.json" }
+    else if string_eq(platform,"darwin") { "/Library/Application Support/ClaudeCode/managed-settings.json" }
+    else { "/etc/claude-code/managed-settings.json" };
+  let policy: String = so_channel(managed);
+  if len(policy) != 0 { return move policy; }
+  let path: String = join(is_windows(),dir,"settings.json");
+  let user: String = so_channel(path);
+  if len(user) != 0 { return move user; }
+  return string_from("latest");
+}
+
+fn so_package(engine: str) -> str {
+  if string_eq(engine,"claude") { return "@anthropic-ai/claude-code"; }
+  if string_eq(engine,"codex") { return "@openai/codex"; }
+  if string_eq(engine,"grok") { return "@xai-official/grok"; }
+  if string_eq(engine,"opencode") { return "opencode-ai"; }
+  if string_eq(engine,"qwen") { return "@qwen-code/qwen-code"; }
+  if string_eq(engine,"gemini") { return "@google/gemini-cli"; }
+  if string_eq(engine,"copilot") { return "@github/copilot"; }
+  return "";
+}
+
+pub struct SoPlan { reader: String, key: String, url: String, channel: String, directory: String }
+
+fn so_plan(reader: str, take key: String, take url: String, channel: str) -> SoPlan ! alloc {
+  return SoPlan { reader: string_from(reader), key: move key, url: move url, channel: string_from(channel), directory: string_new() };
+}
+
+fn so_problem(reason: str) -> SoPlan ! alloc {
+  return so_plan(reason,string_new(),string_new(),"");
+}
+
+fn so_registry(engine: str, name: str) -> SoPlan ! alloc {
+  return so_plan("npm",so_wrap(engine,"|npm||",name),so_wrap("https://registry.npmjs.org/-/package/",name,"/dist-tags"),"");
+}
+
+pub fn latest_plan(engine: str, kind: str, package_name: str, cask: str, channel: str, platform: str, arch: str, home: str, config: str) -> SoPlan ! fs, alloc {
+  if string_eq(engine,"kiro") { return so_problem("kiroUnsupported"); }
+  if string_eq(engine,"opencode") || string_eq(engine,"qwen") || string_eq(engine,"gemini") || string_eq(engine,"copilot") {
+    let name: str = so_package(engine);
+    return so_registry(engine,name);
+  }
+  if string_eq(kind,"npm") && len(package_name) > 0 { return so_registry(engine,package_name); }
+  if string_eq(kind,"brew") && len(cask) > 0 {
+    return so_plan("brew",so_wrap(engine,"|brew||",cask),so_wrap("https://formulae.brew.sh/api/cask/",cask,".json"),"");
+  }
+  if string_eq(engine,"claude") && (string_eq(kind,"official") || string_eq(kind,"directory")) {
+    let dir: String = if len(so_trimmed(config)) > 0 { string_from(so_trimmed(config)) } else { join(is_windows(),home,".claude") };
+    let mut plan: SoPlan = so_problem("claudeChannelUnknown");
+    if string_eq(kind,"official") {
+      let selected: String = so_claude(platform,dir);
+      if !string_eq(selected,"?") {
+        let key: String = so_wrap("claude|official|",selected,"|");
+        plan = so_plan("claude",so_cat(key,dir),so_cat("https://downloads.claude.ai/claude-code-releases/",selected),selected);
+      }
+    }
+    plan.directory = move dir;
+    return move plan;
+  }
+  if !string_eq(kind,"official") { return so_problem("unknownHere"); }
+  if string_eq(engine,"codex") {
+    return so_plan("codex",string_from("codex|official|latest|"),string_from("https://releases.openai.com/codex/channels/latest"),"latest");
+  }
+  if string_eq(engine,"agy") {
+    let os: str = if string_eq(platform,"win32") { "windows" } else if string_eq(platform,"darwin") { "darwin" } else { "linux" };
+    let cpu: str = if string_eq(arch,"arm64") { "arm64" } else { "amd64" };
+    let target: String = so_wrap(os,"_",cpu);
+    return so_plan("agy",so_cat("agy|official|manifest|",target),so_wrap("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/",target,".json"),"");
+  }
+  if len(channel) == 0 { return so_problem("grokChannelUnknown"); }
+  return so_plan("grok",so_wrap("grok|official|",channel,"|"),so_cat("https://x.ai/cli/",channel),channel);
+}
+
+// Only the first comma-separated element can be a brew version.
+fn so_response(reader: str, text: str) -> String ! alloc {
+  if string_eq(reader,"grok") { return string_from(so_before(so_trimmed(text),10)); }
+  if string_eq(reader,"claude") {
+    let line: ref str = so_trimmed(text);
+    for i in 0..len(line) {
+      if es_space(line,i) > 0 { return string_from(es_span(line,0,i)); }
+    }
+    return string_from(line);
+  }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return string_new(); }
+    crate::json::JsonParse::Parsed(doc) => {
+      let key: str = if string_eq(reader,"npm") { "latest" } else if string_eq(reader,"codex") { "tag_name" } else { "version" };
+      let mut id: i64 = crate::access::field(doc,0,key);
+      if string_eq(reader,"brew") || string_eq(reader,"codex") {
+        for depth in 0..128 {
+          if crate::access::kind(doc,id) != 5 { break; }
+          if string_eq(reader,"codex") && crate::access::array_length(doc,id) != 1 { return string_new(); }
+          id = crate::access::array_at(doc,id,0);
+        }
+      }
+      let raw: String = so_value(doc,id);
+      if string_eq(reader,"brew") { return string_from(so_before(raw,44)); }
+      if string_eq(reader,"codex") && es_matches(raw,0,"rust-v",false) { return string_from(es_span(raw,6,len(raw))); }
+      return move raw;
+    }
+  }
+}
+
+pub fn latest_read(reader: str, text: str) -> String ! alloc {
+  let value: String = so_response(reader,text);
+  return string_from(so_version(so_trimmed(value)));
+}
+
+fn so_usable(path: str) -> bool {
+  return len(path) > 0 && i64(path.encode_utf16().count()) <= 4096 && so_absolute(is_windows(),path);
+}
+
+fn so_schema(doc: crate::json::JsonDocument, id: i64) -> bool {
+  let n: crate::access::Number = crate::access::number(doc,id);
+  if n.status != 0 || n.start < 0 || n.end < n.start || n.end > len(doc.source) { return false; }
+  let bytes: ref [u8] = subview(doc.source,n.start,n.end);
+  let Some(raw) = str_from_utf8_view(bytes) else { return false; };
+  return so_number(raw) == 1.0;
+}
+
+pub fn engine_paths_read(directory: str, platform: str, home: str, ids: Vec<String>) -> Vec<String> ! fs, alloc {
+  let mut entries: Vec<String> = vec_new::<String>();
+  let path: String = join(is_windows(),directory,"engine-paths.json");
+  let mut fail: EsFail = es_ok();
+  let text: String = so_read(path,inout fail);
+  if fail.code != 0 { return move entries; }
+  let parsed: crate::json::JsonParse = es_json(text);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return move entries; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if !so_schema(doc,crate::access::field(doc,0,"version")) { return move entries; }
+      let system: String = so_value(doc,crate::access::field(doc,0,"platform"));
+      let home_id: i64 = crate::access::field(doc,0,"home");
+      if crate::access::kind(doc,home_id) != 4 { return move entries; }
+      let folder: String = so_value(doc,home_id);
+      if !string_eq(platform,system) || !string_eq(home,folder) { return move entries; }
+      let record: i64 = crate::access::field(doc,0,"paths");
+      if crate::access::kind(doc,record) != 6 { return move entries; }
+      for i in 0..len(ids) {
+        let id: i64 = crate::access::field(doc,record,vec_get::<String>(ids,i));
+        let value: String = so_value(doc,id);
+        if so_usable(value) {
+          so_add(inout entries,vec_get::<String>(ids,i));
+          so_add(inout entries,value);
+        }
+      }
+      return move entries;
+    }
+  }
+}
+
+// chmod is best effort after close, before replacement.
+pub fn engine_paths_write(directory: str, body: str) -> EsFail ! fs, alloc {
+  let path: String = join(is_windows(),directory,"engine-paths.json");
+  let mut err: i64 = 0;
+  let suffix: String = temp_suffix(inout err);
+  if err != 0 { return es_failed(ES_OPEN,err,path); }
+  let extension: String = so_wrap(".",suffix,".tmp");
+  let temp: String = so_cat(path,extension);
+  let Some(opened) = create_new_mode(temp,384,inout err) else { return es_failed(ES_OPEN,err,temp); };
+  let mut f: WriteFile = move opened;
+  write_all(inout f,str_bytes(body),inout err);
+  let mut out: EsFail = es_ok();
+  if err != 0 { out = es_failed(ES_WRITE,err,temp); }
+  let mut closed: i64 = 0;
+  close_write(move f,inout closed);
+  if out.code == 0 && closed != 0 { out = es_failed(ES_WRITE,closed,temp); }
+  if out.code == 0 {
+    let mut ignored: i64 = 0;
+    if !is_windows() { chmod(temp,384,inout ignored); }
+    rename_replace(temp,path,inout err);
+    if err == 0 { return move out; }
+    out = es_failed(ES_RENAME,err,temp);
+    out.dest = string_from(path);
+  }
+  let mut gone: i64 = 0;
+  unlink(temp,inout gone);
+  return move out;
+}
+
+fn so_kind(path: str) -> i64 ! fs {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return 0; };
+  return info.kind;
+}
+
+fn so_mark(engine: str) -> str {
+  if string_eq(engine,"claude") { return "claude code"; }
+  if string_eq(engine,"codex") { return "codex"; }
+  if string_eq(engine,"kiro") { return "kiro"; }
+  if string_eq(engine,"grok") { return "grok"; }
+  return "";
+}
+
+fn so_word(c: i64) -> bool { return es_digit(c) || so_alpha(c) || c == 95; }
+
+fn so_probe_version(text: str) -> String ! alloc {
+  for i in 0..len(text) {
+    if !es_digit(i64(text[i])) || so_word(es_octet(text,i-1)) { continue; }
+    let end: i64 = so_core(text,i);
+    if end <= i || end > len(text) { continue; }
+    if es_octet(text,end) == 45 {
+      let stop: i64 = so_suffix(text,end+1,true,false);
+      if stop > end+1 { return string_from(es_span(text,i,stop)); }
+    }
+    return string_from(es_span(text,i,end));
+  }
+  return string_new();
+}
+
+fn so_sep(c: i64) -> bool { return c == 47 || c == 92; }
+
+fn so_at_version(s: str, at: i64, upper: bool) -> bool {
+  if at < 0 || at >= len(s) || !so_sep(es_octet(s,at)) { return false; }
+  let c: i64 = es_octet(s,at+1);
+  return es_digit(c) || ((c == 118 || (upper && c == 86)) && es_digit(es_octet(s,at+2)));
+}
+
+fn so_warning(s: str) -> bool {
+  for i in 0..len(s) {
+    if !so_sep(i64(s[i])) { continue; }
+    if (es_matches(s,i+1,"versions",true) || es_matches(s,i+1,"releases",true)) && so_at_version(s,i+9,true) { return true; }
+    if es_matches(s,i+1,"Cellar",false) && so_sep(es_octet(s,i+7)) && i+8 < len(s) {
+      for j in i+8..len(s) {
+        if so_sep(i64(s[j])) {
+          if j > i+8 && so_at_version(s,j,false) { return true; }
+          break;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+pub struct SoProbe { reason: String, version: String, warn: bool }
+
+fn so_reason(reason: str) -> SoProbe ! alloc {
+  return SoProbe { reason: string_from(reason), version: string_new(), warn: false };
+}
+
+pub fn engine_probe(stage: str, engine: str, chosen: str, value: str, success: bool, minimum: str) -> SoProbe ! fs, alloc {
+  if !so_usable(chosen) { return so_reason("missing"); }
+  if string_eq(stage,"path") { return so_reason(""); }
+  if string_eq(stage,"file") {
+    if len(value) == 0 {
+      if so_kind(chosen) == 3 { return so_reason("broken-link"); }
+      return so_reason("missing");
+    }
+    let kind: i64 = so_kind(value);
+    if kind == 2 { return so_reason("directory"); }
+    if kind != 1 { return so_reason("missing"); }
+    return so_reason("");
+  }
+  if string_eq(stage,"selection") {
+    if success { return so_reason(""); }
+    if string_eq(value,"broken-link") { return so_reason("broken-link"); }
+    if string_eq(value,"no-exec") { return so_reason("not-executable"); }
+    if string_eq(value,"not-exe") || string_eq(value,"shim") { return so_reason("windows-exe"); }
+    return so_reason("missing");
+  }
+  let mark: str = so_mark(engine);
+  if !success || (len(mark) != 0 && so_find(value,0,mark,true) < 0) { return so_reason("wrong-program"); }
+  let version: String = so_probe_version(value);
+  if len(version) == 0 { return so_reason("wrong-program"); }
+  let order: i64 = version_order(version,minimum);
+  if len(minimum) > 0 && (order < 0 || order == 2) {
+    return SoProbe { reason: string_from("too-old"), version: move version, warn: false };
+  }
+  return SoProbe { reason: string_new(), version: move version, warn: so_warning(chosen) };
+}
+
+// Grok's restricted config syntax. A bare CR is not a line separator.
+pub struct SoCli {
+  installer: String, channel: String, has_installer: bool, has_channel: bool,
+  ambiguous: bool
+}
+
+fn so_blank() -> SoCli ! alloc {
+  return SoCli { installer: string_new(), channel: string_new(), has_installer: false, has_channel: false,
+    ambiguous: false };
+}
+
+fn so_token(s: str, at: i64, word: str) -> i64 {
+  if at < 0 || at >= len(s) || len(word) > len(s)-at { return -1; }
+  let c: i64 = es_octet(s,at);
+  let end: i64 = at+len(word);
+  if c == 34 || c == 39 {
+    if es_matches(s,at+1,word,false) && es_octet(s,end+1) == c { return end+2; }
+    return -1;
+  }
+  if es_matches(s,at,word,false) { return end; }
+  return -1;
+}
+
+fn so_line_break(s: str, at: i64) -> bool {
+  if at < 0 || at >= len(s) { return false; }
+  for i in at..len(s) {
+    if s[i] == 13 || (s[i] == 226 && es_octet(s,i+1) == 128 && (es_octet(s,i+2) == 168 || es_octet(s,i+2) == 169)) { return true; }
+  }
+  return false;
+}
+
+fn so_comment(s: str, at: i64) -> bool {
+  let pos: i64 = so_skip_spaces(s,at);
+  return pos == len(s) || (es_octet(s,pos) == 35 && !so_line_break(s,pos));
+}
+
+fn so_unquote(s: str) -> ref str from(s) {
+  let c: i64 = es_octet(s,0);
+  if c == 34 || c == 39 {
+    for i in 1..len(s) {
+      if i64(s[i]) == c {
+        if so_comment(s,i+1) { return es_span(s,1,i); }
+        break;
+      }
+    }
+  }
+  return so_trimmed(so_before(s,35));
+}
+
+fn so_config_line(line: str, section: bool, inout record: SoCli) -> bool ! alloc {
+  if es_octet(line,0) == 91 {
+    let end: i64 = so_find(line,1,"]",false);
+    if end > 1 && end < len(line) && so_comment(line,end+1) {
+      let name: ref str = so_trimmed(es_span(line,1,end));
+      let cli: i64 = so_token(name,0,"cli");
+      if cli >= 0 && es_octet(name,so_skip_spaces(name,cli)) == 46 { record.ambiguous = true; }
+      return cli == len(name);
+    }
+  }
+  if !section {
+    let cli: i64 = so_token(line,0,"cli");
+    if cli < 0 { return false; }
+    let at: i64 = so_skip_spaces(line,cli);
+    if at < 0 || at >= len(line) { return false; }
+    let next: i64 = so_skip_spaces(line,at+1);
+    if es_octet(line,at) == 61 && es_octet(line,next) == 123 { record.ambiguous = true; }
+    if es_octet(line,at) == 46 {
+      let end: i64 = so_token(line,next,"channel");
+      let c: i64 = es_octet(line,end);
+      if end >= 0 && !so_word(c) && c != 45 { record.ambiguous = true; }
+    }
+    return false;
+  }
+  let channel: i64 = so_token(line,0,"channel");
+  let key: i64 = if channel >= 0 { channel } else { so_token(line,0,"installer") };
+  if key < 0 { return true; }
+  let at: i64 = so_skip_spaces(line,key);
+  if at < 0 || at >= len(line) || es_octet(line,at) != 61 { return true; }
+  let start: i64 = so_skip_spaces(line,at+1);
+  if so_line_break(line,start) { return true; }
+  if start >= len(line) || es_octet(line,start) == 35 {
+    if channel >= 0 { record.ambiguous = true; }
+    return true;
+  }
+  let value: ref str = so_unquote(es_span(line,start,len(line)));
+  if channel >= 0 && !record.has_channel {
+    record.channel = string_from(value);
+    record.has_channel = true;
+  } else if channel < 0 && !record.has_installer {
+    record.installer = string_from(value);
+    record.has_installer = true;
+  }
+  return true;
+}
+
+fn so_parse(text: str) -> SoCli ! alloc {
+  let mut record: SoCli = so_blank();
+  let mut section: bool = false;
+  for raw in text.split("\n") {
+    section = so_config_line(so_trimmed(raw),section,inout record);
+  }
+  return move record;
+}
+
+fn so_grok_name(s: str, download: bool) -> bool {
+  if !es_matches(s,0,"grok-",false) { return false; }
+  let end: i64 = so_core(s,5);
+  if end >= 5 && end <= len(s) {
+    let c: i64 = es_octet(s,end);
+    if c == 45 || c == 43 {
+      return (!download || end+1 < len(s)) && so_suffix(s,end+1,download,download) == len(s);
+    }
+    return !download && (end == len(s) || string_eq(es_span(s,end,len(s)),".exe"));
+  }
+  if !download { return false; }
+  let start: i64 = if es_matches(s,5,"macos-",false) || es_matches(s,5,"linux-",false) { 11 }
+    else if es_matches(s,5,"windows-",false) { 13 } else { -1 };
+  if start < 0 { return false; }
+  let stop: i64 = if es_matches(s,len(s)-4,".exe",false) { len(s)-4 } else { len(s) };
+  let cpu: ref str = es_span(s,start,stop);
+  return string_eq(cpu,"aarch64") || string_eq(cpu,"arm64") || string_eq(cpu,"x86_64") || string_eq(cpu,"x64") || string_eq(cpu,"amd64");
+}
+
+pub fn grok_config(text: str) -> SoCli ! alloc { return so_parse(text); }
+
+pub fn grok_download(name: str) -> bool { return so_grok_name(name,true); }
+
+pub fn real_folder(path: str) -> String ! fs, alloc { return so_real(path); }
+
+// Path offsets are measured on the folded text, then applied to the original UTF-16 path.
+fn so_slice(path: str, folded: str, end: i64) -> String ! alloc {
+  let prefix: ref str = es_span(folded,0,end);
+  let limit: i64 = i64(prefix.encode_utf16().count());
+  let mut used: i64 = 0;
+  for (offset,c) in path.char_indices() invariant 0 <= used && used <= ES_MAX+2 {
+    if used >= limit || used > ES_MAX { return string_from(es_span(path,0,i64(offset))); }
+    used = used + (if i64(c) > 65535 { 2 } else { 1 });
+    if used > limit { return so_cat(es_span(path,0,i64(offset)),"�"); }
+  }
+  return string_from(path);
+}
+
+fn so_fold_path(path: str, win: bool) -> String ! alloc {
+  if !win { return string_from(path); }
+  let raw: String = path.replace("\\","/");
+  return raw.to_lowercase();
+}
+
+fn so_unslashed(s: str) -> ref str from(s) {
+  if len(s) <= 1 { return subview(s,0,len(s)); }
+  let mut end: i64 = len(s);
+  while end > 0 && es_octet(s,end-1) == 47
+    invariant 0 <= end && end <= len(s)
+    decreases end
+  { end = end-1; }
+  return es_span(s,0,end);
+}
+
+fn so_norm(path: str, win: bool) -> String ! alloc {
+  if !win { return string_from(so_unslashed(path)); }
+  let raw: String = so_fold_path(path,true);
+  return string_from(so_unslashed(raw));
+}
+
+fn so_same(path: str, folder: str, win: bool) -> bool ! alloc {
+  let a: String = so_norm(path,win);
+  let b: String = so_norm(folder,win);
+  return string_eq(a,b);
+}
+
+fn so_inside(path: str, folder: str, win: bool) -> bool ! alloc {
+  let a: String = so_norm(path,win);
+  let b: String = so_norm(folder,win);
+  return es_matches(a,0,b,false) && es_octet(a,len(b)) == 47;
+}
+
+struct SoRoot { root: String, modules: String }
+
+fn so_empty_root() -> SoRoot ! alloc {
+  return SoRoot { root: string_new(), modules: string_new() };
+}
+
+fn so_npm_root(path: str, engine: str, win: bool) -> SoRoot ! alloc {
+  let name: str = so_package(engine);
+  if len(name) == 0 { return so_empty_root(); }
+  let lower: String = so_fold_path(path,win);
+  let needle: String = so_cat("/node_modules/",name);
+  for i in 0..len(lower) {
+    if len(needle) > len(lower)-i || !es_matches(lower,i,needle,false) { continue; }
+    let end: i64 = i+len(needle);
+    if end == len(lower) || es_octet(lower,end) == 47 {
+      return SoRoot { root: so_slice(path,lower,end), modules: so_slice(path,lower,i+13) };
+    }
+  }
+  return so_empty_root();
+}
+
+struct SoBrew { prefix: String, cask: String }
+
+fn so_brew(path: str, engine: str, win: bool) -> SoBrew ! alloc {
+  let text: String = so_norm(path,win);
+  let lower: String = text.to_lowercase();
+  for i in 0..2 {
+    let cask: str = if string_eq(engine,"claude") && i == 0 { "claude-code" }
+      else if string_eq(engine,"claude") { "claude-code@latest" }
+      else if string_eq(engine,"codex") { "codex" } else if string_eq(engine,"agy") { "antigravity-cli" } else { "" };
+    if len(cask) == 0 { break; }
+    let marker: String = so_wrap("/caskroom/",cask,"/");
+    let at: i64 = so_find(lower,0,marker,false);
+    if at > 0 { return SoBrew { prefix: so_slice(path,lower,at), cask: string_from(cask) }; }
+    if !string_eq(engine,"claude") { break; }
+  }
+  return SoBrew { prefix: string_new(), cask: string_new() };
+}
+
+struct SoAsk {
+  engine: String, real: String, home: String, win: bool, explicit: bool, channel: String,
+  kind: String, install: String, update: String, local: String, codex: String, install_dir: String,
+  grok: String, grok_bin: String, search: String, extra: Vec<String>, path_key: String, current: String,
+  hooks: String, requests: Vec<String>, answers: Vec<String>, listing: Vec<String>
+}
+
+struct SoSource {
+  kind: String, guide: String, command: String, material: String, file: String, args: Vec<String>,
+  prefix: String, package_name: String, cask: String, home_label: bool, self_updates: bool,
+  env_key: String, env_value: String, identity: String, request: String, path: String
+}
+
+fn so_result() -> SoSource ! alloc {
+  return SoSource { kind: string_new(), guide: string_new(), command: string_new(), material: string_new(),
+    file: string_new(), args: vec_new::<String>(), prefix: string_new(), package_name: string_new(),
+    cask: string_new(), home_label: false, self_updates: false, env_key: string_new(), env_value: string_new(),
+    identity: string_new(), request: string_new(), path: string_new() };
+}
+
+// Only injected test callbacks need a round trip.
+fn so_answer(q: SoAsk, op: str, path: str, inout out: SoSource) -> String ! alloc {
+  let key: String = so_cat(op,path);
+  for i in 0..len(q.requests) {
+    if i < len(q.answers) && string_eq(vec_get::<String>(q.requests,i),key) {
+      return string_from(vec_get::<String>(q.answers,i));
+    }
+  }
+  if len(out.request) == 0 {
+    out.request = string_from(op);
+    out.path = string_from(path);
+  }
+  return string_new();
+}
+
+fn so_exists(q: SoAsk, path: str, inout out: SoSource) -> bool ! fs, alloc {
+  if q.hooks.contains("exists") {
+    let answer: String = so_answer(q,"exists",path,inout out);
+    return string_eq(answer,"true");
+  }
+  return fi_file(path);
+}
+
+fn so_size(q: SoAsk, path: str, inout out: SoSource) -> f64 ! fs, alloc {
+  if q.hooks.contains("statSize") {
+    let answer: String = so_answer(q,"statSize",path,inout out);
+    if len(answer) == 0 { return -1.0; }
+    return so_number(answer);
+  }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return -1.0; };
+  if info.kind != 1 { return -1.0; }
+  return f64(info.size);
+}
+
+fn so_installer(q: SoAsk, expected: str, inout out: SoSource) -> bool ! fs, alloc {
+  let path: String = join(q.win,q.home,".grok/config.toml");
+  let mut fail: EsFail = es_ok();
+  let mut text: String = string_new();
+  if q.hooks.contains("readText") { text = so_answer(q,"readText",path,inout out); }
+  else { text = so_read(path,inout fail); }
+  let record: SoCli = so_parse(text);
+  return string_eq(record.installer,expected);
+}
+
+fn so_grok_default(q: SoAsk) -> bool {
+  return len(so_trimmed(q.grok)) == 0 && len(so_trimmed(q.grok_bin)) == 0;
+}
+
+fn so_grok_binary(q: SoAsk) -> bool ! alloc {
+  if !so_grok_default(q) { return false; }
+  let folder: String = dirname(q.win,q.real);
+  let bin: String = join(q.win,q.home,".grok/bin");
+  let name: String = basename(q.win,q.real);
+  return so_same(folder,bin,q.win) && so_grok_name(name,false);
+}
+
+fn so_download(q: SoAsk, folder: str, name: str, size: f64, inout out: SoSource) -> bool ! fs, alloc {
+  if !so_grok_name(name,true) { return false; }
+  let file: String = join(true,folder,name);
+  return so_size(q,file,inout out) == size;
+}
+
+fn so_copy(q: SoAsk, inout out: SoSource) -> bool ! fs, alloc {
+  if !q.win || !so_grok_default(q) { return false; }
+  let exe: String = join(true,q.home,".grok/bin/grok.exe");
+  if !so_same(q.real,exe,true) { return false; }
+  let size: f64 = so_size(q,q.real,inout out);
+  if size < 0.0 { return false; }
+  let folder: String = join(true,q.home,".grok/downloads");
+  if q.hooks.contains("listDir") {
+    let answer: String = so_answer(q,"listDir",folder,inout out);
+    if len(answer) == 0 { return false; }
+    for i in 0..len(q.listing) {
+      if so_download(q,folder,vec_get::<String>(q.listing,i),size,inout out) { return so_installer(q,"internal",inout out); }
+      if len(out.request) > 0 { return false; }
+    }
+  } else {
+    let mut err: i64 = 0;
+    let entries: Vec<Entry> = readdir(folder,inout err);
+    if err != 0 { return false; }
+    for i in 0..len(entries) {
+      let entry: ref Entry = vec_get::<Entry>(entries,i);
+      if so_download(q,folder,entry.name,size,inout out) { return so_installer(q,"internal",inout out); }
+      if len(out.request) > 0 { return false; }
+    }
+  }
+  return false;
+}
+
+fn so_search(q: SoAsk, folder: str, inout out: SoSource) -> SoRoot ! fs, alloc {
+  if len(folder) == 0 { return so_empty_root(); }
+  let name: str = if q.win { "grok.exe" } else { "grok" };
+  let file: String = join(q.win,folder,name);
+  let mut err: i64 = 0;
+  let mut path: String = string_new();
+  if q.hooks.contains("realpath") { path = so_answer(q,"realpath",file,inout out); }
+  else { path = realpath(file,inout err); }
+  if err != 0 { return so_empty_root(); }
+  return so_npm_root(path,"grok",q.win);
+}
+
+fn so_find_grok(q: SoAsk, inout out: SoSource) -> SoRoot ! fs, alloc {
+  let sep: str = if q.win { ";" } else { ":" };
+  let search: ref str = es_span(q.search,0,len(q.search));
+  for folder in search.split(sep) {
+    let found: SoRoot = so_search(q,folder,inout out);
+    if len(found.root) != 0 || len(out.request) > 0 { return move found; }
+  }
+  for i in 0..len(q.extra) {
+    let found: SoRoot = so_search(q,vec_get::<String>(q.extra,i),inout out);
+    if len(found.root) != 0 || len(out.request) > 0 { return move found; }
+  }
+  if !q.win {
+    let found: SoRoot = so_search(q,"/opt/homebrew/bin",inout out);
+    if len(found.root) != 0 || len(out.request) > 0 { return move found; }
+    return so_search(q,"/usr/local/bin",inout out);
+  }
+  return so_empty_root();
+}
+
+fn so_local(q: SoAsk) -> String ! alloc {
+  let folder: ref str = so_trimmed(q.local);
+  if len(folder) > 0 || !q.win { return string_from(folder); }
+  return join(true,q.home,"AppData/Local");
+}
+
+fn so_install_dir(q: SoAsk) -> String ! alloc {
+  if !q.win { return join(false,q.home,".local/bin"); }
+  let local: String = so_local(q);
+  return join(true,local,"Programs/OpenAI/Codex/bin");
+}
+
+fn so_releases(q: SoAsk) -> String ! alloc {
+  return join(q.win,q.home,".codex/packages/standalone/releases");
+}
+
+fn so_id(kind: str, root: str, win: bool) -> String ! alloc {
+  let normal: String = so_norm(root,win);
+  return so_wrap(kind,"|",normal);
+}
+
+fn so_identity(q: SoAsk, kind: str) -> String ! alloc {
+  if string_eq(kind,"official") {
+    if string_eq(q.engine,"claude") { return join(q.win,q.home,".local/share/claude/versions"); }
+    if string_eq(q.engine,"grok") { return join(q.win,q.home,".grok/downloads"); }
+    if !string_eq(q.engine,"agy") {
+      let releases: String = so_releases(q);
+      if so_inside(q.real,releases,q.win) { return move releases; }
+      if q.win { return so_install_dir(q); }
+    }
+  }
+  if string_eq(kind,"brew") {
+    let brew: SoBrew = so_brew(q.real,q.engine,q.win);
+    if len(brew.cask) != 0 {
+      let suffix: String = so_cat("Caskroom/",brew.cask);
+      return join(q.win,brew.prefix,suffix);
+    }
+  }
+  if string_eq(kind,"winget") {
+    let text: String = so_norm(q.real,true);
+    let at: i64 = so_find(text,0,"/winget/packages/",false);
+    if at >= 0 && at < len(text) {
+      let end: i64 = so_find(text,at+17,"/",false);
+      if end >= 0 { return string_from(es_span(text,0,end)); }
+      return move text;
+    }
+  }
+  return string_from(q.real);
+}
+
+fn so_guide(inout out: SoSource, kind: str, reason: str, command: str) -> () ! alloc {
+  out.kind = string_from(kind);
+  out.guide = string_from(reason);
+  out.command = string_from(command);
+}
+
+fn so_official(q: SoAsk, method: str, command: str, inout out: SoSource) -> () ! alloc {
+  out.kind = string_from("official");
+  out.material = string_from(method);
+  out.command = string_from(command);
+  out.file = string_from(q.real);
+}
+
+fn so_claude_source(q: SoAsk, inout out: SoSource) -> bool ! alloc {
+  let versions: String = join(q.win,q.home,".local/share/claude/versions");
+  let launcher: String = join(q.win,q.home,".local/bin/claude.exe");
+  if !so_inside(q.real,versions,q.win) && !(q.win && so_same(q.real,launcher,true)) { return false; }
+  so_official(q,"self-update","claude update",inout out);
+  out.self_updates = true;
+  return true;
+}
+
+fn so_desktop(q: SoAsk, lower: str) -> bool ! alloc {
+  if string_eq(q.engine,"claude") {
+    return lower.contains("/claude.app/") || lower.contains("/claude/claude-code/") || lower.contains("/anthropicclaude/");
+  }
+  if !string_eq(q.engine,"codex") { return false; }
+  if lower.contains("/codex.app/") { return true; }
+  let local: String = so_local(q);
+  let folder: String = join(true,local,"OpenAI/Codex/bin");
+  return q.win && len(local) > 0 && so_inside(q.real,folder,true);
+}
+
+fn so_default(value: str, folder: str, win: bool) -> bool ! alloc {
+  let text: ref str = so_trimmed(value);
+  return len(text) == 0 || so_same(text,folder,win);
+}
+
+fn so_codex(q: SoAsk) -> bool ! alloc {
+  let home: String = join(q.win,q.home,".codex");
+  let releases: String = so_releases(q);
+  let folder: String = so_install_dir(q);
+  if !so_inside(q.real,releases,q.win) && !(q.win && so_inside(q.real,folder,true)) { return false; }
+  return so_default(q.codex,home,q.win) && so_default(q.install_dir,folder,q.win);
+}
+
+fn so_grok_official(q: SoAsk, inout out: SoSource) -> () ! fs, alloc {
+  let downloads: String = join(q.win,q.home,".grok/downloads");
+  if !so_grok_default(q) { return; }
+  if !so_inside(q.real,downloads,q.win) {
+    if !so_copy(q,inout out) { return; }
+  }
+  if len(q.channel) == 0 { so_guide(inout out,"official","channelUnknown","grok update"); return; }
+  let mut command: String = string_from(q.install);
+  if q.win {
+    let prefix: String = so_wrap("$env:GROK_CHANNEL='",q.channel,"'; ");
+    command = so_cat(prefix,q.install);
+  } else {
+    let at: i64 = so_find(q.install,0,"| bash",false);
+    if at >= 0 && at < len(q.install) {
+      let part: String = so_wrap("| GROK_CHANNEL=",q.channel," bash");
+      command = so_wrap(es_span(q.install,0,at),part,es_span(q.install,at+6,len(q.install)));
+    }
+  }
+  so_official(q,"installer",command,inout out);
+  out.env_key = string_from("GROK_CHANNEL");
+  out.env_value = string_from(q.channel);
+}
+
+fn so_check_official(q: SoAsk, inout out: SoSource) -> () ! fs, alloc {
+  if string_eq(q.engine,"codex") && so_codex(q) {
+    so_official(q,"installer",q.install,inout out);
+    out.env_key = string_from("CODEX_NON_INTERACTIVE");
+    out.env_value = string_from("1");
+  } else if string_eq(q.engine,"grok") {
+    so_grok_official(q,inout out);
+  } else if string_eq(q.engine,"agy") && len(q.update) > 0 {
+    let local: String = so_local(q);
+    let file: String = if q.win { join(true,local,"agy/bin/agy.exe") } else { join(false,q.home,".local/bin/agy") };
+    if len(file) > 0 && so_same(q.real,file,q.win) { so_official(q,"self-update",q.update,inout out); }
+  } else if string_eq(q.engine,"kiro") {
+    let name: str = if q.win { ".local/bin/kiro-cli.exe" } else { ".local/bin/kiro-cli" };
+    let file: String = join(q.win,q.home,name);
+    if so_same(q.real,file,q.win) { so_official(q,"installer",q.install,inout out); }
+  }
+}
+
+fn so_brew_source(q: SoAsk, brew: SoBrew, inout out: SoSource) -> () ! fs, alloc {
+  let file: String = join(false,brew.prefix,"bin/brew");
+  let codex: bool = string_eq(q.engine,"codex");
+  let head: str = if codex { "brew upgrade --cask " } else { "brew upgrade " };
+  out.kind = string_from("brew");
+  out.cask = string_from(brew.cask);
+  out.command = so_cat(head,brew.cask);
+  if !so_exists(q,file,inout out) { out.guide = string_from("brewMissing"); return; }
+  out.material = string_from("brew");
+  out.file = move file;
+  so_add(inout out.args,"upgrade");
+  if codex { so_add(inout out.args,"--cask"); }
+  so_add(inout out.args,brew.cask);
+}
+
+fn so_winget(q: SoAsk, inout out: SoSource) -> () ! alloc {
+  if !string_eq(q.engine,"claude") { so_guide(inout out,"winget","unknownPackage",""); return; }
+  let args: str = "upgrade --id Anthropic.ClaudeCode -e --accept-source-agreements --accept-package-agreements --disable-interactivity";
+  out.kind = string_from("winget");
+  out.material = string_from("winget");
+  out.command = so_cat("winget ",args);
+  out.file = string_from("winget");
+  for arg in args.split(" ") { so_add(inout out.args,arg); }
+}
+
+fn so_quote(s: str, win: bool) -> String ! alloc {
+  let mut safe: bool = len(s) > 0;
+  for i in 0..len(s) {
+    let c: i64 = i64(s[i]);
+    if !so_word(c) && c != 64 && c != 37 && c != 43 && c != 61 && c != 58 && c != 44 &&
+      c != 46 && c != 47 && c != 45 && !(win && c == 92) { safe = false; break; }
+  }
+  if safe { return string_from(s); }
+  if len(s) > ES_MAX/4 { return string_new(); }
+  if win {
+    let escaped: String = s.replace("\"","\\\"");
+    return so_wrap("\"",escaped,"\"");
+  }
+  let escaped: String = s.replace("'","'\\''");
+  return so_wrap("'",escaped,"'");
+}
+
+fn so_node(q: SoAsk, folder: str, cli: str, inout out: SoSource) -> bool ! fs, alloc {
+  let name: str = if q.win { "node.exe" } else { "node" };
+  let node: String = join(q.win,folder,name);
+  if !so_exists(q,node,inout out) { return false; }
+  if !so_exists(q,cli,inout out) { return false; }
+  out.file = move node;
+  so_add(inout out.args,cli);
+  return true;
+}
+
+fn so_node_folder(q: SoAsk, prefix: str, inout out: SoSource) -> String ! fs, alloc {
+  if q.win {
+    let search: ref str = es_span(q.search,0,len(q.search));
+    for folder in search.split(";") {
+      if len(folder) == 0 { continue; }
+      let cli: String = join(true,folder,"node_modules/npm/bin/npm-cli.js");
+      if so_node(q,folder,cli,inout out) { return string_from(folder); }
+      if len(out.request) > 0 { break; }
+    }
+  } else {
+    let bin: String = join(false,prefix,"bin");
+    let cli: String = join(false,prefix,"lib/node_modules/npm/bin/npm-cli.js");
+    if so_node(q,bin,cli,inout out) { return move bin; }
+    let npm: String = join(false,bin,"npm");
+    if so_exists(q,npm,inout out) { out.file = move npm; return move bin; }
+  }
+  return string_new();
+}
+
+fn so_npm_plan(q: SoAsk, found: SoRoot, inout out: SoSource) -> () ! fs, alloc {
+  let name: str = so_package(q.engine);
+  out.kind = string_from("npm");
+  out.package_name = string_from(name);
+  let allow: String = so_cat("--allow-scripts=",name);
+  let spec: String = so_cat(name,"@latest");
+  let tail: String = so_wrap(allow," ",spec);
+  out.command = so_cat("npm install -g ",tail);
+  if len(found.root) == 0 { out.guide = string_from("homeNotFound"); return; }
+  out.identity = so_id("npm",found.root,q.win);
+  let parent: String = dirname(q.win,found.modules);
+  let leaf: String = basename(q.win,parent);
+  if !q.win && !string_eq(leaf,"lib") { out.guide = string_from("layoutUnknown"); return; }
+  let prefix: String = if q.win { string_from(parent) } else { dirname(false,parent) };
+  if len(prefix) == 0 { out.guide = string_from("layoutUnknown"); return; }
+  let quoted: String = so_quote(prefix,q.win);
+  let head: String = so_wrap("npm install -g --prefix ",quoted," ");
+  out.command = so_cat(head,tail);
+  let folder: String = so_node_folder(q,prefix,inout out);
+  if len(folder) == 0 { out.guide = string_from("npmMissing"); return; }
+  out.material = string_from("npm");
+  so_add(inout out.args,"install");
+  so_add(inout out.args,"-g");
+  so_add(inout out.args,"--prefix");
+  so_add(inout out.args,prefix);
+  so_add(inout out.args,allow);
+  so_add(inout out.args,spec);
+  out.prefix = move prefix;
+  let sep: str = if q.win { ";" } else { ":" };
+  out.env_key = string_from(q.path_key);
+  out.env_value = if len(q.current) == 0 { string_from(folder) } else { so_wrap(folder,sep,q.current) };
+}
+
+fn so_npm(q: SoAsk, identity: bool, inout out: SoSource) -> () ! fs, alloc {
+  let mut found: SoRoot = so_npm_root(q.real,q.engine,q.win);
+  if len(found.root) == 0 && string_eq(q.engine,"grok") && so_grok_binary(q) {
+    let mut npm: bool = identity;
+    if !identity { npm = so_installer(q,"npm",inout out); }
+    if npm {
+      out.home_label = true;
+      found = so_find_grok(q,inout out);
+    }
+  }
+  if identity {
+    if len(found.root) > 0 { out.identity = so_id("npm",found.root,q.win); }
+  } else if len(found.root) > 0 || out.home_label {
+    so_npm_plan(q,found,inout out);
+  }
+}
+
+fn so_classify(q: SoAsk, inout out: SoSource) -> () ! fs, alloc {
+  if q.explicit { so_guide(inout out,"explicit","explicit",""); return; }
+  if string_eq(q.engine,"claude") {
+    if so_claude_source(q,inout out) { return; }
+  }
+  let normal: String = so_norm(q.real,q.win);
+  let slash: String = so_cat(normal,"/");
+  let lower: String = slash.to_lowercase();
+  if so_desktop(q,lower) { so_guide(inout out,"desktop-app","desktop",q.install); return; }
+  so_check_official(q,inout out);
+  if len(out.kind) > 0 || len(out.request) > 0 { return; }
+  if !q.win {
+    let brew: SoBrew = so_brew(q.real,q.engine,false);
+    if len(brew.cask) > 0 { so_brew_source(q,brew,inout out); return; }
+  } else if lower.contains("/microsoft/winget/") {
+    so_winget(q,inout out);
+    return;
+  }
+  so_npm(q,false,inout out);
+  if len(out.kind) > 0 || len(out.request) > 0 { return; }
+  if string_eq(q.engine,"agy") && len(q.update) > 0 { so_guide(inout out,"unknown","agy",q.update); return; }
+  so_guide(inout out,"unknown","unknown",q.install);
+}
+
+// The question crosses as one text of NUL-separated fields: an object of this width costs more to cross than the work itself.
+fn so_ask(text: str, take extra: Vec<String>, take requests: Vec<String>, take answers: Vec<String>, take listing: Vec<String>) -> SoAsk ! alloc {
+  let mut q: SoAsk = SoAsk { engine: string_new(), real: string_new(), home: string_new(), win: false, explicit: false,
+    channel: string_new(), kind: string_new(), install: string_new(), update: string_new(), local: string_new(),
+    codex: string_new(), install_dir: string_new(), grok: string_new(), grok_bin: string_new(), search: string_new(),
+    extra: move extra, path_key: string_new(), current: string_new(), hooks: string_new(),
+    requests: move requests, answers: move answers, listing: move listing };
+  let mut at: i64 = 0;
+  for part in text.split('\0') invariant 0 <= at && at <= 18 {
+    if at == 0 { q.engine = string_from(part); }
+    else if at == 1 { q.real = string_from(part); }
+    else if at == 2 { q.home = string_from(part); }
+    else if at == 3 { q.win = len(part) > 0; }
+    else if at == 4 { q.explicit = len(part) > 0; }
+    else if at == 5 { q.channel = string_from(part); }
+    else if at == 6 { q.kind = string_from(part); }
+    else if at == 7 { q.install = string_from(part); }
+    else if at == 8 { q.update = string_from(part); }
+    else if at == 9 { q.local = string_from(part); }
+    else if at == 10 { q.codex = string_from(part); }
+    else if at == 11 { q.install_dir = string_from(part); }
+    else if at == 12 { q.grok = string_from(part); }
+    else if at == 13 { q.grok_bin = string_from(part); }
+    else if at == 14 { q.search = string_from(part); }
+    else if at == 15 { q.path_key = string_from(part); }
+    else if at == 16 { q.current = string_from(part); }
+    else if at == 17 { q.hooks = string_from(part); }
+    if at < 18 { at = at+1; }
+  }
+  return move q;
+}
+
+fn so_field(take s: String, value: str) -> String ! alloc {
+  let out: String = es_add(move s,value);
+  return es_add(move out,"\0");
+}
+
+// The reply crosses the same way, with the arguments last.
+fn so_reply(out: SoSource) -> String ! alloc {
+  let mut s: String = so_field(string_new(),out.kind);
+  s = so_field(move s,out.guide);
+  s = so_field(move s,out.command);
+  s = so_field(move s,out.material);
+  s = so_field(move s,out.file);
+  s = so_field(move s,out.prefix);
+  s = so_field(move s,out.package_name);
+  s = so_field(move s,out.cask);
+  s = so_field(move s,if out.home_label { "1" } else { "" });
+  s = so_field(move s,if out.self_updates { "1" } else { "" });
+  s = so_field(move s,out.env_key);
+  s = so_field(move s,out.env_value);
+  s = so_field(move s,out.identity);
+  s = so_field(move s,out.request);
+  s = es_add(move s,out.path);
+  for i in 0..len(out.args) {
+    s = es_add(move s,"\0");
+    s = es_add(move s,vec_get::<String>(out.args,i));
+  }
+  return move s;
+}
+
+fn so_source(q: SoAsk) -> SoSource ! fs, alloc {
+  let mut out: SoSource = so_result();
+  if string_eq(q.kind,"copy") {
+    if so_copy(q,inout out) { out.kind = string_from("official"); }
+    return move out;
+  }
+  if len(q.kind) == 0 { so_classify(q,inout out); }
+  else {
+    out.kind = string_from(q.kind);
+    if string_eq(q.kind,"npm") { so_npm(q,true,inout out); }
+  }
+  if len(out.identity) == 0 && len(out.request) == 0 {
+    let root: String = so_identity(q,out.kind);
+    out.identity = so_id(out.kind,root,q.win);
+  }
+  return move out;
+}
+
+pub fn engine_source(text: str, take extra: Vec<String>, take requests: Vec<String>, take answers: Vec<String>, take listing: Vec<String>) -> String ! fs, alloc {
+  let q: SoAsk = so_ask(text,move extra,move requests,move answers,move listing);
+  let out: SoSource = so_source(q);
+  return so_reply(out);
+}

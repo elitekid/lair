@@ -1,5 +1,3 @@
-import type { LocateResult } from './engine-choice';
-
 /** Native functions for process trees, terminals, job tracking and engine discovery. */
 export interface ProcNative {
   /** Write self's PGID (0 if unknown) to out, then positive PIDs and negative PGIDs in breadth-first order. Return slots used, 0 on failure or a negative required size. */
@@ -46,20 +44,10 @@ export interface ProcNative {
     selfPid: number, retry: boolean,
   ): Float64Array;
   hiddenCleanupPlan(windows: boolean): readonly number[];
-  grokProbePlan(win32: boolean): readonly number[];
-  grokLauncherFile(path: string, absolute: boolean, candidate: string): boolean;
-  /** First slot gives slots per UTF-16 range. A single slot encodes start × 2^26 + end. */
-  pathEntries(raw: string, delimiter: string): Float64Array;
-  /** PATH position first (-1 if absent), then indices of keys to exclude. */
   /** Merged PATH string. Treat empty guard as absent and return null if unchanged. */
   mergeEnginePath(
     raw: string, delimiter: string, guard: string, prepend: readonly string[], append: readonly string[],
   ): string | null;
-  cursorVersions(names: readonly string[]): Float64Array;
-  /** Modes are 0 normal, 1 explicit ACP, 2 installed ACP and 3 ACP for checking raw npm bin text. */
-  classifyExecutable(candidate: string, win32: boolean, mode?: 0 | 1 | 2 | 3, grok?: boolean, bin?: string): {
-    result: LocateResult; real?: string; script?: boolean; skip?: boolean;
-  };
 }
 
 /** Export names for module configuration checks. */
@@ -69,8 +57,7 @@ export const PROC_NATIVE: readonly (keyof ProcNative)[] = [
   'signalRaw', 'signalRawBatch', 'loginStopPlan', 'verifiedStart', 'startTickSpan',
   'validProcessPid', 'validLoginPid', 'probeProcessIdentity', 'missingIdentity', 'groupPollAction', 'readPsTable', 'psCaptureAction',
   'psBatchTimers', 'observeTable', 'orphanStartedBy', 'lingerTable',
-  'hiddenCleanupPlan', 'grokProbePlan', 'grokLauncherFile', 'pathEntries',
-  'mergeEnginePath', 'cursorVersions', 'classifyExecutable',
+  'hiddenCleanupPlan', 'mergeEnginePath',
 ];
 
 /**
