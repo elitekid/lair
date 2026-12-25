@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 
 await mkdir('dist/char', { recursive: true });
 
-const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', sourcemap: false, external: ['electron'], logLevel: 'warning' };
+const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', sourcemap: false, external: ['electron', 'original-fs'], logLevel: 'warning' };
 
 await Promise.all([
   // Separate bundles prevent the renderer and backend from overwriting policy functions in a shared module.
