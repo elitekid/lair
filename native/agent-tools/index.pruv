@@ -2,9 +2,6 @@
 // This file holds host declarations and helpers shared by the other files. native/build.rs joins all *.pruv files of this folder
 // and takes the path comparison functions from ../checkpoints/index.pruv. `// sync` marks file entries called on the JS thread.
 pub trusted rust type Stop = "::pruv_fs::Cancel";
-trusted rust type CancelScope = "::pruv_fs::CancelScope";
-trusted rust fn enter_cancel(flag: Stop) -> CancelScope ! fs ensures true = "::pruv_fs::enter_cancel";
-trusted rust fn leave_cancel(take scope: CancelScope) -> () ! fs ensures true = "::pruv_fs::leave_cancel";
 trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
 trusted rust type ReadFile = "::std::fs::File" drop ! fs;
 trusted rust type WriteFile = "::pruv_fs::WriteFile" drop ! fs;
@@ -41,7 +38,6 @@ trusted rust fn sha256_begin() -> Sha256 ensures true = "::pruv_crypto::sha256_b
 trusted rust fn sha256_update(inout h: Sha256, chunk: [u8]) -> () ensures true = "::pruv_crypto::sha256_update";
 trusted rust fn sha256_finish(take h: Sha256) -> [u8] ! alloc
   ensures len(result) == 32 = "::pruv_crypto::sha256_finish";
-trusted rust fn url_parts(text: str) -> String ! alloc ensures true = "::pruv_text::url_parts";
 // Sign of a.localeCompare(b, locale).
 trusted rust fn path_order(locale: str, a: str, b: str, numeric: bool, base: bool) -> i64 ensures true = "::pruv_collate::locale_compare";
 trusted rust fn copy_exclusive(src: str, dst: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::copy_exclusive";

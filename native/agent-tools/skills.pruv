@@ -161,7 +161,13 @@ fn skill_walk(root: str, rel: str, locale: str, depth: i64, inout tree: SkillTre
   let dir: String = join(is_windows(),root,rel);
   let mut entries: Vec<DirItem> = readdir(dir,inout err);
   if err != 0 { return failure(10,err,dir); }
-  vec_sort_by::<DirItem>(inout entries,|a: DirItem, b: DirItem| -> i64 { return path_order(locale,a.name,b.name,false,false); });
+  // Names can compare equal without being the same name. Break ties in byte order, the order Node lists names in on macOS and Linux.
+  let ties: bool = !is_windows();
+  vec_sort_by::<DirItem>(inout entries,|a: DirItem, b: DirItem| -> i64 {
+    let order: i64 = path_order(locale,a.name,b.name,false,false);
+    if order == 0 && ties { return str_cmp(a.name,b.name); }
+    return order;
+  });
   for i in 0..len(entries) {
     let entry: ref DirItem = vec_get::<DirItem>(entries,i);
     if entry.kind == 3 { return refused(20); }
@@ -371,6 +377,8 @@ fn skill_copy_file(env: SkillEnv, source: str, target: str, boundary: str, item:
   // Clone where supported. Hash the staged bytes independently before publication.
   copy_exclusive(from,to,inout err);
   if err != 0 {
+    // Two names of the source are one name on the staging volume, so the copy cannot match.
+    if err == 4 && !publishing { return refused(32); }
     return copy_error(from,to,err);
   }
   chmod(to,item.mode,inout err);

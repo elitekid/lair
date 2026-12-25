@@ -192,12 +192,18 @@ fn text_bytes(text: str) -> [u8] ! alloc { return owned(str_bytes(text)); }
 fn settings_bytes(path: str, limit: i64) -> [u8] ! fs, alloc {
   let mut err: i64 = 0;
   if len(path) == 0 { return no_bytes(); }
-  let Some(info) = lstat(path,inout err) else { return no_bytes(); };
+  let Some(entry) = lstat(path,inout err) else { return no_bytes(); };
   let mut file: String = string_from(path);
-  if info.kind == 3 {
+  let mut kind: i64 = entry.kind;
+  let mut size: i64 = entry.size;
+  if kind == 3 {
     file = realpath(path,inout err);
     if err != 0 { return no_bytes(); }
-  } else if info.kind != 1 || info.size > limit { return no_bytes(); }
+    let Some(target) = lstat(file,inout err) else { return no_bytes(); };
+    kind = target.kind;
+    size = target.size;
+  }
+  if kind != 1 || size > limit { return no_bytes(); }
   let mut issue: Failure = no_failure();
   let data: [u8] = read_bytes_all(file,inout issue);
   if issue.code != 0 || len(data) > limit { return no_bytes(); }

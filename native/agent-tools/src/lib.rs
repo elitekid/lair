@@ -10,12 +10,12 @@ mod path {
 }
 pub use crypto::{Sha256, sha256_begin, sha256_finish, sha256_update};
 pub use filesystem::{
-    Cancel, CancelScope, Entry, Info, WriteFile, basename, cancelled, close_write, create_new_mode, dirname, enter_cancel, interrupted,
-    is_windows, join, last_os_error, leave_cancel, lstat, mkdir_mode, new_cancel, open_read, pread_into, read_next, readdir, realpath,
+    Cancel, Entry, Info, WriteFile, basename, cancelled, close_write, create_new_mode, dirname, interrupted,
+    is_windows, join, last_os_error, lstat, mkdir_mode, new_cancel, open_read, pread_into, read_next, readdir, realpath,
     rename_replace, resolve, stat, temp_suffix, write_all,
 };
 pub use strings::{utf8_error_at, utf8_to_string};
-pub use unicode::{lowercase, nfc, nfc_same, url_parts};
+pub use unicode::{lowercase, nfc, nfc_same};
 #[allow(warnings)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));
