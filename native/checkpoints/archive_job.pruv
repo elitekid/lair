@@ -136,6 +136,22 @@ fn ar_os_is(win: bool, os: i64, err: i64, unix: i64, name: str) -> bool ! fs, al
   return string_eq(found,name);
 }
 
+// Windows file calls accept a file path with trailing separators, but resolving it fails, so they are cut off.
+fn ar_file_path(path: str, win: bool) -> String ! alloc {
+  let p: ref [u8] = str_bytes(path);
+  let mut end: i64 = len(p);
+  if win {
+    while end > 1
+      invariant 0 <= end && end <= len(p)
+      decreases end
+    {
+      if !path_sep(p[end-1],true) { break; }
+      end = end-1;
+    }
+  }
+  return lossy(subview(p,0,end));
+}
+
 // Check path types, ZIP contents and formats before anything is written.
 fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
   let win: bool = is_windows();
@@ -161,22 +177,23 @@ fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
     }
     if info.kind != 1 { return AR_NOT_FILE; }
     s.file_size = ar_add(s.file_size,info.size);
-    let ext: String = ar_extension(path,win);
+    let file: String = ar_file_path(path,win);
+    let ext: String = ar_extension(file,win);
     if ar_markdown_ext(ext) {
       if len(s.units) >= AR_ENTRY_LIMIT { return AR_TOO_MANY; }
-      let real: String = realpath(path,inout err);
+      let real: String = realpath(file,inout err);
       if err != 0 { return AR_READ; }
-      let name: String = basename(win,path);
+      let name: String = basename(win,file);
       if len(s.units) < AR_ENTRY_LIMIT {
         s.units = vec_push::<ArUnit>(move s.units,ArUnit { zip: -1, name: move name, external: move real, method: 0, csize: 0, size: info.size, crc: 0, offset: 0, mtime: info.mtime_ms });
       }
       s.bytes_total = ar_add(s.bytes_total,info.size);
     } else if string_eq(ext,".zip") {
-      let fault: i64 = ar_plan_zip(inout s,path,info.mtime_ms,win);
+      let fault: i64 = ar_plan_zip(inout s,file,info.mtime_ms,win);
       if fault != 0 { return fault; }
     } else {
       // Extracted ChatGPT and Claude exports selected directly are unsupported, like the same files in a ZIP.
-      let name: String = basename(win,path);
+      let name: String = basename(win,file);
       let name_view: ref str = name;
       if ar_chatgpt(str_bytes(name_view)) { return AR_LATER; }
       return AR_UNKNOWN;
@@ -188,7 +205,8 @@ fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
 
 fn ar_sha(path: str, flag: Stop, inout fault: i64) -> String ! fs, alloc {
   let mut err: i64 = 0;
-  let real: String = realpath(path,inout err);
+  let file: String = ar_file_path(path,is_windows());
+  let real: String = realpath(file,inout err);
   if err != 0 { fault = AR_READ; return string_new(); }
   let Some(f) = open_read(real,inout err) else { fault = AR_READ; return string_new(); };
   let mut h: Sl_Sha = sl_begin();
