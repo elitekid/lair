@@ -5,7 +5,7 @@ import { parseDelegateFolder, roleDefaultMode } from '../role-policy-resolve';
 import { parseContractInput } from './contract';
 import { cutTitle, firstLine } from '../requests/common';
 import { ROLE_IDS, type RoleTarget, type ResolvedPolicy, type RoleId, type WorkerModeId } from '../../shared/role-policy';
-import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, WRITE_ATTEMPTS_MAX, WRITE_TIMEOUT_DEFAULT, type Session, type DelegateTargetInput, type Delegation } from '../../shared/contracts';
+import { CHECK_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_DEFAULT, DELEGATION_TIMEOUT_MAX, WRITE_ATTEMPTS_MAX, WRITE_TIMEOUT_DEFAULT, type EngineId, type Session, type DelegateTargetInput, type Delegation } from '../../shared/contracts';
 import { CONTRACT_LIMITS } from '../../shared/delegation-types';
 import { PUBLIC_ENGINE_IDS } from '../../shared/engine-release-data';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../../shared/engine-text';
@@ -14,9 +14,9 @@ import { SERVICE_ENGINE_TEXT } from '../../shared/engine-text-service';
 import { DELEGATION_AUTO_ACCOUNT } from '../app-action-descriptions';
 
 /** Keep tool instructions stable across requests. rules-text.ts covers size criteria and policy. */
-export function delegateDescription(language: InstructionLanguage, guides = true, autoAccounts = false): string {
+export function delegateDescription(language: InstructionLanguage, engine: EngineId, guides = true, autoAccounts = false): string {
   const tool = engineText(ENGINE_TEXT.delegateTool, language);
-  const parts = [`${tool.description}${tool.descriptionTail}${guides ? tool.guideRef : ''}`, engineText(DELEGATION_TEXT.tool, language).codes];
+  const parts = [`${tool.description}${engine === 'claude' ? tool.cardAuto : tool.cardFirst}${tool.descriptionTail}${guides ? tool.guideRef : ''}`, engineText(DELEGATION_TEXT.tool, language).codes];
   if (autoAccounts) parts.push(engineText(DELEGATION_AUTO_ACCOUNT, language));
   return parts.filter(Boolean).join('\n\n');
 }

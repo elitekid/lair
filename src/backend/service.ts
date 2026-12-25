@@ -2062,8 +2062,8 @@ export class SessionService {
     const policy = setting.resolve(engine);
     const policyInvalid = setting.policyInvalid;
     if (setting.enabled) {
-      tools.push({ name: 'delegate', description: delegateDescription(this.languages.engineLanguageOf(session), appActionToolsOn(this.appActionsOn(), session, engine), hasDelegableExtraAccount(engineEnabledMap(this.settings.engineEnabled), this.accounts())), inputSchema: delegateSchema(this.languages.engineLanguageOf(session)),
-        call: (args, signal) => this.startDelegation(session.id, turn.id, args, signal, policy, policyInvalid) });
+      tools.push({ name: 'delegate', description: delegateDescription(this.languages.engineLanguageOf(session), engine, appActionToolsOn(this.appActionsOn(), session, engine), hasDelegableExtraAccount(engineEnabledMap(this.settings.engineEnabled), this.accounts())), inputSchema: delegateSchema(this.languages.engineLanguageOf(session)),
+        call: async (args, signal) => this.budget.cardFrom(session, turn, args, await this.startDelegation(session.id, turn.id, args, signal, policy, policyInvalid)) });
     }
     // Always provide the task card tool to record deliverables and completion criteria first and report budget usage even with delegation disabled.
     tools.push(this.budget.cardTool(session, turn));
@@ -2456,10 +2456,7 @@ export class SessionService {
     if (!session || this.closing) return refuse(R.appChanged);
     if (this.maintenance) return refuse(engineText(SERVICE_ENGINE_TEXT.toolMaintenance, heard));
     if (!setting.enabled) return refuse(R.disabled);
-    // AI delegations require a task card in the request budget. Direct user delegations and retries need none.
     const human = Boolean(direct) || Boolean(retry);
-    const cardRefused = this.budget.cardGate(session, turnId, human);
-    if (cardRefused) return refuse(cardRefused);
     // For continue, validate the previous delegation and inherit mode, folder, role, and target (delegation/followup.ts). Rejection creates no record.
     const prepared = args.continue === undefined ? undefined : await prepareFollowup({ language: this.languages.engineLanguageOf(session), direct: Boolean(direct), session: () => this.sessions.get(sessionId),
       applying: item => this.mainApplies.applying.has(sessionId) || item.mainApply?.state === 'scheduled' || this.delegationRuns.has(item.id), recheckUnknown: () => this.checkUnknownCommands(),

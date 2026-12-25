@@ -81,10 +81,6 @@ const BUDGET_TEXT = {
     ko: (counter: string, amount: string) => /* i18n-keep: Continuation message for the model only */ `사용자가 예산 한도(${counter} ${amount})를 늘렸다. 앞서 끊긴 도구 호출은 사용자 중단이 아니라 이 예산 한도에 닿아 앱이 멈춘 것이다. 멈춘 지점에서 이어 간다.`,
     en: (counter: string, amount: string) => `The user raised the request budget limit (${counter} ${amount}). The tool call that was cut off earlier was stopped by the app at this budget limit, not by the user. Continue from where you stopped.`,
   } as EngineTextEntry<(counter: string, amount: string) => string>,
-  cardMissing: {
-    ko: /* i18n-keep: Work card requirement for the model only */ '위임 전에 work_card 도구로 산출물과 완료 조건을 먼저 적는다. 예: work_card {deliverable: "조사 결과 표 한 장", done: ["항목마다 근거 파일:줄"]}. 적은 뒤 같은 위임을 다시 부른다.',
-    en: 'Before delegating, write the deliverable and the done conditions with the work_card tool. Example: work_card {deliverable: "one results table", done: ["each row cites file:line"]}. Then call the same delegation again.',
-  } as EngineTextEntry<string>,
   card: {
     ko: {
       missing: /* i18n-keep: work_card tool error for the model only */ '지금 예산을 찾을 수 없어 작업 카드를 저장하지 못했다.',
@@ -137,11 +133,6 @@ export function continueText(reason: BudgetCounter, budget: RequestBudget, langu
   return engineText(BUDGET_TEXT.continueText, language)(engineText(COUNTER_NAME[reason], language), amountText(reason, budget, language));
 }
 
-/** Require a work card if missing before the first delegation. */
-export function cardMissing(language: InstructionLanguage = 'ko'): string {
-  return engineText(BUDGET_TEXT.cardMissing, language);
-}
-
 function validText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= CARD_TEXT_MAX;
 }
@@ -163,7 +154,6 @@ export class RequestBudgets {
   private readonly clocks = new Map<string, BudgetClock>();
   /** Tool activity IDs already counted per turn. Release via forgetTurn when the turn ends. */
   private readonly toolSeen = new Map<string, Set<string>>();
-  private readonly cardWriters = new Map<string, Set<string>>();
 
   constructor(private readonly deps: RequestBudgetDeps) {}
 
@@ -507,29 +497,26 @@ export class RequestBudgets {
       if (typeof input.state !== 'string' || !CARD_STATE.has(input.state)) return { ok: false, error: text.state };
       next.state = input.state as NonNullable<WorkCard['state']>;
     }
-    if (by) {
-      next.by = { sessionId: by.sessionId, turnId: by.turnId };
-      this.cardWriters.set(budget.id, (this.cardWriters.get(budget.id) ?? new Set()).add(by.sessionId));
-    }
+    if (by) next.by = { sessionId: by.sessionId, turnId: by.turnId };
     budget.card = next;
     this.deps.save(session);
     this.deps.changed();
     return { ok: true, budget };
   }
 
-  /**
-   * Accept cards written by this conversation or the budget owner, including legacy cards without authorship. Exclude other conversations sharing the budget.
-   * Since there is only one card slot, remember prior writers for this request even after overwrites so conversations cannot repeatedly block one another.
-   */
-  hasCard(ref: BudgetRef, sessionId: string): boolean {
-    const card = this.current(ref)?.card;
-    return Boolean(card && (!card.by || card.by.sessionId === sessionId || card.by.sessionId === ref.sessionId
-      || this.cardWriters.get(ref.budgetId)?.has(sessionId)));
+  /** Fill an empty card slot from the first delegation. Keep done empty when the delegation names no conditions. work_card replaces it. */
+  addDelegationCard(ref: BudgetRef, deliverable: string, done: string[], by: NonNullable<WorkCard['by']>): void {
+    const session = this.deps.findSession(ref.sessionId);
+    const budget = this.current(ref);
+    if (!session || budget?.state !== 'open' || budget.card || !deliverable) return;
+    budget.card = { deliverable, done, by, updatedAt: new Date(this.deps.now()).toISOString() };
+    this.deps.save(session);
+    this.deps.changed();
   }
 
   /**
    * Just before store.accept for a human request, clear automatic continuation attempts and stop flags. For newRequest on this conversation's own budget
-   * left open by earlier work (excluding queued text, steering and schedules), clear the previous card so cardGate requires a new one before delegation.
+   * left open by earlier work (excluding queued text, steering and schedules), clear the previous card so the next request gets its own.
    * Edit the accepted copy of the local budget so failed acceptance preserves the live card. The caller (store.accept) saves.
    */
   startHumanRequest(ref: BudgetRef, accepted: BudgetSession, newRequest: boolean): void {
@@ -537,7 +524,7 @@ export class RequestBudgets {
     const budget = own ? (accepted.budget?.id === ref.budgetId ? accepted.budget : undefined) : this.current(ref);
     if (!budget) return;
     if (budget.autoContinue) delete budget.autoContinue;
-    if (own && newRequest) { delete budget.card; this.cardWriters.delete(ref.budgetId); }
+    if (own && newRequest) delete budget.card;
   }
 
   /** Record automatic continuation acceptance (attempt and last continued turn). Clear on undefined. Return true if recorded. recordAutoContinue in budget-wiring.ts saves the owner conversation. */

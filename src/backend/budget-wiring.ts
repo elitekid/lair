@@ -12,9 +12,9 @@ import type { BudgetCounter, BudgetRef, BudgetSize, BudgetUnit, RequestBudget } 
 import type { AutoContinueDeps } from './auto-continue';
 import { delegationBudgetRef } from './budget-ref';
 import type { AppTool } from './engine-contract';
-import { RequestBudgets, cardMissing, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
+import { RequestBudgets, continueText, limitText, refusal, refusalWire, type ChargeWhat } from './request-budget';
 import { SEGMENT_END_CODE, TurnSegments, segmentRefusal, sendSegmentNotice, startSegmentContinue, type SegmentNoticeDeps } from './turn-segment';
-import { RUNNING } from './requests/common';
+import { RUNNING, firstLine } from './requests/common';
 // Re-export the conversion from settings to one budget unit for service snapshots.
 export { budgetUnitOf } from './request-budget';
 import type { AppRequestHandlers } from './requests/types';
@@ -505,12 +505,11 @@ export class BudgetWiring {
 
   // ---- Delegation ----
 
-  /** AI delegations with a turn require a work card on its budget. Direct human delegations and retries are exempt. */
-  cardGate(session: Session, turnId: string, human: boolean): string | undefined {
-    if (human) return undefined;
-    const ref = session.turns.find(turn => turn.id === turnId)?.budget;
-    if (!ref || !this.budgets.current(ref) || this.budgets.isHalted(ref) || this.budgets.hasCard(ref, session.id)) return undefined;
-    return cardMissing(this.host.engineLanguageOf(session));
+  /** Once an AI delegation is accepted, show what it is for when its request has no work card yet. Pass its result through. */
+  cardFrom<T extends { isError?: boolean }>(session: Session, turn: Turn, args: Record<string, unknown>, result: T): T {
+    const deliverable = [args.description, args.command, args.task].find((text): text is string => typeof text === 'string' && Boolean(text.trim()));
+    if (!result.isError && turn.budget && deliverable) this.budgets.addDelegationCard(turn.budget, firstLine(deliverable), (Array.isArray(args.done) ? args.done as string[] : []).map(line => line.trim()).filter(Boolean), { sessionId: session.id, turnId: turn.id });
+    return result;
   }
 
   /**
@@ -537,8 +536,8 @@ export class BudgetWiring {
   }
 
   /**
-   * For budgetGate in app-actions.ts, check halts and charge one delegation for cross-chat instructions without requiring a work card.
-   * cardGate checks the receiving turn's budget at its first worker delegation. Uncharged actions such as self-messages and scheduled runs only check halts.
+   * For budgetGate in app-actions.ts, check halts and charge one delegation for cross-chat instructions without writing a work card.
+   * Uncharged actions such as self-messages and scheduled runs only check halts.
    */
   chargeAction(session: Session, turn: Turn, what: { delegations?: number }): { refuse?: string; refuseText?: string; refuseI18n?: WireText } {
     const { refuse, refuseText, refuseI18n } = this.chargeBudget(session, turn.id, false, what);
@@ -553,11 +552,11 @@ export class BudgetWiring {
 
   private chargeRef(session: Session, ref: BudgetRef, what: ChargeWhat): ChargeOutcome {
     const result = this.budgets.charge(ref, what);
-    if (result.ok) return { ref };
     const budget = this.budgets.current(ref);
+    if (result.ok || !budget) return { ref };
     // Send refuse to the model and refuseText to people. Use refuseI18n for direct human delegation and retry errors.
     const engine = this.host.engineLanguageOf(session), text = this.host.textLanguageOf(session);
-    return budget ? { refuse: refusal(result.reason, budget, engine), refuseText: refusal(result.reason, budget, text), refuseI18n: refusalWire(result.reason, budget) } : { refuse: cardMissing(engine), refuseText: cardMissing(text) };
+    return { refuse: refusal(result.reason, budget, engine), refuseText: refusal(result.reason, budget, text), refuseI18n: refusalWire(result.reason, budget) };
   }
 
   /**
