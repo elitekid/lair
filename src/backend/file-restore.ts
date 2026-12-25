@@ -5,15 +5,15 @@
 // Applying an alternate model's branch response to the original folder (kind apply) differs only in its per-path targets.
 // Planning, protection, execution, logging, undo and restart recovery are identical.
 import { safeParts } from './delegation-paths';
-import { snapshotBatchNative, snapshotWriteNative, writeIoError } from './checkpoint-native';
+import { fileKind, snapshotBatchNative, snapshotWriteNative, writeIoError, type StepResult } from './checkpoint-native';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CheckpointExcludeReason, type CheckpointRecord, type RestoreFileResult, type RestoreKind, type RestoreMark, type RestoreOp, type RestorePlan, type RestorePlanItem, type RestoreProtectReason, type ProjectTrashApproval, type RestoreRunResult, type RestoreStage, type Session, type Turn } from '../shared/contracts';
 import { copiedTurn } from '../logic/records';
 import { wire, wireKo, WireError, wireOf, type WireText } from '../shared/i18n/wire';
 import { asyncReplyDisplay } from '../shared/async-reply';
-import { BLOB_BATCH_BYTES, type BlobRequest, type CheckpointStoreLike, type CheckpointVault, type FileStamps, type SnapshotFile, type VaultRecord } from './checkpoints';
+import { snapshotReadError, type BlobRequest, type CheckpointStoreLike, type CheckpointVault, type FileStamps, type SnapshotFile, type VaultRecord } from './checkpoints';
 import { aiCallScope } from './app-actions';
 import { KeptRestore } from './kept-restore';
 import { within } from './workspace';
@@ -187,25 +187,16 @@ export function compareDiffBase(branch: Session, readCheckpoint: (id: string) =>
   return { ...(baseline ? { record: baseline } : {}), prepMixed: true };
 }
 
-function sameBytes(a: Buffer, b: Buffer): boolean { return a.length === b.length && a.equals(b); }
-
-/** Check the disk path against the snapshot file, including absence. Return a reason for any mismatch. */
-async function matchesSnapshot(abs: string, expected: SnapshotFile | undefined): Promise<boolean> {
-  const info = await lstat(abs).catch(() => undefined);
-  if (!expected) return !info;
-  if (!info) return false;
-  if (expected.kind === 'link') {
-    if (!info.isSymbolicLink()) return false;
-    return await readlink(abs).then(text => text === expected.bytes.toString('utf8'), () => false);
-  }
-  if (!info.isFile() || info.size !== expected.bytes.length) return false;
-  return await readFile(abs).then(bytes => sameBytes(bytes, expected.bytes), () => false);
+/** Which of these relative paths exist on disk, links included. */
+async function presentPaths(vault: CheckpointVault, root: string, paths: string[]): Promise<Set<string>> {
+  const found = await vault.steps('match', root, paths.map(path => ({ path })));
+  return new Set(paths.filter((_, index) => found[index].code !== 30));
 }
 
 /**
  * Safely write one snapshot file at parts under root via a sibling temporary file and rename. Preserve symlinks and executable bits. Never write through a link or file parent.
  * Skip unsupported link creation on Windows or names differing only by case. Return undefined on success or a reason (text) and key (i18n) when skipped.
- * Shared by restore writes (writeOne) and alternate model comparison setup (worktrees.ts).
+ * Shared by restore writes and alternate model comparison setup (worktrees.ts).
  */
 export async function placeSnapshotFile(root: string, parts: string[], wanted: SnapshotFile, cloneRoot?: string): Promise<{ text: string; i18n: WireText } | undefined> {
   const path = parts.join('/');
@@ -234,6 +225,23 @@ function caseClash(name: string): { text: string; i18n: WireText } {
 function writeFailed(error: unknown): { text: string; i18n: WireText } {
   const reason = error instanceof Error ? error.message : String(error);
   return { text: `쓰지 못했어. ${reason}`, i18n: wire('wireWork.deleg.change.writeFailed', { reason }) };
+}
+
+const writeRefused = (path: string, action: 'write' | 'trash', error: unknown): RestoreFileResult =>
+  ({ path, action, outcome: 'skipped', reason: `쓰지 못했어. ${error instanceof Error ? error.message : String(error)}` });
+
+function writeOutcome(path: string, action: 'write' | 'trash', result: StepResult): RestoreFileResult {
+  const skipped = (reason: string): RestoreFileResult => ({ path, action, outcome: 'skipped', reason });
+  if (result.fail) return writeRefused(path, action, snapshotReadError(result.fail));
+  switch (result.code) {
+    case 34: return skipped('쓸 수 없는 경로야.');
+    case 31: return skipped('그사이 바뀌어 쓰지 않았어.');
+    case 40: return { path, action, outcome: 'pending' };
+    case 41: return skipped('쓸 내용의 스냅숏을 찾지 못했어.');
+    case 42: return skipped('목표 스냅숏에서 파일을 읽지 못했어.');
+  }
+  const reason = snapshotReason(result, path);
+  return reason ? skipped(reason.text) : { path, action, outcome: 'written' };
 }
 
 export async function placeSnapshotFiles(
@@ -473,11 +481,10 @@ export class RestoreService {
   private async nowStates(judge: CheckpointRecord, items: RestorePlanItem[]): Promise<Map<string, string>> {
     const tree = await this.deps.vault.listTree(judge.id);
     const states = new Map<string, string>();
+    const present = await presentPaths(this.deps.vault, judge.key, items.map(item => item.path).filter(path => safeParts(path)));
     for (const item of items) {
       const entry = tree.get(item.path);
-      const parts = safeParts(item.path);
-      const here = parts ? await lstat(join(judge.key, ...parts)).then(() => 1, () => 0) : 0;
-      states.set(item.path, `${entry?.oid ?? '-'}:${entry?.kind ?? '-'}:${here}`);
+      states.set(item.path, `${entry?.oid ?? '-'}:${entry?.kind ?? '-'}:${present.has(item.path) ? 1 : 0}`);
     }
     return states;
   }
@@ -524,16 +531,17 @@ export class RestoreService {
     // Assess deletions with unknown trash outcomes separately below using current file state because the diff cannot establish whether a move occurred.
     const unknownTrash = op ? op.results.filter(item => item.outcome === 'unknown' && item.action === 'trash').map(item => item.path) : [];
     // Include missing deletion targets as ordinary deleted-file candidates so they undergo identical checks for change ownership, outside-turn edits and overlapping scopes.
-    // Assess remaining files separately below.
+    // Leave an existing file alone only if it matches its pre-deletion contents (never moved). The rest are protected below.
     const unknownPresent: string[] = [];
     if (unknownTrash.length) {
       const skip = new Set(unknownTrash);
       candidates = candidates.filter(item => !skip.has(item.path));
-      for (const path of unknownTrash) {
-        const parts = safeParts(path);
-        if (!parts) continue;
-        if (await lstat(join(target.key, ...parts)).then(() => true, () => false)) unknownPresent.push(path);
-        else if (await vault.readFile(target.target.id, path).catch(() => undefined)) candidates.push({ path, status: 'D' });
+      const paths = unknownTrash.filter(path => safeParts(path));
+      const found = await vault.steps('match', target.key, paths.map(path => ({ path, before: target.target.id })));
+      for (const [index, path] of paths.entries()) {
+        const { code, kind, before } = found[index];
+        if (kind) { if (before && code !== 30) unknownPresent.push(path); }
+        else if (before) candidates.push({ path, status: 'D' });
       }
     }
     const noAfter = Boolean(op && !op.after);
@@ -558,6 +566,14 @@ export class RestoreService {
       for (const change of item.changes) overlapPaths.add(join(item.key, ...change.path.split('/')));
     }
 
+    const present = await presentPaths(vault, target.key, candidates.filter(item => item.status[0] === 'D').map(item => item.path));
+    // Without a post-operation snapshot, compare the disk with the contents the interrupted operation meant to leave.
+    const intended = new Set<string>();
+    if (noAfter && op!.target) {
+      const found = await vault.steps('match', target.key, candidates.map(({ path }) => ({ path, before: op!.target })));
+      for (const [index, { path }] of candidates.entries()) if (found[index].code === 30) intended.add(path);
+    }
+
     const items: RestorePlanItem[] = [];
     for (const candidate of candidates) {
       const path = candidate.path;
@@ -566,7 +582,7 @@ export class RestoreService {
       // Never delete or write excluded paths. A target missing from the current snapshot but present on disk is now excluded.
       let action: 'write' | 'trash';
       if (status === 'D') {
-        if (await lstat(abs).then(() => true, () => false)) continue;
+        if (present.has(path)) continue;
         action = 'write';
       } else if (status === 'A') {
         if (excludedAt(target.target, path)) continue;
@@ -610,9 +626,7 @@ export class RestoreService {
       }
       // Current contents must match the last record. If the operation being undone was interrupted without a post-operation snapshot, compare with its intended contents.
       if (noAfter) {
-        const wanted = await vault.readFile(op!.target ?? '', path).catch(() => undefined);
-        const same = op!.target ? await matchesSnapshot(abs, wanted) : false;
-        if (!same) add('changed');
+        if (!intended.has(path)) add('changed');
       } else if (judgeChanged.has(path)) add('changed');
       if (!reasons.size) { items.push({ path, group: action === 'trash' ? 'trash' : 'restore' }); continue; }
       const primary = REASON_ORDER.find(reason => reasons.has(reason))!;
@@ -621,11 +635,6 @@ export class RestoreService {
         ...protectNote(reasons, untitledReasons) });
     }
     for (const path of unknownPresent) {
-      const wanted = await vault.readFile(target.target.id, path).catch(() => undefined);
-      if (!wanted) continue;
-      const abs = join(target.key, ...path.split('/'));
-      // Leave an existing file alone only if it matches its pre-deletion contents (never moved). Protect it if changed since then.
-      if (await matchesSnapshot(abs, wanted)) continue;
       items.push({ path, group: 'protect', wouldDo: 'write', reason: 'changed', note: REASON_NOTES.changed, noteI18n: wire('wireWork.restore.protect.changed') });
     }
     items.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -687,34 +696,27 @@ export class RestoreService {
     const wants = new Map<string, string | null>();
     const originPaths = new Set(apply.originChanges.map(item => item.path));
     const items: RestorePlanItem[] = [];
-    for (const path of paths) {
-      // Never delete or write paths excluded from the original pre-turn snapshot.
-      if (excludedAt(target.target, path) || !safeParts(path)) continue;
+    // Never delete or write paths excluded from the original pre-turn snapshot.
+    const usable = paths.filter(path => !excludedAt(target.target, path) && safeParts(path));
+    // Deleted in the branch: compare with absence. Changed there: with the branch file. Otherwise with the original before the turn.
+    const found = await vault.steps('match', target.key, usable.map(path => ({ path,
+      before: !branchChanges.has(path) ? target.target.id : branchChanges.get(path) === 'D' ? undefined : apply.branchAfter.id })));
+    for (const [index, path] of usable.entries()) {
       const abs = join(target.key, ...path.split('/'));
       const fromBranch = branchChanges.has(path);
       const status = branchChanges.get(path);
-      let wanted: SnapshotFile | undefined;
-      let from: string | null;
+      const now = found[index];
       // Check the manifest for actual branch deletions. Exclusions (size, failed checks, special files) or a truncated exclusion list make deletion uncertain. Never propose deleting the original in that case.
       if (fromBranch && status === 'D' && (excludedAt(apply.branchAfter, path) || apply.branchAfter.excludedTruncated)) {
-        if (!await lstat(abs).then(() => true, () => false)) continue;
+        if (!now.kind) continue;
         items.push({ path, group: 'protect', reason: 'branch-excluded', note: REASON_NOTES['branch-excluded'], noteI18n: wire('wireWork.restore.protect.branchExcluded'), source: 'branch', branchStatus: 'D' });
         continue;
       }
-      if (fromBranch) {
-        if (status === 'D') { wanted = undefined; from = null; }
-        else {
-          wanted = await vault.readFile(apply.branchAfter.id, path);
-          if (!wanted) continue;
-          from = apply.branchAfter.id;
-        }
-      } else {
-        wanted = await vault.readFile(target.target.id, path);
-        from = wanted ? target.target.id : null;
-      }
-      if (await matchesSnapshot(abs, wanted)) continue;
-      const action: 'write' | 'trash' = wanted ? 'write' : 'trash';
-      wants.set(path, from);
+      if (now.fail) throw snapshotReadError(now.fail);
+      if (fromBranch && status !== 'D' && !now.before) continue;
+      if (now.code === 30) continue;
+      const action: 'write' | 'trash' = now.before ? 'write' : 'trash';
+      wants.set(path, now.before ? fromBranch ? apply.branchAfter.id : target.target.id : null);
       const reasons = new Map<RestoreProtectReason, string | undefined>();
       const tempReasons = new Set<RestoreProtectReason>();
       const untitledReasons = new Set<RestoreProtectReason>();
@@ -879,31 +881,18 @@ export class RestoreService {
       op.results = [...results, ...batch.map(item => ({ path: item.path, action: (item.group === 'trash' || item.wouldDo === 'trash' ? 'trash' : 'write') as 'write' | 'trash', outcome: 'pending' as const }))];
       op.updatedAt = new Date().toISOString();
       store.saveRestoreOp(op);
-      // Branch apply targets vary per path. Prefetch selected files from both commits only for ordinary restores.
-      const paths = batch.map(item => item.path);
-      const { vault } = this.deps;
-      // Passing both a parent and its descendant makes ls-tree list unselected siblings too.
-      const pair = target.kept || target.wants || !before || paths.length < 2
-        || paths.some(parent => paths.some(path => path.startsWith(parent + '/'))) ? undefined
-        : await Promise.all([before.id, target.target.id].map(async id => {
-          const tree = await vault.listTree(id, undefined, true, undefined, paths);
-          const entries = [];
-          let total = 0;
-          for (const [path, entry] of tree) {
-            if (entry.size === undefined || (total += entry.size) > BLOB_BATCH_BYTES) return undefined;
-            entries.push({ path, ...entry, size: entry.size });
-          }
-          const files = new Map<string, SnapshotFile>();
-          await vault.readBlobs(id, entries, async (path, file) => {
-            files.set(path, { kind: file.kind, bytes: file.bytes });
-          });
-          return files;
-        }).map(task => task.catch(() => undefined)));
-      for (const item of batch) {
-        const action: 'write' | 'trash' = item.group === 'trash' || item.wouldDo === 'trash' ? 'trash' : 'write';
-        const outcome = await (target.kept ? target.kept.write(item.path, action, placeSnapshotFile)
-          : this.writeOne(target, before!, item.path, action, pair)).catch((error): RestoreFileResult => ({
-          path: item.path, action, outcome: 'skipped', reason: `쓰지 못했어. ${error instanceof Error ? error.message : String(error)}` }));
+      const actionOf = (item: RestorePlanItem): 'write' | 'trash' => item.group === 'trash' || item.wouldDo === 'trash' ? 'trash' : 'write';
+      // Recheck contents against the pre-operation snapshot immediately before each write.
+      // Apply targets vary by path (branch post-reply or original pre-turn snapshot). Restore uses one target snapshot.
+      let failure: unknown;
+      const done = target.kept ? undefined : await this.deps.vault.steps('restore', target.key, batch.map(item => ({
+        path: item.path, before: before!.id, mark: actionOf(item) === 'trash',
+        after: (target.wants ? target.wants.get(item.path) : target.target.id) ?? undefined,
+      }))).catch(error => { failure = error; return undefined; });
+      for (const [index, item] of batch.entries()) {
+        const action = actionOf(item);
+        const outcome = target.kept ? await target.kept.write(item.path, action, placeSnapshotFile).catch(error => writeRefused(item.path, action, error))
+          : done ? writeOutcome(item.path, action, done[index]) : writeRefused(item.path, action, failure);
         results.push(outcome);
         if (outcome.outcome === 'pending') {
           const rel = target.kept ? item.path : relative(target.dir, join(target.key, ...item.path.split('/'))).split(sep).join('/');
@@ -918,27 +907,6 @@ export class RestoreService {
     op.updatedAt = new Date().toISOString();
     store.saveRestoreOp(op);
     return pending;
-  }
-
-  private async writeOne(target: SnapshotTarget, before: CheckpointRecord, path: string, action: 'write' | 'trash',
-    pair?: Array<Map<string, SnapshotFile> | undefined>): Promise<RestoreFileResult> {
-    const { vault } = this.deps;
-    const skipped = (reason: string): RestoreFileResult => ({ path, action, outcome: 'skipped', reason });
-    const parts = safeParts(path);
-    if (!parts) return skipped('쓸 수 없는 경로야.');
-    const abs = join(target.key, ...parts);
-    // Recheck contents against the pre-operation snapshot immediately before writing.
-    const was = pair?.[0] ? pair[0].get(path) : await vault.readFile(before.id, path).catch(() => undefined);
-    if (!await matchesSnapshot(abs, was)) return skipped('그사이 바뀌어 쓰지 않았어.');
-    if (action === 'trash') return { path, action, outcome: 'pending' };
-    // Apply targets vary by path (branch post-reply or original pre-turn snapshot). Restore uses one target snapshot.
-    const source = target.wants ? target.wants.get(path) : target.target.id;
-    if (!source) return skipped('쓸 내용의 스냅숏을 찾지 못했어.');
-    const wanted = pair?.[1] ? pair[1].get(path) : await vault.readFile(source, path);
-    if (!wanted) return skipped('목표 스냅숏에서 파일을 읽지 못했어.');
-    const reason = await placeSnapshotFile(target.key, parts, wanted);
-    if (reason) return skipped(reason.text);
-    return { path, action, outcome: 'written' };
   }
 
   /**
@@ -973,18 +941,12 @@ export class RestoreService {
       return { expect };
     }
     if (!op.before) return refuse('이 작업의 앞 스냅숏이 없어 지금 파일을 대조하지 못했어.');
-    const expected = await this.deps.vault.readFile(op.before, item.path).catch(() => undefined);
-    if (!expected) return refuse('이 작업의 앞 스냅숏에서 지우려던 파일 내용을 읽지 못했어.');
     // Bind approval to a hash of the exact bytes checked in the same read. The mover hashes again immediately before moving and skips mismatches.
-    const abs = join(op.key, ...parts);
-    const info = await lstat(abs).catch(() => undefined);
-    if (!info) return refuse('그사이 바뀌었어.', true);
-    const read = info.isSymbolicLink() ? await readlink(abs).then(text => Buffer.from(text, 'utf8'), () => undefined) : info.isFile() ? await readFile(abs).catch(() => undefined) : undefined;
-    if (!read) return refuse('그사이 바뀌었어.', true);
-    const bytes = read;
-    if ((expected.kind === 'link') !== info.isSymbolicLink() || !sameBytes(bytes, expected.bytes)) return refuse('그사이 바뀌었어.', true);
+    const [now] = await this.deps.vault.steps('match', op.key, [{ path: item.path, before: op.before, mark: true }]);
+    if (now.fail || !now.before) return refuse('이 작업의 앞 스냅숏에서 지우려던 파일 내용을 읽지 못했어.');
+    if (now.code !== 30) return refuse('그사이 바뀌었어.', true);
     wait.lastCheck.delete(path);
-    return { expect: { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, kind: expected.kind } };
+    return { expect: { sha256: now.beforeDigest, size: now.size, kind: fileKind(now.before) } };
   }
 
   /** Finalize using trash results from the UI. Apply late results to entries still marked unknown after finalization. */
@@ -1044,12 +1006,9 @@ export class RestoreService {
           const late = await this.deps.vault.snapshot({ key: op.key, dir: op.dir, ...(session?.worktreeId ? { worktreeId: session.worktreeId } : {}),
             sessionId: op.sessionId, turnId: op.targetTurnId ?? op.id, stage: 'op', opId: op.id, opPhase: 'late', owner: 'outside' });
           if (late.ok) {
-            const paths: string[] = [];
-            for (const item of confirmed) {
-              const parts = safeParts(item);
-              if (parts && late.record.changes.some(change => change.path === item && change.status[0] === 'D')
-                && !await lstat(join(op.key, ...parts)).then(() => true, () => false)) paths.push(item);
-            }
+            const gone = confirmed.filter(item => safeParts(item) && late.record.changes.some(change => change.path === item && change.status[0] === 'D'));
+            const present = await presentPaths(this.deps.vault, op.key, gone);
+            const paths = gone.filter(item => !present.has(item));
             op.late = { snapshot: late.record.id, paths: [...new Set([...op.late?.paths ?? [], ...paths])] };
             this.deps.store.saveRestoreOp(op);
           }

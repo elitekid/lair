@@ -5104,7 +5104,7 @@ export class SessionService {
         if (judged.version !== request.version) return { outcome: 'stale', message: '미리보기를 연 뒤 원래 폴더나 후보가 바뀌었습니다. 미리보기를 다시 여세요.', messageI18n: wire('wireWork.change.stale') };
         if (!skip && judged.items.some(entry => entry.state === 'conflict')) return { outcome: 'blocked', message: '충돌 파일이 있어 적용하지 않았습니다. 충돌 파일을 빼고 적용하거나 그만두세요.', messageI18n: wire('wireWork.change.conflict') };
         const merged = options?.merge && skip ? await mergeConflicts({ vault: this.checkpoints, root: write.root, base: records.base, after: records.after, items: judged.items }) : undefined;
-        const plan = applyPlan(judged, records.base.id, records.after.id, merged);
+        const plan = applyPlan(judged, records.after.id, merged);
         if (!plan.steps.some(Boolean)) {
           // If all items match, record a no-write apply outcome. Leave conflicts undecided for user selection.
           if (judged.items.length && judged.items.every(entry => entry.state === 'same')) {

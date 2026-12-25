@@ -15,7 +15,7 @@ import { CheckpointObjects, checkpointScratch, scratchName, SIZE_CHECK_MS } from
 import { metadataOnly } from './checkpoint-size-policy';
 import { KeptFileStore } from './kept-files';
 import { isBroadRoot } from './broad-scope';
-import { fileKind, readCheckpoint } from './checkpoint-native';
+import { fileKind, readCheckpoint, snapshotStepsNative, type NativeStep, type StepOp, type StepResult } from './checkpoint-native';
 
 const MAX_FILES = 20_000;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
@@ -152,6 +152,11 @@ function readFailed(key: 'fileReadFailed' | 'listFailed' | 'indexReadFailed', co
   // Retain the native code for diagnostics in place of Git stderr.
   const reason = wire(`wireWork.snapshot.${key}`, { detail: `(code ${code})` });
   return new WireError(reason, wireKo(reason));
+}
+
+/** Error of readFile and steps for a native read code. */
+export function snapshotReadError(code: number): Error {
+  return code === 4 ? readTimeout() : readFailed(code === 2 ? 'fileReadFailed' : 'listFailed', code);
 }
 
 function parseNames(bytes: Buffer): string[] {
@@ -343,10 +348,26 @@ export class CheckpointVault {
     this.used.set(checkpointId, Date.now());
     const repo = this.repoDir(record.key);
     const { code, kinds, data } = await readCheckpoint({ op: 'readFile', repo, ids: record.commit, path });
-    if (code === 4) throw readTimeout();
-    if (code === 2) throw readFailed('fileReadFailed', code);
-    if (code) throw readFailed('listFailed', code);
+    if (code) throw snapshotReadError(code);
     return kinds.length ? { kind: fileKind(kinds[0]), bytes: data } : undefined;
+  }
+
+  /**
+   * Read, check and write paths under root in order without passing their contents through JS. before, after and backup are checkpoint IDs.
+   * An unknown ID counts as absent, as in readFile. A nonzero fail in a result is the argument for snapshotReadError.
+   */
+  async steps(op: StepOp, root: string, items: readonly NativeStep[]): Promise<StepResult[]> {
+    const repos = new Set<string>();
+    const commits = new Map<string, string | undefined>();
+    const commit = (id: string | undefined) => {
+      if (id === undefined || commits.has(id)) return id === undefined ? undefined : commits.get(id);
+      const record = this.readRecord(id);
+      if (record) { repos.add(this.repoDir(record.key)); this.used.set(id, Date.now()); }
+      commits.set(id, record?.commit);
+      return record?.commit;
+    };
+    const steps = items.map(item => ({ ...item, before: commit(item.before), after: commit(item.after), backup: commit(item.backup) }));
+    return snapshotStepsNative([...repos], op, root, steps);
   }
 
   /** Is the commit still in the hidden repository after pruning and GC? */

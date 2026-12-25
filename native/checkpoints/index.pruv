@@ -989,7 +989,9 @@ pub struct Query {
 }
 pub struct Reply { code: i64, held: i64, used: i64, kinds: [u8], names: [u8], data: [u8], values: Vec<f64> }
 pub struct Index { name: String, file: String, data: [u8], ends: [i64] }
-pub struct CheckpointStore { root: String, packs: Vec<Index>, held: i64 }
+// others: object folders of further repositories read like Git alternates.
+pub struct ObjectRoot { path: String }
+pub struct CheckpointStore { root: String, others: Vec<ObjectRoot>, packs: Vec<Index>, held: i64 }
 struct PackFile { file: ReadFile, last: i64 }
 // Integer keys: a packed object by pack and offset, a loose one by its id prefix.
 // A loose entry keeps its id so a prefix collision reads as a miss.
@@ -1005,7 +1007,17 @@ struct Store {
 }
 
 pub fn open_store(repo: str) -> CheckpointStore ! alloc {
-  return CheckpointStore { root: join(is_windows(),repo,"objects"), packs: vec_new::<Index>(), held: 0 };
+  return CheckpointStore { root: join(is_windows(),repo,"objects"), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0 };
+}
+
+pub fn open_stores(repos: Vec<String>) -> CheckpointStore ! alloc {
+  if len(repos) == 0 { return open_store(""); }
+  let mut out: CheckpointStore = open_store(vec_get::<String>(repos,0));
+  for i in 1..len(repos) {
+    if len(out.others) >= MAX_LEN { break; }
+    out.others = vec_push::<ObjectRoot>(move out.others,ObjectRoot { path: join(is_windows(),vec_get::<String>(repos,i),"objects") });
+  }
+  return move out;
 }
 
 fn minimum(a: i64, b: i64) -> i64 ensures (result == a || result == b) && result <= a && result <= b {
@@ -1047,14 +1059,13 @@ fn read_exact(inout f: ReadFile, at: i64, inout buf: [u8], n: i64) -> i64 ! fs, 
 
 fn name_order(a: String, b: String) -> i64 { return str_cmp(a,b); }
 
-fn load_index(dir: str, name: str, inout code: i64) -> Option<Index> ! fs, alloc {
+fn load_index(path: str, inout code: i64) -> Option<Index> ! fs, alloc {
   code = BAD;
   let mut err: i64 = 0;
-  let path: String = join(is_windows(),dir,name);
   let Some(f) = open_read(path,inout err) else { code = io_error(err,true); return None; };
   let Some(info) = stat(f,inout err) else { code = io_error(err,false); return None; };
   let n: i64 = info.size;
-  if n < 1072 || n > MAX_LEN || len(name) < 5 { return None; }
+  if n < 1072 || n > MAX_LEN || len(path) < 5 { return None; }
   let mut head: [u8] = alloc(1032,0);
   let rc: i64 = read_exact(inout f,0,inout head,1032);
   if rc != 0 { code = rc; return None; }
@@ -1072,21 +1083,20 @@ fn load_index(dir: str, name: str, inout code: i64) -> Option<Index> ! fs, alloc
     if amount > len(chunk) { return None; }
     arr_append(inout head,chunk,0,amount);
   }
-  let bytes: ref [u8] = str_bytes(name);
+  let bytes: ref [u8] = str_bytes(path);
   if len(bytes) < 5 { return None; }
   let mut stem: String = lossy(subview(bytes,0,len(bytes)-4));
   if len(stem) > MAX_LEN-5 { return None; }
   stem = string_push_str(move stem,".pack");
   code = 0;
-  return Some::<Index>(Index { name: string_from(name), file: join(is_windows(),dir,stem), data: move head, ends: alloc(0,0) });
+  return Some::<Index>(Index { name: string_from(path), file: move stem, data: move head, ends: alloc(0,0) });
 }
 
-fn indexes(inout idx: CheckpointStore, flag: Stop) -> i64 ! fs, alloc {
-  let dir: String = join(is_windows(),idx.root,"pack");
+fn pack_names(root: str, flag: Stop, inout names: Vec<String>) -> i64 ! fs, alloc {
+  let dir: String = join(is_windows(),root,"pack");
   let mut err: i64 = 0;
   let items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
   if err != 0 && err != 1 { return io_error(err,false); }
-  let mut names: Vec<String> = vec_new::<String>();
   for i in 0..len(items) {
     if cancelled(flag) || stopped() { return STOP; }
     let item: ref DirItem = vec_get::<DirItem>(items,i);
@@ -1094,8 +1104,19 @@ fn indexes(inout idx: CheckpointStore, flag: Stop) -> i64 ! fs, alloc {
     let b: ref [u8] = str_bytes(filename);
     if len(b) > 4 && eq_range(b,len(b)-4,str_bytes(".idx"),0,4) {
       if len(names) >= MAX_LEN { return BAD; }
-      names = vec_push::<String>(move names,string_from(item.name));
+      names = vec_push::<String>(move names,join(is_windows(),dir,item.name));
     }
+  }
+  return 0;
+}
+
+fn indexes(inout idx: CheckpointStore, flag: Stop) -> i64 ! fs, alloc {
+  let mut names: Vec<String> = vec_new::<String>();
+  let first: i64 = pack_names(idx.root,flag,inout names);
+  if first != 0 { return first; }
+  for i in 0..len(idx.others) {
+    let rc: i64 = pack_names(vec_get::<ObjectRoot>(idx.others,i).path,flag,inout names);
+    if rc != 0 { return rc; }
   }
   vec_sort_unstable_by::<String>(inout names,name_order);
   let mut same: bool = len(names) == len(idx.packs);
@@ -1110,7 +1131,7 @@ fn indexes(inout idx: CheckpointStore, flag: Stop) -> i64 ! fs, alloc {
   let mut held: i64 = 0;
   for i in 0..len(names) {
     let mut code: i64 = 0;
-    let Some(pack) = load_index(dir,vec_get::<String>(names,i),inout code) else { return code; };
+    let Some(pack) = load_index(vec_get::<String>(names,i),inout code) else { return code; };
     if len(pack.data) < 1032 || len(fresh) >= MAX_LEN { return BAD; }
     let count: i64 = load_be(pack.data,1028,4);
     if count < 0 || count > 4294967295 || held < 0 || held > 9007199254740991-len(pack.data)-8*count { return BAD; }
@@ -1377,7 +1398,14 @@ fn source(inout s: Store, loc: Location, id: [u8], key: i64) -> Option<Source> !
     let path: String = loose_path(s.idx.root,id);
     if len(path) == 0 { s.code = BAD; return None; }
     let mut err: i64 = 0;
-    let Some(file) = open_read(path,inout err) else { s.code = io_error(err,true); return None; };
+    let mut found: Option<ReadFile> = open_read(path,inout err);
+    for i in 0..len(s.idx.others) {
+      if err != 1 { break; }
+      let next: String = loose_path(vec_get::<ObjectRoot>(s.idx.others,i).path,id);
+      err = 0;
+      found = open_read(next,inout err);
+    }
+    let Some(file) = found else { s.code = io_error(err,true); return None; };
     let Some(info) = stat(file,inout err) else { s.code = io_error(err,false); return None; };
     src.last = info.size;
     src.file = Some::<ReadFile>(move file);
@@ -2348,20 +2376,24 @@ fn finish(take reply: Reply, code: i64, held: i64, cap: i64) -> Reply ! alloc
   return move done;
 }
 
+// The caller puts s.idx back into the state. Dropping the rest closes the pack files.
+fn take_store(inout state: CheckpointStore) -> Store ! fs, alloc {
+  let empty: CheckpointStore = CheckpointStore { root: string_new(), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0 };
+  let idx: CheckpointStore = replace(inout state,move empty);
+  return Store { idx: move idx, limit: LIMIT, code: 0,
+    files: vec_new::<Option<PackFile>>(), opened: 0, bases: map_new::<i64,Blob>(),
+    cached: 0, sizes: map_new::<i64,Size>(), block: no_bytes(), pack: -1, start: 0, input: no_bytes(),
+    scratch: no_bytes(), spare: no_bytes() };
+}
+
 // readBlobs fills out in place; other operations leave it unused.
 pub fn read(inout state: CheckpointStore, flag: Stop, q: Query, inout out: [u8]) -> Reply ! fs, alloc
   ensures 0 <= result.used && result.used <= len(out) {
   let scope: CancelScope = enter_cancel(flag);
-  let empty: CheckpointStore = CheckpointStore { root: string_new(), packs: vec_new::<Index>(), held: 0 };
-  let idx: CheckpointStore = replace(inout state,move empty);
-  let mut s: Store = Store { idx: move idx, limit: LIMIT, code: 0,
-    files: vec_new::<Option<PackFile>>(), opened: 0, bases: map_new::<i64,Blob>(),
-    cached: 0, sizes: map_new::<i64,Size>(), block: no_bytes(), pack: -1, start: 0, input: no_bytes(),
-    scratch: no_bytes(), spare: no_bytes() };
+  let mut s: Store = take_store(inout state);
   let mut reply: Reply = columns(0,0);
   let mut code: i64 = run(inout s,flag,q,inout out,inout reply);
   if code == 0 && (cancelled(flag) || stopped()) { code = STOP; }
-  vec_clear::<Option<PackFile>>(inout s.files);
   leave_cancel(move scope);
   let saved: CheckpointStore = move s.idx;
   state = move saved;

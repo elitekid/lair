@@ -18,11 +18,11 @@ import { wire, wireLocal, WireError, wireOf, type WireText } from '../shared/i18
 import { gitReasonEn, wireReason } from './wire-reason';
 import { logLine } from './app-log';
 import { isBroadRoot } from './broad-scope';
-import type { BlobRequest, CheckpointVault, SnapshotFile, SnapshotResult } from './checkpoints';
+import { snapshotReadError, type BlobRequest, type CheckpointVault, type SnapshotFile, type SnapshotResult } from './checkpoints';
 import { placeBytes } from './checkpoint-objects';
 import { placeDir, placesRoot, referencedCheckpoints, releasedCheckpointAttempt, settledWrite, RELEASED_HOLD_MS } from './delegation-retention';
 import { clipText, inScope } from './delegation-paths';
-import { snapshotCompareNative, snapshotValidNative, snapshotWriteNative, writeIoError } from './checkpoint-native';
+import { fileKind, snapshotCompareNative, snapshotValidNative, snapshotWriteNative, writeIoError, type NativeStep, type StepResult } from './checkpoint-native';
 import { excludedAt, placeSnapshotFiles, snapshotReason } from './file-restore';
 import { gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
 import { systemPowerShellPath } from './windows-system';
@@ -592,7 +592,7 @@ export function lineTotals(files: DelegationFileChange[] | undefined): { added: 
 
 // ---- Read current originals and decide whether to apply ----
 
-function comparisonProblem(current: Awaited<ReturnType<typeof snapshotCompareNative>>, path: string) {
+function comparisonProblem(current: Pick<StepResult, 'kind' | 'error'>, path: string) {
   if (current.error) {
     const detail = reasonOf(writeIoError(current.error, current.kind === 3 ? 'readlink' : current.kind ? 'open' : 'lstat', path));
     return { reason: `읽지 못했습니다. ${detail}`, reasonI18n: wire('wireWork.deleg.item.unreadable', { detail }) };
@@ -604,7 +604,7 @@ function comparisonProblem(current: Awaited<ReturnType<typeof snapshotCompareNat
   }
 }
 
-const digestOfSnapshot = (file: SnapshotFile | undefined) => file ? `${file.kind}:${sha(file.bytes)}` : 'none';
+const digestOfSnapshot = (kind: number, digest: string) => kind ? `${fileKind(kind)}:${digest}` : 'none';
 
 export interface JudgeInput {
   vault: CheckpointVault;
@@ -617,57 +617,22 @@ export interface JudgeInput {
   skipConflicts: boolean;
 }
 
-// Keep immutable snapshots for one decision only. A key without a value means the file is absent from the snapshot.
-// A missing key requires individual lookup because the batch limit was exceeded.
-type AttemptFiles = Map<string, SnapshotFile | undefined>;
-async function readAttemptFiles(vault: CheckpointVault, id: string, paths: string[]): Promise<AttemptFiles> {
-  const tree = await vault.listTree(id, undefined, true, undefined, paths);
-  const entries: BlobRequest[] = [];
-  const files: AttemptFiles = new Map();
-  let remaining = 8 * 1024 * 1024;
-  for (const path of paths) {
-    const entry = tree.get(path);
-    if (!entry) { files.set(path, undefined); continue; }
-    if (entry.size === undefined || entry.size > remaining) continue;
-    remaining -= entry.size;
-    entries.push({ path, ...entry, size: entry.size });
-  }
-  await vault.readBlobs(id, entries, async (path, file) => {
-    files.set(path, { kind: file.kind, bytes: file.bytes });
-  });
-  return files;
-}
-
 /**
  * Read each changed original directly. Match baseline for apply or candidate for same. Otherwise report conflict, including links, directories and read failures.
  * version hashes candidate and snapshot IDs, each path's kind and baseline, candidate and current hashes, plus skipConflicts.
  */
-export async function judgeAttempt(input: JudgeInput): Promise<{ items: DelegationApplyPreview['items']; version: string; from?: AttemptFiles; to?: AttemptFiles }> {
+export async function judgeAttempt(input: JudgeInput): Promise<{ items: DelegationApplyPreview['items']; version: string; judged: Map<string, ChangeStep> }> {
   const { vault, root, base, after, attempt } = input;
   const items: DelegationApplyPreview['items'] = [];
   const parts: unknown[] = [attempt.id, attempt.startCheckpoint, attempt.afterCheckpoint, base.id, input.skipConflicts];
-  const paths = (attempt.files ?? []).filter(file => file.kind !== 'unknown' && snapshotValidNative(file.path)).map(file => file.path);
-  const valid = new Set(paths);
-  // Query individually for oversized command lines or mixed parent and child paths.
-  const names = paths.map(path => path + '/').sort();
-  const batch = paths.length > 1 && names.join('').length <= 16_000
-    && !names.some((name, index) => index > 0 && name.startsWith(names[index - 1]));
-  const [from, to] = batch ? await Promise.all([base.id, after.id].map(id =>
-    readAttemptFiles(vault, id, paths).catch(() => undefined))) : [];
-  for (const file of attempt.files ?? []) {
-    if (file.kind === 'unknown') continue;
+  const judged = new Map<string, ChangeStep>();
+  const files = (attempt.files ?? []).filter(file => file.kind !== 'unknown');
+  const found = await vault.steps('judge', root, files.map(file => ({ path: file.path, before: base.id, after: after.id })));
+  for (const [index, file] of files.entries()) {
     const action = file.kind === 'deleted' ? 'delete' : 'write';
-    if (!valid.has(file.path)) { items.push({ path: file.path, action, state: 'conflict', reason: '쓸 수 없는 경로입니다.', reasonI18n: wire('wireWork.deleg.item.unsafePath') }); parts.push([file.path, 'unsafe']); continue; }
-    let baseFile: SnapshotFile | undefined;
-    let candFile: SnapshotFile | undefined;
-    try {
-      [baseFile, candFile] = await Promise.all([
-        from?.has(file.path) ? from.get(file.path) : vault.readFile(base.id, file.path),
-        to?.has(file.path) ? to.get(file.path) : vault.readFile(after.id, file.path),
-      ]);
-    }
-    catch (error) { const inner = wireReason(error); items.push({ path: file.path, action, state: 'conflict', reason: `스냅숏을 읽지 못했습니다. ${reasonOf(error)}`, reasonI18n: wire('wireWork.deleg.item.snapshotUnreadable', { detail: inner.reason, ...{ detailEn: inner.reasonEn } }) }); parts.push([file.path, 'snapshot-error']); continue; }
-    const current = await snapshotCompareNative({ root, path: file.path, from: baseFile, to: candFile, preview: true });
+    const current = found[index];
+    if (current.code === 34) { items.push({ path: file.path, action, state: 'conflict', reason: '쓸 수 없는 경로입니다.', reasonI18n: wire('wireWork.deleg.item.unsafePath') }); parts.push([file.path, 'unsafe']); continue; }
+    if (current.fail) { const error = snapshotReadError(current.fail); const inner = wireReason(error); items.push({ path: file.path, action, state: 'conflict', reason: `스냅숏을 읽지 못했습니다. ${reasonOf(error)}`, reasonI18n: wire('wireWork.deleg.item.snapshotUnreadable', { detail: inner.reason, ...{ detailEn: inner.reasonEn } }) }); parts.push([file.path, 'snapshot-error']); continue; }
     const problem = comparisonProblem(current, join(root, file.path));
     const digest = problem ? `x:${problem.reason}` : current.kind === 0 ? 'none'
       : `${current.kind === 3 ? 'l' : current.kind === 2 ? 'e' : 'f'}:${current.digest}`;
@@ -676,13 +641,19 @@ export async function judgeAttempt(input: JudgeInput): Promise<{ items: Delegati
     // Key for rendering in the UI language. Preserve the original message.
     let reasonI18n: WireText | undefined;
     if (current.code === 30) { state = 'same'; reason = '이미 같습니다.'; reasonI18n = wire('wireWork.deleg.item.same'); }
-    else if (current.code === 0) state = 'apply';
+    else if (current.code === 0) {
+      state = 'apply';
+      // The hash stands for the baseline in the last check before the write. Links have no such check, so they read the baseline again.
+      judged.set(file.path, { ...(current.before === 3 ? { fromId: base.id }
+        : current.before ? { fromSha: current.beforeDigest, fromKind: current.before === 2 ? 'exec' : 'file' } : {}),
+        ...(current.after ? { toObject: { oid: current.afterOid, kind: current.after } } : {}) });
+    }
     else if (problem) { state = 'conflict'; ({ reason, reasonI18n } = problem); }
     else { state = 'conflict'; reason = '위임을 맡긴 뒤 원래 폴더에서 바뀌었습니다.'; reasonI18n = wire('wireWork.deleg.item.changedSince'); }
     items.push({ path: file.path, action, state, ...(reason ? { reason } : {}), ...(reason && reasonI18n ? { reasonI18n } : {}) });
-    parts.push([file.path, file.kind, state, digestOfSnapshot(baseFile), digestOfSnapshot(candFile), digest]);
+    parts.push([file.path, file.kind, state, digestOfSnapshot(current.before, current.beforeDigest), digestOfSnapshot(current.after, current.afterDigest), digest]);
   }
-  return { items, version: sha(JSON.stringify(parts)), from, to };
+  return { items, version: sha(JSON.stringify(parts)), judged };
 }
 
 export function previewOf(items: DelegationApplyPreview['items'], version: string, blocked?: string): DelegationApplyPreview {
@@ -753,13 +724,9 @@ export interface ChangeDeps {
 }
 
 /** Recheck immediately before each write or deletion. Proceed on from and skip as completed on to. A missing checkpoint ID means absence. */
-export interface ChangeStep { fromId?: string; toId?: string; /** For merge undo, require a regular file with this hash when supplied. */ fromSha?: string; /** Compare this kind alongside fromSha when present, otherwise compare content only. */ fromKind?: 'file' | 'exec'; /** For merge steps use supplied content for final checks and writes in place of fromId and toId snapshots. */ from?: SnapshotFile; to?: SnapshotFile }
+export interface ChangeStep { fromId?: string; toId?: string; /** Require a regular file with this hash when supplied (merge undo and judged baselines). */ fromSha?: string; /** Compare this kind alongside fromSha when present, otherwise compare content only. */ fromKind?: 'file' | 'exec'; /** For merge steps use supplied content for final checks and writes in place of fromId and toId snapshots. */ from?: SnapshotFile; to?: SnapshotFile; /** Object of toId found by the judgement */ toObject?: { oid: string; kind: number } }
 
 const BATCH = 10;
-
-async function snapshotFile(vault: CheckpointVault, id: string | undefined, path: string): Promise<SnapshotFile | undefined> {
-  return id ? vault.readFile(id, path) : undefined;
-}
 
 /**
  * Execute op with pending/skipped files and matching ordered steps. Save preparing, take a before snapshot (never write on failure), then save writing.
@@ -787,31 +754,48 @@ export async function runChange(deps: ChangeDeps, op: DelegationApplyOp, steps: 
   try { deps.persist(op); } catch (error) { return fail(`작업 기록을 저장하지 못해 쓰지 않았습니다. ${reasonOf(error)}`); }
 
   let touched = 0;
-  for (let index = 0; index < op.files.length; index += 1) {
-    const file = op.files[index];
-    const step = steps[index];
-    if (file.result !== 'pending' || !step) continue;
-    try {
-      const [from, to] = await Promise.all([step.from ?? snapshotFile(vault, step.fromId, file.path), step.to ?? snapshotFile(vault, step.toId, file.path)]);
-      const backup = to ? undefined : await vault.readFile(before.record.id, file.path);
-      const result = await snapshotWriteNative({
-        root, path: file.path, guarded: true, from, to, fromSha: step.fromSha, fromKind: step.fromKind, backed: Boolean(backup),
-      });
-      switch (result.code) {
-        case 34: file.result = 'failed'; file.reason = '쓸 수 없는 경로입니다.'; file.reasonI18n = wire('wireWork.deleg.item.unsafePath'); continue;
-        case 30: file.result = 'skipped'; file.reason = '이미 같아 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipSame'); file.skip = 'same'; break;
-        case 31: file.result = 'skipped'; file.reason = '직전에 원래 폴더에서 바뀌어 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipChanged'); break;
-        case 32: file.result = 'skipped'; file.reason = '앞 스냅숏에 내용이 없어 지우지 않음.'; file.reasonI18n = wire('wireWork.deleg.change.skipDeleteNoBefore'); break;
-        case 33: file.result = 'deleted'; break;
-        default: {
-          if (!to) throw writeIoError(result.code, 'unlink', join(root, file.path));
-          const reason = snapshotReason(result, file.path);
-          if (reason) { file.result = 'failed'; file.reason = reason.text; file.reasonI18n = reason.i18n; } else file.result = 'written';
-        }
+  const settle = (file: DelegationApplyOp['files'][number], { code, detail }: { code: number; detail: string }, remove: boolean) => {
+    switch (code) {
+      case 34: file.result = 'failed'; file.reason = '쓸 수 없는 경로입니다.'; file.reasonI18n = wire('wireWork.deleg.item.unsafePath'); return;
+      case 30: file.result = 'skipped'; file.reason = '이미 같아 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipSame'); file.skip = 'same'; break;
+      case 31: file.result = 'skipped'; file.reason = '직전에 원래 폴더에서 바뀌어 건너뜁니다.'; file.reasonI18n = wire('wireWork.deleg.change.skipChanged'); break;
+      case 32: file.result = 'skipped'; file.reason = '앞 스냅숏에 내용이 없어 지우지 않음.'; file.reasonI18n = wire('wireWork.deleg.change.skipDeleteNoBefore'); break;
+      case 33: file.result = 'deleted'; break;
+      default: {
+        if (remove) { refuse(file, writeIoError(code, 'unlink', join(root, file.path))); return; }
+        const reason = snapshotReason({ code, detail }, file.path);
+        if (reason) { file.result = 'failed'; file.reason = reason.text; file.reasonI18n = reason.i18n; } else file.result = 'written';
       }
-    } catch (error) { file.result = 'failed'; file.reason = reasonOf(error); const i18n = wireOf(error); if (i18n) file.reasonI18n = i18n; }
+    }
     touched += 1;
-    if (touched % BATCH === 0) tryPersist();
+  };
+  const refuse = (file: DelegationApplyOp['files'][number], error: unknown) => {
+    file.result = 'failed'; file.reason = reasonOf(error); const i18n = wireOf(error); if (i18n) file.reasonI18n = i18n;
+    touched += 1;
+  };
+  const pending = op.files.flatMap((file, index) => file.result === 'pending' && steps[index] ? [{ file, step: steps[index] }] : []);
+  for (let at = 0; at < pending.length;) {
+    // A group never crosses a save point, so the record on disk lags by at most BATCH files.
+    const { file, step } = pending[at];
+    if (step.to) {
+      at += 1;
+      try { settle(file, await snapshotWriteNative({ root, path: file.path, guarded: true, from: step.from, to: step.to, backed: false }), false); }
+      catch (error) { refuse(file, error); }
+    } else {
+      const limit = at + BATCH - touched % BATCH;
+      const start = at;
+      while (at < pending.length && at < limit && !pending[at].step.to) at += 1;
+      const group = pending.slice(start, at);
+      try {
+        const done = await vault.steps('apply', root, group.map(({ file: { path }, step: { fromId, toId, fromSha, fromKind, toObject } }): NativeStep =>
+          ({ path, before: fromId, after: toId, backup: before.record.id, sha: fromSha, shaKind: fromKind, afterObject: toObject })));
+        for (const [index, result] of done.entries()) {
+          if (result.fail) refuse(group[index].file, snapshotReadError(result.fail));
+          else settle(group[index].file, result, result.after === 0);
+        }
+      } catch (error) { for (const entry of group) refuse(entry.file, error); }
+    }
+    if (touched && touched % BATCH === 0) tryPersist();
   }
   tryPersist();
 
@@ -850,7 +834,7 @@ export const CHANGE_REFUSED = {
 } as const satisfies Record<string, ChangeRefusal>;
 
 /** Apply records and steps. Execute only apply and mark same and conflicts skipped. from is baseline and to is candidate result (absent for deletion). */
-export function applyPlan({ items, from, to }: Awaited<ReturnType<typeof judgeAttempt>>, baseId: string, afterId: string, merged?: Map<string, { from: SnapshotFile; to: SnapshotFile }>): { files: DelegationApplyOp['files']; steps: Array<ChangeStep | undefined> } {
+export function applyPlan({ items, judged }: Awaited<ReturnType<typeof judgeAttempt>>, afterId: string, merged?: Map<string, { from: SnapshotFile; to: SnapshotFile }>): { files: DelegationApplyOp['files']; steps: Array<ChangeStep | undefined> } {
   const files: DelegationApplyOp['files'] = [];
   const steps: Array<ChangeStep | undefined> = [];
   for (const item of items) {
@@ -860,12 +844,7 @@ export function applyPlan({ items, from, to }: Awaited<ReturnType<typeof judgeAt
       steps.push({ from: joined.from, to: joined.to });
     } else if (item.state === 'apply') {
       files.push({ path: item.path, action: item.action, result: 'pending' });
-      const step: ChangeStep = from?.has(item.path) ? { from: from.get(item.path) } : { fromId: baseId };
-      if (item.action === 'write') {
-        if (to?.has(item.path)) step.to = to.get(item.path);
-        else step.toId = afterId;
-      }
-      steps.push(step);
+      steps.push({ ...judged.get(item.path), ...(item.action === 'write' ? { toId: afterId } : {}) });
     } else {
       const reasonI18n = item.state === 'same' ? wire('wireWork.deleg.change.skipSame')
         : item.reason && item.reasonI18n ? wire('wireWork.deleg.change.skipConflict', { reason: wireLocal(item.reasonI18n, item.reason, 'ko'), ...{ reasonEn: wireLocal(item.reasonI18n, item.reason, 'en') } }) : undefined;
@@ -908,7 +887,9 @@ function pathBounds(sources: DelegationApplyOp[], baseId: string, afterOf: (atte
 export async function undoPlan(vault: CheckpointVault, sources: DelegationApplyOp[], baseId: string, afterOf: (attemptId: string) => string | undefined): Promise<{ files: DelegationApplyOp['files']; steps: Array<ChangeStep | undefined> }> {
   const files: DelegationApplyOp['files'] = [];
   const steps: Array<ChangeStep | undefined> = [];
-  for (const [path, bound] of pathBounds(sources, baseId, afterOf)) {
+  const bounds = [...pathBounds(sources, baseId, afterOf)];
+  const befores = await vault.steps('probe', '', bounds.map(([path, bound]) => ({ path, before: bound.beforeId })));
+  for (const [index, [path, bound]] of bounds.entries()) {
     const afterId = bound.afterId;
     if (bound.merged && !bound.writtenSha) {
       files.push({ path, action: 'write', result: 'failed', reason: '병합해 쓴 내용을 확인할 수 없어 되돌리지 못했습니다.', reasonI18n: wire('wireWork.deleg.change.undoMergedUnknown') });
@@ -920,9 +901,8 @@ export async function undoPlan(vault: CheckpointVault, sources: DelegationApplyO
       steps.push(undefined);
       continue;
     }
-    let existedBefore: boolean;
-    try { existedBefore = Boolean(await vault.readFile(bound.beforeId, path)); }
-    catch (error) { files.push({ path, action: 'write', result: 'failed', reason: `적용 앞 내용을 읽지 못했습니다. ${reasonOf(error)}`, reasonI18n: wire('wireWork.deleg.change.beforeReadFailed', wireReason(error)) }); steps.push(undefined); continue; }
+    const existedBefore = befores[index].before !== 0;
+    if (befores[index].fail) { const error = snapshotReadError(befores[index].fail); files.push({ path, action: 'write', result: 'failed', reason: `적용 앞 내용을 읽지 못했습니다. ${reasonOf(error)}`, reasonI18n: wire('wireWork.deleg.change.beforeReadFailed', wireReason(error)) }); steps.push(undefined); continue; }
     files.push({ path, action: existedBefore ? 'write' : 'delete', result: 'pending' });
     steps.push({ ...(bound.result === 'written' ? bound.merged ? { fromSha: bound.writtenSha, ...(bound.writtenKind ? { fromKind: bound.writtenKind } : {}) } : { fromId: afterId } : {}), ...(existedBefore ? { toId: bound.beforeId } : {}) });
   }
@@ -941,55 +921,43 @@ export async function reconcileInterrupted(deps: { vault: CheckpointVault; root:
   op: DelegationApplyOp, wasWriting: boolean, sources: DelegationApplyOp[]): Promise<boolean> {
   let changed = false;
   const bounds = op.kind === 'undo' ? pathBounds(sources, deps.baseId, deps.afterOf) : undefined;
+  const checks: { file: DelegationApplyOp['files'][number]; step: NativeStep }[] = [];
+  const unclear = (file: DelegationApplyOp['files'][number], error: unknown) => {
+    file.result = 'failed';
+    file.reason = `중단 뒤 내용을 확인하지 못했습니다. ${reasonOf(error)}`;
+    file.reasonI18n = wire('wireWork.deleg.recover.inspectFailed', wireReason(error));
+  };
   for (const file of op.files) {
     if (file.result !== 'pending') continue;
     changed = true;
     if (!wasWriting) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); continue; }
     if (!snapshotValidNative(file.path)) { file.result = 'failed'; file.reason = '쓸 수 없는 경로입니다.'; file.reasonI18n = wire('wireWork.deleg.item.unsafePath'); continue; }
     try {
-      let intended: SnapshotFile | undefined;
-      let original: SnapshotFile | undefined;
-      let originalSha: string | undefined;
-      let originalKind: 'file' | 'exec' | undefined;
-      if (op.kind === 'apply' && file.merged) {
-        // Intended merged content has no snapshot. Matching prior content means no write, otherwise the outcome is unknown.
-        if (!op.beforeCheckpoint) throw new WireError(wire('wireWork.deleg.recover.beforeMissing'), '적용 앞 스냅숏이 없습니다.');
-        let before: SnapshotFile | undefined;
-        let failure: { error: unknown } | undefined;
-        try { before = await deps.vault.readFile(op.beforeCheckpoint, file.path); }
-        catch (error) { failure = { error }; }
-        const now = await snapshotCompareNative({ root: deps.root, path: file.path, to: before,
-          fromSha: file.writtenSha, fromKind: file.writtenKind, preferSha: true });
-        if (file.writtenSha && now.code === 0) { file.result = 'written'; file.reason = '재시작 때 확인'; file.reasonI18n = wire('wireWork.deleg.recover.confirmed'); continue; }
-        if (failure) throw failure.error;
-        if (now.code === 30) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); }
-        else { file.result = 'failed'; file.reason = '중단 뒤 내용이 달라 확인 못 함'; file.reasonI18n = wire('wireWork.deleg.recover.differs'); }
-        continue;
-      }
       if (op.kind === 'apply') {
         const afterId = deps.afterOf(op.attemptId);
-        if (file.action === 'write' && !afterId) throw new WireError(wire('wireWork.deleg.recover.resultMissing'), '후보 결과를 찾지 못했습니다.');
+        if (!file.merged && file.action === 'write' && !afterId) throw new WireError(wire('wireWork.deleg.recover.resultMissing'), '후보 결과를 찾지 못했습니다.');
         if (!op.beforeCheckpoint) throw new WireError(wire('wireWork.deleg.recover.beforeMissing'), '적용 앞 스냅숏이 없습니다.');
-        intended = file.action === 'write' && afterId ? await deps.vault.readFile(afterId, file.path) : undefined;
-        original = await deps.vault.readFile(op.beforeCheckpoint, file.path);
+        // Intended merged content has no snapshot. Matching prior content means no write, otherwise the outcome is unknown.
+        checks.push({ file, step: file.merged ? { path: file.path, after: op.beforeCheckpoint, mark: true, sha: file.writtenSha, shaKind: file.writtenKind }
+          : { path: file.path, before: op.beforeCheckpoint, ...(file.action === 'write' ? { after: afterId } : {}) } });
       } else {
         const bound = bounds?.get(file.path);
         if (!bound) throw new WireError(wire('wireWork.deleg.recover.applyMissing'), '되돌릴 적용 기록을 찾지 못했습니다.');
-        intended = file.action === 'write' ? await deps.vault.readFile(bound.beforeId, file.path) : undefined;
-        if (bound.merged) { originalSha = bound.writtenSha; originalKind = bound.writtenKind; }
-        else original = bound.result === 'written' && bound.afterId ? await deps.vault.readFile(bound.afterId, file.path) : undefined;
+        checks.push({ file, step: { path: file.path, ...(file.action === 'write' ? { after: bound.beforeId } : {}),
+          ...(bound.merged ? { sha: bound.writtenSha, shaKind: bound.writtenKind } : bound.result === 'written' ? { before: bound.afterId } : {}) } });
       }
-      const current = await snapshotCompareNative({ root: deps.root, path: file.path, to: intended,
-        from: original, fromSha: originalSha, fromKind: originalKind });
-      if (current.code === 30) { file.result = file.action === 'delete' ? 'deleted' : 'written'; file.reason = '재시작 때 확인'; file.reasonI18n = wire('wireWork.deleg.recover.confirmed'); }
-      else if (current.code === 0) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); }
-      else { file.result = 'failed'; file.reason = '중단 뒤 내용이 달라 확인 못 함'; file.reasonI18n = wire('wireWork.deleg.recover.differs'); }
-    } catch (error) {
-      file.result = 'failed';
-      file.reason = `중단 뒤 내용을 확인하지 못했습니다. ${reasonOf(error)}`;
-      const reasons = wireReason(error);
-      file.reasonI18n = wire('wireWork.deleg.recover.inspectFailed', reasons);
-    }
+    } catch (error) { unclear(file, error); }
+  }
+  let found: StepResult[] = [];
+  try { found = await deps.vault.steps('recover', deps.root, checks.map(check => check.step)); }
+  catch (error) { for (const { file } of checks) unclear(file, error); return changed; }
+  for (const [index, { file, step }] of checks.entries()) {
+    const { code, fail } = found[index];
+    const written = step.mark ? code === 0 && Boolean(step.sha) : code === 30 && !fail;
+    if (written) { file.result = file.action === 'delete' ? 'deleted' : 'written'; file.reason = '재시작 때 확인'; file.reasonI18n = wire('wireWork.deleg.recover.confirmed'); }
+    else if (fail) unclear(file, snapshotReadError(fail));
+    else if (code === (step.mark ? 30 : 0)) { file.result = 'skipped'; file.reason = '쓰기 전에 중단'; file.reasonI18n = wire('wireWork.deleg.recover.notWritten'); }
+    else { file.result = 'failed'; file.reason = '중단 뒤 내용이 달라 확인 못 함'; file.reasonI18n = wire('wireWork.deleg.recover.differs'); }
   }
   return changed;
 }

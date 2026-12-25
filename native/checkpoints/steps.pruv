@@ -1,0 +1,342 @@
+// Batched file steps for delegation-write.ts and file-restore.ts. One call reads every snapshot side it needs, compares it with
+// the disk and writes in item order, so file contents never cross into JS.
+// The sides of one item can live in different hidden repositories (a candidate copy has its own), so open_stores joins them.
+const STEP_JUDGE: i64 = 0;
+const STEP_APPLY: i64 = 1;
+const STEP_RECOVER: i64 = 2;
+const STEP_PROBE: i64 = 3;
+const STEP_RESTORE: i64 = 4;
+const STEP_MATCH: i64 = 5;
+
+// commits holds 40-digit ids. before, after and backups index commits, -1 for absence.
+// after_ids and after_kinds name the object of the after side when an earlier judge call already found it, "" and 0 otherwise.
+// marks: recover prefers the recorded hash, restore only checks (trash).
+pub struct StepAsk {
+  op: i64, root: String, mask: i64, platform: i64, commits: Vec<String>,
+  paths: Vec<String>, before: Vec<i64>, after: Vec<i64>, backups: Vec<i64>, marks: Vec<bool>,
+  shas: Vec<String>, sha_kinds: Vec<String>, after_ids: Vec<String>, after_kinds: Vec<i64>
+}
+
+// codes: snapshot_write codes plus 40 pending trash, 41 no source and 42 missing from the source.
+// fails: 0 or the read code of the first unreadable side, in which case codes is meaningless unless the hash already matched.
+// kinds: current kind, before kind and after kind per item (restore and match: 1 when anything is there). digests: before, after and current
+// for a judge call, only before for a marked match. sizes: bytes of the before side. names: a clash name for each code 38. ids: the object of the after side for a judge call.
+// match without a before side asks whether the path is absent (30) or present (31).
+pub struct StepReply {
+  code: i64, held: i64, codes: Vec<f64>, errors: Vec<f64>, fails: Vec<f64>, sizes: Vec<f64>, kinds: [u8], digests: Vec<String>, names: Vec<String>, ids: Vec<String>
+}
+
+struct StepFile { kind: i64, data: [u8], id: [u8] }
+struct StepFolder { end: i64, data: [u8] }
+// Folder bodies from the top down to dir for the previous lookup, each with the end of its path in dir. Sorted paths reuse the shared
+// part and continue from pos in the last body. found is false when dir itself is absent.
+struct StepCursor { commit: i64, dir: String, folders: Vec<StepFolder>, pos: i64, found: bool }
+
+fn step_cursor() -> StepCursor ! alloc {
+  return StepCursor { commit: -1, dir: string_new(), folders: vec_new::<StepFolder>(), pos: 0, found: false };
+}
+
+fn step_file() -> StepFile ! alloc { return StepFile { kind: 0, data: no_bytes(), id: no_bytes() }; }
+
+fn step_scan(data: [u8], from: i64, end: i64, name: [u8], inout next: i64, inout code: i64) -> Hit ! fs, alloc
+  requires 0 <= from && end <= len(data)
+{
+  let mut pos: i64 = from;
+  while pos < end
+    invariant 0 <= pos && end <= len(data)
+    decreases end-pos {
+    if stopped() { code = STOP; return absent(); }
+    let Some(e) = entry(data,pos) else { code = BAD; return absent(); };
+    if e.name < pos || e.nul < e.name || e.nul > len(data)-21 { code = BAD; return absent(); }
+    pos = e.nul+21;
+    if e.nul-e.name == len(name) && eq_range(data,e.name,name,0,len(name)) {
+      next = pos;
+      return Hit { kind: e.kind, id: owned(subview(data,e.nul+1,pos)) };
+    }
+  }
+  return absent();
+}
+
+// Descend to dir from the deepest folder the previous path shares with it.
+fn step_folder(inout s: Store, flag: Stop, commit: str, at: i64, dir: str, inout cur: StepCursor) -> () ! fs, alloc {
+  let path: ref [u8] = str_bytes(dir);
+  if cur.commit != at { vec_clear::<StepFolder>(inout cur.folders); }
+  let prior: String = replace(inout cur.dir,string_from(dir));
+  let shared: ref str = prior;
+  let before: ref [u8] = str_bytes(shared);
+  cur.commit = at;
+  cur.found = false;
+  cur.pos = 0;
+  while len(cur.folders) > 0 decreases len(cur.folders) {
+    let end: i64 = vec_get::<StepFolder>(cur.folders,len(cur.folders)-1).end;
+    if end == 0 { break; }
+    if end > 0 && end <= len(path) && end <= len(before) && (end == len(path) || path[end] == 47)
+      && eq_range(path,0,before,0,end) { break; }
+    let _gone: Option<StepFolder> = vec_pop::<StepFolder>(inout cur.folders);
+  }
+  if len(cur.folders) == 0 {
+    let id: [u8] = oid(str_bytes(commit));
+    if len(id) != 20 { s.code = BAD; return; }
+    let top: [u8] = tree(inout s,flag,id);
+    let body: [u8] = object(inout s,flag,top,2);
+    if s.code != 0 { return; }
+    cur.folders = vec_push::<StepFolder>(move cur.folders,StepFolder { end: 0, data: move body });
+  }
+  let last: i64 = vec_get::<StepFolder>(cur.folders,len(cur.folders)-1).end;
+  let mut start: i64 = if last > 0 { last+1 } else { 0 };
+  if start < 0 { s.code = BAD; return; }
+  while start < len(path)
+    invariant 0 <= start
+    decreases len(path)-start {
+    let stop: i64 = find_byte(path,47,start,len(path));
+    if stop < start || stop > len(path) || len(cur.folders) == 0 || len(cur.folders) >= MAX_LEN { s.code = BAD; return; }
+    let mut unused: i64 = 0;
+    let mut code: i64 = 0;
+    let parent: ref StepFolder = vec_get::<StepFolder>(cur.folders,len(cur.folders)-1);
+    let hit: Hit = step_scan(parent.data,0,len(parent.data),subview(path,start,stop),inout unused,inout code);
+    if code != 0 { s.code = code; return; }
+    if hit.kind != 4 { return; }
+    let body: [u8] = object(inout s,flag,hit.id,2);
+    if s.code != 0 { return; }
+    cur.folders = vec_push::<StepFolder>(move cur.folders,StepFolder { end: stop, data: move body });
+    start = stop+1;
+  }
+  cur.found = true;
+}
+
+fn step_lookup(inout s: Store, flag: Stop, commit: str, at: i64, path: str, inout cur: StepCursor) -> Hit ! fs, alloc {
+  let mut split: i64 = len(path);
+  while split > 0 && path[split-1] != 47
+    invariant 0 <= split && split <= len(path)
+    decreases split { split = split-1; }
+  let dir: ref str = path_view(path,0,if split > 0 { split-1 } else { 0 });
+  if cur.commit != at || !string_eq(cur.dir,dir) {
+    step_folder(inout s,flag,commit,at,dir,inout cur);
+    if s.code != 0 { cur.commit = -1; return absent(); }
+  }
+  if !cur.found || len(cur.folders) == 0 { return absent(); }
+  let folder: ref StepFolder = vec_get::<StepFolder>(cur.folders,len(cur.folders)-1);
+  let name: ref [u8] = str_bytes(path_view(path,split,len(path)));
+  let from: i64 = if cur.pos < 0 || cur.pos > len(folder.data) { 0 } else { cur.pos };
+  let mut next: i64 = from;
+  let mut code: i64 = 0;
+  let mut hit: Hit = step_scan(folder.data,from,len(folder.data),name,inout next,inout code);
+  if hit.kind == 0 && code == 0 && from > 0 { hit = step_scan(folder.data,0,from,name,inout next,inout code); }
+  if code != 0 { s.code = code; cur.commit = -1; return absent(); }
+  cur.pos = next;
+  if hit.kind > 3 { return absent(); }
+  return move hit;
+}
+
+// Same result codes as the readFile operation: STOP, BODY for an unreadable blob, otherwise the listing failure.
+fn step_read(inout s: Store, flag: Stop, inout ready: i64, commit: str, at: i64, path: str, known: str, kind: i64,
+    inout cur: StepCursor, inout out: StepFile) -> i64 ! fs, alloc {
+  let begin: i64 = monotonic_ns();
+  let mut hit: Hit = Hit { kind: kind, id: oid(str_bytes(known)) };
+  if len(hit.id) != 20 || kind < 1 || kind > 3 { hit = step_lookup(inout s,flag,commit,at,path,inout cur); }
+  let mut code: i64 = s.code;
+  if code == 0 && hit.kind != 0 {
+    let data: [u8] = object(inout s,flag,hit.id,3);
+    code = s.code;
+    if code == 0 { out.kind = hit.kind; out.data = move data; out.id = copy(hit.id); }
+    else if code != STOP { code = BODY; }
+  }
+  if code == 0 && monotonic_ns()-begin > 60000000000 { code = STOP; }
+  if code != 0 {
+    out.kind = 0;
+    out.data = no_bytes();
+    // Every item starts from a clean reader, as separate calls did.
+    s.code = 0;
+    cur.commit = -1;
+    ready = reset(inout s,flag);
+  }
+  return code;
+}
+
+fn step_side(inout s: Store, flag: Stop, inout ready: i64, ask: StepAsk, at: i64, path: str, known: str, kind: i64,
+    inout cur: StepCursor, inout out: StepFile) -> i64 ! fs, alloc {
+  out.kind = 0;
+  out.data = no_bytes();
+  if at < 0 { return 0; }
+  if at >= len(ask.commits) { return BAD; }
+  if ready != 0 { ready = reset(inout s,flag); }
+  if ready != 0 { return ready; }
+  return step_read(inout s,flag,inout ready,vec_get::<String>(ask.commits,at),at,path,known,kind,inout cur,inout out);
+}
+
+fn step_kind(kind: i64) -> String ! alloc {
+  if kind == 1 { return string_from("file"); }
+  if kind == 2 { return string_from("exec"); }
+  if kind == 3 { return string_from("link"); }
+  return string_new();
+}
+
+fn step_digest(kind: i64, data: [u8]) -> String ! alloc {
+  if kind == 0 { return string_new(); }
+  return w_sha(data);
+}
+
+// matchesSnapshot of file-restore.ts: an unreadable path counts as absent and the executable bit is not compared.
+fn step_matches(abs: str, kind: i64, data: [u8], inout here: i64) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(abs,inout err) else { return kind == 0; };
+  here = 1;
+  if kind == 0 { return false; }
+  if kind == 3 {
+    if info.kind != 3 { return false; }
+    let target: String = w_target(abs,inout err);
+    let wanted: String = lossy(data);
+    return err == 0 && string_eq(target,wanted);
+  }
+  if info.kind != 1 || info.size != len(data) { return false; }
+  return w_clone_ok(abs,data);
+}
+
+fn step_restore(flag: Stop, ask: StepAsk, i: i64, inout s: Store, inout ready: i64, inout cur: StepCursor,
+    inout q: WriteRequest, inout seen: HashSet<String>, inout was: StepFile, inout will: StepFile,
+    inout state: CompareResult, inout detail: String, inout fail: i64) -> i64 ! fs, alloc
+  requires 0 <= i && i < len(ask.paths) && i < len(ask.after) && i < len(ask.marks)
+{
+  let win: bool = is_windows();
+  let path: ref str = vec_get::<String>(ask.paths,i);
+  let abs: String = join(win,ask.root,path);
+  if !step_matches(abs,was.kind,was.data,inout state.kind) { return 31; }
+  if ask.op == STEP_MATCH { return 30; }
+  if vec_get::<bool>(ask.marks,i) { return 40; }
+  let source: i64 = vec_get::<i64>(ask.after,i);
+  if source < 0 { return 41; }
+  fail = step_side(inout s,flag,inout ready,ask,source,path,"",0,inout cur,inout will);
+  if fail != 0 { return 0; }
+  if will.kind == 0 { return 42; }
+  q.guarded = false;
+  q.to_kind = step_kind(will.kind);
+  return w_apply(flag,q,will.data,false,inout seen,inout state,inout detail);
+}
+
+fn step_blank(op: i64, inout out: StepReply) -> bool ! alloc {
+  if op != STEP_JUDGE { return true; }
+  for i in 0..3 {
+    if len(out.digests) >= MAX_LEN { return false; }
+    out.digests = vec_push::<String>(move out.digests,string_new());
+  }
+  return true;
+}
+
+fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: StepReply) -> i64 ! fs, alloc {
+  let mut ready: i64 = start;
+  let count: i64 = len(ask.paths);
+  if len(ask.before) != count || len(ask.after) != count || len(ask.backups) != count || len(ask.marks) != count
+    || len(ask.shas) != count || len(ask.sha_kinds) != count || len(ask.after_ids) != count || len(ask.after_kinds) != count { return BAD; }
+  let mut q: WriteRequest = WriteRequest {
+    root: string_from(ask.root), path: string_new(), mask: ask.mask, clone_root: string_new(),
+    guarded: true, from_kind: string_new(), prior: no_bytes(), use_sha: false, sha: string_new(),
+    sha_kind: string_new(), to_kind: string_new(), data: no_bytes(), backed: false, platform: ask.platform,
+    preview: ask.op == STEP_JUDGE, merge_limit: 0, prefer_sha: false
+  };
+  let mut left: StepCursor = step_cursor();
+  let mut right: StepCursor = step_cursor();
+  let mut spare: StepCursor = step_cursor();
+  let mut was: StepFile = step_file();
+  let mut will: StepFile = step_file();
+  let mut seen: HashSet<String> = set_new::<String>();
+  // These callers refuse a path that safeParts refuses before reading anything.
+  let strict: bool = ask.op == STEP_JUDGE || ask.op == STEP_RECOVER || ask.op == STEP_RESTORE;
+  for i in 0..count {
+    if cancelled(flag) { return STOP; }
+    let path: ref str = vec_get::<String>(ask.paths,i);
+    let mut state: CompareResult = w_empty();
+    let mut detail: String = string_new();
+    let mut code: i64 = 0;
+    let mut fail: i64 = 0;
+    let mut size: i64 = 0;
+    let unsafe_path: bool = strict && !w_valid(path,is_windows(),true);
+    was.kind = 0;
+    was.data = no_bytes();
+    will.kind = 0;
+    will.data = no_bytes();
+    if !unsafe_path { fail = step_side(inout s,flag,inout ready,ask,vec_get::<i64>(ask.before,i),path,"",0,inout left,inout was); size = len(was.data); }
+    if unsafe_path {
+      code = 34;
+      if !step_blank(ask.op,inout out) { return BAD; }
+    } else if ask.op == STEP_PROBE {
+      // Only the readability and kind of the earlier side matter.
+    } else if ask.op == STEP_RESTORE || ask.op == STEP_MATCH {
+      // An unreadable earlier side counts as absent. Only match reports it.
+      if ask.op == STEP_RESTORE { fail = 0; }
+      if ask.op == STEP_MATCH {
+        if len(out.digests) >= MAX_LEN-3 { return BAD; }
+        out.digests = vec_push::<String>(move out.digests,if vec_get::<bool>(ask.marks,i) { step_digest(was.kind,was.data) } else { string_new() });
+        out.digests = vec_push::<String>(move out.digests,string_new());
+        out.digests = vec_push::<String>(move out.digests,string_new());
+      }
+      q.path = string_from(path);
+      code = step_restore(flag,ask,i,inout s,inout ready,inout right,inout q,inout seen,inout was,inout will,inout state,inout detail,inout fail);
+    } else {
+      let late: i64 = step_side(inout s,flag,inout ready,ask,vec_get::<i64>(ask.after,i),path,vec_get::<String>(ask.after_ids,i),vec_get::<i64>(ask.after_kinds,i),inout right,inout will);
+      if fail == 0 { fail = late; }
+      let marked: bool = vec_get::<bool>(ask.marks,i);
+      let mut backed: bool = false;
+      if fail == 0 && ask.op == STEP_APPLY && will.kind == 0 {
+        let mut kept: StepFile = step_file();
+        fail = step_side(inout s,flag,inout ready,ask,vec_get::<i64>(ask.backups,i),path,"",0,inout spare,inout kept);
+        backed = kept.kind != 0;
+      }
+      if fail == 0 || marked {
+        if ask.op == STEP_JUDGE {
+          if len(out.digests) >= MAX_LEN-3 { return BAD; }
+          out.digests = vec_push::<String>(move out.digests,step_digest(was.kind,was.data));
+          out.digests = vec_push::<String>(move out.digests,step_digest(will.kind,will.data));
+        }
+        let sha: ref str = vec_get::<String>(ask.shas,i);
+        q.path = string_from(path);
+        q.from_kind = step_kind(was.kind);
+        q.to_kind = step_kind(will.kind);
+        let prior: [u8] = replace(inout was.data,no_bytes());
+        let data: [u8] = replace(inout will.data,no_bytes());
+        q.prior = move prior;
+        q.data = move data;
+        q.use_sha = len(sha) != 0;
+        q.sha = string_from(sha);
+        q.sha_kind = string_from(vec_get::<String>(ask.sha_kinds,i));
+        q.prefer_sha = marked;
+        q.backed = backed;
+        code = w_apply(flag,q,q.data,ask.op != STEP_APPLY,inout seen,inout state,inout detail);
+        if ask.op == STEP_JUDGE { out.digests = vec_push::<String>(move out.digests,string_from(state.digest)); }
+      } else if !step_blank(ask.op,inout out) { return BAD; }
+    }
+    if ask.op == STEP_JUDGE {
+      if len(out.ids) >= MAX_LEN { return BAD; }
+      let id: String = if will.kind != 0 { lossy(hex(will.id)) } else { string_new() };
+      out.ids = vec_push::<String>(move out.ids,move id);
+    }
+    if len(out.codes) >= MAX_LEN || len(out.errors) >= MAX_LEN || len(out.fails) >= MAX_LEN || len(out.sizes) >= MAX_LEN
+      || len(out.names) >= MAX_LEN || len(out.kinds) >= MAX_LEN-3 { return BAD; }
+    out.codes = vec_push::<f64>(move out.codes,f64(code));
+    out.errors = vec_push::<f64>(move out.errors,f64(state.error));
+    out.fails = vec_push::<f64>(move out.fails,f64(fail));
+    out.sizes = vec_push::<f64>(move out.sizes,f64(size));
+    if state.kind < 0 || state.kind > 9 || was.kind < 0 || was.kind > 9 || will.kind < 0 || will.kind > 9 { return BAD; }
+    arr_push(inout out.kinds,state.kind);
+    arr_push(inout out.kinds,was.kind);
+    arr_push(inout out.kinds,will.kind);
+    if code == 38 { out.names = vec_push::<String>(move out.names,move detail); }
+  }
+  return 0;
+}
+
+pub fn snapshot_steps(inout state: CheckpointStore, flag: Stop, ask: StepAsk) -> StepReply ! fs, alloc {
+  let scope: CancelScope = enter_cancel(flag);
+  let mut s: Store = take_store(inout state);
+  let mut out: StepReply = StepReply { code: 0, held: 0, codes: vec_new::<f64>(), errors: vec_new::<f64>(), fails: vec_new::<f64>(), sizes: vec_new::<f64>(),
+    kinds: no_bytes(), digests: vec_new::<String>(), names: vec_new::<String>(), ids: vec_new::<String>() };
+  // A failed listing shows up as a read failure of the items that need a snapshot.
+  let mut ready: i64 = reset(inout s,flag);
+  if ready == MISSING { ready = reset(inout s,flag); }
+  let code: i64 = step_run(inout s,flag,ready,ask,inout out);
+  leave_cancel(move scope);
+  let saved: CheckpointStore = move s.idx;
+  state = move saved;
+  out.held = state.held;
+  out.code = code;
+  return move out;
+}

@@ -151,6 +151,7 @@ interface Native {
   CheckpointStore: abstract new () => Store;
   PruvCancel: new () => Stop;
   openStore(repo: string): Store;
+  openStores(repos: string[]): Store;
   read(state: Store, flag: Stop, query: Required<Omit<Query, 'repo' | 'capacity'>> & {
     filtered: boolean; selected: boolean;
   }, capacity: number): Promise<Reply>;
@@ -164,14 +165,14 @@ interface Native {
 const idle: { repo: string; state: Store; held: number }[] = [];
 let heldBytes = 0;
 
-function borrow(api: Native, repo: string): Store {
+function borrow(api: Native, repo: string, repos?: string[]): Store {
   for (let i = idle.length - 1; i >= 0; i--) {
     if (idle[i].repo !== repo) continue;
     const [entry] = idle.splice(i, 1);
     heldBytes -= entry.held;
     return entry.state;
   }
-  return api.openStore(repo);
+  return repos ? api.openStores(repos) : api.openStore(repo);
 }
 
 function release(repo: string, state: Store, held: number): void {
@@ -186,10 +187,10 @@ let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
   'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'moveTarget',
-  'openStore', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
+  'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
-  'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotValid', 'snapshotWrite', 'targetMedia',
+  'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
@@ -675,6 +676,63 @@ export async function snapshotBatchNative(repo: string, root: string, entries: r
   } finally {
     signal?.removeEventListener('abort', cancel);
   }
+}
+
+/** Operations of snapshot_steps in native/checkpoints/steps.pruv. */
+const STEP_OPS = { judge: 0, apply: 1, recover: 2, probe: 3, restore: 4, match: 5 } as const;
+export type StepOp = keyof typeof STEP_OPS;
+/** before, after and backup are commits of the hidden repositories, absent when the path has no such side. */
+export interface NativeStep { path: string; before?: string; after?: string; backup?: string; mark?: boolean; sha?: string; shaKind?: string; /** Object of the after side found by an earlier judge call */ afterObject?: { oid: string; kind: number } }
+export interface StepResult {
+  /** snapshotWrite code, 40 pending trash, 41 no source, 42 missing from the source */
+  code: number;
+  detail: string;
+  /** Read code of an unreadable side, otherwise 0 */
+  fail: number;
+  kind: number; error: number; digest: string;
+  before: number; after: number; size: number; beforeDigest: string; afterDigest: string; afterOid: string;
+}
+
+interface Native {
+  snapshotSteps(state: Store, flag: Stop, ask: {
+    op: number; root: string; mask: number; platform: number; commits: string[]; paths: string[];
+    before: number[]; after: number[]; backups: number[]; marks: boolean[]; shas: string[]; shaKinds: string[]; afterIds: string[]; afterKinds: number[];
+  }): Promise<{
+    code: number; held: number; codes: Float64Array; errors: Float64Array; fails: Float64Array; sizes: Float64Array;
+    kinds: Buffer; digests: string[]; names: string[]; ids: string[];
+  }>;
+}
+
+/** Process the steps in order in one worker call. repos are the hidden repositories that hold the commits. */
+export async function snapshotStepsNative(repos: string[], op: StepOp, root: string, steps: readonly NativeStep[]): Promise<StepResult[]> {
+  if (!steps.length) return [];
+  const api = checkpoints();
+  const commits: string[] = [];
+  const known = new Map<string, number>();
+  const at = (commit: string | undefined) => {
+    if (commit === undefined) return -1;
+    let index = known.get(commit);
+    if (index === undefined) { index = commits.push(commit) - 1; known.set(commit, index); }
+    return index;
+  };
+  const ask = { op: STEP_OPS[op], root, mask: process.umask(), platform: platformCode(process.platform), commits,
+    paths: steps.map(step => step.path), before: steps.map(step => at(step.before)), after: steps.map(step => at(step.after)),
+    backups: steps.map(step => at(step.backup)), marks: steps.map(step => step.mark === true),
+    shas: steps.map(step => step.sha ?? ''), shaKinds: steps.map(step => step.shaKind ?? ''),
+    afterIds: steps.map(step => step.afterObject?.oid ?? ''), afterKinds: steps.map(step => step.afterObject?.kind ?? 0) };
+  const key = repos.join('\0');
+  const state = borrow(api, key, repos);
+  const out = await api.snapshotSteps(state, new api.PruvCancel(), ask);
+  release(key, state, out.held);
+  let clash = 0;
+  // A stopped call reports the finished items. The rest were not touched.
+  return steps.map((_, i) => i >= out.codes.length ? {
+    code: 0, detail: '', fail: out.code || 1, error: 0, kind: 0, before: 0, after: 0, size: 0, beforeDigest: '', afterDigest: '', digest: '', afterOid: '',
+  } : ({
+    code: out.codes[i], detail: out.codes[i] === 38 ? out.names[clash++] : '', fail: out.fails[i], error: out.errors[i], size: out.sizes[i],
+    kind: out.kinds[3 * i], before: out.kinds[3 * i + 1], after: out.kinds[3 * i + 2],
+    beforeDigest: out.digests[3 * i] ?? '', afterDigest: out.digests[3 * i + 1] ?? '', digest: out.digests[3 * i + 2] ?? '', afterOid: out.ids[i] ?? '',
+  }));
 }
 
 const namedErrors: Record<number, string> = { 3: 'ENOENT', 4: 'ENOTDIR', 5: 'EACCES', 6: 'EPERM' };
