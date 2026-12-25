@@ -7,8 +7,8 @@ export interface Stop { cancel(): void }
 /** One skill to locate (native/agent-tools/skill-find.pruv). kind 0 searches folders, 1 the project chain of cwd, 2 the groups of each folder. */
 export interface SkillAsk { kind: number; name: string; folders: string[] }
 
-/** One candidate rule file (native/agent-tools/rule-files.pruv). real is empty when the path cannot be resolved. */
-export interface RuleSpot { real: string; file: boolean; size: number; stamp: string }
+/** One candidate rule file (native/agent-tools/rule-files.pruv). real is empty when the path cannot be resolved, and when foreign: it resolves to a name that is not text. */
+export interface RuleSpot { real: string; file: boolean; size: number; stamp: string; foreign: boolean }
 
 /** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rule-files.pruv, browser-files.pruv). */
 export interface FileFailure { code: number; os: number; name: string; path: string }

@@ -285,6 +285,13 @@ function allowedPath(path: string, active: Accounts) {
   return true;
 }
 
+async function ruleSpots(paths: string[]): Promise<RuleSpot[]> {
+  const spots = await agentTools().ruleSpots(paths);
+  // Node spells a target whose name is not text with replacement characters. The path rules must see where it points.
+  await Promise.all(spots.map(async (spot, index) => { if (spot.foreign) spot.real = await realpath(paths[index]).catch(() => ''); }));
+  return spots;
+}
+
 // Imported fragments appended to a file end just before the next source line. Open and edit the original text.
 function instructionPieces(text: string, active: Accounts, hidden: boolean) {
   if (hidden && !text.includes('<!-- from ')) return [];
@@ -530,10 +537,10 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     let remaining = ENGINE_RULE_FILES[engine].combinedLimit;
     // Resolve every listed file in one call. Imports found while reading are looked up one at a time.
     const listed = [...targets[0], ...targets[1] ?? []].map(target => target.path).concat(link ? [link] : []).filter(path => allowedPath(path, active));
-    const spots = new Map<string, RuleSpot>((await agentTools().ruleSpots(listed)).map((spot, index) => [listed[index], spot]));
+    const spots = new Map<string, RuleSpot>((await ruleSpots(listed)).map((spot, index) => [listed[index], spot]));
     async function include(path: string, scope: RuleScope, linked = false) {
       if (!allowedPath(path, active)) return;
-      const spot = spots.get(path) ?? (await agentTools().ruleSpots([path]))[0];
+      const spot = spots.get(path) ?? (await ruleSpots([path]))[0];
       const real = spot.real;
       if (real && !allowedPath(real, active)) {
         if (preview && linked) delete preview.link;
@@ -966,7 +973,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
           if (scope === 'workspace' && engine === 'claude' && samePath(path, join(homedir(), '.claude', 'CLAUDE.md'))) return [];
           return [path];
         }));
-        const spots = await agentTools().ruleSpots(listed.flat());
+        const spots = await ruleSpots(listed.flat());
         let at = 0;
         for (const paths of listed) {
           let taken = false;
@@ -982,7 +989,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       if (!targets.length && scope === 'workspace') await collect(table.fallback);
       if (!targets.length && engine === 'opencode' && scope === 'user' && active.get('claude')?.includes('default')) {
         const path = join(homedir(), '.claude', 'CLAUDE.md');
-        const [{ real }] = await agentTools().ruleSpots([path]);
+        const [{ real }] = await ruleSpots([path]);
         if (real && allowedPath(real, active)) targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
       }
       if (detailed) {

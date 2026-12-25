@@ -1,10 +1,11 @@
 // Facts about candidate rule files, so that a whole list is looked up in one call.
 
 // real is empty when the path cannot be resolved. stamp changes when the file behind it is replaced or edited.
-pub struct RuleSpot { real: String, file: bool, size: i64, stamp: String }
+// foreign: the path resolved to a name that is not text, so real is left for the caller to spell.
+pub struct RuleSpot { real: String, file: bool, size: i64, stamp: String, foreign: bool }
 
 fn no_spot(take real: String) -> RuleSpot ! alloc {
-  return RuleSpot { real: move real, file: false, size: 0, stamp: string_new() };
+  return RuleSpot { real: move real, file: false, size: 0, stamp: string_new(), foreign: false };
 }
 
 fn spot_part(take out: String, value: i64) -> String ! alloc {
@@ -16,8 +17,11 @@ fn rule_spot(path: str) -> RuleSpot ! fs, alloc {
   if has_nul(path) { return no_spot(string_new()); }
   let mut err: i64 = 0;
   let real: String = realpath(path,inout err);
-  // Without an OS error the target resolved to a name that is not text. It exists, so it stays listed under the path asked, unread.
-  if err != 0 { return no_spot(if last_os_error() == 0 { string_from(path) } else { string_new() }); }
+  if err != 0 {
+    // Only a name that is not text fails without an OS error.
+    let odd: bool = last_os_error() == 0;
+    return RuleSpot { real: string_new(), file: false, size: 0, stamp: string_new(), foreign: odd };
+  }
   let Some(info) = lstat(real,inout err) else { return no_spot(move real); };
   if info.kind != 1 { return no_spot(move real); }
   let mut stamp: String = spot_part(string_new(),info.dev_hi);
@@ -27,7 +31,7 @@ fn rule_spot(path: str) -> RuleSpot ! fs, alloc {
   stamp = spot_part(move stamp,info.size);
   stamp = spot_part(move stamp,info.mtime_ns);
   stamp = spot_part(move stamp,info.ctime_ns);
-  return RuleSpot { real: move real, file: true, size: info.size, stamp: move stamp };
+  return RuleSpot { real: move real, file: true, size: info.size, stamp: move stamp, foreign: false };
 }
 
 pub fn rule_spots(paths: Vec<String>) -> Vec<RuleSpot> ! fs, alloc {
