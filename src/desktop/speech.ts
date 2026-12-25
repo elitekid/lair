@@ -2,7 +2,7 @@
 // Manage model downloads, verification, removal, language and microphone permissions. Delegate transcription to the speech worker.
 import { app, clipboard, systemPreferences, utilityProcess, type UtilityProcess } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -12,6 +12,7 @@ import { logLine, logStream } from '../backend/app-log';
 import { t } from '../shared/i18n/desktop-system';
 import { uiLocale } from '../shared/i18n/core';
 import type { IpcRegister } from './ipc-register';
+import { sha256File } from './update/download';
 
 const MODEL = {
   file: 'ggml-large-v3-turbo-q5_0.bin',
@@ -144,12 +145,6 @@ function status(): SpeechStatus {
   };
 }
 
-async function sha256(path: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path, { highWaterMark: 4 * 1024 * 1024 })) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
 /** Resume interrupted downloads and rename to the model filename only after verifying size and SHA-256. */
 async function runDownload(broadcast: () => void): Promise<void> {
   mkdirSync(directory(), { recursive: true, mode: 0o700 });
@@ -189,7 +184,7 @@ async function runDownload(broadcast: () => void): Promise<void> {
     if (size !== MODEL.bytes) throw new Error(t('desktopSystem.speech.modelSize', { size: size.toLocaleString(uiLocale()), total: MODEL.bytes.toLocaleString(uiLocale()) }));
     current.verifying = true;
     broadcast();
-    if (await sha256(partPath()) !== MODEL.sha256) {
+    if (await sha256File(partPath()) !== MODEL.sha256) {
       rmSync(partPath(), { force: true });
       throw new Error(t('desktopSystem.speech.modelSha'));
     }
