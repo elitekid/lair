@@ -86,7 +86,7 @@ export function createAutomationTables(db: SessionDb) {
     /** Check the key and the chain limits, then store the event for each task. */
     ingest({ tasks, key, data, cause, requestId }: PushedEvent): IngestOutcome[] {
       return ingestCall(native => native.saIngest(db, ingestLimits, ...ingestTimes(), key, JSON.stringify(data), requestId ?? '',
-        cause ? [cause.id, cause.rootId, String(cause.depth + 1)] : [], tasks));
+        cause ? [cause.id, cause.rootId, String(cause.depth)] : [], tasks));
     },
     /** undefined means the secret does not match. */
     ingestWebhook(task: { id: string; enabled: boolean }, secret: string, eventKey: string | undefined, body: string, contentType: string | undefined): IngestOutcome | undefined {

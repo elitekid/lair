@@ -216,6 +216,12 @@ fn sa_number(text: str) -> i64 {
   return 0;
 }
 
+fn sa_deeper(text: str) -> String ! alloc {
+  let n: i64 = sa_number(text);
+  if n < 0 || n > MAX_LEN { return string_from(text); }
+  return m_int(string_new(),n+1);
+}
+
 fn sa_field(take out: String, name: str, text: str) -> String ! alloc {
   return sn_addc(sw_json_text(sn_add(sn_add(move out,name),"\""),text),34);
 }
@@ -251,13 +257,13 @@ fn sa_stop(db: SqConn, inout out: StoreResult, limits: str, now: str, task: str,
   return out.code == 0 && out.message == "true";
 }
 
-// Store the event with its key. json() rejects payloads that later reads could not parse. Return false when the key already exists.
+// Store the event with its key. SQLite parses it one level deep, as sa_update_event does, so a payload that later updates could not parse is rejected here. Return false when the key already exists.
 fn sa_store(db: SqConn, inout out: StoreResult, limits: str, now: str, task: str, key: str, data: str, cause: str, root: str, depth: i64, plan: SaPlan) -> bool ! fs, alloc {
   let added: i64 = sa_write(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(schedule_id,key) DO NOTHING",5,task,key,plan.id,root,now);
   if out.code != 0 || added == 0 { return false; }
   let mut room: i64 = 640;
   if len(data) <= 1048576 { room = len(data)+640; }
-  let mut event: String = sa_field(string_with_capacity(room),"{\"id\":",plan.id);
+  let mut event: String = sa_field(string_with_capacity(room),"{\"event\":{\"id\":",plan.id);
   event = sa_field(move event,",\"scheduleId\":",task);
   event = sa_field(move event,",\"at\":",now);
   event = sn_add(sn_add(move event,",\"data\":"),data);
@@ -265,9 +271,9 @@ fn sa_store(db: SqConn, inout out: StoreResult, limits: str, now: str, task: str
   event = sa_field(move event,",\"rootId\":",root);
   event = m_int(sn_add(move event,",\"depth\":"),depth);
   if depth > 0 { event = sa_field(move event,",\"causeId\":",cause); }
-  if plan.active { event = sn_add(move event,",\"attempts\":0,\"state\":\"pending\"}"); }
-  else { event = sn_addc(sa_field(move event,",\"attempts\":0,\"state\":\"closed\",\"note\":\"no-action\",\"closedAt\":",now),125); }
-  let stored: i64 = sa_write(db,inout out,"INSERT INTO task_events(id,schedule_id,data) VALUES(?1,?2,json(?3))",3,plan.id,task,event,"","");
+  if plan.active { event = sn_add(move event,",\"attempts\":0,\"state\":\"pending\"}}"); }
+  else { event = sn_add(sa_field(move event,",\"attempts\":0,\"state\":\"closed\",\"note\":\"no-action\",\"closedAt\":",now),"}}"); }
+  let stored: i64 = sa_write(db,inout out,"INSERT INTO task_events(id,schedule_id,data) VALUES(?1,?2,?3->'$.event')",3,plan.id,task,event,"","");
   if !plan.active {
     let kept: String = sa_with_limits(sa_field(string_new(),"{\"scheduleId\":",task),limits);
     sa_trim(db,inout out,kept);
@@ -374,18 +380,26 @@ fn sa_result(take cells: Vec<String>) -> Sl_Rows ! alloc {
 }
 
 // request names the run that produced the payload. When a watcher's delivery started that run, the event inherits its lineage,
-// so the limits also cover cycles whose ids are new each time. Otherwise cause holds the parent event, its root and the new depth, or nothing.
+// so the limits also cover cycles whose ids are new each time. Otherwise cause holds the parent event, its root and its depth, or nothing.
 pub fn sa_ingest(inout s: SessionDb, limits: str, now: str, since: str, key: str, data: str, request: str, cause: Vec<String>, tasks: Vec<String>) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
   let mut from: Sl_Rows = sa_result(vec_new::<String>());
-  if len(request) > 0 { from = sl_read(db,"SELECT event_id,root_id,CAST(depth+1 AS TEXT) FROM auto_deliveries WHERE request_id=?1",3,1,request,"",-1,0); }
+  if len(request) > 0 { from = sl_read(db,"SELECT event_id,root_id,CAST(depth AS TEXT) FROM auto_deliveries WHERE request_id=?1",3,1,request,"",-1,0); }
   if from.code != 0 { return move from; }
-  let mut events: Vec<String> = vec_new::<String>();
-  for i in 0..len(tasks) {
-    if len(from.cells) == 3 { sa_event(inout events,vec_get::<String>(tasks,i),key,"",vec_get::<String>(from.cells,0),vec_get::<String>(from.cells,1),vec_get::<String>(from.cells,2)); }
-    else if len(cause) == 3 { sa_event(inout events,vec_get::<String>(tasks,i),key,"",vec_get::<String>(cause,0),vec_get::<String>(cause,1),vec_get::<String>(cause,2)); }
-    else { sa_event(inout events,vec_get::<String>(tasks,i),key,"","","","0"); }
+  let mut parent: String = string_new();
+  let mut root: String = string_new();
+  let mut depth: String = string_from("0");
+  if len(from.cells) == 3 {
+    parent = string_from(vec_get::<String>(from.cells,0));
+    root = string_from(vec_get::<String>(from.cells,1));
+    depth = sa_deeper(vec_get::<String>(from.cells,2));
+  } else if len(cause) == 3 {
+    parent = string_from(vec_get::<String>(cause,0));
+    root = string_from(vec_get::<String>(cause,1));
+    depth = sa_deeper(vec_get::<String>(cause,2));
   }
+  let mut events: Vec<String> = vec_new::<String>();
+  for i in 0..len(tasks) { sa_event(inout events,vec_get::<String>(tasks,i),key,"",parent,root,depth); }
   let mut cells: Vec<String> = vec_new::<String>();
   sa_events(db,inout cells,limits,now,since,events,data);
   return sa_result(move cells);
@@ -446,7 +460,7 @@ pub fn sa_webhook(inout s: SessionDb, limits: str, now: str, since: str, task: s
 }
 
 // Read missed events in the order of columns task, key, payload, title, body, parent, root and depth. title and body complete a delegation payload.
-// Clip them here because counting characters in SQL is quadratic for long non-ASCII text.
+// SQL cuts them to code points so the sort carries little text. The final cut counts UTF-16 units here, because length() in SQL is quadratic on long non-ASCII text.
 fn sa_missed(db: SqConn, inout out: StoreResult, sql: str, watchers: str) -> Vec<String> ! fs, alloc {
   let mut events: Vec<String> = vec_new::<String>();
   let Some(q) = sq_prepare(db,sql) else { sa_error(db,inout out,1); return move events; };
@@ -497,7 +511,7 @@ fn sa_recover(db: SqConn, inout cells: Vec<String>, limits: str, now: str, since
 pub fn sa_catch_up(inout s: SessionDb, limits: str, now: str, since: str, watchers: str, sources: str) -> Sl_Rows ! fs, alloc {
   let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
   let mut cells: Vec<String> = vec_new::<String>();
-  sa_recover(db,inout cells,limits,now,since,"WITH watcher AS MATERIALIZED (SELECT key ord,value->>'$.id' task,nullif(value->>'$.sessionId','') sid,strftime('%Y-%m-%dT%H:%M:%fZ',value->>'$.after') after FROM json_each(?1)), recent AS MATERIALIZED (SELECT rowid n,session_id sid,id,'deleg:'||id key,json_extract(record,'$.completedAt') at,record->>'turnId' request FROM delegations WHERE json_extract(record,'$.status') IN ('completed','failed') AND json_extract(record,'$.completedAt')>(SELECT min(value->>'$.after') FROM json_each(?1)) ORDER BY at DESC LIMIT 500), missed AS MATERIALIZED (SELECT w.ord,w.task,r.* FROM recent r JOIN watcher w ON strftime('%Y-%m-%dT%H:%M:%fZ',r.at)>w.after AND (w.sid IS NULL OR w.sid=r.sid) WHERE NOT EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=w.task AND key=r.key)) SELECT m.task,m.key,json_object('kind','delegation','sessionId',m.sid,'delegationId',m.id,'state',g.record->>'status'),coalesce(CASE WHEN json_type(g.record,'$.description')='text' THEN nullif(g.record->>'description','') END,CASE WHEN json_type(g.record,'$.task')='text' THEN g.record->>'task' END),coalesce(CASE WHEN json_type(g.record,'$.result')='text' THEN nullif(g.record->>'result','') END,CASE WHEN json_type(g.record,'$.partialResult')='text' THEN nullif(g.record->>'partialResult','') END,CASE WHEN json_type(g.record,'$.error')='text' THEN g.record->>'error' END,''),d.event_id,d.root_id,CAST(d.depth+1 AS TEXT) FROM missed m JOIN delegations g ON g.rowid=m.n LEFT JOIN auto_deliveries d ON d.request_id=m.request ORDER BY m.ord,m.at,m.n DESC",watchers);
+  sa_recover(db,inout cells,limits,now,since,"WITH watcher AS MATERIALIZED (SELECT key ord,value->>'$.id' task,nullif(value->>'$.sessionId','') sid,strftime('%Y-%m-%dT%H:%M:%fZ',value->>'$.after') after FROM json_each(?1)), recent AS MATERIALIZED (SELECT rowid n,session_id sid,id,'deleg:'||id key,json_extract(record,'$.completedAt') at,record->>'turnId' request FROM delegations WHERE json_extract(record,'$.status') IN ('completed','failed') AND json_extract(record,'$.completedAt')>(SELECT min(value->>'$.after') FROM json_each(?1)) ORDER BY at DESC LIMIT 500), missed AS MATERIALIZED (SELECT w.ord,w.task,r.* FROM recent r JOIN watcher w ON strftime('%Y-%m-%dT%H:%M:%fZ',r.at)>w.after AND (w.sid IS NULL OR w.sid=r.sid) WHERE NOT EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=w.task AND key=r.key)) SELECT m.task,m.key,json_object('kind','delegation','sessionId',m.sid,'delegationId',m.id,'state',g.record->>'status'),coalesce(CASE WHEN json_type(g.record,'$.description')='text' THEN substr(nullif(g.record->>'description',''),1,200) END,CASE WHEN json_type(g.record,'$.task')='text' THEN substr(g.record->>'task',1,200) END),coalesce(CASE WHEN json_type(g.record,'$.result')='text' THEN substr(nullif(g.record->>'result',''),1,2000) END,CASE WHEN json_type(g.record,'$.partialResult')='text' THEN substr(nullif(g.record->>'partialResult',''),1,2000) END,CASE WHEN json_type(g.record,'$.error')='text' THEN substr(g.record->>'error',1,2000) END,''),d.event_id,d.root_id,CAST(d.depth+1 AS TEXT) FROM missed m JOIN delegations g ON g.rowid=m.n LEFT JOIN auto_deliveries d ON d.request_id=m.request ORDER BY m.ord,m.at,m.n DESC",watchers);
   sa_recover(db,inout cells,limits,now,since,"SELECT w.value->>'$.id','task:'||e.id,json_object('kind','task','scheduleId',e.schedule_id,'eventId',e.id,'result',e.data->>'result'),NULL,NULL,e.id,coalesce(e.data->>'rootId',e.id),CAST(coalesce(e.data->>'depth',0)+1 AS TEXT) FROM json_each(?1) w CROSS JOIN task_events e ON e.schedule_id=w.value->>'$.source' WHERE json_extract(e.data,'$.state')='closed' AND nullif(e.data->>'result','') IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',coalesce(e.data->>'closedAt',e.data->>'at'))>strftime('%Y-%m-%dT%H:%M:%fZ',w.value->>'$.after') AND NOT EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=w.value->>'$.id' AND key='task:'||e.id) ORDER BY w.key,e.rowid DESC",sources);
   return sa_result(move cells);
 }
