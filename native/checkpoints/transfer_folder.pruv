@@ -1,0 +1,776 @@
+// Transfer manifests use '/' on every host. Only filesystem paths use the selected platform.
+pub fn tf_entry_path_valid(path: str) -> bool {
+  if !target_clean(path) { return false; }
+  for part in path.split("/") {
+    if len(part) == 0 || string_eq(part,".") || string_eq(part,"..") { return false; }
+  }
+  return len(path) > 0;
+}
+
+pub fn tf_link_inside(dir: str, target: str, windows: bool) -> bool {
+  if len(target) == 0 || !target_clean(target) || target[0] == 47 { return false; }
+  if windows && (target[0] == 92 || (len(target) >= 2 && drive_letter(target[0]) && target[1] == 58)) { return false; }
+  let mut depth: i64 = if len(dir) == 0 { 0 } else { 1 };
+  for i in 0..len(dir) invariant 0 <= depth && depth <= i+1 {
+    if dir[i] == 47 { depth = depth+1; }
+  }
+  for part in target.split("/") invariant 0 <= depth && depth <= MAX_LEN+1+index(part) {
+    if len(part) == 0 || string_eq(part,".") { continue; }
+    if string_eq(part,"..") {
+      if depth == 0 { return false; }
+      depth = depth-1;
+    } else { depth = depth+1; }
+  }
+  return true;
+}
+
+fn tf_last(text: str, ch: i64) -> i64 ensures -1 <= result && result < len(text) {
+  for i in 0..len(text) {
+    let at: i64 = len(text)-1-i;
+    if text[at] == ch { return at; }
+  }
+  return -1;
+}
+
+fn tf_parent(path: str) -> ref str from(path) {
+  return path_view(path,0,maximum(0,tf_last(path,47)));
+}
+
+// A link at the last meaningful segment is allowed. Reject it before taking any further step, including '..'.
+fn tf_link_valid(dir: str, target: str, links: HashSet<String>) -> bool ! alloc {
+  if !tf_link_inside(dir,target,false) { return false; }
+  let mut current: String = string_from(dir);
+  for part in target.split("/") {
+    if len(part) == 0 || string_eq(part,".") { continue; }
+    if set_contains::<String>(links,current) { return false; }
+    if string_eq(part,"..") {
+      let up: String = string_from(tf_parent(current));
+      current = move up;
+    } else {
+      let Some(next) = rel_path(current,false,part) else { return false; };
+      current = move next;
+    }
+  }
+  return true;
+}
+
+pub struct TfEntry { path: String, kind: String, bytes: f64, mtime: f64, blob: String, target: String }
+pub struct TfBlob { name: String, bytes: f64, sha256: String }
+
+fn tf_blob_indices(blobs: Vec<TfBlob>) -> HashMap<String,i64> ! alloc {
+  let mut by_name: HashMap<String,i64> = map_new::<String,i64>();
+  for i in 0..len(blobs) {
+    if len(by_name) >= MAX_LEN { break; }
+    by_name = map_insert::<String,i64>(move by_name,string_from(vec_get::<TfBlob>(blobs,i).name),i);
+  }
+  return move by_name;
+}
+
+pub fn tf_validate_folder(entries: Vec<TfEntry>, blobs: Vec<TfBlob>) -> bool ! alloc {
+  let by_name: HashMap<String,i64> = tf_blob_indices(blobs);
+  let mut dirs: HashMap<String,bool> = map_new::<String,bool>();
+  let mut links: HashSet<String> = set_new::<String>();
+  let mut used: HashSet<String> = set_new::<String>();
+  for i in 0..len(entries) {
+    let entry: ref TfEntry = vec_get::<TfEntry>(entries,i);
+    let path: ref str = entry.path;
+    if !tf_entry_path_valid(path) || len(dirs) >= MAX_LEN { return false; }
+    if let Some(_) = map_get::<String,bool>(dirs,path) { return false; }
+    dirs = map_insert::<String,bool>(move dirs,string_from(path),string_eq(entry.kind,"dir"));
+    if string_eq(entry.kind,"link") {
+      if len(links) >= MAX_LEN { return false; }
+      let added: bool = set_insert::<String>(inout links,path);
+    }
+    let name: ref str = entry.blob;
+    if string_eq(entry.kind,"file") {
+      if len(name) == 0 || len(used) >= MAX_LEN { return false; }
+      let Some(at) = map_get::<String,i64>(by_name,name) else { return false; };
+      if at < 0 || at >= len(blobs) || vec_get::<TfBlob>(blobs,at).bytes != entry.bytes { return false; }
+      if !set_insert::<String>(inout used,name) { return false; }
+    } else if len(name) != 0 { return false; }
+  }
+  if len(used) != len(blobs) { return false; }
+  for i in 0..len(entries) {
+    let entry: ref TfEntry = vec_get::<TfEntry>(entries,i);
+    let path: ref str = entry.path;
+    for j in 0..len(path) {
+      if path[j] == 47 {
+        let prefix: ref str = path_view(path,0,j);
+        if let Some(dir) = map_get::<String,bool>(dirs,prefix) { if !dir { return false; } }
+      }
+    }
+    if string_eq(entry.kind,"link") && !tf_link_valid(tf_parent(path),entry.target,links) { return false; }
+  }
+  return true;
+}
+
+fn tf_windows_char(c: i64) -> bool {
+  return c != 127 && c != 47 && save_forbidden(c);
+}
+
+fn tf_bad_windows_name(part: str) -> bool {
+  if len(part) > 0 && save_tail(part[len(part)-1]) { return true; }
+  for i in 0..len(part) {
+    if tf_windows_char(part[i]) { return true; }
+  }
+  return save_reserved(str_bytes(part));
+}
+
+fn tf_root_name(name: str, win: bool, unnamed: str) -> String ! alloc {
+  let mut clean: [u8] = copy(str_bytes(name));
+  for i in 0..len(name) invariant len(clean) == len(name) {
+    let c: i64 = clean[i];
+    if c == 47 || c == 92 || c == 0 || (win && tf_windows_char(c)) { clean[i] = 95; }
+  }
+  let mut end: i64 = len(clean);
+  while win && end > 0 && (clean[end-1] == 32 || clean[end-1] == 46)
+    invariant 0 <= end && end <= len(clean) decreases end {
+    end = end-1;
+  }
+  let fixed: String = lossy(subview(clean,0,end));
+  if len(fixed) == 0 || string_eq(fixed,".") || string_eq(fixed,"..") { return string_from(unnamed); }
+  return move fixed;
+}
+
+pub fn tf_safe_computer_name(name: str, limit: i64, unnamed: str) -> String ! alloc {
+  let mut clean: [u8] = no_bytes();
+  for i in 0..len(name) {
+    let c: i64 = name[i];
+    if save_forbidden(c) { continue; }
+    if c == 46 && len(clean) > 0 && clean[len(clean)-1] == 46 { continue; }
+    if len(clean) >= MAX_LEN || c < 0 || c > 255 { break; }
+    arr_push(inout clean,c);
+  }
+  let span: Span = trimmed(clean,0,len(clean));
+  let mut end: i64 = span.end;
+  let mut count: i64 = 0;
+  for i in span.start..span.end {
+    if clean[i] >= 128 && clean[i] < 192 { continue; }
+    if count >= limit || count >= MAX_LEN { end = i; break; }
+    count = count+1;
+  }
+  let short: Span = trimmed(clean,span.start,end);
+  for i in short.start..short.end {
+    if clean[i] != 46 { return lossy(subview(clean,short.start,short.end)); }
+  }
+  return string_from(unnamed);
+}
+
+// Substitute the two control bytes in the localized copyTitle template in one pass.
+fn tf_copy_name(name: str, computer: str, template: str) -> String ! alloc {
+  let dot: i64 = tf_last(name,46);
+  let split_at: i64 = if dot > 0 { dot } else { len(name) };
+  let mut result_name: String = string_new();
+  let mut start: i64 = 0;
+  for i in 0..len(template) {
+    if template[i] > 1 { continue; }
+    result_name = add_text(move result_name,path_view(template,start,i));
+    if template[i] == 0 { result_name = add_text(move result_name,path_view(name,0,split_at)); }
+    else { result_name = add_text(move result_name,computer); }
+    start = i+1;
+  }
+  result_name = add_text(move result_name,path_view(template,start,len(template)));
+  return add_text(move result_name,path_view(name,split_at,len(name)));
+}
+
+pub fn tf_copy_file_name(name: str, computer: str, template: str, limit: i64, unnamed: str) -> String ! alloc {
+  let safe: String = tf_safe_computer_name(computer,limit,unnamed);
+  return tf_copy_name(name,safe,template);
+}
+
+pub fn tf_copy_destination_bad(root: str, dest: str, platform: i64, limit: i64) -> bool ! fs, alloc {
+  if !within_path(root,dest,false,platform) { return true; }
+  if platform != 2 { return false; }
+  let leaf: String = basename(true,dest);
+  return tf_bad_windows_name(leaf) || u16_len(str_bytes(dest)) >= limit;
+}
+
+pub struct TfScanRequest {
+  root: String, path: String, platform: i64, git: bool, selected: bool, aborted: bool,
+  include: Vec<String>, skip: Vec<String>, limit: f64, unnamed: String
+}
+pub struct TfScanned {
+  path: String, kind: String, bytes: f64, mtime: f64, executable: bool,
+  target: String, blob: String, abs: String, offset: f64
+}
+pub struct TfExcluded { path: String, reason: String }
+pub struct TfSubfolder { path: String, bytes: f64, files: f64 }
+pub struct TfScan {
+  code: i64, why: FileFault, root_name: String, total: f64, count: i64, over: bool,
+  root_bytes: f64, root_files: f64, git_bytes: f64, subfolders: Vec<TfSubfolder>,
+  entries: Vec<TfScanned>, excluded: Vec<TfExcluded>
+}
+
+fn tf_tree_bytes(flag: Stop, path: str) -> f64 ! fs, alloc {
+  let mut stack: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from(path));
+  let mut total: f64 = 0.0;
+  for step in 0..MAX_LEN {
+    let Some(dir) = vec_pop::<String>(inout stack) else { break; };
+    let mut err: i64 = 0;
+    let names: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+    if err != 0 { continue; }
+    for i in 0..len(names) {
+      if cancelled(flag) { return total; }
+      let name: ref str = vec_get::<DirItem>(names,i).name;
+      let Some(abs) = child_path(dir,false,name) else { continue; };
+      err = 0;
+      let Some(info) = lstat(abs,inout err) else { continue; };
+      if info.kind == 2 && len(stack) < MAX_LEN {
+        stack = vec_push::<String>(move stack,move abs);
+      } else if info.kind == 1 { total = total+f64(info.size); }
+    }
+  }
+  return total;
+}
+
+fn tf_selected(include: Vec<String>) -> HashSet<String> ! alloc {
+  let mut chosen: HashSet<String> = set_new::<String>();
+  for i in 0..len(include) {
+    let path: ref str = vec_get::<String>(include,i);
+    let mut end: i64 = len(path);
+    while end > 0 && path[end-1] == 47 invariant 0 <= end && end <= len(path) decreases end { end = end-1; }
+    if len(chosen) >= MAX_LEN { break; }
+    let added: bool = set_insert::<String>(inout chosen,string_from(path_view(path,0,end)));
+  }
+  return move chosen;
+}
+
+struct TfPending { abs: String, rel: String }
+
+fn tf_children(flag: Stop, abs: str, rel: str, win: bool, inout stack: Vec<TfPending>, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut names: Vec<DirItem> = readdir_cancel(abs,flag,inout err);
+  if err != 0 {
+    if cancelled(flag) { return -2; }
+    return c_fail(inout why,"scandir",abs,err);
+  }
+  vec_sort_unstable_by::<DirItem>(inout names,entry_u16_order);
+  // Push in reverse so each directory is visited immediately after its own entry.
+  for i in 0..len(names) {
+    if cancelled(flag) { return -2; }
+    let name: ref str = vec_get::<DirItem>(names,len(names)-1-i).name;
+    let Some(path) = rel_path(rel,false,name) else { return -1; };
+    if len(stack) >= MAX_LEN { return -1; }
+    stack = vec_push::<TfPending>(move stack,TfPending { abs: join(win,abs,name), rel: move path });
+  }
+  return 0;
+}
+
+fn tf_exclude(inout out: TfScan, path: str, reason: str) -> () ! alloc {
+  if len(out.excluded) >= MAX_LEN { return; }
+  out.excluded = vec_push::<TfExcluded>(move out.excluded,TfExcluded { path: string_from(path), reason: string_from(reason) });
+}
+
+fn tf_link_text(path: str, win: bool) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let raw: String = w_target(path,inout err);
+  if err != 0 { return string_new(); }
+  if !win { return move raw; }
+  let text: ref str = raw;
+  return text.replace("\\","/");
+}
+
+fn tf_git_size(flag: Stop, path: str, info: Info) -> f64 ! fs, alloc {
+  if info.kind == 2 { return tf_tree_bytes(flag,path); }
+  // The bridge reports zero for symlinks. Unix lstat counts the bytes of the stored target.
+  if info.kind == 3 && !is_windows() {
+    let raw: String = tf_link_text(path,false);
+    return f64(len(raw));
+  }
+  return f64(info.size);
+}
+
+fn tf_walk(flag: Stop, q: TfScanRequest, inout out: TfScan) -> i64 ! fs, alloc {
+  let win: bool = q.platform == 2;
+  let chosen: HashSet<String> = tf_selected(q.include);
+  let mut stack: Vec<TfPending> = vec_new::<TfPending>();
+  let first: i64 = tf_children(flag,q.path,"",win,inout stack,inout out.why);
+  if first != 0 { return first; }
+  for step in 0..MAX_LEN {
+    let Some(child) = vec_pop::<TfPending>(inout stack) else { return 0; };
+    // The original scan observes an already aborted signal only when the first entry is visited.
+    if q.aborted || cancelled(flag) { return -2; }
+    let path: ref str = child.rel;
+    let abs: ref str = child.abs;
+    let slash: i64 = tf_last(path,47);
+    let root: bool = slash < 0;
+    let name: ref str = path_view(path,slash+1,len(path));
+    let mut err: i64 = 0;
+    let Some(info) = lstat(abs,inout err) else { continue; };
+    let dir: bool = info.kind == 2;
+    if dir && skip_name(q.skip,name) { tf_exclude(inout out,path,"default"); continue; }
+    if !q.git && string_eq(name,".git") {
+      tf_exclude(inout out,path,"git");
+      if root { out.git_bytes = tf_git_size(flag,abs,info); }
+      continue;
+    }
+    if root && dir && q.selected && !set_contains::<String>(chosen,name) {
+      tf_exclude(inout out,path,"not-chosen");
+      continue;
+    }
+    let mut stamp: f64 = f64_floor(info.mtime_ms);
+    if stamp < 0.0 { stamp = 0.0; }
+    let mut row: TfScanned = TfScanned { path: string_from(path), kind: string_new(), bytes: 0.0, mtime: stamp,
+      executable: false, target: string_new(), blob: string_new(), abs: string_new(), offset: 0.0 };
+    if info.kind == 3 {
+      let target: String = tf_link_text(abs,win);
+      if !tf_link_inside(tf_parent(path),target,win) { tf_exclude(inout out,path,"outside-link"); continue; }
+      row.kind = string_from("link");
+      row.target = move target;
+    } else if dir {
+      row.kind = string_from("dir");
+      if root {
+        if len(out.subfolders) >= MAX_LEN { return -1; }
+        out.subfolders = vec_push::<TfSubfolder>(move out.subfolders,TfSubfolder { path: string_from(name), bytes: 0.0, files: 0.0 });
+      }
+      let code: i64 = tf_children(flag,abs,path,win,inout stack,inout out.why);
+      if code != 0 { return code; }
+    } else if info.kind == 1 {
+      if out.count < 0 || out.count >= MAX_LEN { return -1; }
+      let size: f64 = f64(info.size);
+      row.kind = string_from("file");
+      row.bytes = size;
+      row.executable = !win && (info.mode & 73) != 0;
+      row.blob = string_push_int(string_from("f"),out.count);
+      row.abs = string_from(abs);
+      row.offset = out.total;
+      out.count = out.count+1;
+      out.total = out.total+size;
+      if root {
+        out.root_bytes = out.root_bytes+size;
+        out.root_files = out.root_files+1.0;
+      } else {
+        // In depth-first order the current top-level directory is the last one emitted.
+        let Some(last) = vec_pop::<TfSubfolder>(inout out.subfolders) else { return -1; };
+        let mut sub: TfSubfolder = move last;
+        sub.bytes = sub.bytes+size;
+        sub.files = sub.files+1.0;
+        if string_eq(sub.path,".git") { out.git_bytes = out.git_bytes+size; }
+        if len(out.subfolders) >= MAX_LEN { return -1; }
+        out.subfolders = vec_push::<TfSubfolder>(move out.subfolders,move sub);
+      }
+    } else { tf_exclude(inout out,path,"special"); continue; }
+    if string_eq(path,".git") { out.git_bytes = 0.0; }
+    if len(out.entries) >= MAX_LEN { return -1; }
+    out.entries = vec_push::<TfScanned>(move out.entries,move row);
+  }
+  return -1;
+}
+
+fn tf_scan_root(q: TfScanRequest, inout why: FileFault) -> i64 ! fs, alloc {
+  if !within_path(q.root,q.path,true,q.platform) { return -1; }
+  let mut links: HashMap<String,bool> = map_new::<String,bool>();
+  let state: i64 = check_path(q.path,q.root,q.platform,true,inout links);
+  if state == 1 { return -1; }
+  if state != 0 {
+    let req: PieceRequest = PieceRequest { path: string_from(q.path), below: string_from(q.root), platform: q.platform,
+      absolute: false, at: state/PIECE };
+    let plan: PiecePlan = piece_plan(req);
+    why.call = string_from("lstat");
+    why.at = tf_piece_path(plan,0,q.path);
+    return state%PIECE;
+  }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(q.path,inout err) else { return c_fail(inout why,"lstat",q.path,err); };
+  if info.kind != 2 { return -1; }
+  return 0;
+}
+
+pub fn tf_scan_folder(flag: Stop, q: TfScanRequest) -> TfScan ! fs, alloc {
+  let mut name: String = basename(q.platform == 2,q.path);
+  if len(name) == 0 { name = string_from(q.unnamed); }
+  let mut out: TfScan = TfScan { code: 0, why: c_fault(), root_name: move name, total: 0.0, count: 0, over: false,
+    root_bytes: 0.0, root_files: 0.0, git_bytes: -1.0, subfolders: vec_new::<TfSubfolder>(),
+    entries: vec_new::<TfScanned>(), excluded: vec_new::<TfExcluded>() };
+  let root: i64 = tf_scan_root(q,inout out.why);
+  if root != 0 { out.code = root; return move out; }
+  let scope: CancelScope = enter_cancel(flag);
+  let code: i64 = tf_walk(flag,q,inout out);
+  leave_cancel(move scope);
+  out.code = if cancelled(flag) { -2 } else { code };
+  out.over = out.total > q.limit;
+  if out.over || out.code != 0 {
+    out.entries = vec_new::<TfScanned>();
+    out.excluded = vec_new::<TfExcluded>();
+  }
+  return move out;
+}
+
+// Normalize only a supplied path. Keep the root separator, including the one after a drive colon.
+fn tf_normal_target(target: str, win: bool) -> String ! alloc {
+  let normalized: String = join(win,target,"");
+  let path: ref str = normalized;
+  let mut end: i64 = len(path);
+  while end > 0 && path_sep(path[end-1],win)
+    invariant 0 <= end && end <= len(path) decreases end {
+    end = end-1;
+  }
+  if end > 0 && (!win || path[end-1] != 58) { return string_from(path_view(path,0,end)); }
+  return string_from(path);
+}
+
+pub struct TfTarget { path: String, default_path: String, present: bool, problem: String, base: String }
+
+fn tf_piece_path(plan: PiecePlan, i: i64, fallback: str) -> String ! alloc {
+  if i < 0 || i >= len(plan.ends) { return string_from(fallback); }
+  let raw: f64 = vec_get::<f64>(plan.ends,i);
+  if !(raw >= 0.0 && raw <= 1099511627776.0) { return string_from(fallback); }
+  let end: i64 = i64(raw);
+  if end < 0 || end > len(plan.prefix) { return string_from(fallback); }
+  return lossy(subview(plan.prefix,0,end));
+}
+
+fn tf_inspect_target(root: str, path: str, platform: i64, inout present: bool) -> String ! fs, alloc {
+  let req: PieceRequest = PieceRequest { path: string_from(path), below: string_from(root), platform: platform, absolute: true, at: 0 };
+  let plan: PiecePlan = piece_plan(req);
+  present = false;
+  if !plan.valid { return string_from("outside-root"); }
+  for i in 0..len(plan.ends) {
+    let piece: String = tf_piece_path(plan,i,path);
+    let mut err: i64 = 0;
+    let Some(info) = lstat(piece,inout err) else { return string_new(); };
+    if info.kind == 3 { present = true; return string_from("link"); }
+    if info.kind != 2 { present = true; return string_from("not-folder"); }
+  }
+  present = true;
+  return string_new();
+}
+
+pub fn tf_resolve_folder_target(root: str, target: str, name: str, platform: i64, fallback: bool, unnamed: str) -> TfTarget ! fs, alloc {
+  let win: bool = platform == 2;
+  let safe: String = tf_root_name(name,win,unnamed);
+  let default_path: String = join(win,root,safe);
+  let mut path: String = string_from(default_path);
+  if len(target) != 0 { path = tf_normal_target(target,win); }
+  let mut present: bool = false;
+  let problem: String = tf_inspect_target(root,path,platform,inout present);
+  let mut base: String = string_new();
+  if len(problem) == 0 { base = string_from(path); }
+  else if fallback {
+    let mut found: bool = false;
+    let issue: String = tf_inspect_target(root,default_path,platform,inout found);
+    if len(issue) == 0 { base = string_from(default_path); }
+  }
+  return TfTarget { path: move path, default_path: move default_path, present: present, problem: move problem, base: move base };
+}
+
+// Stream to EOF for preview, even if the file changes after lstat.
+fn tf_hash_run(inout file: ReadFile, inout hash: WDigest, path: str, size: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let room: i64 = c_room(size);
+  let mut buf: [u8] = alloc(room,0);
+  let mut at: i64 = 0;
+  let mut err: i64 = 0;
+  while at <= 9007199254740991 invariant 0 <= at && len(buf) == room decreases 9007199254740992-at {
+    let got: i64 = pread_into(inout file,at,inout buf,room,inout err);
+    if err != 0 { return c_fail(inout why,"read",path,err); }
+    if got == 0 { return 0; }
+    let part: ref [u8] = subview(buf,0,got);
+    w_update(inout hash,part);
+    at = at+got;
+  }
+  return 7;
+}
+
+fn tf_file_sha(path: str, size: i64, inout sha: String, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(opened) = open_read(path,inout err) else { return c_fail(inout why,"open",path,err); };
+  let mut file: ReadFile = move opened;
+  let mut hash: WDigest = w_begin();
+  let code: i64 = tf_hash_run(inout file,inout hash,path,size,inout why);
+  sha = w_hex(move hash);
+  return code;
+}
+
+pub struct TfRange { source: String, start: i64, bytes: i64, sha256: String, dest: String }
+pub struct TfExtraction { code: i64, why: FileFault }
+
+fn tf_copy_range(q: TfRange, inout dest: WriteFile, inout hash: WDigest, inout why: FileFault) -> i64 ! fs, alloc {
+  if q.bytes == 0 { return 0; }
+  if q.start < 0 || q.start > 9007199254740991 || q.bytes < 0 || q.bytes > 9007199254740991 { return -1; }
+  let mut err: i64 = 0;
+  let Some(opened) = open_read(q.source,inout err) else { return c_fail(inout why,"open",q.source,err); };
+  let mut file: ReadFile = move opened;
+  let room: i64 = minimum(maximum(q.bytes,1),1048576);
+  let mut buf: [u8] = alloc(room,0);
+  let mut done: i64 = 0;
+  while done < q.bytes invariant 0 <= done && done <= q.bytes && len(buf) == room decreases q.bytes-done {
+    let want: i64 = minimum(room,q.bytes-done);
+    let got: i64 = pread_into(inout file,q.start+done,inout buf,want,inout err);
+    if err != 0 { return c_fail(inout why,"read",q.source,err); }
+    if got == 0 { return -1; }
+    let part: ref [u8] = subview(buf,0,got);
+    w_update(inout hash,part);
+    write_all(inout dest,part,inout err);
+    if err != 0 { return c_fail(inout why,"write",q.dest,err); }
+    done = done+got;
+  }
+  return 0;
+}
+
+pub fn tf_extract_blob(q: TfRange) -> TfExtraction ! fs, alloc {
+  let mut why: FileFault = c_fault();
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(q.dest,384,inout err) else {
+    let code: i64 = c_fail(inout why,"open",q.dest,err);
+    return TfExtraction { code: code, why: move why };
+  };
+  let mut dest: WriteFile = move made;
+  let mut hash: WDigest = w_begin();
+  let mut code: i64 = tf_copy_range(q,inout dest,inout hash,inout why);
+  close_write(move dest,inout err);
+  if code == 0 && err != 0 { code = c_fail(inout why,"close",q.dest,err); }
+  let digest: String = w_hex(move hash);
+  if code == 0 && !string_eq(digest,q.sha256) { code = -2; }
+  return TfExtraction { code: code, why: move why };
+}
+
+pub struct TfPlanRequest {
+  root: String, platform: i64, insensitive: bool, computer: String, template: String, name_limit: i64, path_limit: i64, unnamed: String
+}
+pub struct TfItem {
+  index: i64, dest: String, copy_name: String, copy_title: String, state: String,
+  choices: Vec<String>, blocked: String, existing: bool, stamp: f64
+}
+pub struct TfPlan { code: i64, why: FileFault, items: Vec<TfItem>, dirs: Vec<String> }
+
+struct TfPaths { parents: HashSet<String>, clashes: HashSet<String> }
+struct TfStat { kind: i64, size: i64, stamp: f64 }
+struct TfCache {
+  indices: HashMap<String,i64>, stats: Vec<TfStat>,
+  listed: HashSet<String>, exact: HashSet<String>, folded: HashSet<String>
+}
+
+fn tf_fold_path(path: str) -> String ! alloc {
+  let normalized: String = text_nfc(path);
+  return text_lower(normalized);
+}
+
+fn tf_paths(entries: Vec<TfEntry>, insensitive: bool) -> TfPaths ! alloc {
+  let mut seen: HashMap<String,i64> = map_new::<String,i64>();
+  let mut clashes: HashSet<String> = set_new::<String>();
+  let mut parents: HashSet<String> = set_new::<String>();
+  for i in 0..len(entries) {
+    let path: ref str = vec_get::<TfEntry>(entries,i).path;
+    for k in 0..len(path) {
+      if path[k] == 47 && len(parents) < MAX_LEN {
+        let added: bool = set_insert::<String>(inout parents,string_from(path_view(path,0,k)));
+      }
+    }
+    if !insensitive { continue; }
+    let key: String = tf_fold_path(path);
+    if let Some(at) = map_get::<String,i64>(seen,key) {
+      if at >= 0 && at < len(entries) && !string_eq(vec_get::<TfEntry>(entries,at).path,path) && len(clashes) < MAX_LEN {
+        let added: bool = set_insert::<String>(inout clashes,move key);
+      }
+      continue;
+    }
+    if len(seen) < MAX_LEN {
+      seen = map_insert::<String,i64>(move seen,move key,i);
+    }
+  }
+  return TfPaths { parents: move parents, clashes: move clashes };
+}
+
+fn tf_name_problem(q: TfPlanRequest, path: str, dest: str, paths: TfPaths) -> String ! alloc {
+  if q.insensitive && len(paths.clashes) != 0 {
+    for i in 0..len(path)+1 {
+      if i == len(path) || path[i] == 47 {
+        let key: String = tf_fold_path(path_view(path,0,i));
+        if set_contains::<String>(paths.clashes,key) { return string_from("case-conflict"); }
+      }
+    }
+  }
+  if q.platform == 2 {
+    for part in path.split("/") {
+      if tf_bad_windows_name(part) { return string_from("bad-name"); }
+    }
+    if u16_len(str_bytes(dest)) >= q.path_limit { return string_from("long-path"); }
+  }
+  return string_new();
+}
+
+fn tf_missing() -> TfStat { return TfStat { kind: 0, size: 0, stamp: 0.0 }; }
+
+fn tf_stat(path: str, inout cache: TfCache) -> TfStat ! fs, alloc {
+  if let Some(at) = map_get::<String,i64>(cache.indices,path) {
+    if at >= 0 && at < len(cache.stats) {
+      return vec_get::<TfStat>(cache.stats,at);
+    }
+  }
+  let mut err: i64 = 0;
+  let mut found: TfStat = tf_missing();
+  if let Some(info) = lstat(path,inout err) {
+    found = TfStat { kind: info.kind, size: info.size, stamp: f64_floor(info.mtime_ms) };
+  }
+  if len(cache.indices) < MAX_LEN && len(cache.stats) < MAX_LEN {
+    let index: i64 = len(cache.stats);
+    cache.indices = map_insert::<String,i64>(move cache.indices,string_from(path),index);
+    cache.stats = vec_push::<TfStat>(move cache.stats,TfStat { kind: found.kind, size: found.size, stamp: found.stamp });
+  }
+  return found;
+}
+
+// Cache both spellings per parent. Exact NFC matches win even if a second name differs only in case.
+fn tf_case_conflict(flag: Stop, dir: str, part: str, inout cache: TfCache) -> bool ! fs, alloc {
+  if !set_contains::<String>(cache.listed,dir) && len(cache.listed) < MAX_LEN {
+    let listed: bool = set_insert::<String>(inout cache.listed,dir);
+    let mut err: i64 = 0;
+    let items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+    if err == 0 {
+      for i in 0..len(items) {
+        let name: ref str = vec_get::<DirItem>(items,i).name;
+        let normalized: String = text_nfc(name);
+        let lower: String = text_lower(normalized);
+        let Some(exact) = rel_path(dir,false,normalized) else { continue; };
+        let Some(folded) = rel_path(dir,false,lower) else { continue; };
+        if len(cache.exact) >= MAX_LEN || len(cache.folded) >= MAX_LEN { break; }
+        let added: bool = set_insert::<String>(inout cache.exact,move exact);
+        let indexed: bool = set_insert::<String>(inout cache.folded,move folded);
+      }
+    }
+  }
+  let normalized: String = text_nfc(part);
+  let Some(exact) = rel_path(dir,false,normalized) else { return false; };
+  if set_contains::<String>(cache.exact,exact) { return false; }
+  let lower: String = text_lower(normalized);
+  let Some(folded) = rel_path(dir,false,lower) else { return false; };
+  return set_contains::<String>(cache.folded,folded);
+}
+
+fn tf_probe(flag: Stop, q: TfPlanRequest, path: str, dir: bool, inout cache: TfCache, inout blocked: String) -> TfStat ! fs, alloc {
+  let mut current: String = string_from(q.root);
+  let mut start: i64 = 0;
+  for i in 0..len(path)+1 {
+    if i < len(path) && path[i] != 47 { continue; }
+    let part: ref str = path_view(path,start,i);
+    start = i+1;
+    if !dir && q.insensitive {
+      let conflict: bool = tf_case_conflict(flag,current,part,inout cache);
+      if conflict {
+        blocked = string_from("case-conflict");
+        return tf_missing();
+      }
+    }
+    current = join(q.platform == 2,current,part);
+    let here: TfStat = tf_stat(current,inout cache);
+    if here.kind == 0 { return here; }
+    if (dir || i < len(path)) && here.kind != 2 {
+      blocked = string_from("type-conflict");
+      return tf_missing();
+    }
+    if i == len(path) { return here; }
+  }
+  return tf_missing();
+}
+
+fn tf_choices(state: str, link: bool, win: bool, copy_ok: bool) -> Vec<String> ! alloc {
+  let mut choices: Vec<String> = vec_new::<String>();
+  if string_eq(state,"here-newer") || string_eq(state,"here-older") {
+    if string_eq(state,"here-newer") {
+      choices = vec_push::<String>(move choices,string_from("skip"));
+      choices = vec_push::<String>(move choices,string_from("overwrite"));
+    } else {
+      choices = vec_push::<String>(move choices,string_from("overwrite"));
+      choices = vec_push::<String>(move choices,string_from("skip"));
+    }
+    if copy_ok { choices = vec_push::<String>(move choices,string_from("copy")); }
+  } else {
+    if string_eq(state,"new") && !(link && win) {
+      choices = vec_push::<String>(move choices,string_from("create"));
+    }
+    choices = vec_push::<String>(move choices,string_from("skip"));
+  }
+  return move choices;
+}
+
+fn tf_matches(blobs: Vec<TfBlob>, indices: HashMap<String,i64>, name: str, sha: str) -> bool {
+  let Some(at) = map_get::<String,i64>(indices,name) else { return false; };
+  return at >= 0 && at < len(blobs) && string_eq(vec_get::<TfBlob>(blobs,at).sha256,sha);
+}
+
+fn tf_assess(q: TfPlanRequest, entry: TfEntry, found: TfStat, blobs: Vec<TfBlob>, indices: HashMap<String,i64>,
+             inout item: TfItem, inout why: FileFault) -> i64 ! fs, alloc {
+  let link: bool = string_eq(entry.kind,"link");
+  let win: bool = q.platform == 2;
+  let mut copy_ok: bool = false;
+  if len(item.blocked) == 0 && found.kind != 0 {
+    if link {
+      let mut err: i64 = 0;
+      if found.kind == 3 {
+        let target: String = w_target(item.dest,inout err);
+        if err == 0 && string_eq(target,entry.target) { item.state = string_from("identical"); }
+        else { item.blocked = string_from("type-conflict"); }
+      } else { item.blocked = string_from("type-conflict"); }
+    } else if found.kind != 1 { item.blocked = string_from("type-conflict"); }
+    else {
+      item.existing = true;
+      item.stamp = found.stamp;
+      let mut same: bool = false;
+      if f64(found.size) == entry.bytes {
+        let mut sha: String = string_new();
+        let code: i64 = tf_file_sha(item.dest,found.size,inout sha,inout why);
+        if code != 0 { return code; }
+        same = tf_matches(blobs,indices,entry.blob,sha);
+      }
+      if same { item.state = string_from("identical"); }
+      else {
+        if found.stamp >= entry.mtime { item.state = string_from("here-newer"); }
+        else { item.state = string_from("here-older"); }
+        let parent: String = project_dirname(win,item.dest);
+        let copy_path: String = join(win,parent,item.copy_name);
+        copy_ok = !tf_copy_destination_bad(q.root,copy_path,q.platform,q.path_limit);
+      }
+    }
+  }
+  if len(item.blocked) != 0 { item.state = string_from("blocked"); }
+  item.choices = tf_choices(item.state,link,win,copy_ok);
+  return 0;
+}
+
+fn tf_plan_rows(flag: Stop, q: TfPlanRequest, entries: Vec<TfEntry>, blobs: Vec<TfBlob>, inout out: TfPlan) -> i64 ! fs, alloc {
+  let paths: TfPaths = tf_paths(entries,q.insensitive);
+  let indices: HashMap<String,i64> = tf_blob_indices(blobs);
+  let safe: String = tf_safe_computer_name(q.computer,q.name_limit,q.unnamed);
+  let mut cache: TfCache = TfCache { indices: map_new::<String,i64>(), stats: vec_new::<TfStat>(),
+    listed: set_new::<String>(), exact: set_new::<String>(), folded: set_new::<String>() };
+  let Some(root_key) = inside_key(q.root,q.platform) else { return -1; };
+  for i in 0..len(entries) {
+    let entry: ref TfEntry = vec_get::<TfEntry>(entries,i);
+    let path: ref str = entry.path;
+    let dest: String = join(q.platform == 2,q.root,path);
+    let Some(key) = inside_key(dest,q.platform) else { return -1; };
+    if !within_key(root_key,key,false,q.platform) { return -1; }
+    let dir: bool = string_eq(entry.kind,"dir");
+    if dir && set_contains::<String>(paths.parents,path) { continue; }
+    let mut blocked: String = tf_name_problem(q,path,dest,paths);
+    let mut found: TfStat = tf_missing();
+    if len(blocked) == 0 { found = tf_probe(flag,q,path,dir,inout cache,inout blocked); }
+    if dir && len(blocked) == 0 {
+      if found.kind == 0 {
+        if len(out.dirs) >= MAX_LEN { return -1; }
+        out.dirs = vec_push::<String>(move out.dirs,move dest);
+      }
+      continue;
+    }
+    let slash: i64 = tf_last(path,47);
+    let leaf: ref str = path_view(path,slash+1,len(path));
+    let mut name: String = string_from(leaf);
+    if !dir { name = tf_copy_name(leaf,safe,q.template); }
+    let prefix: String = string_from(path_view(path,0,slash+1));
+    let title: String = add_text(move prefix,name);
+    let mut item: TfItem = TfItem { index: i, dest: move dest, copy_name: move name, copy_title: move title,
+      state: string_from("new"), choices: vec_new::<String>(), blocked: move blocked, existing: false, stamp: 0.0 };
+    let code: i64 = tf_assess(q,entry,found,blobs,indices,inout item,inout out.why);
+    if code != 0 { return code; }
+    if len(out.items) >= MAX_LEN { return -1; }
+    out.items = vec_push::<TfItem>(move out.items,move item);
+  }
+  return 0;
+}
+
+pub fn tf_plan_folder(flag: Stop, q: TfPlanRequest, entries: Vec<TfEntry>, blobs: Vec<TfBlob>) -> TfPlan ! fs, alloc {
+  let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), items: vec_new::<TfItem>(), dirs: vec_new::<String>() };
+  let code: i64 = tf_plan_rows(flag,q,entries,blobs,inout out);
+  out.code = code;
+  return move out;
+}
