@@ -1,5 +1,6 @@
-// Rule locations for other tools, with front matter parsing, condition checks and location enumeration.
-// Use async I/O and skip linked directories. Mark file links resolving to sensitive locations as sensitive without reading them. Keep UI wording elsewhere.
+// Rule locations for other tools, with condition checks and location enumeration. Front matter parsing, the walk and the reads are in
+// native/checkpoints/other_tool.pruv. It skips linked directories and marks file links resolving to sensitive locations without reading them.
+// Keep UI wording elsewhere.
 // Check listed tools only at the folder and Git root, matching project sources. Skip nested projects.
 // Official sources for rule locations
 //   Cursor   https://cursor.com/docs/rules , https://prod.cursor.com/help/customization/rules
@@ -10,10 +11,9 @@
 //   Aider    https://aider.chat/docs/usage/conventions.html
 //   Cline    https://docs.cline.bot/customization/cline-rules
 //   Roo      https://docs.roocode.com/features/custom-instructions
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { RuleCondition, RuleToolId } from '../../shared/requests/migrate';
-import { samePath, withinPath } from '../path-compare';
+import { migrateNative, platformCode, type NativeRulePlace } from './native';
 
 /** Mark larger files too-large without reading the body. */
 export const RULE_FILE_LIMIT = 256 * 1024;
@@ -28,7 +28,7 @@ export const READ_TOTAL_LIMIT = 8 * 1024 * 1024;
 /** Condition text length. */
 export const DETAIL_LIMIT = 200;
 /** Maximum levels to climb looking for the Git root. */
-const GIT_ROOT_DEPTH = 32;
+export const GIT_ROOT_DEPTH = 32;
 
 // Location table
 
@@ -134,116 +134,17 @@ export type FrontValue = string | string[];
  */
 export interface Frontmatter { values: Record<string, FrontValue>; broken: boolean }
 
-/** Split at commas outside quotes. */
-function splitInline(text: string): string[] {
-  const out: string[] = [];
-  let quote = '';
-  let current = '';
-  for (const char of text) {
-    if (quote) { current += char; if (char === quote) quote = ''; }
-    else if (char === '"' || char === "'") { quote = char; current += char; }
-    else if (char === ',') { out.push(current); current = ''; }
-    else current += char;
-  }
-  out.push(current);
-  return out;
-}
-
-/** Strip comments after an unquoted space and #. Open quotes only at value starts (line start, after [ or after a comma). */
-function stripComment(raw: string): string {
-  if (!raw.includes('#')) return raw;
-  let quote = '';
-  let last = '';
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index]!;
-    if (quote) {
-      if (char === '\\' && quote === '"') index += 1;
-      else if (char === quote) quote = '';
-    } else if ((char === '"' || char === "'") && (last === '' || last === '[' || last === ',')) quote = char;
-    else if (char === '#' && (index === 0 || /\s/.test(raw[index - 1]!))) return raw.slice(0, index);
-    if (!/\s/.test(char)) last = char;
-  }
-  return raw;
-}
-
-/** Strip unquoted space-# comments, surrounding whitespace and matching quotes from one value. */
-function scalar(raw: string): string {
-  let text = raw.trim();
-  const first = text[0];
-  if (first === '"' || first === "'") {
-    const end = text.indexOf(first, 1);
-    if (end > 0) return first === '"' ? text.slice(1, end).replace(/\\"/g, '"') : text.slice(1, end);
-  }
-  if (!text.includes('#')) return text;
-  const hash = text.search(/\s#/);
-  if (hash >= 0) text = text.slice(0, hash).trim();
-  return text;
-}
-
 /**
- * Parse flat YAML key: value pairs, inline [a, b] and block - x lists, quotes and CRLF. Join | and > block lines into one string.
- * Mark unsupported forms such as nested maps broken and retain partial results. This dependency-free parser is separate from SKILL's parseFrontmatter.
+ * Strip a leading BOM. Parse front matter from an initial --- through the next --- or ... line. Return the rest as body, or the entire text
+ * for missing or unclosed headers. Flat key: value pairs, inline [a, b] and block - x lists, quotes and block scalars are read natively.
  */
-export function parseFlatYaml(text: string): Frontmatter {
-  const values: Record<string, FrontValue> = {};
-  let broken = false;
-  const lines = text.replace(/^﻿/, '').split(/\r\n|\n|\r/);
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    if (!line.trim() || line.trimStart().startsWith('#')) continue;
-    const match = /^([A-Za-z_][\w.\- ]*?)\s*:(?:[ \t]+(.*))?$/.exec(line);
-    if (!match) {
-      broken = true;
-      continue;
-    }
-    const key = match[1]!;
-    const rest = stripComment(match[2] ?? '').trim();
-    if (rest === '' || rest.startsWith('#')) {
-      // Collect subsequent - x lines as a list when the value is empty.
-      const items: string[] = [];
-      let cursor = index + 1;
-      for (; cursor < lines.length; cursor += 1) {
-        const next = lines[cursor]!;
-        if (!next.trim() || next.trimStart().startsWith('#')) continue;
-        const item = /^\s*-(?:\s+(.*))?$/.exec(next);
-        if (!item) break;
-        items.push(scalar(item[1] ?? ''));
-      }
-      if (items.length) { values[key] = items; index = cursor - 1; } else values[key] = '';
-      continue;
-    }
-    if (/^[|>][+-]?\d?$/.test(rest)) {
-      const parts: string[] = [];
-      let cursor = index + 1;
-      for (; cursor < lines.length; cursor += 1) {
-        const next = lines[cursor]!;
-        if (next.trim() && !/^\s/.test(next)) break;
-        parts.push(next.trim());
-      }
-      values[key] = parts.join('\n').trim();
-      index = cursor - 1;
-      continue;
-    }
-    if (rest.startsWith('[')) {
-      if (!rest.endsWith(']')) { broken = true; values[key] = ''; continue; }
-      const inner = rest.slice(1, -1);
-      values[key] = inner.trim() ? splitInline(inner).map(scalar).filter(item => item !== '') : [];
-      continue;
-    }
-    values[key] = scalar(rest);
-  }
-  return { values, broken };
-}
-
-/** Strip a leading BOM. Parse front matter from an initial --- through the next --- or ... line. Return the rest as body, or the entire text for missing or unclosed headers. */
 export function splitFrontmatter(raw: string): { front?: Frontmatter; body: string } {
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  const open = /^---[ \t]*(?:\r\n|\n|\r)/.exec(text);
-  if (!open) return { body: text };
-  const rest = text.slice(open[0].length);
-  const close = /(?:^|\r\n|\n|\r)(?:---|\.\.\.)[ \t]*(?:\r\n|\n|\r|$)/.exec(rest);
-  if (!close) return { body: text };
-  return { front: parseFlatYaml(rest.slice(0, close.index)), body: rest.slice(close.index + close[0].length) };
+  const split = migrateNative().frontSplit(raw);
+  const body = raw.slice(raw.length - split.bodyUnits);
+  if (!split.found) return { body };
+  const values: Record<string, FrontValue> = {};
+  for (const entry of split.values) values[entry.key] = entry.list ? entry.items : entry.value;
+  return { front: { values, broken: split.broken }, body };
 }
 
 // Evaluate conditions
@@ -360,33 +261,7 @@ export interface CollectInput {
   sensitive(realPath: string): boolean;
 }
 
-interface Ctx {
-  input: CollectInput;
-  files: ToolRuleFile[];
-  problems: ToolRulesFound['problems'];
-  more: boolean;
-  examined: number;
-  read: number;
-  perTool: Map<RuleToolId, number>;
-  seen: Set<string>;
-}
-
 const foldPath = (path: string, platform: NodeJS.Platform): string => (platform === 'darwin' || platform === 'win32' ? path.toLowerCase() : path);
-const slash = (path: string): string => path.split(sep).join('/');
-const errorCodeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
-
-/** Find the nearest folder containing .git starting at folder. Exclude home to avoid counting user files again as project files. */
-export async function gitRootOf(folder: string, home: string, platform: NodeJS.Platform): Promise<string | undefined> {
-  let current = resolve(folder);
-  for (let depth = 0; depth < GIT_ROOT_DEPTH; depth += 1) {
-    if (samePath(current, resolve(home), platform)) return undefined;
-    try { await stat(join(current, '.git')); return current; } catch { /* Continue upward if absent. */ }
-    const parent = dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
-  }
-  return undefined;
-}
 
 export function userBase(base: RuleBase, input: Pick<CollectInput, 'home' | 'env' | 'platform'>): string | undefined {
   if (base === 'home') return input.home;
@@ -401,150 +276,20 @@ export function userBase(base: RuleBase, input: Pick<CollectInput, 'home' | 'env
   return undefined;
 }
 
-/** Read one file using base to identify listed locations. Return undefined for absent paths, directories or special files and 'budget' at the total byte limit. */
-async function readFileEntry(ctx: Ctx, tool: RuleToolId, base: string, path: string): Promise<Pick<ToolRuleFile, 'link' | 'size' | 'problem' | 'text'> | 'budget' | undefined> {
-  let info;
-  try { info = await lstat(path); } catch { return undefined; }
-  const link = info.isSymbolicLink();
-  if (!link && !info.isFile()) return undefined;
-  let real: string;
-  let found;
-  try { real = await realpath(path); found = await stat(real); } catch { return { link, size: 0, problem: 'unreadable' }; }
-  if (!found.isFile() || ctx.input.allowed && !ctx.input.allowed(real)) return undefined;
-  let own: string | undefined;
-  try { own = join(await realpath(base), relative(base, path)); } catch { own = undefined; }
-  // Read exact listed locations even inside sensitive areas, ignoring case differences. For linked files or ancestors check the real location as in mcp-import-sources.
-  if ((link || !own || foldPath(real, ctx.input.platform) !== foldPath(own, ctx.input.platform)) && ctx.input.sensitive(real)) return { link, size: found.size, problem: 'sensitive' };
-  const target = real;
-  const size = found.size;
-  if (size > RULE_FILE_LIMIT) return { link, size, problem: 'too-large' };
-  if ((ctx.perTool.get(tool) ?? 0) >= TOOL_FILES_LIMIT || ctx.read + size > READ_TOTAL_LIMIT) { ctx.more = true; return 'budget'; }
-  ctx.read += size;
-  let bytes: Buffer;
-  try { bytes = await readFile(target); } catch { return { link, size, problem: 'unreadable' }; }
-  if (bytes.length > RULE_FILE_LIMIT) return { link, size: bytes.length, problem: 'too-large' };
-  try { return { link, size: bytes.length, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }; } catch { return { link, size: bytes.length, problem: 'not-utf8' }; }
-}
+/** Codes of native rule shapes and file problems. */
+const SHAPES: readonly RuleShape[] = ['file', 'tree', 'file-or-tree', 'mode-tree', 'mode-file', 'aider'];
+const PROBLEMS: readonly ToolRuleProblem[] = ['too-large', 'not-utf8', 'unreadable', 'sensitive'];
 
-/** Collect each rule file path once. */
-async function addFile(ctx: Ctx, place: { tool: RuleToolId; judge: RuleJudge }, scope: 'project' | 'user', base: string, path: string, mode?: string): Promise<void> {
-  const key = foldPath(resolve(path), ctx.input.platform);
-  if (ctx.seen.has(key)) return;
-  if ((ctx.perTool.get(place.tool) ?? 0) >= TOOL_FILES_LIMIT) {
-    // After the limit, only check whether additional files exist.
-    try { const info = await lstat(path); if (info.isFile() || info.isSymbolicLink()) ctx.more = true; } catch { /* Absent. */ }
-    return;
-  }
-  const got = await readFileEntry(ctx, place.tool, base, path);
-  if (!got || got === 'budget') return;
-  ctx.seen.add(key);
-  ctx.perTool.set(place.tool, (ctx.perTool.get(place.tool) ?? 0) + 1);
-  ctx.files.push({
-    tool: place.tool, scope, path, base, rel: slash(relative(base, path)), judge: place.judge, ...(mode ? { mode } : {}),
-    link: got.link, size: got.size, ...(got.problem ? { problem: got.problem } : {}), ...(got.text !== undefined ? { text: got.text } : {}),
+/** Location rows in search order: user locations, OneDrive Cline folders on Windows, then project locations (base empty). */
+function searchPlaces(input: CollectInput): NativeRulePlace[] {
+  const row = (place: RulePlace, base: string): NativeRulePlace => ({
+    tool: place.tool, judge: place.judge, shape: SHAPES.indexOf(place.shape), suffix: [...(place.suffix ?? MD)], depth: place.depth ?? 1, base, path: place.path,
   });
-}
-
-/** Scan rule files in name order. Treat symlink Dirents as non-directories to avoid following linked folders. */
-async function walkTree(ctx: Ctx, place: RulePlace, scope: 'project' | 'user', base: string, root: string, mode?: string): Promise<void> {
-  try { if (!(await lstat(root)).isDirectory()) return; } catch { return; }
-  const suffix = place.suffix ?? MD;
-  const maxDepth = place.depth ?? 1;
-  async function walk(dir: string, depth: number): Promise<boolean> {
-    let items;
-    try { items = await readdir(dir, { withFileTypes: true }); } catch (error) {
-      if (errorCodeOf(error) !== 'ENOENT' && errorCodeOf(error) !== 'ENOTDIR') ctx.problems.push({ tool: place.tool, path: dir });
-      return true;
-    }
-    items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const item of items) {
-      ctx.examined += 1;
-      if (ctx.examined > ENTRY_LIMIT) { ctx.more = true; return false; }
-      if (item.isDirectory()) {
-        if (depth < maxDepth && !(await walk(join(dir, item.name), depth + 1))) return false;
-      } else if ((item.isFile() || item.isSymbolicLink()) && suffix.some(end => item.name.toLowerCase().endsWith(end))) {
-        await addFile(ctx, place, scope, base, join(dir, item.name), mode);
-      }
-    }
-    return true;
-  }
-  await walk(root, 1);
-}
-
-/** Aider read: setting (string or list). */
-function aiderReads(text: string): string[] {
-  const value = parseFlatYaml(text).values.read;
-  return (Array.isArray(value) ? value : value ? [value] : []).filter(item => item !== '');
-}
-
-async function collectPlace(ctx: Ctx, place: RulePlace, scope: 'project' | 'user', base: string): Promise<void> {
-  const path = join(base, ...place.path.split('/'));
-  switch (place.shape) {
-    case 'file':
-      await addFile(ctx, place, scope, base, path);
-      return;
-    case 'tree':
-      await walkTree(ctx, place, scope, base, path);
-      return;
-    case 'file-or-tree': {
-      let info;
-      try { info = await lstat(path); } catch { return; }
-      if (info.isDirectory()) await walkTree(ctx, place, scope, base, path);
-      else await addFile(ctx, place, scope, base, path);
-      return;
-    }
-    case 'mode-tree': {
-      const parent = dirname(path);
-      const prefix = path.slice(parent.length + 1);
-      let items;
-      try { items = await readdir(parent, { withFileTypes: true }); } catch { return; }
-      for (const item of items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-        if (!item.isDirectory() || !item.name.startsWith(prefix) || item.name.length === prefix.length) continue;
-        await walkTree(ctx, place, scope, base, join(parent, item.name), item.name.slice(prefix.length));
-      }
-      return;
-    }
-    case 'mode-file': {
-      let items;
-      try { items = await readdir(base, { withFileTypes: true }); } catch { return; }
-      // Count only matching names in the folder.
-      for (const item of items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-        if (!(item.isFile() || item.isSymbolicLink()) || !item.name.startsWith(place.path) || item.name.length === place.path.length) continue;
-        ctx.examined += 1;
-        if (ctx.examined > ENTRY_LIMIT) { ctx.more = true; return; }
-        await addFile(ctx, place, scope, base, join(base, item.name), item.name.slice(place.path.length));
-      }
-      return;
-    }
-    case 'aider': {
-      const config = await readFileEntry(ctx, place.tool, base, path);
-      if (!config || config === 'budget' || config.text === undefined) return;
-      for (const entry of aiderReads(config.text)) {
-        const expanded = entry.startsWith('~/') ? join(ctx.input.home, entry.slice(2)) : entry;
-        const target = resolve(dirname(path), expanded);
-        // Skip files outside the folder (home for user rules).
-        if (!withinPath(base, target, false, ctx.input.platform)) continue;
-        await addFile(ctx, { tool: place.tool, judge: 'always' }, scope, base, target);
-      }
-    }
-  }
-}
-
-/**
- * List and read other tools' rules in the folder, Git root and user locations. Limits are 40 files per tool, depth 3, 2,000 inspected entries and 8 MiB total.
- * Mark files over 256 KiB too-large without reading them. Set more on overflow. Deduplicate paths with user locations taking precedence when the folder is home.
- * Return project files before user files.
- */
-export async function collectToolRules(input: CollectInput): Promise<ToolRulesFound> {
-  const ctx: Ctx = { input, files: [], problems: [], more: false, examined: 0, read: 0, perTool: new Map(), seen: new Set() };
-  const bases = [resolve(input.folder)];
-  const root = await gitRootOf(input.folder, input.home, input.platform);
-  if (root && !samePath(root, bases[0]!, input.platform)) bases.push(root);
+  const places: NativeRulePlace[] = [];
   for (const place of RULE_PLACES) {
-    if (input.enabled && !input.enabled(place.tool)) continue;
-    if (place.base === 'project') continue;
+    if (place.base === 'project' || input.enabled && !input.enabled(place.tool)) continue;
     const base = userBase(place.base, input);
-    if (base) await collectPlace(ctx, place, 'user', base);
+    if (base) places.push(row(place, base));
   }
   if (input.platform === 'win32' && (!input.enabled || input.enabled('cline'))) {
     const doneBases = new Set<string>([foldPath(resolve(input.home), input.platform)]);
@@ -554,14 +299,38 @@ export async function collectToolRules(input: CollectInput): Promise<ToolRulesFo
       const key = foldPath(resolve(given), input.platform);
       if (doneBases.has(key)) continue;
       doneBases.add(key);
-      await collectPlace(ctx, CLINE_ONEDRIVE_PLACE, 'user', given);
+      places.push(row(CLINE_ONEDRIVE_PLACE, given));
     }
   }
   for (const place of RULE_PLACES) {
-    if (input.enabled && !input.enabled(place.tool)) continue;
-    if (place.base !== 'project') continue;
-    for (const base of bases) await collectPlace(ctx, place, 'project', base);
+    if (place.base === 'project' && (!input.enabled || input.enabled(place.tool))) places.push(row(place, ''));
   }
-  ctx.files.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === 'project' ? -1 : 1));
-  return { files: ctx.files, problems: ctx.problems, more: ctx.more };
+  return places;
+}
+
+/**
+ * List and read other tools' rules in the folder, Git root and user locations. Limits are 40 files per tool, depth 3, 2,000 inspected entries and 8 MiB total.
+ * Mark files over 256 KiB too-large without reading them. Set more on overflow. Deduplicate paths with user locations taking precedence when the folder is home.
+ * Return project files before user files. The walk and reads run natively and stop to ask for allowed and sensitive judgments.
+ */
+export async function collectToolRules(input: CollectInput): Promise<ToolRulesFound> {
+  const native = migrateNative();
+  const flag = new native.PruvCancel();
+  const state = native.otRulesNew({
+    folder: input.folder, home: input.home, platform: platformCode(input.platform), places: searchPlaces(input), hasAllowed: input.allowed !== undefined,
+    fileLimit: RULE_FILE_LIMIT, toolLimit: TOOL_FILES_LIMIT, entryLimit: ENTRY_LIMIT, totalLimit: READ_TOTAL_LIMIT, gitDepth: GIT_ROOT_DEPTH,
+  });
+  let step = await native.otRulesStep(state, flag, [], []);
+  while (!step.done) {
+    const allowed = step.paths.map(path => input.allowed === undefined || input.allowed(path));
+    const sensitive = step.paths.map((path, at) => allowed[at] === true && step.checks[at] === true && input.sensitive(path));
+    step = await native.otRulesStep(state, flag, allowed, sensitive);
+  }
+  const files: ToolRuleFile[] = step.files.map(file => ({
+    tool: file.tool as RuleToolId, scope: file.user ? 'user' : 'project', path: file.path, base: file.base, rel: file.rel, judge: file.judge as RuleJudge,
+    ...(file.mode ? { mode: file.mode } : {}), link: file.link, size: file.size,
+    ...(file.problem ? { problem: PROBLEMS[file.problem - 1]! } : {}), ...(file.hasText ? { text: file.text } : {}),
+  }));
+  files.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === 'project' ? -1 : 1));
+  return { files, problems: step.problemTools.map((tool, at) => ({ tool: tool as RuleToolId, path: step.problemPaths[at]! })), more: step.more };
 }

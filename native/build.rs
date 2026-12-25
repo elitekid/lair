@@ -423,6 +423,8 @@ fn generate(module: &str) {
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
+            // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv): states are created and text is split on the JS thread.
+            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector"])
             // Git and gh children (github.pruv, candidate.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.

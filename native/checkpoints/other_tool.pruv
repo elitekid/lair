@@ -1,0 +1,873 @@
+// Rule files of other tools (migrate/other-tool-rules.ts): front matter, the location walk and the reads.
+// The location table, its bases and the limits come from TS. The allowed and sensitive judgments stay in TS
+// (requests/rules and sensitive-paths): a step asks for them for a batch of real paths.
+
+// ---- Front matter
+
+// A flat key with a string or a list. Repeated keys keep their entries in order, so the last one wins.
+pub struct FrontValue { key: String, list: bool, items: Vec<String>, value: String }
+// The body is always the end of the input: from is its first byte, and Node gets its length in UTF-16 units.
+pub struct FrontSplit { found: bool, broken: bool, values: Vec<FrontValue>, body_units: i64 }
+struct OtSplit { found: bool, broken: bool, values: Vec<FrontValue>, from: i64 }
+struct OtFront { values: Vec<FrontValue>, broken: bool }
+
+fn ot_word(c: i64) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95; }
+
+fn ot_string(b: [u8], from: i64, to: i64) -> String ! alloc
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  return ms_text(b,from,to);
+}
+
+// Where the line terminators that . does not match (U+2028, U+2029) appear from from.
+fn ot_separator(b: [u8], from: i64, to: i64) -> bool
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  for i in from..to {
+    if b[i] == 226 && i <= to-3 && b[i+1] == 128 && (b[i+2] == 168 || b[i+2] == 169) { return true; }
+  }
+  return false;
+}
+
+// Drop a comment after an unquoted space and #. Quotes open only at value starts.
+fn ot_strip_comment(raw: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(raw);
+  if !ms_has(b,"#") { return string_from(raw); }
+  let mut quote: i64 = 0;
+  let mut last: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i && i <= len(b)+4
+    decreases len(b)+4-i
+  {
+    let c: i64 = b[i];
+    let w: i64 = ar_space(b,i,len(b));
+    if quote != 0 {
+      if c == 92 && quote == 34 { if i < len(b)-1 { i = i+1+ms_width(b[i+1]); } else { i = i+1; } continue; }
+      if c == quote { quote = 0; }
+    } else if (c == 34 || c == 39) && (last == 0 || last == 91 || last == 44) {
+      quote = c;
+    } else if c == 35 {
+      let mut spaced: bool = i == 0;
+      if i >= 1 && ar_space(b,i-1,i) == 1 { spaced = true; }
+      if i >= 2 && ar_space(b,i-2,i) == 2 { spaced = true; }
+      if i >= 3 && ar_space(b,i-3,i) == 3 { spaced = true; }
+      if spaced { return ot_string(b,0,i); }
+    }
+    if w == 0 { last = c; i = i+1; } else { i = i+w; }
+  }
+  return string_from(raw);
+}
+
+// Strip quotes of a whole value, or an unquoted comment after a space.
+fn ot_scalar(raw: [u8]) -> String ! alloc {
+  let s: ArSpan = ar_trim(raw,0,len(raw));
+  if s.lo < s.hi && (raw[s.lo] == 34 || raw[s.lo] == 39) {
+    let q: i64 = raw[s.lo];
+    for i in s.lo+1..s.hi { if raw[i] == q { return ot_string(raw,s.lo+1,i); } }
+  }
+  for i in s.lo..s.hi {
+    if raw[i] != 35 { continue; }
+    let mut before: i64 = -1;
+    if i >= s.lo+1 && ar_space(raw,i-1,i) == 1 { before = i-1; }
+    if i >= s.lo+2 && ar_space(raw,i-2,i) == 2 { before = i-2; }
+    if i >= s.lo+3 && ar_space(raw,i-3,i) == 3 { before = i-3; }
+    if before >= s.lo {
+      let t: ArSpan = ar_trim(raw,s.lo,before);
+      return ot_string(raw,t.lo,t.hi);
+    }
+  }
+  return ot_string(raw,s.lo,s.hi);
+}
+
+fn ot_scalar_text(raw: str) -> String ! alloc { return ot_scalar(str_bytes(raw)); }
+
+fn ot_value(key: str, list: bool, take items: Vec<String>, take value: String) -> FrontValue ! alloc {
+  return FrontValue { key: string_from(key), list: list, items: move items, value: move value };
+}
+
+// A list line ^\s*-(?:\s+(.*))?$. found is false for other lines.
+fn ot_item(b: [u8], from: i64, to: i64) -> MsTitle ! alloc
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  let at: i64 = ms_skip_space(subview(b,0,to),from);
+  if at >= to || b[at] != 45 { return ms_no_title(); }
+  if at+1 == to { return MsTitle { found: true, name: string_new() }; }
+  let rest: i64 = ms_skip_space(subview(b,0,to),at+1);
+  if rest == at+1 || rest < 0 || rest > to || ot_separator(b,rest,to) { return ms_no_title(); }
+  return MsTitle { found: true, name: ot_scalar(subview(b,rest,to)) };
+}
+
+// Split [a, b] items at commas outside quotes, then strip each and drop empty ones.
+fn ot_inline(b: [u8]) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut quote: i64 = 0;
+  let mut from: i64 = 0;
+  for i in 0..len(b)+1
+    invariant 0 <= from && from <= i
+  {
+    if i < len(b) {
+      let c: i64 = b[i];
+      if quote != 0 { if c == quote { quote = 0; } continue; }
+      if c == 34 || c == 39 { quote = c; continue; }
+      if c != 44 { continue; }
+    }
+    if from <= i && i <= len(b) {
+      let item: String = ot_scalar(subview(b,from,i));
+      if len(item) > 0 && len(out) < MAX_LEN { out = vec_push::<String>(move out,move item); }
+    }
+    from = i+1;
+  }
+  return move out;
+}
+
+struct OtLines { starts: Vec<i64>, ends: Vec<i64> }
+
+fn ot_lines(b: [u8]) -> OtLines ! alloc {
+  let mut starts: Vec<i64> = vec_new::<i64>();
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  let mut at: i64 = 0;
+  for step in 0..len(b)+1
+    invariant 0 <= at && at <= len(b) && len(starts) <= step && len(ends) <= step
+  {
+    let line: MsLine = ms_line(b,at);
+    if len(starts) >= MAX_LEN || len(ends) >= MAX_LEN { break; }
+    starts = vec_push::<i64>(move starts,at);
+    ends = vec_push::<i64>(move ends,line.end);
+    if line.last { break; }
+    at = line.next;
+  }
+  return OtLines { starts: move starts, ends: move ends };
+}
+
+// The bounds of line i, or an empty span for a bad index.
+fn ot_line(b: [u8], lines: OtLines, i: i64) -> ArSpan
+  ensures 0 <= result.lo && result.lo <= result.hi && result.hi <= len(b)
+{
+  if i < 0 || i >= len(lines.starts) || i >= len(lines.ends) { return ArSpan { lo: 0, hi: 0 }; }
+  let lo: i64 = vec_get::<i64>(lines.starts,i);
+  let hi: i64 = vec_get::<i64>(lines.ends,i);
+  if lo < 0 || hi < lo || hi > len(b) { return ArSpan { lo: 0, hi: 0 }; }
+  return ArSpan { lo: lo, hi: hi };
+}
+
+// Blank lines and # comments.
+fn ot_skipped(b: [u8], s: ArSpan) -> bool
+  requires 0 <= s.lo && s.lo <= s.hi && s.hi <= len(b)
+{
+  let t: ArSpan = ar_trim(b,s.lo,s.hi);
+  return t.lo == t.hi || (t.lo < len(b) && b[t.lo] == 35);
+}
+
+// A block scalar header ^[|>][+-]?\d?$.
+fn ot_block(b: [u8]) -> bool {
+  if len(b) == 0 || (b[0] != 124 && b[0] != 62) { return false; }
+  let mut at: i64 = 1;
+  if at < len(b) && (b[at] == 43 || b[at] == 45) { at = at+1; }
+  if at < len(b) && ms_digit(b[at]) { at = at+1; }
+  return at == len(b);
+}
+
+fn ot_yaml(text: [u8]) -> OtFront ! alloc {
+  let mut base: i64 = 0;
+  if len(text) >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191 { base = 3; }
+  let b: ref [u8] = subview(text,base,len(text));
+  let lines: OtLines = ot_lines(b);
+  let count: i64 = len(lines.starts);
+  let mut values: Vec<FrontValue> = vec_new::<FrontValue>();
+  let mut broken: bool = false;
+  let mut i: i64 = 0;
+  for step in 0..count
+    invariant 0 <= i && count == len(lines.starts) && len(values) <= step
+  {
+    if i >= count { break; }
+    let line: ArSpan = ot_line(b,lines,i);
+    let at: i64 = i;
+    i = i+1;
+    if ot_skipped(b,line) || line.lo >= len(b) { continue; }
+    let mut colon: i64 = -1;
+    for k in line.lo..line.hi { if b[k] == 58 { colon = k; break; } }
+    let first: i64 = b[line.lo];
+    if colon < line.lo || colon >= line.hi || !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) { broken = true; continue; }
+    let key_end: ArSpan = ar_trim(b,line.lo,colon);
+    let mut clean: bool = key_end.hi > line.lo;
+    for k in line.lo..key_end.hi { if !(ot_word(b[k]) || b[k] == 46 || b[k] == 45 || b[k] == 32) { clean = false; } }
+    if !clean { broken = true; continue; }
+    let mut from: i64 = colon+1;
+    if from < line.hi {
+      if b[from] != 32 && b[from] != 9 { broken = true; continue; }
+      while from < line.hi
+        invariant colon < from && from <= line.hi
+        decreases line.hi-from
+      {
+        if b[from] != 32 && b[from] != 9 { break; }
+        from = from+1;
+      }
+    }
+    if from > line.hi { continue; }
+    if ot_separator(b,from,line.hi) { broken = true; continue; }
+    let key: String = ot_string(b,line.lo,key_end.hi);
+    let raw: String = ot_string(b,from,line.hi);
+    let bare: String = ot_strip_comment(raw);
+    let rest: String = ms_trim(bare);
+    let view: ref str = rest;
+    let r: ref [u8] = str_bytes(view);
+    if len(r) == 0 || r[0] == 35 {
+      let mut items: Vec<String> = vec_new::<String>();
+      let mut cursor: i64 = i;
+      let mut last: i64 = i;
+      for inner in i..count
+        invariant cursor == inner && i <= last && last <= cursor && len(items) <= inner-i
+      {
+        let next: ArSpan = ot_line(b,lines,cursor);
+        cursor = cursor+1;
+        if ot_skipped(b,next) { continue; }
+        let item: MsTitle = ot_item(b,next.lo,next.hi);
+        if !item.found { break; }
+        items = vec_push::<String>(move items,string_from(item.name));
+        last = cursor;
+      }
+      if len(items) > 0 {
+        values = vec_push::<FrontValue>(move values,ot_value(key,true,move items,string_new()));
+        i = last;
+      } else {
+        values = vec_push::<FrontValue>(move values,ot_value(key,false,vec_new::<String>(),string_new()));
+      }
+      continue;
+    }
+    if ot_block(r) {
+      let mut joined: [u8] = alloc(0,0);
+      let mut cursor: i64 = i;
+      let mut parts: i64 = 0;
+      for inner in i..count
+        invariant cursor == inner && 0 <= parts && parts <= inner-i
+      {
+        let next: ArSpan = ot_line(b,lines,cursor);
+        let t: ArSpan = ar_trim(b,next.lo,next.hi);
+        if t.lo < t.hi && ar_space(subview(b,0,next.hi),next.lo,next.hi) == 0 { break; }
+        cursor = cursor+1;
+        if parts > 0 { arr_push(inout joined,10); }
+        for k in t.lo..t.hi { arr_push(inout joined,b[k]); }
+        parts = parts+1;
+      }
+      let whole: ArSpan = ar_trim(joined,0,len(joined));
+      values = vec_push::<FrontValue>(move values,ot_value(key,false,vec_new::<String>(),ot_string(joined,whole.lo,whole.hi)));
+      if cursor > at { i = cursor; }
+      continue;
+    }
+    if r[0] == 91 {
+      if len(r) < 2 || r[len(r)-1] != 93 {
+        broken = true;
+        values = vec_push::<FrontValue>(move values,ot_value(key,false,vec_new::<String>(),string_new()));
+        continue;
+      }
+      let inner: ref [u8] = subview(r,1,len(r)-1);
+      let mut items: Vec<String> = vec_new::<String>();
+      let t: ArSpan = ar_trim(inner,0,len(inner));
+      if t.lo < t.hi { items = ot_inline(inner); }
+      values = vec_push::<FrontValue>(move values,ot_value(key,true,move items,string_new()));
+      continue;
+    }
+    values = vec_push::<FrontValue>(move values,ot_value(key,false,vec_new::<String>(),ot_scalar(r)));
+  }
+  return OtFront { values: move values, broken: broken };
+}
+
+// --- at from, then spaces and tabs, then a line break or the end. Returns the offset after it, or -1.
+fn ot_close_line(b: [u8], from: i64) -> i64 ensures -1 <= result && result <= len(b) {
+  if from < 0 || !(ms_at(b,from,"---") || ms_at(b,from,"...")) || from > len(b)-3 { return -1; }
+  let mut at: i64 = from+3;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    if b[at] != 32 && b[at] != 9 { break; }
+    at = at+1;
+  }
+  if at >= len(b) { return len(b); }
+  if b[at] == 13 {
+    if at+1 < len(b) && b[at+1] == 10 { return at+2; }
+    return at+1;
+  }
+  if b[at] == 10 { return at+1; }
+  return -1;
+}
+
+// The front matter between an initial --- and the next --- or ... line, and the rest as the body.
+fn ot_split(raw: [u8]) -> OtSplit ! alloc
+  ensures 0 <= result.from && result.from <= len(raw)
+{
+  let mut base: i64 = 0;
+  if len(raw) >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191 { base = 3; }
+  let text: ref [u8] = subview(raw,base,len(raw));
+  let mut open: i64 = 0;
+  if ms_at(text,0,"---") && len(text) >= 3 {
+    let mut at: i64 = 3;
+    while at < len(text)
+      invariant 3 <= at && at <= len(text)
+      decreases len(text)-at
+    {
+      if text[at] != 32 && text[at] != 9 { break; }
+      at = at+1;
+    }
+    if at < len(text) && text[at] == 10 { open = at+1; }
+    else if at < len(text) && text[at] == 13 {
+      open = at+1;
+      if at+1 < len(text) && text[at+1] == 10 { open = at+2; }
+    }
+  }
+  let none: OtSplit = OtSplit { found: false, broken: false, values: vec_new::<FrontValue>(), from: base };
+  if open == 0 || open > len(text) { return move none; }
+  let rest: ref [u8] = subview(text,open,len(text));
+  let mut cut: i64 = -1;
+  let mut after: i64 = -1;
+  let start: i64 = ot_close_line(rest,0);
+  if start >= 0 { cut = 0; after = start; }
+  else {
+    for p in 0..len(rest) {
+      let c: i64 = rest[p];
+      let mut end: i64 = -1;
+      if c == 13 && p+1 < len(rest) && rest[p+1] == 10 { end = ot_close_line(rest,p+2); }
+      if end < 0 && (c == 10 || c == 13) { end = ot_close_line(rest,p+1); }
+      if end >= 0 { cut = p; after = end; break; }
+    }
+  }
+  if cut < 0 || cut > len(rest) || after < 0 || after > len(rest) { return move none; }
+  let mut front: OtFront = ot_yaml(subview(rest,0,cut));
+  let values: Vec<FrontValue> = replace(inout front.values,vec_new::<FrontValue>());
+  return OtSplit { found: true, broken: front.broken, values: move values, from: base+open+after };
+}
+
+pub fn front_split(raw: str) -> FrontSplit ! alloc {
+  let b: ref [u8] = str_bytes(raw);
+  let mut split: OtSplit = ot_split(b);
+  let values: Vec<FrontValue> = replace(inout split.values,vec_new::<FrontValue>());
+  return FrontSplit { found: split.found, broken: split.broken, values: move values, body_units: ms_units(subview(b,split.from,len(b))) };
+}
+
+// ---- Paths
+
+// UTF-16 code unit order, which JS string comparison and sort use.
+fn ot_cmp16(a: str, b: str) -> i64 {
+  let x: ref [u8] = str_bytes(a);
+  let y: ref [u8] = str_bytes(b);
+  let n: i64 = if len(x) < len(y) { len(x) } else { len(y) };
+  for i in 0..n {
+    if x[i] == y[i] { continue; }
+    // A lead byte of four bytes is a surrogate pair, which sorts before U+E000-U+FFFF. Continuation bytes
+    // share the lead byte, so only a differing lead byte can cross that boundary.
+    let p: i64 = x[i];
+    let q: i64 = y[i];
+    if p >= 240 && (q == 238 || q == 239) { return -1; }
+    if q >= 240 && (p == 238 || p == 239) { return 1; }
+    if p < q { return -1; }
+    return 1;
+  }
+  if len(x) < len(y) { return -1; }
+  if len(x) > len(y) { return 1; }
+  return 0;
+}
+
+fn ot_sorted(inout items: Vec<DirItem>) -> () ! alloc {
+  vec_sort_by::<DirItem>(inout items,|a: DirItem, b: DirItem| -> i64 { return ot_cmp16(a.name,b.name); });
+}
+
+// foldPath of the TS collectors: lower case on macOS and Windows.
+fn ot_fold(path: str, platform: i64) -> String ! alloc {
+  if platform == 1 || platform == 2 { return path.to_lowercase(); }
+  return string_from(path);
+}
+
+// Path components without the root, resolved.
+fn ot_parts(path: str, win: bool) -> Vec<String> ! alloc {
+  let b: ref [u8] = str_bytes(path);
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut from: i64 = 0;
+  for i in 0..len(b)+1
+    invariant 0 <= from && from <= i && len(out) <= i
+  {
+    if i < len(b) && !path_sep(b[i],win) { continue; }
+    if from < i && i <= len(b) && len(out) < MAX_LEN { out = vec_push::<String>(move out,ot_string(b,from,i)); }
+    from = i+1;
+  }
+  return move out;
+}
+
+// Node path.relative with / as the separator. Across Windows drives it is the resolved target.
+fn ot_relative(from: str, to: str, win: bool) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let a: String = resolve_path(win,"",from,inout err);
+  let b: String = resolve_path(win,"",to,inout err);
+  let left: Vec<String> = ot_parts(a,win);
+  let right: Vec<String> = ot_parts(b,win);
+  let mut common: i64 = 0;
+  for i in 0..len(left)
+    invariant 0 <= common && common <= i
+  {
+    if common != i || i >= len(right) { break; }
+    let x: String = string_from(vec_get::<String>(left,i));
+    let y: String = string_from(vec_get::<String>(right,i));
+    let mut same: bool = string_eq(x,y);
+    if win && !same { same = string_eq(x.to_lowercase(),y.to_lowercase()); }
+    if same { common = common+1; }
+  }
+  if win && common == 0 && len(left) > 0 && len(right) > 0 { return move b; }
+  let mut out: String = string_new();
+  for i in common..len(left) {
+    if len(out) > 0 && len(out) < MAX_LEN-1 { out = string_push_str(move out,"/"); }
+    if len(out) < MAX_LEN-2 { out = string_push_str(move out,".."); }
+  }
+  for i in common..len(right) {
+    if i < 0 || i >= len(right) { break; }
+    if len(out) > 0 && len(out) < MAX_LEN-1 { out = string_push_str(move out,"/"); }
+    let part: String = string_from(vec_get::<String>(right,i));
+    if len(part) < MAX_LEN-len(out) { out = string_push_str(move out,part); }
+  }
+  return move out;
+}
+
+fn ot_exists(path: str) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  if info.kind != 3 { return true; }
+  let real: String = realpath(path,inout err);
+  return err == 0;
+}
+
+// The nearest folder containing .git from folder up, not counting home. Empty for none.
+fn ot_git_root(folder: str, home: str, platform: i64, depth: i64) -> String ! fs, alloc {
+  // Host path rules; platform only decides how paths compare.
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let mut current: String = resolve_path(win,"",folder,inout err);
+  let top: String = resolve_path(win,"",home,inout err);
+  for step in 0..depth {
+    if compare_paths(current,top,platform) == 0 { return string_new(); }
+    let marker: String = join(win,current,".git");
+    if ot_exists(marker) { return move current; }
+    let parent: String = project_dirname(win,current);
+    if string_eq(parent,current) { return string_new(); }
+    current = move parent;
+  }
+  return string_new();
+}
+
+// ---- The collector
+
+// shape: 0 file, 1 tree, 2 file-or-tree, 3 mode-tree, 4 mode-file, 5 aider. base is empty for project places,
+// which are searched in the folder and the Git root. path is relative to the base with / separators.
+pub struct OtPlace { tool: String, judge: String, shape: i64, suffix: Vec<String>, depth: i64, base: String, path: String }
+pub struct OtAsk {
+  folder: String, home: String, platform: i64, places: Vec<OtPlace>, has_allowed: bool,
+  file_limit: i64, tool_limit: i64, entry_limit: i64, total_limit: i64, git_depth: i64
+}
+// One addFile call of the TS walk, or an aider settings file whose read entries become further files.
+pub struct OtCand { place: i64, user: bool, base: String, path: String, mode: String, config: bool }
+// state: 0 skip, 1 a link or file that cannot be resolved, 2 a regular file.
+pub struct OtProbe { state: i64, link: bool, size: i64, real: String, differs: bool, asked: i64 }
+// problem: 0 none, 1 too-large, 2 not-utf8, 3 unreadable, 4 sensitive.
+pub struct OtFile { tool: String, user: bool, path: String, base: String, rel: String, judge: String, mode: String, link: bool, size: i64, problem: i64, text: String, has_text: bool }
+pub struct OtRules {
+  folder: String, home: String, platform: i64, places: Vec<OtPlace>, has_allowed: bool,
+  file_limit: i64, tool_limit: i64, entry_limit: i64, total_limit: i64, git_depth: i64, bases: Vec<String>, started: bool, place: i64, base_at: i64,
+  queue: Vec<OtCand>, at: i64, probes: Vec<OtProbe>, waiting: bool,
+  examined: i64, read: i64, more: bool, per_tool: HashMap<String, i64>, seen: HashMap<String, bool>,
+  real_bases: HashMap<String, String>,
+  files: Vec<OtFile>, problem_tools: Vec<String>, problem_paths: Vec<String>
+}
+// done is false while paths wait for judgments. checks marks the paths whose sensitivity is also asked.
+pub struct OtStep { done: bool, paths: Vec<String>, checks: Vec<bool>, files: Vec<OtFile>, problem_tools: Vec<String>, problem_paths: Vec<String>, more: bool }
+
+pub fn ot_rules_new(take given: OtAsk) -> OtRules ! alloc {
+  let mut ask: OtAsk = move given;
+  let places: Vec<OtPlace> = replace(inout ask.places,vec_new::<OtPlace>());
+  return OtRules {
+    folder: string_from(ask.folder), home: string_from(ask.home), platform: ask.platform, places: move places,
+    has_allowed: ask.has_allowed, file_limit: ask.file_limit, tool_limit: ask.tool_limit, entry_limit: ask.entry_limit,
+    total_limit: ask.total_limit, git_depth: ask.git_depth, bases: vec_new::<String>(), started: false, place: 0, base_at: 0,
+    queue: vec_new::<OtCand>(), at: 0, probes: vec_new::<OtProbe>(), waiting: false,
+    examined: 0, read: 0, more: false, per_tool: map_new::<String, i64>(), seen: map_new::<String, bool>(),
+    real_bases: map_new::<String, String>(),
+    files: vec_new::<OtFile>(), problem_tools: vec_new::<String>(), problem_paths: vec_new::<String>()
+  };
+}
+
+const OT_BATCH: i64 = 64;
+
+fn ot_tool_count(s: OtRules, tool: str) -> i64 {
+  if let Some(n) = map_get::<String, i64>(s.per_tool,tool) { return n; }
+  return 0;
+}
+
+fn ot_cand(inout s: OtRules, place: i64, user: bool, base: str, take path: String, mode: str, config: bool) -> () ! alloc {
+  if len(s.queue) >= MAX_LEN { return; }
+  s.queue = vec_push::<OtCand>(move s.queue,OtCand { place: place, user: user, base: string_from(base), path: move path, mode: string_from(mode), config: config });
+}
+
+fn ot_problem(inout s: OtRules, tool: str, path: str) -> () ! alloc {
+  if len(s.problem_tools) >= MAX_LEN || len(s.problem_paths) >= MAX_LEN { return; }
+  s.problem_tools = vec_push::<String>(move s.problem_tools,string_from(tool));
+  s.problem_paths = vec_push::<String>(move s.problem_paths,string_from(path));
+}
+
+fn ot_suffix(suffix: Vec<String>, name: str) -> bool ! alloc {
+  let low: String = name.to_lowercase();
+  let view: ref str = low;
+  let b: ref [u8] = str_bytes(view);
+  for i in 0..len(suffix) {
+    if ms_ends(b,vec_get::<String>(suffix,i)) { return true; }
+  }
+  return false;
+}
+
+// Walk one rule directory in name order without following linked folders. false once the entry limit is reached.
+fn ot_walk(inout s: OtRules, flag: Stop, place: i64, user: bool, base: str, dir: str, mode: str, level: i64) -> bool ! fs, alloc
+  requires 0 <= level && level <= 64
+  decreases 64-level
+{
+  if place < 0 || place >= len(s.places) { return true; }
+  let mut err: i64 = 0;
+  let mut items: Vec<DirItem> = readdir_cancel(dir,flag,inout err);
+  if err != 0 {
+    let code: i64 = fail_code(err);
+    if code != 3 && code != 4 {
+      let tool: String = string_from(vec_get::<OtPlace>(s.places,place).tool);
+      ot_problem(inout s,tool,dir);
+    }
+    return true;
+  }
+  ot_sorted(inout items);
+  let max: i64 = vec_get::<OtPlace>(s.places,place).depth;
+  let win: bool = is_windows();
+  for i in 0..len(items) {
+    s.examined = ar_add(s.examined,1);
+    if s.examined > s.entry_limit { s.more = true; return false; }
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    if item.kind == 2 {
+      if level < max && level < 64 {
+        let child: String = join(win,dir,item.name);
+        if !ot_walk(inout s,flag,place,user,base,child,mode,level+1) { return false; }
+      }
+    } else if item.kind == 1 || item.kind == 3 {
+      if place < len(s.places) && ot_suffix(vec_get::<OtPlace>(s.places,place).suffix,item.name) {
+        ot_cand(inout s,place,user,base,join(win,dir,item.name),mode,false);
+      }
+    }
+  }
+  return true;
+}
+
+fn ot_tree(inout s: OtRules, flag: Stop, place: i64, user: bool, base: str, root: str, mode: str) -> () ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(root,inout err) else { return; };
+  if info.kind != 2 { return; }
+  let kept: bool = ot_walk(inout s,flag,place,user,base,root,mode,1);
+}
+
+// Queue the files of one place under one base.
+fn ot_collect(inout s: OtRules, flag: Stop, place: i64, user: bool, base: str) -> () ! fs, alloc {
+  if place < 0 || place >= len(s.places) { return; }
+  let win: bool = is_windows();
+  let shape: i64 = vec_get::<OtPlace>(s.places,place).shape;
+  let rel: String = string_from(vec_get::<OtPlace>(s.places,place).path);
+  let mut err: i64 = 0;
+  let path: String = resolve_path(win,base,rel,inout err);
+  if shape == 0 { ot_cand(inout s,place,user,base,move path,"",false); return; }
+  if shape == 1 { ot_tree(inout s,flag,place,user,base,path,""); return; }
+  if shape == 2 {
+    let Some(info) = lstat(path,inout err) else { return; };
+    if info.kind == 2 { ot_tree(inout s,flag,place,user,base,path,""); }
+    else { ot_cand(inout s,place,user,base,move path,"",false); }
+    return;
+  }
+  if shape == 5 { ot_cand(inout s,place,user,base,move path,"",true); return; }
+  let parent: String = if shape == 3 { project_dirname(win,path) } else { string_from(base) };
+  let prefix: String = if shape == 3 { basename(win,path) } else { move rel };
+  let mut items: Vec<DirItem> = readdir_cancel(parent,flag,inout err);
+  if err != 0 { return; }
+  ot_sorted(inout items);
+  for i in 0..len(items) {
+    let item: ref DirItem = vec_get::<DirItem>(items,i);
+    let found: ref str = item.name;
+    if !found.starts_with(prefix) || len(found) <= len(prefix) { continue; }
+    let mode: String = ot_string(str_bytes(found),len(prefix),len(found));
+    if shape == 3 {
+      if item.kind != 2 { continue; }
+      let child: String = join(win,parent,item.name);
+      ot_tree(inout s,flag,place,user,base,child,mode);
+    } else {
+      if item.kind != 1 && item.kind != 3 { continue; }
+      s.examined = ar_add(s.examined,1);
+      if s.examined > s.entry_limit { s.more = true; return; }
+      ot_cand(inout s,place,user,base,join(win,base,item.name),mode,false);
+    }
+  }
+}
+
+// Expand the next places until something is queued. false when none is left.
+fn ot_expand(inout s: OtRules, flag: Stop) -> bool ! fs, alloc {
+  let count: i64 = len(s.places);
+  let waiting: i64 = len(s.queue);
+  for step in 0..ar_add(count,count) {
+    if len(s.queue) > waiting { return true; }
+    let place: i64 = s.place;
+    if place < 0 || place >= count || place >= len(s.places) { break; }
+    let base: String = string_from(vec_get::<OtPlace>(s.places,place).base);
+    if len(base) > 0 {
+      s.place = ar_add(place,1);
+      ot_collect(inout s,flag,place,true,base);
+      continue;
+    }
+    let at: i64 = s.base_at;
+    if at >= 0 && at < len(s.bases) {
+      let project: String = string_from(vec_get::<String>(s.bases,at));
+      s.base_at = ar_add(at,1);
+      ot_collect(inout s,flag,place,false,project);
+      continue;
+    }
+    s.base_at = 0;
+    s.place = ar_add(place,1);
+  }
+  return len(s.queue) > waiting;
+}
+
+fn ot_real_base(inout s: OtRules, base: str) -> String ! fs, alloc {
+  if let Some(hit) = map_get::<String, String>(s.real_bases,base) { return string_from(hit); }
+  let mut err: i64 = 0;
+  let mut real: String = realpath(base,inout err);
+  if err != 0 { real = string_new(); }
+  if len(s.real_bases) < MAX_LEN { s.real_bases = map_insert::<String, String>(move s.real_bases,string_from(base),string_from(real)); }
+  return move real;
+}
+
+fn ot_probe(inout s: OtRules, c: i64) -> OtProbe ! fs, alloc {
+  let none: OtProbe = OtProbe { state: 0, link: false, size: 0, real: string_new(), differs: false, asked: -1 };
+  if c < 0 || c >= len(s.queue) { return move none; }
+  let place: i64 = vec_get::<OtCand>(s.queue,c).place;
+  if place < 0 || place >= len(s.places) { return move none; }
+  // Over the tool limit only presence matters.
+  if !vec_get::<OtCand>(s.queue,c).config && ot_tool_count(s,vec_get::<OtPlace>(s.places,place).tool) >= s.tool_limit { return move none; }
+  let path: String = string_from(vec_get::<OtCand>(s.queue,c).path);
+  let base: String = string_from(vec_get::<OtCand>(s.queue,c).base);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return move none; };
+  let link: bool = info.kind == 3;
+  if !link && info.kind != 1 { return move none; }
+  let broken: OtProbe = OtProbe { state: 1, link: link, size: 0, real: string_new(), differs: false, asked: -1 };
+  let real: String = realpath(path,inout err);
+  if err != 0 { return move broken; }
+  let Some(found) = lstat(real,inout err) else { return move broken; };
+  if found.kind != 1 { return move none; }
+  let top: String = ot_real_base(inout s,base);
+  let mut differs: bool = true;
+  if !link && len(top) > 0 {
+    let rel: String = ot_relative(base,path,is_windows());
+    let own: String = join(is_windows(),top,rel);
+    let a: String = ot_fold(real,s.platform);
+    let b: String = ot_fold(own,s.platform);
+    differs = !string_eq(a,b);
+  }
+  return OtProbe { state: 2, link: link, size: found.size, real: move real, differs: differs, asked: -1 };
+}
+
+// Read a whole file up to limit+1 bytes. false for a file that cannot be read.
+fn ot_bytes(path: str, limit: i64, inout out: [u8]) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(f) = open_read(path,inout err) else { return false; };
+  let mut chunk: [u8] = alloc(65536,0);
+  for step in 0..ar_add(limit,2)
+    invariant len(chunk) == 65536
+  {
+    if len(out) > limit { break; }
+    let got: i64 = pread_into(inout f,len(out),inout chunk,65536,inout err);
+    if err != 0 { return false; }
+    if got == 0 { return true; }
+    if got < 0 || got > 65536 || got > MAX_LEN-len(out) { return false; }
+    arr_append(inout out,chunk,0,got);
+  }
+  return true;
+}
+
+// The reading half of readFileEntry. outcome: 0 not listed, 1 listed, 2 over the total limit.
+fn ot_entry(inout s: OtRules, tool: str, probe: OtProbe, allowed: bool, sensitive: bool, inout size: i64, inout problem: i64, inout text: String, inout has_text: bool) -> i64 ! fs, alloc {
+  if probe.state == 0 { return 0; }
+  if probe.state == 1 { problem = 3; return 1; }
+  if s.has_allowed && !allowed { return 0; }
+  size = probe.size;
+  if probe.differs && sensitive { problem = 4; return 1; }
+  if size > s.file_limit { problem = 1; return 1; }
+  if ot_tool_count(s,tool) >= s.tool_limit || ar_add(s.read,size) > s.total_limit { s.more = true; return 2; }
+  s.read = ar_add(s.read,size);
+  let mut data: [u8] = alloc(0,0);
+  if !ot_bytes(probe.real,s.file_limit,inout data) { problem = 3; return 1; }
+  size = len(data);
+  if size > s.file_limit { problem = 1; return 1; }
+  if !utf8_valid(data) { problem = 2; return 1; }
+  let mut from: i64 = 0;
+  if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { from = 3; }
+  text = lossy(subview(data,from,len(data)));
+  has_text = true;
+  return 1;
+}
+
+// The read: setting of an aider settings file: files inside base, resolved from the settings folder.
+fn ot_aider(inout s: OtRules, flag: Stop, c: i64, text: str) -> () ! fs, alloc {
+  if c < 0 || c >= len(s.queue) { return; }
+  let place: i64 = vec_get::<OtCand>(s.queue,c).place;
+  let user: bool = vec_get::<OtCand>(s.queue,c).user;
+  let base: String = string_from(vec_get::<OtCand>(s.queue,c).base);
+  let path: String = string_from(vec_get::<OtCand>(s.queue,c).path);
+  let front: OtFront = ot_yaml(str_bytes(text));
+  let mut found: i64 = -1;
+  for i in 0..len(front.values) {
+    if string_eq(vec_get::<FrontValue>(front.values,i).key,"read") { found = i; }
+  }
+  if found < 0 || found >= len(front.values) { return; }
+  let row: ref FrontValue = vec_get::<FrontValue>(front.values,found);
+  let list: bool = row.list;
+  let n: i64 = if list { len(row.items) } else { 1 };
+  let win: bool = is_windows();
+  let folder: String = project_dirname(win,path);
+  for i in 0..n {
+    let mut entry: String = string_new();
+    if list {
+      if i >= len(row.items) { break; }
+      entry = string_from(vec_get::<String>(row.items,i));
+    } else {
+      entry = string_from(row.value);
+    }
+    if len(entry) == 0 { continue; }
+    let view: ref str = entry;
+    let e: ref [u8] = str_bytes(view);
+    let mut expanded: String = string_from(view);
+    if ms_at(e,0,"~/") && len(e) >= 2 {
+      let tail: String = ot_string(e,2,len(e));
+      expanded = join(win,s.home,tail);
+    }
+    let mut err: i64 = 0;
+    let target: String = resolve_path(win,folder,expanded,inout err);
+    if !within_path(base,target,false,s.platform) { continue; }
+    ot_cand(inout s,place,user,base,move target,"",false);
+  }
+}
+
+// addFile for one probed candidate.
+fn ot_take(inout s: OtRules, flag: Stop, c: i64, probe: OtProbe, allowed: bool, sensitive: bool) -> () ! fs, alloc {
+  if c < 0 || c >= len(s.queue) { return; }
+  let place: i64 = vec_get::<OtCand>(s.queue,c).place;
+  if place < 0 || place >= len(s.places) { return; }
+  let tool: String = string_from(vec_get::<OtPlace>(s.places,place).tool);
+  let path: String = string_from(vec_get::<OtCand>(s.queue,c).path);
+  let config: bool = vec_get::<OtCand>(s.queue,c).config;
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let full: String = resolve_path(win,"",path,inout err);
+  let key: String = ot_fold(full,s.platform);
+  if !config {
+    if let Some(hit) = map_get::<String, bool>(s.seen,key) { return; }
+    if ot_tool_count(s,tool) >= s.tool_limit {
+      let Some(info) = lstat(path,inout err) else { return; };
+      if info.kind == 1 || info.kind == 3 { s.more = true; }
+      return;
+    }
+  }
+  let mut size: i64 = 0;
+  let mut problem: i64 = 0;
+  let mut text: String = string_new();
+  let mut has_text: bool = false;
+  let outcome: i64 = ot_entry(inout s,tool,probe,allowed,sensitive,inout size,inout problem,inout text,inout has_text);
+  if outcome != 1 { return; }
+  if config {
+    if has_text { ot_aider(inout s,flag,c,text); }
+    return;
+  }
+  if c >= len(s.queue) || len(s.seen) >= MAX_LEN || len(s.per_tool) >= MAX_LEN { return; }
+  s.seen = map_insert::<String, bool>(move s.seen,move key,true);
+  let count: i64 = ar_add(ot_tool_count(s,tool),1);
+  s.per_tool = map_insert::<String, i64>(move s.per_tool,string_from(tool),count);
+  if place >= len(s.places) || len(s.files) >= MAX_LEN { return; }
+  let base: String = string_from(vec_get::<OtCand>(s.queue,c).base);
+  let rel: String = ot_relative(base,path,win);
+  if c >= len(s.queue) || place >= len(s.places) || len(s.files) >= MAX_LEN { return; }
+  let file: OtFile = OtFile {
+    tool: move tool, user: vec_get::<OtCand>(s.queue,c).user, path: move path, base: move base, rel: move rel,
+    judge: string_from(vec_get::<OtPlace>(s.places,place).judge), mode: string_from(vec_get::<OtCand>(s.queue,c).mode),
+    link: probe.link, size: size, problem: problem, text: move text, has_text: has_text
+  };
+  s.files = vec_push::<OtFile>(move s.files,move file);
+}
+
+// Judge and read the probed batch. allowed and sensitive are indexed by the asked paths.
+fn ot_apply(inout s: OtRules, flag: Stop, allowed: Vec<bool>, sensitive: Vec<bool>) -> () ! fs, alloc {
+  let probes: Vec<OtProbe> = replace(inout s.probes,vec_new::<OtProbe>());
+  let first: i64 = s.at;
+  for i in 0..len(probes) {
+    let asked: i64 = vec_get::<OtProbe>(probes,i).asked;
+    let mut ok: bool = false;
+    let mut bad: bool = false;
+    if asked >= 0 && asked < len(allowed) { ok = vec_get::<bool>(allowed,asked); }
+    if asked >= 0 && asked < len(sensitive) { bad = vec_get::<bool>(sensitive,asked); }
+    ot_take(inout s,flag,ar_add(first,i),vec_get::<OtProbe>(probes,i),ok,bad);
+  }
+  s.at = ar_add(first,len(probes));
+  s.waiting = false;
+}
+
+fn ot_done(inout s: OtRules) -> OtStep ! alloc {
+  let files: Vec<OtFile> = replace(inout s.files,vec_new::<OtFile>());
+  let tools: Vec<String> = replace(inout s.problem_tools,vec_new::<String>());
+  let paths: Vec<String> = replace(inout s.problem_paths,vec_new::<String>());
+  return OtStep { done: true, paths: vec_new::<String>(), checks: vec_new::<bool>(), files: move files, problem_tools: move tools, problem_paths: move paths, more: s.more };
+}
+
+fn ot_asking(take paths: Vec<String>, take checks: Vec<bool>) -> OtStep ! alloc {
+  return OtStep { done: false, paths: move paths, checks: move checks, files: vec_new::<OtFile>(), problem_tools: vec_new::<String>(), problem_paths: vec_new::<String>(), more: false };
+}
+
+// Run until judgments are needed or everything is read. allowed and sensitive answer the previous step's paths.
+pub fn ot_rules_step(inout s: OtRules, flag: Stop, allowed: Vec<bool>, sensitive: Vec<bool>) -> OtStep ! fs, alloc {
+  if !s.started {
+    s.started = true;
+    let win: bool = is_windows();
+    let mut err: i64 = 0;
+    let folder: String = resolve_path(win,"",s.folder,inout err);
+    s.bases = vec_push::<String>(vec_new::<String>(),string_from(folder));
+    let root: String = ot_git_root(s.folder,s.home,s.platform,s.git_depth);
+    if len(root) > 0 && compare_paths(root,folder,s.platform) != 0 { s.bases = vec_push::<String>(move s.bases,move root); }
+  }
+  if s.waiting { ot_apply(inout s,flag,allowed,sensitive); }
+  for round in 0..MAX_LEN {
+    if cancelled(flag) { break; }
+    if s.at >= len(s.queue) {
+      if !ot_expand(inout s,flag) { break; }
+    }
+    let mut probes: Vec<OtProbe> = vec_new::<OtProbe>();
+    let mut paths: Vec<String> = vec_new::<String>();
+    let mut checks: Vec<bool> = vec_new::<bool>();
+    let first: i64 = s.at;
+    for i in 0..OT_BATCH
+      invariant len(probes) <= i && len(paths) <= i && len(checks) <= i
+    {
+      let c: i64 = ar_add(first,i);
+      if c >= len(s.queue) { break; }
+      let mut probe: OtProbe = ot_probe(inout s,c);
+      if probe.state == 2 && (s.has_allowed || probe.differs) {
+        probe.asked = len(paths);
+        paths = vec_push::<String>(move paths,string_from(probe.real));
+        checks = vec_push::<bool>(move checks,probe.differs);
+      }
+      let config: bool = if c >= 0 && c < len(s.queue) { vec_get::<OtCand>(s.queue,c).config } else { false };
+      probes = vec_push::<OtProbe>(move probes,move probe);
+      if config { break; }
+    }
+    s.probes = move probes;
+    if len(paths) > 0 {
+      s.waiting = true;
+      return ot_asking(move paths,move checks);
+    }
+    let none: Vec<bool> = vec_new::<bool>();
+    let nothing: Vec<bool> = vec_new::<bool>();
+    ot_apply(inout s,flag,none,nothing);
+  }
+  return ot_done(inout s);
+}

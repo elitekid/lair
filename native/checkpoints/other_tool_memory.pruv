@@ -1,0 +1,875 @@
+// Memory files of other tools (migrate/other-tool-memory.ts). Nothing is written or deleted.
+// Engine folder names and homes come from TS. Sensitive judgments stay in TS: one step asks for all of them.
+
+pub struct OmBases { bases: Vec<String>, repo: i64 }
+
+// state: 0 read, 1 missing, 2 a link, a file over the limit or a read error.
+fn om_bounded(path: str, limit: i64, inout out: [u8]) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    if code == 3 || code == 4 { return 1; }
+    return 2;
+  };
+  if info.kind != 1 || info.size > limit { return 2; }
+  if !ot_bytes(path,MAX_LEN-65536,inout out) { return 2; }
+  return 0;
+}
+
+// The main repository folder of a linked worktree, from its .git file. Empty for none.
+fn om_main_repo(root: str) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  let dot: String = join(win,root,".git");
+  let mut err: i64 = 0;
+  let Some(info) = lstat(dot,inout err) else { return string_new(); };
+  if info.kind != 1 || info.size > 4096 { return string_new(); }
+  let mut data: [u8] = alloc(0,0);
+  if !ot_bytes(dot,65536,inout data) { return string_new(); }
+  let text: String = lossy(data);
+  let view: ref str = text;
+  let b: ref [u8] = str_bytes(view);
+  let mut target: String = string_new();
+  for p in 0..len(b) {
+    let mut starts: bool = p == 0;
+    if p >= 1 && (b[p-1] == 10 || b[p-1] == 13) { starts = true; }
+    if p >= 3 && b[p-3] == 226 && b[p-2] == 128 && (b[p-1] == 168 || b[p-1] == 169) { starts = true; }
+    if !starts || !ms_at(b,p,"gitdir:") || p > len(b)-7 { continue; }
+    let mut at: i64 = p+7;
+    while at < len(b)
+      invariant 0 <= at && at <= len(b)
+      decreases len(b)-at
+    {
+      if b[at] != 32 && b[at] != 9 { break; }
+      at = at+1;
+    }
+    if at >= len(b) || ar_space(b,at,len(b)) != 0 { continue; }
+    let mut end: i64 = at;
+    while end < len(b)
+      invariant at <= end && end <= len(b)
+      decreases len(b)-end
+    {
+      if b[end] == 10 || b[end] == 13 { break; }
+      end = end+1;
+    }
+    target = ms_trim_text(b,at,end);
+    break;
+  }
+  if len(target) == 0 { return string_new(); }
+  let git: String = resolve_path(win,root,target,inout err);
+  let mut common: [u8] = alloc(0,0);
+  let file: String = join(win,git,"commondir");
+  if om_bounded(file,512,inout common) != 0 { return string_new(); }
+  let shared: String = lossy(common);
+  let relative: String = ms_trim(shared);
+  let dir: String = resolve_path(win,git,relative,inout err);
+  let name: String = basename(win,dir);
+  if !string_eq(name,".git") { return string_new(); }
+  return project_dirname(win,dir);
+}
+
+// The folder, the Git root and, for a linked worktree, the main repository folder. The first repo entries are the
+// folder and the root.
+pub fn memory_bases(flag: Stop, folder: str, home: str, platform: i64, depth: i64) -> OmBases ! fs, alloc {
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let full: String = resolve_path(win,"",folder,inout err);
+  let root: String = ot_git_root(full,home,platform,depth);
+  let mut bases: Vec<String> = vec_push::<String>(vec_new::<String>(),string_from(full));
+  if len(root) > 0 && compare_paths(root,full,platform) != 0 { bases = vec_push::<String>(move bases,string_from(root)); }
+  let repo: i64 = len(bases);
+  if len(root) > 0 && !cancelled(flag) {
+    let main: String = om_main_repo(root);
+    if len(main) > 0 {
+      let mut found: bool = false;
+      for i in 0..len(bases) { if compare_paths(vec_get::<String>(bases,i),main,platform) == 0 { found = true; } }
+      if !found && len(bases) < MAX_LEN { bases = vec_push::<String>(move bases,move main); }
+    }
+  }
+  return OmBases { bases: move bases, repo: repo };
+}
+
+// ---- Settings
+
+// claude and codex: 0 on, 1 off, 2 unknown.
+pub struct OmFacts { claude: i64, codex: i64, auto_dir: String }
+
+fn om_absolute(path: str, win: bool) -> bool {
+  let b: ref [u8] = str_bytes(path);
+  if len(b) == 0 { return false; }
+  if b[0] == 47 || (win && b[0] == 92) { return true; }
+  return win && len(b) >= 3 && drive_letter(b[0]) && b[1] == 58 && path_sep(b[2],true);
+}
+
+// ~/ under home. Empty for a path that is not absolute.
+fn om_expand(value: str, home: str) -> String ! alloc {
+  let given: String = ms_trim(value);
+  let view: ref str = given;
+  let b: ref [u8] = str_bytes(view);
+  let win: bool = is_windows();
+  let mut full: String = string_from(given);
+  if len(b) == 1 && b[0] == 126 { full = string_from(home); }
+  else if len(b) >= 2 && b[0] == 126 && (b[1] == 47 || b[1] == 92) {
+    let tail: String = ot_string(b,2,len(b));
+    full = join(win,home,tail);
+  }
+  if len(full) == 0 || !om_absolute(full,win) { return string_new(); }
+  return move full;
+}
+
+// failed is set for settings that are not a JSON object.
+struct OmClaude { enabled: i64, failed: bool, directory: String }
+
+fn om_settings(data: [u8], home: str) -> OmClaude ! alloc {
+  let mut from: i64 = 0;
+  if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { from = 3; }
+  let plain: String = lossy(subview(data,from,len(data)));
+  let view: ref str = plain;
+  let input: ref [u8] = str_bytes(view);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
+  let mut enabled: i64 = -1;
+  let mut failed: bool = false;
+  let mut directory: String = string_new();
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      if len(document.tape) >= 6 && document.tape[0] == 6 {
+        let members: Vec<MsMember> = ms_members(document,0);
+        for i in 0..len(members) {
+          let id: i64 = vec_get::<MsMember>(members,i).value;
+          if id < 0 || id >= len(document.tape)/6 { continue; }
+          let kind: i64 = document.tape[6*id];
+          if string_eq(vec_get::<MsMember>(members,i).key,"autoMemoryEnabled") {
+            if kind == 1 { enabled = 0; }
+            if kind == 2 { enabled = 1; }
+          }
+          if string_eq(vec_get::<MsMember>(members,i).key,"autoMemoryDirectory") {
+            if let Some(value) = ms_value_text(document,id) { directory = om_expand(value,home); }
+          }
+        }
+      } else { failed = true; }
+    }
+    crate::json::JsonParse::Failed(error) => { failed = true; }
+  }
+  return OmClaude { enabled: enabled, failed: failed, directory: move directory };
+}
+
+// memories = true|false at at, followed by a non-word byte: 1 true, 0 false, -1 otherwise.
+fn om_memories(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b)-8 || !ms_at(b,at,"memories") { return -1; }
+  let eq: i64 = ms_skip_space(b,at+8);
+  if eq >= len(b) || b[eq] != 61 { return -1; }
+  let value: i64 = ms_skip_space(b,eq+1);
+  if ms_at(b,value,"true") && value <= len(b)-4 {
+    if value+4 == len(b) || !ot_word(b[value+4]) { return 1; }
+  }
+  if ms_at(b,value,"false") && value <= len(b)-5 {
+    if value+5 == len(b) || !ot_word(b[value+5]) { return 0; }
+  }
+  return -1;
+}
+
+// [features] memories in config.toml: true when found on.
+fn om_codex(data: [u8]) -> bool ! alloc {
+  let text: String = lossy(data);
+  let view: ref str = text;
+  let all: ref [u8] = str_bytes(view);
+  let lines: OtLines = ot_lines(all);
+  let mut table: String = string_new();
+  let mut found: i64 = -1;
+  for i in 0..len(lines.starts) {
+    let span: ArSpan = ot_line(all,lines,i);
+    let t: ArSpan = ar_trim(all,span.lo,span.hi);
+    let b: ref [u8] = subview(all,t.lo,t.hi);
+    if len(b) == 0 || b[0] == 35 { continue; }
+    if b[0] == 91 {
+      let mut end: i64 = len(b);
+      for k in 0..len(b) { if b[k] == 93 { end = k; break; } }
+      let mut from: i64 = 1;
+      if len(b) >= 2 && b[1] == 91 { from = 2; }
+      if from <= end && end <= len(b) { table = ms_trim_text(b,from,end); } else { table = string_new(); }
+      continue;
+    }
+    let mut prefixed: bool = false;
+    let mut value: i64 = -1;
+    if len(b) >= 8 && ms_at(b,0,"features") {
+      let dot: i64 = ms_skip_space(b,8);
+      if dot < len(b) && b[dot] == 46 {
+        value = om_memories(b,ms_skip_space(b,dot+1));
+        if value >= 0 { prefixed = true; }
+      }
+    }
+    if value < 0 { value = om_memories(b,0); }
+    if value >= 0 && ((!prefixed && string_eq(table,"features")) || (prefixed && len(table) == 0)) { found = value; continue; }
+    if len(table) == 0 && len(b) >= 8 && ms_at(b,0,"features") {
+      let eq: i64 = ms_skip_space(b,8);
+      if eq >= len(b) || b[eq] != 61 { continue; }
+      let brace: i64 = ms_skip_space(b,eq+1);
+      if brace >= len(b) || b[brace] != 123 { continue; }
+      let mut close: i64 = len(b);
+      for k in brace+1..len(b) { if b[k] == 125 { close = k; break; } }
+      let mut last: i64 = -1;
+      for p in brace+1..close {
+        if p < 1 || p >= len(b) { continue; }
+        if ot_word(b[p-1]) { continue; }
+        let hit: i64 = om_memories(b,p);
+        if hit >= 0 { last = hit; }
+      }
+      if last >= 0 { found = last; }
+    }
+  }
+  return found == 1;
+}
+
+// Engine memory use from the two settings files. forced is CLAUDE_CODE_DISABLE_AUTO_MEMORY as given.
+pub fn memory_facts(flag: Stop, claude_home: str, codex_home: str, home: str, forced: str, limit: i64) -> OmFacts ! fs, alloc {
+  let win: bool = is_windows();
+  let trimmed: String = ms_trim(forced);
+  let env: String = trimmed.to_lowercase();
+  let mut settings: [u8] = alloc(0,0);
+  let claude_path: String = join(win,claude_home,"settings.json");
+  let read: i64 = om_bounded(claude_path,limit,inout settings);
+  let mut parsed: OmClaude = OmClaude { enabled: -1, failed: read == 2, directory: string_new() };
+  if read == 0 { parsed = om_settings(settings,home); }
+  let mut claude: i64 = 0;
+  if string_eq(env,"1") || string_eq(env,"true") { claude = 1; }
+  else if string_eq(env,"0") || string_eq(env,"false") { claude = 0; }
+  else if parsed.enabled == 0 { claude = 1; }
+  else if parsed.failed { claude = 2; }
+  let mut config: [u8] = alloc(0,0);
+  let codex_path: String = join(win,codex_home,"config.toml");
+  let state: i64 = om_bounded(codex_path,limit,inout config);
+  let mut codex: i64 = 1;
+  if state == 2 { codex = 2; }
+  else if state == 0 && om_codex(config) { codex = 0; }
+  return OmFacts { claude: claude, codex: codex, auto_dir: string_from(parsed.directory) };
+}
+
+// ---- Text operations
+
+fn om_join_lines(b: [u8], lines: OtLines, inout out: [u8], inout count: i64, i: i64) -> () ! alloc {
+  let span: ArSpan = ot_line(b,lines,i);
+  if count > 0 { arr_push(inout out,10); }
+  for k in span.lo..span.hi { arr_push(inout out,b[k]); }
+  count = ar_add(count,1);
+}
+
+// Lines under ## title up to the next heading of equal or higher rank. found is false when absent.
+struct OmSection { found: bool, text: String }
+
+fn om_section(text: str, title: str) -> OmSection ! alloc {
+  let trimmed_title: String = ms_trim(title);
+  let wanted: String = trimmed_title.to_lowercase();
+  let b: ref [u8] = str_bytes(text);
+  let lines: OtLines = ot_lines(b);
+  let mut inside: bool = false;
+  let mut out: [u8] = alloc(0,0);
+  let mut count: i64 = 0;
+  for i in 0..len(lines.starts) {
+    let span: ArSpan = ot_line(b,lines,i);
+    let t: ArSpan = ar_trim(b,span.lo,span.hi);
+    let head: ref [u8] = subview(b,t.lo,t.hi);
+    let mut level: i64 = 0;
+    for k in 0..len(head) invariant 0 <= level && level <= k {
+      if head[k] != 35 { break; }
+      level = level+1;
+    }
+    if level > 0 && level <= 6 && level < len(head) && (head[level] == 32 || head[level] == 9) {
+      let s: ArSpan = ar_trim(head,level,len(head));
+      let mut hi: i64 = s.hi;
+      while hi > s.lo
+        invariant s.lo <= hi && hi <= s.hi
+        decreases hi-s.lo
+      {
+        if head[hi-1] != 35 { break; }
+        hi = hi-1;
+      }
+      if inside && level <= 2 { break; }
+      if !inside && level == 2 {
+        let name: String = ms_trim_text(head,s.lo,hi);
+        let low: String = name.to_lowercase();
+        if string_eq(low,wanted) { inside = true; continue; }
+      }
+    }
+    if inside { om_join_lines(b,lines,inout out,inout count,i); }
+  }
+  return OmSection { found: inside, text: lossy(out) };
+}
+
+// A link to another .md file in an index line, looking at 300 units after each ](.
+fn om_links(line: [u8]) -> bool ! alloc {
+  for at in 0..len(line) {
+    if line[at] != 93 || at > len(line)-2 || line[at+1] != 40 { continue; }
+    let from: i64 = at+2;
+    let limit: i64 = ms_cut(line,from,len(line),300);
+    let mut end: i64 = -1;
+    for k in from..limit { if line[k] == 41 { end = k; break; } }
+    if end < from || end > len(line) { continue; }
+    let mut stop: i64 = end;
+    for k in from..end { if line[k] == 35 { stop = k; break; } }
+    if stop < from || stop > len(line) { continue; }
+    let s: ArSpan = ar_trim(line,from,stop);
+    let target: ref [u8] = subview(line,s.lo,s.hi);
+    if len(target) < 3 || !ms_at_ci(target,len(target)-3,".md") { continue; }
+    let mut scheme: bool = false;
+    let first: i64 = ms_lower_byte(target[0]);
+    if first >= 97 && first <= 122 {
+      for k in 1..len(target) {
+        let c: i64 = ms_lower_byte(target[k]);
+        if c == 58 { scheme = true; break; }
+        if !((c >= 97 && c <= 122) || ms_digit(c) || c == 43 || c == 46 || c == 45) { break; }
+      }
+    }
+    if !scheme { return true; }
+  }
+  return false;
+}
+
+fn om_drop_index(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let lines: OtLines = ot_lines(b);
+  let mut out: [u8] = alloc(0,0);
+  let mut count: i64 = 0;
+  for i in 0..len(lines.starts) {
+    let span: ArSpan = ot_line(b,lines,i);
+    if !om_links(subview(b,span.lo,span.hi)) { om_join_lines(b,lines,inout out,inout count,i); }
+  }
+  return lossy(out);
+}
+
+fn om_no_space(b: [u8], from: i64) -> bool
+  requires 0 <= from && from <= len(b)
+{
+  if from >= len(b) { return false; }
+  for i in from..len(b) {
+    if ar_space(b,i,len(b)) != 0 { return false; }
+  }
+  return true;
+}
+
+fn om_sep(c: i64) -> bool { return c == 32 || c == 95 || c == 58 || c == 61 || c == 45; }
+
+// ^\[?(?:memory[_ -]?summary[ _:=-]*)?v(?:ersion)?[ _:=-]*[0-9][\w.]*\]?$ with the i flag.
+fn om_version_marker(b: [u8]) -> bool {
+  let mut at: i64 = 0;
+  if len(b) > 0 && b[0] == 91 { at = 1; }
+  if ms_at_ci(b,at,"memory") && at <= len(b)-6 {
+    at = at+6;
+    if at < len(b) && (b[at] == 95 || b[at] == 32 || b[at] == 45) { at = at+1; }
+    if !ms_at_ci(b,at,"summary") || at > len(b)-7 { return false; }
+    at = at+7;
+    while at < len(b)
+      invariant 0 <= at && at <= len(b)
+      decreases len(b)-at
+    {
+      if !om_sep(b[at]) { break; }
+      at = at+1;
+    }
+  }
+  if at >= len(b) || ms_lower_byte(b[at]) != 118 { return false; }
+  at = at+1;
+  if ms_at_ci(b,at,"ersion") && at <= len(b)-6 { at = at+6; }
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    if !om_sep(b[at]) { break; }
+    at = at+1;
+  }
+  if at >= len(b) || !ms_digit(b[at]) { return false; }
+  at = at+1;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    if !(ot_word(b[at]) || b[at] == 46) { break; }
+    at = at+1;
+  }
+  if at < len(b) && b[at] == 93 { at = at+1; }
+  return at == len(b);
+}
+
+// ^version\s*[:=]\s*\S+$ with the i flag.
+fn om_version_line(b: [u8]) -> bool {
+  if len(b) < 7 || !ms_at_ci(b,0,"version") { return false; }
+  let at: i64 = ms_skip_space(b,7);
+  if at >= len(b) || (b[at] != 58 && b[at] != 61) { return false; }
+  return om_no_space(b,ms_skip_space(b,at+1));
+}
+
+// Strip the first-line version marker of a Codex summary.
+fn om_drop_version(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let lines: OtLines = ot_lines(b);
+  let count: i64 = len(lines.starts);
+  let mut at: i64 = -1;
+  for i in 0..count {
+    let span: ArSpan = ot_line(b,lines,i);
+    let t: ArSpan = ar_trim(b,span.lo,span.hi);
+    if t.lo < t.hi { at = i; break; }
+  }
+  if at < 0 { return string_new(); }
+  let span: ArSpan = ot_line(b,lines,at);
+  let t: ArSpan = ar_trim(b,span.lo,span.hi);
+  let first: ref [u8] = subview(b,t.lo,t.hi);
+  let comment: bool = ms_at(first,0,"<!--") && ms_ends(first,"-->");
+  if !(comment || om_version_marker(first) || om_version_line(first)) { return string_from(text); }
+  let mut out: [u8] = alloc(0,0);
+  let mut kept: i64 = 0;
+  if at >= 0 && at < count {
+    for i in at+1..count { om_join_lines(b,lines,inout out,inout kept,i); }
+  }
+  return lossy(out);
+}
+
+fn om_points(b: [u8]) -> i64 ensures 0 <= result {
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= i {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    n = n+1;
+  }
+  return n;
+}
+
+// A Claude topic file: a short body is one entry, a longer one is split. Its name is the section.
+fn om_topic(text: str, short: i64, limit: i64) -> MemorySplit ! alloc {
+  let raw: ref [u8] = str_bytes(text);
+  let front: OtSplit = ot_split(raw);
+  let mut name: String = string_new();
+  let mut found: i64 = -1;
+  for i in 0..len(front.values) {
+    if string_eq(vec_get::<FrontValue>(front.values,i).key,"name") { found = i; }
+  }
+  if found >= 0 && found < len(front.values) && !vec_get::<FrontValue>(front.values,found).list {
+    let trimmed: String = ms_trim(vec_get::<FrontValue>(front.values,found).value);
+    if len(trimmed) > 0 { name = ms_clip(trimmed,MS_SECTION_CAP); }
+  }
+  let whole: String = ms_text(raw,front.from,len(raw));
+  let body_view: ref str = whole;
+  let body: ref [u8] = str_bytes(body_view);
+  if ms_blank(body,0,len(body)) { return MemorySplit { items: vec_new::<MemoryItem>(), dropped: 0, more: false }; }
+  let cap: i64 = if short >= 0 && short <= 1000000 { short*4 } else { 0 };
+  let cut: String = ms_clip(whole,cap);
+  let flat: String = ms_single(cut);
+  if len(flat) > 0 {
+    let view: ref str = flat;
+    if om_points(str_bytes(view)) <= short && ms_units(body) <= cap {
+      let one: Vec<MemoryItem> = vec_push::<MemoryItem>(vec_new::<MemoryItem>(),MemoryItem { text: move flat, section: move name, noise: false });
+      return MemorySplit { items: move one, dropped: 0, more: false };
+    }
+  }
+  let split: MemorySplit = ms_split(whole,limit);
+  if len(name) == 0 { return move split; }
+  let mut items: Vec<MemoryItem> = vec_new::<MemoryItem>();
+  for i in 0..len(split.items) {
+    if len(items) >= MAX_LEN { break; }
+    let own: String = string_from(vec_get::<MemoryItem>(split.items,i).section);
+    let section: String = if len(own) > 0 { move own } else { string_from(name) };
+    let entry: MemoryItem = MemoryItem { text: string_from(vec_get::<MemoryItem>(split.items,i).text), section: move section, noise: vec_get::<MemoryItem>(split.items,i).noise };
+    items = vec_push::<MemoryItem>(move items,move entry);
+  }
+  return MemorySplit { items: move items, dropped: split.dropped, more: split.more };
+}
+
+// ---- The collector
+
+pub struct OmAsk {
+  folder: String, home: String, platform: i64, claude_home: String, codex_home: String, auto_dir: String,
+  claude_names: Vec<String>, name_prefix: i64, qwen_home: String, qwen_runtime: String, qwen_names: Vec<String>,
+  repo_bases: Vec<String>, file_limit: i64, tool_limit: i64, entry_limit: i64, total_limit: i64,
+  short_limit: i64, item_limit: i64
+}
+// kind: 0 every .md file, 1 one named file, 2 the Windsurf notice. convert: 0 split, 1 Claude, 2 Codex, 3 section.
+// home is empty when only the sensitive judgment decides.
+pub struct OmTask {
+  tool: String, user: bool, dir: String, home: String, kind: i64, name: String, convert: i64, section: String,
+  engine_reads: bool, real: String, asked: i64
+}
+pub struct OmSource { tool: String, user: bool, display: String, items: Vec<MemoryItem>, more: bool, engine_reads: bool }
+pub struct OmCollector {
+  folder: String, home: String, platform: i64, claude_home: String, codex_home: String, auto_dir: String,
+  claude_names: Vec<String>, name_prefix: i64, qwen_home: String, qwen_runtime: String, qwen_names: Vec<String>,
+  repo_bases: Vec<String>, file_limit: i64, tool_limit: i64, entry_limit: i64, total_limit: i64,
+  short_limit: i64, item_limit: i64, tasks: Vec<OmTask>, planned: bool, examined: i64, read: i64, more: bool,
+  per_tool: HashMap<String, i64>, seen: HashMap<String, bool>,
+  sources: Vec<OmSource>, windsurf: bool, problem_tools: Vec<String>, problem_displays: Vec<String>, problem_codes: Vec<i64>
+}
+// done is false while paths wait for sensitive judgments. problem codes: 1 too-large, 2 not-utf8, 3 unreadable.
+pub struct OmStep {
+  done: bool, paths: Vec<String>, sources: Vec<OmSource>, windsurf: bool,
+  problem_tools: Vec<String>, problem_displays: Vec<String>, problem_codes: Vec<i64>, more: bool
+}
+
+pub fn om_memory_new(take given: OmAsk) -> OmCollector ! alloc {
+  let mut ask: OmAsk = move given;
+  let claude_names: Vec<String> = replace(inout ask.claude_names,vec_new::<String>());
+  let qwen_names: Vec<String> = replace(inout ask.qwen_names,vec_new::<String>());
+  let repo_bases: Vec<String> = replace(inout ask.repo_bases,vec_new::<String>());
+  return OmCollector {
+    folder: string_from(ask.folder), home: string_from(ask.home), platform: ask.platform,
+    claude_home: string_from(ask.claude_home), codex_home: string_from(ask.codex_home), auto_dir: string_from(ask.auto_dir),
+    claude_names: move claude_names, name_prefix: ask.name_prefix, qwen_home: string_from(ask.qwen_home),
+    qwen_runtime: string_from(ask.qwen_runtime), qwen_names: move qwen_names, repo_bases: move repo_bases,
+    file_limit: ask.file_limit, tool_limit: ask.tool_limit, entry_limit: ask.entry_limit, total_limit: ask.total_limit,
+    short_limit: ask.short_limit, item_limit: ask.item_limit, tasks: vec_new::<OmTask>(), planned: false, examined: 0, read: 0, more: false,
+    per_tool: map_new::<String, i64>(), seen: map_new::<String, bool>(),
+    sources: vec_new::<OmSource>(), windsurf: false, problem_tools: vec_new::<String>(), problem_displays: vec_new::<String>(), problem_codes: vec_new::<i64>()
+  };
+}
+
+fn om_task(inout tasks: Vec<OmTask>, tool: str, user: bool, take dir: String, home: str, kind: i64, name: str, convert: i64, section: str, reads: bool) -> () ! alloc {
+  if len(tasks) >= MAX_LEN { return; }
+  let task: OmTask = OmTask {
+    tool: string_from(tool), user: user, dir: move dir, home: string_from(home), kind: kind, name: string_from(name),
+    convert: convert, section: string_from(section), engine_reads: reads, real: string_new(), asked: -1
+  };
+  tasks = vec_push::<OmTask>(move tasks,move task);
+}
+
+// A folder name that stays one path component.
+fn om_plain_name(n: [u8]) -> bool {
+  for c in 0..len(n) { if n[c] == 92 || n[c] == 47 || n[c] == 0 { return false; } }
+  return true;
+}
+
+fn om_push_memory(inout dirs: Vec<String>, projects: str, name: str, win: bool) -> () ! alloc {
+  let dir: String = join(win,projects,name);
+  if len(dirs) < MAX_LEN { dirs = vec_push::<String>(move dirs,join(win,dir,"memory")); }
+}
+
+// Listed folders that start with the cut name.
+fn om_prefix_dirs(inout dirs: Vec<String>, listed: Vec<DirItem>, projects: str, prefix: str, win: bool) -> () ! alloc {
+  for k in 0..len(listed) {
+    let entry: ref DirItem = vec_get::<DirItem>(listed,k);
+    let found: ref str = entry.name;
+    if !found.starts_with(prefix) { continue; }
+    if om_plain_name(str_bytes(found)) { om_push_memory(inout dirs,projects,found,win); }
+  }
+}
+
+fn om_claude_dirs(s: OmCollector, flag: Stop) -> Vec<String> ! fs, alloc {
+  let win: bool = is_windows();
+  let projects: String = join(win,s.claude_home,"projects");
+  let mut dirs: Vec<String> = vec_new::<String>();
+  let mut listed: Vec<DirItem> = vec_new::<DirItem>();
+  let mut read: bool = false;
+  for i in 0..len(s.claude_names) {
+    let name: String = string_from(vec_get::<String>(s.claude_names,i));
+    let view: ref str = name;
+    let b: ref [u8] = str_bytes(view);
+    if ms_units(b) <= s.name_prefix {
+      om_push_memory(inout dirs,projects,name,win);
+      continue;
+    }
+    // Claude truncates long names and appends a hash.
+    if !read {
+      let mut err: i64 = 0;
+      listed = c_entries(projects,flag,inout err);
+      read = true;
+    }
+    let cut: i64 = ms_cut(b,0,len(b),s.name_prefix);
+    let prefix: String = ot_string(b,0,cut);
+    om_prefix_dirs(inout dirs,listed,projects,prefix,win);
+  }
+  if len(s.auto_dir) > 0 && len(dirs) < MAX_LEN { dirs = vec_push::<String>(move dirs,string_from(s.auto_dir)); }
+  return move dirs;
+}
+
+// One folder per real path: the last spelling wins and keeps the first position.
+fn om_unique_real(dirs: Vec<String>, platform: i64) -> Vec<String> ! fs, alloc {
+  let mut slots: HashMap<String, i64> = map_new::<String, i64>();
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(dirs) {
+    let mut err: i64 = 0;
+    let real: String = realpath(vec_get::<String>(dirs,i),inout err);
+    if err != 0 { continue; }
+    let key: String = ot_fold(real,platform);
+    let dir: String = string_from(vec_get::<String>(dirs,i));
+    if let Some(at) = map_get::<String, i64>(slots,key) {
+      let found: i64 = at;
+      if found >= 0 && found < len(kept) { let previous: String = replace(inout kept[found],move dir); }
+    } else if len(kept) < MAX_LEN && len(slots) < MAX_LEN {
+      slots = map_insert::<String, i64>(move slots,move key,len(kept));
+      kept = vec_push::<String>(move kept,move dir);
+    }
+  }
+  return move kept;
+}
+
+// Claude memory folders of the encoded names and the configured folder, one per real path.
+fn om_claude(s: OmCollector, flag: Stop, inout tasks: Vec<OmTask>) -> () ! fs, alloc {
+  let dirs: Vec<String> = om_claude_dirs(s,flag);
+  let kept: Vec<String> = om_unique_real(dirs,s.platform);
+  let custom: bool = len(s.auto_dir) > 0;
+  for i in 0..len(kept) {
+    let reads: bool = !custom || string_eq(vec_get::<String>(kept,i),s.auto_dir);
+    let dir: String = string_from(vec_get::<String>(kept,i));
+    om_task(inout tasks,"claude",false,move dir,s.claude_home,0,"",1,"",reads);
+  }
+}
+
+fn om_plan_codex(s: OmCollector, inout tasks: Vec<OmTask>) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let codex: String = string_from(s.codex_home);
+  om_task(inout tasks,"codex",true,join(win,codex,"memories"),codex,1,"memory_summary.md",2,"",true);
+  om_task(inout tasks,"codex",true,join(win,codex,"memories_v2"),codex,1,"memory_summary.md",2,"",true);
+}
+
+fn om_plan_qwen(s: OmCollector, inout tasks: Vec<OmTask>) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let qwen: String = string_from(s.qwen_home);
+  om_task(inout tasks,"qwen",true,join(win,qwen,"memories"),qwen,0,"",0,"",true);
+  let runtime: String = string_from(s.qwen_runtime);
+  let projects: String = join(win,runtime,"projects");
+  for i in 0..len(s.qwen_names) {
+    let dir: String = join(win,projects,vec_get::<String>(s.qwen_names,i));
+    om_task(inout tasks,"qwen",false,join(win,dir,"memory"),runtime,0,"",0,"",true);
+  }
+  for i in 0..len(s.repo_bases) {
+    let dir: String = join(win,vec_get::<String>(s.repo_bases,i),".qwen");
+    om_task(inout tasks,"qwen",false,join(win,dir,"team-memory"),"",0,"",0,"",true);
+  }
+  om_task(inout tasks,"qwen",true,string_from(qwen),qwen,1,"QWEN.md",3,"Qwen Added Memories",true);
+}
+
+fn om_plan_others(s: OmCollector, inout tasks: Vec<OmTask>) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let gemini: String = join(win,s.home,".gemini");
+  om_task(inout tasks,"gemini",true,string_from(gemini),gemini,1,"GEMINI.md",3,"Gemini Added Memories",true);
+  for i in 0..len(s.repo_bases) {
+    let base: String = string_from(vec_get::<String>(s.repo_bases,i));
+    om_task(inout tasks,"gemini",false,move base,"",1,"GEMINI.md",3,"Gemini Added Memories",true);
+  }
+  let grok: String = join(win,s.home,".grok");
+  om_task(inout tasks,"grok",true,join(win,grok,"memory"),grok,0,"",0,"",true);
+  let codeium: String = join(win,s.home,".codeium");
+  let windsurf: String = join(win,codeium,"windsurf");
+  om_task(inout tasks,"windsurf",true,join(win,windsurf,"memories"),codeium,2,"",0,"",true);
+}
+
+// Task folders in the order their memories are listed.
+fn om_plan(s: OmCollector, flag: Stop) -> Vec<OmTask> ! fs, alloc {
+  let mut tasks: Vec<OmTask> = vec_new::<OmTask>();
+  om_claude(s,flag,inout tasks);
+  om_plan_codex(s,inout tasks);
+  om_plan_qwen(s,inout tasks);
+  om_plan_others(s,inout tasks);
+  return move tasks;
+}
+
+// Resolve each task folder. A folder outside its engine home waits for the sensitive judgment.
+fn om_resolve(inout s: OmCollector, flag: Stop, inout paths: Vec<String>) -> () ! fs, alloc {
+  let mut resolved: Vec<OmTask> = vec_new::<OmTask>();
+  for i in 0..len(s.tasks) {
+    let row: ref OmTask = vec_get::<OmTask>(s.tasks,i);
+    let mut real: String = string_new();
+    let mut asked: i64 = -1;
+    let mut err: i64 = 0;
+    if !cancelled(flag) {
+      real = realpath(row.dir,inout err);
+      let mut folder: bool = false;
+      if err == 0 {
+        if let Some(info) = lstat(real,inout err) { folder = info.kind == 2; }
+      }
+      if !folder { real = string_new(); }
+      if len(real) > 0 {
+        let mut own: bool = false;
+        if len(row.home) > 0 {
+          err = 0;
+          let top: String = realpath(row.home,inout err);
+          if err == 0 && within_path(top,real,true,s.platform) { own = true; }
+        }
+        if !own && len(paths) < MAX_LEN {
+          asked = len(paths);
+          paths = vec_push::<String>(move paths,string_from(real));
+        }
+      }
+    }
+    if len(resolved) >= MAX_LEN { break; }
+    let task: OmTask = OmTask {
+      tool: string_from(row.tool), user: row.user, dir: string_from(row.dir), home: string_new(), kind: row.kind,
+      name: string_from(row.name), convert: row.convert, section: string_from(row.section), engine_reads: row.engine_reads,
+      real: move real, asked: asked
+    };
+    resolved = vec_push::<OmTask>(move resolved,move task);
+  }
+  s.tasks = move resolved;
+}
+
+fn om_display(folder: str, home: str, platform: i64, path: str) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  if within_path(folder,path,false,platform) { return ot_relative(folder,path,win); }
+  let part: String = ot_relative(home,path,win);
+  let view: ref str = part;
+  let b: ref [u8] = str_bytes(view);
+  let up: bool = len(b) >= 2 && b[0] == 46 && b[1] == 46 && (len(b) == 2 || b[2] == 47);
+  if len(b) > 0 && !up && !(win && om_absolute(part,true)) {
+    let mut out: String = string_from("~/");
+    if len(part) < MAX_LEN-2 { out = string_push_str(move out,part); }
+    return move out;
+  }
+  return string_from(path);
+}
+
+fn om_count(s: OmCollector, tool: str) -> i64 {
+  if let Some(n) = map_get::<String, i64>(s.per_tool,tool) { return n; }
+  return 0;
+}
+
+// Read one regular file resolved inside the memory folder. outcome: 0 skipped, 1 text, 2 problem code.
+fn om_take(inout s: OmCollector, tool: str, dir: str, path: str, inout text: String, inout code: i64) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return 0; };
+  if info.kind != 1 { return 0; }
+  let real: String = realpath(path,inout err);
+  if err != 0 { code = 3; return 2; }
+  if !within_path(dir,real,false,s.platform) { return 0; }
+  if info.size > s.file_limit { code = 1; return 2; }
+  if om_count(s,tool) >= s.tool_limit || ar_add(s.read,info.size) > s.total_limit { s.more = true; return 0; }
+  s.read = ar_add(s.read,info.size);
+  let mut data: [u8] = alloc(0,0);
+  if !ot_bytes(path,s.file_limit,inout data) { code = 3; return 2; }
+  if len(data) > s.file_limit { code = 1; return 2; }
+  if !utf8_valid(data) { code = 2; return 2; }
+  // TextDecoder drops one BOM and the reader drops one more.
+  let mut from: i64 = 0;
+  if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { from = 3; }
+  if from == 3 && len(data) >= 6 && data[3] == 239 && data[4] == 187 && data[5] == 191 { from = 6; }
+  text = lossy(subview(data,from,len(data)));
+  return 1;
+}
+
+fn om_add_file(inout s: OmCollector, t: i64, name: str) -> () ! fs, alloc {
+  if t < 0 || t >= len(s.tasks) { return; }
+  let win: bool = is_windows();
+  let dir: String = string_from(vec_get::<OmTask>(s.tasks,t).real);
+  let tool: String = string_from(vec_get::<OmTask>(s.tasks,t).tool);
+  let path: String = join(win,dir,name);
+  let key: String = ot_fold(path,s.platform);
+  if let Some(hit) = map_get::<String, bool>(s.seen,key) { return; }
+  let display: String = om_display(s.folder,s.home,s.platform,path);
+  let mut text: String = string_new();
+  let mut code: i64 = 0;
+  let outcome: i64 = om_take(inout s,tool,dir,path,inout text,inout code);
+  if outcome == 0 { return; }
+  if len(s.seen) >= MAX_LEN || len(s.per_tool) >= MAX_LEN { return; }
+  s.seen = map_insert::<String, bool>(move s.seen,move key,true);
+  if outcome == 2 {
+    if len(s.problem_tools) >= MAX_LEN || len(s.problem_displays) >= MAX_LEN || len(s.problem_codes) >= MAX_LEN { return; }
+    s.problem_tools = vec_push::<String>(move s.problem_tools,move tool);
+    s.problem_displays = vec_push::<String>(move s.problem_displays,move display);
+    s.problem_codes = vec_push::<i64>(move s.problem_codes,code);
+    return;
+  }
+  let count: i64 = ar_add(om_count(s,tool),1);
+  s.per_tool = map_insert::<String, i64>(move s.per_tool,string_from(tool),count);
+  if t >= len(s.tasks) { return; }
+  let convert: i64 = vec_get::<OmTask>(s.tasks,t).convert;
+  let mut made: MemorySplit = MemorySplit { items: vec_new::<MemoryItem>(), dropped: 0, more: false };
+  if convert == 1 {
+    if string_eq(name,"MEMORY.md") {
+      let body: String = om_drop_index(text);
+      made = ms_split(body,s.item_limit);
+    } else {
+      made = om_topic(text,s.short_limit,s.item_limit);
+    }
+  } else if convert == 2 {
+    let body: String = om_drop_version(text);
+    made = ms_split(body,s.item_limit);
+  } else if convert == 3 {
+    if t >= len(s.tasks) { return; }
+    let section: OmSection = om_section(text,vec_get::<OmTask>(s.tasks,t).section);
+    if section.found { made = ms_split(section.text,s.item_limit); }
+  } else {
+    made = ms_split(text,s.item_limit);
+  }
+  if len(made.items) == 0 || len(s.sources) >= MAX_LEN || t >= len(s.tasks) { return; }
+  let items: Vec<MemoryItem> = replace(inout made.items,vec_new::<MemoryItem>());
+  let source: OmSource = OmSource {
+    tool: move tool, user: vec_get::<OmTask>(s.tasks,t).user, display: move display, items: move items, more: made.more,
+    engine_reads: vec_get::<OmTask>(s.tasks,t).engine_reads
+  };
+  s.sources = vec_push::<OmSource>(move s.sources,move source);
+}
+
+fn om_md(name: str) -> bool ! alloc {
+  let low: String = name.to_lowercase();
+  let view: ref str = low;
+  return ms_ends(str_bytes(view),".md");
+}
+
+fn om_run(inout s: OmCollector, flag: Stop, t: i64, sensitive: Vec<bool>) -> () ! fs, alloc {
+  if t < 0 || t >= len(s.tasks) { return; }
+  let real: String = string_from(vec_get::<OmTask>(s.tasks,t).real);
+  if len(real) == 0 { return; }
+  let asked: i64 = vec_get::<OmTask>(s.tasks,t).asked;
+  if asked >= 0 {
+    if asked >= len(sensitive) { return; }
+    if vec_get::<bool>(sensitive,asked) { return; }
+  }
+  let kind: i64 = vec_get::<OmTask>(s.tasks,t).kind;
+  if kind == 1 {
+    let name: String = string_from(vec_get::<OmTask>(s.tasks,t).name);
+    om_add_file(inout s,t,name);
+    return;
+  }
+  let mut err: i64 = 0;
+  let mut listed: Vec<DirItem> = readdir_cancel(real,flag,inout err);
+  if err != 0 { return; }
+  if kind == 2 {
+    for i in 0..len(listed) {
+      let low: String = vec_get::<DirItem>(listed,i).name.to_lowercase();
+      let view: ref str = low;
+      if ms_ends(str_bytes(view),".pb") { s.windsurf = true; }
+    }
+    return;
+  }
+  ot_sorted(inout listed);
+  let room: i64 = if 0 <= s.examined && s.examined < s.entry_limit { s.entry_limit-s.examined } else { 0 };
+  let mut taken: i64 = 0;
+  for i in 0..len(listed) {
+    if !om_md(vec_get::<DirItem>(listed,i).name) { continue; }
+    if taken >= room { s.more = true; break; }
+    taken = ar_add(taken,1);
+  }
+  s.examined = ar_add(s.examined,taken);
+  let mut left: i64 = taken;
+  for i in 0..len(listed) {
+    if left <= 0 || cancelled(flag) { break; }
+    if !om_md(vec_get::<DirItem>(listed,i).name) { continue; }
+    let name: String = string_from(vec_get::<DirItem>(listed,i).name);
+    om_add_file(inout s,t,name);
+    left = left-1;
+  }
+}
+
+fn om_finish(inout s: OmCollector) -> OmStep ! alloc {
+  let sources: Vec<OmSource> = replace(inout s.sources,vec_new::<OmSource>());
+  let tools: Vec<String> = replace(inout s.problem_tools,vec_new::<String>());
+  let displays: Vec<String> = replace(inout s.problem_displays,vec_new::<String>());
+  let codes: Vec<i64> = replace(inout s.problem_codes,vec_new::<i64>());
+  return OmStep { done: true, paths: vec_new::<String>(), sources: move sources, windsurf: s.windsurf, problem_tools: move tools, problem_displays: move displays, problem_codes: move codes, more: s.more };
+}
+
+// The first step plans and resolves the folders and may ask for judgments. The next one reads everything.
+pub fn om_memory_step(inout s: OmCollector, flag: Stop, sensitive: Vec<bool>) -> OmStep ! fs, alloc {
+  if !s.planned {
+    s.planned = true;
+    s.tasks = om_plan(s,flag);
+    let mut paths: Vec<String> = vec_new::<String>();
+    om_resolve(inout s,flag,inout paths);
+    if len(paths) > 0 {
+      return OmStep { done: false, paths: move paths, sources: vec_new::<OmSource>(), windsurf: false, problem_tools: vec_new::<String>(), problem_displays: vec_new::<String>(), problem_codes: vec_new::<i64>(), more: false };
+    }
+  }
+  let mut codex_done: bool = false;
+  for t in 0..len(s.tasks) {
+    if cancelled(flag) { break; }
+    if t >= len(s.tasks) { break; }
+    let codex: bool = string_eq(vec_get::<OmTask>(s.tasks,t).tool,"codex");
+    // Read memories_v2 only when memories gave nothing.
+    if codex && codex_done { continue; }
+    let before: i64 = len(s.sources);
+    om_run(inout s,flag,t,sensitive);
+    if codex && len(s.sources) > before { codex_done = true; }
+  }
+  return om_finish(inout s);
+}

@@ -1,0 +1,782 @@
+// The memory splitter of migrate/memory-split.ts, shared by memory files and pasted text.
+// Offsets are bytes. Limits count UTF-16 units as the TS original did.
+
+// section is empty for none. Entries extracted from a memory file and pasted text share this shape.
+pub struct MemoryItem { text: String, section: String, noise: bool }
+// dropped counts nonempty lines outside code fences. more: truncated at the entry limit.
+pub struct MemorySplit { items: Vec<MemoryItem>, dropped: i64, more: bool }
+
+fn ms_width(c: i64) -> i64 ensures 1 <= result && result <= 4 {
+  if c >= 240 { return 4; }
+  if c >= 224 { return 3; }
+  if c >= 192 { return 2; }
+  return 1;
+}
+
+fn ms_units(b: [u8]) -> i64 ensures 0 <= result {
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= 2*i {
+    let c: i64 = b[i];
+    if c >= 128 && c < 192 { continue; }
+    if c >= 240 { n = n+2; } else { n = n+1; }
+  }
+  return n;
+}
+
+// The end of the longest run of whole characters from from that fits in max UTF-16 units (clip).
+fn ms_cut(b: [u8], from: i64, to: i64, max: i64) -> i64
+  requires 0 <= from && from <= to && to <= len(b)
+  ensures from <= result && result <= to
+{
+  let mut end: i64 = from;
+  let mut units: i64 = 0;
+  while end < to
+    invariant from <= end && end <= to && 0 <= units
+    decreases to-end
+  {
+    let width: i64 = ms_width(b[end]);
+    let mut weight: i64 = 1;
+    if width == 4 { weight = 2; }
+    if max < weight || units > max-weight || width > to-end { break; }
+    units = units+weight;
+    end = end+width;
+  }
+  return end;
+}
+
+// Copy of a byte range. Valid UTF-8 is checked in one fast pass; anything else is decoded with replacement characters.
+fn ms_text(b: [u8], from: i64, to: i64) -> String ! alloc
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  if let Some(view) = str_from_utf8_view(subview(b,from,to)) { return string_from(view); }
+  return lossy(subview(b,from,to));
+}
+
+fn ms_clip(text: str, max: i64) -> String ! alloc {
+  // A string never has more UTF-16 units than bytes.
+  if len(text) <= max { return string_from(text); }
+  let b: ref [u8] = str_bytes(text);
+  let end: i64 = ms_cut(b,0,len(b),max);
+  return lossy(subview(b,0,end));
+}
+
+fn ms_trim_text(b: [u8], from: i64, to: i64) -> String ! alloc
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  let s: ArSpan = ar_trim(b,from,to);
+  return ms_text(b,s.lo,s.hi);
+}
+
+fn ms_trim(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  return ms_trim_text(b,0,len(b));
+}
+
+fn ms_blank(b: [u8], from: i64, to: i64) -> bool
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  let s: ArSpan = ar_trim(b,from,to);
+  return s.lo == s.hi;
+}
+
+// The line break \r\n, \r or \n at or after from. end is len(b) when there is none.
+struct MsLine { end: i64, next: i64, last: bool }
+fn ms_line(b: [u8], from: i64) -> MsLine
+  requires 0 <= from && from <= len(b)
+  ensures from <= result.end && result.end <= len(b)
+  ensures result.last || (from < result.next && result.next <= len(b))
+{
+  let lf: i64 = find_byte(b,10,from,len(b));
+  let cr: i64 = find_byte(b,13,from,lf);
+  if cr < lf {
+    if cr < len(b)-1 && b[cr+1] == 10 { return MsLine { end: cr, next: cr+2, last: false }; }
+    return MsLine { end: cr, next: cr+1, last: false };
+  }
+  if lf < len(b) { return MsLine { end: lf, next: lf+1, last: false }; }
+  return MsLine { end: len(b), next: len(b), last: true };
+}
+
+fn ms_at(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b)-len(w) { return false; }
+  for k in 0..len(w) { if b[at+k] != w[k] { return false; } }
+  return true;
+}
+
+fn ms_ends(b: [u8], word: str) -> bool {
+  return ms_at(b,len(b)-len(str_bytes(word)),word);
+}
+
+fn ms_has(b: [u8], word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if len(w) == 0 { return true; }
+  let first: i64 = w[0];
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let hit: i64 = find_byte(b,first,at,len(b));
+    if hit >= len(b) { break; }
+    if ms_at(b,hit,word) { return true; }
+    at = hit+1;
+  }
+  return false;
+}
+
+fn ms_colon_end(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  if len(b) >= 1 && ms_ends(b,":") { return len(b)-1; }
+  if len(b) >= 3 && ms_ends(b,"：") { return len(b)-3; }
+  return len(b);
+}
+
+// Width of the list or line break run that JS \s*[\r\n\u2028\u2029]+\s* consumes: a whitespace run with a line break.
+fn ms_break(b: [u8], at: i64) -> bool {
+  if at < 0 || at >= len(b) { return false; }
+  let c: i64 = b[at];
+  if c == 10 || c == 13 { return true; }
+  if c != 226 || at > len(b)-3 { return false; }
+  return b[at+1] == 128 && (b[at+2] == 168 || b[at+2] == 169);
+}
+
+// singleLineMemory of logic/memory-line.ts: whitespace runs with a line break become one space, control characters go,
+// then String.prototype.trim. An empty result is returned as an empty string.
+// Only controls, C1 codes and line breaks change the text; without them the result is the trimmed text.
+fn ms_plain(b: [u8]) -> bool {
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 32 || c == 127 { return false; }
+    if c == 194 && i < len(b)-1 && b[i+1] >= 128 && b[i+1] <= 159 { return false; }
+    if c == 226 && ms_break(b,i) { return false; }
+  }
+  return true;
+}
+
+fn ms_single(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if ms_plain(b) { return ms_trim_text(b,0,len(b)); }
+  let mut out: [u8] = alloc(0,0);
+  let mut i: i64 = 0;
+  while i < len(b)
+    invariant 0 <= i && i <= len(b) && len(out) <= i
+    decreases len(b)-i
+  {
+    let w: i64 = ar_space(b,i,len(b));
+    if w == 0 {
+      arr_push(inout out,b[i]);
+      i = i+1;
+      continue;
+    }
+    let mut j: i64 = i;
+    let mut broken: bool = false;
+    while j < len(b)
+      invariant i <= j && j <= len(b)
+      decreases len(b)-j
+    {
+      let step: i64 = ar_space(b,j,len(b));
+      if step == 0 { break; }
+      if ms_break(b,j) { broken = true; }
+      j = j+step;
+    }
+    if j <= i { arr_push(inout out,b[i]); i = i+1; continue; }
+    if broken { arr_push(inout out,32); }
+    else if j-i <= len(b)-len(out) { arr_append(inout out,b,i,j-i); }
+    i = j;
+  }
+  // Remove U+0000-U+001F, U+007F and U+0080-U+009F.
+  let mut clean: [u8] = alloc(0,0);
+  let mut skip: bool = false;
+  for k in 0..len(out) {
+    if skip { skip = false; continue; }
+    let c: i64 = out[k];
+    if c < 32 || c == 127 { continue; }
+    if c == 194 && k+1 < len(out) && out[k+1] >= 128 && out[k+1] <= 159 { skip = true; continue; }
+    arr_push(inout clean,c);
+  }
+  return ms_trim_text(clean,0,len(clean));
+}
+
+// ---- Entry recognition
+
+fn ms_digit(c: i64) -> bool { return c >= 48 && c <= 57; }
+
+fn ms_lower_byte(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c+32; }
+  return c;
+}
+
+// word must be lowercase ASCII.
+fn ms_at_ci(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b)-len(w) { return false; }
+  for k in 0..len(w) { if ms_lower_byte(b[at+k]) != w[k] { return false; } }
+  return true;
+}
+
+// ^[0-9]{1,3}[.)]\s+ : the byte after the match, or 0.
+fn ms_number_head(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= i && n <= 3 {
+    if n >= 3 || !ms_digit(b[i]) { break; }
+    n = n+1;
+  }
+  if n < 1 || n >= len(b) || (b[n] != 46 && b[n] != 41) { return 0; }
+  let mut at: i64 = n+1;
+  let mut spaces: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let w: i64 = ar_space(b,at,len(b));
+    if w == 0 { break; }
+    at = at+w;
+    spaces = 1;
+  }
+  if spaces == 0 { return 0; }
+  return at;
+}
+
+// ^\[(?:unknown|[0-9][0-9./:TZ -]{3,30})\] with the i flag.
+fn ms_date_head(b: [u8]) -> bool {
+  if len(b) < 2 || b[0] != 91 { return false; }
+  if ms_at_ci(b,1,"unknown]") { return true; }
+  if !ms_digit(b[1]) { return false; }
+  let mut n: i64 = 0;
+  for i in 2..len(b) invariant 0 <= n && n <= i {
+    let c: i64 = b[i];
+    if c == 93 { return n >= 3 && n <= 30; }
+    let t: i64 = ms_lower_byte(c);
+    if !(ms_digit(c) || c == 46 || c == 47 || c == 58 || t == 116 || t == 122 || c == 32 || c == 45) { return false; }
+    n = n+1;
+    if n > 30 { return false; }
+  }
+  return false;
+}
+
+fn ms_skip_space(b: [u8], from: i64) -> i64
+  requires 0 <= from && from <= len(b)
+  ensures from <= result && result <= len(b)
+{
+  let mut at: i64 = from;
+  while at < len(b)
+    invariant from <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    let w: i64 = ar_space(b,at,len(b));
+    if w == 0 { break; }
+    at = at+w;
+  }
+  return at;
+}
+
+// ^\[unknown\]\s*[-–—:]?\s* : the byte after the match, or 0.
+fn ms_unknown_head(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  if len(b) < 9 || !ms_at_ci(b,0,"[unknown]") { return 0; }
+  let mut at: i64 = ms_skip_space(b,9);
+  if at < len(b) {
+    let c: i64 = b[at];
+    if c == 45 || c == 58 { at = at+1; }
+    else if ms_at(b,at,"–") || ms_at(b,at,"—") { if at <= len(b)-3 { at = at+3; } }
+  }
+  return ms_skip_space(b,at);
+}
+
+// The text of a list line, or an empty string for a line that is not a list entry.
+fn ms_marker(b: [u8]) -> String ! alloc {
+  let mut rest: String = string_new();
+  let mut head: i64 = 0;
+  if len(b) >= 1 && (b[0] == 45 || b[0] == 42) { head = 1; }
+  else if ms_at(b,0,"•") { head = 3; }
+  if head > 0 && head < len(b) && (b[head] == 32 || b[head] == 9) {
+    rest = ms_trim_text(b,head,len(b));
+  } else {
+    let number: i64 = ms_number_head(b);
+    if number > 0 { rest = ms_trim_text(b,number,len(b)); }
+    else if ms_date_head(b) { rest = ms_text(b,0,len(b)); }
+  }
+  if len(rest) == 0 { return string_new(); }
+  let view: ref str = rest;
+  let r: ref [u8] = str_bytes(view);
+  let unknown: i64 = ms_unknown_head(r);
+  if unknown > 0 { return ms_trim_text(r,unknown,len(r)); }
+  return move rest;
+}
+
+// A # heading: found is false for other lines, name may be empty.
+struct MsTitle { found: bool, name: String }
+fn ms_no_title() -> MsTitle ! alloc { return MsTitle { found: false, name: string_new() }; }
+
+fn ms_heading(b: [u8]) -> MsTitle ! alloc {
+  if len(b) == 0 || b[0] != 35 { return ms_no_title(); }
+  let mut level: i64 = 0;
+  for i in 0..len(b) invariant 0 <= level && level <= i {
+    if b[i] != 35 { break; }
+    level = level+1;
+  }
+  if level > 6 || level >= len(b) || (b[level] != 32 && b[level] != 9) { return ms_no_title(); }
+  let s: ArSpan = ar_trim(b,level,len(b));
+  let mut hi: i64 = s.hi;
+  while hi > s.lo
+    invariant s.lo <= hi && hi <= s.hi
+    decreases hi-s.lo
+  {
+    if b[hi-1] != 35 { break; }
+    hi = hi-1;
+  }
+  return MsTitle { found: true, name: ms_trim_text(b,s.lo,hi) };
+}
+
+// A standalone **title** or __title__ with an optional trailing colon.
+fn ms_bold_title(b: [u8]) -> MsTitle ! alloc {
+  for round in 0..2 {
+    let mark: str = if round == 0 { "**" } else { "__" };
+    if !ms_at(b,0,mark) { continue; }
+    let mut end: i64 = len(b);
+    if ms_ends(b,":") || ms_ends(b,"：") { end = ms_colon_end(b); }
+    if end < 4 || end > len(b) { continue; }
+    if ms_units(subview(b,0,end)) <= 4 || !ms_at(b,end-2,mark) { continue; }
+    let inner: String = ms_trim_text(b,2,end-2);
+    if len(inner) == 0 { continue; }
+    let view: ref str = inner;
+    if ms_has(str_bytes(view),mark) { continue; }
+    return MsTitle { found: true, name: move inner };
+  }
+  return ms_no_title();
+}
+
+// A short standalone Title: line with a colon only at the end.
+fn ms_colon_title(b: [u8]) -> MsTitle ! alloc {
+  if !(ms_ends(b,":") || ms_ends(b,"：")) { return ms_no_title(); }
+  let end: i64 = ms_colon_end(b);
+  let name: String = ms_trim_text(b,0,end);
+  if len(name) == 0 { return ms_no_title(); }
+  let view: ref str = name;
+  let n: ref [u8] = str_bytes(view);
+  if ms_units(n) > 40 || ms_has(n,":") || ms_has(n,"：") { return ms_no_title(); }
+  return MsTitle { found: true, name: move name };
+}
+
+fn ms_boundary(b: [u8]) -> bool {
+  if len(b) < 3 { return false; }
+  let mut width: i64 = 1;
+  if ms_at(b,0,"–") || ms_at(b,0,"—") { width = 3; }
+  else if !(b[0] == 45 || b[0] == 42 || b[0] == 61 || b[0] == 95) { return false; }
+  if len(b) < 3*width || len(b)%width != 0 { return false; }
+  for i in width..len(b) { if b[i] != b[i%width] { return false; } }
+  return true;
+}
+
+// ---- Noise
+
+fn ms_set_width(b: [u8], at: i64) -> i64 ensures 0 <= result && result <= 3 {
+  if at < 0 || at >= len(b) { return 0; }
+  let c: i64 = b[at];
+  if (c >= 97 && c <= 122) || ms_digit(c) { return 1; }
+  // Hangul syllables U+AC00-U+D7A3.
+  if c < 234 || c > 237 || at > len(b)-3 { return 0; }
+  let v: i64 = (c-224)*4096+(b[at+1]%64)*64+b[at+2]%64;
+  if v >= 44032 && v <= 55203 { return 3; }
+  return 0;
+}
+
+// [^a-z0-9가-힣]*redacted[^a-z0-9가-힣]*$ from from.
+fn ms_redacted_tail(b: [u8], from: i64) -> bool
+  requires 0 <= from && from <= len(b)
+{
+  let mut at: i64 = from;
+  while at < len(b)
+    invariant from <= at && at <= len(b)
+    decreases len(b)-at
+  {
+    if ms_set_width(b,at) > 0 { break; }
+    at = at+1;
+  }
+  if at > len(b)-8 || !ms_at(b,at,"redacted") { return false; }
+  for i in at+8..len(b) { if ms_set_width(b,i) > 0 { return false; } }
+  return true;
+}
+
+fn ms_redacted(lower: [u8]) -> bool {
+  if ms_redacted_tail(lower,0) { return true; }
+  for i in 0..len(lower) {
+    let mut width: i64 = 0;
+    if lower[i] == 58 { width = 1; }
+    else if ms_at(lower,i,"：") { width = 3; }
+    if lower[i] == 10 { return false; }
+    if width == 0 { continue; }
+    if ms_units(subview(lower,0,i)) > 80 || i > len(lower)-width { return false; }
+    return ms_redacted_tail(lower,i+width);
+  }
+  return false;
+}
+
+// The Korean terms match sample exports from other apps and are independent of UI wording.
+fn ms_noise(text: str) -> bool ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  if ms_ends(b,":") || ms_ends(b,"：") { return true; }
+  let low: String = text.to_lowercase();
+  let view: ref str = low;
+  let l: ref [u8] = str_bytes(view);
+  if ms_has(l,"no stored memories") || ms_has(l,"no saved memories") || ms_has(b,"저장된 기억이 없") { return true; }
+  if ms_redacted(l) { return true; }
+  if ms_units(b) <= 200 && (ms_has(l,"complete set") || ms_has(l,"complete list") || ms_has(b,"전부입니다") || ms_has(b,"모두입니다")) { return true; }
+  return false;
+}
+
+// ---- Collection
+
+const MS_TEXT_CAP: i64 = 2000;
+const MS_SECTION_CAP: i64 = 80;
+
+struct MsOut { items: Vec<MemoryItem>, seen: HashMap<String, bool>, more: bool, limit: i64 }
+
+fn ms_out(limit: i64) -> MsOut ! alloc {
+  return MsOut { items: vec_new::<MemoryItem>(), seen: map_new::<String, bool>(), more: false, limit: limit };
+}
+
+fn ms_collect(inout out: MsOut, raw: str, section: str) -> () ! alloc {
+  let mut text: String = string_new();
+  if len(raw) <= MS_TEXT_CAP { text = ms_single(raw); }
+  else { let cut: String = ms_clip(raw,MS_TEXT_CAP); text = ms_single(cut); }
+  if len(text) == 0 { return; }
+  if let Some(hit) = map_get::<String, bool>(out.seen,text) { return; }
+  if len(out.items) >= out.limit || len(out.items) >= MAX_LEN || len(out.seen) >= MAX_LEN { out.more = true; return; }
+  out.seen = map_insert::<String, bool>(move out.seen,string_from(text),true);
+  let name: String = ms_clip(section,MS_SECTION_CAP);
+  let noise: bool = ms_noise(text);
+  out.items = vec_push::<MemoryItem>(move out.items,MemoryItem { text: move text, section: move name, noise: noise });
+}
+
+// ---- Fenced input
+
+// If fenced text is at least half of the input, only the contents remain and are classified again without the wrapper.
+struct MsText { text: [u8], dropped: i64 }
+
+fn ms_fence_mark(b: [u8], at: i64) -> i64 {
+  if ms_at(b,at,"```") { return 1; }
+  if ms_at(b,at,"~~~") { return 2; }
+  return 0;
+}
+
+fn ms_unwrap(input: [u8]) -> MsText ! alloc {
+  if !ms_has(input,"```") && !ms_has(input,"~~~") { return MsText { text: owned(input), dropped: 0 }; }
+  let mut inside: [u8] = alloc(0,0);
+  let mut lines: i64 = 0;
+  let mut inside_chars: i64 = 0;
+  let mut outside_chars: i64 = 0;
+  let mut dropped: i64 = 0;
+  let mut blocks: i64 = 0;
+  let mut fence: i64 = 0;
+  let mut at: i64 = 0;
+  for step in 0..len(input)+1
+    invariant 0 <= at && at <= len(input) && 0 <= lines && lines <= 2*step
+  {
+    let line: MsLine = ms_line(input,at);
+    let end: i64 = line.end;
+    let head: i64 = ms_skip_space(input,at);
+    let mut mark: i64 = 0;
+    if head < end { mark = ms_fence_mark(input,head); }
+    let units: i64 = ms_units(subview(input,at,end));
+    if fence == 0 {
+      if mark != 0 {
+        fence = mark;
+        blocks = ar_add(blocks,1);
+        if lines > 0 { arr_push(inout inside,10); lines = lines+1; }
+      } else {
+        outside_chars = ar_add(outside_chars,ar_add(units,1));
+        if !ms_blank(input,at,end) { dropped = ar_add(dropped,1); }
+      }
+    } else if mark == fence && head <= end-3 && ms_blank(input,head+3,end) {
+      fence = 0;
+    } else {
+      if lines > 0 { arr_push(inout inside,10); }
+      if at <= end && end <= len(input) && end-at <= MAX_LEN-len(inside) { arr_append(inout inside,input,at,end-at); }
+      lines = lines+1;
+      inside_chars = ar_add(inside_chars,ar_add(units,1));
+    }
+    if line.last { break; }
+    at = line.next;
+  }
+  if blocks == 0 || inside_chars == 0 || ar_add(inside_chars,inside_chars) < ar_add(inside_chars,outside_chars) {
+    return MsText { text: owned(input), dropped: 0 };
+  }
+  return MsText { text: move inside, dropped: dropped };
+}
+
+// ---- JSON input
+
+struct MsMember { key: String, value: i64 }
+
+// A canonical array index "0".."4294967294", which JS objects list first in numeric order. -1 for other keys.
+fn ms_index_key(key: str) -> i64 {
+  let b: ref [u8] = str_bytes(key);
+  if len(b) == 0 || len(b) > 10 || (len(b) > 1 && b[0] == 48) { return -1; }
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= 9999999999 && len(b) <= 10 {
+    if !ms_digit(b[i]) { return -1; }
+    if n > 999999999 { return -1; }
+    n = n*10+b[i]-48;
+  }
+  if n > 4294967294 { return -1; }
+  return n;
+}
+
+// The members of object id as JSON.parse and Object.entries give them: the last value of a repeated key at the
+// place of its first use, with index keys first in ascending order.
+fn ms_members(doc: crate::json::JsonDocument, id: i64) -> Vec<MsMember> ! alloc {
+  let mut keys: Vec<String> = vec_new::<String>();
+  let mut values: Vec<i64> = vec_new::<i64>();
+  let mut slots: HashMap<String, i64> = map_new::<String, i64>();
+  let count: i64 = len(doc.tape)/6;
+  if id >= 0 && id < count && doc.tape[6*id] == 6 {
+    let stop: i64 = doc.tape[6*id+3];
+    let mut j: i64 = id+1;
+    for step in 0..count
+      invariant 0 <= j && len(keys) == len(values) && len(keys) <= step && count == len(doc.tape)/6
+    {
+      if j >= stop || j+1 >= count { break; }
+      let name: Option<String> = json_text(doc,j);
+      let Some(key) = name else { break; };
+      if let Some(at) = map_get::<String, i64>(slots,key) {
+        let found: i64 = at;
+        if found >= 0 && found < len(values) { let previous: i64 = replace(inout values[found],j+1); }
+      } else if len(keys) < MAX_LEN && len(slots) < MAX_LEN {
+        slots = map_insert::<String, i64>(move slots,string_from(key),len(keys));
+        values = vec_push::<i64>(move values,j+1);
+        keys = vec_push::<String>(move keys,move key);
+      }
+      let next: i64 = doc.tape[6*(j+1)+3];
+      if next <= j { break; }
+      j = next;
+    }
+  }
+  let mut numbered: Vec<i64> = vec_new::<i64>();
+  let mut plain: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keys) {
+    if ms_index_key(vec_get::<String>(keys,i)) >= 0 { if len(numbered) < MAX_LEN { numbered = vec_push::<i64>(move numbered,i); } }
+    else if len(plain) < MAX_LEN { plain = vec_push::<i64>(move plain,i); }
+  }
+  vec_sort_by::<i64>(inout numbered,|a: i64, b: i64| -> i64 {
+    if a < 0 || a >= len(keys) || b < 0 || b >= len(keys) { return 0; }
+    let x: i64 = ms_index_key(vec_get::<String>(keys,a));
+    let y: i64 = ms_index_key(vec_get::<String>(keys,b));
+    if x < y { return -1; }
+    if x > y { return 1; }
+    return 0;
+  });
+  let mut out: Vec<MsMember> = vec_new::<MsMember>();
+  for pass in 0..2 {
+    let n: i64 = if pass == 0 { len(numbered) } else { len(plain) };
+    for k in 0..n {
+      let mut i: i64 = -1;
+      if pass == 0 && k < len(numbered) { i = vec_get::<i64>(numbered,k); }
+      else if pass == 1 && k < len(plain) { i = vec_get::<i64>(plain,k); }
+      if i < 0 || i >= len(keys) || i >= len(values) || len(out) >= MAX_LEN { continue; }
+      let key: String = string_from(vec_get::<String>(keys,i));
+      let value: i64 = vec_get::<i64>(values,i);
+      out = vec_push::<MsMember>(move out,MsMember { key: move key, value: value });
+    }
+  }
+  return move out;
+}
+
+// The collected (text, section) pairs before splitting.
+struct MsEntries { texts: Vec<String>, sections: Vec<String> }
+
+fn ms_push(inout out: MsEntries, take text: String, section: str) -> () ! alloc {
+  if len(out.texts) >= MAX_LEN || len(out.sections) >= MAX_LEN { return; }
+  out.texts = vec_push::<String>(move out.texts,move text);
+  out.sections = vec_push::<String>(move out.sections,string_from(section));
+}
+
+fn ms_value_text(doc: crate::json::JsonDocument, id: i64) -> Option<String> ! alloc {
+  if id < 0 || id >= len(doc.tape)/6 || doc.tape[6*id] != 4 { return None; }
+  return json_text(doc,id);
+}
+
+const MS_FIELDS: i64 = 5;
+fn ms_field(k: i64) -> str {
+  if k == 0 { return "memory"; }
+  if k == 1 { return "content"; }
+  if k == 2 { return "text"; }
+  if k == 3 { return "fact"; }
+  return "value";
+}
+
+fn ms_take(inout out: MsEntries, doc: crate::json::JsonDocument, id: i64, section: str, limit: i64) -> () ! alloc {
+  if len(out.texts) > limit { return; }
+  if id < 0 || id >= len(doc.tape)/6 { return; }
+  if let Some(text) = ms_value_text(doc,id) { ms_push(inout out,move text,section); return; }
+  if doc.tape[6*id] != 6 { return; }
+  let members: Vec<MsMember> = ms_members(doc,id);
+  for f in 0..MS_FIELDS {
+    let field: str = ms_field(f);
+    for i in 0..len(members) {
+      if !string_eq(vec_get::<MsMember>(members,i).key,field) { continue; }
+      let value: i64 = vec_get::<MsMember>(members,i).value;
+      if let Some(found) = ms_value_text(doc,value) { ms_push(inout out,move found,section); return; }
+    }
+  }
+  // Without known fields, keep string fields as key: value to avoid silent loss. Deeper nesting is skipped.
+  for i in 0..len(members) {
+    let value: i64 = vec_get::<MsMember>(members,i).value;
+    let Some(found) = ms_value_text(doc,value) else { continue; };
+    let view: ref str = found;
+    if ms_blank(str_bytes(view),0,len(str_bytes(view))) { continue; }
+    if len(vec_get::<MsMember>(members,i).key) >= MAX_LEN-2 { continue; }
+    let mut line: String = string_from(vec_get::<MsMember>(members,i).key);
+    line = string_push_str(move line,": ");
+    if len(found) >= MAX_LEN-len(line) { continue; }
+    line = string_push_str(move line,found);
+    ms_push(inout out,move line,section);
+  }
+}
+
+// JSON arrays of strings or objects, and objects keyed by section. Returns false for other input.
+fn ms_json(input: [u8], limit: i64, inout out: MsOut) -> bool ! alloc {
+  let head: i64 = ms_skip_space(input,0);
+  if head >= len(input) || (input[head] != 91 && input[head] != 123) { return false; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
+  let mut entries: MsEntries = MsEntries { texts: vec_new::<String>(), sections: vec_new::<String>() };
+  match parsed {
+    crate::json::JsonParse::Parsed(document) => {
+      let cap: i64 = if limit >= 0 && limit <= 1000000 { limit*4 } else { 0 };
+      if len(document.tape) < 6 { return false; }
+      let count: i64 = len(document.tape)/6;
+      if document.tape[0] == 5 {
+        let stop: i64 = document.tape[3];
+        let mut j: i64 = 1;
+        for step in 0..count
+          invariant 0 <= j && count == len(document.tape)/6
+        {
+          if j >= stop || j >= count { break; }
+          ms_take(inout entries,document,j,"",cap);
+          let next: i64 = document.tape[6*j+3];
+          if next <= j { break; }
+          j = next;
+        }
+      } else if document.tape[0] == 6 {
+        let members: Vec<MsMember> = ms_members(document,0);
+        for i in 0..len(members) {
+          let trimmed: String = ms_trim(vec_get::<MsMember>(members,i).key);
+          let section: String = ms_clip(trimmed,MS_SECTION_CAP);
+          let value: i64 = vec_get::<MsMember>(members,i).value;
+          if value < 0 || value >= count { continue; }
+          if document.tape[6*value] == 5 {
+            let stop: i64 = document.tape[6*value+3];
+            let mut j: i64 = value+1;
+            for step in 0..count
+              invariant 0 <= j && count == len(document.tape)/6
+            {
+              if j >= stop || j >= count { break; }
+              ms_take(inout entries,document,j,section,cap);
+              let next: i64 = document.tape[6*j+3];
+              if next <= j { break; }
+              j = next;
+            }
+          } else {
+            ms_take(inout entries,document,value,section,cap);
+          }
+        }
+      }
+    }
+    crate::json::JsonParse::Failed(error) => { return false; }
+  }
+  if len(entries.texts) == 0 { return false; }
+  for i in 0..len(entries.texts) {
+    if i >= len(entries.sections) { break; }
+    ms_collect(inout out,vec_get::<String>(entries.texts,i),vec_get::<String>(entries.sections,i));
+  }
+  return true;
+}
+
+// ---- Splitting
+
+struct MsOpen { open: bool, text: [u8], section: String, size: i64 }
+
+fn ms_flush(inout out: MsOut, inout entry: MsOpen) -> () ! alloc {
+  if entry.open {
+    let joined: String = lossy(entry.text);
+    ms_collect(inout out,joined,entry.section);
+  }
+  entry.open = false;
+  entry.size = 0;
+}
+
+fn ms_extend(inout entry: MsOpen, p: [u8]) -> () ! alloc {
+  if len(entry.text) > 0 { arr_push(inout entry.text,32); }
+  if len(p) <= MAX_LEN-len(entry.text) { arr_append(inout entry.text,p,0,len(p)); }
+  entry.size = ar_add(entry.size,ar_add(ms_units(p),1));
+}
+
+fn ms_add(inout entry: MsOpen, part: [u8]) -> () ! alloc {
+  if entry.size >= MS_TEXT_CAP || !entry.open { return; }
+  if len(part) <= MS_TEXT_CAP { ms_extend(inout entry,part); return; }
+  let cut: i64 = ms_cut(part,0,len(part),MS_TEXT_CAP);
+  ms_extend(inout entry,subview(part,0,cut));
+}
+
+fn ms_split(input: str, limit: i64) -> MemorySplit ! alloc {
+  let b: ref [u8] = str_bytes(input);
+  let unwrapped: MsText = ms_unwrap(b);
+  let mut out: MsOut = ms_out(limit);
+  if ms_json(unwrapped.text,limit,inout out) {
+    let items: Vec<MemoryItem> = replace(inout out.items,vec_new::<MemoryItem>());
+    return MemorySplit { items: move items, dropped: unwrapped.dropped, more: out.more };
+  }
+  let mut section: String = string_new();
+  let blank: [u8] = alloc(0,0);
+  let mut entry: MsOpen = MsOpen { open: false, text: move blank, section: string_new(), size: 0 };
+  let mut at: i64 = 0;
+  for step in 0..len(unwrapped.text)+1
+    invariant 0 <= at && at <= len(unwrapped.text)
+  {
+    let line: MsLine = ms_line(unwrapped.text,at);
+    let end: i64 = line.end;
+    let span: ArSpan = ar_trim(unwrapped.text,at,end);
+    let t: ref [u8] = subview(unwrapped.text,span.lo,span.hi);
+    if len(t) == 0 || ms_boundary(t) {
+      ms_flush(inout out,inout entry);
+    } else {
+      let marker: String = ms_marker(t);
+      let mark: ref str = marker;
+      let mut title: MsTitle = ms_heading(t);
+      if !title.found && len(marker) == 0 {
+        title = ms_bold_title(t);
+        if !title.found { title = ms_colon_title(t); }
+      }
+      if title.found {
+        ms_flush(inout out,inout entry);
+        section = ms_clip(title.name,MS_SECTION_CAP);
+      } else {
+        let indent: i64 = ms_units(subview(unwrapped.text,at,span.lo));
+        if len(marker) > 0 && (indent < 2 || !entry.open) {
+          ms_flush(inout out,inout entry);
+          entry.open = true;
+          let fresh: [u8] = alloc(0,0);
+          entry.text = move fresh;
+          entry.section = string_from(section);
+          ms_add(inout entry,str_bytes(mark));
+        } else if entry.open {
+          if len(marker) > 0 { ms_add(inout entry,str_bytes(mark)); } else { ms_add(inout entry,t); }
+        } else {
+          entry.open = true;
+          let fresh: [u8] = alloc(0,0);
+          entry.text = move fresh;
+          entry.section = string_from(section);
+          ms_add(inout entry,t);
+        }
+      }
+    }
+    if line.last { break; }
+    at = line.next;
+  }
+  ms_flush(inout out,inout entry);
+  let items: Vec<MemoryItem> = replace(inout out.items,vec_new::<MemoryItem>());
+  return MemorySplit { items: move items, dropped: unwrapped.dropped, more: out.more };
+}
+
+// Pasted text is split on the JS thread like the TS original. limit is the entry limit of MIGRATE_RUN_LIMITS.
+pub fn memory_split(input: str, limit: i64) -> MemorySplit ! alloc {
+  return ms_split(input,limit);
+}
