@@ -4,6 +4,7 @@
 // Scale the 30-second interval to max(5, ceil(S/10)) seconds. Always disable this override in packaged builds (LAIR_NEXT_PACKAGED=1).
 // No timer without monitored commands. Read the process table only for commands older than two minutes. Avoid synchronous I/O.
 // Terminate only a unique topmost match containing every title word among descendants of live engine roots launched by the turn's sessionId.
+// Without such a match on macOS/Linux, use a unique topmost process whose whole command line is the last command of the title, because shells become it.
 // Restart sampling when process membership changes from the previous sample. Recheck start identity immediately before forced termination.
 import type { EngineEvent } from './engine-contract';
 import { processes } from './process-native';
@@ -199,13 +200,14 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
         return;
       }
       if (forgotten.has(turnId)) return;
-      const { id, title, titleI18n, status, action } = event.activity;
+      const { id, title, titleCut, titleI18n, status, action } = event.activity;
       if (record) record.lastEventAt = now;
       // Skip file reading, search and listing tools.
       if (action) { if (record) unwatch(record, id); return; }
       if (status !== 'running') { if (record) unwatch(record, id); return; }
       // Leave titles empty for app placeholders and only monitor. Update the title when a real command arrives with the same ID.
-      const shownTitle = titleI18n ? '' : title;
+      // A cut title does not end where its command ends.
+      const shownTitle = titleI18n ? '' : titleCut && !title.endsWith('…') ? `${title} …` : title;
       if (!record) { record = { sessionId, lastEventAt: now, commands: new Map() }; turns.set(turnId, record); }
       const watched = record.commands.get(id);
       if (watched) {

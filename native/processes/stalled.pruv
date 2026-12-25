@@ -175,6 +175,37 @@ fn st_matches(cmd: str, words: Vec<StWord>) -> bool {
   return len(words) > 0;
 }
 
+// The process table joins arguments without the quotes and backslashes of the shell.
+fn st_back(s: str, end: i64) -> i64
+  requires 0 <= end
+  ensures 0 <= result && result <= end
+{
+  let mut e: i64 = end;
+  while e > 0 && (st_quote(es_octet(s,e-1)) || es_octet(s,e-1) == 92 || es_octet(s,e-1) == 32 || es_octet(s,e-1) == 9)
+    invariant 0 <= e && e <= end
+    decreases e
+  { e = e-1; }
+  return e;
+}
+
+// Whether a command line is the whole last command of a title. A shell becomes its last command, so nothing before it stays in the table.
+fn st_tail(title: str, cmd: str) -> bool {
+  let mut a: i64 = st_back(title,len(title));
+  let mut b: i64 = st_back(cmd,len(cmd));
+  let mut n: i64 = 0;
+  while b > 0
+    invariant 0 <= a && 0 <= b && 0 <= n && n <= 3
+    decreases b
+  {
+    if a <= 0 || es_octet(title,a-1) != es_octet(cmd,b-1) { return false; }
+    if n < 3 { n = n+1; }
+    a = st_back(title,a-1);
+    b = st_back(cmd,b-1);
+  }
+  let before: i64 = es_octet(title,a-1);
+  return n == 3 && (a <= 0 || before == 59 || before == 38 || before == 124 || before == 10);
+}
+
 fn st_table(text: str, win: bool) -> StTable ! alloc {
   let rows: Vec<StRow> = st_rows(text,win);
   let mut heads: HashMap<i64,i64> = map_new::<i64,i64>();
@@ -244,27 +275,28 @@ fn st_candidates(table: StTable, roots: Vec<StRoot>, session: str) -> Vec<i64> !
   return move list;
 }
 
-fn st_top(text: str, table: StTable, list: Vec<i64>, title: str) -> i64 ! alloc {
+// The only topmost match, -1 without a match and -3 with several.
+fn st_top(text: str, table: StTable, list: Vec<i64>, title: str, tail: bool) -> i64 ! alloc {
   let words: Vec<StWord> = st_words(title);
-  if len(words) == 0 { return -1; }
   let mut ids: HashMap<i64,i64> = map_new::<i64,i64>();
   let mut matched: Vec<i64> = vec_new::<i64>();
   for j in 0..len(list) {
     let i: i64 = vec_get::<i64>(list,j);
     if i < 0 || i >= len(table.rows) { continue; }
     let row: ref StRow = vec_get::<StRow>(table.rows,i);
-    if !st_matches(es_span(text,row.lo,row.hi),words) { continue; }
-    if len(ids) >= ES_MAX || len(matched) >= ES_MAX { return -1; }
+    let cmd: ref str = es_span(text,row.lo,row.hi);
+    if !(if tail { st_tail(title,cmd) } else { st_matches(cmd,words) }) { continue; }
+    if len(ids) >= ES_MAX || len(matched) >= ES_MAX { return -3; }
     ids = map_insert::<i64,i64>(move ids,row.pid,1);
     matched = vec_push::<i64>(move matched,i);
   }
-  let mut top: i64 = -1;
+  let mut top: i64 = if len(matched) == 0 { -1 } else { -3 };
   for j in 0..len(matched) {
     let i: i64 = vec_get::<i64>(matched,j);
     if i < 0 || i >= len(table.rows) { continue; }
     let row: ref StRow = vec_get::<StRow>(table.rows,i);
     if map_contains::<i64,i64>(ids,row.parent) { continue; }
-    if top >= 0 { return -1; }
+    if top >= 0 { return -3; }
     top = i;
   }
   return top;
@@ -300,7 +332,8 @@ fn st_scan(text: str, win: bool, roots: Vec<StRoot>, due: Vec<StDue>) -> Vec<StG
       if j < 0 || j >= len(due) || j >= len(found) { continue; }
       let item: ref StDue = vec_get::<StDue>(due,j);
       if !string_eq(first.session,item.session) { continue; }
-      let i: i64 = st_top(text,table,list,item.title);
+      let mut i: i64 = st_top(text,table,list,item.title,false);
+      if i == -1 && !win { i = st_top(text,table,list,item.title,true); }
       found[j] = i;
       if i < 0 || i >= len(table.rows) { continue; }
       let pid: i64 = vec_get::<StRow>(table.rows,i).pid;

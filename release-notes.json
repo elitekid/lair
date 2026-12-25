@@ -50,6 +50,11 @@
         "kind": "fixed",
         "ko": "Codex 대화를 중지하면 돌던 명령이 '실행 중'으로 남고 출력 첫 줄이 빠지던 문제를 고쳤습니다.",
         "en": "Fixed commands that stayed marked as running, without the first line of their output, after you stopped a Codex conversation."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Codex가 여러 명령을 이어서 실행하다 마지막 명령에서 멈추면 앱이 자동으로 끊지 못하던 문제를 고쳤습니다(macOS·Linux).",
+        "en": "Fixed Lair not ending a stalled Codex command automatically when it was the last of several commands run together (macOS and Linux)."
       }
     ]
   },
