@@ -1,0 +1,315 @@
+// Package reads, publication and staging. Keep preamble lengths in bytes even
+// if Node's UTF-8 replacement policy changes the length of the decoded text.
+const TF_MISSING: i64 = -1;
+const TF_MISMATCH: i64 = -2;
+const TF_FILE: i64 = -3;
+const TF_SIZE: i64 = -4;
+const TF_HEADER: i64 = -5;
+const TF_LARGE: i64 = -6;
+const TF_DIRECTORY: i64 = -7;
+const TF_CHUNK: i64 = 1048576;
+
+fn tf_read(inout file: ReadFile, start: i64, inout buf: [u8], n: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  if start < 0 || start > 9007199254740991 || n < 0 || n > len(buf) { return TF_MISSING; }
+  if n == 0 { return 0; }
+  let mut err: i64 = 0;
+  let mut done: i64 = pread_into(inout file,start,inout buf,n,inout err);
+  if err != 0 { return c_fail(inout why,"read","",err); }
+  if done == 0 { return TF_MISSING; }
+  if done == n { return 0; }
+  let mut tmp: [u8] = alloc(minimum(n-done,TF_CHUNK),0);
+  while done < n invariant 0 <= done && done <= n && n <= len(buf) decreases n-done {
+    let want: i64 = minimum(n-done,len(tmp));
+    let got: i64 = pread_into(inout file,start+done,inout tmp,want,inout err);
+    if err != 0 { return c_fail(inout why,"read","",err); }
+    if got == 0 { return TF_MISSING; }
+    copy_range(inout buf,done,tmp,0,got);
+    done = done+got;
+  }
+  return 0;
+}
+
+// The two theme readers used O_NONBLOCK. A stable FIFO must not wait for
+// a writer. Still perform the no-follow open and handle check for files.
+fn tf_fifo(path: str) -> bool ! fs {
+  if is_windows() { return false; }
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return false; };
+  if info.kind != 4 || (info.mode & 61440) != 4096 { return false; }
+  return path_access(path,4,inout err);
+}
+
+pub struct TfLegacy { code: i64, why: FileFault, legacy: bool }
+fn tf_digits_end(b: [u8], start: i64) -> i64 requires 0 <= start && start <= len(b)
+  ensures start <= result && result <= len(b) {
+  let mut i: i64 = start;
+  while i < len(b) && sh_digit(b[i]) invariant start <= i && i <= len(b) decreases len(b)-i { i = i+1; }
+  return i;
+}
+fn tf_legacy_prefix(raw: [u8]) -> bool {
+  let head: str = "{\"format\":\"lair-transfer\",\"version\":";
+  if !r_tag(raw,0,"LAIRPKG1") || !r_tag(raw,12,head) || len(raw) < 12+len(head) { return false; }
+  let i: i64 = tf_digits_end(raw,12+len(head));
+  return i > 12+len(head) && r_tag(raw,i,",\"kind\":\"themes\"");
+}
+pub fn tf_legacy_theme(path: str) -> TfLegacy ! fs, alloc {
+  let mut out: TfLegacy = TfLegacy { code: 0, why: c_fault(), legacy: false };
+  if tf_fifo(path) { return move out; }
+  let mut err: i64 = 0;
+  let Some(opened) = open_read(path,inout err) else {
+    if err != 1 { let bad: i64 = c_fail(inout out.why,"open",path,err); out.code = bad; }
+    return move out;
+  };
+  let mut file: ReadFile = move opened;
+  let Some(info) = stat(file,inout err) else {
+    let bad: i64 = c_fail(inout out.why,"fstat","",err); out.code = bad;
+    return move out;
+  };
+  if info.kind != 1 { return move out; }
+  let Some(prefix) = pread(inout file,0,128,inout err) else {
+    let bad: i64 = c_fail(inout out.why,"read","",err); out.code = bad;
+    return move out;
+  };
+  out.legacy = tf_legacy_prefix(prefix);
+  return move out;
+}
+
+pub struct TfPart { offset: i64, bytes: i64, sha256: String }
+pub struct TfStage { code: i64, why: FileFault, outcomes: Vec<i64> }
+
+struct TfInput { file: Option<ReadFile> }
+struct TfOutput { file: Option<WriteFile> }
+
+fn tf_finish(take dest: TfOutput, inout err: i64) -> () ! fs {
+  let slot: Option<WriteFile> = move dest.file;
+  match slot {
+    Some(output) => { close_write(move output,inout err); }
+    None => {}
+  }
+}
+
+// Hash exactly the declared range. A file growing after collection contributes
+// no extra bytes. A short final chunk fails before any part of it is written.
+fn tf_stream(inout file: ReadFile, start: i64, bytes: i64, inout dest: TfOutput,
+             inout digest: String, inout why: FileFault) -> i64 ! fs, alloc {
+  if start < 0 || start > 9007199254740991 || bytes < 0 || bytes > 9007199254740991 { return TF_MISSING; }
+  let room: i64 = minimum(bytes,TF_CHUNK);
+  let mut buf: [u8] = alloc(room,0);
+  let mut hash: WDigest = w_begin();
+  let mut done: i64 = 0;
+  let mut code: i64 = 0;
+  while done < bytes invariant 0 <= done && done <= bytes && len(buf) == room decreases bytes-done {
+    let n: i64 = minimum(room,bytes-done);
+    if n <= 0 { code = TF_MISSING; break; }
+    code = tf_read(inout file,start+done,inout buf,n,inout why);
+    if code != 0 { break; }
+    let part: ref [u8] = subview(buf,0,n);
+    w_update(inout hash,part);
+    let mut failed: i64 = 0;
+    if let Some(output) = inout dest.file {
+      write_all(inout output,part,inout failed);
+    }
+    if failed != 0 { code = c_fail(inout why,"write","",failed); break; }
+    done = done+n;
+  }
+  digest = w_hex(move hash);
+  return code;
+}
+
+fn tf_extract_part(inout file: TfInput, base: i64, blob: TfPart, path: str, stage: bool, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(path,384,inout err) else { return c_fail(inout why,"open",path,err); };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let mut sha: String = string_new();
+  let mut code: i64 = TF_MISSING;
+  if base >= 0 && base <= 9007199254740991 && blob.offset >= 0 && blob.offset <= 9007199254740991 {
+    if let Some(input) = inout file.file {
+      code = tf_stream(inout input,base+blob.offset,blob.bytes,inout dest,inout sha,inout why);
+    }
+  }
+  if stage && code != 0 { code = TF_MISSING; }
+  tf_finish(move dest,inout err);
+  if err != 0 { return c_fail(inout why,"close","",err); }
+  if code == 0 && !string_eq(sha,blob.sha256) { return TF_MISMATCH; }
+  return code;
+}
+
+// Stage by path. Each blob is verified against the hash in the manifest that was already read.
+pub fn tf_stage_package(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> TfStage ! fs, alloc {
+  let mut out: TfStage = TfStage { code: 0, why: c_fault(), outcomes: vec_new::<i64>() };
+  if len(blobs) == 0 { return move out; }
+  let mut err: i64 = 0;
+  let mut file: TfInput = TfInput { file: open_read(path,inout err) };
+  for i in 0..len(blobs) {
+    let name: String = string_push_int(string_new(),i);
+    let dest: String = join(is_windows(),dir,name);
+    let code: i64 = tf_extract_part(inout file,base,vec_get::<TfPart>(blobs,i),dest,true,inout out.why);
+    if code > 0 { out.code = code; break; }
+    if len(out.outcomes) >= MAX_LEN { break; }
+    out.outcomes = vec_push::<i64>(move out.outcomes,code);
+  }
+  return move out;
+}
+
+pub struct TfHashed { offset: i64, bytes: i64, sha256: String }
+pub struct TfHashes { code: i64, why: FileFault, total: i64, blobs: Vec<TfHashed> }
+
+fn tf_source(path: str, inout code: i64, inout why: FileFault) -> Option<CopyOpen> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(file) = open_read(path,inout err) else { code = c_fail(inout why,"open",path,err); return None; };
+  let Some(info) = stat(file,inout err) else { code = c_fail(inout why,"fstat","",err); return None; };
+  if info.kind != 1 { code = TF_FILE; return None; }
+  return Some(CopyOpen { file: move file, info: info });
+}
+
+fn tf_source_stream(path: str, bytes: i64, inout dest: TfOutput, inout sha: String, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut code: i64 = 0;
+  let Some(opened) = tf_source(path,inout code,inout why) else { return code; };
+  let mut file: CopyOpen = move opened;
+  return tf_stream(inout file.file,0,bytes,inout dest,inout sha,inout why);
+}
+
+// Finish the size pass before reading content, as in the store collector.
+pub fn tf_hash_sources(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
+  let mut out: TfHashes = TfHashes { code: 0, why: c_fault(), total: 0, blobs: vec_new::<TfHashed>() };
+  let mut sizes: [i64] = alloc(0,0);
+  let mut total: i64 = 0;
+  for i in 0..len(files) invariant 0 <= total && total <= 9007199254740991 {
+    let path: ref str = vec_get::<String>(files,i);
+    let Some(opened) = tf_source(path,inout out.code,inout out.why) else { return move out; };
+    let n: i64 = opened.info.size;
+    if n < 0 || n > 9007199254740991-total || total+n > limit { out.code = TF_LARGE; return move out; }
+    arr_push(inout sizes,n);
+    total = total+n;
+  }
+  let mut dest: TfOutput = TfOutput { file: None::<WriteFile> };
+  let mut offset: i64 = 0;
+  for i in 0..len(files) invariant 0 <= offset && offset <= 9007199254740991 {
+    if i >= len(sizes) || len(out.blobs) >= MAX_LEN { out.code = TF_LARGE; return move out; }
+    let n: i64 = sizes[i];
+    if n < 0 || n > 9007199254740991-offset { out.code = TF_LARGE; return move out; }
+    let path: ref str = vec_get::<String>(files,i);
+    let mut sha: String = string_new();
+    let code: i64 = tf_source_stream(path,n,inout dest,inout sha,inout out.why);
+    if code != 0 { out.code = code; return move out; }
+    out.blobs = vec_push::<TfHashed>(move out.blobs,TfHashed { offset: offset, bytes: n, sha256: move sha });
+    offset = offset+n;
+  }
+  out.total = total;
+  return move out;
+}
+
+fn tf_write_body(inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: Vec<TfPart>, inout why: FileFault) -> i64 ! fs, alloc {
+  let n: i64 = len(header);
+  if n > 4294967295 || len(files) != len(blobs) { return TF_HEADER; }
+  let mut prefix: [u8] = alloc(12,0);
+  copy_range(inout prefix,0,str_bytes("LAIRPKG1"),0,8);
+  store_be(inout prefix,8,n,4);
+  let mut err: i64 = 0;
+  if let Some(output) = inout dest.file {
+    write_all(inout output,prefix,inout err);
+    if err != 0 { return c_fail(inout why,"write","",err); }
+    write_all(inout output,header,inout err);
+    if err != 0 { return c_fail(inout why,"write","",err); }
+  } else { return TF_MISSING; }
+  for i in 0..len(files) {
+    let path: ref str = vec_get::<String>(files,i);
+    let blob: ref TfPart = vec_get::<TfPart>(blobs,i);
+    let mut sha: String = string_new();
+    let code: i64 = tf_source_stream(path,blob.bytes,inout dest,inout sha,inout why);
+    if code != 0 { return code; }
+    if !string_eq(sha,blob.sha256) { return TF_MISMATCH; }
+  }
+  return 0;
+}
+pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
+  let mut why: FileFault = c_fault();
+  let temp: String = add_text(string_from(path),".part");
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(temp,384,inout err) else {
+    let bad: i64 = c_fail(inout why,"open",temp,err);
+    return TfExtraction { code: bad, why: move why };
+  };
+  let mut dest: TfOutput = TfOutput { file: Some::<WriteFile>(move made) };
+  let mut code: i64 = tf_write_body(inout dest,header,files,blobs,inout why);
+  tf_finish(move dest,inout err);
+  if err != 0 { code = c_fail(inout why,"close","",err); }
+  if code == 0 {
+    w_rename(temp,path,inout err);
+    if err != 0 { code = c_fail(inout why,"rename",temp,err); }
+  }
+  if code != 0 {
+    w_unlink(temp,inout err);
+    if err != 0 && err != 1 { code = c_fail(inout why,"unlink",temp,err); }
+  }
+  return TfExtraction { code: code, why: move why };
+}
+
+trusted rust fn tf_readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::filesystem::readdir";
+
+fn tf_sweep_dir(path: str, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(path,true,448,inout err);
+  if err != 0 { return c_fail(inout why,"mkdir",path,err); }
+  let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  if info.kind != 2 { return TF_DIRECTORY; }
+  return 0;
+}
+fn tf_expired(info: Info, keep: i64) -> bool ! fs {
+  let now: i64 = project_now_ns();
+  return f64(now/1000000)-info.mtime_ms > f64(keep);
+}
+fn tf_sweep_stage(path: str, keep: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
+  if err != 0 { return c_fail(inout why,"scandir",path,err); }
+  vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
+  for i in 0..len(items) {
+    let name: ref str = vec_get::<DirItem>(items,i).name;
+    let child: String = join(is_windows(),path,name);
+    let Some(info) = lstat(child,inout err) else { break; };
+    if tf_expired(info,keep) {
+      w_remove(child,true,inout err);
+      if err != 0 { break; }
+    }
+  }
+  return 0;
+}
+fn tf_sweep_side(transfer: str, side: str, keep: i64, inout why: FileFault) -> i64 ! fs, alloc {
+  let path: String = join(is_windows(),transfer,side);
+  let mut err: i64 = 0;
+  let themes: bool = side == "theme-staging";
+  if themes {
+    let present: bool = path_access(path,0,inout err);
+    if !present { return 0; }
+  }
+  let parent: i64 = tf_sweep_dir(transfer,inout why);
+  if parent != 0 { return parent; }
+  let child: i64 = tf_sweep_dir(path,inout why);
+  if child != 0 { return child; }
+  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
+  if err != 0 { return c_fail(inout why,"scandir",path,err); }
+  vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
+  for i in 0..len(items) {
+    let name: ref str = vec_get::<DirItem>(items,i).name;
+    let file: String = join(is_windows(),path,name);
+    let Some(info) = lstat(file,inout err) else { continue; };
+    // Ignore errors for individual packages. Retry them at the next startup.
+    if themes {
+      if tf_expired(info,keep) { w_remove(file,true,inout err); }
+    } else if info.kind == 1 {
+      if tf_expired(info,keep) { w_unlink(file,inout err); }
+    } else if info.kind == 2 && side == "in" && name == "stage" {
+      let ignored: i64 = tf_sweep_stage(file,keep,inout why);
+    }
+  }
+  return 0;
+}
+pub fn tf_sweep_packages(root: str, keep: i64) -> TfExtraction ! fs, alloc {
+  let transfer: String = join(is_windows(),root,"transfer");
+  let mut why: FileFault = c_fault();
+  let mut code: i64 = tf_sweep_side(transfer,"theme-staging",keep,inout why);
+  if code == 0 { code = tf_sweep_side(transfer,"in",keep,inout why); }
+  if code == 0 { code = tf_sweep_side(transfer,"out",keep,inout why); }
+  return TfExtraction { code: code, why: move why };
+}

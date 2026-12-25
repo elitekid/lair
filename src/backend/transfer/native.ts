@@ -1,8 +1,10 @@
 import type { TransferBlob, TransferChoice, TransferFolderExcluded, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolderEntry } from '../../shared/requests/transfer-package';
 import { checkpoints, platformCode, writeIoError } from '../checkpoint-native';
-import type { FolderPlanItem, FolderScanOptions } from './folder';
 import { copyTitle } from './i18n';
+
+export interface FolderScanOptions { git: boolean; include?: string[]; limitBytes: number; platform?: NodeJS.Platform; signal?: AbortSignal }
+export interface FolderPlanItem { index: number; entry: TransferFolderEntry; dest: string; copyName: string; preview: TransferPreviewItem }
 
 const UNNAMED_FOLDER = 'folder';
 
@@ -32,23 +34,23 @@ interface Item {
 }
 interface FolderNative {
   PruvCancel: new () => Stop;
-  tfLinkInside(dir: string, target: string, windows: boolean): boolean;
-  tfEntryPathValid(path: string): boolean;
-  tfValidateFolder(entries: Entry[], blobs: TransferBlob[]): boolean;
   tfSafeComputerName(name: string, limit: number, unnamed: string): string;
   tfCopyFileName(name: string, computer: string, template: string, limit: number, unnamed: string): string;
   tfCopyDestinationBad(root: string, dest: string, platform: number, limit: number): boolean;
   tfScanFolder(flag: Stop, request: ScanRequest): Promise<Scan>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
-  tfPlanFolder(flag: Stop, request: PlanRequest, entries: Entry[], blobs: TransferBlob[]): Promise<Status & { items: Item[]; dirs: string[] }>;
+  tfPlanFolder(flag: Stop, request: PlanRequest, rows: string): Promise<Status & { items: Item[]; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
 }
 
 export const folderNative = (): FolderNative => checkpoints() as unknown as FolderNative;
 export const copyTemplate = (language: string) => copyTitle('\0', '\x01', language);
-export const nativeEntries = (entries: TransferFolderEntry[]): Entry[] => entries.map(({ path, type, bytes, mtime, blob, linkTarget }) => ({
-  path, kind: type, bytes, mtime, blob: blob ?? '', target: linkTarget ?? '',
-}));
+/** Six NUL-terminated fields per entry. Validated paths, targets and hashes never contain NUL. */
+const planRows = (entries: TransferFolderEntry[], blobs: TransferBlob[]): string => {
+  const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
+  return entries.map(({ path, type, bytes, mtime, blob, linkTarget }) =>
+    `${path}\0${type}\0${bytes}\0${mtime}\0${(blob && sha.get(blob)) || ''}\0${linkTarget ?? ''}\0`).join('');
+};
 
 function checkIo({ code, why }: Status): void {
   if (code) throw writeIoError(code, why.call, why.at);
@@ -83,7 +85,7 @@ export async function resolveNative(root: string, path: string | undefined, name
 
 export async function planNative(request: PlanRequest, entries: TransferFolderEntry[], blobs: TransferBlob[]) {
   const api = folderNative();
-  const result = await api.tfPlanFolder(new api.PruvCancel(), request, nativeEntries(entries), blobs);
+  const result = await api.tfPlanFolder(new api.PruvCancel(), request, planRows(entries, blobs));
   if (result.code === -1) throw new Error('transfer-invalid-folder');
   checkIo(result);
   const items = result.items.map(({ index, dest, copyName, copyTitle, state, choices, blocked, existing, stamp }): FolderPlanItem => {
@@ -104,4 +106,32 @@ export async function extractNative(source: string, start: number, bytes: number
   if (result.code === -1) throw new Error('missing-file');
   if (result.code === -2) throw new Error('hash-mismatch');
   checkIo(result);
+}
+
+type PackagePart = Omit<TransferBlob, 'name'>;
+interface PackageNative {
+  tfStagePackage(path: string, base: number, blobs: TransferBlob[], dir: string): Promise<Status & { outcomes: number[] }>;
+  tfLegacyTheme(path: string): Promise<Status & { legacy: boolean }>;
+  tfHashSources(files: string[], limit: number): Promise<Status & { total: number; blobs: PackagePart[] }>;
+  tfWritePackage(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status>;
+  tfSweepPackages(root: string, keep: number): Status;
+}
+export const packageNative = (): PackageNative => checkpoints() as unknown as PackageNative;
+
+const PACKAGE_ERRORS = ['', 'missing-file', 'hash-mismatch', 'transfer-invalid-file', 'transfer-invalid-size',
+  'transfer-invalid-header', 'transfer-too-large', 'transfer-invalid-directory'];
+/** Negative codes are package rules. Positive codes are file errors worded like Node's. */
+export function checkPackage({ code, why }: Status, destination?: string): void {
+  if (!code) return;
+  if (code < 0) throw new Error(PACKAGE_ERRORS[-code]);
+  const error = writeIoError(code, why.call, why.at);
+  if (!why.at) {
+    error.message = error.message.replace(/ ''$/, '');
+    delete error.path;
+  }
+  if (why.call === 'rename' && destination) {
+    error.message += ` -> '${destination}'`;
+    Object.assign(error, { dest: destination });
+  }
+  throw error;
 }

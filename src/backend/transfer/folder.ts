@@ -9,7 +9,8 @@ import { posix, win32 } from 'node:path';
 import type { TransferBlob, TransferChoice, TransferFolderScan, TransferFolderTarget, TransferPreviewItem } from '../../shared/requests/transfer';
 import type { TransferFolder, TransferFolderEntry, TransferManifest } from '../../shared/requests/transfer-package';
 import { piecePlanNative, platformCode, restoreLocationNative } from '../checkpoint-native';
-import { copyTemplate, extractNative, folderNative, nativeEntries, planNative, resolveNative, scanNative } from './native';
+import { copyTemplate, extractNative, folderNative, planNative, resolveNative, scanNative, type FolderPlanItem, type FolderScanOptions } from './native';
+export type { FolderPlanItem, FolderScanOptions };
 
 /** Default exclusions omit directories with these names at any depth. */
 export const FOLDER_DEFAULT_EXCLUDED: readonly string[] = ['node_modules', '.lair-worktrees', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', '__pycache__', '.venv', 'target', '.gradle', 'DerivedData'];
@@ -30,10 +31,15 @@ export class FolderTooLargeError extends Error {
 
 /** Check lexically that the link points inside dir relative to the source folder. Reject absolute paths, escaping '..' and empty targets. */
 export function linkInside(dir: string, target: string, windows: boolean): boolean {
-  return folderNative().tfLinkInside(dir, target, windows);
+  if (!target || target.includes('\0') || target.startsWith('/') || (windows && (/^[A-Za-z]:/.test(target) || target.startsWith('\\')))) return false;
+  const stack = dir ? dir.split('/') : [];
+  for (const part of target.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') { if (!stack.length) return false; stack.pop(); } else stack.push(part);
+  }
+  return true;
 }
 
-export interface FolderScanOptions { git: boolean; include?: string[]; limitBytes: number; platform?: NodeJS.Platform; signal?: AbortSignal }
 const cancelled = (signal?: AbortSignal): void => { if (signal?.aborted) throw new Error('cancelled'); };
 export interface FolderScanResult {
   folder: TransferFolder; scan: TransferFolderScan;
@@ -108,18 +114,46 @@ export async function writeFolderBlobs(destination: string, files: FolderScanRes
 
 /** Reject empty components, '.', '..' and NUL in entry paths. Leading '/' creates an empty component. */
 export function entryPathValid(path: string): boolean {
-  return folderNative().tfEntryPathValid(path);
+  return path.length > 0 && !path.includes('\0') && path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
 }
 
-/** Validate the manifest and throw to reject the entire package on errors. */
+/** Validate the manifest and throw to reject the entire package on errors. Reject entries below links and link targets traversing links. */
 export function validateFolder(folder: TransferFolder, blobs: TransferBlob[]): void {
-  if (!folderNative().tfValidateFolder(nativeEntries(folder.entries), blobs)) throw new Error('transfer-invalid-folder');
+  const fail = () => new Error('transfer-invalid-folder');
+  const types = new Map<string, TransferFolderEntry['type']>();
+  const links = new Set<string>();
+  const used = new Set<string>();
+  const byName = new Map(blobs.map(blob => [blob.name, blob]));
+  for (const entry of folder.entries) {
+    if (!entryPathValid(entry.path) || types.has(entry.path)) throw fail();
+    types.set(entry.path, entry.type);
+    if (entry.type === 'link') links.add(entry.path);
+    if (entry.type === 'file') {
+      const blob = entry.blob ? byName.get(entry.blob) : undefined;
+      if (!blob || blob.bytes !== entry.bytes || used.has(blob.name)) throw fail();
+      used.add(blob.name);
+    } else if (entry.blob) throw fail();
+  }
+  if (used.size !== blobs.length) throw fail();
+  for (const entry of folder.entries) {
+    const parts = entry.path.split('/');
+    for (let k = 1; k < parts.length; k++) { const kind = types.get(parts.slice(0, k).join('/')); if (kind && kind !== 'dir') throw fail(); }
+    if (entry.type !== 'link') continue;
+    const target = entry.linkTarget ?? '';
+    const dir = parts.slice(0, -1).join('/');
+    if (!linkInside(dir, target, false)) throw fail();
+    const stack = dir ? dir.split('/') : [];
+    const segments = target.split('/').filter(part => part !== '' && part !== '.');
+    segments.forEach((part, index) => {
+      if (part === '..') stack.pop(); else stack.push(part);
+      if (index < segments.length - 1 && links.has(stack.join('/'))) throw fail();
+    });
+  }
 }
 
 /* Receiver assessment */
 
 export interface FolderPlanInput { workRoot: string; target?: string; computerName: string; language: string; platform?: NodeJS.Platform }
-export interface FolderPlanItem { index: number; entry: TransferFolderEntry; dest: string; copyName: string; preview: TransferPreviewItem }
 export interface FolderPlan { target: TransferFolderTarget; items: FolderPlanItem[]; /** Empty folder to create during extraction. */ dirs: string[]; base: string | null }
 
 /** Resolve the destination without following links. Report problems with the root or existing components. */
