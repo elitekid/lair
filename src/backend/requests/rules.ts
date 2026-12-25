@@ -504,12 +504,12 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     if (!active.get(engine)?.includes(account ?? 'default')) return undefined;
     const link = settings?.user?.links?.[engine];
     const root = deps.workspacePath();
-    // A managed worktree or copy stands for the folder it was made from, so that folder's project rules follow it.
+    // A managed worktree or copy stands for the folder it was made from, so the rules of that folder follow it.
     const origin = originPath(folder, worktreeAt);
     const parts: { scope: RuleScope; index: number; text: string }[] = [];
     for (const scope of RULE_SCOPES) {
       const setting = settings?.[scope];
-      if (memoryOff || !setting || (scope === 'workspace' && (!folder || !root || !within(root, folder)))) continue;
+      if (memoryOff || !setting || (scope === 'workspace' && (!folder || !root || !(within(root, folder) || within(root, origin))))) continue;
       setting.blocks.filter(block => visibleBlock(block, active)).forEach((block, index) => {
         if (block.projectId) {
           const project = deps.project(block.projectId);

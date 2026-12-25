@@ -275,11 +275,11 @@ export class Worktrees {
     this.settingsByRoot = store.readWorktreeSettings();
   }
 
-  /** Deepest non-deleted worktree record containing this path. */
-  containing(path: string): WorktreeRecord | undefined {
+  /** Deepest worktree record containing this path. removed also matches cleaned-up records, which still tell where a later copy came from. */
+  containing(path: string, removed = false): WorktreeRecord | undefined {
     let found: WorktreeRecord | undefined;
     for (const record of this.records.values()) {
-      if (record.stage === 'removed' || !within(record.dir, path)) continue;
+      if ((!removed && record.stage === 'removed') || !within(record.dir, path)) continue;
       if (!found || record.dir.length > found.dir.length) found = record;
     }
     return found;
