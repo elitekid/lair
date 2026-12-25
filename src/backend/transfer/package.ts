@@ -13,7 +13,7 @@ import type { SessionStore } from '../store';
 import { FolderTooLargeError, scanFolder, validateFolder, writeFolderBlobs } from './folder';
 import { validateMcp } from './mcp';
 import { checkPaneSets, checkSessions, ID, manifestSchema, sessionBlobName } from './schema';
-import { checkPackage, packageNative } from './native';
+import { checkPackage, packageNative, SMALL_PACKAGE } from './native';
 import { collectSkills, finalizeSkillHashes, validateSkills, type TransferSkillDeps } from './skills';
 
 const MAGIC = 'LAIRPKG1';
@@ -291,7 +291,10 @@ export async function openThemesPackage(file: string) {
 async function writePackage(root: string, packageId: string, manifest: TransferManifest, files: CollectedSessions['files']): Promise<TransferExportResult> {
   const api = packageNative();
   const paths = files.map(file => file.path);
-  const hashed = await api.tfHashSources(paths, MAX_BYTES);
+  // A small result above the small limit (-6) is hashed again on the thread pool with the real limit.
+  let hashed = paths.length <= SMALL_PACKAGE.files ? api.tfHashSmall(paths, SMALL_PACKAGE.bytes) : undefined;
+  const small = hashed !== undefined && hashed.code !== -6;
+  if (!hashed || !small) hashed = await api.tfHashSources(paths, MAX_BYTES);
   checkPackage(hashed);
   const offset = hashed.total;
   // Keep the sender's JSON property order and number/string encoding on disk.
@@ -299,7 +302,8 @@ async function writePackage(root: string, packageId: string, manifest: TransferM
   const header = Buffer.from(JSON.stringify(manifest));
   if (header.length > MAX_HEADER || 12 + header.length + offset > MAX_BYTES) throw new Error('transfer-too-large');
   const path = packagePath(root, 'out', packageId);
-  checkPackage(await api.tfWritePackage(path, header, paths, manifest.blobs), path);
+  checkPackage(small && header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
+    : await api.tfWritePackage(path, header, paths, manifest.blobs), path);
   return { packageId, bytes: 12 + header.length + offset, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
     ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) };
 }
@@ -369,7 +373,10 @@ export function openPackage(root: string, packageId: string, side: 'in' | 'out' 
         const stagingName = manifest.kind === 'themes' ? 'theme-staging' : 'staging';
         const folder = directory(directory(directory(root, 'transfer'), stagingName), randomUUID());
         staged = folder;
-        const result = await packageNative().tfStagePackage(packagePath(root, side, packageId), 12 + length, manifest.blobs, folder);
+        const api = packageNative();
+        const source = packagePath(root, side, packageId);
+        const small = manifest.blobs.length <= SMALL_PACKAGE.files && manifest.blobs.reduce((sum, blob) => sum + blob.bytes, 0) <= SMALL_PACKAGE.bytes;
+        const result = small ? api.tfStageSmall(source, 12 + length, manifest.blobs, folder) : await api.tfStagePackage(source, 12 + length, manifest.blobs, folder);
         for (const [index, code] of result.outcomes.entries()) {
           outcome.set(manifest.blobs[index].name, code === -2 ? 'hash-mismatch' : code === -1 ? 'missing-file' : join(folder, String(index)));
         }

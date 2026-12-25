@@ -245,6 +245,18 @@ pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<
   return TfExtraction { code: code, why: move why };
 }
 
+// Small packages run on the calling thread, where a thread pool hop costs more than the work.
+// build.rs exports these three synchronously.
+pub fn tf_stage_small(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> TfStage ! fs, alloc {
+  return tf_stage_package(path,base,blobs,dir);
+}
+pub fn tf_hash_small(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
+  return tf_hash_sources(files,limit);
+}
+pub fn tf_write_small(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
+  return tf_write_package(path,header,files,blobs);
+}
+
 trusted rust fn tf_readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::filesystem::readdir";
 
 fn tf_sweep_dir(path: str, inout why: FileFault) -> i64 ! fs, alloc {

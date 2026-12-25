@@ -142,7 +142,12 @@ interface PackageNative {
   tfHashSources(files: string[], limit: number): Promise<Status & { total: number; blobs: PackagePart[] }>;
   tfWritePackage(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Promise<Status>;
   tfSweepPackages(root: string, keep: number): Status;
+  tfStageSmall(path: string, base: number, blobs: TransferBlob[], dir: string): Status & { outcomes: number[] };
+  tfHashSmall(files: string[], limit: number): Status & { total: number; blobs: PackagePart[] };
+  tfWriteSmall(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Status;
 }
+/** Packages up to this size and file count are handled on the calling thread. */
+export const SMALL_PACKAGE = { bytes: 1024 * 1024, files: 16 } as const;
 export const packageNative = (): PackageNative => checkpoints() as unknown as PackageNative;
 
 const PACKAGE_ERRORS = ['', 'missing-file', 'hash-mismatch', 'transfer-invalid-file', 'transfer-invalid-size',
