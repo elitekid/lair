@@ -131,6 +131,8 @@ fn listed_order(a: DirItem, b: DirItem) -> i64 {
 
 // The SKILL.md of this name in one skills folder: the folder of the same name, else the first header that names it.
 fn skill_in(flag: Stop, folder: str, name: str, direct_ok: bool, inout seen: Vec<NamedSkills>) -> String ! fs, alloc {
+  // Lookups over many folders stop here once cancelled.
+  if cancelled(flag) { return string_new(); }
   let win: bool = is_windows();
   if direct_ok {
     let own: String = join(win,folder,name);
