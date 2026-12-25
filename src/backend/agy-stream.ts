@@ -50,7 +50,7 @@ export interface AgyLaunch {
   home: string;
   rules: AgyRules;
   prepareHooks?(): Promise<{ env: NodeJS.ProcessEnv; rules: AgyRules } | undefined>;
-  /** Add this run's MCP entries to mcp_config.json before launch. The caller that opened the gateway calls removeAgyMcp after the run. */
+  /** This run's MCP entries, the only app entries left in mcp_config.json at launch. The caller that opened the gateway calls removeAgyMcp after the run. */
   mcp?: AgyMcpEntry[];
   signal?: AbortSignal;
   /** Report PID and start time (ms) immediately after spawn, before init. */
@@ -82,6 +82,7 @@ export interface AgyRun {
 /**
  * Serialize rule writes and launches per HOME. Start agy and wait for init, exit or failure.
  * Kill the process and throw if init takes over 60 seconds. run.done settles on process exit.
+ * The next launch waits longer, until agy records the request: agy reads mcp_config.json again right after init.
  */
 export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
   const aborted = () => Object.assign(new Error('agy 시작 전에 중지했습니다.'), { name: 'AbortError', i18n: wire('wireEngine.agy.startAborted') });
@@ -94,7 +95,8 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
     }
     if (hooks) Object.assign(env, hooks.env);
     await writeAgyRules(launch.home, hooks?.rules ?? launch.rules);
-    if (launch.mcp?.length) await addAgyMcp(launch.home, launch.mcp);
+    // Runs without MCP servers also clear other runs' entries. A broken config does not stop them.
+    await addAgyMcp(launch.home, launch.mcp ?? []).catch(error => { if (launch.mcp?.length) throw error; });
     // Skip launch if cancelled while writing rules. The next launch overwrites them.
     if (launch.signal?.aborted) throw aborted();
     return new Promise<AgyRun>((resolveRun, rejectRun) => {
@@ -118,22 +120,24 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       let failure: Error | undefined;
       let result: AgyResult | undefined;
       let started = false;
-      // Startup ends on init (markStarted) or pre-init termination (close or error). On timeout, wait for confirmed exit.
-      const markStarted = () => { section.finish(); if (started) return; started = true; clearTimeout(startTimer); resolveRun(run); };
+      // The caller resumes on init. The HOME slot is released by the next event, or by termination. On timeout, wait for confirmed exit.
+      const markStarted = () => { if (started) return; started = true; resolveRun(run); };
+      const release = () => { clearTimeout(startTimer); section.finish(); markStarted(); };
       const parser = agyReader(MAX_LINE, event => {
         if (event.kind === 'init') markStarted();
-        else if (event.kind === 'result') result = event.result;
+        else release();
+        if (event.kind === 'result') result = event.result;
         launch.onEvent(event);
       });
       const done = new Promise<AgyOutcome>(settle => {
-        child.once('error', error => { failure = new WireError(wire('wireEngine.agy.launchFailed', { reason: error.message }), `agy 를 실행하지 못했습니다. ${error.message}`); markStarted(); settle({ exitCode: null, stderr, failure }); });
+        child.once('error', error => { failure = new WireError(wire('wireEngine.agy.launchFailed', { reason: error.message }), `agy 를 실행하지 못했습니다. ${error.message}`); release(); settle({ exitCode: null, stderr, failure }); });
         let finished = false;
         const finish = (code: number | null) => {
           if (finished) return;
           finished = true;
           parser.end();
           if (parser.overflow && !failure) failure = new WireError(wire('wireEngine.agy.lineTooLong'), 'agy 가 너무 긴 한 줄을 보냈습니다.');
-          markStarted();
+          release();
           // Reap leftover descendants such as test servers even on normal worker exit via process groups or Windows jobs. terminateProcessTree checks start time.
           if (child.pid) reaping ??= terminateProcessTree(child.pid, { graceMs: 1_500, startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null });
           void (reaping ?? Promise.resolve(undefined)).then(cleanup => {
@@ -161,7 +165,8 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       });
       const run: AgyRun = { pid: child.pid, startedAt, startId, stop, done };
       const startTimer = setTimeout(() => {
-        if (started) return;
+        // Init arrived but nothing after it: let the next launch go and keep this run.
+        if (started) { section.finish(); return; }
         started = true;
         stop();
         section.finish(done);

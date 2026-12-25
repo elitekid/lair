@@ -259,7 +259,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const tools = auxiliary || input.ephemeral || !input.appTools?.length ? undefined : input.appTools;
     // Relay user MCP servers. As with Claude, skip temporary and auxiliary runs.
     const relays = auxiliary || input.ephemeral || !input.mcpRelays?.length ? undefined : input.mcpRelays;
-    // Scope entries and permissions to this run's names because agy reloads MCP settings while running.
+    // Scope entries and permissions to this run's names because runs sharing HOME share mcp_config.json and its schema folders.
     const mcpKey = agyMcpKey();
     const appServer = `${APP_MCP_SERVER}_${mcpKey}`;
     const mcpNames = [...(tools ? [appServer] : []), ...(relays ?? []).map(relay => `lair_${relay.slug}_${mcpKey}`)];

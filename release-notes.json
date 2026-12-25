@@ -85,6 +85,11 @@
         "kind": "fixed",
         "ko": "Codex가 여러 명령을 이어서 실행하다 마지막 명령에서 멈추면 앱이 자동으로 끊지 못하던 문제를 고쳤습니다(macOS·Linux).",
         "en": "Fixed Lair not ending a stalled Codex command automatically when it was the last of several commands run together (macOS and Linux)."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Antigravity 대화를 여러 개 동시에 돌리면 위임·다른 대화로 보내기 같은 앱 도구가 거절되던 문제를 고쳤습니다.",
+        "en": "Fixed app tools, such as delegation and sending to another chat, being rejected when several Antigravity chats ran at once."
       }
     ]
   },

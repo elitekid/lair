@@ -1697,6 +1697,8 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
       }
     }
   }
+  // The recorded request: agy has read its settings for the turn.
+  if word(a,f,10,"user_input") { kind=17; }
   if kind==14 && mask==0 { return; }
   open(inout o,inout out,kind,0);
   if is_object(f,7) { agy_usage(a,u,inout o,inout out); }

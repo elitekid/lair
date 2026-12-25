@@ -92,6 +92,8 @@ export interface AgyStepUsage { id: string; usage: AgyUsage }
 
 export type AgyEvent =
   | { kind: 'init'; conversationId?: string; model?: string; cwd?: string }
+  /** agy recorded the request, after its last read of the MCP settings. */
+  | { kind: 'input' }
   | { kind: 'text'; delta: string; stepUsage?: AgyStepUsage }
   | { kind: 'tool'; id: string; name: string; target?: string; state: 'active' | 'done' | 'error' | 'other'; stepUsage?: AgyStepUsage }
   | { kind: 'usage'; stepUsage: AgyStepUsage | undefined; checkpoint?: AgyUsage }
@@ -133,6 +135,7 @@ export function agyReader(limit: number, onEvent: (event: AgyEvent) => void) {
             continue;
           }
           if (kind === 16) { denied.push({ action: a, displayName: b }); continue; }
+          if (kind === 17) { deliver({ kind: 'input' }); continue; }
           const usage = (mask & 1 || (kind === 14 && mask & 2)) ? {
             inputTokens: out[at + 8], outputTokens: out[at + 9], thinkingTokens: out[at + 10], cacheReadTokens: out[at + 11],
           } : undefined;
