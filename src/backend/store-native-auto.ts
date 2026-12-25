@@ -1,6 +1,15 @@
 import { storeNative, sqliteError, type SessionDb, type StoreResult } from './store-native';
 import { decode } from './store-native-settings-calls';
 
+/** Native result cells, four strings per task (sa_report in store_auto.pruv). */
+interface IngestRows { code: number; value: number; message: string; cells: string[] }
+
+interface IngestNative {
+  saIngest(db: SessionDb, limits: string, now: string, since: string, key: string, data: string, request: string, cause: string[], tasks: string[]): IngestRows;
+  saWebhook(db: SessionDb, limits: string, now: string, since: string, task: string, enabled: boolean, given: string, event: string, keyMax: number, contentType: string, body: string, bodyMax: number): IngestRows;
+  saCatchUp(db: SessionDb, limits: string, now: string, since: string, watchers: string, sources: string): IngestRows;
+}
+
 interface Native {
   saTrimTaskEvents(db: SessionDb, args: string): StoreResult;
   saInsertTaskEvent(db: SessionDb, args: string): StoreResult;
@@ -13,14 +22,7 @@ interface Native {
   saLastGap(db: SessionDb, args: string): StoreResult;
   saLocalLog(db: SessionDb, args: string): StoreResult;
   saRemoveSchedule(db: SessionDb, args: string): StoreResult;
-  saAddTaskEvent(db: SessionDb, args: string): StoreResult;
-  saStopTaskEvent(db: SessionDb, args: string): StoreResult;
-  saHasEventKey(db: SessionDb, args: string): StoreResult;
-  saKnownEventKeys(db: SessionDb, args: string): StoreResult;
   saTaskEvent(db: SessionDb, args: string): StoreResult;
-  saEventCountSince(db: SessionDb, args: string): StoreResult;
-  saRootEventCount(db: SessionDb, args: string): StoreResult;
-  saDelivery(db: SessionDb, args: string): StoreResult;
   saSaveDelivery(db: SessionDb, args: string): StoreResult;
   saWebhookSecret(db: SessionDb, args: string): StoreResult;
   saSaveWebhookSecret(db: SessionDb, args: string): StoreResult;
@@ -94,4 +96,26 @@ export function autoCall<T>(db: SessionDb, entry: Exclude<keyof Native, 'saFindS
 
 export function findSame<T>(db: SessionDb, args: unknown, text: string): T {
   return result<T>(storeNative<Native>().saFindSame(db, JSON.stringify(args), text));
+}
+
+/**
+ * Outcome of one pushed event for one task. pending waits for the runner and closed has no action to run.
+ * limit is present only when a chain limit stopped the event and that root had not been announced yet.
+ */
+export type IngestOutcome =
+  | { status: 'pending' | 'closed' | 'duplicate' | 'off'; task: string }
+  | { status: 'stopped'; task: string; limit?: string }
+  | { status: 'error'; task: string; error: Error };
+
+export function ingestCall(call: (native: IngestNative) => IngestRows): IngestOutcome[] {
+  const rows = call(storeNative<IngestNative>());
+  if (rows.code !== 0) throw sqliteError(rows);
+  const outcomes: IngestOutcome[] = [];
+  for (let i = 0; i < rows.cells.length; i += 4) {
+    const [status, task, text, value] = rows.cells.slice(i, i + 4);
+    if (status === 'error') outcomes.push({ status, task, error: sqliteError({ value: Number(value), message: text }) });
+    else if (status === 'stopped') outcomes.push({ status, task, ...(text ? { limit: text } : {}) });
+    else outcomes.push({ status: status as 'pending', task });
+  }
+  return outcomes;
 }

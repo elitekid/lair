@@ -14,7 +14,7 @@ import { precheckEnvironment } from './local-command';
 import { readShot, runScript } from './script-host';
 import { createTaskBrowser, taskOpsExchange } from './task-browser';
 import { createActionRunner, type ActionTask } from './action-runner';
-import { createEventIngest, type IngestTask } from './event-ingest';
+import { createEventIngest, type EventIngestDeps, type IngestTask } from './event-ingest';
 import { createDeliver } from './deliver';
 import { createConnectors, type ConnectorSpec } from './connector';
 import { setTaskIngest } from './ingest-port';
@@ -44,8 +44,7 @@ function connectorSpec(item: Schedule | undefined): ConnectorSpec | undefined {
 }
 
 /** Event storage functions from store-automation. */
-type IngestTables = Pick<AutomationTables, 'addTaskEvent' | 'stopTaskEvent' | 'hasEventKey' | 'knownEventKeys' | 'taskEvent' | 'eventCountSince' | 'rootEventCount'
-  | 'delivery' | 'saveDelivery' | 'webhookSecret' | 'saveWebhookSecret' | 'closedEvents' | 'saveRuns' | 'trimConnectorDown' | 'taskEvents'>;
+type IngestTables = EventIngestDeps['tables'] & Pick<AutomationTables, 'taskEvent' | 'taskEvents' | 'saveDelivery'>;
 
 export function createTaskActions(deps: {
   actions: ActionStore;
@@ -54,8 +53,8 @@ export function createTaskActions(deps: {
   setEffectResult(id: string, result: EffectRow['result'], label?: string): void;
   /** Event persistence functions. */
   tables: IngestTables;
-  /** Catch up on delegations settled after since at startup (store.settledDelegations). */
-  settledDelegations: Parameters<typeof createEventIngest>[0]['settledDelegations'];
+  /** Unused. Catch-up now reads settled delegations in the store. Remove this with the argument in requests/schedules.ts. */
+  settledDelegations?: (since: string) => unknown;
   /** Local backend send request. Accept an existing submission with identical request ID and text. */
   sendText(sessionId: string, requestId: string, text: string, source: RequestSource): Promise<void>;
   /** Validate and import a stopped script task with the specified ID. */
@@ -99,8 +98,6 @@ export function createTaskActions(deps: {
     task: id => ingestTask(deps.schedule(id)),
     tasks: () => deps.schedules().flatMap(item => ingestTask(item) ?? []),
     tables: deps.tables,
-    settledDelegations: deps.settledDelegations,
-    settings: id => deps.actions.settings(id),
     wake: id => wake(id),
     notify: deps.notify,
     runsSaved: deps.runsSaved,

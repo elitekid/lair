@@ -1,11 +1,12 @@
 import type { SessionDb } from './store-native';
-import { autoCall } from './store-native-auto';
+import { autoCall, ingestCall, type IngestOutcome } from './store-native-auto';
 import type { Schedule } from '../shared/contracts';
 import type { AutoGapCause, AutoRunCause, AutoRunResult, ScheduleLocalLog } from '../shared/schedules';
 import type { EffectActor, EffectRow } from '../shared/requests/history-actions';
-import type { TaskActionSettings, TaskEvent, TaskEventsView } from '../shared/task-actions';
+import { TASK_CHAIN_DEFAULTS, TASK_EVENT_LIMITS, type TaskActionSettings, type TaskEvent, type TaskEventData, type TaskEventsView } from '../shared/task-actions';
 
 export type { EffectActor, EffectRow } from '../shared/requests/history-actions';
+export type { IngestOutcome } from './store-native-auto';
 
 /** Run row marker (output_hash) for gaps where the connected command received no lines. The result is fail. */
 export const CONNECTOR_DOWN = 'connector-down';
@@ -24,6 +25,11 @@ const UNSENT_JUDGE_KEEP = 5;
 
 export const eventRetention = { keep: TASK_EVENT_KEEP, judgeKeep: UNSENT_JUDGE_KEEP };
 const effectLimits = { detailBytes: EFFECT_DETAIL_BYTES, effectLimit: EFFECT_LIMIT };
+/** Retention and default chain limits read by the event ingestion entries in store_auto.pruv. */
+const ingestLimits = JSON.stringify({ ...eventRetention, ...effectLimits, ...TASK_CHAIN_DEFAULTS });
+const HOUR_MS = 3600_000;
+/** Current time and the start of the window for the hourly event limit. */
+const ingestTimes = (now = Date.now()): [now: string, since: string] => [new Date(now).toISOString(), new Date(now - HOUR_MS).toISOString()];
 
 export function trimTaskEvents(db: SessionDb, scheduleId: string): void {
   autoCall(db, 'saTrimTaskEvents', { scheduleId, ...eventRetention });
@@ -41,6 +47,12 @@ export interface AutoGapRow { id: string; scheduleId: string; fromAt: string; to
 export interface EffectFilter { scheduleId?: string; actorKind?: EffectActor['kind']; action?: string; from?: string; to?: string }
 /** One delivered turn ID. Delegation completions produced by that run in the receiving session inherit lineage from this row. */
 export interface AutoDeliveryRow { requestId: string; scheduleId: string; eventId: string; rootId: string; depth: number; sessionId: string; at: string }
+
+/** One pushed event for every task in tasks. cause is the parent event, and requestId names the run that produced the payload. */
+export interface PushedEvent { tasks: string[]; key: string; data: TaskEventData; cause?: { id: string; rootId: string; depth: number }; requestId?: string }
+/** A watcher to catch up. after is when it was saved. */
+export interface DelegationWatcher { id: string; after: string; sessionId?: string }
+export interface TaskWatcher { id: string; after: string; source: string }
 
 export function createAutomationTables(db: SessionDb) {
   return {
@@ -71,29 +83,22 @@ export function createAutomationTables(db: SessionDb) {
     removeSchedule(scheduleId: string): void {
       autoCall(db, 'saRemoveSchedule', { scheduleId });
     },
-    addTaskEvent(event: TaskEvent): { fresh: boolean; id: string } {
-      return autoCall<{ fresh: boolean; id: string }>(db, 'saAddTaskEvent', { event, scheduleId: event.scheduleId, ...eventRetention });
+    /** Check the key and the chain limits, then store the event for each task. */
+    ingest({ tasks, key, data, cause, requestId }: PushedEvent): IngestOutcome[] {
+      return ingestCall(native => native.saIngest(db, ingestLimits, ...ingestTimes(), key, JSON.stringify(data), requestId ?? '',
+        cause ? [cause.id, cause.rootId, String(cause.depth + 1)] : [], tasks));
     },
-    stopTaskEvent(scheduleId: string, key: string, effect: EffectRow): boolean {
-      return autoCall<boolean>(db, 'saStopTaskEvent', { scheduleId, key, effects: [effect], ...effectLimits });
+    /** undefined means the secret does not match. */
+    ingestWebhook(task: { id: string; enabled: boolean }, secret: string, eventKey: string | undefined, body: string, contentType: string | undefined): IngestOutcome | undefined {
+      return ingestCall(native => native.saWebhook(db, ingestLimits, ...ingestTimes(), task.id, task.enabled, secret,
+        eventKey ?? '', TASK_EVENT_LIMITS.eventKeyMax, contentType ?? '', body, TASK_EVENT_LIMITS.webhookBodyMax))[0];
     },
-    hasEventKey(scheduleId: string, key: string): boolean {
-      return autoCall<boolean>(db, 'saHasEventKey', { scheduleId, key });
-    },
-    knownEventKeys(scheduleId: string, keys: readonly string[]): Set<string> {
-      return new Set(autoCall<string[]>(db, 'saKnownEventKeys', { scheduleId, keys }));
+    /** Store completions that watchers missed since they were saved. */
+    catchUp(watchers: DelegationWatcher[], sources: TaskWatcher[]): IngestOutcome[] {
+      return ingestCall(native => native.saCatchUp(db, ingestLimits, ...ingestTimes(), JSON.stringify(watchers), JSON.stringify(sources)));
     },
     taskEvent(id: string): TaskEvent | undefined {
       return autoCall<TaskEvent | undefined>(db, 'saTaskEvent', { id });
-    },
-    eventCountSince(scheduleId: string, since: string): number {
-      return autoCall<number>(db, 'saEventCountSince', { scheduleId, since });
-    },
-    rootEventCount(rootId: string): number {
-      return autoCall<number>(db, 'saRootEventCount', { rootId });
-    },
-    delivery(requestId: string): AutoDeliveryRow | undefined {
-      return autoCall<AutoDeliveryRow | undefined>(db, 'saDelivery', { requestId });
     },
     saveDelivery(row: AutoDeliveryRow): void {
       autoCall(db, 'saSaveDelivery', row);

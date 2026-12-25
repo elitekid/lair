@@ -128,51 +128,378 @@ pub fn sa_remove_schedule(inout s: SessionDb, args: str) -> StoreResult ! fs, al
   return sg_finish(db,move out,true);
 }
 
+// ---- Pushed events ----
+// One call takes one payload for every task that receives it.
+// Results hold four cells per task: outcome, task id, text and SQLite error number.
+// pending waits for the runner and closed has no action to run. stopped carries the limit to announce, or nothing when that root was already announced.
+struct SaPlan { id: String, active: bool, max_depth: i64, max_root: i64, max_hour: i64, roots: i64, recent: i64 }
 
-pub fn sa_add_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
-  if err != 0 { return st_db_failure(db,err); }
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES((?1->>'$.scheduleId'),coalesce((?1->>'$.event.key'),(?1->>'$.event.id')),(?1->>'$.event.id'),coalesce((?1->>'$.event.rootId'),(?1->>'$.event.id')),(?1->>'$.event.at')) ON CONFLICT(schedule_id,key) DO NOTHING",args,1,false,false);
-  sg_step(db,inout out,"SELECT iif(changes(),'true','false')",args,0,false,true);
-  if out.code == 0 && out.message == "true" {
-    sg_step(db,inout out,"INSERT INTO task_events(id,schedule_id,data) VALUES((?1->>'$.event.id'),(?1->>'$.scheduleId'),?1->'event')",args,1,false,false);
-    sg_step(db,inout out,"SELECT iif((?1->>'$.event.state')='closed','true','false')",args,1,false,true);
-    if out.code == 0 && out.message == "true" { sa_trim(db,inout out,args); }
-    sg_step(db,inout out,"SELECT json_object('fresh',json('true'),'id',(?1->>'$.event.id'))",args,1,false,true);
-  } else {
-    sg_step(db,inout out,"SELECT json_object('fresh',json('false'),'id',event_id) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key=coalesce((?1->>'$.event.key'),(?1->>'$.event.id'))",args,1,false,true);
+fn sa_error(db: SqConn, inout out: StoreResult, err: i64) -> () ! fs, alloc {
+  let failure: StoreResult = st_db_failure(db,err);
+  out.code = failure.code;
+  out.value = failure.value;
+  out.message = string_from(failure.message);
+}
+
+fn sa_report(inout cells: Vec<String>, outcome: str, task: str, text: str, err: i64) -> () ! alloc {
+  if len(cells) >= MAX_LEN-4 { return; }
+  cells = vec_push::<String>(move cells,string_from(outcome));
+  cells = vec_push::<String>(move cells,string_from(task));
+  cells = vec_push::<String>(move cells,string_from(text));
+  cells = vec_push::<String>(move cells,m_int(string_new(),err));
+}
+
+// Run one write with n bound texts and return the changed row count.
+fn sa_write(db: SqConn, inout out: StoreResult, sql: str, n: i64, a: str, b: str, c: str, d: str, e: str) -> i64 ! fs, alloc {
+  if out.code != 0 { return 0; }
+  let Some(q) = sq_prepare(db,sql) else { sa_error(db,inout out,1); return 0; };
+  let mut bound: bool = true;
+  if n >= 1 { if !sq_bind_text(inout q,1,a) { bound = false; } }
+  if n >= 2 { if !sq_bind_text(inout q,2,b) { bound = false; } }
+  if n >= 3 { if !sq_bind_text(inout q,3,c) { bound = false; } }
+  if n >= 4 { if !sq_bind_text(inout q,4,d) { bound = false; } }
+  if n >= 5 { if !sq_bind_text(inout q,5,e) { bound = false; } }
+  let mut changed: i64 = -25;
+  if bound { changed = sq_execute(inout q); }
+  sq_finalize(move q);
+  if changed >= 0 { return changed; }
+  if changed < -2147483647 { changed = -1; }
+  sa_error(db,inout out,-changed);
+  return 0;
+}
+
+// Turn 32 random hex digits into a version 4 UUID. Formatting it in SQL costs more than the random digits themselves.
+fn sa_uuid(hex: str) -> String ! alloc {
+  let mut id: String = sv_put_at(string_with_capacity(36),hex,0,8);
+  id = sv_put_at(sn_addc(move id,45),hex,8,12);
+  id = sv_put_at(sn_add(move id,"-4"),hex,13,16);
+  let digits: ref [u8] = str_bytes(hex);
+  let mut variant: i64 = 56;
+  if len(digits) > 16 {
+    let d: i64 = digits[16];
+    if d%4 == 1 { variant = 57; } else if d%4 == 2 { variant = 97; } else if d%4 == 3 { variant = 98; }
   }
-  return sg_finish(db,move out,true);
+  id = sv_put_at(sn_addc(sn_addc(move id,45),variant),hex,17,20);
+  return sv_put_at(sn_addc(move id,45),hex,20,32);
 }
 
-pub fn sa_stop_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
-  if err != 0 { return st_db_failure(db,err); }
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES((?1->>'$.scheduleId'),(?1->>'$.key'),'','',?1->>'$.effects[0].at') ON CONFLICT(schedule_id,key) DO NOTHING",args,1,false,false);
+// The runner settings, both counts and a new event id. Tasks without settings skip the counts.
+// An event without a root skips the root count, because every stopped key is stored with an empty root.
+fn sa_plan(db: SqConn, inout out: StoreResult, limits: str, since: str, task: str, root: str) -> SaPlan ! fs, alloc {
+  let mut plan: SaPlan = SaPlan { id: string_new(), active: false, max_depth: 0, max_root: 0, max_hour: 0, roots: 0, recent: 0 };
+  let Some(q) = sq_prepare(db,"SELECT lower(hex(randomblob(16))),CAST(chain->>'$.maxDepth' AS INTEGER),CAST(chain->>'$.maxPerRoot' AS INTEGER),CAST(chain->>'$.maxPerHour' AS INTEGER),CASE WHEN data IS NULL THEN NULL WHEN ?4='' THEN 0 ELSE (SELECT count(*) FROM task_event_keys WHERE root_id=?4 AND event_id<>'') END,CASE WHEN data IS NOT NULL THEN (SELECT count(*) FROM task_event_keys WHERE schedule_id=?1 AND at>=?3 AND event_id<>'') END FROM (SELECT data,iif(json_type(data,'$.chain')='object',data->'$.chain',?2) chain FROM (SELECT 1) LEFT JOIN task_actions ON schedule_id=?1)") else { sa_error(db,inout out,1); return move plan; };
+  let mut bound: bool = sq_bind_text(inout q,1,task);
+  if !sq_bind_text(inout q,2,limits) { bound = false; }
+  if !sq_bind_text(inout q,3,since) { bound = false; }
+  if !sq_bind_text(inout q,4,root) { bound = false; }
+  if !bound { sq_finalize(move q); sa_error(db,inout out,25); return move plan; }
+  let mut err: i64 = 0;
+  let mut rows: SqRows = sq_query(inout q);
+  for once in 0..1 {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    if let Some(hex) = sq_text(row,0) { plan.id = sa_uuid(hex); }
+    if let Some(n) = sq_int(row,1) { plan.max_depth = n; }
+    if let Some(n) = sq_int(row,2) { plan.max_root = n; }
+    if let Some(n) = sq_int(row,3) { plan.max_hour = n; }
+    if let Some(n) = sq_int(row,4) { plan.roots = n; plan.active = true; }
+    if let Some(n) = sq_int(row,5) { plan.recent = n; }
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { sa_error(db,inout out,err); }
+  return move plan;
+}
+
+fn sa_number(text: str) -> i64 {
+  if let Some(n) = str_parse_i64(text) { return n; }
+  return 0;
+}
+
+fn sa_field(take out: String, name: str, text: str) -> String ! alloc {
+  return sn_addc(sw_json_text(sn_add(sn_add(move out,name),"\""),text),34);
+}
+
+// The retention limits as SQL input for one task. limits is a JSON object, so its body follows the opening brace.
+fn sa_with_limits(take out: String, limits: str) -> String ! alloc {
+  return sv_put_at(sn_addc(move out,44),limits,1,len(limits));
+}
+
+// At a chain limit, consume the event key and record one effect per task and root cause. Return whether the effect is new.
+// Consuming the key prevents startup recovery from replaying this event.
+fn sa_stop(db: SqConn, inout out: StoreResult, limits: str, now: str, task: str, key: str, root: str, depth: i64, plan: SaPlan, limit: str) -> bool ! fs, alloc {
+  let mut args: String = sa_field(string_new(),"{\"effects\":[{\"id\":",plan.id);
+  args = sa_field(move args,",\"at\":",now);
+  args = sa_field(move args,",\"actor\":{\"kind\":\"task\",\"scheduleId\":",task);
+  let target: String = sw_clip(root,160,false);
+  args = sa_field(move args,"},\"action\":\"chain-stopped\",\"target\":",target);
+  args = m_int(sn_add(move args,",\"result\":\"done\",\"detail\":{\"depth\":"),depth);
+  args = m_int(sn_add(move args,",\"maxDepth\":"),plan.max_depth);
+  args = m_int(sn_add(move args,",\"maxPerRoot\":"),plan.max_root);
+  args = m_int(sn_add(move args,",\"maxPerHour\":"),plan.max_hour);
+  if depth > 0 {
+    let first: Sl_Rows = sl_read(db,"SELECT CAST(coalesce(data->>'depth',0) AS TEXT) FROM task_events WHERE id=?1",1,1,root,"",-1,0);
+    if first.code != 0 { sa_error(db,inout out,first.value); return false; }
+    if len(first.cells) > 0 { args = sn_add(sn_add(move args,",\"rootDepth\":"),vec_get::<String>(first.cells,0)); }
+  }
+  args = sa_field(move args,",\"limit\":",limit);
+  let effect_key: String = sn_add(sn_addc(sn_add(string_from("chain-stopped:"),task),58),root);
+  args = sa_field(move args,"},\"effectKey\":",effect_key);
+  args = sa_with_limits(sn_add(move args,"}]"),limits);
+  let added: i64 = sa_write(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES(?1,?2,'','',?3) ON CONFLICT(schedule_id,key) DO NOTHING",3,task,key,now,"","");
   sa_insert_effects(db,inout out,args);
-  return sg_finish(db,move out,true);
+  return out.code == 0 && out.message == "true";
 }
 
-pub fn sa_has_event_key(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT iif(EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key=(?1->>'$.key')),'true','false')",args,1,false,true);
-  return move out;
+// Store the event with its key. json() rejects payloads that later reads could not parse. Return false when the key already exists.
+fn sa_store(db: SqConn, inout out: StoreResult, limits: str, now: str, task: str, key: str, data: str, cause: str, root: str, depth: i64, plan: SaPlan) -> bool ! fs, alloc {
+  let added: i64 = sa_write(db,inout out,"INSERT INTO task_event_keys(schedule_id,key,event_id,root_id,at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(schedule_id,key) DO NOTHING",5,task,key,plan.id,root,now);
+  if out.code != 0 || added == 0 { return false; }
+  let mut room: i64 = 640;
+  if len(data) <= 1048576 { room = len(data)+640; }
+  let mut event: String = sa_field(string_with_capacity(room),"{\"id\":",plan.id);
+  event = sa_field(move event,",\"scheduleId\":",task);
+  event = sa_field(move event,",\"at\":",now);
+  event = sn_add(sn_add(move event,",\"data\":"),data);
+  event = sa_field(move event,",\"key\":",key);
+  event = sa_field(move event,",\"rootId\":",root);
+  event = m_int(sn_add(move event,",\"depth\":"),depth);
+  if depth > 0 { event = sa_field(move event,",\"causeId\":",cause); }
+  if plan.active { event = sn_add(move event,",\"attempts\":0,\"state\":\"pending\"}"); }
+  else { event = sn_addc(sa_field(move event,",\"attempts\":0,\"state\":\"closed\",\"note\":\"no-action\",\"closedAt\":",now),125); }
+  let stored: i64 = sa_write(db,inout out,"INSERT INTO task_events(id,schedule_id,data) VALUES(?1,?2,json(?3))",3,plan.id,task,event,"","");
+  if !plan.active {
+    let kept: String = sa_with_limits(sa_field(string_new(),"{\"scheduleId\":",task),limits);
+    sa_trim(db,inout out,kept);
+  }
+  return true;
 }
 
-pub fn sa_known_event_keys(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
+fn sa_known(db: SqConn, inout out: StoreResult, task: str, key: str) -> bool ! fs, alloc {
+  let hits: Sl_Rows = sl_read(db,"SELECT '' FROM task_event_keys WHERE schedule_id=?1 AND key=?2",1,2,task,key,-1,0);
+  if hits.code != 0 { out.code = hits.code; out.value = hits.value; out.message = string_from(hits.message); }
+  return len(hits.cells) > 0;
+}
+
+fn sa_begin(db: SqConn, inout out: StoreResult, inout open: bool) -> () ! fs, alloc {
+  if out.code != 0 || open { return; }
+  let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
+  if err != 0 { sa_error(db,inout out,err); } else { open = true; }
+}
+
+fn sa_end(db: SqConn, inout out: StoreResult, inout open: bool) -> () ! fs, alloc {
+  if !open { return; }
+  open = false;
+  if out.code == 0 {
+    let err: i64 = sq_exec(db,"COMMIT");
+    if err == 0 { return; }
+    sa_error(db,inout out,err);
+  }
+  let ignored: i64 = sq_exec(db,"ROLLBACK");
+}
+
+// Give one event to one task. Events with a cause have a depth of at least 1 and share its root. Others start their own root.
+fn sa_take(db: SqConn, inout out: StoreResult, inout open: bool, inout cells: Vec<String>, limits: str, now: str, since: str, task: str, key: str, data: str, cause: str, origin: str, depth: i64) -> () ! fs, alloc {
+  if out.code != 0 { return; }
+  let plan: SaPlan = sa_plan(db,inout out,limits,since,task,origin);
+  sa_begin(db,inout out,inout open);
+  if out.code != 0 { return; }
+  let mut root: String = string_from(origin);
+  if depth == 0 { root = string_from(plan.id); }
+  let mut limit: String = string_new();
+  let mut most: i64 = 0;
+  if plan.active {
+    if depth > plan.max_depth { limit = string_from("depth"); most = plan.max_depth; }
+    else if depth > 0 && plan.roots >= plan.max_root { limit = string_from("root"); most = plan.max_root; }
+    else if plan.recent >= plan.max_hour { limit = string_from("hour"); most = plan.max_hour; }
+  }
+  if len(limit) > 0 {
+    let fresh: bool = sa_stop(db,inout out,limits,now,task,key,root,depth,plan,limit);
+    let mut text: String = string_new();
+    if fresh { text = m_int(sn_addc(string_from(limit),32),most); }
+    sa_report(inout cells,"stopped",task,text,0);
+    return;
+  }
+  let stored: bool = sa_store(db,inout out,limits,now,task,key,data,cause,root,depth,plan);
+  if !stored { sa_report(inout cells,"duplicate",task,"",0); }
+  else if plan.active { sa_report(inout cells,"pending",task,"",0); }
+  else { sa_report(inout cells,"closed",task,"",0); }
+}
+
+// events holds six cells each: task, key, payload, parent, root and depth. shared replaces the payload cells when it is not empty.
+// One transaction covers them all. If anything fails, it rolls back and each event runs again in its own transaction, so one failure leaves the others stored.
+fn sa_events(db: SqConn, inout cells: Vec<String>, limits: str, now: str, since: str, events: Vec<String>, shared: str) -> () ! fs, alloc {
+  let mut alone: bool = len(events) <= 6;
+  for pass in 0..2 {
+    let mut open: bool = false;
+    let mut out: StoreResult = st_status(0,0);
+    let mut fresh: Vec<String> = vec_new::<String>();
+    for i in 0..len(events) {
+      if i%6 != 0 || i > MAX_LEN || i+5 >= len(events) { continue; }
+      let known: bool = sa_known(db,inout out,vec_get::<String>(events,i),vec_get::<String>(events,i+1));
+      if known { sa_report(inout fresh,"duplicate",vec_get::<String>(events,i),"",0); continue; }
+      let depth: i64 = sa_number(vec_get::<String>(events,i+5));
+      let before: i64 = len(fresh);
+      if len(shared) > 0 { sa_take(db,inout out,inout open,inout fresh,limits,now,since,vec_get::<String>(events,i),vec_get::<String>(events,i+1),shared,vec_get::<String>(events,i+3),vec_get::<String>(events,i+4),depth); }
+      else { sa_take(db,inout out,inout open,inout fresh,limits,now,since,vec_get::<String>(events,i),vec_get::<String>(events,i+1),vec_get::<String>(events,i+2),vec_get::<String>(events,i+3),vec_get::<String>(events,i+4),depth); }
+      if !alone { if out.code != 0 { break; } continue; }
+      sa_end(db,inout out,inout open);
+      if out.code != 0 {
+        if before <= len(fresh) { vec_truncate::<String>(inout fresh,before); }
+        sa_report(inout fresh,"error",vec_get::<String>(events,i),out.message,out.value);
+        out = st_status(0,0);
+      }
+    }
+    if !alone {
+      sa_end(db,inout out,inout open);
+      if out.code != 0 { alone = true; continue; }
+    }
+    for i in 0..len(fresh) { if len(cells) < MAX_LEN { cells = vec_push::<String>(move cells,string_from(vec_get::<String>(fresh,i))); } }
+    break;
+  }
+}
+
+fn sa_event(inout events: Vec<String>, task: str, key: str, data: str, cause: str, root: str, depth: str) -> () ! alloc {
+  if len(events) >= MAX_LEN-6 { return; }
+  events = vec_push::<String>(move events,string_from(task));
+  events = vec_push::<String>(move events,string_from(key));
+  events = vec_push::<String>(move events,string_from(data));
+  events = vec_push::<String>(move events,string_from(cause));
+  events = vec_push::<String>(move events,string_from(root));
+  events = vec_push::<String>(move events,string_from(depth));
+}
+
+fn sa_result(take cells: Vec<String>) -> Sl_Rows ! alloc {
+  return Sl_Rows { code: 0, value: 0, message: string_new(), cells: move cells };
+}
+
+// request names the run that produced the payload. When a watcher's delivery started that run, the event inherits its lineage,
+// so the limits also cover cycles whose ids are new each time. Otherwise cause holds the parent event, its root and the new depth, or nothing.
+pub fn sa_ingest(inout s: SessionDb, limits: str, now: str, since: str, key: str, data: str, request: str, cause: Vec<String>, tasks: Vec<String>) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut from: Sl_Rows = sa_result(vec_new::<String>());
+  if len(request) > 0 { from = sl_read(db,"SELECT event_id,root_id,CAST(depth+1 AS TEXT) FROM auto_deliveries WHERE request_id=?1",3,1,request,"",-1,0); }
+  if from.code != 0 { return move from; }
+  let mut events: Vec<String> = vec_new::<String>();
+  for i in 0..len(tasks) {
+    if len(from.cells) == 3 { sa_event(inout events,vec_get::<String>(tasks,i),key,"",vec_get::<String>(from.cells,0),vec_get::<String>(from.cells,1),vec_get::<String>(from.cells,2)); }
+    else if len(cause) == 3 { sa_event(inout events,vec_get::<String>(tasks,i),key,"",vec_get::<String>(cause,0),vec_get::<String>(cause,1),vec_get::<String>(cause,2)); }
+    else { sa_event(inout events,vec_get::<String>(tasks,i),key,"","","","0"); }
+  }
+  let mut cells: Vec<String> = vec_new::<String>();
+  sa_events(db,inout cells,limits,now,since,events,data);
+  return sa_result(move cells);
+}
+
+// Compare every byte so the time does not reveal how much of the secret matched. A stored secret is 64 lowercase hex digits.
+fn sa_secret_matches(stored: [u8], given: [u8]) -> bool {
+  if len(stored) != 64 || len(given) != 64 { return false; }
+  let mut wrong: i64 = 0;
+  for i in 0..64 invariant len(stored) == 64 && len(given) == 64 {
+    if !sh_digit(stored[i]) && (stored[i] < 97 || stored[i] > 102) { return false; }
+    let a: i64 = stored[i];
+    let b: i64 = given[i];
+    wrong = wrong | (a ^ b);
+  }
+  return wrong == 0;
+}
+
+// Return no cells for a wrong secret. The event key defaults to the SHA-256 of the whole body, and the stored body is cut to body_max bytes.
+pub fn sa_webhook(inout s: SessionDb, limits: str, now: str, since: str, task: str, enabled: bool, given: str, event: str, key_max: i64, content_type: str, body: str, body_max: i64) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut cells: Vec<String> = vec_new::<String>();
+  let stored: Sl_Rows = sl_read(db,"SELECT secret FROM task_ingest_state WHERE schedule_id=?1",1,1,task,"",-1,0);
+  if stored.code != 0 { return move stored; }
+  if len(stored.cells) != 1 || !sa_secret_matches(str_bytes(vec_get::<String>(stored.cells,0)),str_bytes(given)) { return sa_result(move cells); }
+  if !enabled { sa_report(inout cells,"off",task,"",0); return sa_result(move cells); }
+  let bytes: ref [u8] = str_bytes(body);
+  let mut key: String = string_from("hook:");
+  let named: ref [u8] = sn_trim(str_bytes(event),false);
+  if len(named) > 0 {
+    let whole: String = sh_string_of(named);
+    let name: String = sw_clip(whole,key_max,false);
+    key = sn_add(move key,name);
+  } else {
+    let digest: String = sp_hash(bytes);
+    key = sn_add(move key,digest);
+  }
   let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT json_group_array(key) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND key IN (SELECT value FROM json_each(?1,'$.keys'))",args,1,false,true);
-  return move out;
+  let known: bool = sa_known(db,inout out,task,key);
+  if known { sa_report(inout cells,"duplicate",task,"",0); return sa_result(move cells); }
+  let mut data: String = string_with_capacity(256);
+  if len(bytes) <= 1048576 { data = string_with_capacity(len(bytes)+len(bytes)/8+256); }
+  data = sn_add(move data,"{\"kind\":\"webhook\",\"body\":\"");
+  if body_max >= 0 && len(bytes) > body_max {
+    let part: ref [u8] = subview(bytes,0,body_max);
+    let kept: String = string_from_utf8_lossy(part);
+    data = sw_json_text(move data,kept);
+  }
+  else { data = sw_json_text(move data,body); }
+  data = sn_addc(move data,34);
+  if len(content_type) > 0 { data = sa_field(move data,",\"contentType\":",content_type); }
+  data = sn_addc(move data,125);
+  let mut open: bool = false;
+  sa_take(db,inout out,inout open,inout cells,limits,now,since,task,key,data,"","",0);
+  sa_end(db,inout out,inout open);
+  if out.code != 0 { return sl_empty(move out); }
+  return sa_result(move cells);
+}
+
+// Read missed events in the order of columns task, key, payload, title, body, parent, root and depth. title and body complete a delegation payload.
+// Clip them here because counting characters in SQL is quadratic for long non-ASCII text.
+fn sa_missed(db: SqConn, inout out: StoreResult, sql: str, watchers: str) -> Vec<String> ! fs, alloc {
+  let mut events: Vec<String> = vec_new::<String>();
+  let Some(q) = sq_prepare(db,sql) else { sa_error(db,inout out,1); return move events; };
+  if !sq_bind_text(inout q,1,watchers) { sq_finalize(move q); sa_error(db,inout out,25); return move events; }
+  let mut err: i64 = 0;
+  let mut rows: SqRows = sq_query(inout q);
+  for step in 0..MAX_LEN {
+    let Some(row) = sq_next(inout rows,inout err) else { break; };
+    let Some(task) = sq_text(row,0) else { sq_release(move row); continue; };
+    let Some(key) = sq_text(row,1) else { sq_release(move row); continue; };
+    let Some(head) = sq_text(row,2) else { sq_release(move row); continue; };
+    let mut data: String = string_from(head);
+    if let Some(body) = sq_text(row,4) {
+      data = sv_put_at(string_new(),head,0,maximum(0,len(head)-1));
+      if let Some(title) = sq_text(row,3) {
+        let short: String = sw_clip(title,200,true);
+        if len(short) > 0 { data = sa_field(move data,",\"title\":",short); }
+      }
+      let excerpt: String = sw_clip(body,2000,false);
+      data = sn_addc(sa_field(move data,",\"excerpt\":",excerpt),125);
+    }
+    let mut cause: String = string_new();
+    let mut root: String = string_new();
+    let mut depth: String = string_from("0");
+    if let Some(text) = sq_text(row,5) { cause = string_from(text); }
+    if let Some(text) = sq_text(row,6) { root = string_from(text); }
+    if let Some(text) = sq_text(row,7) { depth = string_from(text); }
+    sa_event(inout events,task,key,data,cause,root,depth);
+    sq_release(move row);
+  }
+  sq_finish(move rows);
+  sq_finalize(move q);
+  if err != 0 { sa_error(db,inout out,err); }
+  return move events;
+}
+
+fn sa_recover(db: SqConn, inout cells: Vec<String>, limits: str, now: str, since: str, sql: str, watchers: str) -> () ! fs, alloc {
+  if watchers == "[]" { return; }
+  let mut out: StoreResult = st_status(0,0);
+  let events: Vec<String> = sa_missed(db,inout out,sql,watchers);
+  if out.code != 0 { sa_report(inout cells,"error","",out.message,out.value); return; }
+  sa_events(db,inout cells,limits,now,since,events,"");
+}
+
+// At startup, recover completions missed between status persistence and ingestion, while offline or before runner attachment.
+// watchers lists delegation watchers as {id,after,sessionId}. sources lists task watchers as {id,after,source}. after is when the watcher was saved.
+// Consider the last 500 settled delegations. Manual or stopped closures have no result and are skipped. Events without a key row are the missed ones.
+pub fn sa_catch_up(inout s: SessionDb, limits: str, now: str, since: str, watchers: str, sources: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut cells: Vec<String> = vec_new::<String>();
+  sa_recover(db,inout cells,limits,now,since,"WITH watcher AS MATERIALIZED (SELECT key ord,value->>'$.id' task,nullif(value->>'$.sessionId','') sid,strftime('%Y-%m-%dT%H:%M:%fZ',value->>'$.after') after FROM json_each(?1)), recent AS MATERIALIZED (SELECT rowid n,session_id sid,id,'deleg:'||id key,json_extract(record,'$.completedAt') at,record->>'turnId' request FROM delegations WHERE json_extract(record,'$.status') IN ('completed','failed') AND json_extract(record,'$.completedAt')>(SELECT min(value->>'$.after') FROM json_each(?1)) ORDER BY at DESC LIMIT 500), missed AS MATERIALIZED (SELECT w.ord,w.task,r.* FROM recent r JOIN watcher w ON strftime('%Y-%m-%dT%H:%M:%fZ',r.at)>w.after AND (w.sid IS NULL OR w.sid=r.sid) WHERE NOT EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=w.task AND key=r.key)) SELECT m.task,m.key,json_object('kind','delegation','sessionId',m.sid,'delegationId',m.id,'state',g.record->>'status'),coalesce(CASE WHEN json_type(g.record,'$.description')='text' THEN nullif(g.record->>'description','') END,CASE WHEN json_type(g.record,'$.task')='text' THEN g.record->>'task' END),coalesce(CASE WHEN json_type(g.record,'$.result')='text' THEN nullif(g.record->>'result','') END,CASE WHEN json_type(g.record,'$.partialResult')='text' THEN nullif(g.record->>'partialResult','') END,CASE WHEN json_type(g.record,'$.error')='text' THEN g.record->>'error' END,''),d.event_id,d.root_id,CAST(d.depth+1 AS TEXT) FROM missed m JOIN delegations g ON g.rowid=m.n LEFT JOIN auto_deliveries d ON d.request_id=m.request ORDER BY m.ord,m.at,m.n DESC",watchers);
+  sa_recover(db,inout cells,limits,now,since,"SELECT w.value->>'$.id','task:'||e.id,json_object('kind','task','scheduleId',e.schedule_id,'eventId',e.id,'result',e.data->>'result'),NULL,NULL,e.id,coalesce(e.data->>'rootId',e.id),CAST(coalesce(e.data->>'depth',0)+1 AS TEXT) FROM json_each(?1) w CROSS JOIN task_events e ON e.schedule_id=w.value->>'$.source' WHERE json_extract(e.data,'$.state')='closed' AND nullif(e.data->>'result','') IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',coalesce(e.data->>'closedAt',e.data->>'at'))>strftime('%Y-%m-%dT%H:%M:%fZ',w.value->>'$.after') AND NOT EXISTS(SELECT 1 FROM task_event_keys WHERE schedule_id=w.value->>'$.id' AND key='task:'||e.id) ORDER BY w.key,e.rowid DESC",sources);
+  return sa_result(move cells);
 }
 
 pub fn sa_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
@@ -180,30 +507,6 @@ pub fn sa_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let mut out: StoreResult = st_status(0,0);
   out.message = string_from("null");
   sg_step(db,inout out,"SELECT data FROM task_events WHERE id=(?1->>'$.id')",args,1,false,true);
-  return move out;
-}
-
-pub fn sa_event_count_since(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT CAST(count(*) AS TEXT) FROM task_event_keys WHERE schedule_id=(?1->>'$.scheduleId') AND at>=(?1->>'$.since') AND event_id<>''",args,1,false,true);
-  return move out;
-}
-
-pub fn sa_root_event_count(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT CAST(count(*) AS TEXT) FROM task_event_keys WHERE root_id=(?1->>'$.rootId') AND event_id<>''",args,1,false,true);
-  return move out;
-}
-
-pub fn sa_delivery(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT json_object('requestId',request_id,'scheduleId',schedule_id,'eventId',event_id,'rootId',root_id,'depth',depth,'sessionId',session_id,'at',at) FROM auto_deliveries WHERE request_id=(?1->>'$.requestId')",args,1,false,true);
   return move out;
 }
 

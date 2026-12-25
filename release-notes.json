@@ -30,6 +30,16 @@
         "kind": "fixed",
         "ko": "AI가 줄임 번호로 위임을 멈추거나 읽지 못하던 문제와 하위 대화 아래의 하위 목록을 읽지 못하던 문제를 고쳤습니다.",
         "en": "Fixed the AI failing to stop or read a delegation by its short id, or to list sub-chats below a sub-chat."
+      },
+      {
+        "kind": "fixed",
+        "ko": "다른 대화의 작업이 끝나면 실행되는 예약 작업이 있고 길게 답한 작업이 많이 쌓여 있으면 앱을 켤 때 몇 초씩 멈추던 문제를 고쳤습니다.",
+        "en": "Fixed a freeze of several seconds at startup when a scheduled task runs after other conversations' work finishes and many long results had piled up."
+      },
+      {
+        "kind": "fixed",
+        "ko": "컴퓨터의 시간대가 바뀌어 예약한 시각이 이미 지난 것이 되면 한 번만 실행하는 예약이 실행되지 않고 끝나던 문제를 고쳤습니다.",
+        "en": "Fixed one-time schedules that ended without running when the computer's time zone changed and the scheduled time had already passed there."
       }
     ]
   },
