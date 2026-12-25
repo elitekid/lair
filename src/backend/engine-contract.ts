@@ -149,6 +149,8 @@ export interface EngineInput {
   /** ACP delegation rules (opencode, kiro, qwen). The adapter prepends them to context only when app tools are attached, as determined after initialize. */
   appToolsContext?: string;
   attachments?: Attachment[];
+  /** Folder holding this conversation's attachments. agy opens it at launch so files sent mid-run are readable. */
+  attachmentFolder?: string;
   /** Attachment ID to JPEG resized to engine limits. Never persist. */
   imageCopies?: ReadonlyMap<string, Buffer>;
   threadId?: string;

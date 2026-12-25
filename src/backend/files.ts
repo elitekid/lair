@@ -488,6 +488,11 @@ export class FileAccess {
     if (!this.directoryIdentity.isDirectory()) throw new WireError(wire('wireWork.file.storageNotDirectory'), '첨부 저장소가 폴더가 아니야.');
   }
 
+  /** Where this conversation's copied attachments are stored. */
+  attachmentFolder(sessionId: string): string {
+    return join(this.directory, 'attachments', sessionId);
+  }
+
   private async checkStorage(): Promise<void> {
     if (!sameFile(await checkedDirectory(this.directory), this.directoryIdentity)) {
       throw new WireError(wire('wireWork.file.storageMoved'));

@@ -9254,6 +9254,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       worktreeEnvFor: path => this.worktreeEnvFor(path),
       writableFilesFor: sessionId => this.writableFilesFor(sessionId),
       resolveAttachment: (sessionId, file) => this.filesFor(sessionId).resolve(attachmentRoot(this.fileTargetDeps, sessionId), sessionId, file),
+      attachmentFolder: async sessionId => (await this.writableFilesFor(sessionId)).attachmentFolder(sessionId),
       changed: sessionId => this.changed(sessionId),
       steerOpened: session => this.steerOpened(session),
       markDispatched: (session, turn, controller) => this.markDispatched(session, turn, controller),

@@ -55,6 +55,8 @@ export interface EngineRunDeps {
   writableFilesFor(sessionId: string): Promise<unknown>;
   /** Validate attachments through the same file access resolver as the initial request. Throw on failure. */
   resolveAttachment(sessionId: string, file: Attachment): Promise<unknown>;
+  /** Where files attached to this conversation are stored. */
+  attachmentFolder(sessionId: string): Promise<string>;
   changed(sessionId?: string): void;
   steerOpened(session: Session): void;
   markDispatched(session: Session, turn: Turn, controller: AbortController): void;
@@ -181,7 +183,7 @@ export async function engineInputFor(deps: EngineRunDeps, session: Session, turn
   const text = launchOnly ? undefined : await engineRequestText(deps.engineInput, { session, turn, language, appTools, reattached, resumeThreadId });
   const prompt = text?.prompt ?? '', context = text?.context, appToolsContext = text?.appToolsContext;
   const compact = deps.autoCompact(session, { engine, account: turn.execution!.account?.id, model: turn.execution!.model }); // Resolve precedence once.
-  return { requestId: turn.id, attemptId: turn.attemptId!, instructionLanguage: language, textLanguage: deps.textLanguageOf(session), appActions: deps.appActionsOn(), appGuides, commonMemory: !session.temporary && !session.memoryOff && !localLightRun(provider),
+  return { requestId: turn.id, attemptId: turn.attemptId!, ...(engine === 'agy' ? { attachmentFolder: await deps.attachmentFolder(session.id) } : {}), instructionLanguage: language, textLanguage: deps.textLanguageOf(session), appActions: deps.appActionsOn(), appGuides, commonMemory: !session.temporary && !session.memoryOff && !localLightRun(provider),
     projectPath: turn.execution!.projectPath, ...(runFoldersOf(turn.execution) ? { folders: runFoldersOf(turn.execution)! } : {}), model: turn.execution!.model,
     approval: session.settingsAssistant ? 'ask' : turn.execution!.approval ?? 'ask', approvalNow: () => session.settingsAssistant ? 'ask' : turn.execution?.approval ?? 'ask', ...(turn.execution!.effort ? { effort: turn.execution!.effort } : {}),
     ...(turn.execution!.speed ? { speed: turn.execution!.speed } : {}),

@@ -3,11 +3,11 @@
 import { dirname, relative, isAbsolute, sep } from 'node:path';
 import { APP_MCP_SERVER } from './app-tool-names';
 import { startAppMcpHttp } from './app-mcp-http';
-import { realpath } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { runCollectedCommand } from './engine-command';
 import { ACTIVITY_LIMIT, EngineFailure, ThreadLostError, type CodingEngine, type EngineInput, type EngineResult } from './engine-contract';
 import { startAgyLogin } from './agy-login';
-import type { Activity, LimitWindow, EngineInfo, EngineModel, EngineState, FailureCause, FailureKind } from '../shared/contracts';
+import type { Activity, Attachment, LimitWindow, EngineInfo, EngineModel, EngineState, FailureCause, FailureKind } from '../shared/contracts';
 import { engineText, ENGINE_TEXT } from '../shared/engine-text';
 import { attachmentNotice, takesImage } from './engine-images';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
@@ -214,7 +214,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     defaultModel: 'default',
     fallbackModels: ['default'],
     // Main runs receive approvals and follow-up instructions through user hooks.
-    capabilities: { images: true, approvals: true, steer: true, stop: true, resume: true, sandbox: 'none', compaction: true, summary: true, questions: false,
+    capabilities: { images: true, approvals: true, steer: true, steerAttachments: true, stop: true, resume: true, sandbox: 'none', compaction: true, summary: true, questions: false,
       worker: true, workerModes: ['research', 'generate', 'write', 'check'], accounts: true,
     },
     // Prepend app instructions to the prompt.
@@ -286,18 +286,35 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
       });
       hooks = await startAgyHooks(prepared.home, {
         signal: input.signal, projectPath: input.projectPath, textLanguage: input.textLanguage, onEvent: input.onEvent, onApproval,
+        steerText: request => (request.attachments ?? []).every(opened) ? withFiles(request.text, request.attachments ?? []) : undefined,
       }).catch(() => undefined);
       if (!hooks) { hooksMissing(); return; }
       return { env: hooks.env, rules: onApproval ? rulesFor(kind, { mcp: mcpNames, web, ...paths, approvalHook: true }) : rules };
     }
     if (input.signal.aborted) throw stoppedError();
     const attachments = input.attachments ?? [];
+    /** agy takes text only, so attachments go in as a list of paths. */
+    function withFiles(text: string, files: Attachment[]): string {
+      if (!files.length) return text;
+      const imageHint = files.some(file => takesImage('agy', file.name)) ? engineText({
+        ko: /* i18n-keep: Image instructions for the agy model only, paired with the English version below. */ '\n\n첨부 그림은 목록의 경로로 read_file을 호출해 확인합니다.',
+        en: '\n\nInspect the attached images with read_file using the paths in the list.',
+      }, input.instructionLanguage) : '';
+      return `${text || engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}${attachmentNotice(files, input.instructionLanguage)}${imageHint}`;
+    }
     // Add image directories only to read paths and explicitly deny workspace writes there.
     const dirs = new Set(folders);
     const images = attachments.filter(file => takesImage('agy', file.name));
     for (const file of images) {
       const path = relative(input.projectPath, file.path);
       if (isAbsolute(path) || path.startsWith('..' + sep)) dirs.add(dirname(file.path));
+    }
+    // Files attached while the run works land in this conversation's folder, which must be open from the start.
+    const sent = auxiliary ? undefined : input.attachmentFolder;
+    if (sent && await mkdir(sent, { recursive: true, mode: 0o700 }).then(() => true, () => false)) dirs.add(sent);
+    /** Whether agy was started with access to the file. A file elsewhere waits for the next request, which opens its folder. */
+    function opened(file: Attachment): boolean {
+      return [input.projectPath, ...dirs].some(folder => { const rest = relative(folder, file.path); return !isAbsolute(rest) && rest !== '..' && !rest.startsWith('..' + sep); });
     }
     if (kind === 'main-workspace') {
       // Deny takes precedence, so exclude image directories inside or containing a writable directory.
@@ -308,15 +325,10 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
         if (folder && !roots.some(root => within(root, folder) || within(folder, root))) rules.deny?.push(`write_file(${folder})`);
       }
     }
-    const imageHint = images.length ? engineText({
-      ko: /* i18n-keep: Image instructions for the agy model only, paired with the English version below. */ '\n\n첨부 그림은 목록의 경로로 read_file을 호출해 확인합니다.',
-      en: '\n\nInspect the attached images with read_file using the paths in the list.',
-    }, input.instructionLanguage) : '';
-    const fileContext = attachmentNotice(attachments, input.instructionLanguage) + imageHint;
     // Prepend app instructions for a new engine conversation or when the last request has no record of receiving them.
     const rulesHead = !auxiliary && (!input.threadId || input.appRulesPending)
       ? `${engineText(MORE_ENGINE_TEXT.appRulesFrame, input.instructionLanguage).wrap(appRulesText(input.instructionLanguage, input.appActions !== false, { engine: 'agy', guides: input.appGuides, memory: input.commonMemory !== false, web: input.web?.off !== true }))}\n\n` : '';
-    const prompt = `${rulesHead}${input.context ? `${input.context}\n\n` : ''}${input.prompt || engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}${fileContext}`;
+    const prompt = `${rulesHead}${input.context ? `${input.context}\n\n` : ''}${withFiles(input.prompt, attachments) || engineText(ENGINE_TEXT.attachments, input.instructionLanguage).emptyPrompt}`;
     const args = [`-p=${prompt}`, '--output-format', 'stream-json', ...agyModelArgs(input.model, input.effort),
       ...(input.threadId ? ['--conversation', input.threadId] : []), ...[...dirs].flatMap(folder => ['--add-dir', folder])];
     let reply = '';

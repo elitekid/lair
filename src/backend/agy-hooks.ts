@@ -54,7 +54,10 @@ async function readRequest(req: IncomingMessage): Promise<Fields> {
   return fields(JSON.parse(Buffer.concat(chunks).toString()));
 }
 
-type HookInput = Pick<EngineInput, 'signal' | 'projectPath' | 'onEvent' | 'textLanguage'> & Partial<Pick<EngineInput, 'onApproval'>>;
+type HookInput = Pick<EngineInput, 'signal' | 'projectPath' | 'onEvent' | 'textLanguage'> & Partial<Pick<EngineInput, 'onApproval'>> & {
+  /** Text agy receives for a mid-run message, with attachments listed by path. Undefined when it cannot open one of them. */
+  steerText: (request: SteerRequest) => string | undefined;
+};
 
 export async function startAgyHooks(home: string, input: HookInput) {
   const token = randomBytes(32).toString('hex');
@@ -73,10 +76,11 @@ export async function startAgyHooks(home: string, input: HookInput) {
     return batch;
   }
   async function steer(request: SteerRequest): Promise<SteerOutcome> {
-    if (!closed && !request.attachments?.length && request.text.trim()) {
+    const text = input.steerText(request);
+    if (!closed && text?.trim()) {
       try {
         if (!queue.length) writeFileSync(flag, '', { flag: 'wx', mode: 0o600 });
-        queue.push(request);
+        queue.push({ id: request.id, text });
         return { kind: 'accepted' };
       } catch { /* Defer to the next request. */ }
     }
