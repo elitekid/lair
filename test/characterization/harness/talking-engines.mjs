@@ -16,12 +16,13 @@ const root = path.dirname(path.dirname(fs.realpathSync(process.argv[1])));
 const log = entry => fs.appendFileSync(path.join(root, 'engine-log.jsonl'), JSON.stringify({ ...entry, pid: process.pid }) + '\\n');
 const out = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const wait = ms => new Promise(done => setTimeout(done, ms));
-// [outlive] keeps the engine working after its input closes, like one left behind by a killed app.
+// [outlive] keeps the engine working after its input closes, like one left behind by a killed app. It also runs a command in a group of its own.
 let outlive = false;
+const stay = () => { outlive = true; log({ command: require('node:child_process').spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' }).pid, text: '' }); };
 process.stdout.on('error', () => {});
 const closed = () => { if (!outlive) process.exit(0); };
 // [steps=N] tool batches, [ms=N] each.
-const plan = text => (outlive ||= text.includes('[outlive]'), { steps: Number(/\\[steps=(\\d+)\\]/.exec(text)?.[1] ?? 1), ms: Number(/\\[ms=(\\d+)\\]/.exec(text)?.[1] ?? 20) });
+const plan = text => (text.includes('[outlive]') && stay(), { steps: Number(/\\[steps=(\\d+)\\]/.exec(text)?.[1] ?? 1), ms: Number(/\\[ms=(\\d+)\\]/.exec(text)?.[1] ?? 20) });
 `;
 
 const CLAUDE = `#!/usr/bin/env node

@@ -137,29 +137,6 @@ function signal(pid: number, name: NodeJS.Signals | 0): SignalResult {
   try { process.kill(pid, name); return 'ok'; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'gone' : 'failed'; }
 }
 
-/**
- * End a process this run did not start, with its descendants: SIGTERM first, SIGKILL after five seconds (taskkill /T /F on Windows).
- * Never signals a process group, because an engine without its own group shares the app's. The caller has verified the identity of root.
- */
-export async function endProcessTree(root: number): Promise<boolean> {
-  if (process.platform === 'win32') return (await runCommand(systemTaskkillPath(), ['/PID', String(root), '/T', '/F'], POWERSHELL_TIMEOUT_MS)) !== null;
-  const rows = await readTable() ?? [];
-  const pids = [root, ...descendantsOf(root, childrenOf(rows)).map(row => row.pid)].reverse();
-  const startIds = await Promise.all(pids.map(pid => captureStartId(pid)));
-  for (const pid of pids) signal(pid, 'SIGTERM');
-  const gone = async (limitMs: number): Promise<boolean> => {
-    const until = Date.now() + limitMs;
-    while (pids.some(pid => signal(pid, 0) !== 'gone')) {
-      if (Date.now() >= until) return false;
-      await new Promise(done => setTimeout(done, 50));
-    }
-    return true;
-  };
-  if (await gone(KILL_GRACE_MS)) return true;
-  for (const [index, pid] of pids.entries()) if (startIds[index] && await captureStartId(pid) === startIds[index]) signal(pid, 'SIGKILL');
-  return gone(1_000);
-}
-
 const samePids = (a: Set<number>, b: Set<number>): boolean => a.size === b.size && [...a].every(pid => b.has(pid));
 
 export function createStalledCommands(deps: StalledCommandsDeps): StalledCommands {

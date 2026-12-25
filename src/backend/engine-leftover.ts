@@ -3,33 +3,62 @@
 // Record each engine process a chat starts in one small file and delete the file on exit. Files found at startup belong to the previous run.
 // Never blocks a request: a process that cannot be identified or ended is logged and left alone.
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { logLine } from './app-log';
-import { captureStartId, sameProcess } from './process-tree';
-import { endProcessTree } from './stalled-commands';
+import { captureStartId, sameProcess, terminateProcessTree } from './process-tree';
 import { withRunOwner } from './system-resources/owners';
+import { finishRun, trackRun } from './worker-run';
 
-const FILE_NAME = /^(.+)\.(\d+)\.txt$/;
+/** Session ID, PID and, for an engine leading its own process group, a mark. The content is the start ID. */
+const FILE_NAME = /^(.+)\.(\d+)(\.group)?\.txt$/;
+const WINDOWS_WAIT_MS = 5_000;
 
 export interface EngineLeftovers {
   /** End what the previous app run left in this chat, then run with the chat as owner of the engines it starts. */
   run<T>(sessionId: string, work: () => Promise<T>): Promise<T>;
 }
 
+interface Leftover { pid: number; group: boolean; file: string }
+
+const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** End the engine with the commands it started. Return whether anything was still running and whether it is confirmed gone. */
+async function endLeftover({ pid, group, file }: Leftover): Promise<{ found: boolean; gone: boolean }> {
+  // PIDs start over with the computer.
+  if (statSync(file).mtimeMs < Date.now() - uptime() * 1_000) return { found: false, gone: true };
+  const startId = readFileSync(file, 'utf8');
+  const state = await sameProcess(pid, startId);
+  // The engine is gone, but commands in its own process group may still run.
+  if (state === 'gone' && group) return { found: false, gone: (await terminateProcessTree(pid, { startId })).reaped === true };
+  if (state !== 'same') return { found: false, gone: state === 'gone' };
+  if (process.platform !== 'win32') {
+    const key = `leftover:${pid}`;
+    trackRun(key, pid);
+    return { found: true, gone: await finishRun(key) === 0 };
+  }
+  await terminateProcessTree(pid, { startId });
+  for (const until = Date.now() + WINDOWS_WAIT_MS; Date.now() < until;) {
+    if (await sameProcess(pid, startId) !== 'same') return { found: true, gone: true };
+    await new Promise(done => setTimeout(done, 100));
+  }
+  return { found: true, gone: false };
+}
+
 export function createEngineLeftovers(dataDirectory: string): EngineLeftovers {
   const folder = join(dataDirectory, 'engine-live');
-  const left = new Map<string, Array<{ pid: number; file: string }>>();
+  const left = new Map<string, Leftover[]>();
   let names: string[] = [];
   try { names = readdirSync(folder); } catch { /* Nothing recorded yet. */ }
   for (const name of names) {
     const match = FILE_NAME.exec(name);
-    if (match) left.set(match[1], [...(left.get(match[1]) ?? []), { pid: Number(match[2]), file: join(folder, name) }]);
+    if (match) left.set(match[1], [...(left.get(match[1]) ?? []), { pid: Number(match[2]), group: match[3] !== undefined, file: join(folder, name) }]);
   }
 
-  const record = async (child: ChildProcess, sessionId: string): Promise<void> => {
+  const record = async (child: ChildProcess, groupLeader: boolean, sessionId: string): Promise<void> => {
     const pid = child.pid!;
-    const file = join(folder, `${sessionId}.${pid}.txt`);
+    const file = join(folder, `${sessionId}.${pid}${groupLeader ? '.group' : ''}.txt`);
     let ended = false;
     child.once('exit', () => { ended = true; rmSync(file, { force: true }); });
     const startId = await captureStartId(pid);
@@ -42,23 +71,20 @@ export function createEngineLeftovers(dataDirectory: string): EngineLeftovers {
     const found = left.get(sessionId);
     if (!found) return;
     left.delete(sessionId);
-    for (const { pid, file } of found) {
+    await Promise.all(found.map(async item => {
       try {
-        const startId = readFileSync(file, 'utf8');
-        if (await sameProcess(pid, startId) === 'same') {
-          const ended = await endProcessTree(pid);
-          logLine('backend', /* i18n-keep: Backend log. */ `앱이 꺼진 뒤에도 돌던 앞 엔진을 끝냈어: pid ${pid}, 종료 확인 ${ended}`);
-        }
-        rmSync(file, { force: true });
-      } catch (error) { logLine('backend', /* i18n-keep: Backend log. */ `앞 엔진이 남았는지 확인하지 못했어: pid ${pid} ${error instanceof Error ? error.message : String(error)}`); }
-    }
+        const result = await endLeftover(item);
+        if (result.found || !result.gone) logLine('backend', /* i18n-keep: Backend log. */ `앱이 꺼진 뒤 남은 앞 엔진을 정리했어: pid ${item.pid}, 종료 확인 ${result.gone}`);
+        rmSync(item.file, { force: true });
+      } catch (error) { logLine('backend', /* i18n-keep: Backend log. */ `앞 엔진이 남았는지 확인하지 못했어: pid ${item.pid} ${reasonOf(error)}`); }
+    }));
   };
 
   return {
     async run(sessionId, work) {
       await clear(sessionId);
-      return withRunOwner(sessionId, work, child => {
-        void record(child, sessionId).catch(error => logLine('backend', /* i18n-keep: Backend log. */ `엔진 실행 기록을 남기지 못했어. ${error instanceof Error ? error.message : String(error)}`));
+      return withRunOwner(sessionId, work, (child, groupLeader) => {
+        void record(child, groupLeader, sessionId).catch(error => logLine('backend', /* i18n-keep: Backend log. */ `엔진 실행 기록을 남기지 못했어. ${reasonOf(error)}`));
       });
     },
   };

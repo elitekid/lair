@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertAllRead, engineLog, marks, pause, withChat } from './harness/talking-engines.mjs';
@@ -151,24 +152,27 @@ for (const [engine, how] of [['claude', '새 글'], ['codex', '예약']]) {
       const run = await scheduleIn(chat, engine, id, '<k1>');
       await chat.send(id, '<k0> [outlive] [steps=600] [ms=100]');
       await pause(1500);
-      const [{ pid }] = engineLog(chat.session.root);
+      const { pid, command } = engineLog(chat.session.root).find(entry => entry.command);
       await chat.session.crash();
       await pause(300);
-      assert.equal(alive(pid), true);
+      assert.deepEqual([pid, command].map(alive), [true, true]);
       await chat.session.start();
       assert.deepEqual((await chat.state(id)).turns.map(turn => turn.status), ['unknown']);
       await (how === '예약' ? run() : chat.send(id, '<k1>'));
       for (const end = Date.now() + 10_000; Date.now() < end && (await chat.state(id)).turns.length < 2;) await pause(50);
       let state = await chat.settled(id);
-      assert.equal(alive(pid), false);
+      assert.deepEqual([pid, command].map(alive), [false, false]);
       await chat.send(id, '<k2>');
       state = await chat.settled(id);
-      const log = engineLog(chat.session.root);
+      const log = engineLog(chat.session.root).filter(entry => !entry.command);
       assert.deepEqual(state.turns.map(turn => turn.status), ['unknown', 'completed', 'completed']);
       assert.equal(state.turns[0].unknownResolvedAt, undefined);
       assert.deepEqual(marks(log, 'k'), [0, 1, 2]);
       assert.deepEqual(log.map(entry => /도중에 끊겼다|broke off midway/.test(entry.text)), [false, true, false]);
       assert.deepEqual(state.queue ?? [], []);
+      // An engine that ended normally leaves no record behind.
+      await chat.session.close();
+      assert.deepEqual(readdirSync(join(chat.session.directory, 'engine-live')), []);
     });
   });
 }
