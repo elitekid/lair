@@ -391,7 +391,7 @@ fn ar_read(inout s: ArchiveImport, flag: Stop) -> ArStep ! fs, alloc {
     let external: String = string_from(vec_get::<ArUnit>(s.units,i).external);
     let mtime: f64 = vec_get::<ArUnit>(s.units,i).mtime;
     let mut replaced: i64 = 0;
-    let length: i64 = ar_draft(inout batch,data,name,external,ar_when(mtime),s.id,inout replaced,inout fault);
+    let length: i64 = ar_draft(inout batch,flag,data,name,external,ar_when(mtime),s.id,inout replaced,inout fault);
     if fault != 0 { return ar_error(fault); }
     s.replaced = ar_add(s.replaced,replaced);
     s.conversations = ar_add(s.conversations,1);

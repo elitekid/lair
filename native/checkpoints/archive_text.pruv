@@ -258,7 +258,7 @@ fn ar_when(ms: f64) -> i64 {
 }
 
 // Decode one file and append its draft as a JSON object. replaced counts U+FFFD. The result is the UTF-8 size of the text.
-fn ar_draft(inout batch: [u8], raw: [u8], name: str, external: str, when: i64, source: str, inout replaced: i64, inout fault: i64) -> i64 ! alloc {
+fn ar_draft(inout batch: [u8], flag: Stop, raw: [u8], name: str, external: str, when: i64, source: str, inout replaced: i64, inout fault: i64) -> i64 ! fs, alloc {
   let mut from: i64 = 0;
   if len(raw) >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191 { from = 3; }
   let plain: String = lossy(subview(raw,from,len(raw)));
@@ -267,9 +267,13 @@ fn ar_draft(inout batch: [u8], raw: [u8], name: str, external: str, when: i64, s
   for i in 0..len(d) {
     if i <= len(d)-3 && d[i] == 239 && d[i+1] == 191 && d[i+2] == 189 { replaced = ar_add(replaced,1); }
   }
+  // A single file can take most of a second, so a stop is checked between the passes over its text.
+  if cancelled(flag) { fault = AR_CANCELLED; return 0; }
   let text: String = text_nfc(plain);
+  if cancelled(flag) { fault = AR_CANCELLED; return 0; }
   let title: String = ar_title(text,name);
   let indexed: String = ar_index(text,inout fault);
+  if cancelled(flag) { fault = AR_CANCELLED; return 0; }
   let at: String = string_push_int(string_new(),when);
   gj(inout batch,"{\"externalId\":");
   ar_quote(inout batch,external);
