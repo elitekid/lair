@@ -31,6 +31,7 @@ import type { DelegationPolicy } from '../requests/delegation-policy';
 import { delegationFolder, within } from '../workspace';
 import { delegationBase } from '../output-folder';
 import { localLinkReady } from '../engine-run';
+import { withoutStartNotice } from '../system-resources/owners';
 import { engineInstallJob, engineUpdateRunning, installingMessage } from '../engine-children';
 import type { SessionStore } from '../store';
 import type { CheckpointVault } from '../checkpoints';
@@ -63,7 +64,7 @@ export function preparedWorker(run: WorkerRunner, prepare: (accountId: string | 
     if (input.signal.aborted) throw stopped();
     if (Date.now() >= deadline) throw new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000));
     const task = rules ? `${rules}\n\n${input.task}` : input.task;
-    return run({ ...input, task, timeoutMs: Math.max(1000, deadline - Date.now()) });
+    return withoutStartNotice(() => run({ ...input, task, timeoutMs: Math.max(1000, deadline - Date.now()) }));
   };
 }
 

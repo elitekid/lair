@@ -27,7 +27,8 @@ function relocationNotice(turn: Turn, language: InstructionLanguage): string | u
 function brokenOffNotice(session: Session, turn: Turn, language: InstructionLanguage): string | undefined {
   const at = session.turns.findIndex(item => item.id === turn.id);
   const previous = (at < 0 ? session.turns : session.turns.slice(0, at)).filter(item => item.dispatch !== 'pending').at(-1);
-  return previous?.status === 'unknown' ? engineText(ENGINE_TEXT.brokenOff, language) : undefined;
+  // A lost turn waiting for automatic recovery counts too. The recovery itself carries its own instruction.
+  return previous?.status === 'unknown' || (previous?.failureCause === 'backend-exit' && !turn.recovery) ? engineText(ENGINE_TEXT.brokenOff, language) : undefined;
 }
 
 /** Narrow callbacks created once by the service. This module has no dependency on the service object. */

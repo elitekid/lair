@@ -31,6 +31,12 @@ export function withRunOwner<T>(sessionId: string, run: () => T, onStart?: (chil
   return ownerStore.run({ sessionId, onStart }, run);
 }
 
+/** Keep the owner but not onStart, for delegated workers: their own records decide what happens to them after a restart. */
+export function withoutStartNotice<T>(run: () => T): T {
+  const owner = ownerStore.getStore();
+  return owner ? ownerStore.run({ sessionId: owner.sessionId }, run) : run();
+}
+
 /** Asynchronously read macOS or Linux start IDs via serialized commands. Return null on Windows or failure. */
 async function readStartId(pid: number): Promise<string | null> {
   if (process.platform === 'linux') {

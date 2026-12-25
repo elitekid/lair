@@ -117,7 +117,7 @@ import { attachmentClipHandlers, createAttachmentClipRequests, type AttachmentCl
 import { appendPendingAttachments, commitComposerAttachments, commitPendingAttachments as commitPending, pruneExcludedScenes, type PendingAttachmentDeps } from './pending-attachments';
 import { accountHandlers, accountRemovingError, createAccountRequests, type AccountKind, type AccountRequests } from './requests/accounts';
 import { systemResourcesHandlers, type SystemResourcesKind } from './requests/system-resources';
-import { createEngineLeftovers, type EngineLeftovers } from './engine-leftover';
+import { createEngineLeftovers } from './engine-leftover';
 import { accountStatusHandlers, createAccountStatus, watchProviderKeys, type AccountStatus, type AccountStatusKind } from './requests/account-status';
 import { accountAuthHandlers, createAccountAuth, type AccountAuth, type AccountAuthKind } from './requests/account-auth';
 import { createLocalProviderRequests, localProviderHandlers, type LocalProviderKind, type LocalProviderRequests } from './requests/local-providers';
@@ -507,7 +507,7 @@ export class SessionService {
   private readonly browserStepPending = new Map<string, number>();
   /** Protect browser evidence directories during calls and schedule cleanup (browser-evidence-live.ts). */
   private readonly browserEvidence = createBrowserEvidenceLive(() => this.store.directory);
-  private readonly engineLeftovers: EngineLeftovers;
+  private readonly engineLeftovers = createEngineLeftovers(() => this.store.directory);
   /** Upload copy preparation by turnId. At request end, signal cancellation, wait briefly for completion, then delete the directory. */
   private readonly browserPrepares = new Map<string, Set<BrowserPrepareJob>>();
   private readonly engineInfo = Object.fromEntries(ENGINE_IDS.map(id => [id, { ...checkingEngineInfo(id),
@@ -1003,7 +1003,6 @@ export class SessionService {
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
     });
     this.tempArea = new TempArea(store.directory, randomUUID());
-    this.engineLeftovers = createEngineLeftovers(store.directory);
     this.documents = new DocumentsClient({ cacheDir: join(store.directory, 'documents'), onStatus: status => this.onDocStatus(status),
       log: line => this.reportError(`문서 읽기: ${line}`) });
     this.sourceViews = createSourceViews({
@@ -1044,6 +1043,7 @@ export class SessionService {
       blocker: session => this.sessionDeleteBlocker(session),
       cancelApprovals: id => cancelSessionDelegationApprovals(this.delegationApprovals, id),
       toTrash: session => this.trash.move(session),
+      endLeftover: id => { void this.engineLeftovers.clear(id); },
       scheduleCleanup: ids => this.removalCleanup.schedule(ids),
       prune: ids => this.paneSetRequests.prune(ids),
       changed: () => this.changed(),
@@ -6191,7 +6191,7 @@ export class SessionService {
     if (!this.closing && (session.queue ?? []).some(item => item.state === 'pending')) {
       // Skip separate queue hold notifications. Failure and unknown outcomes already triggered completion notices, and users initiated stops.
       const why = turn.status === 'completed' ? undefined : queueHoldAfter(turn, waiting);
-      if (why) this.holdQueue(session, why.text, false, turn.status === 'failed' ? turn.recovery?.origin ?? turn.id : undefined, why.i18n, item => !arrivedAfterStop(turn, item));
+      if (why) this.holdQueue(session, why.text, false, turn.status === 'failed' ? turn.recovery?.origin ?? turn.id : undefined, why.i18n, item => !arrivedAfterStop(turn, item, session));
       if (!why || session.queue?.some(item => item.state === 'pending')) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
     }
     this.budget.afterQueue(this.autoContinueDeps, this.sessions.get(session.id) ?? session, turn); // Open continuation first after interruption and report to the parent only after it finishes. Once the queue is held and idle, close failed request budgets without scheduled recovery.

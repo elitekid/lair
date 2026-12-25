@@ -132,10 +132,14 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
         : { text: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed') };
 }
 
-/** Whether a message came after the request was stopped or lost, so that end was not about it. Results stay paused with the work they belong to. */
-export function arrivedAfterStop(turn: Turn, item: QueuedRequest): boolean {
+/** Whether a message came after the request was stopped or lost, so that end was not about it. After a stop, results stay paused with the work they belong to. */
+export function arrivedAfterStop(turn: Turn, item: QueuedRequest, session: Pick<Session, 'delegations' | 'childResults'>): boolean {
   const stoppedAt = turn.stopRequestedAt ?? turn.completedAt;
-  return (turn.status === 'interrupted' || turn.status === 'unknown') && !item.delivery && stoppedAt !== undefined && item.createdAt > stoppedAt;
+  if (stoppedAt === undefined || (turn.status !== 'interrupted' && turn.status !== 'unknown')) return false;
+  if (!item.delivery) return item.createdAt > stoppedAt;
+  // Queue entries for results can be newer than the results in them.
+  return turn.status === 'unknown' && item.delivery.every(id => (session.delegations?.find(entry => entry.id === id)?.completedAt
+    ?? session.childResults?.find(entry => entry.id === id)?.createdAt ?? '') > stoppedAt);
 }
 
 /** Replace chain-specific queue holds with generic failure text once the schedule is gone. */

@@ -109,10 +109,12 @@ export function hasOpenTurn(session: Session): boolean {
   return facts ? facts.open > 0 : session.turns.some(turn => RUNNING.has(turn.status));
 }
 
-/** Whether any turn still has an unknown result that nobody settled. */
-export function hasUnknownTurn(session: Session): boolean {
+/** Whether the last turn has an unknown result that nobody settled. */
+export function endsUnknown(session: Session): boolean {
   const facts = unreadFacts(session);
-  return facts ? facts.unknown > 0 : session.turns.some(turn => turn.status === 'unknown' && !turn.unknownResolvedAt);
+  if (facts) return facts.unknown > 0 && facts.last?.status === 'unknown';
+  const last = session.turns.at(-1);
+  return last?.status === 'unknown' && !last.unknownResolvedAt;
 }
 
 /** The conversation without its turns, never reading them. */

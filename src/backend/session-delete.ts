@@ -14,6 +14,8 @@ interface SessionDeletionDeps {
   cancelApprovals(id: string): void;
   /** Mark the conversation as deleted and take it out of the list. Its data stays. */
   toTrash(session: Session): void;
+  /** End an engine a killed app left running in this conversation. */
+  endLeftover(id: string): void;
   scheduleCleanup(ids: string[]): void;
   prune(ids: string[]): void;
   changed(): void;
@@ -30,6 +32,7 @@ export function createSessionDeletion(deps: SessionDeletionDeps) {
   function removeRecord(session: Session): void {
     deps.cancelApprovals(session.id);
     deps.toTrash(session);
+    deps.endLeftover(session.id);
     const batch = currentEdits()?.deletion;
     const removed = batch?.removed ?? [];
     removed.push(session.id);

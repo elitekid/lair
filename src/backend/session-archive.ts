@@ -14,7 +14,7 @@ import type { Packing } from './packing';
 import { hasPreview, previewOf } from './session-preview';
 import type { SessionStore } from './store';
 import { fileLocation } from './trash-files';
-import { hasUnknownTurn, turnCount, unreadFacts } from './turn-facts';
+import { endsUnknown, turnCount, unreadFacts } from './turn-facts';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** A request can work on a conversation after its handler returned or while it waits. Leave the conversation alone for this long. */
@@ -120,7 +120,7 @@ export function createSessionArchive(deps: SessionArchiveDeps) {
     if (session.queue?.length || session.pendingAttachments?.length || session.excludedScenes?.length) return false;
     if (links.conversations.has(id) || links.parents.has(id) || (session.scheduled && links.schedules.has(session.scheduled.scheduleId))) return false;
     if (now - (touched.get(id) ?? 0) < IN_USE_MS) return false;
-    return turnCount(session) > 0 && !hasUnknownTurn(session) && !waitsForPerson(session) && !deps.occupied(session);
+    return turnCount(session) > 0 && !endsUnknown(session) && !waitsForPerson(session) && !deps.occupied(session);
   }
 
   const archive = createArchive({
