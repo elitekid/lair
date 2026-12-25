@@ -129,6 +129,13 @@ fn ar_plan_zip(inout s: ArchiveImport, path: str, zip_mtime: f64, win: bool) -> 
   return 0;
 }
 
+// os_error_name names only Windows codes. Unix callers compare errno.
+fn ar_os_is(win: bool, os: i64, err: i64, unix: i64, name: str) -> bool ! fs, alloc {
+  if !win { return os == unix; }
+  let found: String = os_error_name(true,os,err);
+  return string_eq(found,name);
+}
+
 // Check path types, ZIP contents and formats before anything is written.
 fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
   let win: bool = is_windows();
@@ -139,8 +146,7 @@ fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
     let mut err: i64 = 0;
     let Some(info) = lstat(path,inout err) else {
       let os: i64 = last_os_error();
-      let name: String = os_error_name(win,os,err);
-      if string_eq(name,"ENOENT") {
+      if ar_os_is(win,os,err,2,"ENOENT") {
         if s.resume { return AR_ORIGIN; }
         return AR_NOT_FILE;
       }
@@ -266,8 +272,7 @@ fn ar_start(inout s: ArchiveImport, flag: Stop, free: i64) -> i64 ! fs, alloc {
   mkdir_mode(s.files,true,448,inout err);
   if err != 0 {
     let os: i64 = last_os_error();
-    let name: String = os_error_name(is_windows(),os,err);
-    if string_eq(name,"ENOSPC") { return AR_DISK; }
+    if ar_os_is(is_windows(),os,err,28,"ENOSPC") { return AR_DISK; }
     return AR_READ;
   }
   if cancelled(flag) { return AR_CANCELLED; }
