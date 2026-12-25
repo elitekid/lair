@@ -99,7 +99,8 @@ function waitGroupGone(pid: number, timeoutMs: number): Promise<boolean> {
   });
 }
 
-function taskkill(pid: number, log?: (message: string) => void): void {
+/** End a Windows process tree. Call only while the PID is known to be that process. */
+export function taskkill(pid: number, log?: (message: string) => void): void {
   try {
     const run = spawn(systemTaskkillPath(), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     run.on('error', error => log?.(`taskkill 실행 실패: ${error.message}`));

@@ -94,6 +94,21 @@ function hasGitBash(env: NodeJS.ProcessEnv): boolean {
   return found;
 }
 
+/** Longest timeout Claude may give one Bash command. Claude Code stops at 10 minutes, too short for a long build with background commands off. */
+const BASH_MAX_TIMEOUT = '3600000';
+
+/**
+ * Environment of chat, compaction, summaries and workers. Set tool related variables only here: the Bash description names the maximum,
+ * and differing tool definitions lose the prompt cache.
+ * Background commands die with the per-request process and cannot be tracked by the app, so commands stay in the foreground.
+ */
+function claudeRunEnvironment(account?: AccountRef, model?: string): NodeJS.ProcessEnv {
+  const env = claudeEnvironment(account, model);
+  // A maximum the user set wins. One in Claude settings env already overrides the process environment. The default timeout stays.
+  const userMaximum = Object.keys(env).some(name => name.toUpperCase() === 'BASH_MAX_TIMEOUT_MS' && env[name]);
+  return { ...env, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', ...(userMaximum ? {} : { BASH_MAX_TIMEOUT_MS: BASH_MAX_TIMEOUT }) };
+}
+
 /**
  * Localize CLAUDE_CODE_SILENT_TURN_REMINDER_TEXT in the app's answer language for turns with prolonged silence.
  * Set it only for chat, compaction and summaries. Leave workers and user settings files unchanged.
@@ -473,26 +488,24 @@ export function createClaudeEngine(): CodingEngine {
     readLimits: readClaudeLimits,
     readCompactRanges: readClaudeCompactRanges,
     async run(input) {
-      // Background commands die with the per-request process and cannot be tracked by the app.
-      // Keep commands in the foreground for activity tracking and cancellation.
       const binary = await findClaudeBinaryForRun(input.signal);
       // Rediscovery can clear shellFolders. Reading the resolver PATH afterwards retains supplemental entries.
-      return runClaudeCli({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment({ ...claudeEnvironment(input.account, input.model), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, input.answerLanguage?.name, input.instructionLanguage));
+      return runClaudeCli({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment(claudeRunEnvironment(input.account, input.model), input.answerLanguage?.name, input.instructionLanguage));
     },
     async prepare(input) {
       // Prepare once as in run and return the launch specification and fingerprint.
       const binary = await findClaudeBinaryForRun(input.signal);
-      return prepareClaudeLaunch({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment({ ...claudeEnvironment(input.account, input.model), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, input.answerLanguage?.name, input.instructionLanguage));
+      return prepareClaudeLaunch({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment(claudeRunEnvironment(input.account, input.model), input.answerLanguage?.name, input.instructionLanguage));
     },
     async compact(input) {
       // Use the regular request environment and account.
       const binary = await findClaudeBinaryForRun(input.signal);
-      return compactClaude({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment({ ...claudeEnvironment(input.account, input.model), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, input.answerLanguageName, input.instructionLanguage));
+      return compactClaude({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment(claudeRunEnvironment(input.account, input.model), input.answerLanguageName, input.instructionLanguage));
     },
     async summarize(input) {
       // Use the regular request environment and account.
       const binary = await findClaudeBinaryForRun(input.signal);
-      return summarizeClaude({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment({ ...claudeEnvironment(input.account, input.model), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, input.answerLanguageName, input.instructionLanguage));
+      return summarizeClaude({ ...input, model: claudeRunModel(input.model, input.account) }, binary, silentTurnEnvironment(claudeRunEnvironment(input.account, input.model), input.answerLanguageName, input.instructionLanguage));
     },
     async runWorker(input) {
       // Run delegated workers with the specified account directory and connection settings or the default account.
@@ -504,7 +517,7 @@ export function createClaudeEngine(): CodingEngine {
       const binary = await findClaudeBinaryForRun(input.signal, budget, workerStopped);
       const left = input.timeoutMs - (Date.now() - startedAt);
       if (left <= 0) throw new WorkerTimeoutError(Math.round(input.timeoutMs / 60_000));
-      return runClaudeWorker({ ...input, model: claudeRunModel(input.model, input.account), timeoutMs: left }, binary, { ...claudeEnvironment(input.account, input.model), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' });
+      return runClaudeWorker({ ...input, model: claudeRunModel(input.model, input.account), timeoutMs: left }, binary, claudeRunEnvironment(input.account, input.model));
     },
     async loginAccount(account, signal) {
       return startClaudeLogin(await findClaudeBinary(), claudeEnvironment(account), account, signal);

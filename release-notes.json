@@ -2,6 +2,16 @@
   "next": {
     "items": [
       {
+        "kind": "improved",
+        "ko": "Claude가 명령 하나를 최대 1시간까지 기다릴 수 있습니다(전에는 10분). 기본 제한 시간 2분과 직접 정한 BASH_MAX_TIMEOUT_MS 값은 그대로입니다.",
+        "en": "Claude can now wait up to 1 hour for a single command (previously 10 minutes). The 2 minute default and any BASH_MAX_TIMEOUT_MS you set stay as they are."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows에서 응답하지 않는 Claude를 강제로 끝낼 때 돌리던 명령이 남던 문제를 고쳤습니다.",
+        "en": "Fixed commands being left running on Windows when an unresponsive Claude had to be force-closed."
+      },
+      {
         "kind": "fixed",
         "ko": "멈춘 여러 줄 명령을 끊을 때 이전 요청에서 띄운 서버가 대신 끊길 수 있던 문제를 고쳤습니다.",
         "en": "Fixed stopping a stalled multi-line command, which could end a server started by an earlier request instead."

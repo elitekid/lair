@@ -1,6 +1,7 @@
 import { spawnEngine, startEngine } from './engine-children';
 import { wire, wireLocal, WireError, type WireText } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
+import { taskkill } from './process-tree';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { existsSync, readFileSync } from 'node:fs';
@@ -290,7 +291,10 @@ async function openConnection(spec: ClaudeLaunchSpec, input: EngineInput, finger
   } catch (error) { try { door?.stop(); } catch { /* Already closed. */ } throw error; }
   const spawned = child;
   const kill = (signal: NodeJS.Signals): void => {
-    spawned.kill(signal);
+    // A signal on Windows ends only claude.exe and leaves its commands running, so end the tree. The later SIGKILL covers a failed taskkill.
+    // The connection signals only a child that has not exited, so the PID is still this one.
+    if (process.platform === 'win32' && signal === 'SIGTERM' && spawned.pid) taskkill(spawned.pid);
+    else spawned.kill(signal);
   };
   const sdkTools: ClaudeToolDefinition[] | undefined = spec.tools?.map(({ name, description, inputSchema, deferLoading }) => ({ name, description, inputSchema, deferLoading }));
   return new ClaudeConnection({ fingerprint, child: spawned, kill, door, sdkTools, language: spec.language, idPrefix: `lair:${input.attemptId}`,
