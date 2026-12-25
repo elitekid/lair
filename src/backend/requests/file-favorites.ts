@@ -8,7 +8,8 @@ import type { FavoriteScope, FileFavoriteItem, FileFavoriteRequest, FileFavorite
 import { favoritePathKey, withinPath } from '../path-compare';
 import { SENSITIVE_MESSAGE, sensitivePath } from '../sensitive-paths';
 import type { ListedFavorite, SessionStore } from '../store';
-import { originPath, type PlaceKnown } from '../sub-sessions';
+import type { PlaceKnown } from '../sub-sessions';
+import { originPath } from '../worktree-origin';
 import type { AppRequestHandlers } from './types';
 
 export type FileFavoriteKind = FileFavoriteRequest['kind'];

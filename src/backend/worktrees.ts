@@ -14,6 +14,7 @@ import { COPY_BYTE_LIMIT, COPY_FILE_LIMIT, applyCopy, copyScanned, manifestCount
 import { hasLinkPiece, samePath } from './path-compare';
 import { copyIncludedNative } from './checkpoint-native';
 import type { SessionStore } from './store';
+import { originPath } from './worktree-origin';
 import { realSaveRoot } from './save-locations';
 import { realFolderName, within } from './workspace';
 import { t as wireTable, wire, wireKo, wireLocal, wireOf, WireError, type WireText } from '../shared/i18n/wire';
@@ -477,7 +478,11 @@ export class Worktrees {
       // Allocate a port block at creation. Reuse the recorded block when recreating.
       port = existing?.port ?? await this.allocatePort();
       // Name the project the worktree is made for: the deepest one holding the source folder, which may sit below the repository root.
-      const madeFor = input.projects.filter(item => within(top, item.path) && within(item.path, input.folder)).sort((a, b) => b.path.length - a.path.length)[0] ?? project;
+      // A folder inside another worktree is traced back first, since that worktree may be cleaned up later.
+      const earlier = (path: string) => this.containing(path, true);
+      const source = originPath(input.folder, earlier, id => input.projects.find(item => item.id === id)?.path);
+      const copied = originPath(top, earlier);
+      const madeFor = input.projects.filter(item => within(copied, item.path) && within(item.path, source)).sort((a, b) => b.path.length - a.path.length)[0] ?? project;
       pending = { id, kind: 'worktree', sourceRoot: main, ...(samePath(top, main) ? {} : { prepRoot: top }), ...(madeFor ? { projectId: madeFor.id } : {}), dir, managedDir: parentReal, branch,
         baseRef: base.ref, baseOid: base.oid, stage: 'creating', sessionIds: [input.sessionId], requestId: input.requestId,
         createdAt: existing?.createdAt ?? now, lastUsedAt: now, ...(port !== undefined ? { port } : {}) };

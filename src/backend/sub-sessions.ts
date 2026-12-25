@@ -1,7 +1,8 @@
 // Record and report subsession results, track their origins and recover them at startup.
 // Receive only the required functions through deps without the service object.
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, relative } from 'node:path';
+import { originPath } from './worktree-origin';
 import type { ApprovalMode, Project, WorktreeRecord, ChildResult, ChildResultKind, QueuedRequest, SentFrom, Session, SessionParent, SubSessionChild, Turn } from '../shared/contracts';
 import { engineText, type InstructionLanguage } from '../shared/engine-text';
 import { SERVICE_ENGINE_TEXT } from '../shared/engine-text-service';
@@ -565,27 +566,6 @@ export function parentLinkFor(request: CreateSessionParent, now: string, deps: S
   return { sessionId: parent.id, createdAt: now, by: request.parentBy ?? 'user', ...(request.parentRole ? { role: request.parentRole } : {}) };
 }
 
-/** Maximum hops through nested worktrees. */
-const ORIGIN_HOPS = 4;
-
-/**
- * Resolve original paths inside known worktrees as (prepRoot ?? sourceRoot) plus relative path. Repeat up to ORIGIN_HOPS for nested worktrees.
- * With projectPath, a worktree root resolves to the project it was made for when that project sits below the copied folder.
- */
-export function originPath(path: string, worktree: PlaceKnown['worktree'], projectPath?: (projectId: string) => string | undefined): string {
-  let current = path;
-  for (let hop = 0; hop < ORIGIN_HOPS; hop++) {
-    const record = worktree(current);
-    if (!record) break;
-    const rest = relative(record.dir, current);
-    if (isAbsolute(rest) || rest === '..' || rest.startsWith('..' + sep)) break;
-    const root = record.prepRoot ?? record.sourceRoot;
-    const made = !rest && record.projectId ? projectPath?.(record.projectId) : undefined;
-    current = made && within(root, made) ? made : join(root, rest);
-  }
-  return current;
-}
-
 /** Values and functions for new session placement. worktree is worktrees.containing and workRoot is the app workspace root or null. */
 export interface PlaceKnown {
   projects: ReadonlyMap<string, Project>;
@@ -630,8 +610,14 @@ export function inheritedPlace(request: { parentSessionId?: string; projectId?: 
   if (request.projectId !== undefined) return place;
   const record = known.worktree(path);
   if (request.isolation?.kind !== 'worktree' && !record) return place;
-  if (record?.projectId && known.projects.has(record.projectId)) return { projectId: record.projectId };
-  const found = policyProject({ projectPath: originPath(path, known.worktree) }, candidates());
+  const origin = originPath(path, known.worktree);
+  const recorded = record?.projectId ? known.projects.get(record.projectId) : undefined;
+  // A recorded project below the copied folder covers the worktree root and its own folder, not the rest of the worktree.
+  if (record && recorded) {
+    const root = originPath(record.prepRoot ?? record.sourceRoot, known.worktree);
+    if (!relative(record.dir, path) || samePath(root, recorded.path) || !within(root, recorded.path) || within(recorded.path, origin)) return { projectId: recorded.id };
+  }
+  const found = policyProject({ projectPath: origin }, candidates());
   return found ? { projectId: found.id } : place;
 }
 

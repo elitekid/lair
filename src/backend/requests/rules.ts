@@ -38,7 +38,7 @@ import { within } from '../workspace';
 import { type FileAccess, memoryFileName } from '../files';
 import { samePath } from '../path-compare';
 import type { DomainHandlers } from './types';
-import { originPath, type PlaceKnown } from '../sub-sessions';
+import { originPath, type WorktreeAt } from '../worktree-origin';
 import { alignOffset, fitSlice, offsetOf } from './ai-result';
 import { redactProviderKeys } from '../provider-accounts';
 
@@ -314,7 +314,7 @@ function requireTarget(allowed: unknown): asserts allowed {
   if (!allowed) throw new WireError(wire('wireWork.rules.reqCommonEngines'));
 }
 
-export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts, worktreeAt: PlaceKnown['worktree']) {
+export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts, worktreeAt: WorktreeAt) {
   /** Linked files and revisions from settings with the rules stored in the memory table. */
   const rulesNow = () => settingsWithRules(deps.rulesSettings(), deps.memories).commonRules;
   /** Track real paths of rule files being saved to prevent concurrent saves to one file. */

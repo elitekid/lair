@@ -758,7 +758,7 @@ export interface WorktreeRecord {
    * Base for .worktreeinclude copies, approvals and setup commands. Defaults to sourceRoot for main repository creations and legacy records.
    */
   prepRoot?: string;
-  /** Source project when registered at the source root. */
+  /** Project the worktree was made for. It may be registered below the source root. */
   projectId?: string;
   /** Resolved worktree directory. */
   dir: string;
