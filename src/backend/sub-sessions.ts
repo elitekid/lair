@@ -568,15 +568,20 @@ export function parentLinkFor(request: CreateSessionParent, now: string, deps: S
 /** Maximum hops through nested worktrees. */
 const ORIGIN_HOPS = 4;
 
-/** Resolve original paths inside known worktrees as (prepRoot ?? sourceRoot) plus relative path. Repeat up to ORIGIN_HOPS for nested worktrees. */
-export function originPath(path: string, worktree: PlaceKnown['worktree']): string {
+/**
+ * Resolve original paths inside known worktrees as (prepRoot ?? sourceRoot) plus relative path. Repeat up to ORIGIN_HOPS for nested worktrees.
+ * With projectPath, a worktree root resolves to the project it was made for when that project sits below the copied folder.
+ */
+export function originPath(path: string, worktree: PlaceKnown['worktree'], projectPath?: (projectId: string) => string | undefined): string {
   let current = path;
   for (let hop = 0; hop < ORIGIN_HOPS; hop++) {
     const record = worktree(current);
     if (!record) break;
     const rest = relative(record.dir, current);
     if (isAbsolute(rest) || rest === '..' || rest.startsWith('..' + sep)) break;
-    current = join(record.prepRoot ?? record.sourceRoot, rest);
+    const root = record.prepRoot ?? record.sourceRoot;
+    const made = !rest && record.projectId ? projectPath?.(record.projectId) : undefined;
+    current = made && within(root, made) ? made : join(root, rest);
   }
   return current;
 }

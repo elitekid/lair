@@ -505,7 +505,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const link = settings?.user?.links?.[engine];
     const root = deps.workspacePath();
     // A managed worktree or copy stands for the folder it was made from, so the rules of that folder follow it.
-    const origin = originPath(folder, worktreeAt);
+    const origin = originPath(folder, worktreeAt, id => deps.project(id)?.path);
     const parts: { scope: RuleScope; index: number; text: string }[] = [];
     for (const scope of RULE_SCOPES) {
       const setting = settings?.[scope];

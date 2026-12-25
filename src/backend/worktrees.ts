@@ -476,7 +476,9 @@ export class Worktrees {
       const now = new Date().toISOString();
       // Allocate a port block at creation. Reuse the recorded block when recreating.
       port = existing?.port ?? await this.allocatePort();
-      pending = { id, kind: 'worktree', sourceRoot: main, ...(samePath(top, main) ? {} : { prepRoot: top }), ...(project ? { projectId: project.id } : {}), dir, managedDir: parentReal, branch,
+      // Name the project the worktree is made for: the deepest one holding the source folder, which may sit below the repository root.
+      const madeFor = input.projects.filter(item => within(top, item.path) && within(item.path, input.folder)).sort((a, b) => b.path.length - a.path.length)[0] ?? project;
+      pending = { id, kind: 'worktree', sourceRoot: main, ...(samePath(top, main) ? {} : { prepRoot: top }), ...(madeFor ? { projectId: madeFor.id } : {}), dir, managedDir: parentReal, branch,
         baseRef: base.ref, baseOid: base.oid, stage: 'creating', sessionIds: [input.sessionId], requestId: input.requestId,
         createdAt: existing?.createdAt ?? now, lastUsedAt: now, ...(port !== undefined ? { port } : {}) };
       this.update(pending);
