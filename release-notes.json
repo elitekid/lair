@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "멈춘 여러 줄 명령을 끊을 때 이전 요청에서 띄운 서버가 대신 끊길 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed stopping a stalled multi-line command, which could end a server started by an earlier request instead."
+      },
+      {
+        "kind": "fixed",
         "ko": "node_modules/electron이 든 위임 사본을 버려도 파일이 남던 문제를 고쳤습니다.",
         "en": "Fixed discarding a delegation copy that contains node_modules/electron leaving files behind."
       },

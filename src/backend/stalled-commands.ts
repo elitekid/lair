@@ -5,6 +5,7 @@
 // No timer without monitored commands. Read the process table only for commands older than two minutes. Avoid synchronous I/O.
 // Terminate only a unique topmost match containing every title word among descendants of live engine roots launched by the turn's sessionId.
 // Without such a match on macOS/Linux, use a unique topmost process whose whole command line is the last command of the title, because shells become it.
+// Never terminate a process older than the command: an earlier server with the same words is not the command's.
 // Restart sampling when process membership changes from the previous sample. Recheck start identity immediately before forced termination.
 import type { EngineEvent } from './engine-contract';
 import { processes } from './process-native';
@@ -34,6 +35,10 @@ interface TurnRecord { sessionId: string; lastEventAt: number; commands: Map<str
 const MINUTE_MS = 60_000;
 const KILL_GRACE_MS = 5_000;
 const FORGOTTEN_MAX = 200;
+/** A process may start this long before its command's first event arrives. ps also reports whole seconds. */
+const START_SLACK_MS = 5_000;
+/** .NET ticks of the Unix epoch. */
+const EPOCH_TICKS = 621_355_968_000_000_000;
 
 interface Limits { stall: number; quiet: number; probe: number; tick: number }
 
@@ -59,6 +64,19 @@ type SignalResult = 'ok' | 'gone' | 'failed';
 
 function signal(pid: number, name: NodeJS.Signals | 0): SignalResult {
   try { process.kill(pid, name); return 'ok'; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'gone' : 'failed'; }
+}
+
+/** When the process started. Undefined when it cannot be read. */
+async function startedAt(pid: number): Promise<number | undefined> {
+  if (process.platform === 'win32') {
+    const ticks = Number(await captureStartId(pid));
+    return ticks ? (ticks - EPOCH_TICKS) / 10_000 : undefined;
+  }
+  // Elapsed time as [[dd-]hh:]mm:ss, the same on macOS and Linux.
+  const match = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(await runCommand('ps', ['-o', 'etime=', '-p', String(pid)]) ?? '');
+  if (!match) return undefined;
+  const [days, hours, minutes, seconds] = match.slice(1).map(part => Number(part ?? 0));
+  return Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 
 const samePids = (a: Set<number>, b: Set<number>): boolean => a.size === b.size && [...a].every(pid => b.has(pid));
@@ -168,6 +186,10 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
         if (!base) continue;
         const stalled = at - command.startedAt >= limit.stall && at - record.lastEventAt >= limit.quiet && cpu - base.cpu < 1;
         if (!stalled) continue;
+        const rootStarted = await startedAt(rootPid);
+        // Output or a reply that arrived during the read counts as progress.
+        if (disposed || turns.get(turnId) !== record || record.commands.get(command.id) !== command || at - record.lastEventAt < limit.quiet) continue;
+        if (rootStarted === undefined || rootStarted < command.startedAt - START_SLACK_MS) continue;
         unwatch(record, command.id);
         const minutes = Math.max(1, Math.round((at - Math.max(record.lastEventAt, base.at)) / MINUTE_MS));
         const firstLine = command.title.split('\n')[0] ?? '';
