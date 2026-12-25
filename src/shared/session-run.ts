@@ -1,7 +1,7 @@
 import type { RequestSourceFields } from './request-source';
 // Session execution and attachment eligibility types and fixed field data.
 import type { BoardClipFrameKind } from './board-video';
-import type { SentFrom } from './core-types';
+import type { RequestExecution, SentFrom } from './core-types';
 import type { WireText, WireTexts } from './i18n/wire';
 
 /** Maximum attachments per request. */
@@ -279,6 +279,9 @@ export interface Steer extends RequestSourceFields {
   attachments?: Attachment[];
   /** Topic ID if an AI settings topic chip sent this instruction. */
   settingsTopic?: string;
+  /** Kept from the queued item so it can go back to the queue unchanged: whether its result goes to the parent chat, and the engine it named. */
+  parentReport?: true;
+  execution?: RequestExecution;
   /** Origin recorded per inserted instruction. Absent for legacy entries or delegation result steps. */
   sentFrom?: SentFrom;
   /** Engine insertion point for cancelling only this instruction. Absent if unknown. */

@@ -56,7 +56,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, clearQuiet, newSteerChain, reopenChain, returnSteps, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
+import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, clearQuiet, newSteerChain, reopenChain, returnSteps, steerOf, takeRetry, takeUnsent, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -163,7 +163,7 @@ import { writeKeyOrExplain } from './write-key';
 import { currentDelegation, judgeSendBeforeRun, liveCrossEdits, mentionedFiles, mergeCrossEdits, mergeResultFile, mergeResultFiles, noteCrossEdits, noteCompacted, receivedRequest, stampDispatched } from './run-record';
 import { afterSendCancel, cancelSent, completeSendCancel, markSteerCancelled, markSteerCut, withdrawStopped, type AfterSendCancelDeps, type SendCancelDeps, type WithdrawDeps } from './send-cancel';
 import { cancelDelegationApprovals, cancelPreparingSend, cancelSessionDelegationApprovals, expirePendingApprovals, sendCancelledError, stopDelegationRun, type DelegationApprovalEntry, type SendMark } from './run-stop';
-import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, queuedOnlyAfterEnd, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, takeQueueBatch, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
+import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, queuedTurnSpec, releaseHoldText, settleTurnFailure, setProgress, stoppedHold, takeQueueBatch, turnEndNotice, waitingSendRefusal, withNoteBlocks } from './run-end';
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { attachActivity, createDelegationActivity } from './delegation-activity';
@@ -6110,7 +6110,7 @@ export class SessionService {
     } else if (sending && outcome?.kind === 'rejected') {
       // A refusal by the engine itself may pass, so try again at its next event. Later steps wait with it, or they would overtake it.
       // The connection refuses only what this run can never take.
-      if (outcome.sent !== false) { chain.retry = true; behind = chain.steps.splice(0); }
+      if (outcome.sent !== false) { chain.retry = true; behind = takeUnsent(chain); }
       const [back] = returnSteps(next, nextTurn, chain, [step, ...behind]);
       if (outcome.sent === false) chain.refused.add(back!);
     } else if (sending) nextTurn.steers!.find(item => item.id === id)!.status = 'unknown';
@@ -6187,12 +6187,10 @@ export class SessionService {
   /** Queue release, hold, and finalization for afterRunRest. */
   private afterRunQueue(session: Session, turn: Turn, waiting: boolean): void {
     if (!this.closing && (session.queue ?? []).some(item => item.state === 'pending')) {
-      if (turn.status === 'completed' || queuedOnlyAfterEnd(turn, session.queue)) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
-      else {
-        // Skip separate queue hold notifications. Failure and unknown outcomes already triggered completion notices, and users initiated stops.
-        const why = queueHoldAfter(turn, waiting);
-        this.holdQueue(session, why.text, false, turn.status === 'failed' ? turn.recovery?.origin ?? turn.id : undefined, why.i18n);
-      }
+      // Skip separate queue hold notifications. Failure and unknown outcomes already triggered completion notices, and users initiated stops.
+      const why = turn.status === 'completed' ? undefined : queueHoldAfter(turn, waiting);
+      if (why) this.holdQueue(session, why.text, false, turn.status === 'failed' ? turn.recovery?.origin ?? turn.id : undefined, why.i18n, item => !arrivedAfterStop(turn, item));
+      if (!why || session.queue?.some(item => item.state === 'pending')) this.drain(session, this.budget.segmentEnded(turn)); // Prioritize user text after interrupted turns.
     }
     this.budget.afterQueue(this.autoContinueDeps, this.sessions.get(session.id) ?? session, turn); // Open continuation first after interruption and report to the parent only after it finishes. Once the queue is held and idle, close failed request budgets without scheduled recovery.
     if (!this.closing) checkReport(session.id, this.subSessionDeps);
@@ -6247,12 +6245,12 @@ export class SessionService {
   }
 
   /** Hold all unstarted items. Block automatic runs even if saving fails. Post an attention notice if announce is set. */
-  private holdQueue(session: Session, reason: string, announce = true, heldFor?: string, reasonI18n?: WireText): void {
-    if (!(session.queue ?? []).some(item => item.state === 'pending')) return;
+  private holdQueue(session: Session, reason: string, announce = true, heldFor?: string, reasonI18n?: WireText, only: (item: QueuedRequest) => boolean = () => true): void {
+    if (!(session.queue ?? []).some(item => item.state === 'pending' && only(item))) return;
     // Only the queue changes. A full copy would need the pack of an archived conversation, and a missing folder can be the reason for the hold.
     const next = this.archive.has(session.id) ? copySession(session, { queue: structuredClone(session.queue) }) : this.store.copyForSave(session);
     // heldFor identifies the failed chain's origin. Release only those items when continuation finishes.
-    for (const item of next.queue ?? []) if (item.state === 'pending') { item.state = 'held'; item.heldReason = reason; if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n; if (heldFor) item.heldFor = heldFor; }
+    for (const item of next.queue ?? []) if (item.state === 'pending' && only(item)) { item.state = 'held'; item.heldReason = reason; if (reasonI18n) item.heldReasonI18n = reasonI18n; else delete item.heldReasonI18n; if (heldFor) item.heldFor = heldFor; }
     try { this.store.save(next); }
     catch (error) { this.reportError(`대기를 멈춘 상태를 저장하지 못했어. 자동으로 보내지는 않아. ${message(error)}`, wire('wireWork.notice.queueHoldNotSaved', { reason: message(error) })); }
     session.queue = structuredClone(next.queue);
@@ -9941,7 +9939,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     const turn = session?.turns.find(turn => turn.id === active?.turnId);
     if (!session || !active || !turn || active.controller.signal.aborted || (turn.status !== 'running' && turn.status !== 'waiting-approval')) return; // Preserve terminal status while completed engine requests await finalization.
     if (byUser) active.stopReason = byUser === 'budget' ? 'budget' : 'user';
-    turn.status = 'stopping';
+    turn.status = 'stopping'; turn.stopRequestedAt = new Date().toISOString();
     setProgress(turn, '중단을 요청했고 실제 종료를 기다리고 있어.', wire('wireWork.progress.stopRequested'));
     this.expireApprovals(turn);
     try { this.store.save(session); }

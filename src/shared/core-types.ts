@@ -43,3 +43,9 @@ export type SentFrom = SentFromRoot
 
 /** Authentication check result for engines whose installation alone cannot establish login. */
 export interface EngineLoginEvidence { loginConfirmed?: boolean }
+
+/**
+ * Execution target for one scheduled request. Preserve Session engine, model, effort and account defaults.
+ * Recovery, automatic restart and wakeup reuse this target.
+ */
+export interface RequestExecution { engine: EngineId; model: string; effort?: string; account?: string }

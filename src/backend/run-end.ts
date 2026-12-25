@@ -132,10 +132,10 @@ export function queueHoldAfter(turn: Turn, waiting: boolean): { text: string; i1
         : { text: RECOVERY_FAILED_HOLD_REASON, i18n: wire('wireWork.held.previousFailed') };
 }
 
-/** If all entries arrived after a stopped request ended but before slot release, run them without pausing. */
-export function queuedOnlyAfterEnd(turn: Turn, queue: Session['queue']): boolean {
-  const pending = (queue ?? []).filter((item) => item.state === 'pending');
-  return turn.status === 'interrupted' && !!turn.completedAt && pending.length > 0 && pending.every((item) => !item.delivery && item.createdAt > turn.completedAt!);
+/** Whether a message came after the person stopped the request, so the stop was not about it. Results stay paused with the work they belong to. */
+export function arrivedAfterStop(turn: Turn, item: QueuedRequest): boolean {
+  const stoppedAt = turn.stopRequestedAt ?? turn.completedAt;
+  return turn.status === 'interrupted' && !item.delivery && stoppedAt !== undefined && item.createdAt > stoppedAt;
 }
 
 /** Replace chain-specific queue holds with generic failure text once the schedule is gone. */

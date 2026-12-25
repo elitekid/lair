@@ -393,6 +393,15 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     return Boolean(schedule.script || schedule.engineAny?.tier);
   }
 
+  /** What the request this run would join runs on. Absent when the run starts a request of its own. */
+  function runningStart(scheduleId: string, run: ScheduleRun): ScheduleStart | undefined {
+    const schedule = schedules.get(scheduleId);
+    const chat = run.sessionId ? deps.session(run.sessionId) : undefined;
+    if (!schedule || !chat || ownTarget(schedule) || !joins(chat, schedule, () => undefined)) return undefined;
+    const execution = chat.turns.find(turn => RUNNING.has(turn.status))?.execution;
+    return execution && { engine: execution.engine, model: execution.model, ...(execution.effort ? { effort: execution.effort } : {}), ...(execution.account ? { account: execution.account.id } : {}) };
+  }
+
   /** Whether other work running in the chat can take this run now instead of making it wait. */
   function joins(chat: Session, schedule: Pick<Schedule, 'script' | 'engineAny'>, pick: () => ScheduleStart | undefined): boolean {
     if (!chatUsable(chat)) return false;
@@ -881,8 +890,11 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const humanPress = run.trigger === 'manual' && !run.manualAI && !callerBudget;
     try {
       if (unlinkedRuns.has(run.id)) throw deletedChatError(scheduleId);
-      const start = run.start;
-      if (!start) throw new WireError(scheduleStartUnavailable());
+      // A run going into a request already running uses whatever that request runs, so the limits and readiness of the chat's own choice do not matter.
+      const running = runningStart(scheduleId, run);
+      const given = running ?? run.start;
+      if (!given) throw new WireError(scheduleStartUnavailable());
+      let start: ScheduleStart = given;
       if (!humanPress && start.choice?.allBlocked) {
         stopRunForLimit(scheduleId, run.id, scheduleAllBlocked(start), { start });
         scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id);
@@ -902,7 +914,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       let item = schedules.get(scheduleId);
       if (!item) throw new WireError(wire('wireGithub.schedule.deleted'), '예약이 지워졌어.');
       // For Codex accounts that may spend credits at the limit, refresh limits before sending (no model call, 30 seconds maximum). Changes to normal usage eligibility synchronously queue a readiness check awaited below.
-      if (!humanPress && scheduleCreditEngine(start.engine)) {
+      if (!running && !humanPress && scheduleCreditEngine(start.engine)) {
         await deps.readLimits(start.engine, start.account);
         item = schedules.get(scheduleId);
         if (!item) throw new WireError(wire('wireGithub.schedule.deleted'), '예약이 지워졌어.');
@@ -1004,6 +1016,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       }
       const joined = target !== undefined && joins(target, item, () => start);
       const follows = joined && !ownTarget(item);
+      // The request it would have joined ended meanwhile, so the run starts on its own choice.
+      if (running && !joined && run.start) start = run.start;
       if (!run.taskEventId && target && !joined && (gate?.busy || sessionOccupied(target) || (!callerBudget && deps.scheduleFreshBusy(target)))) {
         const { due, at, trigger, requestId, remoteRun, manualAI } = run;
         const deferred = { due, at, trigger, ...(requestId !== undefined ? { requestId } : {}), ...(remoteRun ? { remoteRun } : {}), ...(manualAI ? { manualAI } : {}) };
@@ -1256,21 +1270,23 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const at = new Date(now).toISOString();
     const launch: ScheduleRun = { id: randomUUID(), due: event.at, at, trigger: 'event', phase: 'starting', event, gen: state.gen, sessionId: runSessionId(item), turnId: randomUUID(), ...stopFields(item) };
     const linkedGone = item.chat?.kind === 'same' && item.chat.sessionId !== undefined && item.chat.sessionId !== launch.sessionId;
-    const start = linkedGone ? undefined : pickStart(item, launch);
+    // Inside a request already running, the limits of the chat's own choice do not matter.
+    const running = linkedGone ? undefined : runningStart(item.id, launch);
+    const start = linkedGone ? undefined : running ?? pickStart(item, launch);
     launch.start = start;
     // Record the limit failure and keep the event pending.
     if (start?.choice?.allBlocked) {
       stopRunForLimit(item.id, launch.id, scheduleAllBlocked(start), { pending: launch });
       return;
     }
-    if (start) {
+    if (start && !running) {
       const spend = limitSpends(start.engine, start.account);
       if (spend === 'undecided') return;
       if (spend === 'spends') {
         stopRunForLimit(item.id, launch.id, wire('wireWork.schedule.limitStopped'), { pending: launch });
         return;
       }
-    } else if (!linkedGone) {
+    } else if (!start && !linkedGone) {
       stopRunForLimit(item.id, launch.id, scheduleStartUnavailable(), { pending: launch });
       return;
     }

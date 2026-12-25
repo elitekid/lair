@@ -68,8 +68,12 @@ for (const engine of ['claude', 'codex']) {
       // Each message is either read, marked cancelled or kept in the paused queue.
       const shown = [...(state.turns[0].steers ?? []), ...(state.queue ?? [])].map(item => item.text).sort();
       assert.deepEqual(shown, ['<k1>', '<k2>', '<k3>']);
-      await chat.send(id, '<k9>');
+      await chat.send(id, '<k9> [steps=2] [ms=1500]');
+      await pause(300);
+      // Text sent while the stop is still finishing is new work, not part of what was stopped.
+      await Promise.all([chat.must({ kind: 'stop', sessionId: id }).then(() => chat.send(id, '<z1>'))]);
       await chat.settled(id);
+      assert.deepEqual(marks(engineLog(chat.session.root), 'z'), [1]);
       assert.equal(marks(engineLog(chat.session.root), 'k').filter(n => n === 9).length, 1);
     });
   });

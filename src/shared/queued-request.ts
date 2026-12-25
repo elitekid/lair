@@ -1,15 +1,11 @@
 import type { RequestSourceFields } from './request-source';
 import type { WireText } from './i18n/wire';
 import type { Attachment } from './session-run';
-import type { ApprovalMode, EngineId, SentFrom } from './core-types';
+import type { ApprovalMode, RequestExecution, SentFrom } from './core-types';
 import type { BudgetRef, BudgetSize } from './request-budget';
 import type { StartChoice } from './start-choice';
 
-/**
- * Execution target for one scheduled request. Preserve Session engine, model, effort and account defaults.
- * Recovery, automatic restart and wakeup reuse this target.
- */
-export interface RequestExecution { engine: EngineId; model: string; effort?: string; account?: string }
+export type { RequestExecution };
 
 /** Pending request. On start, remove it from the queue and retain its ID. */
 export interface QueuedRequest extends RequestSourceFields {

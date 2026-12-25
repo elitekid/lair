@@ -1030,9 +1030,10 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (!allCovered()) {
         // Finalize the earlier answer so later results and messages cannot overwrite it.
         // Strip trailing suggestion and report blocks because the live UI hides everything after the first delimiter.
-        const settled = splitReply(finalReply || latestText()).body.trim();
+        const whole = (finalReply || latestText()).trim();
+        const settled = splitReply(whole).body.trim();
         // If every message still outstanding is cancelled, no further result comes and this one ends the request.
-        settle = succeeded ? () => { if (settled) finalReply = ''; complete(); } : failed;
+        settle = succeeded ? () => { if (settled) finalReply = whole.startsWith(settled) ? whole.slice(settled.length).trim() : ''; complete(); } : failed;
         if (succeeded && settled) { answered = answered ? `${answered}\n\n${settled}` : settled; answeredBytes = Buffer.byteLength(answered); sinceAnswer = 0; input.onEvent({ kind: 'reply', text: currentReply() }); }
         return;
       }

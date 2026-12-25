@@ -54,7 +54,7 @@ const AUTO_CONTINUE_FIELDS: Fields = { of: isString, round: isNumber };
 /** One additional instruction without sentFrom. Check nested delivery and cut types because the UI reads arrays and objects. */
 const STEER_FIELDS: Fields = {
   id: isString, text: isString, createdAt: isString, status: oneOf(['sending', 'accepted', 'delivered', 'unknown']),
-  delivery: listOf(isString), deliveryCut: isBoolean, attachments: listOf(isObject), cut: isObject, cancelled: isTrue, settingsTopic: isString,
+  delivery: listOf(isString), deliveryCut: isBoolean, attachments: listOf(isObject), cut: isObject, cancelled: isTrue, settingsTopic: isString, parentReport: isTrue,
 };
 const STEER_CUT_FIELDS: Fields = { at: isString, reply: isString, messageId: isString };
 
@@ -68,7 +68,7 @@ function pickEach(list: unknown, fields: Fields, required: readonly string[]): P
 /** Omit engine turn and attempt IDs, checkpoints, budgets, restart record IDs, automatic memory markers, sentFrom and engine end IDs. */
 const TURN_FIELDS: Fields = {
   id: isString, status: oneOf(['completed', 'failed', 'interrupted', 'unknown']), prompt: isString, reply: isString, createdAt: isString,
-  progress: isString, usage: orNull(isObject), completedAt: isString,
+  progress: isString, usage: orNull(isObject), completedAt: isString, stopRequestedAt: isString,
   error: isString, errorI18n: isObject, progressI18n: isObject,
   failure: oneOf(['usage-limit', 'context-window', 'retry-later', 'auth', 'policy', 'sandbox', 'other']), failureCause: oneOf(FAILURE_CAUSES),
   interruption: oneOf(['app-exit']), unknownResolvedAt: isString, persistenceError: isString,

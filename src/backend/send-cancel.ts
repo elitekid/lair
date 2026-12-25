@@ -229,8 +229,8 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
     if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
     // Schedules and other chats did not cancel anything, so what they sent stays in the queue, paused like the rest of it.
     const hold = stoppedHold();
-    const others = texts.filter(item => !personSent(item.sentFrom)).map(({ id, text, createdAt, attachments, sentFrom, requestSource }): QueuedRequest => ({ id, text, createdAt, state: 'held', heldReason: hold.text, heldReasonI18n: hold.i18n,
-      ...(attachments ? { attachments } : {}), ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(requestSource ? { requestSource } : {}) }));
+    const others = texts.filter(item => !personSent(item.sentFrom)).map(({ id, text, createdAt, attachments, sentFrom, requestSource, parentReport, execution }): QueuedRequest => ({ id, text, createdAt, state: 'held', heldReason: hold.text, heldReasonI18n: hold.i18n,
+      ...(attachments ? { attachments } : {}), ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(requestSource ? { requestSource } : {}), ...(parentReport ? { parentReport } : {}), ...(execution ? { execution } : {}) }));
     if (others.length) next.queue = [...structuredClone(others), ...(next.queue ?? [])];
     if (next.settingsProposals) {
       next.settingsProposals = next.settingsProposals.filter(item => item.turnId !== turn.id || item.items.some(entry => entry.state === 'applied'));
@@ -328,11 +328,10 @@ export interface SendCancelDeps extends Pick<WithdrawDeps, 'session' | 'closing'
 
 /** Check whether the requested target remains eligible. A matching requeued instruction still qualifies after leaving turn.steers. */
 function stillTarget(live: Session, target: SendCancelTarget): boolean {
-  const now = sendCancelTarget(live);
-  if (sameSendCancelTarget(now, target)) return true;
+  if (sameSendCancelTarget(sendCancelTarget(live), target)) return true;
   const last = live.turns.at(-1);
-  return target.steerId !== undefined && now?.turnId === target.turnId && !last?.steers?.some(item => item.id === target.steerId)
-    && Boolean(live.queue?.some(item => item.id === target.steerId && !item.delivery));
+  return target.steerId !== undefined && last?.id === target.turnId && !last?.steers?.some(item => item.id === target.steerId)
+    && Boolean(live.queue?.some(item => item.id === target.steerId && !item.delivery && personSent(item.sentFrom)));
 }
 
 /**

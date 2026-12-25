@@ -23,6 +23,8 @@ export type CanceledUsageRow = SessionUsage['engines'][number];
 export interface TurnCancelFields {
   /** Main chain message ID reported by Claude at request completion. Persist on the next save. */
   engineEndId?: string;
+  /** When a person or the request budget asked this request to stop. Messages that came later start on their own. */
+  stopRequestedAt?: string;
   /** Topic ID if an AI settings topic chip started this request. */
   settingsTopic?: string;
 }

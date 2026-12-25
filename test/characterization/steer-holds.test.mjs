@@ -99,7 +99,10 @@ for (const [name, budgetSize] of [['예산을 정하지 않은', undefined], ['�
     await withChat('claude', async chat => {
       const id = await chat.create();
       await chat.must({ kind: 'send', sessionId: id, requestId: randomUUID(), text: '<b0> [steps=50] [ms=60]', ...(budgetSize ? { budgetSize } : {}) });
-      await pause(1500);
+      for (const end = Date.now() + 1500; Date.now() < end;) {
+        await pause(20);
+        if ((await chat.state(id)).budget?.state === 'halted') break;
+      }
       const { budget } = await chat.state(id);
       assert.equal(budget.state, budgetSize ? 'halted' : 'open');
       await chat.must({ kind: 'send', sessionId: id, requestId: randomUUID(), text: '<b1>', budgetSize: 'unlimited' });

@@ -39,6 +39,7 @@ export function clearQuiet(session: Session, turn: Turn, step: SteerStep): void 
 export function steerOf(item: QueuedRequest, createdAt: string): Steer {
   return { id: item.id, text: item.text, createdAt, status: 'sending', ...(item.requestSource ? { requestSource: item.requestSource } : {}),
     ...(item.attachments?.length ? { attachments: item.attachments } : {}), ...(item.settingsTopic ? { settingsTopic: item.settingsTopic } : {}),
+    ...(item.parentReport ? { parentReport: true as const } : {}), ...(item.execution ? { execution: structuredClone(item.execution) } : {}),
     ...(item.sentFrom ? { sentFrom: structuredClone(item.sentFrom) } : {}) };
 }
 
@@ -99,6 +100,13 @@ export function restoreSteer(next: Session, chain: SteerChain, step: SteerStep, 
   queue.splice(index, 0, item);
   next.queue = queue;
   return item.id;
+}
+
+/** Take the unsent steps off the chain. App notices stay on it, because only messages and results have a place in the queue. */
+export function takeUnsent(chain: SteerChain): SteerStep[] {
+  const steps = chain.steps.filter(step => step.item || step.delivery);
+  chain.steps = chain.steps.filter(step => !step.item && !step.delivery);
+  return steps;
 }
 
 /** Put steps the engine has not taken back in the queue in their send order. Return the queue item IDs. */
