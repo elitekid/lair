@@ -83,7 +83,9 @@ if (!acquire()) {
 }
 acquired = true;
 
-const args = ['--noEmit', '-p', process.cwd(), '--checkers', '2', ...process.argv.slice(2)];
+// Each worktree remembers its last result under the ignored .local folder. CI and check:full start from scratch.
+const memory = process.env.CI ? [] : ['--incremental', '--tsBuildInfoFile', join(process.cwd(), '.local', 'typecheck.tsbuildinfo')];
+const args = ['--noEmit', '-p', process.cwd(), '--checkers', '2', ...memory, ...process.argv.slice(2)];
 // Windows holds the lock directory from creation. Unix calls exec with the same PID after ownership transfer.
 // If the parent dies before transfer, the pipe closes, read fails and the checker never starts.
 checker = windows
