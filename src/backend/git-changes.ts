@@ -89,7 +89,7 @@ export async function findGit(): Promise<string | null> {
 }
 
 /** literal treats filename characters like * and ? literally. Disable it for check-ignore, which rejects this setting. */
-function gitEnvironment(literal: boolean): NodeJS.ProcessEnv {
+export function gitEnvironment(literal: boolean): NodeJS.ProcessEnv {
   const env = { ...withEngineFolders(process.env) };
   for (const key of GIT_ENV_DROP) delete env[key];
   return { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: literal ? '1' : '0', LC_ALL: 'C', LANGUAGE: 'C' };

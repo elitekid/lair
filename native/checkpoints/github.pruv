@@ -1,0 +1,1427 @@
+// GitHub reads through Git and gh. Children run on worker lanes; TypeScript keeps the queue, hooks, timers, caches and messages.
+
+const GH_GIT_MS: i64 = 10000;
+const GH_GRACE_MS: i64 = 2000;
+const GH_GIT_CAP: i64 = 8388608;
+
+// Program, working folder and the whole environment of one child.
+pub struct ToolCall { program: String, folder: String, names: Vec<String>, values: Vec<String> }
+// kind: 0 found, 1 Git did not start, 2 not a repository, 3 detached HEAD, 4 not a GitHub remote.
+pub struct Identity { kind: i64, host: String, repo: String, branch: String, remote: String }
+
+struct GhRan { spawned: bool, code: i64, late: bool, full: bool, out: [u8], err: [u8] }
+struct RemoteHost { ok: bool, end: i64, path: i64 }
+
+// Bytes of the JS white space character that starts at i, or 0.
+fn gh_blank(b: [u8], i: i64) -> i64
+  ensures 0 <= result && result <= 3 && (result > 0 ==> 0 <= i && i+result <= len(b))
+{
+  if i < 0 || i >= len(b) { return 0; }
+  let c: i64 = b[i];
+  if c == 32 || (c >= 9 && c <= 13) { return 1; }
+  if c == 194 { if i+1 < len(b) && b[i+1] == 160 { return 2; } return 0; }
+  if i+2 >= len(b) { return 0; }
+  let d: i64 = b[i+1];
+  let e: i64 = b[i+2];
+  if c == 226 {
+    if d == 128 && ((e >= 128 && e <= 138) || e == 168 || e == 169 || e == 175) { return 3; }
+    if d == 129 && e == 159 { return 3; }
+    return 0;
+  }
+  if (c == 225 && d == 154 && e == 128) || (c == 227 && d == 128 && e == 128) || (c == 239 && d == 187 && e == 191) { return 3; }
+  return 0;
+}
+
+fn gh_trim(b: [u8]) -> ref [u8] from(b) ensures len(result) <= len(b) {
+  let mut lo: i64 = 0;
+  while lo < len(b) invariant 0 <= lo && lo <= len(b) decreases len(b)-lo {
+    let w: i64 = gh_blank(b,lo);
+    if w == 0 { break; }
+    lo = lo+w;
+  }
+  let mut hi: i64 = len(b);
+  while hi > lo invariant 0 <= lo && lo <= hi && hi <= len(b) decreases hi {
+    if gh_blank(b,hi-1) == 1 { hi = hi-1; }
+    else if hi-2 >= lo && gh_blank(b,hi-2) == 2 { hi = hi-2; }
+    else if hi-3 >= lo && gh_blank(b,hi-3) == 3 { hi = hi-3; }
+    else { break; }
+  }
+  return subview(b,lo,hi);
+}
+
+fn gh_lower(b: [u8]) -> String ! alloc { return text_lower(string_into_str(lossy(b))); }
+
+fn gh_same(a: [u8], b: [u8]) -> bool {
+  return len(a) == len(b) && eq_range(a,0,b,0,len(a));
+}
+
+// ASCII prefix or suffix without regard to case. word is lowercase.
+fn gh_word(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b) || len(b)-at < len(w) { return false; }
+  for i in 0..len(w) {
+    let c: i64 = b[at+i];
+    let low: i64 = if c >= 65 && c <= 90 { c+32 } else { c };
+    if low != w[i] { return false; }
+  }
+  return true;
+}
+
+// Index of the first byte from at that is one of the stops or starts white space.
+fn gh_until(b: [u8], at: i64, sign: i64) -> i64
+  requires 0 <= at && at <= len(b)
+  ensures at <= result && result <= len(b)
+{
+  let mut i: i64 = at;
+  while i < len(b) invariant at <= i && i <= len(b) decreases len(b)-i {
+    if b[i] == 47 || b[i] == sign || gh_blank(b,i) > 0 { break; }
+    i = i+1;
+  }
+  return i;
+}
+
+// host[:port]/path where path holds at least one character and no line break. keep leaves the port in the host.
+fn gh_host(b: [u8], at: i64, keep: bool) -> RemoteHost
+  requires 0 <= at && at <= len(b)
+  ensures result.ok ==> at < result.end && result.end <= len(b) && 0 <= result.path && result.path <= len(b)
+{
+  let no: RemoteHost = RemoteHost { ok: false, end: 0, path: 0 };
+  let name: i64 = gh_until(b,at,58);
+  if name == at { return no; }
+  let mut p: i64 = name;
+  if p < len(b) && b[p] == 58 {
+    let mut q: i64 = p+1;
+    while q < len(b) invariant p < q && q <= len(b) decreases len(b)-q {
+      if b[q] < 48 || b[q] > 57 { break; }
+      q = q+1;
+    }
+    if q == p+1 { return no; }
+    p = q;
+  }
+  if p+1 >= len(b) || b[p] != 47 { return no; }
+  for i in p+1..len(b) {
+    if b[i] == 10 || b[i] == 13 { return no; }
+    if gh_blank(b,i) == 3 && b[i] == 226 && (b[i+2] == 168 || b[i+2] == 169) { return no; }
+  }
+  return RemoteHost { ok: true, end: if keep { p } else { name }, path: p+1 };
+}
+
+// Start after user@, when present.
+fn gh_user(b: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(b)
+  ensures at <= result && result <= len(b)
+{
+  let i: i64 = gh_until(b,at,64);
+  if i > at && i < len(b) && b[i] == 64 { return i+1; }
+  return at;
+}
+
+fn gh_scp(b: [u8], at: i64) -> RemoteHost
+  requires 0 <= at && at <= len(b)
+  ensures result.ok ==> at < result.end && result.end <= len(b) && 0 <= result.path && result.path <= len(b)
+{
+  let no: RemoteHost = RemoteHost { ok: false, end: 0, path: 0 };
+  let name: i64 = gh_until(b,at,58);
+  if name == at || name+1 >= len(b) || b[name] != 58 || b[name+1] == 47 { return no; }
+  for i in name+1..len(b) { if b[i] == 58 || gh_blank(b,i) > 0 { return no; } }
+  return RemoteHost { ok: true, end: name, path: name+1 };
+}
+
+// Hosts of one UTF-16 unit are Windows drive letters.
+fn gh_drive(b: [u8], at: i64, end: i64) -> bool
+  requires 0 <= at && at < end && end <= len(b)
+{
+  let c: i64 = b[at];
+  let w: i64 = if c >= 240 { 0 } else if c >= 224 { 3 } else if c >= 192 { 2 } else { 1 };
+  return end-at == w;
+}
+
+// Accept https://host/owner/repo(.git), git@host:owner/repo(.git) and ssh://git@host(:port)/owner/repo(.git).
+fn gh_remote(raw: [u8], inout out: Identity) -> bool ! alloc {
+  let b: ref [u8] = gh_trim(raw);
+  let mut start: i64 = 0;
+  let mut got: RemoteHost = RemoteHost { ok: false, end: 0, path: 0 };
+  let web: i64 = if gh_word(b,0,"https://") { 8 } else if gh_word(b,0,"http://") { 7 } else { 0 };
+  if web > 0 && web <= len(b) {
+    start = gh_user(b,web);
+    got = gh_host(b,start,true);
+    if !got.ok && start != web { start = web; got = gh_host(b,start,true); }
+  } else if gh_word(b,0,"ssh://") && len(b) >= 6 {
+    start = gh_user(b,6);
+    got = gh_host(b,start,false);
+    if !got.ok && start != 6 { start = 6; got = gh_host(b,start,false); }
+  }
+  if !got.ok {
+    start = gh_user(b,0);
+    got = gh_scp(b,start);
+    if !got.ok && start != 0 { start = 0; got = gh_scp(b,start); }
+    if !got.ok || start < 0 || start >= got.end || got.end > len(b) || gh_drive(b,start,got.end) { return false; }
+  }
+  if start < 0 || start > got.end || got.end > len(b) || got.path < 0 || got.path > len(b) { return false; }
+  let mut end: i64 = len(b);
+  while end > got.path && end <= len(b) invariant 0 <= got.path && got.path <= end && end <= len(b) decreases end {
+    if b[end-1] != 47 { break; }
+    end = end-1;
+  }
+  if end-4 >= got.path && gh_word(b,end-4,".git") { end = end-4; }
+  let slash: i64 = find_byte(b,47,got.path,end);
+  if slash <= got.path || slash+1 >= end || slash >= len(b) { return false; }
+  let next: i64 = find_byte(b,47,slash+1,end);
+  if next > slash && next < end { return false; }
+  out.host = gh_lower(subview(b,start,got.end));
+  out.repo = lossy(subview(b,got.path,end));
+  return true;
+}
+
+// Split a fixed argument line at its spaces.
+fn gh_args(words: str) -> Vec<String> ! alloc {
+  let b: ref [u8] = str_bytes(words);
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut at: i64 = 0;
+  while at < len(b) invariant 0 <= at && len(out) <= at decreases len(b)-at {
+    let q: i64 = find_byte(b,32,at,len(b));
+    let end: i64 = if q > at && q < len(b) { q } else { len(b) };
+    out = vec_push::<String>(move out,lossy(subview(b,at,end)));
+    at = end+1;
+  }
+  return move out;
+}
+
+fn gh_arg(take list: ProcessArgs, text: str) -> ProcessArgs ! alloc
+  requires proc_args_len(list) < 65536
+{
+  return proc_args_push(move list,text);
+}
+
+fn gh_exec(flag: Stop, call: ToolCall, args: Vec<String>, cap: i64, ms: i64) -> GhRan ! proc, alloc
+  requires 0 <= cap && cap <= 67108864 && 1 <= ms && ms <= 86400000
+{
+  let mut names: ProcessArgs = proc_args_new();
+  let mut values: ProcessArgs = proc_args_new();
+  for i in 0..len(call.names) {
+    if i >= len(call.values) || proc_args_len(names) >= 65536 || proc_args_len(values) >= 65536 { break; }
+    names = gh_arg(move names,vec_get::<String>(call.names,i));
+    values = gh_arg(move values,vec_get::<String>(call.values,i));
+  }
+  let mut argv: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  for i in 0..len(args) { if len(argv) < 4096 { vec_push::<ref [u8]>(inout argv,str_bytes(vec_get::<String>(args,i))); } }
+  let input: Vec<ref [u8]> = vec_new::<ref [u8]>();
+  let mut out: [u8] = alloc(0,0);
+  let mut err: [u8] = alloc(0,0);
+  let program: ref str = call.program;
+  let folder: ref str = call.folder;
+  let s: ExecStatus = proc_exec(program,argv,folder,names,values,false,input,-1,
+    inout out,cap,inout err,8192,false,ms,GH_GRACE_MS,GH_GRACE_MS,flag);
+  let clean: bool = s.exited && !s.timed_out && !s.cancelled && !s.overflow;
+  return GhRan { spawned: s.spawned || s.cancelled, code: if clean { s.code } else { -1 }, late: s.timed_out, full: s.overflow, out: move out, err: move err };
+}
+
+// Fixed words, then one argument taken as it is unless it is empty.
+fn gh_git(flag: Stop, call: ToolCall, words: str, last: str, ms: i64) -> GhRan ! proc, alloc
+  requires 1 <= ms && ms <= 86400000
+{
+  let mut args: Vec<String> = gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager");
+  let tail: Vec<String> = gh_args(words);
+  for i in 0..len(tail) { if len(args) < 64 { args = vec_push::<String>(move args,string_from(vec_get::<String>(tail,i))); } }
+  if len(last) > 0 && len(args) < 64 { args = vec_push::<String>(move args,string_from(last)); }
+  return gh_exec(flag,call,args,GH_GIT_CAP,ms);
+}
+
+// Last value of one key in `git config -z --list`, trimmed. Sections and names are already lowercase there.
+fn gh_config(list: [u8], section: str, middle: [u8], name: str) -> ref [u8] from(list) {
+  let first: ref [u8] = str_bytes(section);
+  let last: ref [u8] = str_bytes(name);
+  let mut lo: i64 = 0;
+  let mut hi: i64 = 0;
+  let mut at: i64 = 0;
+  while at < len(list) invariant 0 <= at && 0 <= lo && lo <= hi && hi <= len(list) decreases len(list)-at {
+    let q: i64 = find_byte(list,0,at,len(list));
+    let end: i64 = if q >= at && q < len(list) { q } else { len(list) };
+    let item: ref [u8] = subview(list,at,end);
+    let line: i64 = find_byte(item,10,0,len(item));
+    let stop: i64 = if line >= 0 && line < len(item) { line } else { len(item) };
+    if len(middle) <= stop && len(first)+len(middle)+len(last) == stop
+      && eq_range(item,0,first,0,len(first)) && eq_range(item,len(first),middle,0,len(middle))
+      && eq_range(item,len(first)+len(middle),last,0,len(last)) {
+      hi = end;
+      lo = if stop < len(item) { at+stop+1 } else { end };
+    }
+    at = end+1;
+  }
+  return gh_trim(subview(list,lo,hi));
+}
+
+// The only remote of the repository, or origin.
+fn gh_only(list: [u8]) -> String ! alloc {
+  let mut lo: i64 = 0;
+  let mut hi: i64 = 0;
+  let mut n: i64 = 0;
+  let mut at: i64 = 0;
+  while at < len(list) && n < 2 invariant 0 <= at && 0 <= n && n <= 2 && 0 <= lo && lo <= hi && hi <= len(list) decreases len(list)-at {
+    let q: i64 = find_byte(list,10,at,len(list));
+    let end: i64 = if q >= at && q < len(list) { q } else { len(list) };
+    if len(gh_trim(subview(list,at,end))) > 0 { lo = at; hi = end; n = n+1; }
+    at = end+1;
+  }
+  if n == 1 { return lossy(gh_trim(subview(list,lo,hi))); }
+  return string_from("origin");
+}
+
+// Push remote and head branch from Git alone. Prefer branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote, then the only
+// remote or origin. The local branch name is pushed unless push.default is upstream and the push remote is the tracking remote.
+pub fn git_identity(flag: Stop, call: ToolCall, hosts: Vec<String>, known: bool) -> Identity ! proc, alloc {
+  let mut out: Identity = Identity { kind: 1, host: string_new(), repo: string_new(), branch: string_new(), remote: string_new() };
+  let inside: GhRan = gh_git(flag,call,"rev-parse --is-inside-work-tree","",GH_GIT_MS);
+  if !inside.spawned { return move out; }
+  if inside.code != 0 || !gh_same(gh_trim(inside.out),str_bytes("true")) { out.kind = 2; return move out; }
+  let head: GhRan = gh_git(flag,call,"symbolic-ref --short HEAD","",GH_GIT_MS);
+  let branch: String = lossy(gh_trim(head.out));
+  if head.code != 0 || len(branch) == 0 { out.kind = 3; return move out; }
+  let config: GhRan = gh_git(flag,call,"config -z --list","",GH_GIT_MS);
+  let nothing: [u8] = no_bytes();
+  let size: i64 = if config.code == 0 { len(config.out) } else { 0 };
+  let list: ref [u8] = subview(config.out,0,size);
+  let local: ref str = branch;
+  let b: ref [u8] = str_bytes(local);
+  let tracked: ref [u8] = gh_config(list,"branch.",b,".remote");
+  let mut remote: String = lossy(gh_config(list,"branch.",b,".pushremote"));
+  if len(remote) == 0 { remote = lossy(gh_config(list,"remote.pushdefault",nothing,"")); }
+  if len(remote) == 0 && !gh_same(tracked,str_bytes(".")) { remote = lossy(tracked); }
+  if len(remote) == 0 { let all: GhRan = gh_git(flag,call,"remote","",GH_GIT_MS); remote = gh_only(all.out); }
+  let chosen: ref str = remote;
+  let r: ref [u8] = str_bytes(chosen);
+  let push: ref [u8] = gh_config(list,"remote.",r,".pushurl");
+  let mut ok: bool = false;
+  if len(push) > 0 { ok = gh_remote(push,inout out); }
+  else { ok = gh_remote(gh_config(list,"remote.",r,".url"),inout out); }
+  out.kind = 4;
+  if !ok { return move out; }
+  let mut mine: String = string_from(local);
+  let mode: String = gh_lower(gh_config(list,"push.default",nothing,""));
+  if string_eq(mode,"upstream") || string_eq(mode,"tracking") {
+    let merge: ref [u8] = gh_config(list,"branch.",b,".merge");
+    if gh_same(tracked,r) && starts(merge,0,len(merge),"refs/heads/") && len(merge) >= 11 { mine = lossy(subview(merge,11,len(merge))); }
+  }
+  if known && !string_eq(out.host,"github.com") {
+    let mut listed: bool = false;
+    for i in 0..len(hosts) { if string_eq(out.host,vec_get::<String>(hosts,i)) { listed = true; } }
+    if !listed { return move out; }
+  }
+  out.kind = 0;
+  out.branch = move mine;
+  out.remote = move remote;
+  return move out;
+}
+
+// ---- gh runs and failures
+
+const GH_ERR_UNITS: i64 = 2000;
+// GhReply.fail: 0 text holds JSON, 1 gh did not start, 2 time limit, 3 output limit, 4 gh failed (kind, reason, at), 5 unreadable output (reason),
+// 6 another JSON shape, 7 GitHub answered with an error (reason), 8 sign-in unreadable (reason).
+const GF_START: i64 = 1;
+const GF_LATE: i64 = 2;
+const GF_FULL: i64 = 3;
+const GF_SAID: i64 = 4;
+const GF_JSON: i64 = 5;
+const GF_SHAPE: i64 = 6;
+const GF_GRAPH: i64 = 7;
+const GF_AUTH: i64 = 8;
+// GhReply.kind: 0 other, 1 old gh, 2 rate limit, 3 logged out, 4 no access.
+pub struct GhReply { fail: i64, kind: i64, reason: String, at: String, repo: String, text: String }
+pub struct GhOutput { spawned: bool, code: i64, late: bool, full: bool, out: String, err: String }
+
+const GO_LIST: i64 = 0;
+const GO_VIEW: i64 = 1;
+const GO_ISSUES: i64 = 2;
+const GO_ISSUE: i64 = 3;
+const GO_THREADS: i64 = 4;
+const GO_REVIEWS: i64 = 5;
+const GO_REPO: i64 = 6;
+const GO_AUTH: i64 = 7;
+pub struct GhAsk { op: i64, host: String, base: String, head: String, branch: String, number: i64, search: String, folder: String, now: String, ms: i64 }
+
+fn gh_reply(fail: i64) -> GhReply ! alloc {
+  return GhReply { fail: fail, kind: 0, reason: string_new(), at: string_new(), repo: string_new(), text: string_new() };
+}
+
+// Bytes that hold at most max UTF-16 units without splitting a character.
+fn gh_cut(b: [u8], max: i64) -> i64 ensures 0 <= result && result <= len(b) {
+  let mut i: i64 = 0;
+  let mut n: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) && 0 <= n && n <= 2*i decreases len(b)-i {
+    let c: i64 = b[i];
+    let w: i64 = if c >= 240 { 4 } else if c >= 224 { 3 } else if c >= 192 { 2 } else { 1 };
+    n = n+(if w == 4 { 2 } else { 1 });
+    if n > max || i+w > len(b) { break; }
+    i = i+w;
+  }
+  return i;
+}
+
+// First three lines with text, joined by spaces and cut to 300 units.
+fn gh_reason(raw: [u8]) -> String ! alloc {
+  let whole: String = lossy(raw);
+  let view: ref str = whole;
+  let b: ref [u8] = gh_trim(str_bytes(view));
+  let mut out: [u8] = alloc(0,0);
+  let mut at: i64 = 0;
+  let mut n: i64 = 0;
+  while at < len(b) && n < 3 invariant 0 <= at && 0 <= n decreases len(b)-at {
+    let q: i64 = find_byte(b,10,at,len(b));
+    let end: i64 = if q >= at && q < len(b) { q } else { len(b) };
+    let line: ref [u8] = subview(b,at,end);
+    if len(gh_trim(line)) > 0 {
+      if n > 0 { gj(inout out," "); }
+      gj_bytes(inout out,line);
+      n = n+1;
+    }
+    at = end+1;
+  }
+  return lossy(subview(out,0,gh_cut(out,300)));
+}
+
+// Whether the text holds the lowercase word in any ASCII case.
+fn gh_has(b: [u8], word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if len(w) == 0 { return true; }
+  let first: i64 = w[0];
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c != first && !(c >= 65 && c <= 90 && c+32 == first) { continue; }
+    if gh_word(b,i,word) { return true; }
+  }
+  return false;
+}
+
+fn gh_digits(b: [u8], at: i64, n: i64) -> bool ensures result ==> 0 <= at && 0 <= n && at+n <= len(b) {
+  if at < 0 || n < 0 || n > len(b) || at > len(b)-n { return false; }
+  for i in at..at+n { if b[i] < 48 || b[i] > 57 { return false; } }
+  return true;
+}
+
+// \d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)? at i. Return its end or 0.
+fn gh_date(b: [u8], i: i64) -> i64 ensures result == 0 || (0 <= i && i < result && result <= len(b)) {
+  if i < 0 || len(b) < 12 || i > len(b)-12 { return 0; }
+  if !gh_digits(b,i,4) || b[i+4] != 45 || !gh_digits(b,i+5,2) || b[i+7] != 45 || !gh_digits(b,i+8,2) || b[i+10] != 84 { return 0; }
+  let mut p: i64 = i+11;
+  while p < len(b) invariant i+11 <= p && p <= len(b) decreases len(b)-p {
+    if !((b[p] >= 48 && b[p] <= 58) || b[p] == 46) { break; }
+    p = p+1;
+  }
+  if p == i+11 { return 0; }
+  if p < len(b) && b[p] == 90 { return p+1; }
+  if p < len(b) && (b[p] == 43 || b[p] == 45) && gh_digits(b,p+1,2) {
+    if gh_digits(b,p+3,2) { return p+5; }
+    if p+3 < len(b) && b[p+3] == 58 && gh_digits(b,p+4,2) { return p+6; }
+  }
+  return p;
+}
+
+fn gh_failure(text: [u8], inout out: GhReply) -> () ! alloc {
+  out.fail = GF_SAID;
+  out.reason = gh_reason(text);
+  if gh_has(text,"unknown flag") { out.kind = 1; return; }
+  if gh_has(text,"api rate limit") || gh_has(text,"secondary rate limit") || gh_has(text,"abuse detection") {
+    out.kind = 2;
+    for i in 0..len(text) {
+      let end: i64 = gh_date(text,i);
+      if end > i && end <= len(text) { out.at = lossy(subview(text,i,end)); break; }
+    }
+    return;
+  }
+  if gh_has(text,"http 401") || gh_has(text,"bad credentials") || gh_has(text,"gh auth login") || gh_has(text,"not logged in")
+    || gh_has(text,"authentication required") || gh_has(text,"requires authentication") { out.kind = 3; return; }
+  if gh_has(text,"http 403") || gh_has(text,"http 404") || gh_has(text,"could not resolve to a repository") || gh_has(text,"not found")
+    || gh_has(text,"resource not accessible") { out.kind = 4; }
+}
+
+// Tell sign-in problems from repository access problems.
+pub fn gh_classify(text: str) -> GhReply ! alloc {
+  let mut out: GhReply = gh_reply(0);
+  gh_failure(str_bytes(text),inout out);
+  return move out;
+}
+
+// The first 2000 units of standard error, a line break and the output.
+fn gh_both(ran: GhRan) -> [u8] ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  gj_bytes(inout out,subview(ran.err,0,gh_cut(ran.err,GH_ERR_UNITS)));
+  gj(inout out,"\n");
+  gj_bytes(inout out,ran.out);
+  return move out;
+}
+
+pub fn gh_run(flag: Stop, call: ToolCall, args: Vec<String>, cap: i64, ms: i64) -> GhOutput ! proc, alloc {
+  if cap < 0 || cap > 67108864 || ms < 1 || ms > 86400000 { return GhOutput { spawned: false, code: -1, late: false, full: false, out: string_new(), err: string_new() }; }
+  let ran: GhRan = gh_exec(flag,call,args,cap,ms);
+  return GhOutput { spawned: ran.spawned, code: ran.code, late: ran.late, full: ran.full, out: lossy(ran.out), err: lossy(subview(ran.err,0,gh_cut(ran.err,GH_ERR_UNITS))) };
+}
+
+// Run one gh read. False leaves the failure in out.
+fn gh_json(flag: Stop, call: ToolCall, args: Vec<String>, ms: i64, inout ran: GhRan, inout out: GhReply) -> bool ! proc, alloc {
+  let time: i64 = if ms >= 1 && ms <= 600000 { ms } else { 20000 };
+  ran = gh_exec(flag,call,args,2097152,time);
+  if !ran.spawned { out.fail = GF_START; return false; }
+  if ran.late { out.fail = GF_LATE; return false; }
+  if ran.full { out.fail = GF_FULL; return false; }
+  if ran.code != 0 { let text: [u8] = gh_both(ran); gh_failure(text,inout out); return false; }
+  gh_clean(inout ran);
+  return true;
+}
+
+// JSON readers need valid UTF-8, as Buffer.toString gives.
+fn gh_clean(inout ran: GhRan) -> () ! alloc {
+  if utf8_valid(ran.out) { return; }
+  let text: String = lossy(ran.out);
+  let view: ref str = text;
+  let fixed: [u8] = copy(str_bytes(view));
+  ran.out = move fixed;
+}
+
+// ---- JSON output
+
+fn gj_bytes(inout o: [u8], b: [u8]) -> () ! alloc {
+  if len(o) <= MAX_LEN-len(b) { arr_append(inout o,b,0,len(b)); }
+}
+
+fn gj(inout o: [u8], text: str) -> () ! alloc { gj_bytes(inout o,str_bytes(text)); }
+
+fn gj_byte(inout o: [u8], c: i64) -> () ! alloc
+  requires 0 <= c && c <= 255
+{
+  if len(o) < MAX_LEN { arr_push(inout o,c); }
+}
+
+fn gj_quote(inout o: [u8], b: [u8]) -> () ! alloc {
+  gj(inout o,"\"");
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { gj_byte(inout o,c); continue; }
+    if c == 34 || c == 92 { gj_byte(inout o,92); gj_byte(inout o,c); continue; }
+    gj(inout o,"\\u00");
+    gj_byte(inout o,48+c/16);
+    let low: i64 = c%16;
+    gj_byte(inout o,if low < 10 { 48+low } else { 87+low });
+  }
+  gj(inout o,"\"");
+}
+
+fn gj_get(doc: crate::json::JsonDocument, id: i64, key: str) -> i64
+  requires crate::json::doc_members(doc)
+{
+  if id < 0 { return -1; }
+  return crate::access::field(doc,id,key);
+}
+
+// A string that is not empty.
+fn gj_full(doc: crate::json::JsonDocument, id: i64) -> bool {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  return s.status == 0 && crate::access::kind(doc,id) == 4 && s.end-s.start > 2;
+}
+
+// The string as it stands in the source, or an empty one for other kinds.
+fn gj_text(inout o: [u8], doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status == 0 && crate::access::kind(doc,id) == 4 { gj_bytes(inout o,subview(doc.source,s.start,s.end)); }
+  else { gj(inout o,"\"\""); }
+}
+
+fn gj_field(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64) -> () ! alloc { gj(inout o,name); gj_text(inout o,doc,id); }
+
+fn gj_some(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  if gj_full(doc,id) { gj_field(inout o,name,doc,id); }
+}
+
+fn gj_true(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  gj(inout o,name);
+  if crate::access::kind(doc,id) == 2 { gj(inout o,"true"); } else { gj(inout o,"false"); }
+}
+
+fn gj_string(doc: crate::json::JsonDocument, id: i64) -> String ! alloc {
+  if crate::access::kind(doc,id) != 4 || id < 0 || id >= len(doc.tape)/6 { return string_new(); }
+  match json_text(doc,id) { Some(v) => { return move v; } None => { return string_new(); } }
+}
+
+fn gj_int(doc: crate::json::JsonDocument, id: i64) -> i64 {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 || crate::access::kind(doc,id) != 3 { return -1; }
+  match crate::access::integer(subview(doc.source,s.start,s.end)) { Some(v) => { return v; } None => { return -1; } }
+}
+
+fn gj_is(doc: crate::json::JsonDocument, id: i64, want: str) -> bool {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 || crate::access::kind(doc,id) != 4 || len(want) > crate::json::MAX_INPUT { return false; }
+  return crate::jstr::text_equal(doc.source,s.start,s.end,want);
+}
+
+// The same for an ASCII literal, without decoding.
+fn gj_tag(doc: crate::json::JsonDocument, id: i64, want: str) -> bool {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 || crate::access::kind(doc,id) != 4 { return false; }
+  return crate::jstr::ascii_equal(doc.source,s.start,s.end,want);
+}
+
+// ASCII word in any case; word is lowercase.
+fn gj_word(doc: crate::json::JsonDocument, id: i64, word: str) -> bool {
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status != 0 || crate::access::kind(doc,id) != 4 || s.end-s.start != len(word)+2 { return false; }
+  return gh_word(doc.source,s.start+1,word);
+}
+
+// Items of an array: from gj_first to gj_end, stepping with gj_next.
+fn gj_end(doc: crate::json::JsonDocument, id: i64) -> i64 ensures result <= len(doc.tape)/6 {
+  if id < 0 || id >= len(doc.tape)/6 || crate::access::kind(doc,id) != 5 { return 0; }
+  return doc.tape[6*id+3];
+}
+fn gj_next(doc: crate::json::JsonDocument, j: i64) -> i64
+  requires 0 <= j && j < len(doc.tape)/6
+  ensures j < result && result <= len(doc.tape)/6
+{
+  return doc.tape[6*j+3];
+}
+fn gj_first(doc: crate::json::JsonDocument, id: i64) -> i64 ensures 0 <= result && result <= len(doc.tape)/6 {
+  if id < 0 || id >= len(doc.tape)/6 { return 0; }
+  return id+1;
+}
+
+fn gh_int(n: i64) -> String ! alloc { return string_push_int(string_new(),n); }
+
+fn gj_number(inout o: [u8], n: i64) -> () ! alloc { let t: String = gh_int(n); gj(inout o,t); }
+
+// ---- Pull requests
+
+struct GhNeeds { known: bool, names: Vec<String> }
+struct GhTally { pass: i64, fail: i64, wait: i64, cancel: i64, skip: i64, odd: i64 }
+
+fn gh_bucket(doc: crate::json::JsonDocument, status: i64, v: i64, run: bool, inout t: GhTally) -> str ! alloc {
+  if t.pass > MAX_LEN || t.fail > MAX_LEN || t.wait > MAX_LEN || t.cancel > MAX_LEN || t.skip > MAX_LEN || t.odd > MAX_LEN { return "unknown"; }
+  if run && !gj_word(doc,status,"completed") { t.wait = t.wait+1; return "pending"; }
+  if gj_word(doc,v,"success") { t.pass = t.pass+1; return "pass"; }
+  if gj_word(doc,v,"failure") || (run && (gj_word(doc,v,"timed_out") || gj_word(doc,v,"startup_failure") || gj_word(doc,v,"action_required")))
+    || (!run && gj_word(doc,v,"error")) { t.fail = t.fail+1; return "fail"; }
+  if run && gj_word(doc,v,"cancelled") { t.cancel = t.cancel+1; return "cancel"; }
+  if run && (gj_word(doc,v,"skipped") || gj_word(doc,v,"neutral")) { t.skip = t.skip+1; return "skip"; }
+  if !run && (gj_word(doc,v,"pending") || gj_word(doc,v,"expected")) { t.wait = t.wait+1; return "pending"; }
+  t.odd = t.odd+1;
+  return "unknown";
+}
+
+// End of the digits from at.
+fn gh_number_end(b: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(b)
+  ensures at <= result && result <= len(b)
+{
+  let mut i: i64 = at;
+  while i < len(b) invariant at <= i && i <= len(b) decreases len(b)-i {
+    if b[i] < 48 || b[i] > 57 { break; }
+    i = i+1;
+  }
+  return i;
+}
+
+// https://host/owner/repo/actions/runs/<run>(/job/<job>)
+fn gh_actions(inout o: [u8], url: [u8]) -> () ! alloc {
+  if !starts(url,0,len(url),"https://") || len(url) < 8 { return; }
+  let mut p: i64 = 8;
+  for k in 0..3 invariant 0 <= p && p <= len(url) {
+    let q: i64 = find_byte(url,47,p,len(url));
+    if q <= p || q >= len(url) { return; }
+    p = q+1;
+  }
+  if !starts(url,p,len(url),"actions/runs/") || p+13 > len(url) { return; }
+  let end: i64 = gh_number_end(url,p+13);
+  if end == p+13 { return; }
+  gj(inout o,",\"runId\":\"");
+  gj_bytes(inout o,subview(url,p+13,end));
+  gj(inout o,"\"");
+  if !starts(url,end,len(url),"/job/") || end+5 > len(url) { return; }
+  let stop: i64 = gh_number_end(url,end+5);
+  if stop == end+5 { return; }
+  gj(inout o,",\"jobId\":\"");
+  gj_bytes(inout o,subview(url,end+5,stop));
+  gj(inout o,"\"");
+}
+
+// Run and job of a check address. Only an address with escapes is decoded first.
+fn gh_link(inout o: [u8], doc: crate::json::JsonDocument, url: i64) -> () ! alloc {
+  if !gj_full(doc,url) { return; }
+  let s: crate::access::Span = crate::access::raw_span(doc,url);
+  if s.status != 0 || s.end-s.start < 2 { return; }
+  let raw: ref [u8] = subview(doc.source,s.start+1,s.end-1);
+  let slash: i64 = find_byte(raw,92,0,len(raw));
+  if slash < 0 || slash >= len(raw) { gh_actions(inout o,raw); return; }
+  let link: String = gj_string(doc,url);
+  let view: ref str = link;
+  gh_actions(inout o,str_bytes(view));
+}
+
+fn gh_check(inout o: [u8], doc: crate::json::JsonDocument, item: i64, head: i64, needs: GhNeeds, comma: bool, inout t: GhTally) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  // One walk over the members finds every field.
+  let at: [i64; 13] = crate::access::fields(doc,item,["__typename","name","context","detailsUrl","targetUrl","workflowName","status","conclusion","state","startedAt","completedAt","",""]);
+  let run: bool = gj_tag(doc,at[0],"CheckRun");
+  if !run && !gj_tag(doc,at[0],"StatusContext") { return false; }
+  let name: i64 = if run { at[1] } else { at[2] };
+  let url: i64 = if run { at[3] } else { at[4] };
+  if comma { gj(inout o,","); }
+  if run { gj(inout o,"{\"kind\":\"check-run\""); } else { gj(inout o,"{\"kind\":\"status-context\""); }
+  gj_field(inout o,",\"name\":",doc,name);
+  gj_some(inout o,",\"workflow\":",doc,at[5]);
+  gj_some(inout o,",\"status\":",doc,at[6]);
+  gj_some(inout o,",\"conclusion\":",doc,at[7]);
+  gj_some(inout o,",\"state\":",doc,at[8]);
+  gj_some(inout o,",\"url\":",doc,url);
+  gj_some(inout o,",\"startedAt\":",doc,at[9]);
+  gj_some(inout o,",\"completedAt\":",doc,at[10]);
+  gh_link(inout o,doc,url);
+  gj_field(inout o,",\"headOid\":",doc,head);
+  if !needs.known { gj(inout o,",\"required\":\"unknown\""); }
+  else {
+    let mut must: bool = false;
+    for i in 0..len(needs.names) { if gj_is(doc,name,vec_get::<String>(needs.names,i)) { must = true; break; } }
+    if must { gj(inout o,",\"required\":true"); } else { gj(inout o,",\"required\":false"); }
+  }
+  let bucket: str = gh_bucket(doc,at[6],if run { at[7] } else { at[8] },run,inout t);
+  gj(inout o,",\"bucket\":\"");
+  gj(inout o,bucket);
+  gj(inout o,"\"}");
+  return true;
+}
+
+fn gh_state(doc: crate::json::JsonDocument, pr: i64) -> bool
+  requires crate::json::doc_members(doc)
+{
+  let state: i64 = gj_get(doc,pr,"state");
+  return gj_int(doc,gj_get(doc,pr,"number")) >= 0 && (gj_tag(doc,state,"OPEN") || gj_tag(doc,state,"CLOSED") || gj_tag(doc,state,"MERGED"));
+}
+
+// Priority is fail, pending, cancel, unknown, pass, then skipped only. Missing checks stay unknown.
+fn gh_record(inout o: [u8], doc: crate::json::JsonDocument, pr: i64, ask: GhAsk, head: str, needs: GhNeeds) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let host: ref str = ask.host;
+  let base: ref str = ask.base;
+  let branch: ref str = ask.branch;
+  let folder: ref str = ask.folder;
+  let now: ref str = ask.now;
+  let oid: i64 = gj_get(doc,pr,"headRefOid");
+  gj(inout o,"{\"host\":"); gj_quote(inout o,str_bytes(host));
+  gj(inout o,",\"baseRepo\":"); gj_quote(inout o,str_bytes(base));
+  gj(inout o,",\"number\":"); gj_number(inout o,gj_int(doc,gj_get(doc,pr,"number")));
+  gj_field(inout o,",\"url\":",doc,gj_get(doc,pr,"url"));
+  gj_field(inout o,",\"title\":",doc,gj_get(doc,pr,"title"));
+  gj_field(inout o,",\"state\":",doc,gj_get(doc,pr,"state"));
+  gj_true(inout o,",\"isDraft\":",doc,gj_get(doc,pr,"isDraft"));
+  gj(inout o,",\"headRepo\":"); gj_quote(inout o,str_bytes(head));
+  let name: i64 = gj_get(doc,pr,"headRefName");
+  if ask.op == GO_VIEW && gj_full(doc,name) { gj_field(inout o,",\"headBranch\":",doc,name); }
+  else { gj(inout o,",\"headBranch\":"); gj_quote(inout o,str_bytes(branch)); }
+  gj_field(inout o,",\"baseBranch\":",doc,gj_get(doc,pr,"baseRefName"));
+  gj_field(inout o,",\"headOid\":",doc,oid);
+  gj_field(inout o,",\"reviewDecision\":",doc,gj_get(doc,pr,"reviewDecision"));
+  gj_field(inout o,",\"mergeable\":",doc,gj_get(doc,pr,"mergeable"));
+  gj_field(inout o,",\"mergeStateStatus\":",doc,gj_get(doc,pr,"mergeStateStatus"));
+  gj_some(inout o,",\"mergedAt\":",doc,gj_get(doc,pr,"mergedAt"));
+  gj_some(inout o,",\"closedAt\":",doc,gj_get(doc,pr,"closedAt"));
+  gj_field(inout o,",\"updatedAt\":",doc,gj_get(doc,pr,"updatedAt"));
+  gj(inout o,",\"checks\":[");
+  let list: i64 = gj_get(doc,pr,"statusCheckRollup");
+  let mut t: GhTally = GhTally { pass: 0, fail: 0, wait: 0, cancel: 0, skip: 0, odd: 0 };
+  let mut some: bool = false;
+  let end: i64 = gj_end(doc,list);
+  let mut j: i64 = gj_first(doc,list);
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    if gh_check(inout o,doc,j,oid,needs,some,inout t) { some = true; }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"],\"checksSummary\":\"");
+  let known: bool = crate::access::kind(doc,list) == 5;
+  gj(inout o,if !known { "unknown" } else if !some { "none" } else if t.fail > 0 { "fail" } else if t.wait > 0 { "pending" } else if t.cancel > 0 { "cancel" } else if t.odd > 0 { "unknown" } else if t.pass > 0 { "pass" } else { "skip-only" });
+  gj(inout o,"\",\"checksCounts\":{\"pass\":"); gj_number(inout o,t.pass);
+  gj(inout o,",\"fail\":"); gj_number(inout o,t.fail);
+  gj(inout o,",\"pending\":"); gj_number(inout o,t.wait);
+  gj(inout o,",\"cancel\":"); gj_number(inout o,t.cancel);
+  gj(inout o,",\"skip\":"); gj_number(inout o,t.skip);
+  gj(inout o,",\"unknown\":"); gj_number(inout o,t.odd);
+  gj(inout o,"},\"lastCheckedAt\":"); gj_quote(inout o,str_bytes(now));
+  if len(folder) > 0 { gj(inout o,",\"folder\":"); gj_quote(inout o,str_bytes(folder)); }
+  gj(inout o,"}");
+}
+
+fn gh_add(take args: Vec<String>, take text: String) -> Vec<String> ! alloc {
+  if len(args) >= 4096 { return move args; }
+  return vec_push::<String>(move args,move text);
+}
+
+fn gh_repo(host: str, repo: str) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,host); gj(inout o,"/"); gj(inout o,repo);
+  return lossy(o);
+}
+
+// Required check names of an open pull request, or unknown. Pending checks give JSON with exit code 8.
+fn gh_needs(flag: Stop, call: ToolCall, ask: GhAsk, number: i64) -> GhNeeds ! proc, alloc {
+  let mut out: GhNeeds = GhNeeds { known: false, names: vec_new::<String>() };
+  let mut args: Vec<String> = gh_args("pr checks");
+  args = gh_add(move args,gh_int(number));
+  args = gh_add(move args,string_from("--repo"));
+  args = gh_add(move args,gh_repo(ask.host,ask.base));
+  args = gh_add(move args,string_from("--required"));
+  args = gh_add(move args,string_from("--json"));
+  args = gh_add(move args,string_from("name"));
+  let mut ran: GhRan = gh_exec(flag,call,args,2097152,20000);
+  if !ran.spawned || ran.late || ran.full { return move out; }
+  if ran.code == 1 { let text: [u8] = gh_both(ran); if gh_has(text,"no required checks reported") { out.known = true; } }
+  gh_clean(inout ran);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(ran.out);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { return move out; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if crate::access::kind(doc,0) != 5 { return move out; }
+      out.known = true;
+      let end: i64 = gj_end(doc,0);
+      let mut j: i64 = 1;
+      while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+        let name: i64 = gj_get(doc,j,"name");
+        if gj_full(doc,name) { let text: String = gj_string(doc,name); let list: Vec<String> = move out.names; out.names = gh_add(move list,move text); }
+        j = gj_next(doc,j);
+      }
+      return move out;
+    }
+  }
+}
+
+// owner/name from two JSON strings.
+fn gj_pair(doc: crate::json::JsonDocument, owner: i64, name: i64) -> String ! alloc {
+  let a: String = gj_string(doc,owner);
+  let b: String = gj_string(doc,name);
+  return gh_repo(a,b);
+}
+
+fn gh_owner(doc: crate::json::JsonDocument, pr: i64) -> String ! alloc
+  requires crate::json::doc_members(doc)
+{
+  return gj_pair(doc,gj_get(doc,gj_get(doc,pr,"headRepositoryOwner"),"login"),gj_get(doc,gj_get(doc,pr,"headRepository"),"name"));
+}
+
+// Open pull requests first, then the latest update.
+fn gh_before(doc: crate::json::JsonDocument, a: i64, b: i64) -> bool
+  requires crate::json::doc_members(doc)
+{
+  let x: bool = gj_tag(doc,gj_get(doc,a,"state"),"OPEN");
+  let y: bool = gj_tag(doc,gj_get(doc,b,"state"),"OPEN");
+  if x != y { return x; }
+  let s: crate::access::Span = crate::access::raw_span(doc,gj_get(doc,a,"updatedAt"));
+  let t: crate::access::Span = crate::access::raw_span(doc,gj_get(doc,b,"updatedAt"));
+  if s.status != 0 || t.status != 0 { return s.status == 0 && t.status != 0; }
+  let m: ref [u8] = subview(doc.source,s.start,s.end);
+  let n: ref [u8] = subview(doc.source,t.start,t.end);
+  for i in 0..len(m) {
+    if i >= len(n) { return true; }
+    if m[i] != n[i] { return m[i] > n[i]; }
+  }
+  return false;
+}
+
+fn gh_list(flag: Stop, call: ToolCall, ask: GhAsk, doc: crate::json::JsonDocument, inout o: [u8]) -> bool ! proc, alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 5 { return false; }
+  let head: ref str = ask.head;
+  let branch: ref str = ask.branch;
+  let want: String = gh_lower(str_bytes(head));
+  let mut ids: [i64] = alloc(0,0);
+  let end: i64 = gj_end(doc,0);
+  let mut j: i64 = 1;
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    let owner: String = gh_owner(doc,j);
+    let view: ref str = owner;
+    let mine: String = gh_lower(str_bytes(view));
+    if string_eq(mine,want) && gj_is(doc,gj_get(doc,j,"headRefName"),branch) && gh_state(doc,j) && len(ids) < MAX_LEN {
+      arr_push(inout ids,j);
+      let mut k: i64 = len(ids)-1;
+      while k > 0 invariant 0 <= k && k < len(ids) decreases k {
+        if !gh_before(doc,ids[k],ids[k-1]) { break; }
+        let moved: i64 = ids[k-1];
+        ids[k-1] = ids[k];
+        ids[k] = moved;
+        k = k-1;
+      }
+    }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"[");
+  for i in 0..len(ids) {
+    let pr: i64 = ids[i];
+    let mut needs: GhNeeds = GhNeeds { known: false, names: vec_new::<String>() };
+    if gj_tag(doc,gj_get(doc,pr,"state"),"OPEN") { needs = gh_needs(flag,call,ask,gj_int(doc,gj_get(doc,pr,"number"))); }
+    if i > 0 { gj(inout o,","); }
+    gh_record(inout o,doc,pr,ask,head,needs);
+  }
+  gj(inout o,"]");
+  return true;
+}
+
+fn gh_view(flag: Stop, call: ToolCall, ask: GhAsk, doc: crate::json::JsonDocument, inout o: [u8]) -> bool ! proc, alloc
+  requires crate::json::doc_members(doc)
+{
+  if !gh_state(doc,0) || gj_int(doc,gj_get(doc,0,"number")) != ask.number { return false; }
+  let mut needs: GhNeeds = GhNeeds { known: false, names: vec_new::<String>() };
+  if gj_tag(doc,gj_get(doc,0,"state"),"OPEN") { needs = gh_needs(flag,call,ask,ask.number); }
+  let known: bool = gj_full(doc,gj_get(doc,gj_get(doc,0,"headRepositoryOwner"),"login")) && gj_full(doc,gj_get(doc,gj_get(doc,0,"headRepository"),"name"));
+  if known { let owner: String = gh_owner(doc,0); gh_record(inout o,doc,0,ask,owner,needs); }
+  else { let saved: ref str = ask.head; gh_record(inout o,doc,0,ask,saved,needs); }
+  return true;
+}
+
+// ---- Issues, reviews, repository and sign-in
+
+fn gh_positive(n: i64) -> bool { return n > 0 && n <= 2147483647; }
+
+fn gh_names(inout o: [u8], doc: crate::json::JsonDocument, list: i64, key: str) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  gj(inout o,"[");
+  let end: i64 = gj_end(doc,list);
+  let mut some: bool = false;
+  let mut j: i64 = gj_first(doc,list);
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    let name: i64 = gj_get(doc,j,key);
+    if gj_full(doc,name) { if some { gj(inout o,","); } gj_text(inout o,doc,name); some = true; }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"]");
+}
+
+fn gh_issues(doc: crate::json::JsonDocument, inout o: [u8]) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if crate::access::kind(doc,0) != 5 { return false; }
+  gj(inout o,"[");
+  let end: i64 = gj_end(doc,0);
+  let mut some: bool = false;
+  let mut j: i64 = 1;
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    let number: i64 = gj_int(doc,gj_get(doc,j,"number"));
+    if gh_positive(number) {
+      if some { gj(inout o,","); }
+      some = true;
+      gj(inout o,"{\"number\":"); gj_number(inout o,number);
+      gj_field(inout o,",\"title\":",doc,gj_get(doc,j,"title"));
+      gj(inout o,",\"labels\":"); gh_names(inout o,doc,gj_get(doc,j,"labels"),"name");
+      gj(inout o,",\"assignees\":"); gh_names(inout o,doc,gj_get(doc,j,"assignees"),"login");
+      gj_field(inout o,",\"author\":",doc,gj_get(doc,gj_get(doc,j,"author"),"login"));
+      gj_field(inout o,",\"updatedAt\":",doc,gj_get(doc,j,"updatedAt"));
+      gj_field(inout o,",\"url\":",doc,gj_get(doc,j,"url"));
+      gj(inout o,"}");
+    }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"]");
+  return true;
+}
+
+// body and truncated: at most max UTF-16 units.
+fn gh_body(inout o: [u8], doc: crate::json::JsonDocument, id: i64, max: i64) -> () ! alloc {
+  gj(inout o,",\"body\":");
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  let mut cut: bool = false;
+  if s.status == 0 && s.end-s.start-2 > max && crate::access::kind(doc,id) == 4 {
+    let text: String = gj_string(doc,id);
+    let view: ref str = text;
+    let b: ref [u8] = str_bytes(view);
+    let n: i64 = gh_cut(b,max);
+    cut = n < len(b);
+    gj_quote(inout o,subview(b,0,n));
+  } else { gj_text(inout o,doc,id); }
+  if cut { gj(inout o,",\"truncated\":true"); } else { gj(inout o,",\"truncated\":false"); }
+}
+
+fn gh_issue(doc: crate::json::JsonDocument, number: i64, inout o: [u8]) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  if gj_int(doc,gj_get(doc,0,"number")) != number { return false; }
+  gj(inout o,"{\"number\":"); gj_number(inout o,number);
+  gj_field(inout o,",\"title\":",doc,gj_get(doc,0,"title"));
+  gh_body(inout o,doc,gj_get(doc,0,"body"),10000);
+  gj_field(inout o,",\"author\":",doc,gj_get(doc,gj_get(doc,0,"author"),"login"));
+  gj_field(inout o,",\"url\":",doc,gj_get(doc,0,"url"));
+  gj_field(inout o,",\"state\":",doc,gj_get(doc,0,"state"));
+  gj(inout o,"}");
+  return true;
+}
+
+fn gh_line(inout o: [u8], name: str, doc: crate::json::JsonDocument, id: i64) -> () ! alloc {
+  gj(inout o,name);
+  let s: crate::access::Span = crate::access::raw_span(doc,id);
+  if s.status == 0 && crate::access::kind(doc,id) == 3 {
+    match crate::access::integer(subview(doc.source,s.start,s.end)) {
+      Some(v) => { gj_number(inout o,v); return; }
+      None => { }
+    }
+  }
+  gj(inout o,"null");
+}
+
+fn gh_threads(doc: crate::json::JsonDocument, inout o: [u8], inout out: GhReply) -> bool ! alloc
+  requires crate::json::doc_members(doc)
+{
+  let pull: i64 = gj_get(doc,gj_get(doc,gj_get(doc,0,"data"),"repository"),"pullRequest");
+  let nodes: i64 = gj_get(doc,gj_get(doc,pull,"reviewThreads"),"nodes");
+  if crate::access::kind(doc,nodes) != 5 {
+    let errors: i64 = gj_get(doc,0,"errors");
+    let first: i64 = gj_first(doc,errors);
+    if gj_end(doc,errors) > first && gj_full(doc,gj_get(doc,first,"message")) {
+      out.fail = GF_GRAPH;
+      out.reason = gj_string(doc,gj_get(doc,first,"message"));
+      return true;
+    }
+    return false;
+  }
+  gj(inout o,"[");
+  let end: i64 = gj_end(doc,nodes);
+  let mut some: bool = false;
+  let mut j: i64 = gj_first(doc,nodes);
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    if crate::access::kind(doc,j) == 6 {
+      if some { gj(inout o,","); }
+      some = true;
+      gj_field(inout o,"{\"path\":",doc,gj_get(doc,j,"path"));
+      gh_line(inout o,",\"line\":",doc,gj_get(doc,j,"line"));
+      gh_line(inout o,",\"originalLine\":",doc,gj_get(doc,j,"originalLine"));
+      gj_true(inout o,",\"resolved\":",doc,gj_get(doc,j,"isResolved"));
+      gj_true(inout o,",\"outdated\":",doc,gj_get(doc,j,"isOutdated"));
+      gj(inout o,",\"comments\":[");
+      let list: i64 = gj_get(doc,gj_get(doc,j,"comments"),"nodes");
+      let stop: i64 = gj_end(doc,list);
+      let mut more: bool = false;
+      let mut k: i64 = gj_first(doc,list);
+      while k < stop invariant 0 <= k && stop <= len(doc.tape)/6 decreases stop-k {
+        if crate::access::kind(doc,k) == 6 {
+          if more { gj(inout o,","); }
+          more = true;
+          gj_field(inout o,"{\"author\":",doc,gj_get(doc,gj_get(doc,k,"author"),"login"));
+          gh_body(inout o,doc,gj_get(doc,k,"body"),4000);
+          gj_field(inout o,",\"url\":",doc,gj_get(doc,k,"url"));
+          gj_field(inout o,",\"createdAt\":",doc,gj_get(doc,k,"createdAt"));
+          gj(inout o,"}");
+        }
+        k = gj_next(doc,k);
+      }
+      gj(inout o,"]}");
+    }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"]");
+  return true;
+}
+
+fn gh_reviews(doc: crate::json::JsonDocument, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  gj(inout o,"[");
+  let list: i64 = gj_get(doc,0,"reviews");
+  let end: i64 = gj_end(doc,list);
+  let mut some: bool = false;
+  let mut j: i64 = gj_first(doc,list);
+  while j < end invariant 0 <= j && end <= len(doc.tape)/6 decreases end-j {
+    let text: String = gj_string(doc,gj_get(doc,j,"body"));
+    let view: ref str = text;
+    if len(gh_trim(str_bytes(view))) > 0 {
+      if some { gj(inout o,","); }
+      some = true;
+      gj_field(inout o,"{\"author\":",doc,gj_get(doc,gj_get(doc,j,"author"),"login"));
+      gj_field(inout o,",\"state\":",doc,gj_get(doc,j,"state"));
+      gh_body(inout o,doc,gj_get(doc,j,"body"),4000);
+      gj_field(inout o,",\"submittedAt\":",doc,gj_get(doc,j,"submittedAt"));
+      gj_some(inout o,",\"url\":",doc,gj_get(doc,j,"url"));
+      gj(inout o,"}");
+    }
+    j = gj_next(doc,j);
+  }
+  gj(inout o,"]");
+}
+
+// Every account of each host, and the active one (or the first) as the host's own.
+fn gh_hosts(doc: crate::json::JsonDocument, hosts: i64, inout o: [u8]) -> () ! alloc
+  requires crate::json::doc_members(doc)
+{
+  gj(inout o,"{");
+  let end: i64 = if hosts >= 0 && hosts < len(doc.tape)/6 { doc.tape[6*hosts+3] } else { 0 };
+  let mut some: bool = false;
+  let mut j: i64 = gj_first(doc,hosts);
+  while j+1 < end invariant 0 <= j && j <= len(doc.tape)/6 && end <= len(doc.tape)/6 decreases end-j {
+    let list: i64 = j+1;
+    let stop: i64 = gj_end(doc,list);
+    let mut active: i64 = -1;
+    let mut first: i64 = -1;
+    let mut k: i64 = gj_first(doc,list);
+    while k < stop invariant 0 <= k && stop <= len(doc.tape)/6 decreases stop-k {
+      if crate::access::kind(doc,k) == 6 {
+        if first < 0 { first = k; }
+        if active < 0 && crate::access::kind(doc,gj_get(doc,k,"active")) == 2 { active = k; }
+      }
+      k = gj_next(doc,k);
+    }
+    if active < 0 { active = first; }
+    let lo: i64 = doc.tape[6*j+1];
+    let hi: i64 = doc.tape[6*j+2];
+    if active >= 0 && hi-lo >= 2 && lo >= 0 && hi <= len(doc.source) {
+      if some { gj(inout o,","); }
+      some = true;
+      let name: String = gh_lower(subview(doc.source,lo+1,hi-1));
+      let view: ref str = name;
+      gj_quote(inout o,str_bytes(view));
+      gj_field(inout o,":{\"state\":",doc,gj_get(doc,active,"state"));
+      gj_field(inout o,",\"login\":",doc,gj_get(doc,active,"login"));
+      gj_field(inout o,",\"tokenSource\":",doc,gj_get(doc,active,"tokenSource"));
+      gj(inout o,",\"accounts\":[");
+      let mut more: bool = false;
+      k = gj_first(doc,list);
+      while k < stop invariant 0 <= k && stop <= len(doc.tape)/6 decreases stop-k {
+        if crate::access::kind(doc,k) == 6 {
+          if more { gj(inout o,","); }
+          more = true;
+          gj_field(inout o,"{\"login\":",doc,gj_get(doc,k,"login"));
+          if k == active { gj(inout o,",\"active\":true"); } else { gj(inout o,",\"active\":false"); }
+          gj_field(inout o,",\"state\":",doc,gj_get(doc,k,"state"));
+          gj_field(inout o,",\"tokenSource\":",doc,gj_get(doc,k,"tokenSource"));
+          gj(inout o,"}");
+        }
+        k = gj_next(doc,k);
+      }
+      gj(inout o,"]}");
+    }
+    j = gj_next(doc,list);
+  }
+  gj(inout o,"}");
+}
+
+// gh auth status prints its JSON whatever the exit code is. Older versions do not know the flag.
+fn gh_auth(flag: Stop, call: ToolCall, ms: i64) -> GhReply ! proc, alloc {
+  let mut out: GhReply = gh_reply(0);
+  let time: i64 = if ms >= 1 && ms <= 600000 { ms } else { 15000 };
+  let mut ran: GhRan = gh_exec(flag,call,gh_args("auth status --json hosts"),262144,time);
+  if !ran.spawned { out.fail = GF_START; return move out; }
+  let text: [u8] = gh_both(ran);
+  if gh_has(text,"unknown flag") { out.fail = GF_SAID; out.kind = 1; return move out; }
+  gh_clean(inout ran);
+  let mut o: [u8] = alloc(0,0);
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(ran.out);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { }
+    crate::json::JsonParse::Parsed(doc) => {
+      let hosts: i64 = gj_get(doc,0,"hosts");
+      if crate::access::kind(doc,hosts) == 6 { gh_hosts(doc,hosts,inout o); }
+    }
+  }
+  if len(o) > 0 { out.text = lossy(o); return move out; }
+  if gh_has(text,"not logged in") { out.text = string_from("{}"); return move out; }
+  if ran.late { out.fail = GF_LATE; return move out; }
+  if ran.code == 0 { out.fail = GF_JSON; out.reason = gh_reason(ran.out); return move out; }
+  out.fail = GF_AUTH;
+  out.reason = gh_reason(text);
+  return move out;
+}
+
+fn gh_repo_args(host: str, repo: str, fields: str) -> Vec<String> ! alloc {
+  let mut args: Vec<String> = gh_args("repo view");
+  args = gh_add(move args,gh_repo(host,repo));
+  args = gh_add(move args,string_from("--json"));
+  return gh_add(move args,string_from(fields));
+}
+
+struct GhBase { fork: String, repo: String, branch: String }
+
+// Name and default branch of one repository, and its parent when it is a fork.
+fn gh_base(flag: Stop, call: ToolCall, ask: GhAsk, repo: str, fields: str, inout out: GhReply) -> GhBase ! proc, alloc {
+  let mut found: GhBase = GhBase { fork: string_new(), repo: string_new(), branch: string_new() };
+  let mut ran: GhRan = GhRan { spawned: false, code: 0, late: false, full: false, out: no_bytes(), err: no_bytes() };
+  let args: Vec<String> = gh_repo_args(ask.host,repo,fields);
+  out.repo = string_from(repo);
+  if !gh_json(flag,call,args,ask.ms,inout ran,inout out) { return move found; }
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(ran.out);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { out.fail = GF_JSON; out.reason = gh_reason(ran.out); }
+    crate::json::JsonParse::Parsed(doc) => {
+      if crate::access::kind(doc,0) == 0 { out.fail = GF_JSON; out.reason = gh_reason(ran.out); return move found; }
+      let name: i64 = gj_get(doc,0,"nameWithOwner");
+      found.repo = if gj_full(doc,name) { gj_string(doc,name) } else { string_from(repo) };
+      found.branch = gj_string(doc,gj_get(doc,gj_get(doc,0,"defaultBranchRef"),"name"));
+      let parent: i64 = gj_get(doc,0,"parent");
+      if crate::access::kind(doc,gj_get(doc,0,"isFork")) == 2 && parent >= 0 {
+        let whole: i64 = gj_get(doc,parent,"nameWithOwner");
+        let owner: i64 = gj_get(doc,gj_get(doc,parent,"owner"),"login");
+        let short: i64 = gj_get(doc,parent,"name");
+        if gj_full(doc,whole) { found.fork = gj_string(doc,whole); }
+        else if gj_full(doc,owner) && gj_full(doc,short) { found.fork = gj_pair(doc,owner,short); }
+      }
+    }
+  }
+  return move found;
+}
+
+// The base repository is the parent of a fork.
+fn gh_resolve(flag: Stop, call: ToolCall, ask: GhAsk) -> GhReply ! proc, alloc {
+  let mut out: GhReply = gh_reply(0);
+  let head: ref str = ask.head;
+  let mut found: GhBase = gh_base(flag,call,ask,head,"nameWithOwner,isFork,parent,defaultBranchRef,url,viewerPermission",inout out);
+  if out.fail != 0 { return move out; }
+  if len(found.fork) > 0 {
+    let parent: String = string_from(found.fork);
+    found = gh_base(flag,call,ask,parent,"nameWithOwner,defaultBranchRef,url",inout out);
+    if out.fail != 0 { return move out; }
+  }
+  let mut o: [u8] = alloc(0,0);
+  let repo: ref str = found.repo;
+  let branch: ref str = found.branch;
+  gj(inout o,"{\"baseRepo\":"); gj_quote(inout o,str_bytes(repo));
+  gj(inout o,",\"defaultBranch\":"); gj_quote(inout o,str_bytes(branch));
+  gj(inout o,"}");
+  out.text = lossy(o);
+  return move out;
+}
+
+fn gh_ask_args(ask: GhAsk) -> Vec<String> ! alloc {
+  let whole: String = gh_repo(ask.host,ask.base);
+  let id: String = gh_int(ask.number);
+  let mut args: Vec<String> = vec_new::<String>();
+  if ask.op == GO_LIST {
+    args = gh_add(gh_args("pr list --repo"),move whole);
+    args = gh_add(move args,string_from("--head"));
+    args = gh_add(move args,string_from(ask.branch));
+    return gh_more(move args,"--state all --limit 30 --json number,title,state,isDraft,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,reviewDecision,mergeable,mergeStateStatus,mergedAt,closedAt,updatedAt,statusCheckRollup");
+  }
+  if ask.op == GO_ISSUES {
+    args = gh_add(gh_args("issue list --repo"),move whole);
+    args = gh_more(move args,"--state open --limit 50 --json number,title,labels,assignees,author,updatedAt,url");
+    let search: ref str = ask.search;
+    let b: ref [u8] = gh_trim(str_bytes(search));
+    let query: ref [u8] = gh_trim(subview(b,0,gh_cut(b,200)));
+    if len(query) > 0 { args = gh_add(move args,string_from("--search")); args = gh_add(move args,lossy(query)); }
+    return move args;
+  }
+  if ask.op == GO_THREADS {
+    args = gh_add(gh_args("api graphql --hostname"),string_from(ask.host));
+    args = gh_add(move args,string_from("-f"));
+    args = gh_add(move args,string_from("query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:50){nodes{isResolved isOutdated path line originalLine comments(first:10){nodes{author{login} body url createdAt}}}}}}}"));
+    let base: ref str = ask.base;
+    let b: ref [u8] = str_bytes(base);
+    let slash: i64 = find_byte(b,47,0,len(b));
+    if slash < 0 || slash >= len(b) { return move args; }
+    let next: i64 = find_byte(b,47,slash+1,len(b));
+    let end: i64 = if next > slash && next < len(b) { next } else { len(b) };
+    // -f sends owner and name as they are; -F would read numbers and files.
+    args = gh_add(move args,string_from("-f"));
+    args = gh_add(move args,gh_pair("owner=",subview(b,0,slash)));
+    args = gh_add(move args,string_from("-f"));
+    args = gh_add(move args,gh_pair("name=",subview(b,slash+1,end)));
+    args = gh_add(move args,string_from("-F"));
+    return gh_add(move args,gh_number_arg(id));
+  }
+  if ask.op == GO_ISSUE { args = gh_args("issue view"); } else { args = gh_args("pr view"); }
+  args = gh_add(move args,move id);
+  args = gh_add(move args,string_from("--repo"));
+  args = gh_add(move args,move whole);
+  if ask.op == GO_ISSUE { return gh_more(move args,"--json number,title,body,author,url,state"); }
+  if ask.op == GO_REVIEWS { return gh_more(move args,"--json reviews"); }
+  return gh_more(move args,"--json number,title,state,isDraft,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,reviewDecision,mergeable,mergeStateStatus,mergedAt,closedAt,updatedAt,statusCheckRollup");
+}
+
+fn gh_number_arg(id: str) -> String ! alloc { return gh_pair("number=",str_bytes(id)); }
+
+fn gh_pair(name: str, value: [u8]) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,name);
+  gj_bytes(inout o,value);
+  return lossy(o);
+}
+
+fn gh_more(take args: Vec<String>, words: str) -> Vec<String> ! alloc {
+  let tail: Vec<String> = gh_args(words);
+  let mut out: Vec<String> = move args;
+  for i in 0..len(tail) { out = gh_add(move out,string_from(vec_get::<String>(tail,i))); }
+  return move out;
+}
+
+// One GitHub read: run gh, tell failures apart and return only the fields the app keeps, as JSON.
+pub fn gh_read(flag: Stop, call: ToolCall, ask: GhAsk) -> GhReply ! proc, alloc {
+  if ask.op == GO_AUTH { return gh_auth(flag,call,ask.ms); }
+  if ask.op == GO_REPO { return gh_resolve(flag,call,ask); }
+  let mut out: GhReply = gh_reply(0);
+  let mut ran: GhRan = GhRan { spawned: false, code: 0, late: false, full: false, out: no_bytes(), err: no_bytes() };
+  let args: Vec<String> = gh_ask_args(ask);
+  if !gh_json(flag,call,args,ask.ms,inout ran,inout out) { return move out; }
+  let mut o: [u8] = alloc(0,0);
+  if len(ran.out) <= 2097152 { arr_reserve(inout o,2*len(ran.out)); }
+  let mut ok: bool = true;
+  let parsed: crate::json::JsonParse = crate::parse::parse_json(ran.out);
+  match parsed {
+    crate::json::JsonParse::Failed(error) => { out.fail = GF_JSON; out.reason = gh_reason(ran.out); return move out; }
+    crate::json::JsonParse::Parsed(doc) => {
+      if ask.op == GO_LIST { ok = gh_list(flag,call,ask,doc,inout o); }
+      else if ask.op == GO_VIEW { ok = gh_view(flag,call,ask,doc,inout o); }
+      else if ask.op == GO_ISSUES { ok = gh_issues(doc,inout o); }
+      else if ask.op == GO_ISSUE { ok = gh_issue(doc,ask.number,inout o); }
+      else if ask.op == GO_THREADS { ok = gh_threads(doc,inout o,inout out); }
+      else { gh_reviews(doc,inout o); }
+    }
+  }
+  if !ok { out.fail = GF_SHAPE; return move out; }
+  out.text = lossy(o);
+  return move out;
+}
+
+// ---- Pull request draft
+
+pub struct DraftAsk { host: String, base_repo: String, remote: String, same: bool, base: String }
+// Counts are -1 when Git failed; the matching text says why.
+pub struct Draft {
+  head: String, upstream: bool, missing: bool, dirty: i64, dirty_error: String,
+  commits: String, count: i64, count_error: String, oldest: String, files: i64, files_error: String
+}
+
+fn gd_why(ran: GhRan) -> String ! alloc {
+  if len(ran.err) > 0 { return gh_reason(ran.err); }
+  return gh_reason(ran.out);
+}
+
+// Parts between separators: every part with text, or every part with a character other than white space.
+fn gd_count(b: [u8], sign: i64, blank: bool) -> i64
+  requires 0 <= sign && sign <= 255
+  ensures 0 <= result
+{
+  let mut n: i64 = 0;
+  let mut at: i64 = 0;
+  while at < len(b) invariant 0 <= at && 0 <= n && n <= at decreases len(b)-at {
+    let q: i64 = find_byte(b,sign,at,len(b));
+    let end: i64 = if q >= at && q < len(b) { q } else { len(b) };
+    if end > at && (!blank || len(gh_trim(subview(b,at,end))) > 0) { n = n+1; }
+    at = end+1;
+  }
+  return n;
+}
+
+// Field k of a line split at the unit separator.
+fn gd_field(line: [u8], k: i64) -> ref [u8] from(line) {
+  let mut at: i64 = 0;
+  let mut n: i64 = 0;
+  while at <= len(line) && n <= k invariant 0 <= at && 0 <= n decreases len(line)+1-at {
+    let q: i64 = find_byte(line,31,at,len(line));
+    let end: i64 = if q >= at && q < len(line) { q } else { len(line) };
+    if n == k { return subview(line,at,end); }
+    n = n+1;
+    at = end+1;
+  }
+  return subview(line,0,0);
+}
+
+// The first 50 commits as JSON and the date of the last line.
+fn gd_commits(log: [u8], inout out: Draft) -> () ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"[");
+  let mut lo: i64 = 0;
+  let mut hi: i64 = 0;
+  let mut n: i64 = 0;
+  let mut at: i64 = 0;
+  while at < len(log) invariant 0 <= at && 0 <= n && n <= at && 0 <= lo && lo <= hi && hi <= len(log) decreases len(log)-at {
+    let q: i64 = find_byte(log,10,at,len(log));
+    let end: i64 = if q >= at && q < len(log) { q } else { len(log) };
+    if end > at {
+      let line: ref [u8] = subview(log,at,end);
+      if n < 50 {
+        if n > 0 { gj(inout o,","); }
+        gj(inout o,"{\"oid\":"); gj_quote(inout o,gd_field(line,0));
+        gj(inout o,",\"short\":"); gj_quote(inout o,gd_field(line,1));
+        gj(inout o,",\"subject\":"); gj_quote(inout o,gd_field(line,2));
+        gj(inout o,"}");
+      }
+      n = n+1;
+      lo = at;
+      hi = end;
+    }
+    at = end+1;
+  }
+  gj(inout o,"]");
+  out.commits = lossy(o);
+  out.count = n;
+  out.oldest = lossy(gd_field(subview(log,lo,hi),3));
+}
+
+fn gd_ref(remote: str, base: str, tail: str) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,"refs/remotes/"); gj(inout o,remote); gj(inout o,"/"); gj(inout o,base); gj(inout o,tail);
+  return lossy(o);
+}
+
+fn gd_has(flag: Stop, call: ToolCall, remote: str, base: str) -> bool ! proc, alloc {
+  let name: String = gd_ref(remote,base,"^{commit}");
+  let ran: GhRan = gh_git(flag,call,"rev-parse --verify --quiet",name,GH_GIT_MS);
+  return ran.code == 0;
+}
+
+// Local remote-tracking name of the base branch: the push remote for the same repository, else a remote that points to the base repository.
+fn gd_base(flag: Stop, call: ToolCall, ask: DraftAsk) -> String ! proc, alloc {
+  let base: ref str = ask.base;
+  if ask.same {
+    let remote: ref str = ask.remote;
+    if len(remote) > 0 && gd_has(flag,call,remote,base) { return gd_ref(remote,base,""); }
+    return string_new();
+  }
+  let host: ref str = ask.host;
+  let repo: ref str = ask.base_repo;
+  let want_host: String = gh_lower(str_bytes(host));
+  let want_repo: String = gh_lower(str_bytes(repo));
+  let all: GhRan = gh_git(flag,call,"remote","",GH_GIT_MS);
+  let config: GhRan = gh_git(flag,call,"config -z --list","",GH_GIT_MS);
+  let size: i64 = if config.code == 0 { len(config.out) } else { 0 };
+  let list: ref [u8] = subview(config.out,0,size);
+  let mut at: i64 = 0;
+  while at < len(all.out) invariant 0 <= at decreases len(all.out)-at {
+    let q: i64 = find_byte(all.out,10,at,len(all.out));
+    let end: i64 = if q >= at && q < len(all.out) { q } else { len(all.out) };
+    let name: ref [u8] = gh_trim(subview(all.out,at,end));
+    if len(name) > 0 {
+      let mut found: Identity = Identity { kind: 0, host: string_new(), repo: string_new(), branch: string_new(), remote: string_new() };
+      let ok: bool = gh_remote(gh_config(list,"remote.",name,".url"),inout found);
+      let same: ref str = found.repo;
+      let lower: String = gh_lower(str_bytes(same));
+      if ok && string_eq(found.host,want_host) && string_eq(lower,want_repo) {
+        let remote: String = lossy(name);
+        if gd_has(flag,call,remote,base) { return gd_ref(remote,base,""); }
+      }
+    }
+    at = end+1;
+  }
+  return string_new();
+}
+
+fn gd_range(from: str, dots: str) -> String ! alloc {
+  let mut o: [u8] = alloc(0,0);
+  gj(inout o,from); gj(inout o,dots); gj(inout o,"HEAD");
+  return lossy(o);
+}
+
+// Everything the new pull request window reads from Git. Nothing is fetched.
+pub fn git_draft(flag: Stop, call: ToolCall, ask: DraftAsk) -> Draft ! proc, alloc {
+  let mut out: Draft = Draft { head: string_new(), upstream: false, missing: true, dirty: -1, dirty_error: string_new(), commits: string_from("[]"),
+    count: 0, count_error: string_new(), oldest: string_new(), files: 0, files_error: string_new() };
+  let head: GhRan = gh_git(flag,call,"rev-parse HEAD","",GH_GIT_MS);
+  out.head = lossy(gh_trim(head.out));
+  let up: GhRan = gh_git(flag,call,"rev-parse --abbrev-ref --symbolic-full-name @{upstream}","",GH_GIT_MS);
+  out.upstream = up.code == 0;
+  let state: GhRan = gh_git(flag,call,"status --porcelain","",30000);
+  if state.code == 0 { out.dirty = gd_count(state.out,10,true); } else { out.dirty_error = gd_why(state); }
+  if len(ask.base) == 0 { return move out; }
+  let from: String = gd_base(flag,call,ask);
+  if len(from) == 0 { return move out; }
+  out.missing = false;
+  let two: String = gd_range(from,"..");
+  let log: GhRan = gh_git(flag,call,"log --format=%H%x1f%h%x1f%s%x1f%cI",two,30000);
+  if log.code == 0 { gd_commits(log.out,inout out); } else { out.count = -1; out.count_error = gd_why(log); }
+  let three: String = gd_range(from,"...");
+  let diff: GhRan = gh_git(flag,call,"diff --name-only -z",three,30000);
+  if diff.code == 0 { out.files = gd_count(diff.out,0,false); } else { out.files = -1; out.files_error = gd_why(diff); }
+  return move out;
+}

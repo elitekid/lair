@@ -1,6 +1,5 @@
 // Read-only GitHub PR operations use the user's existing gh login to identify repositories, find PRs and interpret checks.
 // The app never reads or stores tokens. Avoid --show-token and preserve GH_TOKEN, GITHUB_TOKEN and GH_HOST. Derive repository, host and gh arguments from the folder. Never accept them from clients.
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { lstat, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
@@ -11,7 +10,8 @@ import { redact } from './diagnostics.js';
 import { redactProviderKeys } from './provider-accounts.js';
 import { wire, WireError, wireLocal, type WireText } from '../shared/i18n/wire.js';
 import { withEngineFolders } from './engine-path.js';
-import { gitRun, gitRunBytes, pushFailure } from './git-changes.js';
+import { findGit, gitEnvironment, gitRun, gitRunBytes, pushFailure } from './git-changes.js';
+import { GH_FAIL, GH_READ, ghClassifyNative, ghReadNative, ghRunNative, gitDraftNative, gitIdentityNative, type GhAsk, type GhReply } from './github-native.js';
 import { withinPath } from './path-compare.js';
 import { githubPrCreateId, githubPrId, type SessionStore } from './store.js';
 import { AI_RESULT_BYTES, alignOffset, bytesOf, fitSlice, largestFit, offsetOf } from './requests/ai-result.js';
@@ -19,16 +19,10 @@ import type { GithubCheckLogPage } from '../shared/github-types.js';
 
 const GH_TIME_MS = 20_000;
 const GH_OUTPUT_LIMIT = 2 * 1024 * 1024;
-const GH_STDERR_CHARS = 2000;
 const GH_CONCURRENCY = 2;
 const FIND_CACHE_MS = 30_000;
 const AUTH_CACHE_MS = 60_000;
 const REPO_CACHE_MS = 5 * 60_000;
-const PR_LIMIT = 30;
-const PR_FIELDS = 'number,title,state,isDraft,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,reviewDecision,mergeable,mergeStateStatus,mergedAt,closedAt,updatedAt,statusCheckRollup';
-
-const reasonText = (text: string) => text.trim().split('\n').filter(line => line.trim()).slice(0, 3).join(' ').slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
-
 /** Include reasonI18n only when wire text exists. */
 const withI18n = (i18n: WireText | undefined): { reasonI18n?: WireText } => (i18n ? { reasonI18n: i18n } : {});
 
@@ -103,55 +97,32 @@ function ghEnvironment(): NodeJS.ProcessEnv {
 export async function ghRun(args: string[], options: { cwd?: string; timeoutMs?: number; limit?: number; signal?: AbortSignal } = {}): Promise<GhRan> {
   const gh = await findGh();
   if (!gh) throw new WireError(wire('wireGithub.gh.notFound'), 'gh 를 찾을 수 없어.');
-  const limit = options.limit ?? GH_OUTPUT_LIMIT;
-  return slot(() => new Promise<GhRan>((resolvePromise, rejectPromise) => {
+  return slot(async () => {
     // When monitoring stops, skip launch if already aborted or terminate the running child.
-    if (options.signal?.aborted) { resolvePromise({ code: -1, stdout: '', stderr: '', timedOut: false, overflow: false }); return; }
-    const child = spawn(gh, args, { cwd: options.cwd ?? homedir(), env: ghEnvironment(), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let stderr = '';
-    let overflow = false;
-    let timedOut = false;
-    let settled = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, options.timeoutMs ?? GH_TIME_MS);
-    const onAbort = () => { child.kill(); };
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (overflow) return;
-      size += chunk.length;
-      if (size > limit) { overflow = true; child.kill(); return; }
-      chunks.push(chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => { if (stderr.length < GH_STDERR_CHARS) stderr = (stderr + chunk.toString('utf8')).slice(0, GH_STDERR_CHARS); });
-    child.on('error', error => { if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); located = null; rejectPromise(error); });
-    child.on('close', code => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener('abort', onAbort);
-      resolvePromise({ code: code ?? -1, stdout: Buffer.concat(chunks).toString('utf8'), stderr: stderr.replace(/[\uD800-\uDBFF]$/, ''), timedOut, overflow });
-    });
-  }));
+    if (options.signal?.aborted) return { code: -1, stdout: '', stderr: '', timedOut: false, overflow: false };
+    const ran = await ghRunNative(gh, options.cwd ?? homedir(), ghEnvironment(), args, options.limit ?? GH_OUTPUT_LIMIT, options.timeoutMs ?? GH_TIME_MS, options.signal);
+    if (!ran.spawned) { located = null; throw new WireError(wire('wireGithub.gh.notFound'), 'gh 를 찾을 수 없어.'); }
+    return { code: ran.code, stdout: ran.out, stderr: ran.err, timedOut: ran.late, overflow: ran.full };
+  });
 }
 
 export type GhKind = 'missing' | 'old' | 'no-access' | 'logged-out' | 'rate-limit' | 'other';
 export interface GhFailure { ok: false; kind: GhKind; reason: string; /** Only for app messages. Omit for raw gh output. */ reasonI18n?: WireText }
-type GhJson<T> = { ok: true; value: T } | GhFailure;
+type GhJson<T> = { ok: true; value: T } | GhFailure & { fail: number; repo?: string };
 
-/** Classify gh failures to distinguish login issues from repository access issues. */
-export function classify(text: string): { kind: GhKind; reason: string; reasonI18n?: WireText } {
-  const said = reasonText(text);
-  const first = said || 'gh 가 실패했어.';
-  if (/unknown flag: --json|unknown flag/i.test(text)) return { kind: 'old', reason: first };
-  if (/API rate limit|secondary rate limit|abuse detection/i.test(text)) {
-    const at = /\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)?/.exec(text)?.[0];
+const GH_KINDS: GhKind[] = ['other', 'old', 'rate-limit', 'logged-out', 'no-access'];
+
+function said({ kind, reason, at }: GhReply): { kind: GhKind; reason: string; reasonI18n?: WireText } {
+  if (GH_KINDS[kind] === 'rate-limit') {
     return { kind: 'rate-limit', reason: `GitHub 호출 한도에 걸렸어.${at ? ` ${at} 뒤에 다시 해 볼 수 있어.` : ' 잠시 뒤에 다시 해 줘.'}`,
       reasonI18n: at ? wire('wireGithub.gh.rateLimitAt', { at }) : wire('wireGithub.gh.rateLimit') };
   }
-  if (/HTTP 401|Bad credentials|gh auth login|not logged in|authentication required|requires authentication/i.test(text)) return { kind: 'logged-out', reason: first };
-  if (/HTTP 40[34]|Could not resolve to a Repository|Not Found|Resource not accessible/i.test(text)) return { kind: 'no-access', reason: first };
-  return { kind: 'other', reason: first, ...(said ? {} : { reasonI18n: wire('wireGithub.gh.failed') }) };
+  return { kind: GH_KINDS[kind], reason: reason || 'gh 가 실패했어.', ...(reason ? {} : { reasonI18n: wire('wireGithub.gh.failed') }) };
+}
+
+/** Classify gh failures to distinguish login issues from repository access issues. */
+export function classify(text: string): { kind: GhKind; reason: string; reasonI18n?: WireText } {
+  return said(ghClassifyNative(text));
 }
 
 /** Module-wide rate-limit pause shared by PR monitoring and event polling. ghRun and manual reads ignore it. */
@@ -159,16 +130,25 @@ let ghPausedUntil = 0;
 export function githubPausedUntil(): number { return ghPausedUntil; }
 export function pauseGithub(until: number): void { if (until > ghPausedUntil) ghPausedUntil = until; }
 
-/** Request --json from gh. If parsing fails, return the leading output as the reason. */
-async function ghJson<T>(args: string[], cwd?: string, signal?: AbortSignal): Promise<GhJson<T>> {
-  let ran: GhRan;
-  try { ran = await ghRun(args, { cwd, signal }); }
-  catch { return { ok: false, kind: 'missing', reason: 'gh 를 찾을 수 없어.', reasonI18n: wire('wireGithub.gh.notFound') }; }
-  if (ran.timedOut) return { ok: false, kind: 'other', reason: `gh 가 ${GH_TIME_MS / 1000}초 안에 끝나지 않았어.`, reasonI18n: wire('wireGithub.gh.timeout', { seconds: GH_TIME_MS / 1000 }) };
-  if (ran.overflow) return { ok: false, kind: 'other', reason: `gh 출력이 한도(${GH_OUTPUT_LIMIT / 1024 / 1024} MB)를 넘어 다 읽지 못했어.`, reasonI18n: wire('wireGithub.gh.outputLimitMb', { mb: GH_OUTPUT_LIMIT / 1024 / 1024 }) };
-  if (ran.code !== 0) return { ok: false, ...classify(`${ran.stderr}\n${ran.stdout}`) };
-  try { return { ok: true, value: JSON.parse(ran.stdout) as T }; }
-  catch { return { ok: false, kind: 'other', reason: `gh 출력을 읽지 못했어: ${reasonText(ran.stdout) || '(빈 출력)'}`, reasonI18n: unreadableWire(reasonText(ran.stdout)) }; }
+/** Run one gh read of native/checkpoints/github.pruv. unreadable is the message for JSON of another shape. */
+async function ghRead<T>(ask: Partial<GhAsk> & { op: number }, unreadable: { reason: string; reasonI18n?: WireText }, cwd?: string, signal?: AbortSignal): Promise<GhJson<T>> {
+  const failed = (fail: number, reason: string, reasonI18n?: WireText): GhJson<T> => ({ ok: false, fail, kind: 'other', reason, ...withI18n(reasonI18n) });
+  const missing: GhJson<T> = { ok: false, fail: GH_FAIL.start, kind: 'missing', reason: 'gh 를 찾을 수 없어.', reasonI18n: wire('wireGithub.gh.notFound') };
+  const gh = await findGh();
+  if (!gh) return missing;
+  const read = await slot(async () => signal?.aborted ? undefined : ghReadNative(gh, cwd ?? homedir(), ghEnvironment(), { ms: GH_TIME_MS, ...ask }, signal));
+  if (!read) return failed(GH_FAIL.said, 'gh 가 실패했어.', wire('wireGithub.gh.failed'));
+  switch (read.fail) {
+    case GH_FAIL.none: return { ok: true, value: JSON.parse(read.text) as T };
+    case GH_FAIL.start: located = null; return missing;
+    case GH_FAIL.late: return failed(read.fail, `gh 가 ${GH_TIME_MS / 1000}초 안에 끝나지 않았어.`, wire('wireGithub.gh.timeout', { seconds: GH_TIME_MS / 1000 }));
+    case GH_FAIL.full: return failed(read.fail, `gh 출력이 한도(${GH_OUTPUT_LIMIT / 1024 / 1024} MB)를 넘어 다 읽지 못했어.`, wire('wireGithub.gh.outputLimitMb', { mb: GH_OUTPUT_LIMIT / 1024 / 1024 }));
+    case GH_FAIL.json: return failed(read.fail, `gh 출력을 읽지 못했어: ${read.reason || '(빈 출력)'}`, unreadableWire(read.reason));
+    case GH_FAIL.shape: return failed(read.fail, unreadable.reason, unreadable.reasonI18n);
+    case GH_FAIL.graph: return failed(read.fail, `GitHub: ${read.reason}`);
+    case GH_FAIL.auth: return failed(read.fail, read.reason);
+    default: return { ok: false, fail: read.fail, repo: read.repo, ...said(read) };
+  }
 }
 
 export async function ghVersion(): Promise<string | undefined> {
@@ -219,34 +199,13 @@ export function clearGhHostCaches(host: string): void {
 }
 
 async function readAuth(): Promise<GhAuth> {
-  if (!await findGh()) return { kind: 'missing' };
-  let ran: GhRan;
-  try { ran = await ghRun(['auth', 'status', '--json', 'hosts'], { timeoutMs: 15_000, limit: 256 * 1024 }); }
-  catch { return { kind: 'missing' }; }
-  const text = `${ran.stderr}\n${ran.stdout}`;
-  if (/unknown flag/i.test(text)) return { kind: 'old', version: await ghVersion() };
-  let parsed: { hosts?: Record<string, unknown> } | undefined;
-  try { parsed = JSON.parse(ran.stdout) as { hosts?: Record<string, unknown> }; } catch { parsed = undefined; }
-  if (!parsed || typeof parsed !== 'object' || !parsed.hosts || typeof parsed.hosts !== 'object') {
-    // gh may emit plain text when logged in to no hosts.
-    if (/not logged in|not logged into/i.test(text)) return { kind: 'ok', hosts: {} };
-    if (ran.timedOut) return { kind: 'error', reason: 'gh 로그인 상태를 15초 안에 읽지 못했어.', reasonI18n: wire('wireGithub.gh.authTimeout', { seconds: 15 }) };
-    if (ran.code === 0) return { kind: 'error', reason: `gh 출력을 읽지 못했어: ${reasonText(ran.stdout) || '(빈 출력)'}`, reasonI18n: unreadableWire(reasonText(ran.stdout)) };
-    return { kind: 'error', reason: reasonText(text) || 'gh 로그인 상태를 읽지 못했어.', ...(reasonText(text) ? {} : { reasonI18n: wire('wireGithub.gh.authUnreadable') }) };
-  }
-  const hosts: Record<string, AuthHost> = {};
-  for (const [host, accounts] of Object.entries(parsed.hosts)) {
-    if (!Array.isArray(accounts)) continue;
-    const list = accounts.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object');
-    // Ignore other accounts' failures if the active account works. Fall back to the first entry if none is active.
-    const active = list.find(item => item.active === true) ?? list[0];
-    if (!active) continue;
-    hosts[host.toLowerCase()] = {
-      state: String(active.state ?? ''), login: String(active.login ?? ''), tokenSource: String(active.tokenSource ?? ''),
-      accounts: list.map(item => ({ login: String(item.login ?? ''), active: item === active, state: String(item.state ?? ''), tokenSource: String(item.tokenSource ?? '') })),
-    };
-  }
-  return { kind: 'ok', hosts };
+  const read = await ghRead<Record<string, AuthHost>>({ op: GH_READ.auth, ms: 15_000 }, { reason: '' });
+  if (read.ok) return { kind: 'ok', hosts: read.value };
+  if (read.kind === 'missing') return { kind: 'missing' };
+  if (read.kind === 'old') return { kind: 'old', version: await ghVersion() };
+  if (read.fail === GH_FAIL.late) return { kind: 'error', reason: 'gh 로그인 상태를 15초 안에 읽지 못했어.', reasonI18n: wire('wireGithub.gh.authTimeout', { seconds: 15 }) };
+  if (read.fail === GH_FAIL.json) return { kind: 'error', reason: read.reason, ...withI18n(read.reasonI18n) };
+  return { kind: 'error', reason: read.reason || 'gh 로그인 상태를 읽지 못했어.', ...(read.reason ? {} : { reasonI18n: wire('wireGithub.gh.authUnreadable') }) };
 }
 
 export const ENV_TOKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/;
@@ -265,69 +224,24 @@ function hostLogin(auth: Extract<GhAuth, { kind: 'ok' }>, host: string): { login
 export interface GithubIdentity { host: string; headRepo: string; headBranch: string; /** Remote used for pushes. */ remote?: string }
 type IdentityResult = { ok: true; value: GithubIdentity } | { ok: false; status: GithubStatus };
 
-/** Parse host and repository from https://host/owner/repo(.git), git@host:owner/repo(.git) or ssh://git@host(:port)/owner/repo(.git). Require exactly two owner/repo components. */
-export function parseRemoteUrl(raw: string): { host: string; owner: string; repo: string } | undefined {
-  const url = raw.trim();
-  let host: string | undefined;
-  let path: string | undefined;
-  let match = /^https?:\/\/(?:[^@/\s]+@)?([^/:\s]+(?::\d+)?)\/(.+)$/i.exec(url);
-  if (match) { host = match[1]; path = match[2]; }
-  else if ((match = /^ssh:\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/(.+)$/i.exec(url))) { host = match[1]; path = match[2]; }
-  else if ((match = /^(?:[^@/\s]+@)?([^/:\s]+):([^/:\s][^:\s]*)$/.exec(url)) && match[1].length > 1) { host = match[1]; path = match[2]; }
-  if (!host || path === undefined) return undefined;
-  const parts = path.replace(/\/+$/, '').replace(/\.git$/i, '').split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return undefined;
-  return { host: host.toLowerCase(), owner: parts[0], repo: parts[1] };
-}
-
-async function gitConfig(folder: string, key: string): Promise<string | undefined> {
-  const result = await gitRun(folder, ['config', '--get', key], 10_000);
-  const value = result.out.trim();
-  return result.code === 0 && value ? value : undefined;
-}
-
 /**
  * Determine head repository and branch using Git alone. Prefer branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote, then the sole remote or origin.
  * Prefer remote.<r>.pushurl over remote.<r>.url. Use the local branch name unless push.default is upstream and the head remote matches the tracking remote, then use the short branch.<b>.merge name.
  */
 export async function gitIdentity(folder: string, githubHosts?: ReadonlySet<string>): Promise<IdentityResult> {
-  let inside;
-  try { inside = await gitRun(folder, ['rev-parse', '--is-inside-work-tree'], 10_000); }
-  catch { return { ok: false, status: { kind: 'no-git', reason: 'Git 을 찾을 수 없어.', reasonI18n: wire('wireGithub.git.notFound') } }; }
-  if (inside.code !== 0 || inside.out.trim() !== 'true') return { ok: false, status: { kind: 'no-git', reason: 'Git 저장소가 아닌 폴더야.', reasonI18n: wire('wireGithub.git.notRepo') } };
-  const head = await gitRun(folder, ['symbolic-ref', '--short', 'HEAD'], 10_000);
-  const branch = head.out.trim();
-  if (head.code !== 0 || !branch) return { ok: false, status: { kind: 'detached', reason: 'HEAD 가 브랜치가 아니라 커밋을 가리키고 있어(분리된 HEAD). 브랜치로 옮긴 뒤 다시 해 줘.', reasonI18n: wire('wireGithub.git.detached') } };
-  const pushRemote = await gitConfig(folder, `branch.${branch}.pushRemote`);
-  const pushDefault = await gitConfig(folder, 'remote.pushDefault');
-  let remote = pushRemote ?? pushDefault;
-  if (!remote) {
-    const tracked = await gitConfig(folder, `branch.${branch}.remote`);
-    if (tracked && tracked !== '.') remote = tracked;
-  }
-  if (!remote) {
-    const list = (await gitRun(folder, ['remote'], 10_000)).out.split('\n').map(line => line.trim()).filter(Boolean);
-    remote = list.length === 1 ? list[0] : 'origin';
-  }
-  const url = await gitConfig(folder, `remote.${remote}.pushurl`) ?? await gitConfig(folder, `remote.${remote}.url`);
-  const parsed = url ? parseRemoteUrl(url) : undefined;
-  if (!parsed) return { ok: false, status: { kind: 'not-github' } };
-  // Default to the local head branch name. Use branch.<b>.merge only when push.default is upstream (tracking)
-  // and the head remote matches the tracking remote. simple, current and matching push the local name.
-  let headBranch = branch;
-  const pushMode = (await gitConfig(folder, 'push.default'))?.toLowerCase();
-  if (pushMode === 'upstream' || pushMode === 'tracking') {
-    const merge = await gitConfig(folder, `branch.${branch}.merge`);
-    const trackedRemote = await gitConfig(folder, `branch.${branch}.remote`);
-    if (merge?.startsWith('refs/heads/') && trackedRemote === remote) headBranch = merge.slice('refs/heads/'.length);
-  }
-  if (githubHosts && parsed.host !== 'github.com' && !githubHosts.has(parsed.host)) return { ok: false, status: { kind: 'not-github' } };
-  return { ok: true, value: { host: parsed.host, headRepo: `${parsed.owner}/${parsed.repo}`, headBranch, remote } };
+  const missing: IdentityResult = { ok: false, status: { kind: 'no-git', reason: 'Git 을 찾을 수 없어.', reasonI18n: wire('wireGithub.git.notFound') } };
+  const git = await findGit();
+  if (!git) return missing;
+  const found = await gitIdentityNative(git, folder, gitEnvironment(true), githubHosts);
+  if (found.kind === 1) return missing;
+  if (found.kind === 2) return { ok: false, status: { kind: 'no-git', reason: 'Git 저장소가 아닌 폴더야.', reasonI18n: wire('wireGithub.git.notRepo') } };
+  if (found.kind === 3) return { ok: false, status: { kind: 'detached', reason: 'HEAD 가 브랜치가 아니라 커밋을 가리키고 있어(분리된 HEAD). 브랜치로 옮긴 뒤 다시 해 줘.', reasonI18n: wire('wireGithub.git.detached') } };
+  if (found.kind !== 0) return { ok: false, status: { kind: 'not-github' } };
+  return { ok: true, value: { host: found.host, headRepo: found.repo, headBranch: found.branch, remote: found.remote } };
 }
 
 // ---------------------------------------------------------------- Status via gh
 
-interface RepoView { nameWithOwner?: string; isFork?: boolean; parent?: { nameWithOwner?: string; name?: string; owner?: { login?: string } } | null; defaultBranchRef?: { name?: string } | null; url?: string; viewerPermission?: string }
 interface Resolved { baseRepo: string; defaultBranch: string }
 const repoCache = new Map<string, { value: Resolved; at: number }>();
 const lastStatus = new Map<string, { status: GithubStatus; at: string }>();
@@ -361,19 +275,9 @@ export async function githubStatus(folder: string): Promise<{ status: GithubStat
   const key = `${host}/${headRepo}`.toLowerCase();
   let resolved = repoCache.get(key);
   if (!resolved || Date.now() - resolved.at > REPO_CACHE_MS) {
-    const view = await ghJson<RepoView>(['repo', 'view', `${host}/${headRepo}`, '--json', 'nameWithOwner,isFork,parent,defaultBranchRef,url,viewerPermission'], folder);
-    if (!view.ok) return { status: failureStatus(view, host, headRepo), identity };
-    let baseRepo = view.value.nameWithOwner || headRepo;
-    let defaultBranch = view.value.defaultBranchRef?.name ?? '';
-    const parent = view.value.parent;
-    const parentName = parent ? parent.nameWithOwner || (parent.owner?.login && parent.name ? `${parent.owner.login}/${parent.name}` : '') : '';
-    if (view.value.isFork && parentName) {
-      const up = await ghJson<RepoView>(['repo', 'view', `${host}/${parentName}`, '--json', 'nameWithOwner,defaultBranchRef,url'], folder);
-      if (!up.ok) return { status: failureStatus(up, host, parentName), identity };
-      baseRepo = up.value.nameWithOwner || parentName;
-      defaultBranch = up.value.defaultBranchRef?.name ?? '';
-    }
-    resolved = { value: { baseRepo, defaultBranch }, at: Date.now() };
+    const read = await ghRead<Resolved>({ op: GH_READ.repo, host, head: headRepo }, { reason: '' }, folder);
+    if (!read.ok) return { status: failureStatus(read, host, read.repo || headRepo), identity };
+    resolved = { value: read.value, at: Date.now() };
     repoCache.set(key, resolved);
   }
   const { baseRepo, defaultBranch } = resolved.value;
@@ -384,130 +288,18 @@ export async function githubStatus(folder: string): Promise<{ status: GithubStat
   };
 }
 
-// ---------------------------------------------------------------- Check interpretation
-
-const COUNT_KEYS: GithubCheckBucket[] = ['pass', 'fail', 'pending', 'cancel', 'skip', 'unknown'];
-
-function checkBucket(kind: GithubCheck['kind'], status: string, conclusion: string, state: string): GithubCheckBucket {
-  if (kind === 'check-run') {
-    if (status.toUpperCase() !== 'COMPLETED') return 'pending';
-    switch (conclusion.toUpperCase()) {
-      case 'SUCCESS': return 'pass';
-      case 'FAILURE': case 'TIMED_OUT': case 'STARTUP_FAILURE': case 'ACTION_REQUIRED': return 'fail';
-      case 'CANCELLED': return 'cancel';
-      case 'SKIPPED': case 'NEUTRAL': return 'skip';
-      default: return 'unknown';
-    }
-  }
-  switch (state.toUpperCase()) {
-    case 'SUCCESS': return 'pass';
-    case 'FAILURE': case 'ERROR': return 'fail';
-    case 'PENDING': case 'EXPECTED': return 'pending';
-    default: return 'unknown';
-  }
-}
-
-/** Return unknown for query failure and none for no checks. Priority is fail > pending > cancel > unknown > pass > skip-only. Never pass unverified checks. */
-export function summarizeChecks(checks: GithubCheck[] | undefined): { summary: GithubChecksSummary; counts: GithubChecksCounts } {
-  const counts: GithubChecksCounts = { pass: 0, fail: 0, pending: 0, cancel: 0, skip: 0, unknown: 0 };
-  if (!checks) return { summary: 'unknown', counts };
-  for (const check of checks) counts[check.bucket] += 1;
-  if (checks.length === 0) return { summary: 'none', counts };
-  const summary: GithubChecksSummary = counts.fail ? 'fail' : counts.pending ? 'pending' : counts.cancel ? 'cancel' : counts.unknown ? 'unknown' : counts.pass ? 'pass' : 'skip-only';
-  return { summary, counts };
-}
-
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
-/** Convert one statusCheckRollup entry preserving raw values. Set required to true, false or 'unknown' as available. */
-export function interpretCheck(raw: unknown, headOid: string, required: (name: string) => boolean | 'unknown'): GithubCheck | undefined {
-  if (raw === null || typeof raw !== 'object') return undefined;
-  const item = raw as Record<string, unknown>;
-  const type = text(item.__typename);
-  const kind: GithubCheck['kind'] | undefined = type === 'CheckRun' ? 'check-run' : type === 'StatusContext' ? 'status-context' : undefined;
-  if (!kind) return undefined;
-  const name = kind === 'check-run' ? text(item.name) : text(item.context);
-  const url = kind === 'check-run' ? text(item.detailsUrl) : text(item.targetUrl);
-  const status = text(item.status);
-  const conclusion = text(item.conclusion);
-  const state = text(item.state);
-  const actions = /^https:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/.exec(url);
-  const workflow = text(item.workflowName);
-  return {
-    kind, name,
-    ...(workflow ? { workflow } : {}),
-    ...(status ? { status } : {}), ...(conclusion ? { conclusion } : {}), ...(state ? { state } : {}),
-    ...(url ? { url } : {}),
-    ...(text(item.startedAt) ? { startedAt: text(item.startedAt) } : {}),
-    ...(text(item.completedAt) ? { completedAt: text(item.completedAt) } : {}),
-    ...(actions ? { runId: actions[1], ...(actions[2] ? { jobId: actions[2] } : {}) } : {}),
-    headOid,
-    required: required(name),
-    bucket: checkBucket(kind, status, conclusion, state),
-  };
-}
-
 // ---------------------------------------------------------------- Read PRs
-
-/** Required check names for an open PR. Empty set if explicitly none, undefined if unknown. */
-async function requiredNames(host: string, baseRepo: string, number: number, folder?: string, signal?: AbortSignal): Promise<Set<string> | undefined> {
-  let ran: GhRan;
-  try { ran = await ghRun(['pr', 'checks', String(number), '--repo', `${host}/${baseRepo}`, '--required', '--json', 'name'], { cwd: folder, signal }); }
-  catch { return undefined; }
-  if (ran.timedOut || ran.overflow) return undefined;
-  // Pending checks may produce JSON with exit code 8. Use valid JSON regardless of exit code.
-  try {
-    const list = JSON.parse(ran.stdout) as unknown;
-    if (Array.isArray(list)) return new Set(list.map(item => text((item as { name?: unknown })?.name)).filter(Boolean));
-  } catch { /* Inspect text below. */ }
-  if (ran.code === 1 && /no required checks reported/i.test(`${ran.stderr}\n${ran.stdout}`)) return new Set();
-  return undefined;
-}
-
-export interface RawPr {
-  number?: number; title?: string; state?: string; isDraft?: boolean; url?: string; headRefName?: string; headRefOid?: string;
-  headRepository?: { name?: string } | null; headRepositoryOwner?: { login?: string } | null; baseRefName?: string;
-  reviewDecision?: string; mergeable?: string; mergeStateStatus?: string; mergedAt?: string | null; closedAt?: string | null; updatedAt?: string;
-  statusCheckRollup?: unknown[] | null;
-}
-
-interface PrRecordContext { host: string; baseRepo: string; headRepo: string; headBranch: string; /** Real path of the folder where this PR was read or created. */ folder?: string; now: Date }
-
-/** Convert gh pr list or view JSON to a PR record for reads and monitoring. names contains required check names or undefined if unknown. */
-export function prRecord(pr: RawPr, ctx: PrRecordContext, names: Set<string> | undefined): GithubPrRecord | undefined {
-  if (typeof pr.number !== 'number' || (pr.state !== 'OPEN' && pr.state !== 'CLOSED' && pr.state !== 'MERGED')) return undefined;
-  const headOid = text(pr.headRefOid);
-  const required = (name: string): boolean | 'unknown' => names ? names.has(name) : 'unknown';
-  const checks = Array.isArray(pr.statusCheckRollup)
-    ? pr.statusCheckRollup.map(item => interpretCheck(item, headOid, required)).filter((item): item is GithubCheck => item !== undefined) : undefined;
-  const { summary, counts } = summarizeChecks(checks);
-  return {
-    host: ctx.host, baseRepo: ctx.baseRepo, number: pr.number, url: text(pr.url), title: text(pr.title), state: pr.state, isDraft: pr.isDraft === true,
-    headRepo: ctx.headRepo, headBranch: ctx.headBranch, baseBranch: text(pr.baseRefName), headOid,
-    reviewDecision: text(pr.reviewDecision), mergeable: text(pr.mergeable), mergeStateStatus: text(pr.mergeStateStatus),
-    ...(pr.mergedAt ? { mergedAt: pr.mergedAt } : {}), ...(pr.closedAt ? { closedAt: pr.closedAt } : {}), updatedAt: text(pr.updatedAt),
-    checks: checks ?? [], checksSummary: summary, checksCounts: counts, lastCheckedAt: ctx.now.toISOString(),
-    ...(ctx.folder ? { folder: ctx.folder } : {}),
-  };
-}
 
 /** Find PRs for this head branch in the base repository, keep only our head repository and interpret checks. Return a reason on read failure. */
 export async function readPrs(status: Extract<GithubStatus, { kind: 'connected' }>, folder: string, now: Date = new Date()): Promise<{ ok: true; prs: GithubPrRecord[] } | { ok: false; reason: string; reasonI18n?: WireText }> {
   const { host, baseRepo, headRepo, headBranch } = status;
-  const list = await ghJson<RawPr[]>(['pr', 'list', '--repo', `${host}/${baseRepo}`, '--head', headBranch, '--state', 'all', '--limit', String(PR_LIMIT), '--json', PR_FIELDS], folder);
-  if (!list.ok) return { ok: false, reason: list.reason, ...withI18n(list.reasonI18n) };
-  if (!Array.isArray(list.value)) return { ok: false, reason: 'gh 출력이 PR 목록이 아니야.', reasonI18n: wire('wireGithub.pr.listNotPr') };
-  const mine = list.value.filter(pr => `${pr.headRepositoryOwner?.login ?? ''}/${pr.headRepository?.name ?? ''}`.toLowerCase() === headRepo.toLowerCase() && pr.headRefName === headBranch);
-  mine.sort((a, b) => (a.state === 'OPEN' ? 0 : 1) - (b.state === 'OPEN' ? 0 : 1) || text(b.updatedAt).localeCompare(text(a.updatedAt)));
   const real = await realpath(folder).catch(() => folder);
-  const records: GithubPrRecord[] = [];
-  for (const pr of mine) {
-    if (typeof pr.number !== 'number' || (pr.state !== 'OPEN' && pr.state !== 'CLOSED' && pr.state !== 'MERGED')) continue;
-    const names = pr.state === 'OPEN' ? await requiredNames(host, baseRepo, pr.number, folder) : undefined;
-    const record = prRecord(pr, { host, baseRepo, headRepo, headBranch, folder: real, now }, names);
-    if (record) records.push(record);
-  }
-  return { ok: true, prs: records };
+  const list = await ghRead<GithubPrRecord[]>({ op: GH_READ.list, host, base: baseRepo, head: headRepo, branch: headBranch, folder: real, now: now.toISOString() },
+    { reason: 'gh 출력이 PR 목록이 아니야.', reasonI18n: wire('wireGithub.pr.listNotPr') }, folder);
+  if (!list.ok) return { ok: false, reason: list.reason, ...withI18n(list.reasonI18n) };
+  return { ok: true, prs: list.value };
 }
 
 // ---------------------------------------------------------------- Storage, completion events and monitoring
@@ -717,17 +509,11 @@ export function rateLimitPause(reason: string, now: number): number {
 async function checkOne(current: Watch, saved: GithubPrRecord): Promise<{ ok: true; changed: boolean } | { ok: false; kind: GhKind; reason: string }> {
   const { store } = current;
   const stopped = { ok: false as const, kind: 'other' as const, reason: '감시를 멈췄어.' };
-  const view = await ghJson<RawPr>(['pr', 'view', String(saved.number), '--repo', `${saved.host}/${saved.baseRepo}`, '--json', PR_FIELDS], undefined, current.abort.signal);
+  const view = await ghRead<GithubPrRecord>({ op: GH_READ.view, host: saved.host, base: saved.baseRepo, head: saved.headRepo, branch: saved.headBranch, number: saved.number,
+    folder: saved.folder ?? '', now: new Date().toISOString() }, { reason: 'gh 출력이 PR 이 아니야.' }, undefined, current.abort.signal);
   if (current.stopped) return stopped; // Check for shutdown between awaits.
   if (!view.ok) return view;
-  const owner = view.value.headRepositoryOwner?.login;
-  const repoName = view.value.headRepository?.name;
-  const names = view.value.state === 'OPEN' ? await requiredNames(saved.host, saved.baseRepo, saved.number, undefined, current.abort.signal) : undefined;
-  if (current.stopped) return stopped;
-  const record = prRecord(view.value, { host: saved.host, baseRepo: saved.baseRepo, headRepo: owner && repoName ? `${owner}/${repoName}` : saved.headRepo,
-    headBranch: text(view.value.headRefName) || saved.headBranch, folder: saved.folder, now: new Date() }, names);
-  if (!record || record.number !== saved.number) return { ok: false, kind: 'other', reason: 'gh 출력이 PR 이 아니야.' };
-  const { changed } = await persistPr(store, record);
+  const { changed } = await persistPr(store, view.value);
   return { ok: true, changed };
 }
 
@@ -886,7 +672,6 @@ export interface PrDraftDeps {
 
 export interface PrCreateInput { base: string; title: string; body: string; draft: boolean; sessionId?: string; expect: GithubPrCreateExpect }
 
-const COMMIT_LIMIT = 50;
 const TEMPLATE_LIMIT = 64 * 1024;
 const TEMPLATES = ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md', 'docs/pull_request_template.md', 'pull_request_template.md'];
 const PUSH_TIME_MS = 90_000;
@@ -983,24 +768,6 @@ async function baseCandidates(status: Connected, folder: string, deps: PrDraftDe
   return { baseBranches, defaultBase };
 }
 
-/** Local remote-tracking ref for the base repository. Use the head remote for the same repository or a remote pointing to the base for forks. Absent if unfetched. */
-async function baseRef(status: Connected, identity: GithubIdentity, base: string, folder: string): Promise<string | undefined> {
-  const remotes: string[] = [];
-  if (status.baseRepo.toLowerCase() === status.headRepo.toLowerCase()) { if (identity.remote) remotes.push(identity.remote); }
-  else {
-    const list = (await gitRun(folder, ['remote'], 10_000)).out.split('\n').map(line => line.trim()).filter(Boolean);
-    for (const remote of list) {
-      const parsed = parseRemoteUrl(await gitConfig(folder, `remote.${remote}.url`) ?? '');
-      if (parsed && parsed.host === status.host.toLowerCase() && `${parsed.owner}/${parsed.repo}`.toLowerCase() === status.baseRepo.toLowerCase()) remotes.push(remote);
-    }
-  }
-  for (const remote of remotes) {
-    const ref = `refs/remotes/${remote}/${base}`;
-    if ((await gitRun(folder, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], 10_000)).code === 0) return ref;
-  }
-  return undefined;
-}
-
 /** Read the first repository PR template up to 64 KB, truncating longer content. Reject symlinks outside the repository. */
 async function readTemplate(folder: string): Promise<string> {
   const top = (await gitRun(folder, ['rev-parse', '--show-toplevel'], 10_000)).out.trim() || folder;
@@ -1038,38 +805,30 @@ export async function readPrDraft(store: SessionStore, folder: string, requested
   if (status.kind !== 'connected' || !identity) return empty;
   const { baseBranches, defaultBase } = await baseCandidates(status, folder, deps);
   const base = requestedBase && baseBranches.includes(requestedBase) ? requestedBase : defaultBase;
-  const headOid = (await gitRun(folder, ['rev-parse', 'HEAD'], 10_000)).out.trim();
-  const hasUpstream = (await gitRun(folder, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], 10_000)).code === 0;
+  const git = await findGit();
+  if (!git) throw new WireError(wire('wireWork.git.missing'), 'Git 을 찾을 수 없어. Git 을 설치한 뒤 다시 해 줘.');
+  // Use only a local remote-tracking ref as the base: the push remote for the same repository, or a remote pointing to the base for forks.
+  const drawn = await gitDraftNative(git, folder, gitEnvironment(true), { host: status.host, baseRepo: status.baseRepo, remote: identity.remote ?? '',
+    same: status.baseRepo.toLowerCase() === status.headRepo.toLowerCase(), base });
   // On Git query failure retain unknown (null) and record the reason in gitError. Never substitute zero.
   const gitErrors: string[] = [];
   // One wire message per failure with a default failure key for empty output. The UI renders each line and joins with ' / '.
   const gitFailTexts: WireText[] = [];
-  const failed = (what: string, key: 'uncommitted' | 'commits' | 'files', ran: { err?: string; out: string }) => {
-    const reason = reasonText(ran.err || ran.out);
+  const failed = (what: string, key: 'uncommitted' | 'commits' | 'files', reason: string) => {
     gitErrors.push(`${what}: ${reason || 'git 이 실패했어.'}`);
     gitFailTexts.push(key === 'uncommitted' ? (reason ? wire('wireGithub.draft.gitFail.uncommitted', { reason }) : wire('wireGithub.draft.gitFail.uncommittedEmpty'))
       : key === 'commits' ? (reason ? wire('wireGithub.draft.gitFail.commits', { reason }) : wire('wireGithub.draft.gitFail.commitsEmpty'))
         : (reason ? wire('wireGithub.draft.gitFail.files', { reason }) : wire('wireGithub.draft.gitFail.filesEmpty')));
   };
-  const statusRan = await gitRun(folder, ['status', '--porcelain'], 30_000);
-  let uncommitted: number | null = statusRan.out.split('\n').filter(line => line.trim()).length;
-  if (statusRan.code !== 0) { uncommitted = null; failed('커밋 안 한 변경', 'uncommitted', statusRan); }
-  const ref = base ? await baseRef(status, identity, base, folder) : undefined;
-  let commits: GithubPrDraft['commits'] = [];
-  let commitCount: number | null = 0;
-  let changedFiles: number | null = 0;
-  let oldest = '';
-  if (ref) {
-    const log = await gitRun(folder, ['log', '--format=%H%x1f%h%x1f%s%x1f%cI', `${ref}..HEAD`], 30_000);
-    if (log.code !== 0) { commitCount = null; failed('커밋 목록', 'commits', log); }
-    const lines = log.code === 0 ? log.out.split('\n').filter(Boolean) : [];
-    if (log.code === 0) commitCount = lines.length;
-    commits = lines.slice(0, COMMIT_LIMIT).map(line => { const [oid, short, subject] = line.split('\x1f'); return { oid, short, subject: subject ?? '' }; });
-    oldest = lines.length ? lines[lines.length - 1].split('\x1f')[3] ?? '' : '';
-    const diff = await gitRun(folder, ['diff', '--name-only', '-z', `${ref}...HEAD`], 30_000);
-    if (diff.code === 0) changedFiles = diff.out.split('\0').filter(Boolean).length;
-    else { changedFiles = null; failed(/* i18n-keep: Original text for legacy UI compatibility. The UI renders gitErrorI18n. */ '바뀐 파일', 'files', diff); }
-  }
+  const count = (value: number, what: string, key: 'uncommitted' | 'commits' | 'files', reason: string): number | null => {
+    if (value >= 0) return value;
+    failed(what, key, reason);
+    return null;
+  };
+  const uncommitted = count(drawn.dirty, '커밋 안 한 변경', 'uncommitted', drawn.dirtyError);
+  const commits = JSON.parse(drawn.commits) as GithubPrDraft['commits'];
+  const commitCount = count(drawn.count, '커밋 목록', 'commits', drawn.countError);
+  const changedFiles = count(drawn.files, /* i18n-keep: Original text for legacy UI compatibility. The UI renders gitErrorI18n. */ '바뀐 파일', 'files', drawn.filesError);
   const template = await readTemplate(folder);
   const titleSuggestion = commitCount === 1 ? commits[0].subject : branchTitle(status.headBranch);
   let openPr: GithubPrRecord | undefined;
@@ -1087,9 +846,9 @@ export async function readPrDraft(store: SessionStore, folder: string, requested
     readErrorI18n = read.reasonI18n;
     create = readCreate(store, status);
   }
-  const verify = oldest && deps.verify ? deps.verify(oldest) : [];
+  const verify = drawn.oldest && deps.verify ? deps.verify(drawn.oldest) : [];
   const issue = draftIssue(store, status, deps);
-  return { status, baseBranches, defaultBase, base, headRepo: status.headRepo, headBranch: status.headBranch, headOid, hasUpstream, commits, commitCount, baseMissing: !ref,
+  return { status, baseBranches, defaultBase, base, headRepo: status.headRepo, headBranch: status.headBranch, headOid: drawn.head, hasUpstream: drawn.upstream, commits, commitCount, baseMissing: drawn.missing,
     changedFiles, uncommitted, ...(gitErrors.length ? { gitError: gitErrors.join(' / ') } : {}), ...(gitFailTexts.length ? { gitErrorI18n: gitFailTexts } : {}), template, titleSuggestion, ...(openPr ? { openPr } : {}), ...(create ? { create } : {}), verify, ...(readError ? { readError } : {}), ...(readError && readErrorI18n ? { readErrorI18n } : {}), ...(issue ? { issue } : {}) };
 }
 
@@ -1210,7 +969,7 @@ async function createPrLocked(store: SessionStore, folder: string, input: PrCrea
     if (found.reason !== undefined) return { create: record = writeCreate(store, status, { ...record, stage: 'unknown', at: new Date().toISOString(), reason: '만들었는지 알 수 없어. 다시 만들까?', reasonI18n: wire('wireGithub.create.unknown') }) };
     // GitHub may create the PR after a single lookup misses it. Confirm failure only on explicit rejection by GitHub.
     // Leave timeouts and other errors such as disconnections unknown so recoverCreate can retry the same head OID on the next read.
-    const said = reasonText(ran.stderr || ran.stdout);
+    const said = ghClassifyNative(ran.stderr || ran.stdout).reason;
     if (!ran.timedOut && CREATE_REJECTED.test(`${ran.stderr}\n${ran.stdout}`)) return said ? fail(said) : fail('gh 가 PR 을 만들지 못했어.', wire('wireGithub.create.ghFailed'));
     return { create: record = writeCreate(store, status, { ...record, stage: 'unknown', at: new Date().toISOString(),
       reason: `만들었는지 알 수 없어. 다시 만들까?${ran.timedOut ? ` (gh 가 ${CREATE_TIME_MS / 1000}초 안에 끝나지 않았어)` : said ? ` (${said})` : ''}`,
@@ -1224,32 +983,17 @@ const CREATE_REJECTED = /No commits between|must be a collaborator|Resource not 
 
 // ---------------------------------------------------------------- Issue listing and linking
 
-const ISSUE_LIMIT = 50;
-const ISSUE_SEARCH_CHARS = 200;
-const ISSUE_BODY_CHARS = 10_000;
-
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
-
-interface RawIssue { number?: number; title?: string; body?: string; state?: string; url?: string; updatedAt?: string; labels?: Array<{ name?: string }>; assignees?: Array<{ login?: string }>; author?: { login?: string } | null }
 
 /** List open base repository issues via gh issue list --repo --state open --limit 50 --json ... with optional --search trimmed to 200 characters. */
 export async function readIssues(folder: string, search?: string): Promise<GithubIssuesResult> {
   // Derive the repository from the folder. Never accept it from the client.
   const { status } = await githubStatus(folder);
   if (status.kind !== 'connected') return { status, issues: [] };
-  const args = ['issue', 'list', '--repo', `${status.host}/${status.baseRepo}`, '--state', 'open', '--limit', String(ISSUE_LIMIT), '--json', 'number,title,labels,assignees,author,updatedAt,url'];
-  const query = typeof search === 'string' ? search.trim().slice(0, ISSUE_SEARCH_CHARS).replace(/[\uD800-\uDBFF]$/, '').trim() : '';
-  if (query) args.push('--search', query);
-  const list = await ghJson<RawIssue[]>(args, folder);
+  const list = await ghRead<GithubIssueSummary[]>({ op: GH_READ.issues, host: status.host, base: status.baseRepo, search: typeof search === 'string' ? search : '' },
+    { reason: 'gh 출력이 이슈 목록이 아니야.', reasonI18n: wire('wireGithub.issue.listNotIssues') }, folder);
   if (!list.ok) return { status, issues: [], readError: list.reason, ...(list.reasonI18n ? { readErrorI18n: list.reasonI18n } : {}) };
-  if (!Array.isArray(list.value)) return { status, issues: [], readError: 'gh 출력이 이슈 목록이 아니야.', readErrorI18n: wire('wireGithub.issue.listNotIssues') };
-  const issues: GithubIssueSummary[] = [];
-  for (const item of list.value) {
-    if (!item || !positive(item.number)) continue;
-    issues.push({ number: item.number, title: text(item.title), labels: (item.labels ?? []).map(label => text(label?.name)).filter(Boolean),
-      assignees: (item.assignees ?? []).map(person => text(person?.login)).filter(Boolean), author: text(item.author?.login), updatedAt: text(item.updatedAt), url: text(item.url) });
-  }
-  return { status, issues };
+  return { status, issues: list.value };
 }
 
 /** Read one issue via gh issue view <number> --repo --json number,title,body,author,url,state. Limit the body to 10,000 characters and flag longer bodies as truncated. */
@@ -1258,14 +1002,10 @@ export async function readIssue(folder: string, number: number): Promise<GithubI
   const { status } = await githubStatus(folder);
   if (status.kind !== 'connected') return { status };
   if (!positive(number)) return { status, readError: '이슈 번호를 확인할 수 없어.', readErrorI18n: wire('wireGithub.issue.numberInvalid') };
-  const view = await ghJson<RawIssue>(['issue', 'view', String(number), '--repo', `${status.host}/${status.baseRepo}`, '--json', 'number,title,body,author,url,state'], folder);
+  const view = await ghRead<GithubIssueDetail>({ op: GH_READ.issue, host: status.host, base: status.baseRepo, number },
+    { reason: 'gh 출력이 이슈가 아니야.', reasonI18n: wire('wireGithub.issue.notIssue') }, folder);
   if (!view.ok) return { status, readError: view.reason, ...(view.reasonI18n ? { readErrorI18n: view.reasonI18n } : {}) };
-  const raw = view.value;
-  if (!raw || raw.number !== number) return { status, readError: 'gh 출력이 이슈가 아니야.', readErrorI18n: wire('wireGithub.issue.notIssue') };
-  const body = text(raw.body);
-  const issue: GithubIssueDetail = { number, title: text(raw.title), body: body.slice(0, ISSUE_BODY_CHARS).replace(/[\uD800-\uDBFF]$/, ''), truncated: body.length > ISSUE_BODY_CHARS,
-    author: text(raw.author?.login), url: text(raw.url), state: text(raw.state) };
-  return { status, issue };
+  return { status, issue: view.value };
 }
 
 /**
@@ -1305,7 +1045,6 @@ function draftIssue(store: SessionStore, status: Connected, deps: PrDraftDeps): 
 const LOG_TIME_MS = 60_000;
 const LOG_OUTPUT_LIMIT = 4 * 1024 * 1024;
 const LOG_TAIL_CHARS = 20_000;
-const REVIEW_TEXT_CHARS = 4000;
 
 /** Accept only matching numbers in saved PR records for this folder's head (host, head repository and branch) to reject arbitrary numbers. */
 async function storedPr(store: SessionStore, folder: string, number: number): Promise<GithubPrRecord | undefined> {
@@ -1385,41 +1124,6 @@ export async function readCheckLog(store: SessionStore, folder: string, number: 
   return { kind: 'log', check, text: shown, droppedChars, redactions: hidden, truncatedByLimit: ran.overflow };
 }
 
-// Keep the query constant and free of client input. Pass values only as owner, name and number variables.
-const REVIEW_THREADS_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:50){nodes{isResolved isOutdated path line originalLine comments(first:10){nodes{author{login} body url createdAt}}}}}}}';
-
-const cut = (value: unknown): { body: string; truncated: boolean } => {
-  const body = text(value);
-  return { body: body.slice(0, REVIEW_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, ''), truncated: body.length > REVIEW_TEXT_CHARS };
-};
-const lineOf = (value: unknown): number | null => typeof value === 'number' && Number.isInteger(value) ? value : null;
-
-async function readThreads(host: string, owner: string, name: string, number: number, folder: string): Promise<{ ok: true; threads: GithubReviewThread[] } | { ok: false; reason: string; reasonI18n?: WireText }> {
-  // Send owner and name literally with -f. -F reads numeric names as integers and values starting with @ as files.
-  let ran: GhRan;
-  try { ran = await ghRun(['api', 'graphql', '--hostname', host, '-f', `query=${REVIEW_THREADS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`], { cwd: folder }); }
-  catch { return { ok: false, reason: 'gh 를 찾을 수 없어.', reasonI18n: wire('wireGithub.gh.notFound') }; }
-  if (ran.timedOut) return { ok: false, reason: `gh 가 ${GH_TIME_MS / 1000}초 안에 끝나지 않았어.`, reasonI18n: wire('wireGithub.gh.timeout', { seconds: GH_TIME_MS / 1000 }) };
-  if (ran.overflow) return { ok: false, reason: 'gh 출력이 한도를 넘어 다 읽지 못했어.', reasonI18n: wire('wireGithub.gh.outputLimit') };
-  if (ran.code !== 0) { const failure = classify(`${ran.stderr}\n${ran.stdout}`); return { ok: false, reason: failure.reason, ...withI18n(failure.reasonI18n) }; }
-  let parsed: { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown[] } } | null } | null }; errors?: Array<{ message?: string }> };
-  try { parsed = JSON.parse(ran.stdout); } catch { return { ok: false, reason: `gh 출력을 읽지 못했어: ${reasonText(ran.stdout) || '(빈 출력)'}`, reasonI18n: unreadableWire(reasonText(ran.stdout)) }; }
-  const nodes = parsed?.data?.repository?.pullRequest?.reviewThreads?.nodes;
-  if (!Array.isArray(nodes)) return parsed?.errors?.[0]?.message ? { ok: false, reason: `GitHub: ${parsed.errors[0].message}` } : { ok: false, reason: '리뷰 스레드를 읽지 못했어.', reasonI18n: wire('wireGithub.review.threadsUnreadable') };
-  const threads: GithubReviewThread[] = [];
-  for (const node of nodes as Array<Record<string, unknown>>) {
-    if (!node || typeof node !== 'object') continue;
-    const comments: GithubReviewComment[] = [];
-    const list = (node.comments as { nodes?: unknown[] } | undefined)?.nodes;
-    for (const item of Array.isArray(list) ? list as Array<Record<string, unknown>> : []) {
-      if (!item || typeof item !== 'object') continue;
-      comments.push({ author: text((item.author as { login?: unknown } | null)?.login), ...cut(item.body), url: text(item.url), createdAt: text(item.createdAt) });
-    }
-    threads.push({ path: text(node.path), line: lineOf(node.line), originalLine: lineOf(node.originalLine), resolved: node.isResolved === true, outdated: node.isOutdated === true, comments });
-  }
-  return { ok: true, threads };
-}
-
 /**
  * Read PR reviews only for saved PR numbers. Fetch threads via a fixed gh api graphql query (50 threads, 10 comments each).
  * Include nonempty review bodies from gh pr view --json reviews. If one source fails, return the other and record the reason in readError.
@@ -1427,18 +1131,13 @@ async function readThreads(host: string, owner: string, name: string, number: nu
 export async function readPrReviews(store: SessionStore, folder: string, number: number): Promise<GithubReviewsResult> {
   const pr = positive(number) ? await storedPr(store, folder, number) : undefined;
   if (!pr) throw new WireError(wire('wireGithub.review.notOfFolder'), '이 폴더의 PR 이 아니야.');
-  const [owner, name] = pr.baseRepo.split('/');
+  const ask = { host: pr.host, base: pr.baseRepo, number };
   const errors: string[] = [];
   const errorsEn: string[] = [];
-  const threads = await readThreads(pr.host, owner, name, number, folder);
+  const threads = await ghRead<GithubReviewThread[]>({ op: GH_READ.threads, ...ask }, { reason: '리뷰 스레드를 읽지 못했어.', reasonI18n: wire('wireGithub.review.threadsUnreadable') }, folder);
   if (!threads.ok) { errors.push(`리뷰 스레드: ${threads.reason}`); errorsEn.push(`Review threads: ${wireLocal(threads.reasonI18n, threads.reason, 'en')}`); }
-  const view = await ghJson<{ reviews?: Array<Record<string, unknown>> }>(['pr', 'view', String(number), '--repo', `${pr.host}/${pr.baseRepo}`, '--json', 'reviews'], folder);
-  const reviews: GithubReview[] = [];
+  const view = await ghRead<GithubReview[]>({ op: GH_READ.reviews, ...ask }, { reason: '' }, folder);
   if (!view.ok) { errors.push(`리뷰 본문: ${view.reason}`); errorsEn.push(`Review text: ${wireLocal(view.reasonI18n, view.reason, 'en')}`); }
-  else for (const item of Array.isArray(view.value?.reviews) ? view.value.reviews : []) {
-    if (!item || typeof item !== 'object' || !text(item.body).trim()) continue;
-    reviews.push({ author: text((item.author as { login?: unknown } | null)?.login), state: text(item.state), ...cut(item.body), submittedAt: text(item.submittedAt), ...(text(item.url) ? { url: text(item.url) } : {}) });
-  }
   const errorArgs = { error: errors.join(' / '), errorEn: errorsEn.join(' / ') };
-  return { threads: threads.ok ? threads.threads : [], reviews, ...(errors.length ? { readError: errors.join(' / '), readErrorI18n: wire('wireGithub.review.readError', errorArgs) } : {}) };
+  return { threads: threads.ok ? threads.value : [], reviews: view.ok ? view.value : [], ...(errors.length ? { readError: errors.join(' / '), readErrorI18n: wire('wireGithub.review.readError', errorArgs) } : {}) };
 }

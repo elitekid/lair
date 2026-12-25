@@ -18,6 +18,11 @@ pub use filesystem::{
     interrupted, is_windows, join, leave_cancel, lstat, lstat_many, new_cancel, open_read, pread, pread_into,
     basename, last_os_error, mkdir, mkdir_mode, readdir_bounded_checked, readdir_cancel_checked, readdir_many_checked, realpath, resolve, stat, write_all,
 };
+// proc_exec (github.pruv) waits on these when a call is canceled.
+#[cfg(unix)]
+pub use filesystem::cancel_wake_fd;
+#[cfg(windows)]
+pub use filesystem::cancel_wake_handle;
 // As in assets, jstr resolves pruv_str::interrupted to the file bridge's interrupted. Synchronous calls have no cancellation scope.
 pub use strings::{utf8_error_at, utf8_to_string};
 pub use unicode::{lowercase, nfc, nfc_same, url_parts};
