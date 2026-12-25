@@ -1,13 +1,16 @@
 import { storeNative, sqliteError, type SessionDb, type StoreResult } from './store-native';
 import { decode } from './store-native-settings-calls';
 
-/** Native result cells, four strings per task (sa_report in store_auto.pruv). */
-interface IngestRows { code: number; value: number; message: string; cells: string[] }
+/** Four strings per report (sa_report in store_auto.pruv). */
+interface ActionRows { code: number; value: number; message: string; cells: string[] }
 
-interface IngestNative {
-  saIngest(db: SessionDb, limits: string, now: string, since: string, key: string, data: string, request: string, cause: string[], tasks: string[]): IngestRows;
-  saWebhook(db: SessionDb, limits: string, now: string, since: string, task: string, enabled: boolean, given: string, event: string, keyMax: number, contentType: string, body: string, bodyMax: number): IngestRows;
-  saCatchUp(db: SessionDb, limits: string, now: string, since: string, watchers: string, sources: string): IngestRows;
+interface ActionNative {
+  saJudgeGate(db: SessionDb, task: string, mode: string, day: string, cap: string, events: string[]): ActionRows;
+  saActionBoot(db: SessionDb, limits: string, tasks: string[]): ActionRows;
+  saPumpHead(db: SessionDb, args: string): ActionRows;
+  saIngest(db: SessionDb, limits: string, now: string, since: string, key: string, data: string, request: string, cause: string[], tasks: string[]): ActionRows;
+  saWebhook(db: SessionDb, limits: string, now: string, since: string, task: string, enabled: boolean, given: string, event: string, keyMax: number, contentType: string, body: string, bodyMax: number): ActionRows;
+  saCatchUp(db: SessionDb, limits: string, now: string, since: string, watchers: string, sources: string): ActionRows;
 }
 
 interface Native {
@@ -16,7 +19,7 @@ interface Native {
   saAcceptSchedule(db: SessionDb, args: string): StoreResult;
   saSaveRuns(db: SessionDb, args: string): StoreResult;
   saAddGap(db: SessionDb, args: string): StoreResult;
-  saSummary(db: SessionDb, args: string): StoreResult;
+  saRunnerSummary(db: SessionDb, args: string): StoreResult;
   saRuns(db: SessionDb, args: string): StoreResult;
   saGaps(db: SessionDb, args: string): StoreResult;
   saLastGap(db: SessionDb, args: string): StoreResult;
@@ -26,7 +29,7 @@ interface Native {
   saSaveDelivery(db: SessionDb, args: string): StoreResult;
   saWebhookSecret(db: SessionDb, args: string): StoreResult;
   saSaveWebhookSecret(db: SessionDb, args: string): StoreResult;
-  saClosedEvents(db: SessionDb, args: string): StoreResult;
+  saRecoverJudge(db: SessionDb, args: string): StoreResult;
   saTaskEvents(db: SessionDb, args: string): StoreResult;
   saTrimConnectorDown(db: SessionDb, args: string): StoreResult;
   saAppendEffect(db: SessionDb, args: string): StoreResult;
@@ -43,7 +46,7 @@ interface Native {
   saVoidJudges(db: SessionDb, args: string): StoreResult;
   saAiAccept(db: SessionDb, args: string): StoreResult;
   saAiAccepted(db: SessionDb, args: string): StoreResult;
-  saAiUsed(db: SessionDb, args: string): StoreResult;
+  saTaskState(db: SessionDb, args: string): StoreResult;
   saRemoveActionSchedule(db: SessionDb, args: string): StoreResult;
   saClaim(db: SessionDb, args: string): StoreResult;
   saSettleClaim(db: SessionDb, args: string): StoreResult;
@@ -107,12 +110,17 @@ export type IngestOutcome =
   | { status: 'stopped'; task: string; limit?: string }
   | { status: 'error'; task: string; error: Error };
 
-export function ingestCall(call: (native: IngestNative) => IngestRows): IngestOutcome[] {
-  const rows = call(storeNative<IngestNative>());
+export function actionCells(call: (native: ActionNative) => ActionRows): string[] {
+  const rows = call(storeNative<ActionNative>());
   if (rows.code !== 0) throw sqliteError(rows);
+  return rows.cells;
+}
+
+export function ingestCall(call: (native: ActionNative) => ActionRows): IngestOutcome[] {
+  const cells = actionCells(call);
   const outcomes: IngestOutcome[] = [];
-  for (let i = 0; i < rows.cells.length; i += 4) {
-    const [status, task, text, value] = rows.cells.slice(i, i + 4);
+  for (let i = 0; i < cells.length; i += 4) {
+    const [status, task, text, value] = cells.slice(i, i + 4);
     if (status === 'error') outcomes.push({ status, task, error: sqliteError({ value: Number(value), message: text }) });
     else if (status === 'stopped') outcomes.push({ status, task, ...(text ? { limit: text } : {}) });
     else outcomes.push({ status: status as 'pending', task });

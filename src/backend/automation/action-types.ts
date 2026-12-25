@@ -1,7 +1,21 @@
 // Types shared by task script storage and execution.
 import type { TaskOp, TaskOpResult } from '../../shared/automation-ops';
-import type { DryRunState, TaskActionSettings, TaskEvent, TaskProgress } from '../../shared/task-actions';
+import type { DryRunState, TaskActionSettings, TaskEvent, TaskEventSummary, TaskProgress } from '../../shared/task-actions';
 import type { EffectActor, EffectRow } from '../store-automation';
+
+export type BootReport =
+  | { kind: 'settings'; id: string; settings: TaskActionSettings | null }
+  | { kind: 'waiting'; id: string; eventId: string }
+  | { kind: 'arm'; id: string; nextAt: string }
+  | { kind: 'error'; id: string; error: Error };
+
+export type PumpHead =
+  | { kind: 'error'; error: Error }
+  | { kind: 'interrupted'; cause: NonNullable<TaskEvent['cause']>; at: string }
+  | { kind: 'waiting'; eventId: string }
+  | { kind: 'later'; nextAt: string }
+  | { kind: 'blocked' }
+  | { kind: 'run'; event: TaskEvent };
 
 /** Synchronous SQLite implementation in action-store.ts. */
 export interface ActionStore {
@@ -26,7 +40,17 @@ export interface ActionStore {
   aiAccept(scheduleId: string, eventId: string, day: string): boolean;
   /** Check for prior judge acceptance to avoid repeat AI calls after restart. */
   aiAccepted(eventId: string): boolean;
-  aiUsed(scheduleId: string, day: string): number;
+  judgeGate(scheduleId: string, day: string, events: string[]): {
+    discarded: number; missing?: true; limited?: number; ready?: { eventId: string; closedAt: string }; error?: Error;
+  };
+  inspectJudge(scheduleId: string, eventId: string): { valid: boolean; matches: boolean; cap: string; note: string };
+  launchJudge(scheduleId: string, eventId: string, day: string, cap: string): { limited?: number; accepted: boolean };
+  recoverJudge(scheduleId: string, once: boolean): { eventId: string; note?: string; merged: number; calmAt?: string } | undefined;
+  taskState<D extends boolean>(scheduleId: string, day: string, detail: D): {
+    event?: D extends true ? TaskEvent : TaskEventSummary; aiUsedToday: number; aiDailyMax: number;
+  };
+  actionBoot(tasks: { id: string; enabled: boolean; cached?: boolean }[]): BootReport[];
+  pumpHead(scheduleId: string, manual: boolean, blocked: boolean, now: number): PumpHead | undefined;
   /** Delete the task. */
   removeSchedule(scheduleId: string): void;
   /**

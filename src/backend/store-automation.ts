@@ -44,6 +44,11 @@ export interface AutoRunRow {
   outputHash: string; outputHead: string; count: number; mergedTicks: number; cause: AutoRunCause;
 }
 export interface AutoGapRow { id: string; scheduleId: string; fromAt: string; toAt: string; missed: number; cause: AutoGapCause; recordedAt: string }
+interface RunnerSummary {
+  run?: Pick<AutoRunRow, 'endedAt' | 'result'>;
+  gap?: Pick<AutoGapRow, 'fromAt' | 'toAt' | 'cause'>;
+  gapCount: number;
+}
 export interface EffectFilter { scheduleId?: string; actorKind?: EffectActor['kind']; action?: string; from?: string; to?: string }
 /** One delivered turn ID. Delegation completions produced by that run in the receiving session inherit lineage from this row. */
 export interface AutoDeliveryRow { requestId: string; scheduleId: string; eventId: string; rootId: string; depth: number; sessionId: string; at: string }
@@ -65,8 +70,8 @@ export function createAutomationTables(db: SessionDb) {
     addGap(row: AutoGapRow): void {
       autoCall(db, 'saAddGap', { gaps: [row], gapLimit: AUTO_GAP_LIMIT });
     },
-    summary(scheduleId: string): { run?: AutoRunRow; gap?: AutoGapRow; gapCount: number } {
-      return autoCall<{ run?: AutoRunRow; gap?: AutoGapRow; gapCount: number }>(db, 'saSummary', { scheduleId });
+    runnerSummary(scheduleId: string): RunnerSummary {
+      return autoCall<RunnerSummary>(db, 'saRunnerSummary', { scheduleId });
     },
     runs(scheduleId: string, offset: number, limit: number): AutoRunRow[] {
       return autoCall<AutoRunRow[]>(db, 'saRuns', { scheduleId, offset, limit });
@@ -108,9 +113,6 @@ export function createAutomationTables(db: SessionDb) {
     },
     saveWebhookSecret(scheduleId: string, secret: string): void {
       autoCall(db, 'saSaveWebhookSecret', { scheduleId, secret });
-    },
-    closedEvents(scheduleId: string): TaskEvent[] {
-      return autoCall<TaskEvent[]>(db, 'saClosedEvents', { scheduleId });
     },
     taskEvents(scheduleId: string, since: string, limit: number): Omit<TaskEventsView, 'bootAt'> {
       return autoCall<Omit<TaskEventsView, 'bootAt'>>(db, 'saTaskEvents', { scheduleId, since, limit, down: CONNECTOR_DOWN });

@@ -44,7 +44,7 @@ function runTrace(outcome: ScriptOutcome, crashed = false): string | undefined {
 export interface ActionTask { id: string; name: string; url?: string; cwd: string; enabled: boolean }
 
 export interface ActionRunnerDeps {
-  actions: Pick<ActionStore, 'settings' | 'lastEvent' | 'openEvent' | 'updateEvent' | 'closeEvents' | 'answer'>;
+  actions: Pick<ActionStore, 'actionBoot' | 'pumpHead' | 'settings' | 'lastEvent' | 'openEvent' | 'updateEvent' | 'closeEvents' | 'answer'>;
   event(eventId: string): TaskEvent | undefined;
   run(input: ScriptInput): Promise<ScriptOutcome>;
   /** Optional delivery sends one message per event to the target conversation. Return true if sent or already accepted. */
@@ -183,32 +183,24 @@ export function createActionRunner(deps: ActionRunnerDeps) {
     if (!settingsOf(id)) return;
     const task = deps.task(id);
     if (!task) return;
-    let head: TaskEvent | undefined;
-    try { head = deps.actions.openEvent(id); } catch (error) { deps.reportError(error); return; }
+    // The lock is synchronous and cannot change during the store call. Only return a payload for launch.
+    const head = deps.actions.pumpHead(id, manual, blocked(task.cwd), Date.now());
     if (!head) { clearTimer(slot); return; }
-    if (head.claimed) {
-      const { nextAt: _n, claimed: _c, ...interrupted } = head;
-      deps.actions.updateEvent({ ...interrupted, state: 'closed', note: 'interrupted' });
-      deps.recordRun(id, head.cause ?? 'time', Date.parse(head.at), 'fail');
+    if (head.kind === 'error') { deps.reportError(head.error); return; }
+    if (head.kind === 'interrupted') {
+      deps.recordRun(id, head.cause, Date.parse(head.at), 'fail');
       changed();
       return;
     }
-    if (head.state === 'waiting') {
+    if (head.kind === 'waiting') {
       clearTimer(slot);
-      slot.waiting = head.id;
+      slot.waiting = head.eventId;
       changed();
       return;
     }
-    if (manual && head.nextAt) {
-      delete head.nextAt;
-      head.cause = 'manual';
-      deps.actions.updateEvent(head);
-    }
-    const due = head.nextAt ? Date.parse(head.nextAt) : 0;
-    if (due > Date.now()) { arm(id, due); return; }
-    // Use the observer's path check. If a project move acquired the lock first, resume after release.
-    if (blocked(task.cwd)) { arm(id, Date.now() + RETRY_LATER_MS); return; }
-    launch(id, head);
+    if (head.kind === 'later') { arm(id, Date.parse(head.nextAt)); return; }
+    if (head.kind === 'blocked') { arm(id, Date.now() + RETRY_LATER_MS); return; }
+    launch(id, head.event);
   }
 
   /** Schedule a single check, including for manual runs started while paused. stop clears the timer and closes events. */
@@ -540,15 +532,13 @@ export function createActionRunner(deps: ActionRunnerDeps) {
     start(): void {
       if (started || closed) return;
       started = true;
-      for (const task of deps.tasks()) {
+      const tasks = deps.tasks().map(({ id, enabled }) => ({ id, enabled, cached: cache.has(id) ? Boolean(cache.get(id)) : undefined }));
+      for (const report of deps.actions.actionBoot(tasks)) {
         guard(() => {
-          if (!settingsOf(task.id)) return;
-          const head = deps.actions.openEvent(task.id);
-          if (!head) return;
-          if (head.state === 'waiting') { slotOf(task.id).waiting = head.id; return; }
-          // Close pending events left on completed or stopped tasks, e.g. after exiting immediately after saving completion.
-          if (!task.enabled) { deps.actions.closeEvents(task.id, ['pending'], 'stopped'); return; }
-          arm(task.id, Math.max(head.nextAt ? Date.parse(head.nextAt) : 0, Date.now() + BOOT_DELAY_MS));
+          if (report.kind === 'error') throw report.error;
+          if (report.kind === 'settings') cache.set(report.id, report.settings);
+          else if (report.kind === 'waiting') slotOf(report.id).waiting = report.eventId;
+          else arm(report.id, Math.max(report.nextAt ? Date.parse(report.nextAt) : 0, Date.now() + BOOT_DELAY_MS));
         });
       }
     },

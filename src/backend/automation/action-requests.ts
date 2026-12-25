@@ -52,7 +52,7 @@ function mergeSettings(stored: TaskActionSettings | undefined, patch: TaskAction
 
 /** Expose only storage methods needed here, excluding task deletion, AI quota charges and AI acceptance records. */
 export type ActionRequestStore = Pick<ActionStore,
-  'settings' | 'setSettings' | 'removeAction' | 'lastEvent' | 'openEvent' | 'aiUsed'>;
+  'settings' | 'setSettings' | 'removeAction' | 'taskState'>;
 
 export function createActionRequests(deps: {
   store: ActionRequestStore; engine: ActionEngine; script(id: string): boolean; today(): string; changed(settingsOf?: string): void;
@@ -115,29 +115,19 @@ export function createActionRequests(deps: {
         return { id };
       }
       case 'task-state-get': {
-        // Summary only. task-state-detail-get provides event notes, data and progress notes.
-        // Show the event task-run-retry would select, first unfinished or otherwise most recent.
-        const event = store.openEvent(id) ?? store.lastEvent(id);
+        const { event, aiUsedToday, aiDailyMax } = store.taskState(id, deps.today(), false);
         const { progress, ...state } = engine.state(id);
         return {
-          ...(event ? { event: { id: event.id, at: event.at, state: event.state, attempts: event.attempts,
-            ...(event.result ? { result: event.result } : {}), ...(event.nextAt ? { nextAt: event.nextAt } : {}),
-            ...(event.data ? { kind: event.data.kind } : {}), ...(event.rootId ? { rootId: event.rootId } : {}), ...(event.depth !== undefined ? { depth: event.depth } : {}),
-            ...(event.needs?.length ? { needs: event.needs } : {}) } } : {}),
+          ...(event ? { event } : {}),
           ...state,
           ...(progress ? { progress: { state: progress.state, at: progress.at, ...(progress.position !== undefined ? { position: progress.position } : {}) } } : {}),
-          aiUsedToday: store.aiUsed(id, deps.today()),
-          aiDailyMax: store.settings(id)?.aiDailyMax ?? TASK_ACTION_DEFAULTS.aiDailyMax,
+          aiUsedToday,
+          aiDailyMax,
         };
       }
       case 'task-state-detail-get': {
-        const event = store.openEvent(id) ?? store.lastEvent(id);
-        return {
-          ...(event ? { event } : {}),
-          ...engine.state(id),
-          aiUsedToday: store.aiUsed(id, deps.today()),
-          aiDailyMax: store.settings(id)?.aiDailyMax ?? TASK_ACTION_DEFAULTS.aiDailyMax,
-        };
+        const { event, aiUsedToday, aiDailyMax } = store.taskState(id, deps.today(), true);
+        return { ...(event ? { event } : {}), ...engine.state(id), aiUsedToday, aiDailyMax };
       }
       case 'task-dry-run': return engine.dryRun(id);
       case 'task-dry-run-get': return engine.dryRunGet(id, request.runId);

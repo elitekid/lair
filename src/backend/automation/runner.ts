@@ -29,7 +29,7 @@ export interface LocalRunnerDeps {
   /** Current saved local task, or undefined for missing or nonlocal tasks. */
   task(id: string): LocalTask | undefined;
   tasks(): LocalTask[];
-  tables: Pick<AutomationTables, 'saveRuns' | 'addGap' | 'summary' | 'removeSchedule' | 'updateEffectResult'>;
+  tables: Pick<AutomationTables, 'saveRuns' | 'addGap' | 'runnerSummary' | 'removeSchedule' | 'updateEffectResult'>;
   recordEffect: EffectRecorder;
   /** Check for management or maintenance locks blocking commands here. */
   blocked(cwd: string): boolean;
@@ -62,7 +62,7 @@ interface TaskState {
   lastGap?: { from: string; to: string; cause: AutoGapCause };
   requestId?: string;
   /** Cached persisted summary for lists. Invalidate on task row writes. */
-  saved?: ReturnType<AutomationTables['summary']>;
+  saved?: ReturnType<AutomationTables['runnerSummary']>;
 }
 
 const effectResult = (result: AutoRunResult): EffectRow['result'] => result === 'timeout' ? 'unknown' : result === 'fail' ? 'failed' : 'done';
@@ -303,7 +303,7 @@ export function createLocalRunner(deps: LocalRunnerDeps) {
   }
 
   function register(spec: LocalTask): TaskState {
-    const saved = deps.tables.summary(spec.id);
+    const saved = deps.tables.runnerSummary(spec.id);
     const { run, gap, gapCount } = saved;
     const now = Date.now();
     const task: TaskState = { spec, gen: 0, merged: 0, next: now + (spec.seconds ?? Infinity) * 1000, seenAt: now, unsaved: new Map(), effects: [], gapCount, saved,
@@ -456,7 +456,7 @@ export function createLocalRunner(deps: LocalRunnerDeps) {
     state(id: string): ScheduleLocalState | undefined {
       const task = states.get(id);
       if (!task) return undefined;
-      const { run, gap, gapCount } = task.saved ??= deps.tables.summary(id);
+      const { run, gap, gapCount } = task.saved ??= deps.tables.runnerSummary(id);
       return { running: leases.has(id), ...(run ? { lastAt: run.endedAt, lastResult: run.result } : {}),
         gapCount, ...(gap ? { lastGap: { from: gap.fromAt, to: gap.toAt, cause: gap.cause } } : {}) };
     },

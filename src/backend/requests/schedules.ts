@@ -303,24 +303,26 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const day = localDay();
     const limitKey = `${day} ${taskActions.runner.epoch(id)}`;
     if (!justFinished && judgeLimited.get(id) === limitKey) return;
-    const settings = deps.store.actions.settings(id);
-    if (!settings) { judgeWaiting.delete(id); return; }
-    if (deps.store.actions.aiUsed(id, day) >= settings.aiDailyMax) {
-      judgeLimited.set(id, limitKey);
-      if (justFinished) noticeAction(id, wire('wireWork.taskRun.aiLimit', { max: settings.aiDailyMax }));
-      return;
-    }
+    const candidates: string[] = [];
     for (const [eventId, entry] of waiting) {
       if (!entry.ready || (item.paused && eventId !== justFinished)) continue;
-      const event = deps.store.automation.taskEvent(eventId);
-      // Exhausted events close with result retry. Consider only events in judgeWaiting.
-      if (event?.scheduleId !== id || event.state !== 'closed' || event.judgeVoid || (event.result !== 'judge' && event.result !== 'retry') || deps.store.actions.aiAccepted(eventId)) {
-        waiting.delete(eventId);
-        continue;
-      }
+      candidates.push(eventId);
+    }
+    const gate = deps.store.actions.judgeGate(id, day, candidates);
+    if (gate.missing) { judgeWaiting.delete(id); return; }
+    if (gate.limited !== undefined) {
+      judgeLimited.set(id, limitKey);
+      if (justFinished) noticeAction(id, wire('wireWork.taskRun.aiLimit', { max: gate.limited }));
+      return;
+    }
+    for (let i = 0; i < gate.discarded; i++) waiting.delete(candidates[i]);
+    if (gate.error) throw gate.error;
+    if (gate.ready) {
+      const { eventId, closedAt } = gate.ready;
+      const entry = waiting.get(eventId)!;
       const at = new Date().toISOString();
       const run: ScheduleRun = { id: randomUUID(), due: at, at, trigger: 'event', phase: 'starting', sessionId: runSessionId(item), turnId: randomUUID(), taskEventId: eventId };
-      judgeEvidence.set(run.id, { eventId, lines: entry.lines, epoch: taskActions.runner.epoch(id), closedAt: event.closedAt ?? event.at, merged: entry.merged, ...(entry.calmAt ? { calmAt: entry.calmAt } : {}) });
+      judgeEvidence.set(run.id, { eventId, lines: entry.lines, epoch: taskActions.runner.epoch(id), closedAt, merged: entry.merged, ...(entry.calmAt ? { calmAt: entry.calmAt } : {}) });
       entry.ready = false;
       try { commitScheduleRun(item, [], run, 'keep'); }
       catch (error) {
@@ -581,33 +583,14 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     for (const item of schedules.values()) {
       if (!item.script || wakeBlocked(item)) continue;
       try {
-        if (!deps.store.actions.settings(item.id)) continue;
-        const waiting = new Map<string, JudgeWait>();
-        const events = deps.store.automation.closedEvents(item.id);
-        // A done event prevents restoring older judgments for once tasks even if legacy or interrupted writes left the reason as once.
-        if (scheduleDoneReason(item) === 'once' && events.some(event => event.result === 'done')) continue;
-        // Visit latest closures first because task-run-retry can reorder old events. Merge pending judgments into the newest one.
-        // Report later unchanged results without canceling. Count previously canceled judgments back to the preceding done event.
-        const closedOf = (event: TaskEvent): string => event.closedAt ?? event.at;
-        let newest: TaskEvent | undefined;
-        let calmAt: string | undefined;
-        let merged = 0;
-        for (const event of [...events].sort((x, y) => (closedOf(x) < closedOf(y) ? 1 : closedOf(x) > closedOf(y) ? -1 : 0))) {
-          if (event.result === 'done') break;
-          if (event.result === 'unchanged' && !newest) calmAt ??= closedOf(event);
-          if (event.result !== 'judge') continue;
-          if (deps.store.actions.aiAccepted(event.id)) break;
-          if (!newest) { if (!event.judgeVoid) newest = event; }
-          else merged += 1;
-        }
-        if (newest) {
-          const lines = [wire('wireWork.taskRun.judgeTask', { name: item.name })];
-          if (item.script.url) lines.push(wire('wireWork.taskRun.judgeStartUrl', { url: item.script.url }));
-          if (newest.note) lines.push(wire('wireWork.taskRun.judgeNote', { note: newest.note }));
-          waiting.set(newest.id, { lines, ready: true, merged, ...(calmAt ? { calmAt } : {}) });
-        }
-        if (newest ? merged > 0 : events.some(event => event.result === 'judge' && !event.judgeVoid)) deps.store.actions.voidJudges(item.id, newest?.id);
-        if (waiting.size) { judgeWaiting.set(item.id, waiting); resumeJudge(item.id, false); }
+        const restored = deps.store.actions.recoverJudge(item.id, scheduleDoneReason(item) === 'once');
+        if (!restored) continue;
+        const { eventId, note, merged, calmAt } = restored;
+        const lines = [wire('wireWork.taskRun.judgeTask', { name: item.name })];
+        if (item.script.url) lines.push(wire('wireWork.taskRun.judgeStartUrl', { url: item.script.url }));
+        if (note) lines.push(wire('wireWork.taskRun.judgeNote', { note }));
+        judgeWaiting.set(item.id, new Map([[eventId, { lines, ready: true, merged, ...(calmAt ? { calmAt } : {}) }]]));
+        resumeJudge(item.id, false);
       }
       catch (error) { const text = wire('wireWork.notice.scheduleCleanFailed', wireReason(error)); deps.reportError(wireKo(text), text); }
     }
@@ -966,32 +949,33 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       // Recheck immediately before acceptance after waits such as repository verification.
       if (skipIfUntil(scheduleId, run)) return;
       // Reject judge runs if the action generation changed due to removal or pause, or the daily cap was reached during engine checks. No awaits before startTurn.
-      const event = run.taskEventId ? deps.store.automation.taskEvent(run.taskEventId) : undefined;
+      let judgeNote: string | undefined;
       if (run.taskEventId) {
         const judge = judgeEvidence.get(run.id);
-        const settings = deps.store.actions.settings(scheduleId);
+        // Read the event and cap before sampling the local day, then recheck usage and acceptance.
+        const event = deps.store.actions.inspectJudge(scheduleId, run.taskEventId);
         const day = localDay();
-        const limited = settings !== undefined && deps.store.actions.aiUsed(scheduleId, day) >= settings.aiDailyMax;
-        const accepted = deps.store.actions.aiAccepted(run.taskEventId);
+        const { limited, accepted } = deps.store.actions.launchJudge(scheduleId, run.taskEventId, day, event.cap);
+        judgeNote = event.note;
         // Return the judgment to waiting instead of recording failure if the target session became busy during engine checks.
         const receiver = deps.session(run.sessionId!);
         const gate = receiver ? deps.chatGate(receiver) : undefined;
         // For unavailable sessions, let acceptance checks below record the reason without waiting.
         const occupied = receiver !== undefined && gate !== undefined && chatUsable(receiver) && !joins(receiver, item, () => start) && (sessionOccupied(receiver) || gate.busy || deps.scheduleFreshBusy(receiver));
-        if (occupied || judge?.eventId !== run.taskEventId || !item.script || wakeBlocked(item) || !settings || limited || accepted
-          || !judgeWaiting.get(scheduleId)?.has(run.taskEventId) || event?.scheduleId !== scheduleId || event.state !== 'closed' || event.judgeVoid || (event.result !== 'judge' && event.result !== 'retry')
+        if (occupied || judge?.eventId !== run.taskEventId || !item.script || wakeBlocked(item) || !event.cap || limited !== undefined || accepted
+          || !judgeWaiting.get(scheduleId)?.has(run.taskEventId) || !event.matches
           || taskActions.runner.epoch(scheduleId) !== judge.epoch) {
           updateScheduleRun(scheduleId, run.id, (line) => { delete line.checking; line.phase = 'skipped'; line.skip = occupied ? 'previous-running' : 'changed'; delete line.sessionId; delete line.turnId; });
           scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id); unlinkedRuns.delete(run.id);
           const waiting = judgeWaiting.get(scheduleId);
           const entry = waiting?.get(run.taskEventId);
           // Discard evidence from obsolete action generations so the next tick cannot send it under a new generation.
-          if (accepted || event?.state !== 'closed' || event.judgeVoid || (event.result !== 'judge' && event.result !== 'retry') || (judge && taskActions.runner.epoch(scheduleId) !== judge.epoch)) waiting?.delete(run.taskEventId);
+          if (accepted || !event.valid || (judge && taskActions.runner.epoch(scheduleId) !== judge.epoch)) waiting?.delete(run.taskEventId);
           else if (entry) entry.ready = true;
           if (waiting && !waiting.size) judgeWaiting.delete(scheduleId);
-          if (limited && settings) {
+          if (limited !== undefined) {
             judgeLimited.set(scheduleId, `${day} ${taskActions.runner.epoch(scheduleId)}`);
-            noticeAction(scheduleId, wire('wireWork.taskRun.aiLimit', { max: settings.aiDailyMax }));
+            noticeAction(scheduleId, wire('wireWork.taskRun.aiLimit', { max: limited }));
           }
           return;
         }
@@ -1077,7 +1061,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       const judged = judge && [...judge.lines, ...judgeStaleLines(judge), wire('wireWork.taskRun.judgeRepair', { id: scheduleId, eventId: judge.eventId })].map(line => wireLocal(line, '', language)).join('\n');
       const checkText = precheck?.output && precheckPromptText(precheck.output.text, language, precheck.output.collectionNotice, precheck.output.tail);
       const spec: Parameters<ScheduleRequestDeps['startTurn']>[1] = { id: run.turnId!, text: `${item.prompt}${run.event ? `\n\n${eventPromptText(run.event)}` : ''}${checkText ? `\n\n${checkText}` : ''}${judged ? `\n\n${judged}` : ''}`, attachments: [],
-        requestSource: { message: { kind: 'schedule', id: scheduleId, senderTitle: item.name, title: requestTitle(event?.note || item.name) } },
+        requestSource: { message: { kind: 'schedule', id: scheduleId, senderTitle: item.name, title: requestTitle(judgeNote || item.name) } },
         // Scheduled requests originate on this computer. Mark them as having no user submission page.
         // Set remoteRun for manual runs from connected windows, web or phone to prevent the local browser panel opening automatically.
         sentFrom: { via: 'local', scheduled: true, ...(run.remoteRun ? { remoteRun: true as const } : {}) }, ...(budgeted.ref ? { budget: budgeted.ref } : {}), ...(follows ? {} : { execution }),
