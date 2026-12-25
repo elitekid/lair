@@ -16,7 +16,8 @@ fn rule_spot(path: str) -> RuleSpot ! fs, alloc {
   if has_nul(path) { return no_spot(string_new()); }
   let mut err: i64 = 0;
   let real: String = realpath(path,inout err);
-  if err != 0 { return no_spot(string_new()); }
+  // Without an OS error the target resolved to a name that is not text. It exists, so it stays listed under the path asked, unread.
+  if err != 0 { return no_spot(if last_os_error() == 0 { string_from(path) } else { string_new() }); }
   let Some(info) = lstat(real,inout err) else { return no_spot(move real); };
   if info.kind != 1 { return no_spot(move real); }
   let mut stamp: String = spot_part(string_new(),info.dev_hi);
