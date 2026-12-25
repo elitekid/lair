@@ -145,7 +145,7 @@ test('저장하지 못해 거절된 글은 보냈다고 하지 않고, 저장할
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 // The engine outlives the killed app here, as a detached engine does.
-// Not on Windows: an engine on pipes dies with the app there (libuv job object), and only its detached command can remain.
+// Not on Windows: the engine and its detached command both end with the app there (job objects).
 for (const [engine, how] of [['claude', '새 글'], ['codex', '예약']]) {
   test(`일하는 도중 앱이 꺼졌다 켜져도 ${how}은 바로 시작하고, 앞 일은 다시 돌리지 않는다 (${engine})`, async () => {
     await withChat(engine, async chat => {
@@ -158,18 +158,18 @@ for (const [engine, how] of [['claude', '새 글'], ['codex', '예약']]) {
       for (const end = Date.now() + 10_000; !started() && Date.now() < end;) await pause(50);
       const { pid, command } = started();
       const windows = process.platform === 'win32';
-      // The restarted app does not end the command of an engine that is already gone on Windows. This records that.
       try {
         await chat.session.crash();
         await pause(300);
         for (const end = Date.now() + 10_000; windows && alive(pid) && Date.now() < end;) await pause(50);
-        assert.deepEqual([pid, command].map(alive), [!windows, true]);
+        for (const end = Date.now() + 10_000; windows && alive(command) && Date.now() < end;) await pause(50);
+        assert.deepEqual([pid, command].map(alive), [!windows, !windows]);
         await chat.session.start();
         assert.deepEqual((await chat.state(id)).turns.map(turn => turn.status), ['unknown']);
         await (how === '예약' ? run() : chat.send(id, '<k1>'));
         for (const end = Date.now() + 10_000; Date.now() < end && (await chat.state(id)).turns.length < 2;) await pause(50);
         let state = await chat.settled(id);
-        assert.deepEqual([pid, command].map(alive), [false, windows]);
+        assert.deepEqual([pid, command].map(alive), [false, false]);
         await chat.send(id, '<k2>');
         state = await chat.settled(id);
         const log = engineLog(chat.session.root).filter(entry => !entry.command);

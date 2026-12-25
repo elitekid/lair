@@ -29,7 +29,7 @@ mod platform {
     const UNSUPPORTED: i64 = 50;
     pub struct Handle;
     pub fn create(err: &mut i64) -> Handle { *err = UNSUPPORTED; Handle }
-    pub fn limit(_: &Handle) -> i64 { UNSUPPORTED }
+    pub fn limit(_: &Handle, _: i64) -> i64 { UNSUPPORTED }
     pub fn open(_: i64, _: bool, err: &mut i64) -> Handle { create(err) }
     pub fn time(_: &Handle) -> i64 { 0 }
     pub fn exited(_: &Handle) -> i64 { 0 }
@@ -57,7 +57,6 @@ mod platform {
             AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         SystemInformation::GetSystemTimePreciseAsFileTime,
         Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
@@ -85,10 +84,10 @@ mod platform {
         unsafe { Handle::from_call(CreateJobObjectW(null(), null()), err) }
     }
 
-    pub fn limit(job: &Handle) -> i64 {
+    pub fn limit(job: &Handle, flags: i64) -> i64 {
         unsafe {
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags = flags as u32;
             if SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation,
                 (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 {
                 return GetLastError().into();

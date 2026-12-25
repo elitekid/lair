@@ -8,8 +8,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "Windows에서 앱이 강제 종료돼도, 그 대화를 다시 실행할 때 엔진이 띄운 명령 중 남은 것을 끝냅니다.",
-        "en": "On Windows, commands an engine left running after a forced app exit are now ended when that chat runs again."
+        "ko": "Windows에서는 앱이 끝나면(강제 종료 포함) 대화의 엔진이 띄운 명령도 함께 끝납니다. 전에는 강제 종료 뒤에도 남았습니다.",
+        "en": "On Windows, commands started by a chat's engine now end when the app exits, force-closed included. Before, they outlived a forced exit."
       },
       {
         "kind": "fixed",

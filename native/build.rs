@@ -185,7 +185,7 @@ fn engine_setup(
         .arg("--manifest")
         .arg(manifest)
         .args(["--emit", "napi", "--napi-state", "InState", "--napi-state", "WinJob"])
-        .args(["install_poll", "jo_attach", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
+        .args(["install_poll", "jo_attach", "jo_release", "jo_kill", "install_npm", "latest_plan", "engine_paths_read", "engine_probe", "real_folder", "engine_source", "same_codex_home",
             "codex_find", "codex_real_path", "codex_terminal_bin", "engine_find"].iter().flat_map(|name| ["--napi-sync", name]))
         .arg("-o")
         .arg(output.with_file_name("setup.rs"))
