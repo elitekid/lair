@@ -610,14 +610,10 @@ export function inheritedPlace(request: { parentSessionId?: string; projectId?: 
   if (request.projectId !== undefined) return place;
   const record = known.worktree(path);
   if (request.isolation?.kind !== 'worktree' && !record) return place;
-  const origin = originPath(path, known.worktree);
   const recorded = record?.projectId ? known.projects.get(record.projectId) : undefined;
-  // A recorded project below the copied folder covers the worktree root and its own folder, not the rest of the worktree.
-  if (record && recorded) {
-    const root = originPath(record.prepRoot ?? record.sourceRoot, known.worktree);
-    if (!relative(record.dir, path) || samePath(root, recorded.path) || !within(root, recorded.path) || within(recorded.path, origin)) return { projectId: recorded.id };
-  }
-  const found = policyProject({ projectPath: origin }, candidates());
+  // A project at the source root covers the whole worktree. One below it covers only the worktree root; other folders follow their own path.
+  if (record && recorded && (!relative(record.dir, path) || samePath(record.sourceRoot, recorded.path) || (record.prepRoot !== undefined && samePath(record.prepRoot, recorded.path)))) return { projectId: recorded.id };
+  const found = policyProject({ projectPath: originPath(path, known.worktree) }, candidates());
   return found ? { projectId: found.id } : place;
 }
 
