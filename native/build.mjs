@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.4.0, documents 0.2.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = 'aec22e8275b9d844280a772259f310fc54d94cb6';
+const PRUV_PIN = 'e534e813fe69ea4de561dda3e50af1dc1901bf22';
 // cross accepts a list of Linux targets or Windows x64 alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.includes('win32-x64');
@@ -376,7 +376,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== '418073bb15b8265eab8acc511543415998b60d7c4cfcb9ec50f4c994157b9a5c') {
+  if (digest !== 'b02497b55a0b79db2948424c3235b5c14215994052c31578024da60c51f3b040') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);
