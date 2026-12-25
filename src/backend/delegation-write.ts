@@ -3,7 +3,8 @@
 import { WRITE_BLOCKED_MAX } from '../shared/delegation-write-limits';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir, unlink } from 'node:fs/promises';
+import * as nodeFs from 'node:fs';
+import { lstat, mkdir, readFile, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { type CheckpointRecord, type Delegation, type DelegationApplyOp, type DelegationApplyPreview, type DelegationAttempt, type DelegationChangeResult, type DelegationFileChange,
   type DelegationStatus, type DelegationWrite, type Session, WRITE_FILES_MAX, WRITE_IGNORED_NEW_MAX, WRITE_OPS_MAX } from '../shared/contracts';
@@ -28,6 +29,9 @@ import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
 import { copySession } from './turn-facts';
 import { gitTop, reproduceStartState } from './worktrees';
+
+// Copies can hold .asar files (node_modules/electron). Electron's node:fs treats them as directories and cannot remove them; original-fs does not.
+const { rm } = (process.versions.electron ? require('original-fs') as typeof nodeFs : nodeFs).promises;
 
 /** Total unified diff character limit and per-candidate file line and worker reply limits in result text */
 export const DIFF_TEXT_LIMIT = 40_000;

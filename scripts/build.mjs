@@ -312,7 +312,7 @@ await Promise.all([
   // The main process loads the guest connection module only for guest mode and connection registration.
   shrunk({ entryPoints: ['src/desktop/remote-guest.ts'], outfile: 'dist/desktop/remote-guest.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron', 'bufferutil', 'utf-8-validate'], target: 'node22' }),
   shrunk({ entryPoints: ['src/desktop/preload.ts'], outfile: 'dist/desktop/preload.cjs', bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' }),
-  shrunk({ ...backendOptions, entryPoints: ['src/backend/index.ts'], outfile: 'dist/backend/index.cjs',
+  shrunk({ ...backendOptions, entryPoints: ['src/backend/index.ts'], outfile: 'dist/backend/index.cjs', external: ['original-fs'],
     plugins: [backendTextPlugin] }),
   shrunk({ ...backendOptions, outfile: 'dist/backend/request-text.cjs', stdin: {
     resolveDir: 'src/shared/i18n',
