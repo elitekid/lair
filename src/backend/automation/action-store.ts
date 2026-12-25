@@ -65,7 +65,8 @@ export function createActionStore(db: SessionDb): ActionStore {
     },
     inspectJudge(scheduleId, eventId) {
       const [kind, cap, note] = actionCells(native => native.saJudgeGate(db, scheduleId, 'inspect', '', '', [eventId]));
-      return { valid: kind !== 'invalid', matches: kind === 'eligible', cap, note };
+      // The note cell is JSON text, filled only for an eligible event.
+      return { valid: kind !== 'invalid', matches: kind === 'eligible', cap, note: (note ? JSON.parse(note) as string | null : null) ?? '' };
     },
     launchJudge(scheduleId, eventId, day, cap) {
       const [kind, max] = actionCells(native => native.saJudgeGate(db, scheduleId, 'launch', day, cap, [eventId]));

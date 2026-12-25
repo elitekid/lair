@@ -999,7 +999,8 @@ fn sa_accepted(db: SqConn, inout out: StoreResult, event: str) -> bool ! fs, all
 // A foreign but otherwise valid event blocks launch without discarding its waiting entry.
 fn sa_candidate(db: SqConn, task: str, event: str, inspect: bool) -> Sl_Rows ! fs, alloc {
   let mut sql: String = string_from("SELECT CASE WHEN data->>'state'='closed' AND NOT coalesce(data->>'judgeVoid',0) AND data->>'result' IN ('judge','retry') THEN iif(data->>'scheduleId'=?2,'eligible','foreign') ELSE 'invalid' END,");
-  if inspect { sql = sn_add(move sql,"coalesce(data->>'note','')"); }
+  // The note stays JSON text: a script can cut it inside a surrogate pair, which a text cell cannot carry.
+  if inspect { sql = sn_add(move sql,"coalesce(data->'note','null')"); }
   else { sql = sn_add(move sql,"coalesce(data->>'closedAt',data->>'at','')"); }
   sql = sn_add(move sql," FROM task_events WHERE id=?1");
   return sl_read(db,sql,2,2,event,task,-1,0);
