@@ -440,7 +440,12 @@ pub fn sb_start_async(flag: Stop, path: str, args: str) -> StoreResult ! fs, all
   return sb_close(move db,move out);
 }
 
-fn sb_put(db: SqConn, draft: str) -> StoreResult ! fs, alloc {
+// A large draft is parsed again by each statement, so a stop is honoured between them.
+fn sb_stop(flag: Stop, inout out: StoreResult) -> () ! fs, alloc {
+  if out.code == 0 && cancelled(flag) { out = st_failure(9); }
+}
+
+fn sb_put(flag: Stop, db: SqConn, draft: str) -> StoreResult ! fs, alloc {
   let parts: Sl_Rows = sl_read(db,"SELECT ?1->>'title','' UNION ALL SELECT value->>'role',value->>'text' FROM json_each(?1,'$.messages')",2,1,draft,"",-1,0);
   if parts.code != 0 { return st_db_failure(db,parts.value); }
   let mut h: Sl_Sha = sl_begin();
@@ -451,6 +456,7 @@ fn sb_put(db: SqConn, draft: str) -> StoreResult ! fs, alloc {
   }
   let mut out: StoreResult = st_status(0,0);
   out.message = sb_hex(move h);
+  if cancelled(flag) { return st_failure(9); }
   sn_step(db,inout out,"SELECT json_object('hash',?2,'change',CASE WHEN id IS NULL THEN 'added' WHEN updated_at>?1->>'updatedAt' THEN 'older' WHEN updated_at<?1->>'updatedAt' OR content_hash<>?2 THEN 'updated' ELSE 'same' END,'id',id) FROM (SELECT 1) LEFT JOIN conversations ON app='markdown' AND external_id=?1->>'externalId'",draft,2,1);
   sn_step(db,inout out,"SELECT ?2, CASE WHEN ?2->>'change'='older' THEN 1 WHEN ?2->>'change'='same' THEN 2 ELSE 0 END",draft,2,2);
   if out.code == 5 && out.value == 1 { return st_status(0,1); }
@@ -460,12 +466,18 @@ fn sb_put(db: SqConn, draft: str) -> StoreResult ! fs, alloc {
     sn_step(db,inout out,"INSERT OR IGNORE INTO source_conversations VALUES(?1->>'sourceId',?2->>'id','same')",draft,2,0);
     return move out;
   }
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"DELETE FROM fts WHERE rowid IN (SELECT id FROM messages WHERE conversation_id=?2->>'id')",draft,2,0);
   sn_step(db,inout out,"DELETE FROM messages WHERE conversation_id=?2->>'id'",draft,2,0);
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"INSERT INTO conversations(app,external_id,title,created_at,updated_at,model,message_count,byte_size,content_hash) VALUES('markdown',?1->>'externalId',?1->>'title',?1->>'createdAt',?1->>'updatedAt',?1->>'model',json_array_length(?1,'$.messages'),(SELECT coalesce(sum(octet_length(value->>'text')),0) FROM json_each(?1,'$.messages')),?2->>'hash') ON CONFLICT(app,external_id) DO UPDATE SET title=excluded.title,created_at=excluded.created_at,updated_at=excluded.updated_at,model=excluded.model,message_count=excluded.message_count,byte_size=excluded.byte_size,content_hash=excluded.content_hash",draft,2,0);
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"SELECT json_set(?2,'$.id',id) FROM conversations WHERE app='markdown' AND external_id=?1->>'externalId'",draft,2,1);
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"INSERT INTO messages(conversation_id,seq,role,created_at,text,meta_json) SELECT ?2->>'id',value->>'seq',value->>'role',value->>'createdAt',value->>'text',value->'meta' FROM json_each(?1,'$.messages')",draft,2,0);
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"INSERT INTO fts(rowid,text) SELECT m.id,j.value->>'indexed' FROM json_each(?1,'$.messages') j JOIN messages m ON m.conversation_id=?2->>'id' AND m.seq=j.value->>'seq'",draft,2,0);
+  sb_stop(flag,inout out);
   sn_step(db,inout out,"INSERT INTO source_conversations VALUES(?1->>'sourceId',?2->>'id',?2->>'change') ON CONFLICT(source_id,conversation_id) DO UPDATE SET change=excluded.change",draft,2,0);
   return move out;
 }
@@ -476,7 +488,7 @@ fn sb_batch(flag: Stop, db: SqConn, args: str) -> StoreResult ! fs, alloc {
   let mut older: i64 = 0;
   for i in 0..len(drafts.cells) {
     if cancelled(flag) { return st_failure(9); }
-    let row: StoreResult = sb_put(db,vec_get::<String>(drafts.cells,i));
+    let row: StoreResult = sb_put(flag,db,vec_get::<String>(drafts.cells,i));
     if row.code != 0 { return move row; }
     if row.value == 1 && older >= 0 && older < 2147483647 { older = older+1; }
   }
