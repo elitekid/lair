@@ -1,0 +1,569 @@
+// Archive import and delete jobs. archive.ts keeps the job slot and calls one step at a time.
+// The database work is in store_backup.pruv.
+
+// ArStep.kind: space asks for the free bytes of the data folder, then progress, done or error.
+const AR_STEP_SPACE: i64 = 0;
+const AR_STEP_PROGRESS: i64 = 1;
+const AR_STEP_DONE: i64 = 2;
+const AR_STEP_ERROR: i64 = 3;
+
+// read, total and count are bytesRead, bytesTotal and conversations. counts is the finished job's counts as JSON.
+pub struct ArStep { kind: i64, error: String, read: i64, total: i64, count: i64, counts: String }
+
+// One file or ZIP entry to import. zip is an index into zips, or -1 for a file of its own.
+pub struct ArUnit { zip: i64, name: String, external: String, method: i64, csize: i64, size: i64, crc: i64, offset: i64, mtime: f64 }
+
+// stage: 0 check the inputs, 1 write the source row, 2 read, 3 over.
+// opened names the ZIP that zip reads. zip_size is its size at open and zip_total the bytes it has produced.
+pub struct ArchiveImport {
+  stage: i64, id: String, paths: Vec<String>, resume: bool, db: String, files: String,
+  units: Vec<ArUnit>, zips: Vec<String>, next: i64, bytes_total: i64, file_size: i64, skipped: i64,
+  bytes_read: i64, conversations: i64, older: i64, unreadable: i64, replaced: i64,
+  opened: i64, zip: Option<ReadFile>, zip_size: i64, zip_total: i64
+}
+
+// stage: 0 count, 1 delete batches, 2 over.
+pub struct ArchiveDelete { stage: i64, id: String, db: String, files: String, total: i64, deleted: i64 }
+
+fn ar_result(kind: i64, read: i64, total: i64, count: i64) -> ArStep ! alloc {
+  return ArStep { kind: kind, error: string_new(), read: read, total: total, count: count, counts: string_new() };
+}
+
+fn ar_code(fault: i64) -> String ! alloc {
+  if fault == AR_UNKNOWN { return string_from("format-unknown"); }
+  if fault == AR_LATER { return string_from("format-later"); }
+  if fault == AR_ORIGIN { return string_from("origin-missing"); }
+  if fault == AR_DISK { return string_from("disk-full"); }
+  if fault == AR_ZIP { return string_from("zip-invalid"); }
+  if fault == AR_LIMIT { return string_from("zip-limit"); }
+  if fault == AR_ENCRYPTED { return string_from("zip-encrypted"); }
+  if fault == AR_TOO_MANY { return string_from("too-many-files"); }
+  if fault == AR_NOT_FILE { return string_from("not-file"); }
+  if fault == AR_NEWER { return string_from("newer"); }
+  return string_from("read-failed");
+}
+
+fn ar_error(fault: i64) -> ArStep ! alloc {
+  let mut out: ArStep = ar_result(AR_STEP_ERROR,0,0,0);
+  out.error = ar_code(fault);
+  return move out;
+}
+
+// The job error of a failed store call. SQLITE_FULL (13) means a full disk.
+fn ar_store_fault(code: i64, value: i64, message: str) -> i64 ! alloc {
+  if code == 1 { return AR_NEWER; }
+  if code == 2 && value == 13 { return AR_DISK; }
+  let lower: String = message.to_lowercase();
+  let view: ref str = lower;
+  let b: ref [u8] = str_bytes(view);
+  for i in 0..len(b) { if ar_at(b,i,"database or disk is full") { return AR_DISK; } }
+  return AR_READ;
+}
+
+pub fn ar_import_new(data_dir: str, id: str, paths: Vec<String>, resume: bool) -> ArchiveImport ! fs, alloc {
+  let win: bool = is_windows();
+  let mut kept: Vec<String> = vec_new::<String>();
+  for i in 0..len(paths) {
+    if len(kept) < MAX_LEN { kept = vec_push::<String>(move kept,string_from(vec_get::<String>(paths,i))); }
+  }
+  let dir: String = join(win,data_dir,"archive");
+  let db: String = join(win,dir,"archive.sqlite");
+  let files: String = join(win,dir,"files");
+  return ArchiveImport {
+    stage: 0, id: string_from(id), paths: move kept, resume: resume, db: move db, files: move files,
+    units: vec_new::<ArUnit>(), zips: vec_new::<String>(), next: 0, bytes_total: 0, file_size: 0, skipped: 0,
+    bytes_read: 0, conversations: 0, older: 0, unreadable: 0, replaced: 0,
+    opened: -1, zip: None::<ReadFile>, zip_size: 0, zip_total: 0
+  };
+}
+
+// Check one ZIP and queue its Markdown entries.
+fn ar_plan_zip(inout s: ArchiveImport, path: str, zip_mtime: f64, win: bool) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { return AR_READ; }
+  let Some(f) = open_read(real,inout err) else { return AR_READ; };
+  let Some(info) = stat(f,inout err) else { return AR_READ; };
+  let mut fault: i64 = 0;
+  let entries: Vec<ArEntry> = ar_zip_entries(inout f,info.size,inout fault);
+  if fault != 0 { return fault; }
+  for i in 0..len(entries) {
+    let name: String = string_from(vec_get::<ArEntry>(entries,i).name);
+    let name_view: ref str = name;
+    let b: ref [u8] = str_bytes(name_view);
+    let from: i64 = ar_last(b);
+    if ar_chatgpt(subview(b,from,len(b))) { return AR_LATER; }
+  }
+  let zip_name: String = basename(win,path);
+  let zip: i64 = len(s.zips);
+  let mut added: bool = false;
+  for i in 0..len(entries) {
+    if vec_get::<ArEntry>(entries,i).dir { continue; }
+    let name: String = string_from(vec_get::<ArEntry>(entries,i).name);
+    let parts: ArParts = ar_parts(name);
+    let ext: String = ar_extension(name,win);
+    if parts.hidden || !ar_markdown_ext(ext) { s.skipped = ar_add(s.skipped,1); continue; }
+    if len(s.units) >= AR_ENTRY_LIMIT { return AR_TOO_MANY; }
+    // The external id uses the path without './' segments. Hex keys of lossy names stay as they are.
+    let lossless: bool = vec_get::<ArEntry>(entries,i).lossless;
+    let mut key: String = string_from(vec_get::<ArEntry>(entries,i).key);
+    if lossless && parts.dotted { key = string_from(parts.joined); }
+    let mut external: String = string_from(zip_name);
+    external = sn_add(move external,"/");
+    external = sn_add(move external,key);
+    let dos: i64 = vec_get::<ArEntry>(entries,i).mtime;
+    let mut mtime: f64 = zip_mtime;
+    if dos > 0 { mtime = f64(dos); }
+    let method: i64 = vec_get::<ArEntry>(entries,i).method;
+    let csize: i64 = vec_get::<ArEntry>(entries,i).csize;
+    let size: i64 = vec_get::<ArEntry>(entries,i).size;
+    let crc: i64 = vec_get::<ArEntry>(entries,i).crc;
+    let header: i64 = vec_get::<ArEntry>(entries,i).offset;
+    if len(s.units) < AR_ENTRY_LIMIT {
+      s.units = vec_push::<ArUnit>(move s.units,ArUnit { zip: zip, name: move name, external: move external, method: method, csize: csize, size: size, crc: crc, offset: header, mtime: mtime });
+    }
+    s.bytes_total = ar_add(s.bytes_total,size);
+    added = true;
+  }
+  if added && len(s.zips) < MAX_LEN { s.zips = vec_push::<String>(move s.zips,move real); }
+  return 0;
+}
+
+// Check path types, ZIP contents and formats before anything is written.
+fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  for i in 0..len(s.paths) {
+    if cancelled(flag) { return AR_CANCELLED; }
+    if i >= len(s.paths) { break; }
+    let path: String = string_from(vec_get::<String>(s.paths,i));
+    let mut err: i64 = 0;
+    let Some(info) = lstat(path,inout err) else {
+      if err == 1 {
+        if s.resume { return AR_ORIGIN; }
+        return AR_NOT_FILE;
+      }
+      return AR_READ;
+    };
+    // lstat drops trailing separators, where a file path that keeps one is an error.
+    let path_view: ref str = path;
+    let p: ref [u8] = str_bytes(path_view);
+    if info.kind == 1 && len(p) > 1 {
+      if p[len(p)-1] == 47 || (win && p[len(p)-1] == 92) { return AR_READ; }
+    }
+    if info.kind != 1 { return AR_NOT_FILE; }
+    s.file_size = ar_add(s.file_size,info.size);
+    let ext: String = ar_extension(path,win);
+    if ar_markdown_ext(ext) {
+      if len(s.units) >= AR_ENTRY_LIMIT { return AR_TOO_MANY; }
+      let real: String = realpath(path,inout err);
+      if err != 0 { return AR_READ; }
+      let name: String = basename(win,path);
+      if len(s.units) < AR_ENTRY_LIMIT {
+        s.units = vec_push::<ArUnit>(move s.units,ArUnit { zip: -1, name: move name, external: move real, method: 0, csize: 0, size: info.size, crc: 0, offset: 0, mtime: info.mtime_ms });
+      }
+      s.bytes_total = ar_add(s.bytes_total,info.size);
+    } else if string_eq(ext,".zip") {
+      let fault: i64 = ar_plan_zip(inout s,path,info.mtime_ms,win);
+      if fault != 0 { return fault; }
+    } else {
+      // Extracted ChatGPT and Claude exports selected directly are unsupported, like the same files in a ZIP.
+      let name: String = basename(win,path);
+      let name_view: ref str = name;
+      if ar_chatgpt(str_bytes(name_view)) { return AR_LATER; }
+      return AR_UNKNOWN;
+    }
+  }
+  if len(s.units) == 0 { return AR_UNKNOWN; }
+  return 0;
+}
+
+fn ar_sha(path: str, flag: Stop, inout fault: i64) -> String ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  if err != 0 { fault = AR_READ; return string_new(); }
+  let Some(f) = open_read(real,inout err) else { fault = AR_READ; return string_new(); };
+  let mut h: Sl_Sha = sl_begin();
+  let mut chunk: [u8] = alloc(65536,0);
+  let mut at: i64 = 0;
+  for step in 0..1099511627776
+    invariant 0 <= at && at <= step*65536 && len(chunk) == 65536
+  {
+    if cancelled(flag) { fault = AR_CANCELLED; break; }
+    let got: i64 = pread_into(inout f,at,inout chunk,65536,inout err);
+    if err != 0 { fault = AR_READ; break; }
+    if got == 0 { break; }
+    if got < 0 || got > 65536 { fault = AR_READ; break; }
+    let mut part: [u8] = alloc(got,0);
+    copy_range(inout part,0,chunk,0,got);
+    sl_update(inout h,part);
+    at = at+got;
+  }
+  return sb_hex(move h);
+}
+
+fn ar_number_field(inout out: [u8], label: str, n: i64) -> () ! alloc {
+  gj(inout out,label);
+  gj_number(inout out,n);
+}
+
+fn ar_counts(inout out: [u8], older: i64, skipped: i64, unreadable: i64, replaced: i64) -> () ! alloc {
+  gj(inout out,"{\"added\":0,\"updated\":0,\"same\":0");
+  ar_number_field(inout out,",\"older\":",older);
+  ar_number_field(inout out,",\"skipped\":",skipped);
+  ar_number_field(inout out,",\"unreadable\":",unreadable);
+  ar_number_field(inout out,",\"replacedChars\":",replaced);
+  gj(inout out,"}");
+}
+
+fn ar_now() -> i64 ! fs {
+  return project_now_ns()/1000000;
+}
+
+fn ar_start_args(id: str, resume: bool, paths: Vec<String>, size: i64, sha: str) -> String ! fs, alloc {
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"{\"id\":");
+  ar_quote(inout out,id);
+  if resume { gj(inout out,",\"resume\":true,\"paths\":["); }
+  else { gj(inout out,",\"resume\":false,\"paths\":["); }
+  for i in 0..len(paths) {
+    if i > 0 { gj(inout out,","); }
+    ar_quote(inout out,vec_get::<String>(paths,i));
+  }
+  gj(inout out,"],\"name\":");
+  if len(paths) > 0 {
+    let name: String = basename(is_windows(),vec_get::<String>(paths,0));
+    ar_quote(inout out,name);
+  } else {
+    gj(inout out,"\"\"");
+  }
+  ar_number_field(inout out,",\"size\":",size);
+  gj(inout out,",\"sha\":");
+  if len(sha) > 0 { ar_quote(inout out,sha); }
+  else { gj(inout out,"null"); }
+  let now1: i64 = ar_now();
+  ar_number_field(inout out,",\"now\":",now1);
+  gj(inout out,",\"counts\":");
+  ar_counts(inout out,0,0,0,0);
+  gj(inout out,"}");
+  return lossy(out);
+}
+
+// Check the disk, hash a single input, create the folder and write the source row. free is -1 when unknown.
+fn ar_start(inout s: ArchiveImport, flag: Stop, free: i64) -> i64 ! fs, alloc {
+  if free >= 0 && !sb_archive_space(free,s.bytes_total) { return AR_DISK; }
+  let mut sha: String = string_new();
+  if len(s.paths) == 1 {
+    let mut fault: i64 = 0;
+    let path: String = string_from(vec_get::<String>(s.paths,0));
+    sha = ar_sha(path,flag,inout fault);
+    if fault != 0 { return fault; }
+  }
+  if cancelled(flag) { return AR_CANCELLED; }
+  let mut err: i64 = 0;
+  mkdir_mode(s.files,true,448,inout err);
+  if err != 0 {
+    let os: i64 = last_os_error();
+    // ENOSPC, or ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL on Windows.
+    if is_windows() {
+      if os == 112 || os == 39 { return AR_DISK; }
+    } else if os == 28 { return AR_DISK; }
+    return AR_READ;
+  }
+  if cancelled(flag) { return AR_CANCELLED; }
+  let args: String = ar_start_args(s.id,s.resume,s.paths,s.file_size,sha);
+  let answer: StoreResult = sb_start_async(flag,s.db,args);
+  if answer.code != 0 { return ar_store_fault(answer.code,answer.value,answer.message); }
+  return 0;
+}
+
+// The bytes of unit i. Its ZIP is opened on the first entry, with the same checks as when it was planned.
+// readable is false for a size over the limit or a file that cannot be read.
+fn ar_unit_bytes(inout s: ArchiveImport, i: i64, flag: Stop, inout readable: bool, inout fault: i64) -> [u8] ! fs, alloc {
+  readable = false;
+  if i < 0 || i >= len(s.units) { fault = AR_READ; return alloc(0,0); }
+  let zip: i64 = vec_get::<ArUnit>(s.units,i).zip;
+  let size: i64 = vec_get::<ArUnit>(s.units,i).size;
+  let mut err: i64 = 0;
+  if zip >= 0 && zip != s.opened {
+    if zip >= len(s.zips) { fault = AR_READ; return alloc(0,0); }
+    let path: String = string_from(vec_get::<String>(s.zips,zip));
+    let Some(f) = open_read(path,inout err) else { fault = AR_READ; return alloc(0,0); };
+    let Some(info) = stat(f,inout err) else { fault = AR_READ; return alloc(0,0); };
+    let checked_entries: Vec<ArEntry> = ar_zip_entries(inout f,info.size,inout fault);
+    if fault != 0 { return alloc(0,0); }
+    let previous: Option<ReadFile> = replace(inout s.zip,Some::<ReadFile>(move f));
+    s.opened = zip;
+    s.zip_size = info.size;
+    s.zip_total = 0;
+  }
+  if size < 0 || size > AR_TEXT_LIMIT { return alloc(0,0); }
+  if zip >= 0 {
+    let method: i64 = vec_get::<ArUnit>(s.units,i).method;
+    let csize: i64 = vec_get::<ArUnit>(s.units,i).csize;
+    let crc: i64 = vec_get::<ArUnit>(s.units,i).crc;
+    let header: i64 = vec_get::<ArUnit>(s.units,i).offset;
+    let zip_size: i64 = s.zip_size;
+    let mut total: i64 = s.zip_total;
+    let Some(f) = inout s.zip else { fault = AR_READ; return alloc(0,0); };
+    let data: [u8] = ar_entry_bytes(inout f,zip_size,header,csize,size,method,crc,inout total,inout fault);
+    s.zip_total = total;
+    readable = true;
+    return move data;
+  }
+  let path: String = string_from(vec_get::<ArUnit>(s.units,i).external);
+  let Some(f) = open_read(path,inout err) else { return alloc(0,0); };
+  let mut out: [u8] = alloc(0,0);
+  let mut chunk: [u8] = alloc(262144,0);
+  for step in 0..1099511627776
+    invariant len(out) <= 33554432 && len(chunk) == 262144
+  {
+    if cancelled(flag) { break; }
+    let got: i64 = pread_into(inout f,len(out),inout chunk,262144,inout err);
+    if err != 0 { break; }
+    if got == 0 { readable = true; break; }
+    if got > AR_TEXT_LIMIT-len(out) { break; }
+    arr_append(inout out,chunk,0,got);
+  }
+  return move out;
+}
+
+fn ar_close(inout s: ArchiveImport) -> () ! fs {
+  let previous: Option<ReadFile> = replace(inout s.zip,None::<ReadFile>);
+  s.opened = -1;
+}
+
+// Write the batch in one transaction. batch is a JSON array without its closing bracket.
+fn ar_flush(inout s: ArchiveImport, flag: Stop, inout batch: [u8]) -> i64 ! fs, alloc {
+  if cancelled(flag) { return AR_CANCELLED; }
+  gj(inout batch,"]");
+  let args: String = lossy(batch);
+  let answer: StoreResult = sb_import_async(flag,s.db,args);
+  if answer.code != 0 { return ar_store_fault(answer.code,answer.value,answer.message); }
+  s.older = ar_add(s.older,answer.value);
+  return 0;
+}
+
+fn ar_finish(inout s: ArchiveImport, flag: Stop) -> ArStep ! fs, alloc {
+  if cancelled(flag) { return ar_error(AR_CANCELLED); }
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"{\"id\":");
+  ar_quote(inout out,s.id);
+  gj(inout out,",\"counts\":");
+  ar_counts(inout out,s.older,s.skipped,s.unreadable,s.replaced);
+  let now2: i64 = ar_now();
+  ar_number_field(inout out,",\"now\":",now2);
+  gj(inout out,"}");
+  let args: String = lossy(out);
+  let answer: StoreResult = sb_finish_async(flag,s.db,args);
+  if answer.code != 0 { return ar_error(ar_store_fault(answer.code,answer.value,answer.message)); }
+  let mut done: ArStep = ar_result(AR_STEP_DONE,0,0,0);
+  done.counts = string_from(answer.message);
+  return move done;
+}
+
+// Read until a batch is due or the inputs end. Progress follows each written batch.
+fn ar_read(inout s: ArchiveImport, flag: Stop) -> ArStep ! fs, alloc {
+  let first: i64 = s.next;
+  if first < 0 { return ar_error(AR_READ); }
+  let mut batch: [u8] = alloc(0,0);
+  gj(inout batch,"[");
+  let mut count: i64 = 0;
+  let mut bytes: i64 = 0;
+  let mut started: i64 = 0;
+  for i in first..len(s.units) {
+    if cancelled(flag) { return ar_error(AR_CANCELLED); }
+    if i < 0 || i >= len(s.units) { break; }
+    let size: i64 = vec_get::<ArUnit>(s.units,i).size;
+    let mut readable: bool = false;
+    let mut fault: i64 = 0;
+    let data: [u8] = ar_unit_bytes(inout s,i,flag,inout readable,inout fault);
+    if fault != 0 { return ar_error(fault); }
+    if cancelled(flag) { return ar_error(AR_CANCELLED); }
+    if i < 0 || i >= len(s.units) { break; }
+    if !readable {
+      s.unreadable = ar_add(s.unreadable,1);
+      s.bytes_read = ar_add(s.bytes_read,size);
+      continue;
+    }
+    if count == 0 { started = monotonic_ns(); }
+    if count > 0 { gj(inout batch,","); }
+    let name: String = string_from(vec_get::<ArUnit>(s.units,i).name);
+    let external: String = string_from(vec_get::<ArUnit>(s.units,i).external);
+    let mtime: f64 = vec_get::<ArUnit>(s.units,i).mtime;
+    let mut replaced: i64 = 0;
+    let length: i64 = ar_draft(inout batch,data,name,external,ar_when(mtime),s.id,inout replaced,inout fault);
+    if fault != 0 { return ar_error(fault); }
+    s.replaced = ar_add(s.replaced,replaced);
+    s.conversations = ar_add(s.conversations,1);
+    count = ar_add(count,1);
+    bytes = ar_add(bytes,length);
+    let now: i64 = monotonic_ns();
+    let elapsed: i64 = if started >= 0 && now >= started { (now-started)/1000000 } else { 0 };
+    if sb_flush_due(count,bytes,elapsed) {
+      let failed: i64 = ar_flush(inout s,flag,inout batch);
+      if failed != 0 { return ar_error(failed); }
+      // The progress of a batch does not count the bytes of its last entry yet.
+      let out: ArStep = ar_result(AR_STEP_PROGRESS,s.bytes_read,s.bytes_total,s.conversations);
+      s.bytes_read = ar_add(s.bytes_read,size);
+      s.next = ar_add(i,1);
+      return move out;
+    }
+    s.bytes_read = ar_add(s.bytes_read,size);
+  }
+  s.next = len(s.units);
+  ar_close(inout s);
+  if count > 0 {
+    let failed: i64 = ar_flush(inout s,flag,inout batch);
+    if failed != 0 { return ar_error(failed); }
+    return ar_result(AR_STEP_PROGRESS,s.bytes_read,s.bytes_total,s.conversations);
+  }
+  return ar_finish(inout s,flag);
+}
+
+// Record why a started import failed. The original error stays the answer.
+fn ar_record(db: str, id: str, error: str) -> () ! fs, alloc {
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"{\"id\":");
+  ar_quote(inout out,id);
+  gj(inout out,",\"error\":");
+  ar_quote(inout out,error);
+  gj(inout out,"}");
+  let args: String = lossy(out);
+  let ignored: StoreResult = sb_failed_async(db,args);
+}
+
+pub fn ar_import_step(inout s: ArchiveImport, flag: Stop, free: i64) -> ArStep ! fs, alloc {
+  if s.stage == 0 {
+    let fault: i64 = ar_plan(inout s,flag);
+    if fault != 0 { s.stage = 3; return ar_error(fault); }
+    s.stage = 1;
+    return ar_result(AR_STEP_SPACE,0,s.bytes_total,0);
+  }
+  if s.stage == 1 {
+    let fault: i64 = ar_start(inout s,flag,free);
+    if fault != 0 { s.stage = 3; return ar_error(fault); }
+    s.stage = 2;
+    return ar_result(AR_STEP_PROGRESS,0,s.bytes_total,0);
+  }
+  if s.stage != 2 { return ar_error(AR_READ); }
+  let out: ArStep = ar_read(inout s,flag);
+  if out.kind == AR_STEP_ERROR || out.kind == AR_STEP_DONE {
+    s.stage = 3;
+    ar_close(inout s);
+  }
+  if out.kind == AR_STEP_ERROR && !cancelled(flag) { ar_record(s.db,s.id,out.error); }
+  return move out;
+}
+
+pub fn ar_delete_new(data_dir: str, id: str) -> ArchiveDelete ! fs, alloc {
+  let win: bool = is_windows();
+  let dir: String = join(win,data_dir,"archive");
+  let db: String = join(win,dir,"archive.sqlite");
+  let files: String = join(win,dir,"files");
+  return ArchiveDelete { stage: 0, id: string_from(id), db: move db, files: move files, total: 0, deleted: 0 };
+}
+
+// The decimal count a store query returned.
+fn ar_number(text: str) -> i64 ensures 0 <= result {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = 0;
+  for i in 0..len(b)
+    invariant 0 <= n && n <= 9007199254740991
+  {
+    if b[i] < 48 || b[i] > 57 || n > 900719925474098 { break; }
+    n = n*10+(b[i]-48);
+  }
+  return n;
+}
+
+fn ar_lower_hex(b: [u8]) -> bool {
+  for i in 0..len(b) {
+    if !((b[i] >= 48 && b[i] <= 57) || (b[i] >= 97 && b[i] <= 102)) { return false; }
+  }
+  return true;
+}
+
+// Unlink the files in files/<2 hex>/<64 hex> that no conversation refers to.
+fn ar_sweep(db: str, files: str, flag: Stop) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let dirs: Vec<DirItem> = readdir_cancel(files,flag,inout err);
+  if err != 0 {
+    if cancelled(flag) { return AR_CANCELLED; }
+    return 0;
+  }
+  for i in 0..len(dirs) {
+    if cancelled(flag) { return AR_CANCELLED; }
+    let dir: String = string_from(vec_get::<DirItem>(dirs,i).name);
+    let dir_view: ref str = dir;
+    let d: ref [u8] = str_bytes(dir_view);
+    if len(d) != 2 || !ar_lower_hex(d) { continue; }
+    let folder: String = join(win,files,dir);
+    let mut failed: i64 = 0;
+    let names: Vec<DirItem> = readdir_cancel(folder,flag,inout failed);
+    if failed != 0 { continue; }
+    let mut list: [u8] = alloc(0,0);
+    gj(inout list,"[");
+    let mut kept: i64 = 0;
+    for j in 0..len(names) {
+      let name: ref str = vec_get::<DirItem>(names,j).name;
+      let n: ref [u8] = str_bytes(name);
+      if len(n) == 64 && len(d) == 2 && ar_lower_hex(n) && eq_range(n,0,d,0,2) {
+        if kept > 0 { gj(inout list,","); }
+        gj_quote(inout list,n);
+        kept = ar_add(kept,1);
+      }
+    }
+    if kept == 0 { continue; }
+    gj(inout list,"]");
+    let args: String = lossy(list);
+    let answer: StoreResult = sb_unused_async(flag,db,args);
+    if answer.code != 0 { return ar_store_fault(answer.code,answer.value,answer.message); }
+    // The answer is a JSON array of the same hex names, so no name holds an escape.
+    let answer_message_view: ref str = answer.message;
+    let text: ref [u8] = str_bytes(answer_message_view);
+    let mut at: i64 = 0;
+    while at < len(text)
+      invariant 0 <= at && at <= len(text)
+      decreases len(text)-at
+    {
+      let q0: i64 = find_byte(text,34,at,len(text));
+      if q0 < at || q0 >= len(text)-1 { break; }
+      let q1: i64 = find_byte(text,34,q0+1,len(text));
+      if q1 <= q0 || q1 >= len(text) { break; }
+      if cancelled(flag) { return AR_CANCELLED; }
+      let file: String = lossy(subview(text,q0+1,q1));
+      let target: String = join(win,folder,file);
+      let mut ignored: i64 = 0;
+      w_unlink(target,inout ignored);
+      at = q1+1;
+    }
+  }
+  return 0;
+}
+
+pub fn ar_delete_step(inout s: ArchiveDelete, flag: Stop) -> ArStep ! fs, alloc {
+  if s.stage == 0 {
+    let mut err: i64 = 0;
+    if !store_access(s.db,0,inout err) { s.stage = 2; return ar_result(AR_STEP_DONE,0,0,0); }
+    let answer: StoreResult = sb_delete_count_async(flag,s.db,s.id);
+    if answer.code != 0 { s.stage = 2; return ar_error(ar_store_fault(answer.code,answer.value,answer.message)); }
+    s.total = ar_number(answer.message);
+    s.stage = 1;
+    if cancelled(flag) { return ar_error(AR_CANCELLED); }
+    return ar_result(AR_STEP_PROGRESS,0,s.total,0);
+  }
+  if s.stage != 1 { return ar_error(AR_READ); }
+  if cancelled(flag) { return ar_error(AR_CANCELLED); }
+  let answer: StoreResult = sb_delete_async(flag,s.db,s.id);
+  if answer.code != 0 { s.stage = 2; return ar_error(ar_store_fault(answer.code,answer.value,answer.message)); }
+  let n: i64 = ar_number(answer.message);
+  if n == 0 {
+    s.stage = 2;
+    let fault: i64 = ar_sweep(s.db,s.files,flag);
+    if fault != 0 { return ar_error(fault); }
+    return ar_result(AR_STEP_DONE,0,0,0);
+  }
+  s.deleted = ar_add(s.deleted,n);
+  return ar_result(AR_STEP_PROGRESS,s.deleted,s.total,s.deleted);
+}

@@ -6,6 +6,12 @@ import { storeNative, sqliteError, type SessionDb, type StoreResult } from './st
 
 interface Stop { cancel(): void }
 
+/** One step of an archive job (archive_job.pruv). */
+export interface ArchiveStep { kind: number; error: string; read: number; total: number; count: number; counts: string }
+/** Opaque native job states. */
+interface ArchiveImport { readonly __archiveImport: unique symbol }
+interface ArchiveDelete { readonly __archiveDelete: unique symbol }
+
 interface Native {
   PruvCancel: new () => Stop;
   sbVerifyFilesAsync(flag: Stop, args: string): Promise<StoreResult>;
@@ -37,6 +43,10 @@ interface Native {
   sbDeleteCountAsync(flag: Stop, path: string, args: string): Promise<StoreResult>;
   sbDeleteAsync(flag: Stop, path: string, args: string): Promise<StoreResult>;
   sbUnusedAsync(flag: Stop, path: string, args: string): Promise<StoreResult>;
+  arImportNew(dataDir: string, id: string, paths: string[], resume: boolean): ArchiveImport;
+  arImportStep(state: ArchiveImport, flag: Stop, free: number): Promise<ArchiveStep>;
+  arDeleteNew(dataDir: string, id: string): ArchiveDelete;
+  arDeleteStep(state: ArchiveDelete, flag: Stop): Promise<ArchiveStep>;
 }
 
 export const backupNative = () => storeNative<Native>();

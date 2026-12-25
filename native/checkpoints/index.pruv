@@ -964,7 +964,7 @@ trusted rust type CancelScope = "::pruv_fs::CancelScope";
 trusted rust fn enter_cancel(flag: Stop) -> CancelScope ! fs ensures true = "::pruv_fs::enter_cancel";
 trusted rust fn leave_cancel(take scope: CancelScope) -> () ! fs ensures true = "::pruv_fs::leave_cancel";
 trusted rust fn cancelled(flag: Stop) -> bool ! fs ensures true = "::pruv_fs::cancelled";
-trusted rust type ReadFile = "::std::fs::File" drop ! fs;
+pub trusted rust type ReadFile = "::std::fs::File" drop ! fs;
 trusted rust struct Info {
   kind: i64, size: i64, mtime_ms: f64, mode: i64, mtime_ns: i64, ctime_ns: i64,
   atime_ns: i64, nlink: i64, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64

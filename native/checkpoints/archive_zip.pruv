@@ -1,0 +1,358 @@
+// ZIP reading for the archive import (archive_job.pruv): the central directory including ZIP64 and single entries.
+// Entry names are display text and external ids only, never file paths.
+
+trusted rust fn inflate_raw(data: [u8], cap: i64) -> Option<[u8]> ! alloc
+  ensures is_some(result) ==> len(some_val(result)) <= cap
+  = "::pruv_host::inflate_raw";
+trusted rust fn crc32_update(crc: i64, bytes: [u8]) -> i64
+  ensures 0 <= result && result <= 4294967295 = "::pruv_host::crc32_update";
+
+// Largest integer a JS number holds exactly.
+const AR_SAFE: i64 = 9007199254740991;
+const AR_ENTRY_LIMIT: i64 = 100000;
+const AR_TOTAL_LIMIT: i64 = 68719476736;
+const AR_RATIO_FLOOR: i64 = 1048576;
+const AR_RATIO_LIMIT: i64 = 1000;
+const AR_CENTRAL_LIMIT: i64 = 268435456;
+// Files and entries over this size count as unreadable.
+const AR_TEXT_LIMIT: i64 = 33554432;
+// Compressed bytes read for one entry. A valid stream of AR_TEXT_LIMIT bytes is far smaller.
+const AR_PACKED_LIMIT: i64 = 67108864;
+
+// Job error codes. ar_code names them.
+const AR_UNKNOWN: i64 = 1;
+const AR_LATER: i64 = 2;
+const AR_ORIGIN: i64 = 3;
+const AR_DISK: i64 = 4;
+const AR_ZIP: i64 = 5;
+const AR_LIMIT: i64 = 6;
+const AR_ENCRYPTED: i64 = 7;
+const AR_TOO_MANY: i64 = 8;
+const AR_NOT_FILE: i64 = 9;
+const AR_READ: i64 = 10;
+const AR_NEWER: i64 = 11;
+// The job was stopped. The caller ignores the answer and no failure is recorded.
+const AR_CANCELLED: i64 = 12;
+
+// One central directory entry. lossless: name is the exact name, otherwise key holds its bytes in hex.
+pub struct ArEntry { name: String, key: String, method: i64, csize: i64, size: i64, crc: i64, offset: i64, mtime: i64, dir: bool, lossless: bool }
+struct ArSizes { size: i64, csize: i64, offset: i64, disk: i64 }
+
+fn ar_add(a: i64, b: i64) -> i64 ensures 0 <= result && result <= 9007199254740991 {
+  if a < 0 || b < 0 { return 0; }
+  if a > AR_SAFE || b > AR_SAFE { return AR_SAFE; }
+  return minimum(a+b,AR_SAFE);
+}
+
+fn ar_at(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b)-len(w) { return false; }
+  return eq_range(b,at,w,0,len(w));
+}
+
+// Read exactly count bytes at position. A short file is an invalid ZIP, a failed read is not.
+fn ar_read_at(inout f: ReadFile, position: i64, count: i64, inout fault: i64) -> [u8] ! fs, alloc
+  requires 0 <= position && position <= 9007199254740991 && 0 <= count && count <= 268435456
+{
+  let mut out: [u8] = alloc(count,0);
+  let mut done: i64 = 0;
+  while done < count
+    invariant 0 <= done && done <= count && len(out) == count
+    decreases count-done
+  {
+    let want: i64 = minimum(count-done,262144);
+    let mut chunk: [u8] = alloc(want,0);
+    let mut err: i64 = 0;
+    let got: i64 = pread_into(inout f,position+done,inout chunk,want,inout err);
+    if err != 0 { fault = AR_READ; break; }
+    if got <= 0 { fault = AR_ZIP; break; }
+    if got > count-done || got > len(chunk) { fault = AR_READ; break; }
+    copy_range(inout out,done,chunk,0,got);
+    done = done+got;
+  }
+  return move out;
+}
+
+// A little-endian u64, or -1 when a JS number cannot hold it.
+fn ar_u64(b: [u8], at: i64) -> i64
+  requires 0 <= at && at <= len(b)-8
+  ensures -1 <= result && result <= 9007199254740991
+{
+  let v: i64 = load_le(b,at,8);
+  if v < 0 || v > AR_SAFE { return -1; }
+  return v;
+}
+
+// ZIP64 extra field 0x0001 replaces the 32-bit sentinel values of a central directory entry.
+fn ar_zip64(extra: [u8], want_size: bool, want_csize: bool, want_offset: bool, want_disk: bool, inout out: ArSizes, inout fault: i64) -> () {
+  let mut p: i64 = 0;
+  while p <= len(extra)-4
+    invariant 0 <= p && p <= len(extra)
+    decreases len(extra)-p
+  {
+    let id: i64 = load_le(extra,p,2);
+    let n: i64 = load_le(extra,p+2,2);
+    let end: i64 = p+4+n;
+    if end > len(extra) { fault = AR_ZIP; return; }
+    if id == 1 {
+      let mut q: i64 = p+4;
+      if want_size {
+        if q > end-8 { fault = AR_ZIP; return; }
+        let v: i64 = ar_u64(extra,q);
+        if v < 0 { fault = AR_ZIP; return; }
+        out.size = v;
+        q = q+8;
+      }
+      if want_csize {
+        if q > end-8 { fault = AR_ZIP; return; }
+        let v: i64 = ar_u64(extra,q);
+        if v < 0 { fault = AR_ZIP; return; }
+        out.csize = v;
+        q = q+8;
+      }
+      if want_offset {
+        if q > end-8 { fault = AR_ZIP; return; }
+        let v: i64 = ar_u64(extra,q);
+        if v < 0 { fault = AR_ZIP; return; }
+        out.offset = v;
+        q = q+8;
+      }
+      if want_disk {
+        if q > end-4 { fault = AR_ZIP; return; }
+        out.disk = load_le(extra,q,4);
+      }
+      return;
+    }
+    p = end;
+  }
+  if want_size || want_csize || want_offset || want_disk { fault = AR_ZIP; }
+}
+
+// new Date(y, m, d, h, mi, s).getTime() for a DOS date and time: local time, fields past their range carry over.
+// A repeated time is its first instant. A time skipped by a clock change uses the offset before the change.
+fn ar_dos_time(zone: LocalZone, date: i64, time: i64) -> i64
+  requires 0 <= date && date <= 65535 && 0 <= time && time <= 65535
+{
+  if date == 0 { return 0; }
+  let month_field: i64 = (date/32)%16;
+  let month0: i64 = if month_field > 0 { month_field-1 } else { 0 };
+  let year: i64 = (date/512)%128+1980+month0/12;
+  let day: i64 = if date%32 > 0 { date%32 } else { 1 };
+  let Some(first) = day_number(year,month0%12+1,1) else { return 0; };
+  let seconds: i64 = ((first+day-1)*1440+((time/2048)%32)*60+(time/32)%64)*60+(time%32)*2;
+  let wall: i64 = seconds/60;
+  if wall < -10000000000 || wall > 10000000000 { return 0; }
+  let before: i64 = offset_at(zone,wall-1440);
+  let after: i64 = offset_at(zone,wall+1440);
+  let mut utc: i64 = wall+before;
+  if before != after {
+    let other: i64 = wall+after;
+    let first_fits: bool = offset_at(zone,utc) == before;
+    let second_fits: bool = offset_at(zone,other) == after;
+    if second_fits && (!first_fits || other < utc) { utc = other; }
+  }
+  return utc*60000+(seconds%60)*1000;
+}
+
+fn ar_hex_digit(n: i64) -> i64
+  requires 0 <= n && n <= 15
+  ensures 48 <= result && result <= 102
+{
+  return if n < 10 { 48+n } else { 87+n };
+}
+
+// The external key of a name that cannot be decoded without loss: 'hex:' and the name bytes.
+fn ar_hex_key(name: [u8]) -> String ! alloc {
+  let mut out: [u8] = alloc(0,0);
+  gj(inout out,"hex:");
+  for i in 0..len(name) {
+    gj_byte(inout out,ar_hex_digit(name[i]/16));
+    gj_byte(inout out,ar_hex_digit(name[i]%16));
+  }
+  return lossy(out);
+}
+
+// The central directory of an open ZIP with its checks. Entries are meaningless when fault is set.
+fn ar_central(inout f: ReadFile, size: i64, zone: LocalZone, inout fault: i64) -> Vec<ArEntry> ! fs, alloc {
+  let mut entries: Vec<ArEntry> = vec_new::<ArEntry>();
+  if size < 22 || size > AR_SAFE { fault = AR_ZIP; return move entries; }
+  let tail_len: i64 = minimum(size,65557);
+  let tail_start: i64 = size-tail_len;
+  let tail: [u8] = ar_read_at(inout f,tail_start,tail_len,inout fault);
+  if fault != 0 { return move entries; }
+  if len(tail) != tail_len { fault = AR_ZIP; return move entries; }
+  let mut eocd: i64 = -1;
+  for k in 0..len(tail)-21
+    invariant eocd == -1
+  {
+    let i: i64 = len(tail)-22-k;
+    if load_le(tail,i,4) == 101010256 && i+22+load_le(tail,i+20,2) <= len(tail) { eocd = i; break; }
+  }
+  if eocd < 0 || eocd > len(tail)-22 { fault = AR_ZIP; return move entries; }
+  let mut disk: i64 = load_le(tail,eocd+4,2);
+  let mut cd_disk: i64 = load_le(tail,eocd+6,2);
+  let mut on_disk: i64 = load_le(tail,eocd+8,2);
+  let mut total: i64 = load_le(tail,eocd+10,2);
+  let mut cd_size: i64 = load_le(tail,eocd+12,4);
+  let mut cd_offset: i64 = load_le(tail,eocd+16,4);
+  let eocd_pos: i64 = tail_start+eocd;
+  if total == 65535 || cd_size == 4294967295 || cd_offset == 4294967295 || disk == 65535 || cd_disk == 65535 {
+    // The ZIP64 locator just before the end record points to the ZIP64 end record.
+    if eocd_pos < 20 { fault = AR_ZIP; return move entries; }
+    let locator: [u8] = ar_read_at(inout f,eocd_pos-20,20,inout fault);
+    if fault != 0 { return move entries; }
+    if len(locator) != 20 { fault = AR_ZIP; return move entries; }
+    if load_le(locator,0,4) != 117853008 { fault = AR_ZIP; return move entries; }
+    if load_le(locator,4,4) != 0 || load_le(locator,16,4) > 1 { fault = AR_ZIP; return move entries; }
+    let pos: i64 = ar_u64(locator,8);
+    if pos < 0 || pos > eocd_pos-56 { fault = AR_ZIP; return move entries; }
+    let record: [u8] = ar_read_at(inout f,pos,56,inout fault);
+    if fault != 0 { return move entries; }
+    if len(record) != 56 { fault = AR_ZIP; return move entries; }
+    if load_le(record,0,4) != 101075792 { fault = AR_ZIP; return move entries; }
+    disk = load_le(record,16,4);
+    cd_disk = load_le(record,20,4);
+    on_disk = ar_u64(record,24);
+    total = ar_u64(record,32);
+    cd_size = ar_u64(record,40);
+    cd_offset = ar_u64(record,48);
+  }
+  if on_disk < 0 || total < 0 || cd_size < 0 || cd_offset < 0 { fault = AR_ZIP; return move entries; }
+  if cd_size > AR_SAFE || cd_offset > AR_SAFE { fault = AR_ZIP; return move entries; }
+  if disk != 0 || cd_disk != 0 || on_disk != total { fault = AR_ZIP; return move entries; }
+  if total > AR_ENTRY_LIMIT { fault = AR_LIMIT; return move entries; }
+  if cd_size > AR_CENTRAL_LIMIT { fault = AR_LIMIT; return move entries; }
+  if cd_offset+cd_size > eocd_pos { fault = AR_ZIP; return move entries; }
+  let cd: [u8] = ar_read_at(inout f,cd_offset,cd_size,inout fault);
+  if fault != 0 { return move entries; }
+  if len(cd) != cd_size { fault = AR_ZIP; return move entries; }
+
+  let mut previous: i64 = -1;
+  let mut dos: i64 = 0;
+  let mut p: i64 = 0;
+  for n in 0..total
+    invariant 0 <= p && p <= len(cd) && len(entries) <= n
+  {
+    if p > len(cd)-46 { fault = AR_ZIP; break; }
+    if load_le(cd,p,4) != 33639248 { fault = AR_ZIP; break; }
+    let flags: i64 = load_le(cd,p+8,2);
+    let method: i64 = load_le(cd,p+10,2);
+    let dos_stamp: i64 = load_le(cd,p+12,4);
+    let crc: i64 = load_le(cd,p+16,4);
+    let mut csize: i64 = load_le(cd,p+20,4);
+    let mut plain: i64 = load_le(cd,p+24,4);
+    let name_len: i64 = load_le(cd,p+28,2);
+    let extra_len: i64 = load_le(cd,p+30,2);
+    let comment_len: i64 = load_le(cd,p+32,2);
+    let mut disk_start: i64 = load_le(cd,p+34,2);
+    let mut header: i64 = load_le(cd,p+42,4);
+    let next: i64 = p+46+name_len+extra_len+comment_len;
+    if next > len(cd) { fault = AR_ZIP; break; }
+    let name_bytes: ref [u8] = subview(cd,p+46,p+46+name_len);
+    let name: String = lossy(name_bytes);
+    // Names that are not ASCII keep their bytes unless flag bit 11 marks them as valid UTF-8.
+    let mut ascii: bool = true;
+    for i in 0..len(name_bytes) { if name_bytes[i] >= 128 { ascii = false; } }
+    let mut lossless: bool = true;
+    if !ascii {
+      if (flags/2048)%2 == 0 { lossless = false; }
+      else if !utf8_valid(name_bytes) { lossless = false; }
+    }
+    let mut key: String = string_from(name);
+    if !lossless { key = ar_hex_key(name_bytes); }
+    let want_size: bool = plain == 4294967295;
+    let want_csize: bool = csize == 4294967295;
+    let want_offset: bool = header == 4294967295;
+    let want_disk: bool = disk_start == 65535;
+    if want_size || want_csize || want_offset || want_disk {
+      let mut wide: ArSizes = ArSizes { size: plain, csize: csize, offset: header, disk: disk_start };
+      ar_zip64(subview(cd,p+46+name_len,p+46+name_len+extra_len),want_size,want_csize,want_offset,want_disk,inout wide,inout fault);
+      if fault != 0 { break; }
+      plain = wide.size;
+      csize = wide.csize;
+      header = wide.offset;
+      disk_start = wide.disk;
+    }
+    if plain < 0 || plain > AR_SAFE || csize < 0 || csize > AR_SAFE || header < 0 || header > AR_SAFE { fault = AR_ZIP; break; }
+    let dir: bool = name_len > 0 && name_bytes[name_len-1] == 47;
+    p = next;
+    if (flags & 65) != 0 { fault = AR_ENCRYPTED; break; }
+    if disk_start != 0 { fault = AR_ZIP; break; }
+    if method != 0 && method != 8 {
+      // Directory markers have no data, so their compression method does not matter.
+      if dir { continue; }
+      fault = AR_ZIP;
+      break;
+    }
+    if method == 0 && csize != plain { fault = AR_ZIP; break; }
+    if header > cd_offset-30 { fault = AR_ZIP; break; }
+    if dos_stamp != previous {
+      dos = ar_dos_time(zone,dos_stamp/65536,dos_stamp%65536);
+      previous = dos_stamp;
+    }
+    entries = vec_push::<ArEntry>(move entries,ArEntry { name: move name, key: move key, method: method, csize: csize, size: plain, crc: crc, offset: header, mtime: dos, dir: dir, lossless: lossless });
+  }
+  return move entries;
+}
+
+// openZip: the central directory, then the total size and ratio limits over every entry.
+fn ar_zip_entries(inout f: ReadFile, size: i64, inout fault: i64) -> Vec<ArEntry> ! fs, alloc {
+  let zone: LocalZone = local_zone();
+  let entries: Vec<ArEntry> = ar_central(inout f,size,zone,inout fault);
+  release_zone(move zone);
+  if fault != 0 { return move entries; }
+  let mut declared: i64 = 0;
+  for i in 0..len(entries)
+    invariant 0 <= declared && declared <= 68719476736
+  {
+    let plain: i64 = vec_get::<ArEntry>(entries,i).size;
+    let packed: i64 = vec_get::<ArEntry>(entries,i).csize;
+    if plain < 0 || plain > AR_TOTAL_LIMIT-declared { fault = AR_LIMIT; break; }
+    declared = declared+plain;
+    if plain > AR_RATIO_FLOOR && packed >= 0 && packed <= 10000000000000 {
+      if plain > AR_RATIO_LIMIT*maximum(1,packed) { fault = AR_LIMIT; break; }
+    }
+  }
+  return move entries;
+}
+
+// The checks on the decompressed bytes of an entry, in the order of limit, size, ratio and CRC.
+fn ar_guard(raw: [u8], packed: i64, plain: i64, crc: i64, inout total: i64, inout fault: i64) -> () {
+  let produced: i64 = len(raw);
+  total = ar_add(total,produced);
+  if produced > AR_TEXT_LIMIT { fault = AR_LIMIT; return; }
+  if total > AR_TOTAL_LIMIT { fault = AR_LIMIT; return; }
+  if produced > plain { fault = AR_ZIP; return; }
+  if produced > AR_RATIO_FLOOR && packed >= 0 && packed <= 10000000000000 {
+    if produced > AR_RATIO_LIMIT*maximum(1,packed) { fault = AR_LIMIT; return; }
+  }
+  if produced != plain { fault = AR_ZIP; return; }
+  if crc32_update(0,raw) != crc { fault = AR_ZIP; }
+}
+
+// The decompressed bytes of one entry. file_size is the size of the ZIP when it was opened.
+fn ar_entry_bytes(inout f: ReadFile, file_size: i64, header: i64, packed: i64, plain: i64, method: i64, crc: i64, inout total: i64, inout fault: i64) -> [u8] ! fs, alloc {
+  if header < 0 || header > AR_SAFE || packed < 0 || packed > AR_SAFE || file_size < 0 || file_size > AR_SAFE || plain < 0 || plain > AR_TEXT_LIMIT {
+    fault = AR_ZIP;
+    return alloc(0,0);
+  }
+  let head: [u8] = ar_read_at(inout f,header,30,inout fault);
+  if fault != 0 { return alloc(0,0); }
+  if len(head) != 30 { fault = AR_ZIP; return alloc(0,0); }
+  if load_le(head,0,4) != 67324752 { fault = AR_ZIP; return alloc(0,0); }
+  if (load_le(head,6,2) & 65) != 0 { fault = AR_ENCRYPTED; return alloc(0,0); }
+  let start: i64 = header+30+load_le(head,26,2)+load_le(head,28,2);
+  if start > file_size-packed { fault = AR_ZIP; return alloc(0,0); }
+  let data: [u8] = ar_read_at(inout f,start,minimum(packed,AR_PACKED_LIMIT),inout fault);
+  if fault != 0 { return alloc(0,0); }
+  if method == 8 {
+    // An entry that declares the largest size needs room past it, so that longer output reports the limit.
+    let mut cap: i64 = maximum(plain,1);
+    if plain == AR_TEXT_LIMIT { cap = AR_TEXT_LIMIT+65536; }
+    let Some(inflated) = inflate_raw(data,cap) else { fault = AR_ZIP; return alloc(0,0); };
+    ar_guard(inflated,packed,plain,crc,inout total,inout fault);
+    return move inflated;
+  }
+  ar_guard(data,packed,plain,crc,inout total,inout fault);
+  return move data;
+}

@@ -1,0 +1,292 @@
+// Names and Markdown text of the archive import. One file is one conversation with one message of role document.
+// The CJK bigram kernel (cjk and archive) is taken from native/bm25/index.pruv by native/build.rs.
+
+struct ArSpan { lo: i64, hi: i64 }
+// Segments of a ZIP entry name split at / and \. dotted: './' segments were dropped from joined.
+struct ArParts { hidden: bool, dotted: bool, joined: String }
+
+// Node path.extname, lowercased.
+fn ar_extension(path: str, win: bool) -> String ! alloc {
+  let b: ref [u8] = str_bytes(path);
+  let mut from: i64 = 0;
+  if win && len(b) >= 2 && b[1] == 58 && ((b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122)) { from = 2; }
+  let mut start_dot: i64 = -1;
+  let mut start_part: i64 = from;
+  let mut end: i64 = -1;
+  let mut matched: bool = true;
+  let mut state: i64 = 0;
+  for k in from..len(b) {
+    let i: i64 = len(b)-1-(k-from);
+    if i < 0 || i >= len(b) { break; }
+    let c: i64 = b[i];
+    if c == 47 || (win && c == 92) {
+      if !matched { start_part = i+1; break; }
+      continue;
+    }
+    if end == -1 { matched = false; end = i+1; }
+    if c == 46 {
+      if start_dot == -1 { start_dot = i; }
+      else if state != 1 { state = 1; }
+    } else if start_dot != -1 { state = -1; }
+  }
+  if start_dot < 0 || end < 0 || state == 0 { return string_new(); }
+  if state == 1 && end > 0 && start_dot == end-1 && start_part >= 0 && start_part <= len(b) && start_dot == start_part+1 { return string_new(); }
+  if end < start_dot || end > len(b) { return string_new(); }
+  let ext: String = lossy(subview(b,start_dot,end));
+  return ext.to_lowercase();
+}
+
+fn ar_markdown_ext(ext: str) -> bool {
+  return string_eq(ext,".md") || string_eq(ext,".markdown") || string_eq(ext,".txt");
+}
+
+// Where the last segment of a path split at / and \ starts.
+fn ar_last(b: [u8]) -> i64 ensures 0 <= result && result <= len(b) {
+  let mut at: i64 = 0;
+  for i in 0..len(b)
+    invariant 0 <= at && at <= len(b)
+  {
+    if b[i] == 47 || b[i] == 92 { at = i+1; }
+  }
+  return at;
+}
+
+fn ar_ascii_word(b: [u8], at: i64, word: str) -> bool {
+  let w: ref [u8] = str_bytes(word);
+  if at < 0 || at > len(b)-len(w) { return false; }
+  for k in 0..len(w) {
+    let mut c: i64 = b[at+k];
+    if c >= 65 && c <= 90 { c = c+32; }
+    if c != w[k] { return false; }
+  }
+  return true;
+}
+
+// /^conversations(-\d+)?\.json$/i: the conversation files of ChatGPT and Claude exports.
+fn ar_chatgpt(name: [u8]) -> bool {
+  let n: i64 = len(name);
+  if n < 18 { return false; }
+  if !ar_ascii_word(name,0,"conversations") || !ar_ascii_word(name,n-5,".json") { return false; }
+  let end: i64 = n-5;
+  if end == 13 { return true; }
+  if end < 15 || name[13] != 45 { return false; }
+  for i in 14..end { if name[i] < 48 || name[i] > 57 { return false; } }
+  return true;
+}
+
+fn ar_parts(name: str) -> ArParts ! alloc {
+  let b: ref [u8] = str_bytes(name);
+  let mut out: [u8] = alloc(0,0);
+  let mut hidden: bool = false;
+  let mut dotted: bool = false;
+  let mut first: bool = true;
+  let mut from: i64 = 0;
+  for i in 0..len(b)+1
+    invariant 0 <= from && from <= i
+  {
+    if i < len(b) && b[i] != 47 && b[i] != 92 { continue; }
+    let n: i64 = i-from;
+    if n == 1 && from < len(b) && b[from] == 46 { dotted = true; }
+    else {
+      if n > 0 && from < len(b) && b[from] == 46 { hidden = true; }
+      if n == 8 && ar_at(b,from,"__MACOSX") { hidden = true; }
+      if !first { gj_byte(inout out,47); }
+      first = false;
+      if from <= len(b)-n && len(out) <= MAX_LEN-n { arr_append(inout out,b,from,n); }
+    }
+    from = i+1;
+  }
+  return ArParts { hidden: hidden, dotted: dotted, joined: lossy(out) };
+}
+
+// Width of the JS whitespace or line terminator that starts at at and ends by end, or 0.
+fn ar_space(b: [u8], at: i64, end: i64) -> i64
+  requires 0 <= at && at < end && end <= len(b)
+  ensures 0 <= result && result <= end-at
+{
+  let c: i64 = b[at];
+  if c == 32 || (c >= 9 && c <= 13) { return 1; }
+  if c == 194 {
+    if end-at >= 2 { if b[at+1] == 160 { return 2; } }
+    return 0;
+  }
+  if end-at < 3 { return 0; }
+  let d: i64 = b[at+1];
+  let e: i64 = b[at+2];
+  if c == 225 && d == 154 && e == 128 { return 3; }
+  if c == 226 && d == 128 && ((e >= 128 && e <= 138) || e == 168 || e == 169 || e == 175) { return 3; }
+  if c == 226 && d == 129 && e == 159 { return 3; }
+  if c == 227 && d == 128 && e == 128 { return 3; }
+  if c == 239 && d == 187 && e == 191 { return 3; }
+  return 0;
+}
+
+// The bounds String.prototype.trim leaves of [from, to).
+fn ar_trim(b: [u8], from: i64, to: i64) -> ArSpan
+  requires 0 <= from && from <= to && to <= len(b)
+  ensures from <= result.lo && result.lo <= result.hi && result.hi <= to
+{
+  let mut lo: i64 = from;
+  while lo < to
+    invariant from <= lo && lo <= to
+    decreases to-lo
+  {
+    let w: i64 = ar_space(b,lo,to);
+    if w == 0 { break; }
+    lo = lo+w;
+  }
+  let mut hi: i64 = to;
+  while hi > lo
+    invariant lo <= hi && hi <= to
+    decreases hi-lo
+  {
+    let mut w: i64 = 0;
+    if ar_space(b,hi-1,hi) == 1 { w = 1; }
+    else if hi-lo >= 2 && ar_space(b,hi-2,hi) == 2 { w = 2; }
+    else if hi-lo >= 3 && ar_space(b,hi-3,hi) == 3 { w = 3; }
+    if w == 0 { break; }
+    hi = hi-w;
+  }
+  return ArSpan { lo: lo, hi: hi };
+}
+
+// slice(0, 300) in UTF-16 units without a trailing high surrogate: the whole characters that fit.
+fn ar_title_cut(b: [u8], from: i64, to: i64) -> String ! alloc
+  requires 0 <= from && from <= to && to <= len(b)
+{
+  let mut end: i64 = from;
+  let mut units: i64 = 0;
+  while end < to
+    invariant from <= end && end <= to && 0 <= units && units <= 300
+    decreases to-end
+  {
+    let c: i64 = b[end];
+    let mut width: i64 = 1;
+    let mut weight: i64 = 1;
+    if c >= 240 { width = 4; weight = 2; }
+    else if c >= 224 { width = 3; }
+    else if c >= 192 { width = 2; }
+    if units > 300-weight || width > to-end { break; }
+    units = units+weight;
+    end = end+width;
+  }
+  return lossy(subview(b,from,end));
+}
+
+// The first non-blank line when it is a level-one heading, else the file name without its extension.
+fn ar_title(text: str, name: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut at: i64 = 0;
+  while at < len(b)
+    invariant 0 <= at && at <= len(b)+1
+    decreases len(b)+1-at
+  {
+    let found: i64 = find_byte(b,10,at,len(b));
+    let mut end: i64 = if found >= at && found < len(b) { found } else { len(b) };
+    let next: i64 = end+1;
+    if end > at && b[end-1] == 13 { end = end-1; }
+    let whole: ArSpan = ar_trim(b,at,end);
+    if whole.lo < whole.hi {
+      if end-at >= 2 && b[at] == 35 && b[at+1] == 32 {
+        let title: ArSpan = ar_trim(b,at+2,end);
+        if title.lo < title.hi { return ar_title_cut(b,title.lo,title.hi); }
+      }
+      break;
+    }
+    at = next;
+  }
+  let n: ref [u8] = str_bytes(name);
+  let from: i64 = ar_last(n);
+  let mut dot: i64 = -1;
+  for i in from..len(n)
+    invariant dot == -1 || (from <= dot && dot < len(n))
+  {
+    if n[i] == 46 { dot = i; }
+  }
+  let to: i64 = if dot > from { dot } else { len(n) };
+  return ar_title_cut(n,from,to);
+}
+
+// Whether text can be cut before byte k without changing the index text: before a character outside the CJK ranges.
+fn ar_splits(b: [u8], k: i64) -> bool
+  requires 0 <= k && k < len(b)
+{
+  let c: i64 = b[k];
+  if c < 128 { return true; }
+  if c < 192 { return false; }
+  if c < 224 || c >= 240 || k > len(b)-3 { return true; }
+  return !cjk((c-224)*4096+(b[k+1]%64)*64+b[k+2]%64);
+}
+
+// Full-text index form. The kernel takes at most AR_TEXT_LIMIT bytes, so longer text goes through it in pieces.
+fn ar_index(text: str, inout fault: i64) -> String ! alloc {
+  if len(text) <= AR_TEXT_LIMIT { return archive(text); }
+  let b: ref [u8] = str_bytes(text);
+  let mut out: String = string_new();
+  let mut lo: i64 = 0;
+  while lo < len(b)
+    invariant 0 <= lo && lo <= len(b)
+    decreases len(b)-lo
+  {
+    let mut hi: i64 = len(b);
+    if len(b)-lo > AR_TEXT_LIMIT {
+      hi = lo+AR_TEXT_LIMIT;
+      for step in 0..33554432
+        invariant lo <= hi && hi < len(b)
+      {
+        if hi <= lo || ar_splits(b,hi) { break; }
+        hi = hi-1;
+      }
+    }
+    if hi <= lo { fault = AR_READ; break; }
+    let part: String = lossy(subview(b,lo,hi));
+    let indexed: String = archive(part);
+    if len(indexed) >= MAX_LEN-len(out) { fault = AR_READ; break; }
+    out = string_push_str(move out,indexed);
+    lo = hi;
+  }
+  return move out;
+}
+
+fn ar_quote(inout out: [u8], text: str) -> () ! alloc { gj_quote(inout out,str_bytes(text)); }
+
+// Math.round of a file time.
+fn ar_when(ms: f64) -> i64 {
+  let at: f64 = f64_round(ms);
+  if at >= -8640000000000000.0 && at <= 8640000000000000.0 { return i64(at); }
+  return 0;
+}
+
+// Decode one file and append its draft as a JSON object. replaced counts U+FFFD. The result is the UTF-8 size of the text.
+fn ar_draft(inout batch: [u8], raw: [u8], name: str, external: str, when: i64, source: str, inout replaced: i64, inout fault: i64) -> i64 ! alloc {
+  let mut from: i64 = 0;
+  if len(raw) >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191 { from = 3; }
+  let plain: String = lossy(subview(raw,from,len(raw)));
+  let plain_view: ref str = plain;
+  let d: ref [u8] = str_bytes(plain_view);
+  for i in 0..len(d) {
+    if i <= len(d)-3 && d[i] == 239 && d[i+1] == 191 && d[i+2] == 189 { replaced = ar_add(replaced,1); }
+  }
+  let text: String = text_nfc(plain);
+  let title: String = ar_title(text,name);
+  let indexed: String = ar_index(text,inout fault);
+  let at: String = string_push_int(string_new(),when);
+  gj(inout batch,"{\"externalId\":");
+  ar_quote(inout batch,external);
+  gj(inout batch,",\"title\":");
+  ar_quote(inout batch,title);
+  gj(inout batch,",\"createdAt\":");
+  gj(inout batch,at);
+  gj(inout batch,",\"updatedAt\":");
+  gj(inout batch,at);
+  gj(inout batch,",\"messages\":[{\"seq\":0,\"role\":\"document\",\"createdAt\":");
+  gj(inout batch,at);
+  gj(inout batch,",\"text\":");
+  ar_quote(inout batch,text);
+  gj(inout batch,",\"indexed\":");
+  ar_quote(inout batch,indexed);
+  gj(inout batch,"}],\"sourceId\":");
+  ar_quote(inout batch,source);
+  gj(inout batch,"}");
+  return len(text);
+}

@@ -413,10 +413,16 @@ fn generate(module: &str) {
         parts.sort();
         let mut sources = vec!["mod json; mod jstr; mod lex; mod parse; mod access; mod regex;".to_string(), std::fs::read_to_string("index.pruv").unwrap()];
         sources.extend(parts.iter().map(|n| std::fs::read_to_string(n).unwrap()));
+        // The CJK bigram kernel of the archive import (archive_text.pruv) lives once in bm25/index.pruv. It stays private here.
+        println!("cargo:rerun-if-changed=../bm25/index.pruv");
+        let kernel = std::fs::read_to_string("../bm25/index.pruv").unwrap().replace("\r\n", "\n").replace("\npub fn archive(", "\nfn archive(");
+        sources.extend(["cjk", "archive"].iter().map(|name| pruv_function(&kernel, name)));
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         std::fs::write(&input, sources.join("\n")).unwrap();
         let status = command.arg(input).arg("--manifest").arg(manifest)
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
+            // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
+            .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
             // Git and gh children (github.pruv, candidate.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.

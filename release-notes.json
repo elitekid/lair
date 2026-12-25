@@ -85,6 +85,11 @@
         "kind": "fixed",
         "ko": "Codex가 여러 명령을 이어서 실행하다 마지막 명령에서 멈추면 앱이 자동으로 끊지 못하던 문제를 고쳤습니다(macOS·Linux).",
         "en": "Fixed Lair not ending a stalled Codex command automatically when it was the last of several commands run together (macOS and Linux)."
+      },
+      {
+        "kind": "improved",
+        "ko": "다른 도구의 Markdown·ZIP 기록을 보관함으로 가져올 때 앱이 멈칫하지 않고, 파일이 많으면 더 빨리 끝나며 메모리도 덜 씁니다.",
+        "en": "Importing Markdown and ZIP records into the archive no longer makes the app stutter. Large sets finish faster and use less memory."
       }
     ]
   },
