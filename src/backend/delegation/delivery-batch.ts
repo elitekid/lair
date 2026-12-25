@@ -334,13 +334,14 @@ export class DeliveryBatches {
   }
 
   /**
-   * Clear markers and queue one entry. Under rule, use held with queueHoldAfter only when the latest request ended without completing, otherwise pending.
+   * Clear markers and queue one entry. Under rule, use held with queueHoldAfter only when the latest request failed or was stopped, otherwise pending.
+   * A result arriving after an unknown outcome starts at once like any other new message.
    * For failure with session.recovery, include the recovery wait message and failure chain origin (heldFor) as in afterRunRest so successful recovery releases it.
    * Under pending, queue as pending for afterRunRest to hold.
    */
   private queue(session: Session, items: Delegation[], how: 'rule' | 'pending'): QueuedState {
     const last = session.turns.at(-1);
-    const ended = how !== 'pending' && last && !RUNNING.has(last.status) && last.status !== 'completed' ? last : undefined;
+    const ended = how !== 'pending' && last && !RUNNING.has(last.status) && last.status !== 'completed' && last.status !== 'unknown' ? last : undefined;
     const waiting = ended?.status === 'failed' && session.recovery?.turnId === ended.id;
     // A paused request budget overrides pending with held to prevent wakeup. A running request needs no wakeup.
     const budgetHold = this.deps.steering(session) ? undefined : items.map(item => this.deps.budgetHold?.(session, item)).find(Boolean);

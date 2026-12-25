@@ -13,11 +13,15 @@ import { enginesReady } from './stub-engines.mjs';
 const COMMON = `
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const root = path.dirname(path.dirname(fs.realpathSync(process.argv[1])));
-const log = entry => fs.appendFileSync(path.join(root, 'engine-log.jsonl'), JSON.stringify(entry) + '\\n');
+const log = entry => fs.appendFileSync(path.join(root, 'engine-log.jsonl'), JSON.stringify({ ...entry, pid: process.pid }) + '\\n');
 const out = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const wait = ms => new Promise(done => setTimeout(done, ms));
+// [outlive] keeps the engine working after its input closes, like one left behind by a killed app.
+let outlive = false;
+process.stdout.on('error', () => {});
+const closed = () => { if (!outlive) process.exit(0); };
 // [steps=N] tool batches, [ms=N] each.
-const plan = text => ({ steps: Number(/\\[steps=(\\d+)\\]/.exec(text)?.[1] ?? 1), ms: Number(/\\[ms=(\\d+)\\]/.exec(text)?.[1] ?? 20) });
+const plan = text => (outlive ||= text.includes('[outlive]'), { steps: Number(/\\[steps=(\\d+)\\]/.exec(text)?.[1] ?? 1), ms: Number(/\\[ms=(\\d+)\\]/.exec(text)?.[1] ?? 20) });
 `;
 
 const CLAUDE = `#!/usr/bin/env node
@@ -75,7 +79,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     waiting.push(message);
     void turns();
   }
-}).on('close', () => process.exit(0));
+}).on('close', closed);
 `;
 
 // Codex refuses mid-run text while compacting ([compact] in the first text makes the first half of the run refuse).
@@ -127,7 +131,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
   if (!answers[method]) { out({ id, error: { code: -32601, message: 'no' } }); return; }
   try { out({ id, result: await answers[method](params) }); }
   catch (error) { out({ id, error: { code: -32600, message: error.message } }); }
-}).on('close', () => process.exit(0));
+}).on('close', closed);
 `;
 
 /** Install the talking fakes at the harness engine paths before the backend starts. */

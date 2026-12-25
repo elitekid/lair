@@ -84,7 +84,7 @@ export interface ScheduleRequestDeps {
   occupied(id: string): boolean;
   startOptions: ScheduleStartOptions;
   /**
-   * Check whether another device owns the session or it is busy running (including compaction or summaries), restarting or locked (lockReasonOf, e.g. unknown outcome).
+   * Check whether another device owns the session or it is busy running (including compaction or summaries), restarting or locked (lockReasonOf, e.g. missing folder).
    * Read preparation, last request and queue state directly from memory. Avoid this potentially disk-backed check on frequent paths such as snapshots.
    */
   chatGate(session: Session, paths?: ProjectChecks): { busy: boolean };

@@ -37,7 +37,7 @@ import { type BranchKind, type CheckpointRecord, type BranchInput, type BranchFi
 import { createDataRetention } from './data-retention';
 import { createMainApplies } from './main-applies';
 import { createTurnRelease } from './turn-release';
-import { hasTurn, copySession, hasOpenTurn, hasUnknownTurn, turnsMissing, unreadFacts } from './turn-facts';
+import { hasTurn, copySession, hasOpenTurn, turnsMissing, unreadFacts } from './turn-facts';
 import { applyPlan, expireDelegationUndo, attemptAccount, attemptLive, containedConflicts, judgeAttempt, liveAttempts, verifiedMainDetail, previewOf as applyPreviewOf, killStale, mergeConflicts, applyProblem, reconcileInterrupted, delegationProtectedCheckpoints, removePlace, runChange, safeParts, undoPlan, undoSources, workerGone, writeWaitingPick, CHANGE_REFUSED, type ChangeRefusal } from './delegation-write';
 import { backendStatus, type BackendStatus } from './close-status';
 import { browserTargetOf } from './browser-target';
@@ -117,7 +117,7 @@ import { attachmentClipHandlers, createAttachmentClipRequests, type AttachmentCl
 import { appendPendingAttachments, commitComposerAttachments, commitPendingAttachments as commitPending, pruneExcludedScenes, type PendingAttachmentDeps } from './pending-attachments';
 import { accountHandlers, accountRemovingError, createAccountRequests, type AccountKind, type AccountRequests } from './requests/accounts';
 import { systemResourcesHandlers, type SystemResourcesKind } from './requests/system-resources';
-import { withRunOwner } from './system-resources/owners';
+import { createEngineLeftovers, type EngineLeftovers } from './engine-leftover';
 import { accountStatusHandlers, createAccountStatus, watchProviderKeys, type AccountStatus, type AccountStatusKind } from './requests/account-status';
 import { accountAuthHandlers, createAccountAuth, type AccountAuth, type AccountAuthKind } from './requests/account-auth';
 import { createLocalProviderRequests, localProviderHandlers, type LocalProviderKind, type LocalProviderRequests } from './requests/local-providers';
@@ -507,6 +507,7 @@ export class SessionService {
   private readonly browserStepPending = new Map<string, number>();
   /** Protect browser evidence directories during calls and schedule cleanup (browser-evidence-live.ts). */
   private readonly browserEvidence = createBrowserEvidenceLive(() => this.store.directory);
+  private readonly engineLeftovers: EngineLeftovers;
   /** Upload copy preparation by turnId. At request end, signal cancellation, wait briefly for completion, then delete the directory. */
   private readonly browserPrepares = new Map<string, Set<BrowserPrepareJob>>();
   private readonly engineInfo = Object.fromEntries(ENGINE_IDS.map(id => [id, { ...checkingEngineInfo(id),
@@ -1002,6 +1003,7 @@ export class SessionService {
       delegationStarted: (sessionId, id) => this.budget.delegationStarted(sessionId, id), delegationDone: (sessionId, id) => this.budget.delegationDone(sessionId, id),
     });
     this.tempArea = new TempArea(store.directory, randomUUID());
+    this.engineLeftovers = createEngineLeftovers(store.directory);
     this.documents = new DocumentsClient({ cacheDir: join(store.directory, 'documents'), onStatus: status => this.onDocStatus(status),
       log: line => this.reportError(`문서 읽기: ${line}`) });
     this.sourceViews = createSourceViews({
@@ -4729,7 +4731,7 @@ export class SessionService {
       // Exit leanScope to keep running requests from inheriting compact app action replies.
       // Freeze connection settings and key at acceptance. run clears them on completion.
       this.frozenProviders.freeze(turn.id, beforeAccept.account);
-      const done = leanScope.exit(() => Promise.resolve().then(() => withRunOwner(accepted.id, () => this.run(accepted, turn, controller))));
+      const done = leanScope.exit(() => Promise.resolve().then(() => this.engineLeftovers.run(accepted.id, () => this.run(accepted, turn, controller))));
       // Only ordinary direct sends can be withdrawn.
       const withdrawable = !spec.fromQueue && !turn.merged && !turn.delivery && !turn.recovery
         && turn.sentFrom?.via !== 'ai' && !turn.continuation && session.branch?.first?.id !== spec.id;
@@ -7631,7 +7633,7 @@ export class SessionService {
     this.sessions.set(next.id, next);
     const record = next.compactions.at(-1)!;
     const controller = new AbortController();
-    const done = Promise.resolve().then(() => this.runCompaction(next, record, controller));
+    const done = Promise.resolve().then(() => this.engineLeftovers.run(next.id, () => this.runCompaction(next, record, controller)));
     this.active.set(next.id, { controller, done, turnId: '', attemptId: '', compactionId: record.id });
     this.budget.compactionStarted(next, record.id); // Count compaction time against the request budget, including manual compaction.
     this.changed();
@@ -9172,7 +9174,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     return Boolean(source && hasTurn(source, from.turnId));
   }
 
-  /** User acknowledged an unknown outcome. Unlock the session without changing status. */
+  /** User acknowledged an unknown outcome. Keeps the status and clears the attention mark. New messages never wait for this. */
   private resolveUnknown(session: Session, turnId: string): Snapshot {
     const turn = session.turns.find(item => item.id === turnId);
     if (!turn || turn.status !== 'unknown') throw new WireError(wire('wireRequests.service.unknownTurnMissing'), '확인할 결과 불명 요청을 찾을 수 없어.');
@@ -9682,9 +9684,6 @@ const viaDelegation = steers.filter(item => item.delivery).length;
     }
     if (isRetiredEngine(session.engine)) return { code: 'engine-retired', text: 'Gemini CLI 는 Google 이 개인 요금제 지원을 끝내 더는 실행하지 않습니다. 기록은 그대로 남아 있습니다.', i18n: wire('wireWork.lock.engineRetired') };
     if (!this.engineOf(session)) return { code: 'engine-unknown', text: '이 앱 버전이 모르는 엔진의 대화라 보낼 수 없어. 앱을 업데이트해 줘.', i18n: wire('wireWork.lock.engineUnknown') };
-    if (hasUnknownTurn(session)) {
-      return { code: 'result-unknown', text: '이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 "확인했어"를 누르면 이어서 보낼 수 있어.', i18n: wire('wireWork.lock.resultUnknown') };
-    }
     return undefined;
   }
 

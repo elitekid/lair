@@ -13,6 +13,7 @@ export const PANES_MAX = 16;
 /** Files per terminal drop on desktop and web, independent of request attachment limits. */
 export const TERMINAL_COPIES_PER_DROP = 16;
 
+// result-unknown is no longer produced. Kept because older hosts still send it.
 export const SESSION_RUN_BLOCK_CODES = ['foreign', 'restart-required', 'folder', 'engine-retired', 'engine-unknown', 'result-unknown', 'ending', 'storage'] as const;
 export type SessionRunBlockCode = typeof SESSION_RUN_BLOCK_CODES[number];
 

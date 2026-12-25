@@ -142,14 +142,12 @@
         "sessionId": "<id-5>"
       },
       "response": {
-        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "sessionLockReason": null,
         "sessionRelocatable": false,
         "steerable": false,
         "summary": {
-          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
-          "lockedReasonI18n": {
-            "key": "wireWork.lock.resultUnknown"
-          }
+          "lockedReason": null,
+          "lockedReasonI18n": null
         },
         "workspace": {
           "restartRequired": false,
@@ -161,27 +159,6 @@
           "error": "",
           "pendingResults": 0
         }
-      }
-    },
-    {
-      "step": "send-unknown-result",
-      "request": {
-        "kind": "send",
-        "sessionId": "<id-5>",
-        "requestId": "<id-3>",
-        "text": "차단 확인"
-      },
-      "response": {
-        "error": "지정한 실행 파일 경로를 쓸 수 없어. 보내지 않았어.",
-        "code": null,
-        "i18n": {
-          "key": "wireEngine.blocked.notSent",
-          "args": {
-            "detail": "환경 변수로 지정한 실행 파일 경로를 쓸 수 없습니다.",
-            "detailEn": "The executable path set by the environment variable can't be used."
-          }
-        },
-        "rejectedSend": true
       }
     },
     {
@@ -217,14 +194,12 @@
         "sessionId": "<id-7>"
       },
       "response": {
-        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "sessionLockReason": null,
         "sessionRelocatable": false,
         "steerable": false,
         "summary": {
-          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
-          "lockedReasonI18n": {
-            "key": "wireWork.lock.resultUnknown"
-          }
+          "lockedReason": null,
+          "lockedReasonI18n": null
         },
         "workspace": {
           "restartRequired": false,
@@ -472,23 +447,6 @@
           "error": "",
           "pendingResults": 0
         }
-      }
-    },
-    {
-      "step": "restart-required-send-unknown-result",
-      "request": {
-        "kind": "send",
-        "sessionId": "<id-5>",
-        "requestId": "<id-3>",
-        "text": "차단 확인"
-      },
-      "response": {
-        "error": "새 작업 폴더를 저장했어. 앱을 다시 시작한 뒤 실행해 줘.",
-        "code": null,
-        "i18n": {
-          "key": "wireRequests.service.workspaceRestartRun"
-        },
-        "rejectedSend": true
       }
     },
     {

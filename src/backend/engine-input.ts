@@ -20,6 +20,16 @@ function relocationNotice(turn: Turn, language: InstructionLanguage): string | u
   return engineText(ENGINE_TEXT.relocation, language).notice(turn.relocated.from, turn.relocated.to);
 }
 
+/**
+ * Tell the first request after a lost one that the previous work broke off midway. Skip turns the engine never received.
+ * Nothing is recorded: the next request sees this turn as the previous one.
+ */
+function brokenOffNotice(session: Session, turn: Turn, language: InstructionLanguage): string | undefined {
+  const at = session.turns.findIndex(item => item.id === turn.id);
+  const previous = (at < 0 ? session.turns : session.turns.slice(0, at)).filter(item => item.dispatch !== 'pending').at(-1);
+  return previous?.status === 'unknown' ? engineText(ENGINE_TEXT.brokenOff, language) : undefined;
+}
+
 /** Narrow callbacks created once by the service. This module has no dependency on the service object. */
 export interface EngineInputDeps {
   chatRefContext(turn: Turn, session: Session): string | undefined;
@@ -93,7 +103,7 @@ export async function engineRequestText(deps: EngineInputDeps, input: EngineInpu
     else delete turn.memory.reused;
   }
   const stopLine = deps.appActionsOn() ? deps.stopContext(session, turn, language) : undefined;
-  const before = [turn.handoff?.text, relocationNotice(turn, language),
+  const before = [turn.handoff?.text, brokenOffNotice(session, turn, language), relocationNotice(turn, language),
     // List additional folders fixed at request start (as in EngineInput.folders) on one line per request.
     turn.execution?.folders?.length ? engineText(ENGINE_TEXT.additionalFolders, language)(turn.execution.folders.join(', ')) : undefined,
     // Separate output directory for the source conversation, fixed at request start.

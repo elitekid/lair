@@ -1036,10 +1036,7 @@ export function sessionBlock(pane: Pane): string {
   if (session && pane.run) return executionBlock() || runBlockText(pane.run.block, session);
   const endingText = session?.temporary && temporaryEnding(session.id)
     ? (endingNow.has(session.id) ? workMiscText('workMisc.state.ending') : workMiscText('workMisc.state.endFailed')) : '';
-  return executionBlock() || endingText || (session ? pane.lockReason : '')
-    // Do not block a confirmed unknown result, consistent with runtime locking.
-    || (session?.turns.some(turn => turn.status === 'unknown' && !turn.unknownResolvedAt)
-      ? workMiscText('workMisc.state.unknownResult') : '') || '';
+  return executionBlock() || endingText || (session ? pane.lockReason : '') || '';
 }
 
 /** Pane lock notice only. Ending and save errors appear elsewhere. */

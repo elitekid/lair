@@ -22,13 +22,13 @@ export interface EngineRoot {
 }
 
 const ENDED_MAX = 200;
-const ownerStore = new AsyncLocalStorage<string>();
+const ownerStore = new AsyncLocalStorage<{ sessionId: string; onStart?: (child: ChildProcess) => void }>();
 const live = new Map<number, EngineRoot>();
 let ended: EngineRoot[] = [];
 
-/** Assign the session ID to engine processes started inside run and return its result unchanged. */
-export function withRunOwner<T>(sessionId: string, run: () => T): T {
-  return ownerStore.run(sessionId, run);
+/** Assign the session ID to engine processes started inside run and return its result unchanged. onStart receives each of them. */
+export function withRunOwner<T>(sessionId: string, run: () => T, onStart?: (child: ChildProcess) => void): T {
+  return ownerStore.run({ sessionId, onStart }, run);
 }
 
 /** Asynchronously read macOS or Linux start IDs via serialized commands. Return null on Windows or failure. */
@@ -46,8 +46,10 @@ async function readStartId(pid: number): Promise<string | null> {
 export function recordEngineRoot(child: ChildProcess, engine: string, detached: boolean): void {
   const pid = child.pid;
   if (pid === undefined) return;
-  const record: EngineRoot = { pid, startId: null, owner: ownerStore.getStore(), engine, startedAtMs: Date.now(), groupLeader: detached && process.platform !== 'win32' };
+  const owner = ownerStore.getStore();
+  const record: EngineRoot = { pid, startId: null, owner: owner?.sessionId, engine, startedAtMs: Date.now(), groupLeader: detached && process.platform !== 'win32' };
   live.set(pid, record);
+  owner?.onStart?.(child);
   // Update only the original record even if the process exits or its PID is reused during lookup.
   void readStartId(pid).then(id => { record.startId = id; });
   child.once('exit', () => {

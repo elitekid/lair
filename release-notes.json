@@ -12,6 +12,11 @@
         "en": "Messages sent while a request is running show whether the engine has received or read them, and waiting messages show why they are waiting."
       },
       {
+        "kind": "improved",
+        "ko": "일하는 도중 앱이 꺼졌다 켜져도 '확인 완료'를 누르지 않고 새 글을 바로 보낼 수 있습니다. 앞 일이 도중에 끊겼다는 사실을 AI에게도 알려 실제 상태부터 확인하게 합니다.",
+        "en": "If the app closes during a request, you can send new messages right away without choosing Mark as checked. The AI is told the earlier work broke off so it checks the actual state first."
+      },
+      {
         "kind": "fixed",
         "ko": "AI가 띄어쓰기 없이 긴 값이 든 주소를 열 때 앱이 잠시 멈추던 문제를 고쳤습니다.",
         "en": "Fixed a freeze when the AI opened an address containing a very long value without spaces."

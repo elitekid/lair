@@ -465,6 +465,12 @@ role: Role id to delegate to (optional), chosen from that role list in the polic
     withdrawn: '[App] Stop using the Lair shared memory you received earlier. The user turned it off in this conversation, or there is no memory to include.',
   } },
 
+  /** Notice before the first request after one whose outcome is unknown. */
+  brokenOff: {
+    ko: '[앱 알림] 이 대화의 바로 앞 요청은 앱이 꺼지거나 엔진 연결이 끊겨 도중에 끊겼다. 어디까지 됐는지 앱은 모른다. 앞 일을 이어 가거나 그 결과에 기대기 전에 파일과 실행 상태를 실제로 먼저 확인하고, 이미 된 일을 다시 하지 마라.',
+    en: '[App notice] The previous request in this conversation broke off midway because the app closed or the engine connection was lost. The app does not know how far it got. Before continuing that work or relying on its results, check the actual state of files and running commands first, and do not repeat what is already done.',
+  },
+
   /** Notice before the first request after moving the working directory. */
   relocation: { ko: {
     notice: (from: string, to: string) => `[앱 알림] 이 대화의 작업 폴더가 ${from}에서 ${to}로 바뀌었다. 앞선 대화에 나온 파일 경로는 옛 폴더 기준일 수 있다. 지금 작업 폴더는 ${to}이다.`,

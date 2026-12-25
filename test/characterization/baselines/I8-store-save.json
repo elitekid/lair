@@ -25,14 +25,14 @@
           "count": 4,
           "files": false
         },
-        "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+        "sessionLockReason": null,
         "summary": {
           "title": "New chat",
           "pinned": false,
           "folderId": null,
           "unread": null,
           "status": "unknown",
-          "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+          "lockedReason": null
         }
       }
     },
@@ -172,14 +172,14 @@
             "count": 4,
             "files": false
           },
-          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "sessionLockReason": null,
           "summary": {
             "title": "이름 바꾼 큰 대화",
             "pinned": false,
             "folderId": null,
             "unread": null,
             "status": "unknown",
-            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+            "lockedReason": null
           }
         }
       }
@@ -287,14 +287,14 @@
             "count": 4,
             "files": false
           },
-          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "sessionLockReason": null,
           "summary": {
             "title": "이름 바꾼 큰 대화",
             "pinned": true,
             "folderId": null,
             "unread": null,
             "status": "unknown",
-            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+            "lockedReason": null
           }
         }
       }
@@ -551,14 +551,14 @@
             "count": 4,
             "files": false
           },
-          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "sessionLockReason": null,
           "summary": {
             "title": "이름 바꾼 큰 대화",
             "pinned": true,
             "folderId": "<id-41>",
             "unread": null,
             "status": "unknown",
-            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+            "lockedReason": null
           }
         }
       }
@@ -666,14 +666,14 @@
             "count": 4,
             "files": false
           },
-          "sessionLockReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어.",
+          "sessionLockReason": null,
           "summary": {
             "title": "이름 바꾼 큰 대화",
             "pinned": true,
             "folderId": null,
             "unread": null,
             "status": "unknown",
-            "lockedReason": "이전 실행 여부가 불명확해 이 대화의 추가 실행을 보류했어. 기록과 실제 변경을 확인한 뒤 결과 카드의 \"확인했어\"를 누르면 이어서 보낼 수 있어."
+            "lockedReason": null
           }
         }
       }

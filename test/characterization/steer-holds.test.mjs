@@ -140,3 +140,35 @@ test('저장하지 못해 거절된 글은 보냈다고 하지 않고, 저장할
     assertAllRead(state);
   });
 });
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// The engine outlives the killed app here, as a detached engine does.
+for (const [engine, how] of [['claude', '새 글'], ['codex', '예약']]) {
+  test(`일하는 도중 앱이 꺼졌다 켜져도 ${how}은 바로 시작하고, 앞 일은 다시 돌리지 않는다 (${engine})`, async () => {
+    await withChat(engine, async chat => {
+      const id = await chat.create();
+      const run = await scheduleIn(chat, engine, id, '<k1>');
+      await chat.send(id, '<k0> [outlive] [steps=600] [ms=100]');
+      await pause(1500);
+      const [{ pid }] = engineLog(chat.session.root);
+      await chat.session.crash();
+      await pause(300);
+      assert.equal(alive(pid), true);
+      await chat.session.start();
+      assert.deepEqual((await chat.state(id)).turns.map(turn => turn.status), ['unknown']);
+      await (how === '예약' ? run() : chat.send(id, '<k1>'));
+      for (const end = Date.now() + 10_000; Date.now() < end && (await chat.state(id)).turns.length < 2;) await pause(50);
+      let state = await chat.settled(id);
+      assert.equal(alive(pid), false);
+      await chat.send(id, '<k2>');
+      state = await chat.settled(id);
+      const log = engineLog(chat.session.root);
+      assert.deepEqual(state.turns.map(turn => turn.status), ['unknown', 'completed', 'completed']);
+      assert.equal(state.turns[0].unknownResolvedAt, undefined);
+      assert.deepEqual(marks(log, 'k'), [0, 1, 2]);
+      assert.deepEqual(log.map(entry => /도중에 끊겼다|broke off midway/.test(entry.text)), [false, true, false]);
+      assert.deepEqual(state.queue ?? [], []);
+    });
+  });
+}

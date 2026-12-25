@@ -1,6 +1,6 @@
-// Set one lock reason per session in lockReasonOf order (restart required, workspace issue, retired engine, unknown engine, unknown outcome).
+// Set one lock reason per session in lockReasonOf order (restart required, workspace issue, retired engine, unknown engine). An unknown outcome does not lock.
 // Record snapshot sessionLockReason, sessionRelocatable and steerable, summary lockedReason and its I18n field, global workspace and storage, and rejected sends.
-// Stop the backend, edit SQLite sessions and turns and restart. Avoid sends to healthy sessions 1 and 5 because they could run an engine.
+// Stop the backend, edit SQLite sessions and turns and restart. Avoid sends to unlocked sessions because they could run an engine.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
@@ -107,7 +107,7 @@ test('I2 대화 실행 차단 조합', async () => {
     await session.start();
 
     const order = [
-      ['normal', false], ['retired', true], ['unknown-engine', true], ['unknown-result', true], ['resolved', false], ['retired-unknown', true], ['folder-gone', true],
+      ['normal', false], ['retired', true], ['unknown-engine', true], ['unknown-result', false], ['resolved', false], ['retired-unknown', true], ['folder-gone', true],
     ];
     const idOf = { normal: ids.normal, retired: ids.retired, 'unknown-engine': ids.unknownEngine, 'unknown-result': ids.unknownResult,
       resolved: ids.resolved, 'retired-unknown': ids.retiredUnknown, 'folder-gone': ids.folderGone };

@@ -200,7 +200,7 @@ async function localHandoff(pane: Pane, session: Session, turn: Turn) {
   finally { busy.delete(key); pane.renderedKey = ''; scheduleRender(); }
 }
 
-/** Record acknowledgment to unlock the conversation while retaining unknown outcome status. */
+/** Record that the person checked the outcome while retaining unknown status. New messages do not depend on it. */
 async function confirmUnknown(pane: Pane, session: Session, turn: Turn) {
   const key = `resolve:${turn.id}`;
   if (busy.has(key) || app.backendUnavailable) return;
@@ -706,7 +706,7 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
     settings.addEventListener('click', () => revealSetting(authSettingsPlace(turn, engine)));
     actions.append(settings);
   }
-  // For unknown outcomes show only acknowledgment until confirmed, then only edit and send. Never offer resend.
+  // For unknown outcomes offer edit and send, plus acknowledgment until confirmed. Never offer resend.
   if (state === 'unknown') {
     if (!turn.unknownResolvedAt) {
       const saving = busy.has(`resolve:${turn.id}`);
@@ -716,7 +716,8 @@ export function resultCard(pane: Pane, session: Session, turn: Turn, preparedFil
       confirm.disabled = app.backendUnavailable || saving;
       confirm.addEventListener('click', () => { void confirmUnknown(pane, session, turn); });
       actions.append(confirm);
-    } else if (turn.prompt.trim()) {
+    }
+    if (turn.prompt.trim()) {
       const edit = node('button', 'btn btn-ghost', resultText('result.action.editSend'));
       edit.type = 'button';
       edit.title = resultText('result.action.editSendTitle');

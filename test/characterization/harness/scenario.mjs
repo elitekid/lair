@@ -71,6 +71,8 @@ export async function withSession(fn, { sandbox, normalizer: shared } = {}) {
     /** Last 200 backend stdout and stderr chunks captured by the harness. Cross-stream ordering is unspecified. */
     output: () => backend?.output() ?? '',
     close: async () => { if (backend) await backend.close(); },
+    /** Kill the backend as if the app died. Call start afterwards. */
+    crash: async () => { await backend.crash(); backend = null; },
     /**
      * Normalize the table dump and sort only rows into stable order. Timestamps must fall between since and dump time.
      * Earlier responses establish aliases so identical inputs produce consistent order.

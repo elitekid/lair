@@ -183,7 +183,10 @@ export async function startBackend({ directory, home, root = dirname(home), desk
     return closing;
   };
 
+  /** Die like a killed app: no shutdown request, so running turns stay open in the database. */
+  const crash = () => { closeRequested = true; return terminate(); };
+
   // Send main-process messages without IDs or responses. Do nothing after exit.
   const post = message => { if (!exited) worker.send({ message }); };
-  return { request: send, post, close, events, output: () => byStream.map(chunks => chunks.join('')).join('\n'), isExited: () => exited };
+  return { request: send, post, close, crash, events, output: () => byStream.map(chunks => chunks.join('')).join('\n'), isExited: () => exited };
 }
