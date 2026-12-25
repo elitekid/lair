@@ -16,6 +16,7 @@ export interface HomesNative {
   agyConfig(action: AgyAction, home: string, payload: string, extra: string): Promise<HomeResult>;
   codexAuthState(home: string, probe: AuthProbe, started: number): Promise<HomeResult>;
   sameCodexHome(home: string, host: string, dot: string): boolean;
+  accountHomeCheck(dir: string, base: string, parent: string, home: string, create: boolean): Promise<HomeResult>;
 }
 
-export const HOMES_NATIVE: (keyof HomesNative)[] = ['prepareHome', 'agyConfig', 'codexAuthState', 'sameCodexHome'];
+export const HOMES_NATIVE: (keyof HomesNative)[] = ['prepareHome', 'agyConfig', 'codexAuthState', 'sameCodexHome', 'accountHomeCheck'];

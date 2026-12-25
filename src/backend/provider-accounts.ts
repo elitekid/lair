@@ -148,19 +148,6 @@ export function buildProviderConfig(engine: EngineId, input: unknown): { provide
   return { provider };
 }
 
-/**
- * Read provider from storage. Absence means a legacy account without a provider. Malformed data means invalid and prevents connected account use.
- * Saved values were canonicalized at creation and must remain identical after revalidation.
- */
-export function readProviderConfig(engine: EngineId, raw: unknown): { provider?: ProviderConfig } | { invalid: true } {
-  if (raw === undefined) return {};
-  const built = buildProviderConfig(engine, raw);
-  if ('error' in built) return { invalid: true };
-  // Stored key requirement must be true for api-key and false for local. Preserve the custom value.
-  if (built.provider.needsKey !== (raw as RecordValue).needsKey) return { invalid: true };
-  return built;
-}
-
 /** Endpoint host for UI and status text. */
 export function providerHost(config: ProviderConfig): string {
   try { return new URL(config.baseUrl ?? DEFAULT_LOCAL_URL).host; } catch { return config.baseUrl ?? ''; }

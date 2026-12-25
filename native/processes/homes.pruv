@@ -742,3 +742,104 @@ pub fn same_codex_home(home: str, host: str, dot: str) -> bool ! fs, alloc {
   let path: String = ho_canonical(home);
   return ho_matches(id,path,host) || ho_matches(id,path,dot);
 }
+
+// Account folders.
+fn ho_plain(path: str, reject: i64) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return es_failed(ES_LSTAT,err,path); };
+  if info.kind != 2 { return es_refuse(reject,path); }
+  return es_ok();
+}
+
+// Node reports these mkdir errors at once. After any other error it looks at the folder again.
+fn ho_final(fail: EsFail) -> bool {
+  if is_windows() { return fail.name == "EACCES" || fail.name == "ENOSPC" || fail.name == "ENOTDIR" || fail.name == "EPERM"; }
+  return fail.os == 13 || fail.os == 28 || fail.os == 20 || fail.os == 1;
+}
+
+fn ho_absent(path: str, inout real: String) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  real = realpath(path,inout err);
+  if err == 0 { return false; }
+  let fail: EsFail = es_failed(ES_REALPATH,err,path);
+  return ho_missing(fail);
+}
+
+// Like Node, name the first folder that could not be made. A broken link is a missing target,
+// or not a folder when it is above the requested path.
+fn ho_unmade(path: str, err: i64) -> EsFail ! fs, alloc {
+  let mut fail: EsFail = es_failed(ES_MKDIR,err,path);
+  let mut item: String = string_from(path);
+  let mut real: String = string_new();
+  let mut left: i64 = len(path);
+  let mut above: bool = false;
+  while left > 0
+    decreases left
+  {
+    let up: String = dirname(is_windows(),item);
+    let gone: bool = ho_absent(up,inout real);
+    // Windows reports a file used as a folder as a missing path.
+    let file: bool = is_windows() && !gone && so_kind(real) == 1;
+    if !gone && !file || up == item { break; }
+    item = move up;
+    if file { above = true; break; }
+    left = left-1;
+  }
+  if above { fail.name = string_from("ENOTDIR"); }
+  else if !ho_final(fail) {
+    let gone: bool = ho_absent(item,inout real);
+    if gone { fail.name = string_from(if item == path || so_kind(item) == 0 { "ENOENT" } else { "ENOTDIR" }); }
+  }
+  fail.path = move item;
+  return move fail;
+}
+
+fn ho_make(path: str, account: bool) -> EsFail ! fs, alloc {
+  let mut err: i64 = 0;
+  mkdir_mode(path,true,if account { 448 } else { 511 },inout err);
+  if err != 0 { return ho_unmade(path,err); }
+  let checked: EsFail = ho_plain(path,if account { 3 } else { 2 });
+  if checked.code != 0 || !account || is_windows() { return move checked; }
+  chmod(path,448,inout err);
+  if err != 0 { return es_failed(ES_CHMOD,err,path); }
+  return es_ok();
+}
+
+fn ho_inside(root: str, path: str, parent: bool) -> EsFail ! fs, alloc {
+  if parent {
+    let check: EsFail = ho_plain(path,8);
+    if check.code != 0 { return move check; }
+  }
+  let mut err: i64 = 0;
+  let actual: String = realpath(path,inout err);
+  if err != 0 { return es_failed(ES_REALPATH,err,path); }
+  let sep: i64 = if is_windows() { 92 } else { 47 };
+  if actual == root || (len(root) > 0 && es_matches(actual,0,root,false)
+      && (es_octet(root,len(root)-1) == sep || es_octet(actual,len(root)) == sep)) { return es_ok(); }
+  return es_refuse(if parent { 9 } else { 10 },path);
+}
+
+// The caller validates the ID and removes the folder after its callback.
+pub fn account_home_check(dir: str, base: str, parent: str, home: str, create: bool) -> EsFail ! fs, alloc {
+  if create {
+    let a: EsFail = ho_make(base,false);
+    if a.code != 0 { return move a; }
+    let b: EsFail = ho_make(parent,false);
+    if b.code != 0 { return move b; }
+    return ho_make(home,true);
+  }
+  let item: EsFail = ho_plain(home,5);
+  if ho_missing(item) { return es_refuse(4,home); }
+  if item.code != 0 { return move item; }
+  let data: EsFail = ho_plain(dir,7);
+  if ho_missing(data) { return es_refuse(6,dir); }
+  if data.code != 0 { return move data; }
+  let mut err: i64 = 0;
+  let root: String = realpath(dir,inout err);
+  if err != 0 { return es_failed(ES_REALPATH,err,dir); }
+  let first: EsFail = ho_inside(root,base,true);
+  if first.code != 0 && !ho_missing(first) { return move first; }
+  let second: EsFail = ho_inside(root,parent,true);
+  if second.code != 0 && !ho_missing(second) { return move second; }
+  return ho_inside(root,home,false);
+}

@@ -8,7 +8,7 @@ import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import type { RecoveryStep } from '../shared/recovery-types';
 import type { StartChoice, StartChoiceAccount } from '../shared/start-choice';
 import './engine-model-cache';
-import { candidateBits, decideCandidate, decideEngine, decisionRatings, decideSend, sendCandidate, withDecisionSnapshot, type DecisionAccount } from './process-decision-state';
+import { candidateBits, decideCandidate, decideEngine, decisionRatings, sendCandidate, withDecisionSnapshot, type DecisionAccount } from './process-decision-state';
 import { processes } from './process-native';
 import { bindStartEngine } from '../logic/start-engine-pick';
 import { withTestLimits } from './test-limits';
@@ -229,26 +229,15 @@ function startChoice(engine: EngineId, preferredAccount: string | undefined, res
   return undefined;
 }
 
-/**
- * Pick an alternative account for a new request within the same engine only. Never switch engines or spend credits.
- * Return the account and switch record only if usage limits (including model-specific windows) block the conversation account and another account is usable.
- * Keep the conversation account if unblocked, the sole candidate or all are blocked. Preserve the conversation's chosen model on no-model.
- */
-export function pickSendAccount(input: { engine: EngineId; model: string; effort?: string; speed?: string; preferredAccount: string | undefined; now: number; fixed?: boolean },
-  deps: StartAccountDeps): { account: string | undefined; choice: StartChoice } | undefined {
-  const decision = decideSend(input.engine, input.preferredAccount, input.model, input.effort, input.speed, input.now, !!input.fixed, false);
-  return decision && sendChoice(input.engine, input.preferredAccount, decision, deps, false);
-}
-
-function sendChoice(engine: EngineId, preferred: string | undefined, decision: NonNullable<ReturnType<typeof decideSend>>,
-  deps: StartAccountDeps, chat: boolean) {
+function sendChoice(engine: EngineId, preferred: string | undefined, decision: NonNullable<ReturnType<typeof decideCandidate>>,
+  deps: StartAccountDeps) {
   if (decision.refresh) enqueueRefresh(engine, preferred, deps);
   if (!decision.to) return undefined;
   const choice: StartChoice = {
     engine, fromAccount: { ...decision.from }, toAccount: { ...decision.to }, reason: decision.reason,
   };
   if (decision.scope) choice.scope = decision.scope;
-  if (chat) choice.chatSwitched = true;
+  choice.chatSwitched = true;
   return { account: decision.account, choice };
 }
 
@@ -259,7 +248,7 @@ export type SendPickSession = Pick<Session, 'engine' | 'model' | 'effort' | 'spe
  * At new request startup, if the conversation account is blocked and another account on the same engine is available,
  * return a replacement and switch record. All new starts pass through startTurn, which changes the conversation account permanently even after limits clear.
  * Apply regardless of origin, including human, web, mobile and AI sends, result delivery, queues and automatic continuation.
- * Exclude mid-response recovery (spec.recovery) and silent fallback to metered accounts or credits (pickSendAccount exclusions and creditsAllowed false).
+ * Exclude mid-response recovery (spec.recovery) and silent fallback to metered accounts or credits (account exclusions and creditsAllowed false).
  * Also skip when disabled. Fixed targets (spec.execution) bypass the conversation account entirely.
  */
 export function pickSendStart(session: SendPickSession, spec: TurnStartSpec, deps: StartAccountDeps, now?: number): { account: string | undefined; choice: StartChoice } | undefined {
@@ -270,7 +259,7 @@ export function pickSendStart(session: SendPickSession, spec: TurnStartSpec, dep
   // Skip model and effort reads for accounts ineligible for switching.
   if (!sendCandidate(engine, account)) return undefined;
   const decision = decideCandidate(session.model, session.effort ?? undefined, session.speed, now, false, false);
-  return decision && sendChoice(engine, account, decision, deps, true);
+  return decision && sendChoice(engine, account, decision, deps);
 }
 
 /**

@@ -1,8 +1,11 @@
 // Derive each additional account's directory from its engine and ID without storing the path.
+import { processes } from './process-native';
+import { writeIoError } from './checkpoint-native';
+import { homeCalls } from './engine-homes';
 import { randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, realpath, rm } from 'node:fs/promises';
-import { join, sep } from 'node:path';
-import { ENGINE_IDS, type EngineAccount, type EngineId, type EngineLoginSetting } from '../shared/contracts';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { type EngineAccount, type EngineId, type EngineLoginSetting } from '../shared/contracts';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 
 /** Maximum additional accounts per engine. */
@@ -18,21 +21,6 @@ export function accountName(value: unknown): string | null {
   const name = value.trim();
   if (!name || [...name].length > 40 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(name)) return null;
   return name;
-}
-
-/** Skip malformed engine login settings and normalize aliases like account names. Keep name conflicts on read. */
-export function readEngineLogins(value: unknown): Partial<Record<EngineId, EngineLoginSetting>> {
-  const out: Partial<Record<EngineId, EngineLoginSetting>> = {};
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return out;
-  for (const engine of ENGINE_IDS) {
-    const item = (value as Record<string, unknown>)[engine];
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
-    const name = accountName((item as Record<string, unknown>).name);
-    const removed = (item as Record<string, unknown>).removed === true;
-    const creditUse = (item as Record<string, unknown>).creditUse === true;
-    if (name || removed || creditUse) out[engine] = { ...(name ? { name } : {}), ...(removed ? { removed: true as const } : {}), ...(creditUse ? { creditUse: true as const } : {}) };
-  }
-  return out;
 }
 
 /**
@@ -56,53 +44,36 @@ export function accountHome(dataDir: string, engine: EngineId, id: string): stri
   return join(dataDir, 'engine-homes', engine, id);
 }
 
+async function checkedHome(dir: string, engine: EngineId, home: string, create: boolean): Promise<boolean> {
+  const base = join(dir, 'engine-homes');
+  const { code, call, os, name, path } = await processes().accountHomeCheck(dir, base, join(base, engine), home, create);
+  switch (code) {
+    case 0: return true;
+    case 1: throw writeIoError({ os, errorName: name }, homeCalls[call], path);
+    case 2: throw new WireError(wire('wireEngine.account.folder.engineNotFolder'), '엔진 계정 폴더 자리가 폴더가 아니야. 앱 데이터 폴더를 확인해 줘.');
+    case 3: throw new WireError(wire('wireEngine.account.folder.notFolder'), '계정 폴더 자리가 폴더가 아니야. 앱 데이터 폴더를 확인해 줘.');
+    case 4: return false;
+    case 5: throw new WireError(wire('wireEngine.account.folder.removeNotFolder'), '계정 폴더 자리가 폴더가 아니라 지우지 않았어.');
+    case 6: throw new WireError(wire('wireEngine.account.folder.dataDirMissing'), '앱 데이터 폴더를 찾지 못해 지우지 않았어.');
+    case 7: throw new WireError(wire('wireEngine.account.folder.dataDirNotFolder'), '앱 데이터 폴더 자리가 폴더가 아니라 지우지 않았어.');
+    case 8: throw new WireError(wire('wireEngine.account.folder.removeEngineNotFolder'), '엔진 계정 폴더 자리가 폴더가 아니라 지우지 않았어.');
+    case 9: throw new WireError(wire('wireEngine.account.folder.engineOutside'), '엔진 계정 폴더가 앱 데이터 폴더 밖에 있어 지우지 않았어.');
+    case 10: throw new WireError(wire('wireEngine.account.folder.outside'), '계정 폴더가 앱 데이터 폴더 밖에 있어 지우지 않았어.');
+    default: throw new Error('Invalid account folder result');
+  }
+}
+
 /** Create the account directory (0700). Reject symlinks and non-directories. */
 export async function ensureAccountHome(dataDir: string, engine: EngineId, id: string): Promise<string> {
   const home = accountHome(dataDir, engine, id);
-  for (const folder of [join(dataDir, 'engine-homes'), join(dataDir, 'engine-homes', engine)]) {
-    await mkdir(folder, { recursive: true });
-    const info = await lstat(folder);
-    if (info.isSymbolicLink() || !info.isDirectory()) throw new WireError(wire('wireEngine.account.folder.engineNotFolder'), '엔진 계정 폴더 자리가 폴더가 아니야. 앱 데이터 폴더를 확인해 줘.');
-  }
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  const info = await lstat(home);
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new WireError(wire('wireEngine.account.folder.notFolder'), '계정 폴더 자리가 폴더가 아니야. 앱 데이터 폴더를 확인해 줘.');
-  if (process.platform !== 'win32') await chmod(home, 0o700);
+  await checkedHome(dataDir, engine, home, true);
   return home;
 }
 
-function underRoot(root: string, path: string): boolean {
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  return path === root || path.startsWith(prefix);
-}
-
-/** Remove just this account directory, unlinking symlinks without following them. Ignore missing directories. */
+/** Ignore missing folders and reject links before the callback. */
 export async function removeAccountHome(dataDir: string, engine: EngineId, id: string, beforeRemove?: () => void): Promise<void> {
   const home = accountHome(dataDir, engine, id);
-  let info;
-  try { info = await lstat(home); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new WireError(wire('wireEngine.account.folder.removeNotFolder'), '계정 폴더 자리가 폴더가 아니라 지우지 않았어.');
-  let dataDirInfo;
-  try { dataDirInfo = await lstat(dataDir); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new WireError(wire('wireEngine.account.folder.dataDirMissing'), '앱 데이터 폴더를 찾지 못해 지우지 않았어.');
-    throw error;
-  }
-  if (dataDirInfo.isSymbolicLink() || !dataDirInfo.isDirectory()) throw new WireError(wire('wireEngine.account.folder.dataDirNotFolder'), '앱 데이터 폴더 자리가 폴더가 아니라 지우지 않았어.');
-  const dataRoot = await realpath(dataDir);
-  for (const parent of [join(dataDir, 'engine-homes'), join(dataDir, 'engine-homes', engine)]) {
-    try {
-      const parentInfo = await lstat(parent);
-      if (parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) throw new WireError(wire('wireEngine.account.folder.removeEngineNotFolder'), '엔진 계정 폴더 자리가 폴더가 아니라 지우지 않았어.');
-      if (!underRoot(dataRoot, await realpath(parent))) throw new WireError(wire('wireEngine.account.folder.engineOutside'), '엔진 계정 폴더가 앱 데이터 폴더 밖에 있어 지우지 않았어.');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-  }
-  const resolvedHome = await realpath(home);
-  if (!underRoot(dataRoot, resolvedHome)) throw new WireError(wire('wireEngine.account.folder.outside'), '계정 폴더가 앱 데이터 폴더 밖에 있어 지우지 않았어.');
+  if (!await checkedHome(dataDir, engine, home, false)) return;
   beforeRemove?.();
   await rm(home, { recursive: true, force: true });
 }

@@ -330,11 +330,6 @@ function refreshSend(row: Entry, now: number): void {
   sendRevision = revision;
 }
 
-export function decideSend(engine: EngineId, account: string | undefined, model: string,
-  effort: string | undefined, speed: string | undefined, now: number | undefined, fixed: boolean, recovery: boolean) {
-  return sendCandidate(engine, account) ? decideCandidate(model, effort, speed, now, fixed, recovery) : undefined;
-}
-
 /** Check whether a conversation account row qualifies for switching. If false, stop before reading request fields. If true, call decideCandidate immediately. */
 export function sendCandidate(engine: EngineId, account: string | undefined): boolean {
   // Exit here only for ineligible accounts. Keep candidate reuse and table lookup in findSend so callers can inline this function.

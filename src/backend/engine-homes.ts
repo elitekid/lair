@@ -3,7 +3,8 @@ import { writeIoError } from './checkpoint-native';
 import { processes } from './process-native';
 import type { HomeKind, HomeResult } from './process-native-homes';
 
-const calls = ['', 'open', 'write', 'rename', 'lstat', 'read', 'mkdir', 'chmod', 'unlink', 'scandir'];
+/** System call names by the ES_ numbers in setup.pruv. */
+export const homeCalls = ['', 'open', 'write', 'rename', 'lstat', 'read', 'mkdir', 'chmod', 'unlink', 'scandir', 'realpath'];
 
 export function homeError(kind: HomeKind, { code, path, call, name, os, dest }: HomeResult): NodeJS.ErrnoException {
   if (kind === 'grok' && code === 2) return new WireError(wire('wireEngine.grok.home.notFolder', { path }), `앱 Grok 폴더 자리에 폴더가 아닌 것이 있어: ${path}`);
@@ -15,7 +16,7 @@ export function homeError(kind: HomeKind, { code, path, call, name, os, dest }: 
   if (kind === 'codex' && code === 2) return new WireError(wire('wireEngine.account.folder.codexNotFolder', { path }), `Codex 계정 폴더 자리에 폴더가 아닌 것이 있어: ${path}`);
   if (kind === 'codex' && code === 3) return new WireError(wire('wireEngine.account.folder.codexWrongOwner', { path }), `Codex 계정 폴더의 주인이 이 사용자가 아니야: ${path}`);
   if (kind === 'agy' && code === 5) return new WireError(wire('wireEngine.agy.mcpConfigUnreadable', { path }), `agy MCP 설정 파일을 읽지 못해 고치지 않았습니다: ${path}`);
-  const error = writeIoError({ os, errorName: name }, calls[call], path);
+  const error = writeIoError({ os, errorName: name }, homeCalls[call], path);
   if (dest) {
     Object.assign(error, { dest });
     error.message += ` -> '${dest}'`;

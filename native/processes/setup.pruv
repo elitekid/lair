@@ -47,6 +47,7 @@ const ES_MKDIR: i64 = 6;
 const ES_CHMOD: i64 = 7;
 const ES_UNLINK: i64 = 8;
 const ES_READDIR: i64 = 9;
+const ES_REALPATH: i64 = 10;
 
 // code 0 success, 1 a failed file call, 2 not a folder, 3 folder of another user, 4 not a plain file.
 // os is the OS error number, name its Node code on Windows or for failures without a number.
