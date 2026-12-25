@@ -273,7 +273,9 @@ export async function planSkills(deps: Pick<TransferSkillDeps, 'projects' | 'eng
     const existing = found.filter(occupied);
     const recorded = registeredName(deps, skill.folderName, project?.id);
     if (!existing.length && !recorded) { out.push(place(base)); continue; }
-    const hashes = await Promise.all(existing.map(async path => (await lstat(path).catch(() => null))?.isDirectory() ? folderHash(path, limitBytes) : null));
+    // One folder at a time: each native hash holds a thread pool thread until it finishes.
+    const hashes: (string | null)[] = [];
+    for (const path of existing) hashes.push((await lstat(path).catch(() => null))?.isDirectory() ? await folderHash(path, limitBytes) : null);
     const stamp = existing.length ? Math.floor((await lstat(existing[0]).catch(() => null))?.mtimeMs ?? 0) : 0;
     const present = { id: skill.folderName, title: skill.folderName, updatedAt: stamp };
     if (existing.length && hashes.every(hash => hash === skill.contentHash)) { out.push(place({ ...base, state: 'identical', defaultChoice: 'skip', choices: ['skip'], existing: present })); continue; }

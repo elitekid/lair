@@ -45,11 +45,14 @@ interface FolderNative {
 
 export const folderNative = (): FolderNative => checkpoints() as unknown as FolderNative;
 export const copyTemplate = (language: string) => copyTitle('\0', '\x01', language);
-/** Six NUL-terminated fields per entry. Validated paths, targets and hashes never contain NUL. */
+/**
+ * Six NUL-terminated fields per entry. Validation keeps NUL out of paths, hashes and link targets.
+ * It does not check linkTarget on other entries, so only links send it: a NUL there would forge rows.
+ */
 const planRows = (entries: TransferFolderEntry[], blobs: TransferBlob[]): string => {
   const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
   return entries.map(({ path, type, bytes, mtime, blob, linkTarget }) =>
-    `${path}\0${type}\0${bytes}\0${mtime}\0${(blob && sha.get(blob)) || ''}\0${linkTarget ?? ''}\0`).join('');
+    `${path}\0${type}\0${bytes}\0${mtime}\0${(blob && sha.get(blob)) || ''}\0${(type === 'link' && linkTarget) || ''}\0`).join('');
 };
 
 function checkIo({ code, why }: Status): void {
