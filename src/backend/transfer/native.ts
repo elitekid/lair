@@ -108,6 +108,30 @@ export async function extractNative(source: string, start: number, bytes: number
   checkIo(result);
 }
 
+/** d folder, f file, x executable file, l outside link, s secret file, p special file. */
+export interface SkillRow { kind: 'd' | 'f' | 'x' | 'l' | 's' | 'p'; path: string; bytes: number }
+interface SkillNative {
+  tfSkillHash(root: string, limit: number, max: number): Promise<string>;
+  tfSkillCollect(root: string, used: number, limit: number, max: number): Promise<Status & { rows: string }>;
+}
+const skillNative = (): SkillNative => checkpoints() as unknown as SkillNative;
+
+/** Content hash of a skill folder, or null when it is oversized or unreadable. */
+export async function skillHashNative(root: string, limitBytes: number, maxEntries: number): Promise<string | null> {
+  try { return await skillNative().tfSkillHash(root, limitBytes, maxEntries) || null; } catch { return null; }
+}
+
+/** Entries of one skill folder in walk order. used is the file size total of the folders already read. */
+export async function skillRowsNative(root: string, used: number, limitBytes: number, maxEntries: number): Promise<SkillRow[]> {
+  const result = await skillNative().tfSkillCollect(root, used, limitBytes, maxEntries);
+  if (result.code === -1) throw new Error('transfer-too-large');
+  checkIo(result);
+  const fields = result.rows.split('\0');
+  const rows: SkillRow[] = [];
+  for (let i = 0; i + 2 < fields.length; i += 3) rows.push({ kind: fields[i] as SkillRow['kind'], path: fields[i + 1], bytes: Number(fields[i + 2]) });
+  return rows;
+}
+
 type PackagePart = Omit<TransferBlob, 'name'>;
 interface PackageNative {
   tfStagePackage(path: string, base: number, blobs: TransferBlob[], dir: string): Promise<Status & { outcomes: number[] }>;

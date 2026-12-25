@@ -1,0 +1,209 @@
+// Skill folder walks for transfers: the destination content hash and the sender's entry list.
+// Symbolic links are never followed, lstat failures are skipped and paths use '/' on every host.
+
+// ASCII-only case folding. A JS /i regex without the u flag never matches a non-ASCII character to an ASCII one.
+fn tf_skill_lower(c: i64) -> i64 {
+  if c >= 65 && c <= 90 { return c+32; }
+  return c;
+}
+
+// word is lowercase ASCII.
+fn tf_skill_at(text: str, at: i64, word: str) -> bool {
+  if at < 0 || len(word) > len(text) || at > len(text)-len(word) { return false; }
+  for i in 0..len(word) {
+    let c: i64 = text[at+i];
+    if tf_skill_lower(c) != word[i] { return false; }
+  }
+  return true;
+}
+
+fn tf_skill_is(text: str, word: str) -> bool {
+  return len(text) == len(word) && tf_skill_at(text,0,word);
+}
+
+fn tf_skill_has(text: str, word: str) -> bool {
+  for at in 0..len(text) {
+    if tf_skill_at(text,at,word) { return true; }
+  }
+  return false;
+}
+
+// The characters a JS '.' does not match: LF, CR, U+2028 and U+2029.
+fn tf_skill_line_break(text: str) -> bool {
+  for i in 0..len(text) {
+    if text[i] == 10 || text[i] == 13 { return true; }
+    if len(text)-i > 2 && text[i] == 226 && text[i+1] == 128 && (text[i+2] == 168 || text[i+2] == 169) { return true; }
+  }
+  return false;
+}
+
+// SECRET_FILE in skills.ts. Every alternative covers the whole name with literals and '.', so a line break matches none.
+fn tf_skill_secret_name(name: str) -> bool {
+  if tf_skill_line_break(name) { return false; }
+  if tf_skill_is(name,".credentials.json") || tf_skill_is(name,"auth.json") || tf_skill_is(name,".netrc")
+    || tf_skill_is(name,"_netrc") || tf_skill_is(name,".npmrc") { return true; }
+  if tf_skill_is(name,".env") || tf_skill_at(name,0,".env.") { return true; }
+  if tf_skill_at(name,len(name)-4,".pem") || tf_skill_at(name,len(name)-4,".key") { return true; }
+  if tf_skill_at(name,0,"id_rsa") || tf_skill_at(name,0,"id_dsa") || tf_skill_at(name,0,"id_ecdsa")
+    || tf_skill_at(name,0,"id_ed25519") { return true; }
+  return tf_skill_has(name,"token");
+}
+
+// Auth-like names are secret only below a .codex or .claude folder inside the skill.
+fn tf_skill_secret(rel: str) -> bool {
+  let slash: i64 = tf_last(rel,47);
+  let name: ref str = path_view(rel,slash+1,len(rel));
+  if tf_skill_secret_name(name) { return true; }
+  if !tf_skill_has(name,"auth") && !tf_skill_has(name,"credential") { return false; }
+  let parent: ref str = tf_parent(rel);
+  for part in parent.split("/") {
+    if tf_skill_is(part,".codex") || tf_skill_is(part,".claude") { return true; }
+  }
+  return false;
+}
+
+// Push in reverse so each directory is visited immediately after its own entry.
+// bytewise follows the order of Node's readdir on POSIX. Otherwise use JS string order.
+fn tf_skill_children(abs: str, rel: str, win: bool, bytewise: bool, inout stack: Vec<TfPending>, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let mut names: Vec<DirItem> = tf_readdir(abs,inout err);
+  if err != 0 { return c_fail(inout why,"scandir",abs,err); }
+  if bytewise { vec_sort_unstable_by::<DirItem>(inout names,item_order); }
+  else { vec_sort_unstable_by::<DirItem>(inout names,entry_u16_order); }
+  for i in 0..len(names) {
+    let name: ref str = vec_get::<DirItem>(names,len(names)-1-i).name;
+    let Some(path) = rel_path(rel,false,name) else { return -1; };
+    if len(stack) >= MAX_LEN { return -1; }
+    stack = vec_push::<TfPending>(move stack,TfPending { abs: join(win,abs,name), rel: move path });
+  }
+  return 0;
+}
+
+struct TfSkillLine { path: String, dir: bool, bytes: i64, sha: String }
+
+fn tf_skill_line_order(a: TfSkillLine, b: TfSkillLine) -> i64 {
+  let x: ref str = a.path;
+  let y: ref str = b.path;
+  return u16_cmp(str_bytes(x),str_bytes(y));
+}
+
+// Collect the hashed entries. Any non-zero result means the folder has no hash.
+fn tf_skill_hash_walk(root: str, limit: f64, max: i64, inout lines: Vec<TfSkillLine>) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let mut why: FileFault = c_fault();
+  let mut stack: Vec<TfPending> = vec_new::<TfPending>();
+  let first: i64 = tf_skill_children(root,"",win,true,inout stack,inout why);
+  if first != 0 { return first; }
+  let mut total: f64 = 0.0;
+  for step in 0..MAX_LEN {
+    let Some(child) = vec_pop::<TfPending>(inout stack) else { return 0; };
+    let path: ref str = child.rel;
+    let abs: ref str = child.abs;
+    let mut err: i64 = 0;
+    let Some(info) = lstat(abs,inout err) else { continue; };
+    if info.kind == 3 { continue; }
+    // The limit is checked before the kind, so a special file also exceeds a full list.
+    if len(lines) >= max || len(lines) >= MAX_LEN { return -1; }
+    if info.kind == 2 {
+      lines = vec_push::<TfSkillLine>(move lines,TfSkillLine { path: string_from(path), dir: true, bytes: 0, sha: string_new() });
+      let code: i64 = tf_skill_children(abs,path,win,true,inout stack,inout why);
+      if code != 0 { return code; }
+    } else if info.kind == 1 {
+      total = total+f64(info.size);
+      if total > limit { return -1; }
+      let mut sha: String = string_new();
+      let code: i64 = tf_file_sha(abs,info.size,inout sha,inout why);
+      if code != 0 { return code; }
+      if len(lines) >= MAX_LEN { return -1; }
+      lines = vec_push::<TfSkillLine>(move lines,TfSkillLine { path: string_from(path), dir: false, bytes: info.size, sha: move sha });
+    }
+  }
+  return -1;
+}
+
+fn tf_skill_feed(inout hash: WDigest, text: str) -> () {
+  w_update(inout hash,str_bytes(text));
+}
+
+// The same bytes as skillContentHash: type, path, size and file sha256.
+fn tf_skill_feed_line(inout hash: WDigest, line: TfSkillLine) -> () ! alloc {
+  tf_skill_feed(inout hash,if line.dir { "dir\0" } else { "file\0" });
+  let path: ref str = line.path;
+  tf_skill_feed(inout hash,path);
+  tf_skill_feed(inout hash,"\0");
+  let digits: String = string_push_int(string_new(),line.bytes);
+  tf_skill_feed(inout hash,digits);
+  tf_skill_feed(inout hash,"\0");
+  let sha: ref str = line.sha;
+  tf_skill_feed(inout hash,sha);
+  tf_skill_feed(inout hash,"\n");
+}
+
+// Return the content hash, or an empty text for an oversized or unreadable folder.
+pub fn tf_skill_hash(root: str, limit: f64, max: i64) -> String ! fs, alloc {
+  let mut lines: Vec<TfSkillLine> = vec_new::<TfSkillLine>();
+  let code: i64 = tf_skill_hash_walk(root,limit,max,inout lines);
+  if code != 0 { return string_new(); }
+  vec_sort_unstable_by::<TfSkillLine>(inout lines,tf_skill_line_order);
+  let mut hash: WDigest = w_begin();
+  for i in 0..len(lines) {
+    tf_skill_feed_line(inout hash,vec_get::<TfSkillLine>(lines,i));
+  }
+  return w_hex(move hash);
+}
+
+// rows holds three NUL-terminated fields per entry in walk order: kind, relative path and size.
+// Kinds are d folder, f file, x executable file, l outside link, s secret file and p special file.
+// code is 0 on success, -1 above a limit and positive for a folder read failure.
+pub struct TfSkillRows { code: i64, why: FileFault, rows: String }
+
+fn tf_skill_row(inout rows: String, kind: str, path: str, bytes: i64) -> () ! alloc {
+  rows = add_text(move rows,kind);
+  rows = add_text(move rows,"\0");
+  rows = add_text(move rows,path);
+  rows = add_text(move rows,"\0");
+  let digits: String = string_push_int(string_new(),bytes);
+  rows = add_text(move rows,digits);
+  rows = add_text(move rows,"\0");
+}
+
+// used is the file size total of the skill folders already read.
+fn tf_skill_collect_walk(root: str, used: f64, limit: f64, max: i64, inout out: TfSkillRows) -> i64 ! fs, alloc {
+  let win: bool = is_windows();
+  let mut stack: Vec<TfPending> = vec_new::<TfPending>();
+  let first: i64 = tf_skill_children(root,"",win,false,inout stack,inout out.why);
+  if first != 0 { return first; }
+  let mut count: i64 = 0;
+  let mut total: f64 = used;
+  for step in 0..MAX_LEN {
+    let Some(child) = vec_pop::<TfPending>(inout stack) else { return 0; };
+    let path: ref str = child.rel;
+    let abs: ref str = child.abs;
+    let mut err: i64 = 0;
+    let Some(info) = lstat(abs,inout err) else { continue; };
+    // Excluded items count toward the entry limit.
+    if count >= max { return -1; }
+    count = count+1;
+    if info.kind == 3 { tf_skill_row(inout out.rows,"l",path,0); }
+    else if info.kind == 2 {
+      tf_skill_row(inout out.rows,"d",path,0);
+      let code: i64 = tf_skill_children(abs,path,win,false,inout stack,inout out.why);
+      if code != 0 { return code; }
+    } else if info.kind == 1 {
+      if tf_skill_secret(path) { tf_skill_row(inout out.rows,"s",path,0); continue; }
+      total = total+f64(info.size);
+      if total > limit { return -1; }
+      let runs: bool = !win && (info.mode & 73) != 0;
+      tf_skill_row(inout out.rows,if runs { "x" } else { "f" },path,info.size);
+    } else { tf_skill_row(inout out.rows,"p",path,0); }
+  }
+  return -1;
+}
+
+pub fn tf_skill_collect(root: str, used: f64, limit: f64, max: i64) -> TfSkillRows ! fs, alloc {
+  let mut out: TfSkillRows = TfSkillRows { code: 0, why: c_fault(), rows: string_new() };
+  let code: i64 = tf_skill_collect_walk(root,used,limit,max,inout out);
+  out.code = code;
+  if code != 0 { out.rows = string_new(); }
+  return move out;
+}
