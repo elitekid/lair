@@ -990,8 +990,10 @@ pub struct Query {
 pub struct Reply { code: i64, held: i64, used: i64, kinds: [u8], names: [u8], data: [u8], values: Vec<f64> }
 pub struct Index { name: String, file: String, data: [u8], ends: [i64] }
 // others: object folders of further repositories read like Git alternates.
+// kept: bodies a judge call read and the next apply call writes, by object id.
 pub struct ObjectRoot { path: String }
-pub struct CheckpointStore { root: String, others: Vec<ObjectRoot>, packs: Vec<Index>, held: i64 }
+pub struct KeptBody { data: [u8] }
+pub struct CheckpointStore { root: String, others: Vec<ObjectRoot>, packs: Vec<Index>, held: i64, kept: HashMap<String, KeptBody>, kept_size: i64 }
 struct PackFile { file: ReadFile, last: i64 }
 // Integer keys: a packed object by pack and offset, a loose one by its id prefix.
 // A loose entry keeps its id so a prefix collision reads as a miss.
@@ -1002,12 +1004,14 @@ struct Store {
   files: Vec<Option<PackFile>>, opened: i64,
   bases: HashMap<i64, Blob>, cached: i64, sizes: HashMap<i64, Size>,
   block: [u8], pack: i64, start: i64, input: [u8],
+  // Object folder that held the last loose object: 0 for root, i+1 for others[i]. Tried first.
+  near: i64,
   // Reused per call: an inflated delta and a spare result buffer for the next chain step.
   scratch: [u8], spare: [u8]
 }
 
 pub fn open_store(repo: str) -> CheckpointStore ! alloc {
-  return CheckpointStore { root: join(is_windows(),repo,"objects"), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0 };
+  return CheckpointStore { root: join(is_windows(),repo,"objects"), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0, kept: map_new::<String,KeptBody>(), kept_size: 0 };
 }
 
 pub fn open_stores(repos: Vec<String>) -> CheckpointStore ! alloc {
@@ -1390,20 +1394,28 @@ fn loose_path(root: str, id: [u8]) -> String ! alloc {
   return string_from_utf8_lossy(bytes);
 }
 
+fn loose_at(idx: CheckpointStore, at: i64, id: [u8]) -> String ! alloc {
+  if at < 1 || at > len(idx.others) { return loose_path(idx.root,id); }
+  return loose_path(vec_get::<ObjectRoot>(idx.others,at-1).path,id);
+}
+
 fn source(inout s: Store, loc: Location, id: [u8], key: i64) -> Option<Source> ! fs, alloc {
   let mut src: Source = Source { key: key, id: loose_id(key,id), file: None::<ReadFile>, pack: loc.pack,
     origin: loc.at, at: 0, last: 0, header: no_bytes(), kind: 0, size: 0, parent: no_bytes(), offset: 0 };
   if loc.pack < 0 {
     if len(id) != 20 { s.code = BAD; return None; }
-    let path: String = loose_path(s.idx.root,id);
+    let first: i64 = s.near;
+    let path: String = loose_at(s.idx,first,id);
     if len(path) == 0 { s.code = BAD; return None; }
     let mut err: i64 = 0;
     let mut found: Option<ReadFile> = open_read(path,inout err);
-    for i in 0..len(s.idx.others) {
+    for i in 0..len(s.idx.others)+1 {
       if err != 1 { break; }
-      let next: String = loose_path(vec_get::<ObjectRoot>(s.idx.others,i).path,id);
+      if i == first { continue; }
+      let next: String = loose_at(s.idx,i,id);
       err = 0;
       found = open_read(next,inout err);
+      if err == 0 { s.near = i; }
     }
     let Some(file) = found else { s.code = io_error(err,true); return None; };
     let Some(info) = stat(file,inout err) else { s.code = io_error(err,false); return None; };
@@ -2378,11 +2390,11 @@ fn finish(take reply: Reply, code: i64, held: i64, cap: i64) -> Reply ! alloc
 
 // The caller puts s.idx back into the state. Dropping the rest closes the pack files.
 fn take_store(inout state: CheckpointStore) -> Store ! fs, alloc {
-  let empty: CheckpointStore = CheckpointStore { root: string_new(), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0 };
+  let empty: CheckpointStore = CheckpointStore { root: string_new(), others: vec_new::<ObjectRoot>(), packs: vec_new::<Index>(), held: 0, kept: map_new::<String,KeptBody>(), kept_size: 0 };
   let idx: CheckpointStore = replace(inout state,move empty);
   return Store { idx: move idx, limit: LIMIT, code: 0,
     files: vec_new::<Option<PackFile>>(), opened: 0, bases: map_new::<i64,Blob>(),
-    cached: 0, sizes: map_new::<i64,Size>(), block: no_bytes(), pack: -1, start: 0, input: no_bytes(),
+    cached: 0, sizes: map_new::<i64,Size>(), block: no_bytes(), pack: -1, start: 0, input: no_bytes(), near: 0,
     scratch: no_bytes(), spare: no_bytes() };
 }
 

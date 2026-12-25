@@ -162,7 +162,7 @@ interface Native {
 }
 
 // Remove borrowed state from the pool so concurrent calls on the same repository can proceed independently.
-const idle: { repo: string; state: Store; held: number }[] = [];
+const idle: { repo: string; state: Store; held: number; expiry?: NodeJS.Timeout }[] = [];
 let heldBytes = 0;
 
 function borrow(api: Native, repo: string, repos?: string[]): Store {
@@ -170,16 +170,29 @@ function borrow(api: Native, repo: string, repos?: string[]): Store {
     if (idle[i].repo !== repo) continue;
     const [entry] = idle.splice(i, 1);
     heldBytes -= entry.held;
+    clearTimeout(entry.expiry);
     return entry.state;
   }
   return repos ? api.openStores(repos) : api.openStore(repo);
 }
 
-function release(repo: string, state: Store, held: number): void {
-  idle.push({ repo, state, held });
-  heldBytes += held;
+/** File contents kept for a following apply call are dropped with their state after this time. */
+const KEPT_MS = 10_000;
+
+function release(repo: string, state: Store, held: number, kept = 0): void {
+  const entry: (typeof idle)[number] = { repo, state, held: held + kept };
+  if (kept) {
+    entry.expiry = setTimeout(() => {
+      const at = idle.indexOf(entry);
+      if (at >= 0) heldBytes -= idle.splice(at, 1)[0].held;
+    }, KEPT_MS).unref();
+  }
+  idle.push(entry);
+  heldBytes += entry.held;
   while (idle.length > 1 && (idle.length > 32 || heldBytes > 32 * 1024 * 1024)) {
-    heldBytes -= idle.shift()!.held;
+    const oldest = idle.shift()!;
+    clearTimeout(oldest.expiry);
+    heldBytes -= oldest.held;
   }
 }
 
@@ -698,7 +711,7 @@ interface Native {
     op: number; root: string; mask: number; platform: number; commits: string[]; paths: string[];
     before: number[]; after: number[]; backups: number[]; marks: boolean[]; shas: string[]; shaKinds: string[]; afterIds: string[]; afterKinds: number[];
   }): Promise<{
-    code: number; held: number; codes: Float64Array; errors: Float64Array; fails: Float64Array; sizes: Float64Array;
+    code: number; held: number; kept: number; codes: Float64Array; errors: Float64Array; fails: Float64Array; sizes: Float64Array;
     kinds: Buffer; digests: string[]; names: string[]; ids: string[];
   }>;
 }
@@ -720,10 +733,12 @@ export async function snapshotStepsNative(repos: string[], op: StepOp, root: str
     backups: steps.map(step => at(step.backup)), marks: steps.map(step => step.mark === true),
     shas: steps.map(step => step.sha ?? ''), shaKinds: steps.map(step => step.shaKind ?? ''),
     afterIds: steps.map(step => step.afterObject?.oid ?? ''), afterKinds: steps.map(step => step.afterObject?.kind ?? 0) };
+  // The judge and apply calls of one change name the same repositories in different order.
+  repos.sort();
   const key = repos.join('\0');
   const state = borrow(api, key, repos);
   const out = await api.snapshotSteps(state, new api.PruvCancel(), ask);
-  release(key, state, out.held);
+  release(key, state, out.held, out.kept);
   let clash = 0;
   // A stopped call reports the finished items. The rest were not touched.
   return steps.map((_, i) => i >= out.codes.length ? {

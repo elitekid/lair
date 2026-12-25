@@ -7,6 +7,8 @@ const STEP_RECOVER: i64 = 2;
 const STEP_PROBE: i64 = 3;
 const STEP_RESTORE: i64 = 4;
 const STEP_MATCH: i64 = 5;
+// Bytes a judge call may leave behind for the apply call that usually follows.
+const KEEP_LIMIT: i64 = 8388608;
 
 // commits holds 40-digit ids. before, after and backups index commits, -1 for absence.
 // after_ids and after_kinds name the object of the after side when an earlier judge call already found it, "" and 0 otherwise.
@@ -21,19 +23,21 @@ pub struct StepAsk {
 // fails: 0 or the read code of the first unreadable side, in which case codes is meaningless unless the hash already matched.
 // kinds: current kind, before kind and after kind per item (restore and match: 1 when anything is there). digests: before, after and current
 // for a judge call, only before for a marked match. sizes: bytes of the before side. names: a clash name for each code 38. ids: the object of the after side for a judge call.
+// kept: bytes left in the state for an apply call, the caller drops the state when none comes.
 // match without a before side asks whether the path is absent (30) or present (31).
 pub struct StepReply {
-  code: i64, held: i64, codes: Vec<f64>, errors: Vec<f64>, fails: Vec<f64>, sizes: Vec<f64>, kinds: [u8], digests: Vec<String>, names: Vec<String>, ids: Vec<String>
+  code: i64, held: i64, kept: i64, codes: Vec<f64>, errors: Vec<f64>, fails: Vec<f64>, sizes: Vec<f64>, kinds: [u8], digests: Vec<String>, names: Vec<String>, ids: Vec<String>
 }
 
 struct StepFile { kind: i64, data: [u8], id: [u8] }
 struct StepFolder { end: i64, data: [u8] }
 // Folder bodies from the top down to dir for the previous lookup, each with the end of its path in dir. Sorted paths reuse the shared
 // part and continue from pos in the last body. found is false when dir itself is absent.
-struct StepCursor { commit: i64, dir: String, folders: Vec<StepFolder>, pos: i64, found: bool }
+// near is the object folder of this side, see Store.
+struct StepCursor { commit: i64, dir: String, folders: Vec<StepFolder>, pos: i64, found: bool, near: i64 }
 
 fn step_cursor() -> StepCursor ! alloc {
-  return StepCursor { commit: -1, dir: string_new(), folders: vec_new::<StepFolder>(), pos: 0, found: false };
+  return StepCursor { commit: -1, dir: string_new(), folders: vec_new::<StepFolder>(), pos: 0, found: false, near: 0 };
 }
 
 fn step_file() -> StepFile ! alloc { return StepFile { kind: 0, data: no_bytes(), id: no_bytes() }; }
@@ -133,6 +137,19 @@ fn step_read(inout s: Store, flag: Stop, inout ready: i64, commit: str, at: i64,
     inout cur: StepCursor, inout out: StepFile) -> i64 ! fs, alloc {
   let begin: i64 = monotonic_ns();
   let mut hit: Hit = Hit { kind: kind, id: oid(str_bytes(known)) };
+  if len(hit.id) == 20 && kind >= 1 && kind <= 3 && s.idx.kept_size > 0 {
+    if let Some(body) = map_take::<String,KeptBody>(inout s.idx.kept,known) {
+      let size: i64 = len(body.data);
+      s.idx.kept_size = if s.idx.kept_size > size { s.idx.kept_size-size } else { 0 };
+      out.kind = kind;
+      out.id = copy(hit.id);
+      let mut held: KeptBody = move body;
+      let data: [u8] = replace(inout held.data,no_bytes());
+      out.data = move data;
+      return 0;
+    }
+  }
+  s.near = cur.near;
   if len(hit.id) != 20 || kind < 1 || kind > 3 { hit = step_lookup(inout s,flag,commit,at,path,inout cur); }
   let mut code: i64 = s.code;
   if code == 0 && hit.kind != 0 {
@@ -141,6 +158,7 @@ fn step_read(inout s: Store, flag: Stop, inout ready: i64, commit: str, at: i64,
     if code == 0 { out.kind = hit.kind; out.data = move data; out.id = copy(hit.id); }
     else if code != STOP { code = BODY; }
   }
+  cur.near = s.near;
   if code == 0 && monotonic_ns()-begin > 60000000000 { code = STOP; }
   if code != 0 {
     out.kind = 0;
@@ -222,6 +240,15 @@ fn step_blank(op: i64, inout out: StepReply) -> bool ! alloc {
   return true;
 }
 
+fn step_keep(inout s: Store, id: [u8], take data: [u8]) -> () ! alloc {
+  let size: i64 = s.idx.kept_size;
+  if size < 0 || len(data) > KEEP_LIMIT || size > KEEP_LIMIT-len(data) || len(s.idx.kept) >= MAX_LEN { return; }
+  let key: String = lossy(hex(id));
+  if map_contains::<String,KeptBody>(s.idx.kept,key) { return; }
+  s.idx.kept_size = size+len(data);
+  s.idx.kept = map_insert::<String,KeptBody>(move s.idx.kept,move key,KeptBody { data: move data });
+}
+
 fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: StepReply) -> i64 ! fs, alloc {
   let mut ready: i64 = start;
   let count: i64 = len(ask.paths);
@@ -301,7 +328,13 @@ fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: Ste
         q.prefer_sha = marked;
         q.backed = backed;
         code = w_apply(flag,q,q.data,ask.op != STEP_APPLY,inout seen,inout state,inout detail);
-        if ask.op == STEP_JUDGE { out.digests = vec_push::<String>(move out.digests,string_from(state.digest)); }
+        if ask.op == STEP_JUDGE {
+          out.digests = vec_push::<String>(move out.digests,string_from(state.digest));
+          if code == 0 && will.kind != 0 {
+            let body: [u8] = replace(inout q.data,no_bytes());
+            step_keep(inout s,will.id,move body);
+          }
+        }
       } else if !step_blank(ask.op,inout out) { return BAD; }
     }
     if ask.op == STEP_JUDGE {
@@ -327,8 +360,9 @@ fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: Ste
 pub fn snapshot_steps(inout state: CheckpointStore, flag: Stop, ask: StepAsk) -> StepReply ! fs, alloc {
   let scope: CancelScope = enter_cancel(flag);
   let mut s: Store = take_store(inout state);
-  let mut out: StepReply = StepReply { code: 0, held: 0, codes: vec_new::<f64>(), errors: vec_new::<f64>(), fails: vec_new::<f64>(), sizes: vec_new::<f64>(),
+  let mut out: StepReply = StepReply { code: 0, held: 0, kept: 0, codes: vec_new::<f64>(), errors: vec_new::<f64>(), fails: vec_new::<f64>(), sizes: vec_new::<f64>(),
     kinds: no_bytes(), digests: vec_new::<String>(), names: vec_new::<String>(), ids: vec_new::<String>() };
+  if ask.op != STEP_APPLY && s.idx.kept_size > 0 { s.idx.kept = map_new::<String,KeptBody>(); s.idx.kept_size = 0; }
   // A failed listing shows up as a read failure of the items that need a snapshot.
   let mut ready: i64 = reset(inout s,flag);
   if ready == MISSING { ready = reset(inout s,flag); }
@@ -337,6 +371,7 @@ pub fn snapshot_steps(inout state: CheckpointStore, flag: Stop, ask: StepAsk) ->
   let saved: CheckpointStore = move s.idx;
   state = move saved;
   out.held = state.held;
+  out.kept = state.kept_size;
   out.code = code;
   return move out;
 }
