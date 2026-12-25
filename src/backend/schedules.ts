@@ -8,6 +8,7 @@ import type { EngineId, EngineModel } from '../shared/contracts';
 import type { ScheduleStart } from '../shared/schedules';
 import type { StartChoice } from '../shared/start-choice';
 import { choiceAccount, refreshStoredPreferred, type StartAccountDeps } from './start-account';
+import { automationNative } from './automation-native';
 import { appendRemedies, scheduledTargetLimit, scheduleStartReason } from './schedule-credit-stop';
 import { t as workText } from '../shared/i18n/work-panels';
 import { ENGINE_IDS, type Schedule, type ScheduleDoneReason, type ScheduleEventInfo, type ScheduleInput, type SchedulePrecheck, type ScheduleRepeat, type ScheduleRun, type ScheduleSkipReason, type ScheduleStop, type Session } from '../shared/contracts';
@@ -50,88 +51,19 @@ const ONCE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0
 /** ISO time with zone (Z or ±hh:mm). */
 const ZONED = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
 
-/** Numeric comparison key for local time fields. */
-function localNumber(date: Date): number {
-  return (((date.getFullYear() * 100 + date.getMonth() + 1) * 100 + date.getDate()) * 100 + date.getHours()) * 100 + date.getMinutes();
+/** Kind, time text and number of a repeat for native/automation. */
+function repeatCells(repeat: ScheduleRepeat): [kind: string, text: string, number: number] {
+  return [repeat.kind, repeat.kind === 'once' ? repeat.at : 'time' in repeat ? repeat.time : '', repeat.kind === 'hourly' ? repeat.minute : repeat.kind === 'weekly' ? repeat.day : 0];
 }
 
-/**
- * Resolve local date and time to milliseconds. For daylight saving gaps use the next valid time that day.
- * For repeated times use the first occurrence.
- */
-function localMs(year: number, month: number, day: number, hour: number, minute: number): number {
-  const wanted = (((year * 100 + month + 1) * 100 + day) * 100 + hour) * 100 + minute;
-  const local = new Date(year, month, day, hour, minute);
-  let at = local.getTime();
-  // JS advances past gaps. Walk back to the earliest instant with local time at least wanted.
-  if (localNumber(local) !== wanted) {
-    for (let step = 0; step < 240 && localNumber(new Date(at - 60_000)) >= wanted; step++) at -= 60_000;
-  }
-  return at;
-}
-
-function splitTime(time: string): { hour: number; minute: number } {
-  const found = TIME.exec(time);
-  if (!found) return { hour: 0, minute: 0 };
-  return { hour: Number(found[1]), minute: Number(found[2]) };
-}
+const instant = (ms: number): number | undefined => ms === -1 ? undefined : ms;
 
 /** One-time occurrence in milliseconds, or undefined for malformed input. */
-function onceMs(at: string): number | undefined {
-  const found = ONCE.exec(at);
-  if (!found) return undefined;
-  const [, y, mo, d, h, mi] = found;
-  const date = new Date(Number(y), Number(mo) - 1, Number(d));
-  // Reject nonexistent dates such as February 31.
-  if (date.getFullYear() !== Number(y) || date.getMonth() !== Number(mo) - 1 || date.getDate() !== Number(d)) return undefined;
-  return localMs(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi));
-}
-
-/**
- * List scheduled occurrences in chronological order in (from, to]. Emit each local key (YYYY-MM-DD HH:MM) once.
- * Keep the daily scan within a seven-day window. limit is a safety cap.
- */
-export function occurrencesBetween(repeat: ScheduleRepeat, from: number, to: number, limit = 400): number[] {
-  if (!(to > from)) return [];
-  if (repeat.kind === 'github' || repeat.kind === 'every') return [];
-  if (repeat.kind === 'once') {
-    const at = onceMs(repeat.at);
-    return at !== undefined && at > from && at <= to ? [at] : [];
-  }
-  if (repeat.kind !== 'hourly' && repeat.kind !== 'daily' && repeat.kind !== 'weekdays' && repeat.kind !== 'weekly') return [];
-  const found = limit === 1 ? undefined : new Set<number>();
-  const time = repeat.kind === 'hourly' ? { hour: 0, minute: repeat.minute } : splitTime(repeat.time);
-  const lastHour = repeat.kind === 'hourly' ? 23 : time.hour;
-  const start = new Date(from);
-  const year = start.getFullYear();
-  const month = start.getMonth();
-  const firstDay = start.getDate();
-  // Advance by calendar date because days can span 23 or 25 hours.
-  for (let offset = 0; offset < 400 && (!found || found.size < limit); offset++) {
-    const day = new Date(year, month, firstDay + offset);
-    if (localMs(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0) > to) break;
-    const weekday = day.getDay();
-    if (repeat.kind === 'weekdays' && (weekday === 0 || weekday === 6)) continue;
-    if (repeat.kind === 'weekly' && weekday !== repeat.day) continue;
-    for (let hour = time.hour; hour <= lastHour; hour++) {
-      const ms = localMs(day.getFullYear(), day.getMonth(), day.getDate(), hour, time.minute);
-      if (ms > from && ms <= to) {
-        if (!found) return [ms];
-        found.add(ms);
-      }
-    }
-  }
-  return found ? [...found].sort((a, b) => a - b) : [];
-}
+const onceMs = (at: string): number | undefined => instant(automationNative().nextDue('once', at, 0, -8.64e15));
 
 /** First occurrence strictly later than the supplied time, or undefined for a past one-time schedule. Recurrences always occur within eight days. */
 export function nextOccurrence(repeat: ScheduleRepeat, after: number): number | undefined {
-  if (repeat.kind === 'github' || repeat.kind === 'every') return undefined;
-  if (repeat.kind === 'once') {
-    const at = onceMs(repeat.at);
-    return at !== undefined && at > after ? at : undefined;
-  }
-  return occurrencesBetween(repeat, after, after + 9 * 24 * 60 * 60_000 + 60 * 60_000, 1)[0];
+  return instant(automationNative().nextDue(...repeatCells(repeat), after));
 }
 
 export interface PickedRun { due: number; trigger: 'time' | 'catch-up' }
@@ -142,27 +74,12 @@ export interface PickedSkip { reason: ScheduleSkipReason; /** Absent for too-old
  * Group skipped occurrences by reason. Combine all occurrences older than seven days into one too-old entry.
  * prevTickAt is the previous check in this run or stored lastTickAt if absent. bootAt is the current backend startup time.
  */
-export function pickRun(input: { repeat: ScheduleRepeat; nextAt: number; now: number; prevTickAt?: number; bootAt: number; lastTickAt?: number }): { run?: PickedRun; skipped: PickedSkip[] } {
-  const { repeat, nextAt, now, bootAt } = input;
+export function pickRun({ repeat, nextAt, now, prevTickAt = NaN, bootAt, lastTickAt = NaN }: { repeat: ScheduleRepeat; nextAt: number; now: number; prevTickAt?: number; bootAt: number; lastTickAt?: number }): { run?: PickedRun; skipped: PickedSkip[] } {
   if (nextAt > now) return { skipped: [] };
-  const windowStart = now - SCHEDULE_WINDOW_MS;
-  const skipped: PickedSkip[] = [];
-  if (nextAt < windowStart) skipped.push({ reason: 'too-old', due: nextAt });
-  const due = occurrencesBetween(repeat, Math.max(nextAt, windowStart) - 1, now, SCHEDULE_WINDOW_MS / 3_600_000 + 8);
-  const chosen = due.at(-1);
-  if (chosen === undefined) return { skipped };
-  const prev = input.prevTickAt ?? input.lastTickAt;
-  const checked = prev !== undefined && now - prev <= SCHEDULE_TICK_GAP_MS;
-  const onTime = prev === undefined ? now - chosen <= SCHEDULE_TICK_GAP_MS : chosen > prev && checked;
-  const groups = new Map<ScheduleSkipReason, PickedSkip>();
-  for (const at of due.slice(0, -1)) {
-    // Infer downtime only after the last check and before boot. For other misses report only that no check occurred.
-    const reason: ScheduleSkipReason = at < bootAt && input.lastTickAt !== undefined && at > input.lastTickAt ? 'app-off' : 'not-checked';
-    const group = groups.get(reason);
-    if (group) { group.count = (group.count ?? 0) + 1; group.due = at; } else groups.set(reason, { reason, count: 1, due: at });
-  }
-  skipped.push(...groups.values());
-  return { run: { due: chosen, trigger: onTime ? 'time' : 'catch-up' }, skipped };
+  const [old, due, onTime, ...groups] = automationNative().pickDue(...repeatCells(repeat), nextAt, now, prevTickAt, lastTickAt, bootAt, SCHEDULE_WINDOW_MS, SCHEDULE_TICK_GAP_MS);
+  const skipped: PickedSkip[] = old ? [{ reason: 'too-old', due: nextAt }] : [];
+  for (let i = 0; i < groups.length; i += 3) skipped.push({ reason: groups[i] === 1 ? 'app-off' : 'not-checked', count: groups[i + 1]!, due: groups[i + 2]! });
+  return due === -1 ? { skipped } : { run: { due: due!, trigger: onTime ? 'time' : 'catch-up' }, skipped };
 }
 
 /**

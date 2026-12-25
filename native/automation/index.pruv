@@ -1,0 +1,249 @@
+// When schedules are due, in the machine's local time.
+trusted rust type LocalZone = "::pruv_host::LocalZone";
+trusted rust fn local_zone() -> LocalZone ! fs, alloc ensures true = "::pruv_host::local_zone";
+trusted rust fn release_zone(take zone: LocalZone) -> () ensures true = "::pruv_host::release_zone";
+trusted rust fn offset_minutes(zone: LocalZone, epoch_ms: i64) -> i64
+  ensures -1440 <= result && result <= 1440
+  = "::pruv_host::offset_minutes";
+
+// Repeating schedules use the hours first..last on days that match. weekday is 0 for Sunday, 7 for Monday to Friday and -1 for every day.
+// A one-time schedule uses only its instant.
+struct Rule { valid: bool, single: bool, first: i64, last: i64, minute: i64, weekday: i64, once: i64 }
+
+// Position in the walk over local days. shift is UTC minus local time for the whole day, or 9999 on days near a clock change.
+struct Walk { day: i64, hour: i64, shift: i64, opened: bool, latest: i64 }
+
+fn offset_at(zone: LocalZone, minute: i64) -> i64
+  requires -200000000000 <= minute && minute <= 200000000000
+  ensures -1440 <= result && result <= 1440
+{
+  return offset_minutes(zone,minute*60000);
+}
+
+// The UTC minute for a local wall-clock minute counted from 1970-01-01. The first of two repeated times is used.
+// A time skipped by a clock change becomes the first minute after the change.
+fn utc_minute(zone: LocalZone, wall: i64) -> i64
+  requires -150000000000 <= wall && wall <= 150000000000
+  ensures wall-1440 <= result && result <= wall+1440
+{
+  let before: i64 = offset_at(zone,wall-1440);
+  let after: i64 = offset_at(zone,wall+1440);
+  if before == after || offset_at(zone,wall+before) == before { return wall+before; }
+  if before < after || offset_at(zone,wall+after) == after { return wall+after; }
+  let mut low: i64 = wall+after;
+  let mut high: i64 = wall+before;
+  for step in 0..12
+    invariant wall-1440 <= low && low <= wall+1440 && wall-1440 <= high && high <= wall+1440
+  {
+    if high-low <= 1 { break; }
+    let middle: i64 = low+(high-low)/2;
+    if middle < low || middle > high { break; }
+    if offset_at(zone,middle) == before { low = middle; } else { high = middle; }
+  }
+  return high;
+}
+
+fn digits(text: [u8], at: i64, count: i64) -> i64
+  requires 0 <= at && 1 <= count && count <= 4 && at+count <= len(text)
+  ensures -1 <= result && result <= 9999
+{
+  let mut value: i64 = 0;
+  for i in 0..count
+    invariant 0 <= value && (i == 0 ==> value == 0) && (i == 1 ==> value <= 9) && (i == 2 ==> value <= 99) && (i == 3 ==> value <= 999) && (i == 4 ==> value <= 9999)
+  {
+    let c: i64 = text[at+i];
+    if c < 48 || c > 57 { return -1; }
+    value = value*10+c-48;
+  }
+  return value;
+}
+
+// Days since 1970-01-01 in the Gregorian calendar, or none for a date that does not exist.
+fn day_number(year: i64, month: i64, day: i64) -> Option<i64>
+  requires -1 <= year && year <= 9999 && -1 <= month && month <= 9999 && -1 <= day && day <= 9999
+  ensures is_some(result) ==> -800000 <= some_val(result) && some_val(result) <= 3000000
+{
+  // Date treats years below 100 as 1900 to 1999, so they never matched.
+  if year < 100 || month < 1 || month > 12 || day < 1 { return None; }
+  let mut longest: i64 = 31;
+  if month == 4 || month == 6 || month == 9 || month == 11 { longest = 30; }
+  if month == 2 { longest = 28; if year%4 == 0 && (year%100 != 0 || year%400 == 0) { longest = 29; } }
+  if day > longest { return None; }
+  let mut y: i64 = year;
+  let mut m: i64 = month-3;
+  if month <= 2 { y = year-1; m = month+9; }
+  return Some(365*y+y/4-y/100+y/400+(153*m+2)/5+day-719469);
+}
+
+// kind and text come from the saved schedule: HH:MM, or YYYY-MM-DDTHH:MM for once. number is the minute of hourly or the weekday of weekly.
+fn read_rule(zone: LocalZone, kind: str, text: str, number: i64) -> Rule {
+  let t: ref [u8] = str_bytes(text);
+  let mut rule: Rule = Rule { valid: false, single: false, first: 0, last: 0, minute: 0, weekday: -1, once: -1 };
+  if kind == "once" {
+    if len(t) != 16 || t[4] != 45 || t[7] != 45 || t[10] != 84 || t[13] != 58 { return move rule; }
+    let hour: i64 = digits(t,11,2);
+    let minute: i64 = digits(t,14,2);
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 { return move rule; }
+    let Some(day) = day_number(digits(t,0,4),digits(t,5,2),digits(t,8,2)) else { return move rule; };
+    rule.valid = true;
+    rule.single = true;
+    rule.once = utc_minute(zone,day*1440+hour*60+minute)*60000;
+    return move rule;
+  }
+  if kind == "hourly" {
+    if number < 0 || number > 59 { return move rule; }
+    rule.valid = true;
+    rule.last = 23;
+    rule.minute = number;
+    return move rule;
+  }
+  if kind == "weekdays" { rule.weekday = 7; }
+  else if kind == "weekly" {
+    if number < 0 || number > 6 { return move rule; }
+    rule.weekday = number;
+  }
+  else if kind != "daily" { return move rule; }
+  rule.valid = true;
+  // A malformed time means midnight.
+  if len(t) == 5 && t[2] == 58 {
+    let hour: i64 = digits(t,0,2);
+    let minute: i64 = digits(t,3,2);
+    if hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 { rule.first = hour; rule.last = hour; rule.minute = minute; }
+  }
+  return move rule;
+}
+
+fn day_matches(rule: Rule, day: i64) -> bool
+  requires -110000000 <= day && day <= 110000000
+{
+  // 1970-01-01 was a Thursday.
+  let weekday: i64 = ((day+4)%7+7)%7;
+  if rule.weekday == 7 { return weekday != 0 && weekday != 6; }
+  return rule.weekday < 0 || weekday == rule.weekday;
+}
+
+// Start at the local day of the instant from.
+fn walk_from(zone: LocalZone, from: i64) -> Walk
+  requires -8640000000000000 <= from && from <= 8640000000000000
+  ensures -110000000 <= result.day && result.day <= 110000000
+{
+  let mut minute: i64 = from/60000;
+  if from%60000 < 0 { minute = minute-1; }
+  let local: i64 = minute-offset_at(zone,minute);
+  let mut day: i64 = local/1440;
+  if local%1440 < 0 { day = day-1; }
+  return Walk { day: day, hour: 0, shift: 9999, opened: false, latest: from };
+}
+
+// The next due instant after walk.latest and at or before to, or -1 at the end. Two times skipped by one clock change count once.
+fn advance(zone: LocalZone, rule: Rule, inout walk: Walk, to: i64) -> i64 {
+  if !rule.valid { return -1; }
+  if rule.single {
+    if walk.opened || rule.once <= walk.latest || rule.once > to { return -1; }
+    walk.opened = true;
+    return rule.once;
+  }
+  for step in 0..2000 {
+    if walk.day < -100000000 || walk.day > 100000000 || walk.hour < 0 || walk.hour > 24 { return -1; }
+    if !walk.opened {
+      if utc_minute(zone,walk.day*1440)*60000 > to { return -1; }
+      if !day_matches(rule,walk.day) { walk.day = walk.day+1; continue; }
+      walk.opened = true;
+      walk.hour = rule.first;
+      walk.shift = offset_at(zone,(walk.day-1)*1440);
+      if offset_at(zone,(walk.day+3)*1440) != walk.shift { walk.shift = 9999; }
+      continue;
+    }
+    if walk.hour > rule.last { walk.opened = false; walk.day = walk.day+1; continue; }
+    if rule.minute < 0 || rule.minute > 59 { return -1; }
+    let wall: i64 = walk.day*1440+walk.hour*60+rule.minute;
+    walk.hour = walk.hour+1;
+    let mut at: i64 = 0;
+    if walk.shift >= -1440 && walk.shift <= 1440 { at = (wall+walk.shift)*60000; } else { at = utc_minute(zone,wall)*60000; }
+    if at > to { return -1; }
+    if at > walk.latest { walk.latest = at; return at; }
+  }
+  return -1;
+}
+
+// JS times are finite and at most 8.64e15 ms from 1970. Anything else has no due time.
+fn instant(at: f64) -> Option<i64>
+  ensures is_some(result) ==> -8640000000000000 <= some_val(result) && some_val(result) <= 8640000000000000
+{
+  if at >= -8640000000000000.0 && at <= 8640000000000000.0 { return Some(i64(at)); }
+  return None;
+}
+
+// Zone rules come from the time zone data built into this module, which can be a version ahead of or behind the one in Node.
+// The first due instant after the given one, or -1. Repeating schedules always have one within eight days.
+pub fn next_due(kind: str, text: str, number: i64, after: f64) -> i64 ! fs, alloc {
+  let Some(from) = instant(after) else { return -1; };
+  let zone: LocalZone = local_zone();
+  let rule: Rule = read_rule(zone,kind,text,number);
+  let mut walk: Walk = walk_from(zone,from);
+  let mut to: i64 = from+781200000;
+  if kind == "once" { to = 9000000000000000; }
+  let at: i64 = advance(zone,rule,inout walk,to);
+  release_zone(move zone);
+  return at;
+}
+
+// For one schedule check, run only the latest instant due from next through now within the last week and count the others by reason.
+// previous is the check before this one and last the check saved before this start. Both are NaN when absent. boot is this start.
+// Result: 1 when occurrences older than a week were dropped, the instant to run or -1, 1 when it is on time,
+// then reason, count and latest instant per group in order of appearance. Reason 1 means the app was off and 2 that no check happened.
+pub fn pick_due(kind: str, text: str, number: i64, next: f64, now: f64, previous: f64, last: f64, boot: f64, window: i64, gap: i64) -> Vec<i64> ! fs, alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  let mut start: i64 = 0;
+  let mut end: i64 = 0;
+  let mut valid: bool = false;
+  if let Some(a) = instant(next) { if let Some(b) = instant(now) { start = a; end = b; valid = window >= 0 && window <= 1000000000; } }
+  if !valid || start < -8000000000000000 || end < -8000000000000000 {
+    out = vec_push::<i64>(move out,0);
+    return vec_push::<i64>(move out,-1);
+  }
+  let mut old: i64 = 0;
+  if start < end-window { old = 1; start = end-window; }
+  let zone: LocalZone = local_zone();
+  let rule: Rule = read_rule(zone,kind,text,number);
+  let mut walk: Walk = walk_from(zone,start-1);
+  let mut chosen: i64 = -1;
+  let mut reasons: [i64; 2] = [0,0];
+  let mut counts: [i64; 2] = [0,0];
+  let mut latest: [i64; 2] = [0,0];
+  for step in 0..400
+    invariant len(reasons) == 2 && len(counts) == 2 && len(latest) == 2 && 0 <= counts[0] && counts[0] <= step && 0 <= counts[1] && counts[1] <= step
+  {
+    let at: i64 = advance(zone,rule,inout walk,end);
+    if at < 0 { break; }
+    if chosen >= 0 {
+      let mut reason: i64 = 2;
+      if chosen < 8640000000000000 && f64(chosen) < boot && f64(chosen) > last { reason = 1; }
+      let mut slot: i64 = 0;
+      if reasons[0] != 0 && reasons[0] != reason { slot = 1; }
+      reasons[slot] = reason;
+      counts[slot] = counts[slot]+1;
+      latest[slot] = chosen;
+    }
+    chosen = at;
+  }
+  release_zone(move zone);
+  out = vec_push::<i64>(move out,old);
+  out = vec_push::<i64>(move out,chosen);
+  if chosen < 0 || chosen > 8640000000000000 { return move out; }
+  let mut seen: f64 = previous;
+  if f64_is_nan(previous) { seen = last; }
+  let mut on_time: i64 = 0;
+  if f64_is_nan(seen) { if end-chosen <= gap { on_time = 1; } }
+  else if f64(chosen) > seen && now-seen <= f64(gap) { on_time = 1; }
+  out = vec_push::<i64>(move out,on_time);
+  for slot in 0..2
+    invariant len(out) <= 3+3*slot && len(reasons) == 2 && len(counts) == 2 && len(latest) == 2
+  {
+    if reasons[slot] == 0 { break; }
+    out = vec_push::<i64>(move out,reasons[slot]);
+    out = vec_push::<i64>(move out,counts[slot]);
+    out = vec_push::<i64>(move out,latest[slot]);
+  }
+  return move out;
+}

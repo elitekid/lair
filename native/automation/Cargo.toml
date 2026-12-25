@@ -1,0 +1,26 @@
+[package]
+name = "automation_pruv"
+version = "0.1.0"
+edition = "2024"
+build = "../build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pruv bridge/host is linked from PRUV_ROOT by the native build. These are its crates.
+getrandom = "=0.4.4"
+miniz_oxide = "=0.9.1"
+tz-rs = "=0.7.3"
+tzdb = { version = "=0.7.3", default-features = false, features = ["local"] }
+zlib-rs = "=0.6.9"
+
+napi = { version = "=3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "=3.8.0"
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -494,6 +494,14 @@ fn generate(module: &str) {
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
         command.args(["--napi-state", "State"]);
+    } else if module == "automation" {
+        // Local time comes from the host bridge of the pinned Pruv source. The entries are short, so the caller waits for them.
+        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
+        let host = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/host/src/lib.rs");
+        println!("cargo:rerun-if-changed={}", host.parent().unwrap().display());
+        std::fs::write(output.with_file_name("bridges.rs"), format!("#[allow(dead_code, unused_imports)] #[path = {host:?}] mod host;\n")).unwrap();
+        command.arg("index.pruv").arg("--rust-extern").arg(format!("pruv_host={}", host.display()));
+        command.args(["--napi-sync", "next_due", "--napi-sync", "pick_due"]);
     } else {
         command.arg("index.pruv");
     }
