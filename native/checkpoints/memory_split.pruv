@@ -86,13 +86,24 @@ fn ms_line(b: [u8], from: i64) -> MsLine
   ensures from <= result.end && result.end <= len(b)
   ensures result.last || (from < result.next && result.next <= len(b))
 {
-  let lf: i64 = find_byte(b,10,from,len(b));
-  let cr: i64 = find_byte(b,13,from,lf);
-  if cr < lf {
-    if cr < len(b)-1 && b[cr+1] == 10 { return MsLine { end: cr, next: cr+2, last: false }; }
-    return MsLine { end: cr, next: cr+1, last: false };
+  // Doubling windows keep text that has only one of the two break bytes linear.
+  let mut at: i64 = from;
+  let mut width: i64 = 128;
+  while at < len(b)
+    invariant from <= at && at <= len(b) && 128 <= width && width <= 2097152
+    decreases len(b)-at
+  {
+    let stop: i64 = if len(b)-at > width { at+width } else { len(b) };
+    let lf: i64 = find_byte(b,10,at,stop);
+    let cr: i64 = find_byte(b,13,at,lf);
+    if cr < lf {
+      if cr < len(b)-1 && b[cr+1] == 10 { return MsLine { end: cr, next: cr+2, last: false }; }
+      return MsLine { end: cr, next: cr+1, last: false };
+    }
+    if lf < stop { return MsLine { end: lf, next: lf+1, last: false }; }
+    at = stop;
+    if width < 1048576 { width = width*2; }
   }
-  if lf < len(b) { return MsLine { end: lf, next: lf+1, last: false }; }
   return MsLine { end: len(b), next: len(b), last: true };
 }
 
@@ -473,7 +484,7 @@ fn ms_unwrap(input: [u8]) -> MsText ! alloc {
   {
     let line: MsLine = ms_line(input,at);
     let end: i64 = line.end;
-    let head: i64 = ms_skip_space(input,at);
+    let head: i64 = ms_skip_space(subview(input,0,end),at);
     let mut mark: i64 = 0;
     if head < end { mark = ms_fence_mark(input,head); }
     let units: i64 = ms_units(subview(input,at,end));
