@@ -31,7 +31,7 @@ pub struct State { session:String, ignore:bool, skip_thought:bool,
 // append 2 (parts), replace 3 (reply), thinking start 5 and stop 6 (message id; the first number is its row),
 // call start 7 (model), call usage 8, raw piece 9 (as 1, but the line goes on; a first piece with its text here ends at a character).
 // RPC reuses 1, 2 and 9. Kind 10 extends a thought. Antigravity uses 11 init, 12 text, 13 tool,
-// 14 usage, 15 result and 16 denied action (before the result).
+// 14 usage, 15 result, 16 denied action (before the result) and 17 recorded request.
 // Mask of 7 and 8: numbers present 1, 2, 4, 8, usage present 16.
 // Claude tools: 20 tool call (id, message id, title, detail), 21 text before a call (message id, title, detail), 22 web result
 // (id, query or URL, final URL, error, then a URL and a title for each result), 24 chain message (uuid, error), 25 echo (uuid).

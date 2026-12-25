@@ -18,7 +18,7 @@ import { shellGuardFolder } from './shell-delegation-guard';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import type { WorkerCapabilities } from '../shared/worker-capabilities';
 
-/** Maximum wait for an earlier launch in this HOME before the next launch can proceed without init. */
+/** Maximum wait for a launch's init, and for the earlier launches in this HOME to release the slot. */
 export const AGY_START_WAIT_MS = 60_000;
 
 /** Derive the default app-specific agy directory from the records directory each time. */
