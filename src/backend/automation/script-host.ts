@@ -189,7 +189,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
     }
     const pid = child.pid;
     // Match local-command.ts cleanup using Windows jobs or taskkill and group signals elsewhere.
-    const helperLost = win ? attachWindowsJob(child) : undefined;
+    if (win) attachWindowsJob(child);
     let windowsStop: Promise<void> | undefined;
     const stopWindows = (): Promise<void> => {
       windowsStop ??= (async () => {
@@ -238,7 +238,7 @@ export function runScript(deps: ScriptHostDeps, input: ScriptInput): Promise<Scr
       if (violation) { finish({ result: 'retry', note: violation, aborted: false, ...(violation === 'idle' ? { timedOut: true as const } : {}) }); return; }
       if (final) { finish({ result: final.result, ...(final.note ? { note: final.note } : {}), ...(final.needs?.length ? { needs: final.needs } : {}), aborted: false }); return; }
       const tail = stderrReason(redact(redactProviderKeys(stderr.trim())).text);
-      finish({ result: 'retry', note: helperLost?.() ? 'signal' : tail ? `no-result: ${tail}` : 'no-result', aborted: false });
+      finish({ result: 'retry', note: tail ? `no-result: ${tail}` : 'no-result', aborted: false });
     };
     /** Wait for accepted calls to finish or cancel so event handling and retries cannot overlap clicks. */
     const conclude = (): void => { void chain.then(decide, decide); };

@@ -368,7 +368,7 @@ function processStart(pid: number): Promise<number | undefined> {
  * return mismatch for PID reuse since live processes cannot share a PID. Within five seconds it might still be the original worker.
  * Return unknown because Date.now recorded just after launch cannot prove identity. Also return unknown for a direct child born from five seconds before
  * the recorded time up to the PID's start time, indicating surviving worker activity because Windows retains orphan parent IDs.
- * Queries miss grandchildren spawned in the 1–3 seconds before job assignment whose intermediate parent exited first (see win-job.ts).
+ * Queries miss grandchildren spawned before job assignment whose intermediate parent exited first (see win-job.ts).
  * Return unknown for errors, timeouts or unparseable output.
  */
 function windowsStale(pid: number, startedAt: number): Promise<'gone' | 'mismatch' | 'unknown'> {

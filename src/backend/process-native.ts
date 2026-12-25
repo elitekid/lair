@@ -6,6 +6,7 @@ import { DIAGNOSTICS_NATIVE, type DiagnosticsNative } from './process-native-dia
 import { FINDS_NATIVE, type FindsNative } from './process-native-finds';
 import { HOMES_NATIVE, type HomesNative } from './process-native-homes';
 import { INSTALLS_NATIVE, type InstallsNative } from './process-native-installs';
+import { JOBS_NATIVE, type JobsNative } from './process-native-jobs';
 import { STALLED_NATIVE, type StalledNative } from './process-native-stalled';
 import { LIMITS_NATIVE, type LimitsNative } from './process-native-limits';
 import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
@@ -19,7 +20,7 @@ export interface Processes {
 }
 
 interface NativeProcesses extends Processes, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
-  InstallsNative, SourcesNative, HomesNative, FindsNative, LocatesNative {}
+  InstallsNative, JobsNative, SourcesNative, HomesNative, FindsNative, LocatesNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
 let loaded: ProcessApi | undefined;
@@ -46,7 +47,7 @@ export function processes(): ProcessApi {
       'startAccountFlags',
       ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE,
-      ...INSTALLS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
+      ...INSTALLS_NATIVE, ...JOBS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];
     if (Object.getOwnPropertyNames(api).length === entries.length
       && entries.every(name => Object.hasOwn(api, name) && typeof api[name] === 'function')) {

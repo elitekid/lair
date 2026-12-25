@@ -93,8 +93,7 @@ export function runLocalCommand(command: string, cwd: string, timeoutMs: number,
     } catch { finish({ kind: 'fail', fail: 'spawn', ...text() }); return; }
     const pid = child.pid;
     // On Windows, settle only after job cleanup or taskkill descendant cleanup finishes.
-    // If the helper exits first, closing the job can kill the shell with status 0. Treat this as abnormal.
-    const helperLost = win ? attachWindowsJob(child) : undefined;
+    if (win) attachWindowsJob(child);
     let windowsStop: Promise<void> | undefined;
     const stopWindows = (): Promise<void> => {
       windowsStop ??= (async () => {
@@ -160,7 +159,6 @@ export function runLocalCommand(command: string, cwd: string, timeoutMs: number,
       const output = text();
       if (wasAborted) finish({ kind: 'aborted', ...output });
       else if (wasTimedOut) finish({ kind: 'fail', fail: 'timeout', ...output });
-      else if (helperLost?.()) finish({ kind: 'fail', fail: 'signal', ...output });
       else if (code === 0) finish({ kind: 'run', ...output });
       // zsh syntax and bash eval errors also exit with 1. Shell diagnostics indicate check failure even when this code normally means no work.
       else if (code === 1 && !output.stderr.split('\n').some(line => SHELL_DIAGNOSTIC.test(line))) finish({ kind: 'empty', ...output });

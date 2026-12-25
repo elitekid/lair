@@ -1,0 +1,133 @@
+pub trusted rust type JoHandle = "::lair_processes::jobs_host::Handle" drop ! proc;
+trusted rust struct JoRow { pid: i64, parent: i64, started: i64 } = "::lair_processes::jobs_host::Row";
+trusted rust type JoClock = "::std::time::Instant" drop ! proc;
+trusted rust fn jo_now() -> JoClock ! proc ensures true = "::std::time::Instant::now";
+trusted rust fn jo_create(inout err: i64) -> JoHandle ! proc ensures true = "::lair_processes::jobs_host::create";
+trusted rust fn jo_limit(job: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::limit";
+trusted rust fn jo_open(pid: i64, assign: bool, inout err: i64) -> JoHandle ! proc ensures true = "::lair_processes::jobs_host::open";
+trusted rust fn jo_time(process: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::time";
+trusted rust fn jo_exited(process: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::exited";
+trusted rust fn jo_assign(job: JoHandle, process: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::assign";
+trusted rust fn jo_snapshot(inout cutoff: i64, inout err: i64) -> JoHandle ! proc ensures true = "::lair_processes::jobs_host::snapshot";
+trusted rust fn jo_next(snap: JoHandle, first: bool, inout err: i64) -> Option<JoRow> ! proc ensures true = "::lair_processes::jobs_host::next";
+trusted rust fn jo_member(job: JoHandle, process: JoHandle) -> bool ! proc ensures true = "::lair_processes::jobs_host::member";
+trusted rust fn jo_clear(inout job: JoHandle) -> () ! proc ensures true = "::lair_processes::jobs_host::clear";
+trusted rust fn jo_current() -> i64 ! proc ensures true = "::lair_processes::jobs_host::current";
+trusted rust fn jo_terminate(job: JoHandle) -> () ! proc ensures true = "::lair_processes::jobs_host::terminate";
+trusted rust fn jo_count(job: JoHandle) -> i64 ! proc ensures true = "::lair_processes::jobs_host::count";
+trusted rust fn jo_elapsed(clock: JoClock) -> i64 ! proc ensures true = "::lair_processes::jobs_host::elapsed";
+trusted rust fn jo_wait(ms: i64) -> () ! proc ensures true = "::lair_processes::jobs_host::wait";
+
+pub struct WinJob { job: JoHandle, pid: i64, started: i64, error: i64, unbound: i64 }
+pub struct JoResult { zero: bool, tree: i64, unbound: i64 }
+
+// Recheck identity on the same handle used for assignment.
+fn jo_left(job: JoHandle, pid: i64, started: i64, bind: bool) -> bool ! proc {
+  let mut err: i64 = 0;
+  if bind {
+    let process: JoHandle = jo_open(pid,true,inout err);
+    if err == 0 && jo_time(process) == started && jo_assign(job,process) == 0 { return false; }
+  }
+  let live: JoHandle = jo_open(pid,false,inout err);
+  return err == 0 && jo_time(live) == started && jo_exited(live) == 0 && !jo_member(job,live);
+}
+
+// -1 unknown, otherwise count living unbound or remaining descendants.
+fn jo_walk(job: JoHandle, root: i64, start: i64, bind: bool) -> i64 ! proc, alloc {
+  if start <= 0 { return -1; }
+  let mut err: i64 = 0;
+  let mut cutoff: i64 = 0;
+  let snap: JoHandle = jo_snapshot(inout cutoff,inout err);
+  if err != 0 { return -1; }
+  let mut rows: Vec<JoRow> = vec_new::<JoRow>();
+  let mut first: bool = true;
+  while len(rows) < ES_MAX
+    invariant len(rows) <= ES_MAX
+    decreases ES_MAX-len(rows)
+  {
+    let item: Option<JoRow> = jo_next(snap,first,inout err);
+    first = false;
+    match item {
+      None => { break; }
+      Some(row) => {
+        // Error 87 means the root was gone after the snapshot. Any other mismatch can be a reused PID.
+        if row.pid == root && row.started != start && row.started != -87 { return -1; }
+        rows = vec_push::<JoRow>(move rows,move row);
+      }
+    }
+  }
+  if err != 0 || len(rows) >= ES_MAX { return -1; }
+  let me: i64 = jo_current();
+  let mut queue: Vec<i64> = vec_new::<i64>();
+  let mut left: i64 = 0;
+  // Each PID has one parent. Excluding root breaks any reachable cycle.
+  for k in 0..(len(rows)+1) {
+    let mut parent: i64 = root;
+    let mut since: i64 = start;
+    if k > 0 {
+      if k-1 >= len(queue) { break; }
+      let index: i64 = vec_get::<i64>(queue,k-1);
+      if index < 0 || index >= len(rows) { return -1; }
+      parent = vec_get::<JoRow>(rows,index).pid;
+      since = vec_get::<JoRow>(rows,index).started;
+    }
+    for i in 0..len(rows) {
+      if vec_get::<JoRow>(rows,i).parent != parent { continue; }
+      let pid: i64 = vec_get::<JoRow>(rows,i).pid;
+      let started: i64 = vec_get::<JoRow>(rows,i).started;
+      if pid == root || pid == me || started < since || started <= 0 || started > cutoff { continue; }
+      if len(queue) >= ES_MAX || left >= ES_MAX { return -1; }
+      queue = vec_push::<i64>(move queue,i);
+      if jo_left(job,pid,started,bind) { left = left+1; }
+    }
+  }
+  return left;
+}
+
+pub fn jo_attach(pid: i64) -> WinJob ! proc, alloc {
+  let mut err: i64 = 0;
+  let mut job: JoHandle = jo_create(inout err);
+  let mut started: i64 = 0;
+  let mut unbound: i64 = -1;
+  if err == 0 { err = jo_limit(job); }
+  if err == 0 {
+    let process: JoHandle = jo_open(pid,true,inout err);
+    if err == 0 {
+      started = jo_time(process);
+      err = jo_assign(job,process);
+      if err == 0 { unbound = jo_walk(job,pid,started,true); }
+    }
+  }
+  if err != 0 { jo_clear(inout job); }
+  return WinJob { job: move job, pid: pid, started: started, error: err, unbound: unbound };
+}
+
+pub fn jo_error(state: WinJob) -> i64 { return state.error; }
+
+// Checks run one at a time, so callers end every tree before queuing its check.
+pub fn jo_kill(state: WinJob) -> () ! proc { if state.error == 0 { jo_terminate(state.job); } }
+
+pub fn jo_stop(take state: WinJob) -> JoResult ! proc, alloc {
+  let mut zero: bool = false;
+  let mut tree: i64 = -1;
+  if state.error == 0 {
+    let clock: JoClock = jo_now();
+    jo_terminate(state.job);
+    // Most trees end within a few milliseconds.
+    let mut pause: i64 = 1;
+    for i in 0..100 invariant 1 <= pause && pause <= 100 {
+      if jo_elapsed(clock) >= 8000 { break; }
+      let n: i64 = jo_count(state.job);
+      if n == 0 {
+        zero = true;
+        tree = jo_walk(state.job,state.pid,state.started,false);
+        break;
+      }
+      if n < 0 { break; }
+      jo_terminate(state.job);
+      jo_wait(pause);
+      pause = if pause < 50 { pause*2 } else { 100 };
+    }
+  }
+  return JoResult { zero: zero, tree: tree, unbound: state.unbound };
+}

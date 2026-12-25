@@ -48,6 +48,7 @@ mod setup {
 }
 pub mod setup_host;
 pub mod locates_host;
+pub mod jobs_host;
 
 mod resource_io;
 mod limits;
