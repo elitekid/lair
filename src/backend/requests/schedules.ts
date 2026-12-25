@@ -788,7 +788,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const lines: ScheduleRun[] = picked.skipped.map(skip => ({ id: randomUUID(), due: new Date(skip.due).toISOString(), at, trigger, phase: 'skipped' as const,
       skip: skip.reason, ...(skip.count !== undefined ? { count: skip.count } : {}) }));
     const processed = picked.run ? picked.run.due : Date.parse(item.nextAt!);
-    const following = item.repeat.kind === 'once' ? undefined : nextOccurrence(item.repeat, Math.max(now, processed));
+    const following = item.repeat.kind === 'once' && picked.run ? undefined : nextOccurrence(item.repeat, Math.max(now, processed));
     const candidate = picked.run && { due: new Date(picked.run.due).toISOString(), at, trigger: picked.run.trigger };
     if (candidate && (item.deferred || scheduleRunning(item, paths))) {
       const { nextAt: _old, ...rest } = item;

@@ -8,7 +8,7 @@ import type { EngineId, EngineModel } from '../shared/contracts';
 import type { ScheduleStart } from '../shared/schedules';
 import type { StartChoice } from '../shared/start-choice';
 import { choiceAccount, refreshStoredPreferred, type StartAccountDeps } from './start-account';
-import { automationNative } from './automation-native';
+import { checkpoints } from './checkpoint-native';
 import { appendRemedies, scheduledTargetLimit, scheduleStartReason } from './schedule-credit-stop';
 import { t as workText } from '../shared/i18n/work-panels';
 import { ENGINE_IDS, type Schedule, type ScheduleDoneReason, type ScheduleEventInfo, type ScheduleInput, type SchedulePrecheck, type ScheduleRepeat, type ScheduleRun, type ScheduleSkipReason, type ScheduleStop, type Session } from '../shared/contracts';
@@ -51,7 +51,7 @@ const ONCE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0
 /** ISO time with zone (Z or ±hh:mm). */
 const ZONED = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
 
-/** Kind, time text and number of a repeat for native/automation. */
+/** Kind, time text and number of a repeat for native/checkpoints/due.pruv. */
 function repeatCells(repeat: ScheduleRepeat): [kind: string, text: string, number: number] {
   return [repeat.kind, repeat.kind === 'once' ? repeat.at : 'time' in repeat ? repeat.time : '', repeat.kind === 'hourly' ? repeat.minute : repeat.kind === 'weekly' ? repeat.day : 0];
 }
@@ -59,11 +59,11 @@ function repeatCells(repeat: ScheduleRepeat): [kind: string, text: string, numbe
 const instant = (ms: number): number | undefined => ms === -1 ? undefined : ms;
 
 /** One-time occurrence in milliseconds, or undefined for malformed input. */
-const onceMs = (at: string): number | undefined => instant(automationNative().nextDue('once', at, 0, -8.64e15));
+const onceMs = (at: string): number | undefined => instant(checkpoints().nextDue('once', at, 0, -8.64e15));
 
 /** First occurrence strictly later than the supplied time, or undefined for a past one-time schedule. Recurrences always occur within eight days. */
 export function nextOccurrence(repeat: ScheduleRepeat, after: number): number | undefined {
-  return instant(automationNative().nextDue(...repeatCells(repeat), after));
+  return instant(checkpoints().nextDue(...repeatCells(repeat), after));
 }
 
 export interface PickedRun { due: number; trigger: 'time' | 'catch-up' }
@@ -76,7 +76,7 @@ export interface PickedSkip { reason: ScheduleSkipReason; /** Absent for too-old
  */
 export function pickRun({ repeat, nextAt, now, prevTickAt = NaN, bootAt, lastTickAt = NaN }: { repeat: ScheduleRepeat; nextAt: number; now: number; prevTickAt?: number; bootAt: number; lastTickAt?: number }): { run?: PickedRun; skipped: PickedSkip[] } {
   if (nextAt > now) return { skipped: [] };
-  const [old, due, onTime, ...groups] = automationNative().pickDue(...repeatCells(repeat), nextAt, now, prevTickAt, lastTickAt, bootAt, SCHEDULE_WINDOW_MS, SCHEDULE_TICK_GAP_MS);
+  const [old, due, onTime, ...groups] = checkpoints().pickDue(...repeatCells(repeat), nextAt, now, prevTickAt, lastTickAt, bootAt, SCHEDULE_WINDOW_MS, SCHEDULE_TICK_GAP_MS);
   const skipped: PickedSkip[] = old ? [{ reason: 'too-old', due: nextAt }] : [];
   for (let i = 0; i < groups.length; i += 3) skipped.push({ reason: groups[i] === 1 ? 'app-off' : 'not-checked', count: groups[i + 1]!, due: groups[i + 2]! });
   return due === -1 ? { skipped } : { run: { due: due!, trigger: onTime ? 'time' : 'catch-up' }, skipped };

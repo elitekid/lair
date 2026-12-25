@@ -419,8 +419,8 @@ fn generate(module: &str) {
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // Git and gh children (github.pruv, candidate.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three"].iter().flat_map(|name| ["--napi-parallel", name]))
-            // Emit synchronous path checks (paths.pruv) and relocation (relocate.pruv) for synchronous callers.
-            .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image"].iter().flat_map(|name| ["--napi-sync", name]))
+            // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.
+            .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image", "next_due", "pick_due"].iter().flat_map(|name| ["--napi-sync", name]))
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
                 .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))
@@ -494,14 +494,6 @@ fn generate(module: &str) {
         command.arg(input).arg("--manifest").arg(manifest);
         command.arg("--rust-extern").arg(format!("pruv_str={}", strings.display()));
         command.args(["--napi-state", "State"]);
-    } else if module == "automation" {
-        // Local time comes from the host bridge of the pinned Pruv source. The entries are short, so the caller waits for them.
-        println!("cargo:rerun-if-env-changed=PRUV_ROOT");
-        let host = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/host/src/lib.rs");
-        println!("cargo:rerun-if-changed={}", host.parent().unwrap().display());
-        std::fs::write(output.with_file_name("bridges.rs"), format!("#[allow(dead_code, unused_imports)] #[path = {host:?}] mod host;\n")).unwrap();
-        command.arg("index.pruv").arg("--rust-extern").arg(format!("pruv_host={}", host.display()));
-        command.args(["--napi-sync", "next_due", "--napi-sync", "pick_due"]);
     } else {
         command.arg("index.pruv");
     }

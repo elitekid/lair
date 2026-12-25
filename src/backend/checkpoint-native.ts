@@ -159,6 +159,10 @@ interface Native {
   scanCopy(flag: Stop, ask: CopyAsk): Promise<CopyScanReply>;
   /** See the comment above turn_changes in native/checkpoints/index.pruv for the result text format. */
   turnChanges(line: Uint8Array, thread: string, turn: string, patched: string): string;
+  /** First due instant after the given one, or -1. */
+  nextDue(kind: string, text: string, number: number, after: number): number;
+  /** Layout described before pick_due in native/checkpoints/due.pruv. */
+  pickDue(kind: string, text: string, number: number, next: number, now: number, previous: number, last: number, boot: number, window: number, gap: number): Float64Array;
 }
 
 // Remove borrowed state from the pool so concurrent calls on the same repository can proceed independently.
@@ -199,8 +203,8 @@ function release(repo: string, state: Store, held: number, kept = 0): void {
 let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
-  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget',
-  'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
+  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget', 'nextDue',
+  'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'pickDue', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',

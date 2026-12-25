@@ -43,7 +43,7 @@ fn utc_minute(zone: LocalZone, wall: i64) -> i64
   return high;
 }
 
-fn digits(text: [u8], at: i64, count: i64) -> i64
+fn read_digits(text: [u8], at: i64, count: i64) -> i64
   requires 0 <= at && 1 <= count && count <= 4 && at+count <= len(text)
   ensures -1 <= result && result <= 9999
 {
@@ -81,10 +81,10 @@ fn read_rule(zone: LocalZone, kind: str, text: str, number: i64) -> Rule {
   let mut rule: Rule = Rule { valid: false, single: false, first: 0, last: 0, minute: 0, weekday: -1, once: -1 };
   if kind == "once" {
     if len(t) != 16 || t[4] != 45 || t[7] != 45 || t[10] != 84 || t[13] != 58 { return move rule; }
-    let hour: i64 = digits(t,11,2);
-    let minute: i64 = digits(t,14,2);
+    let hour: i64 = read_digits(t,11,2);
+    let minute: i64 = read_digits(t,14,2);
     if hour < 0 || hour > 23 || minute < 0 || minute > 59 { return move rule; }
-    let Some(day) = day_number(digits(t,0,4),digits(t,5,2),digits(t,8,2)) else { return move rule; };
+    let Some(day) = day_number(read_digits(t,0,4),read_digits(t,5,2),read_digits(t,8,2)) else { return move rule; };
     rule.valid = true;
     rule.single = true;
     rule.once = utc_minute(zone,day*1440+hour*60+minute)*60000;
@@ -106,8 +106,8 @@ fn read_rule(zone: LocalZone, kind: str, text: str, number: i64) -> Rule {
   rule.valid = true;
   // A malformed time means midnight.
   if len(t) == 5 && t[2] == 58 {
-    let hour: i64 = digits(t,0,2);
-    let minute: i64 = digits(t,3,2);
+    let hour: i64 = read_digits(t,0,2);
+    let minute: i64 = read_digits(t,3,2);
     if hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 { rule.first = hour; rule.last = hour; rule.minute = minute; }
   }
   return move rule;
@@ -136,7 +136,7 @@ fn walk_from(zone: LocalZone, from: i64) -> Walk
 }
 
 // The next due instant after walk.latest and at or before to, or -1 at the end. Two times skipped by one clock change count once.
-fn advance(zone: LocalZone, rule: Rule, inout walk: Walk, to: i64) -> i64 {
+fn next_in_walk(zone: LocalZone, rule: Rule, inout walk: Walk, to: i64) -> i64 {
   if !rule.valid { return -1; }
   if rule.single {
     if walk.opened || rule.once <= walk.latest || rule.once > to { return -1; }
@@ -175,6 +175,7 @@ fn instant(at: f64) -> Option<i64>
 }
 
 // Zone rules come from the time zone data built into this module, which can be a version ahead of or behind the one in Node.
+// Unlike Date in Node, TZ set to a zone file or to a POSIX rule with summer time follows that zone's summer time.
 // The first due instant after the given one, or -1. Repeating schedules always have one within eight days.
 pub fn next_due(kind: str, text: str, number: i64, after: f64) -> i64 ! fs, alloc {
   let Some(from) = instant(after) else { return -1; };
@@ -183,7 +184,7 @@ pub fn next_due(kind: str, text: str, number: i64, after: f64) -> i64 ! fs, allo
   let mut walk: Walk = walk_from(zone,from);
   let mut to: i64 = from+781200000;
   if kind == "once" { to = 9000000000000000; }
-  let at: i64 = advance(zone,rule,inout walk,to);
+  let at: i64 = next_in_walk(zone,rule,inout walk,to);
   release_zone(move zone);
   return at;
 }
@@ -205,7 +206,9 @@ pub fn pick_due(kind: str, text: str, number: i64, next: f64, now: f64, previous
   let mut old: i64 = 0;
   if start < end-window { old = 1; start = end-window; }
   let zone: LocalZone = local_zone();
-  let rule: Rule = read_rule(zone,kind,text,number);
+  let mut rule: Rule = read_rule(zone,kind,text,number);
+  // The time zone changed after a one-time schedule was saved and its time there has passed. Run it at the saved instant.
+  if rule.single && old == 0 && rule.once < start { rule.once = start; }
   let mut walk: Walk = walk_from(zone,start-1);
   let mut chosen: i64 = -1;
   let mut reasons: [i64; 2] = [0,0];
@@ -214,7 +217,7 @@ pub fn pick_due(kind: str, text: str, number: i64, next: f64, now: f64, previous
   for step in 0..400
     invariant len(reasons) == 2 && len(counts) == 2 && len(latest) == 2 && 0 <= counts[0] && counts[0] <= step && 0 <= counts[1] && counts[1] <= step
   {
-    let at: i64 = advance(zone,rule,inout walk,end);
+    let at: i64 = next_in_walk(zone,rule,inout walk,end);
     if at < 0 { break; }
     if chosen >= 0 {
       let mut reason: i64 = 2;
