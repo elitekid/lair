@@ -12,7 +12,7 @@ import { type RolePolicy } from '../shared/role-policy';
 import { fitWebEvidence, normalizeSites, webHost, webKey } from '../shared/web-sources';
 import { TemporaryLedger } from './temp-ledger';
 import { createMigrateLedger, type MigrateLedger } from './store-migrate';
-import { type DelegationMemory, type DelegationSettled } from './store-delegations';
+import { type DelegationMemory } from './store-delegations';
 import { createPathMap } from './project-relocate/map';
 import { type RelocateRowsInput } from './store-relocate';
 import { type CompactionMemory } from './store-compactions';
@@ -541,10 +541,6 @@ export class SessionStore {
 
   pruneDelegationRecords(keep: Map<string, Set<string>>): void {
     return saving.pruneDelegationRecords(this.db, this.state, keep);
-  }
-
-  settledDelegations(since: string): DelegationSettled[] {
-    return loading.settledDelegations(this.db, since);
   }
 
   readFolders(): Map<string, SessionFolder> {

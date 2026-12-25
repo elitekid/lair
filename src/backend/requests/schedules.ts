@@ -93,7 +93,7 @@ export interface ScheduleRequestDeps {
   /** Check for an open budget with attached work before accepting a run. Close idle budgets during the busy check. */
   scheduleFreshBusy(session: Session): boolean;
   /** Call only the required deps.store methods directly on the service store to preserve binding. */
-  store: Pick<SessionStore, 'saveSchedule' | 'saveDraft' | 'saveScheduleClock' | 'removeSchedule' | 'directory' | 'automation' | 'actions' | 'settledDelegations'>;
+  store: Pick<SessionStore, 'saveSchedule' | 'saveDraft' | 'saveScheduleClock' | 'removeSchedule' | 'directory' | 'automation' | 'actions'>;
   /** Forward local monitoring send requests. Accept a prior submission with the same request ID and text. */
   sendText(sessionId: string, requestId: string, text: string, source: RequestSource): Promise<void>;
   reportError(message: string, i18n?: WireText): void;
@@ -187,7 +187,6 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     appendEffect: row => deps.store.automation.appendEffect(row),
     setEffectResult: (id, result, label) => deps.store.automation.updateEffectResult(id, result, label),
     tables: deps.store.automation,
-    settledDelegations: since => deps.store.settledDelegations(since),
     sendText: (sessionId, requestId, text, source) => deps.sendText(sessionId, requestId, text, { ...source, senderTitle: schedules.get(source.id)?.name }),
     createImported: (id, definition) => importTask(id, definition),
     bootAt: deps.bootAt,

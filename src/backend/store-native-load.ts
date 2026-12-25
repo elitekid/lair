@@ -8,7 +8,7 @@ import { splitReply } from '../logic/reply-blocks';
 import { RECOVERY_REBOOT_MS } from './recovery-postpone';
 import { leaveTurnsUnread, unreadFacts, type TurnFacts } from './turn-facts';
 import { DEFERRED_DETAIL_KEY, type DeferredDetail, lazyReply, withReply, deferredOf, markDeferred } from './turn-detail';
-import type { DelegationMemory, DelegationSettled } from './store-delegations';
+import type { DelegationMemory } from './store-delegations';
 import type { CompactionMemory } from './store-compactions';
 import type { DelegationTextRecord } from './store-types';
 import { storeNative, sqliteError, type SessionDb } from './store-native';
@@ -36,7 +36,6 @@ interface Native {
   slDelegationText(db: SessionDb, a: string, b: string): Rows;
   slDelegationTask(db: SessionDb, a: string, b: string): Rows;
   slDelegationTasks(db: SessionDb, a: string): Rows;
-  slSettled(db: SessionDb, a: string): Rows;
   slDeliveryTexts(db: SessionDb, a: string): Rows;
   slFill(db: SessionDb, a: string, b: string): Rows;
   slViewRange(db: SessionDb, a: string, b: string): Rows;
@@ -960,8 +959,4 @@ export function readDelegationTask(db: SessionDb, sessionId: string, delegationI
 
 export function readDelegationTasks(db: SessionDb, sessionId: string): Map<string, string> {
   return new Map(decoded<[string, string][]>(storeNative<Native>().slDelegationTasks(db, sessionId)));
-}
-
-export function settledDelegations(db: SessionDb, since: string): DelegationSettled[] {
-  return checked(storeNative<Native>().slSettled(db, since)).cells.map(cell => JSON.parse(cell) as DelegationSettled);
 }

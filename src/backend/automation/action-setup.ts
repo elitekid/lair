@@ -53,8 +53,6 @@ export function createTaskActions(deps: {
   setEffectResult(id: string, result: EffectRow['result'], label?: string): void;
   /** Event persistence functions. */
   tables: IngestTables;
-  /** Unused. Catch-up now reads settled delegations in the store. Remove this with the argument in requests/schedules.ts. */
-  settledDelegations?: (since: string) => unknown;
   /** Local backend send request. Accept an existing submission with identical request ID and text. */
   sendText(sessionId: string, requestId: string, text: string, source: RequestSource): Promise<void>;
   /** Validate and import a stopped script task with the specified ID. */
