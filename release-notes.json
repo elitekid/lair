@@ -13,6 +13,16 @@
       },
       {
         "kind": "fixed",
+        "ko": "작업트리나 격리 복사본에서 진행하는 대화에 프로젝트 규칙이 빠지던 문제를 고쳤습니다.",
+        "en": "Chats working in a worktree or an isolated copy now receive their project's rules."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 새 대화에 붙을 규칙을 미리 확인하지 못하던 문제를 고쳤습니다.",
+        "en": "The AI can now preview the rules a new chat would receive."
+      },
+      {
+        "kind": "fixed",
         "ko": "node_modules/electron이 든 위임 사본을 버려도 파일이 남던 문제를 고쳤습니다.",
         "en": "Fixed discarding a delegation copy that contains node_modules/electron leaving files behind."
       },

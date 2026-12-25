@@ -1465,8 +1465,9 @@ export class AppActionRunner {
       args.targetSessionId = args.sessionId;
       delete args.sessionId;
     }
-    // Both automatic compaction requests target one level only. Skip the session ID default for project or global settings.
-    const layerOther = (entry.name === 'request.file-favorites' && args.projectId !== undefined) || (entry.name === 'request.auto-compact-read' && args.scope !== 'session') || (entry.name === 'request.set-auto-compact-override' && args.projectId !== undefined);
+    // Both automatic compaction requests target one level only. Skip the session ID default for project or global settings, and for a new chat rule preview.
+    const layerOther = (entry.name === 'request.file-favorites' && args.projectId !== undefined) || (entry.name === 'request.auto-compact-read' && args.scope !== 'session') || (entry.name === 'request.set-auto-compact-override' && args.projectId !== undefined)
+      || (entry.name === 'common-rules.read' && args.newChat !== undefined && !sessionIdArg);
     if ('sessionId' in entry.params.properties && args.sessionId === undefined && !layerOther) {
       args.sessionId = typeof sessionIdArg === 'string' && sessionIdArg ? sessionIdArg : session.id;
     }

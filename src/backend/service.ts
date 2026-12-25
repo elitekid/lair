@@ -1136,7 +1136,7 @@ export class SessionService {
       rulesSettings: () => this.settings,
       commitSettings,
       rulesChanged: () => { this.stamps.rulesChanged(); this.changed(); },
-    }, () => instructionAccounts(this.engineViews(false), this.settings));
+    }, () => instructionAccounts(this.engineViews(false), this.settings), path => this.worktrees.containing(path));
     this.commonMemoryRequests = createCommonMemoryRequests({
       tables: store.commonMemory,
       rules: this.rules,

@@ -38,6 +38,7 @@ import { within } from '../workspace';
 import { type FileAccess, memoryFileName } from '../files';
 import { samePath } from '../path-compare';
 import type { DomainHandlers } from './types';
+import { originPath, type PlaceKnown } from '../sub-sessions';
 import { alignOffset, fitSlice, offsetOf } from './ai-result';
 import { redactProviderKeys } from '../provider-accounts';
 
@@ -313,7 +314,7 @@ function requireTarget(allowed: unknown): asserts allowed {
   if (!allowed) throw new WireError(wire('wireWork.rules.reqCommonEngines'));
 }
 
-export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts) {
+export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => Accounts, worktreeAt: PlaceKnown['worktree']) {
   /** Linked files and revisions from settings with the rules stored in the memory table. */
   const rulesNow = () => settingsWithRules(deps.rulesSettings(), deps.memories).commonRules;
   /** Track real paths of rule files being saved to prevent concurrent saves to one file. */
@@ -503,6 +504,8 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     if (!active.get(engine)?.includes(account ?? 'default')) return undefined;
     const link = settings?.user?.links?.[engine];
     const root = deps.workspacePath();
+    // A managed worktree or copy stands for the folder it was made from, so that folder's project rules follow it.
+    const origin = originPath(folder, worktreeAt);
     const parts: { scope: RuleScope; index: number; text: string }[] = [];
     for (const scope of RULE_SCOPES) {
       const setting = settings?.[scope];
@@ -510,7 +513,7 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       setting.blocks.filter(block => visibleBlock(block, active)).forEach((block, index) => {
         if (block.projectId) {
           const project = deps.project(block.projectId);
-          if (!project || !folder || !within(project.path, folder)) return;
+          if (!project || !folder || !(within(project.path, folder) || within(project.path, origin))) return;
         }
         if (!block.enabled || !block.engines.includes(engine)) return;
         const text = instructionFileText(block.text, active);
