@@ -220,31 +220,23 @@ fn tf_plain(s: [u16]) -> bool {
   for i in 0..len(s) { if tf_meta(s[i]) { return false; } }
   return true;
 }
-// Count a surrogate pair once and each unpaired unit once, as in the JS string iterator.
-fn tf_point_end(s: [u16], i: i64) -> i64 requires 0 <= i && i < len(s) ensures i < result && result <= len(s) {
-  if s[i] >= 55296 && s[i] <= 56319 && i+1 < len(s) && s[i+1] >= 56320 && s[i+1] <= 57343 {
-    return i+2;
-  }
-  return i+1;
-}
+// Each unpaired surrogate arrives as one U+FFFD, so code points match the JS string iterator.
+// Count up to `stop` code points and the UTF-16 units they take.
+struct TfMeasure { points: i64, units: i64 }
 
-fn tf_points(s: [u16]) -> i64 ensures 0 <= result && result <= len(s) {
-  let mut i: i64 = 0;
-  let mut count: i64 = 0;
-  while i < len(s) invariant 0 <= count && count <= i && i <= len(s) decreases len(s)-i {
-    i = tf_point_end(s,i);
-    count = count+1;
+fn tf_measure(text: str, stop: i64) -> TfMeasure ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut points: i64 = 0;
+  let mut units: i64 = 0;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 128 && c < 192 { continue; }
+    if points < 0 || points >= stop || points >= MAX_LEN || units < 0 || units > MAX_LEN { break; }
+    points = points+1;
+    units = units+1;
+    if c >= 240 { units = units+1; }
   }
-  return count;
-}
-
-fn tf_offset(s: [u16], points: i64) -> i64 {
-  let mut i: i64 = 0;
-  for k in 0..len(s) {
-    if k >= points || i < 0 || i >= len(s) { break; }
-    i = tf_point_end(s,i);
-  }
-  return i;
+  return TfMeasure { points: points, units: units };
 }
 
 // Array.slice truncates before resolving a negative index relative to the end.
@@ -258,20 +250,24 @@ fn tf_slice_index(index: f64, size: i64) -> i64 requires 0 <= size && size <= MA
 
 pub struct TaskOutputClip { head: i64, tail: i64, omitted: i64 }
 
-pub fn task_output_clip(text: [u16], end: [u16], separate: bool, limit: i64, tail: f64) -> TaskOutputClip {
-  let total: i64 = tf_points(text);
+pub fn task_output_clip(text: str, end: str, separate: bool, limit: i64, tail: f64) -> TaskOutputClip ! alloc {
+  let all: TfMeasure = tf_measure(text,MAX_LEN);
+  let total: i64 = tf_clamp(all.points,MAX_LEN);
   let keep: i64 = tf_clamp(limit,MAX_LEN);
   if !separate && total <= keep {
-    return TaskOutputClip { head: len(text), tail: len(text), omitted: 0 };
+    return TaskOutputClip { head: all.units, tail: all.units, omitted: 0 };
   }
   let first: i64 = tf_slice_index(f64(keep)-tail,total);
-  let head: i64 = tf_offset(text,first);
+  let head: TfMeasure = tf_measure(text,first);
   if separate {
-    let last: i64 = tf_slice_index(0.0-tail,tf_points(end));
-    return TaskOutputClip { head: head, tail: tf_offset(end,last), omitted: total-first+last };
+    let collected: TfMeasure = tf_measure(end,MAX_LEN);
+    let last: i64 = tf_slice_index(0.0-tail,tf_clamp(collected.points,MAX_LEN));
+    let kept: TfMeasure = tf_measure(end,last);
+    return TaskOutputClip { head: head.units, tail: kept.units, omitted: total-first+last };
   }
   let last: i64 = tf_slice_index(0.0-tail,total);
-  return TaskOutputClip { head: head, tail: tf_offset(text,last), omitted: total-keep };
+  let dropped: TfMeasure = tf_measure(text,last);
+  return TaskOutputClip { head: head.units, tail: dropped.units, omitted: total-keep };
 }
 
 // Check for unpaired surrogates.

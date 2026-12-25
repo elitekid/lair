@@ -936,7 +936,7 @@ interface TextFindResult {
   output: number; bom: number; data: Uint16Array; values: Float64Array;
 }
 interface Native {
-  taskOutputClip(text: Uint16Array, end: Uint16Array, separate: boolean, limit: number, tail: number): {
+  taskOutputClip(text: string, end: string, separate: boolean, limit: number, tail: number): {
     head: number;
     tail: number;
     omitted: number;
@@ -953,7 +953,7 @@ function utf16(text: string) {
 }
 
 export function taskOutputClipNative(text: string, end: string | undefined, limit: number, tail: number) {
-  return checkpoints().taskOutputClip(utf16(text), utf16(end ?? ''), end !== undefined, limit, tail);
+  return checkpoints().taskOutputClip(text, end ?? '', end !== undefined, limit, tail);
 }
 
 /** View UTF-16 data returned by Pruv as bytes without copying. */
