@@ -16,9 +16,10 @@ import { join } from 'node:path';
 import { checkBaseline, withSession } from './harness/scenario.mjs';
 
 const AT = new Date(Date.UTC(2026, 4, 1, 0, 0, 0));
-const NAMES = ['file10.txt', 'file2.txt', 'File1.txt', 'file1.txt', 'é.txt', 'e.txt', 'E.txt', 'f.txt', '한글.txt', '가나.txt',
-  '_under.txt', '-dash.txt', 'a b.txt', 'a-b.txt', 'Ab.txt', 'ab.txt', 'x01.txt', 'x1.txt', 'x001.txt', 'Ä.txt', 'ä.txt',
-  'ß.txt', 'ss.txt', '😀.txt', 'z.txt', 'Zeta.txt', 'item 9.txt', 'item 10.txt'];
+// No two names may differ only by case or by ß and ss: macOS and Windows disks keep one file for some of these, so the baseline would depend on the disk.
+const NAMES = ['file10.txt', 'file2.txt', 'File1.txt', 'é.txt', 'e.txt', 'f.txt', '한글.txt', '가나.txt',
+  '_under.txt', '-dash.txt', 'a b.txt', 'a-b.txt', 'Ab.txt', 'x01.txt', 'x1.txt', 'x001.txt', 'Ä.txt',
+  'ß.txt', '😀.txt', 'z.txt', 'Zeta.txt', 'item 9.txt', 'item 10.txt'];
 const DIRS = ['Dir2', 'dir10', 'dir1', 'Ébc', 'ebd'];
 
 test('S1 이름 정렬 순서', async () => {
