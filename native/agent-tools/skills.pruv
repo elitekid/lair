@@ -377,7 +377,7 @@ fn skill_copy_file(env: SkillEnv, source: str, target: str, boundary: str, item:
   // Clone where supported. Hash the staged bytes independently before publication.
   copy_exclusive(from,to,inout err);
   if err != 0 {
-    // Two names of the source are one name on the staging volume, so the copy cannot match.
+    // Two names of the source are one name on the staging volume, so the copy would lose a file.
     if err == 4 && !publishing { return refused(32); }
     return copy_error(from,to,err);
   }
