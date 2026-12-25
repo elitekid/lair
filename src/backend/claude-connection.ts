@@ -50,8 +50,8 @@ export type ClaudeToolDefinition = Pick<AppTool, 'name' | 'description' | 'input
 export interface ClaudeConnectionOptions {
   fingerprint: string;
   child: ChildProcessByStdio<Writable, Readable, Readable>;
-  /** Terminate only the PID started by this connection. */
-  kill(signal: NodeJS.Signals): void;
+  /** Terminate the PID started by this connection. cutOff: the request failed, so a command it started may still be running. */
+  kill(signal: NodeJS.Signals, cutOff: boolean): void;
   /** Best-effort external cleanup immediately after close. */
   door?: AppMcpHttp;
   sdkTools?: ClaudeToolDefinition[];
@@ -73,7 +73,7 @@ export class ClaudeConnection implements EngineConnection {
   /** Latest system init, replayed as the start event on reuse. */
   initMessage: RecordValue | undefined;
   private readonly child: ChildProcessByStdio<Writable, Readable, Readable>;
-  private readonly killChild: (signal: NodeJS.Signals) => void;
+  private readonly killChild: ClaudeConnectionOptions['kill'];
   private readonly sdkTools: ClaudeToolDefinition[] | undefined;
   private readonly language: InstructionLanguage;
   private readonly idPrefix: string;
@@ -246,7 +246,7 @@ export class ClaudeConnection implements EngineConnection {
   /** Close input and await exit. Repeated calls share a Promise. */
   close(): Promise<void> { return this.shutdown(EXIT_GRACE); }
 
-  /** Close input, then signal only this PID with SIGTERM after grace and SIGKILL 3 seconds later. The first grace value wins. */
+  /** Close input, then signal this PID with SIGTERM after grace and SIGKILL 3 seconds later. The first grace value wins. A shorter grace than a normal close means failure. */
   shutdown(grace: number): Promise<void> {
     if (this.closing || this.didClose) return this.closed;
     this.closing = true;
@@ -255,8 +255,8 @@ export class ClaudeConnection implements EngineConnection {
     try { this.child.stdin.end(); } catch { /* Wait for this child to exit. */ }
     // Clean up only the PID started here, leaving other apps and engines untouched.
     const alive = () => !this.didClose && Boolean(this.child.pid) && this.child.exitCode === null && this.child.signalCode === null;
-    this.termTimer = setTimeout(() => { if (alive()) { try { this.killChild('SIGTERM'); } catch { /* Check on close. */ } } }, grace);
-    this.killTimer = setTimeout(() => { if (alive()) { try { this.killChild('SIGKILL'); } catch { /* Check on close. */ } } }, grace + 3000);
+    this.termTimer = setTimeout(() => { if (alive()) { try { this.killChild('SIGTERM', grace < EXIT_GRACE); } catch { /* Check on close. */ } } }, grace);
+    this.killTimer = setTimeout(() => { if (alive()) { try { this.killChild('SIGKILL', grace < EXIT_GRACE); } catch { /* Check on close. */ } } }, grace + 3000);
     return this.closed;
   }
 

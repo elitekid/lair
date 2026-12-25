@@ -290,10 +290,11 @@ async function openConnection(spec: ClaudeLaunchSpec, input: EngineInput, finger
     child = await startEngine('claude', () => spawnEngine('claude', spec.binary, args, { cwd: spec.cwd, env: spec.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }), input.signal, notSentError);
   } catch (error) { try { door?.stop(); } catch { /* Already closed. */ } throw error; }
   const spawned = child;
-  const kill = (signal: NodeJS.Signals): void => {
-    // A signal on Windows ends only claude.exe and leaves its commands running, so end the tree. The later SIGKILL covers a failed taskkill.
+  const kill = (signal: NodeJS.Signals, cutOff: boolean): void => {
+    // A signal on Windows ends only claude.exe and leaves its commands running, so end the tree of a cut off request.
+    // A normal close leaves slow SessionEnd hooks alone. The later SIGKILL covers a failed taskkill.
     // The connection signals only a child that has not exited, so the PID is still this one.
-    if (process.platform === 'win32' && signal === 'SIGTERM' && spawned.pid) taskkill(spawned.pid);
+    if (process.platform === 'win32' && cutOff && signal === 'SIGTERM' && spawned.pid) taskkill(spawned.pid);
     else spawned.kill(signal);
   };
   const sdkTools: ClaudeToolDefinition[] | undefined = spec.tools?.map(({ name, description, inputSchema, deferLoading }) => ({ name, description, inputSchema, deferLoading }));

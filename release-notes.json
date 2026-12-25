@@ -3,8 +3,8 @@
     "items": [
       {
         "kind": "improved",
-        "ko": "Claude가 명령 하나를 최대 1시간까지 기다릴 수 있습니다(전에는 10분). 기본 제한 시간 2분과 직접 정한 BASH_MAX_TIMEOUT_MS 값은 그대로입니다.",
-        "en": "Claude can now wait up to 1 hour for a single command (previously 10 minutes). The 2 minute default and any BASH_MAX_TIMEOUT_MS you set stay as they are."
+        "ko": "Claude가 명령 하나를 최대 1시간(전에는 10분) 기다립니다. 원격 작업 대기처럼 진행이 안 보이면 약 5분에 끊길 수 있습니다. 기본 2분과 직접 정한 값은 그대로입니다.",
+        "en": "Claude can wait up to 1 hour for a command (was 10 minutes). Quiet ones, such as remote waits, may still stop after about 5 minutes. The 2 minute default and your own settings are unchanged."
       },
       {
         "kind": "fixed",
