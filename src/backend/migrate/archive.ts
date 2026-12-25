@@ -168,7 +168,8 @@ async function runArchiveJob(job: ArchiveTask, signal: AbortSignal, send: (messa
     }
     const cancel = () => flag.cancel();
     signal.addEventListener('abort', cancel, { once: true });
-    while (!signal.aborted) {
+    // A stopped job keeps stepping: the next step sees the flag, ends the job and closes its files.
+    for (;;) {
       const r = await step();
       if (r.kind === STEP.space) free = await freeBytes(job.dataDir);
       else if (r.kind === STEP.progress) send({ type: 'progress', phase: job.op === 'import' ? 'read' : 'delete', bytesRead: r.read, bytesTotal: r.total, conversations: r.count });

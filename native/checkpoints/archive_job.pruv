@@ -138,7 +138,9 @@ fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
     let path: String = string_from(vec_get::<String>(s.paths,i));
     let mut err: i64 = 0;
     let Some(info) = lstat(path,inout err) else {
-      if err == 1 {
+      let os: i64 = last_os_error();
+      let name: String = os_error_name(win,os,err);
+      if string_eq(name,"ENOENT") {
         if s.resume { return AR_ORIGIN; }
         return AR_NOT_FILE;
       }
@@ -148,7 +150,8 @@ fn ar_plan(inout s: ArchiveImport, flag: Stop) -> i64 ! fs, alloc {
     let path_view: ref str = path;
     let p: ref [u8] = str_bytes(path_view);
     if info.kind == 1 && len(p) > 1 {
-      if p[len(p)-1] == 47 || (win && p[len(p)-1] == 92) { return AR_READ; }
+      // Windows file calls accept a file path with a trailing separator.
+      if !win && p[len(p)-1] == 47 { return AR_READ; }
     }
     if info.kind != 1 { return AR_NOT_FILE; }
     s.file_size = ar_add(s.file_size,info.size);
@@ -263,10 +266,8 @@ fn ar_start(inout s: ArchiveImport, flag: Stop, free: i64) -> i64 ! fs, alloc {
   mkdir_mode(s.files,true,448,inout err);
   if err != 0 {
     let os: i64 = last_os_error();
-    // ENOSPC, or ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL on Windows.
-    if is_windows() {
-      if os == 112 || os == 39 { return AR_DISK; }
-    } else if os == 28 { return AR_DISK; }
+    let name: String = os_error_name(is_windows(),os,err);
+    if string_eq(name,"ENOSPC") { return AR_DISK; }
     return AR_READ;
   }
   if cancelled(flag) { return AR_CANCELLED; }

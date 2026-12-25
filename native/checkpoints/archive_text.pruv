@@ -248,7 +248,24 @@ fn ar_index(text: str, inout fault: i64) -> String ! alloc {
   return move out;
 }
 
-fn ar_quote(inout out: [u8], text: str) -> () ! alloc { gj_quote(inout out,str_bytes(text)); }
+// A JSON string. Line breaks and tabs take the short escapes, which keeps a batch of many lines small.
+fn ar_quote(inout out: [u8], text: str) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  gj(inout out,"\"");
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c >= 32 && c != 34 && c != 92 { gj_byte(inout out,c); continue; }
+    if c == 34 || c == 92 { gj_byte(inout out,92); gj_byte(inout out,c); continue; }
+    if c == 10 { gj(inout out,"\\n"); continue; }
+    if c == 13 { gj(inout out,"\\r"); continue; }
+    if c == 9 { gj(inout out,"\\t"); continue; }
+    gj(inout out,"\\u00");
+    gj_byte(inout out,48+c/16);
+    let low: i64 = c%16;
+    gj_byte(inout out,if low < 10 { 48+low } else { 87+low });
+  }
+  gj(inout out,"\"");
+}
 
 // Math.round of a file time.
 fn ar_when(ms: f64) -> i64 {
