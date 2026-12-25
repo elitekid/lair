@@ -3,9 +3,7 @@
 import { WRITE_BLOCKED_MAX } from '../shared/delegation-write-limits';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import type { Stats } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { type CheckpointRecord, type Delegation, type DelegationApplyOp, type DelegationApplyPreview, type DelegationAttempt, type DelegationChangeResult, type DelegationFileChange,
   type DelegationStatus, type DelegationWrite, type Session, WRITE_FILES_MAX, WRITE_IGNORED_NEW_MAX, WRITE_OPS_MAX } from '../shared/contracts';
@@ -22,9 +20,10 @@ import { snapshotReadError, type BlobRequest, type CheckpointVault, type Snapsho
 import { placeBytes } from './checkpoint-objects';
 import { placeDir, placesRoot, referencedCheckpoints, releasedCheckpointAttempt, settledWrite, RELEASED_HOLD_MS } from './delegation-retention';
 import { clipText, inScope } from './delegation-paths';
-import { fileKind, snapshotCompareNative, snapshotValidNative, snapshotWriteNative, writeIoError, type NativeStep, type StepResult } from './checkpoint-native';
+import { fileKind, snapshotValidNative, snapshotWriteNative, writeIoError, type NativeStep, type StepResult } from './checkpoint-native';
 import { excludedAt, placeSnapshotFiles, snapshotReason } from './file-restore';
-import { gitRun, gitRunBytes, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
+import { findGit, gitRun, ignoredByTop, NAME_STATUS_KIND } from './git-changes';
+import { mergeThreeNative, newFilesNative, placeNeedNative } from './candidate-native';
 import { systemPowerShellPath } from './windows-system';
 import { within } from './workspace';
 import { copySession } from './turn-facts';
@@ -116,18 +115,6 @@ async function fillFromSnapshot(dir: string, origin: CheckpointRecord, vault: Ch
   return skipped;
 }
 
-/** Compare paths, kinds and contents (oid) after removing excluded paths from both snapshots. Return differences as in service.ts makeStartState. */
-async function differingPaths(vault: CheckpointVault, wantedRecord: CheckpointRecord, gotRecord: CheckpointRecord, signal?: AbortSignal, deadlineAt?: number): Promise<string[]> {
-  const [wanted, got] = await Promise.all([vault.listTree(wantedRecord.id, signal, false, deadlineAt), vault.listTree(gotRecord.id, signal, false, deadlineAt)]);
-  const differ: string[] = [];
-  for (const [path, entry] of wanted) {
-    const other = got.get(path);
-    if (!other ? !excludedAt(gotRecord, path) : other.oid !== entry.oid || other.kind !== entry.kind) differ.push(path);
-  }
-  for (const path of got.keys()) if (!wanted.has(path) && !wantedRecord.excludedTruncated && !excludedAt(wantedRecord, path)) differ.push(path);
-  return differ;
-}
-
 export interface PlaceInput {
   vault: CheckpointVault;
   dataDir: string;
@@ -153,27 +140,16 @@ let admission = Promise.resolve();
 
 async function reservePlace(input: PlaceInput, dir: string, head?: string): Promise<void> {
   const base = placesRoot(input.dataDir);
-  const tree = await input.vault.listTree(input.base.id, input.signal, true, input.deadlineAt);
-  const sizes = new Map<string, number>();
-  for (const [path, file] of tree) sizes.set(path, file.size ?? 0);
-  if (head) {
-    // worktree add initially checks out even excluded files. Pin the exact commit measured.
-    const list = await gitRunBytes(input.root, ['ls-tree', '-r', '-l', '-z', head], {
-      signal: input.signal, timeoutMs: 60_000, limit: 64 * 1024 * 1024,
-    });
-    if (list.code || list.overflow || list.timedOut) {
-      const error = { ...list, out: '' };
-      const args = { detail: gitReason(error), detailEn: gitReasonEn(error) };
-      throw new WireError(wire('wireWork.deleg.prepare.worktreeFailed', args));
-    }
-    for (const line of list.stdout.toString('utf8').split('\0')) {
-      const match = /^\d+ blob [\da-f]+\s+(\d+)\t(.*)$/s.exec(line);
-      // Even with core.autocrlf=false, eol=crlf attributes can add a byte per LF.
-      if (match) sizes.set(match[2], Math.max(sizes.get(match[2]) ?? 0, 2 * Number(match[1])));
-    }
+  const git = await findGit();
+  if (!git && head) throw new WireError(wire('wireWork.git.missing'), 'Git 을 찾을 수 없어. Git 을 설치한 뒤 다시 해 줘.');
+  const need = await placeNeedNative(git ?? '', input.root, await input.vault.treeSizes(input.base.id, input.signal, input.deadlineAt), head, input.signal);
+  input.signal?.throwIfAborted();
+  if (need.failed) {
+    const error = { err: need.err, out: '', timedOut: need.late };
+    const args = { detail: gitReason(error), detailEn: gitReasonEn(error) };
+    throw new WireError(wire('wireWork.deleg.prepare.worktreeFailed', args));
   }
-  let wanted = 1024 ** 2;
-  for (const size of sizes.values()) wanted += Math.ceil(size / 4096) * 4096;
+  const wanted = need.bytes;
   // Count copies completed during measurement against reservations at the start. Copying itself runs in parallel.
   const check = admission.then(async () => {
     input.signal?.throwIfAborted();
@@ -264,9 +240,9 @@ export async function createPlace(input: PlaceInput): Promise<{ place: { kind: '
       const args = { detail, detailEn };
       throw new WireError(wire('wireWork.deleg.prepare.snapshotFailedReason', args), `사본의 시작 상태를 스냅숏으로 남기지 못했습니다. ${taken.reason}`);
     }
-    const differ = await differingPaths(vault, base, taken.record, input.signal, input.deadlineAt);
+    const differ = await vault.treesDiffer(base.id, taken.record.id, input.signal, input.deadlineAt);
     alive();
-    if (differ.length) throw new WireError(wire('wireWork.deleg.prepare.mismatch', { count: differ.length, detail: differ.slice(0, 3).join(', ') }), `사본의 시작 상태가 기준과 달라(${differ.length}개: ${differ.slice(0, 3).join(', ')}).`);
+    if (differ.count) throw new WireError(wire('wireWork.deleg.prepare.mismatch', { count: differ.count, detail: differ.paths.join(', ') }), `사본의 시작 상태가 기준과 달라(${differ.count}개: ${differ.paths.join(', ')}).`);
     return { place: { kind, dir: real }, start: taken.record };
   } catch (error) {
     // If cleanup fails, throw with the leftover path so the caller retains place in the record.
@@ -462,31 +438,6 @@ const SCAN_VISIT_LIMIT = 5000;
 const SCAN_DEPTH_LIMIT = 8;
 
 /**
- * Scan an ignored directory in the copy (folder uses repository-relative slash paths). Append regular files created or changed since the epoch millisecond timestamp to out.
- * Skip links and read errors. Share the remaining entry budget across calls and cap out at WRITE_IGNORED_NEW_MAX.
- */
-async function newFilesIn(placeRoot: string, folder: string, since: number, budget: { left: number }, out: string[]): Promise<void> {
-  const stack: Array<{ rel: string; depth: number }> = [{ rel: folder, depth: 0 }];
-  while (stack.length && budget.left > 0 && out.length < WRITE_IGNORED_NEW_MAX) {
-    const { rel, depth } = stack.pop()!;
-    let names: string[];
-    try { names = await readdir(join(placeRoot, ...rel.split('/'))); } catch { continue; }
-    for (const name of names) {
-      if (budget.left <= 0 || out.length >= WRITE_IGNORED_NEW_MAX) return;
-      budget.left -= 1;
-      if (name.toLowerCase() === '.git') continue;
-      const path = `${rel}/${name}`;
-      let info: Stats;
-      try { info = await lstat(join(placeRoot, ...path.split('/'))); } catch { continue; }
-      if (info.isDirectory()) { if (depth + 1 < SCAN_DEPTH_LIMIT) stack.push({ rel: path, depth: depth + 1 }); continue; }
-      if (!info.isFile()) continue;
-      // Some filesystems report zero birthtime. Use the latest of all three times on every platform.
-      if (Math.max(info.birthtimeMs, info.ctimeMs, info.mtimeMs) > since && !out.includes(path)) out.push(path);
-    }
-  }
-}
-
-/**
  * Changed files between candidate start and result snapshots sharing a key. Treat excluded or unreadable result paths as unknown, never deleted.
  * Set blocked to prevent applying on exclusion overflow, unknowns, out-of-scope changes, unsafe paths or an excessively long list.
  */
@@ -559,17 +510,14 @@ export async function collectChanges(vault: CheckpointVault, start: CheckpointRe
   // Use the start snapshot's at as cutoff. createPlace takes it after copying and before worker launch, so copy timestamps precede it.
   const since = Date.parse(start.at);
   if (placeDirectory && Number.isFinite(since) && ignoredNew.length < WRITE_IGNORED_NEW_MAX) {
-    const budget = { left: SCAN_VISIT_LIMIT };
+    const paths: string[] = [], deep: boolean[] = [];
     for (const item of after.excluded) {
-      if (ignoredNew.length >= WRITE_IGNORED_NEW_MAX || budget.left <= 0) break;
       if (item.reason !== 'ignored') continue;
       const path = item.path.replace(/\/+$/, '');
-      if (!inScope(path, scopeRel) || !excludedAt(start, item.path) || ignoredNew.includes(path)) continue;
-      if (item.path.endsWith('/')) { await newFilesIn(placeDirectory, path, since, budget, ignoredNew); continue; }
-      budget.left -= 1;
-      const info = await lstat(join(placeDirectory, ...path.split('/'))).catch(() => undefined);
-      if (info?.isFile() && Math.max(info.birthtimeMs, info.ctimeMs, info.mtimeMs) > since) ignoredNew.push(path);
+      if (inScope(path, scopeRel) && excludedAt(start, item.path)) { paths.push(path); deep.push(item.path.endsWith('/')); }
     }
+    if (paths.length) ignoredNew.push(...await newFilesNative({ place: placeDirectory, since, visits: SCAN_VISIT_LIMIT, depth: SCAN_DEPTH_LIMIT,
+      cap: WRITE_IGNORED_NEW_MAX - ignoredNew.length, paths, deep, found: ignoredNew }));
   }
   let blockedI18n: WireText | undefined;
   if (problems.length) {
@@ -670,33 +618,25 @@ const textKind = (kind: string | undefined): kind is 'file' | 'exec' => kind ===
 
 /**
  * Use git merge-file for conflicting writes only if baseline, candidate and current versions are regular text files (present, no links, at most 2 MB each, no NUL).
- * Return only clean merges by path with previous content from and new content to. Skip individual overlaps, errors and exceptions. Try up to 200 files sequentially.
+ * Return only clean merges by path with previous content from and new content to. Skip individual overlaps, errors and exceptions. Try up to 200 files, four at a time.
  */
 export async function mergeConflicts(input: { vault: CheckpointVault; root: string; base: CheckpointRecord; after: CheckpointRecord; items: DelegationApplyPreview['items'] }):
   Promise<Map<string, { from: SnapshotFile; to: SnapshotFile }>> {
   const merged = new Map<string, { from: SnapshotFile; to: SnapshotFile }>();
-  let tries = 0;
-  for (const item of input.items) {
-    if (item.state !== 'conflict' || item.action !== 'write') continue;
-    if (!snapshotValidNative(item.path)) continue;
-    if (tries >= MERGE_TRIES_MAX) break;
-    tries += 1;
-    let dir: string | undefined;
+  const items = input.items.filter(item => item.state === 'conflict' && item.action === 'write' && snapshotValidNative(item.path)).slice(0, MERGE_TRIES_MAX);
+  const git = items.length ? await findGit() : null;
+  if (!git) return merged;
+  const merge = async (path: string): Promise<{ from: SnapshotFile; to: SnapshotFile } | undefined> => {
     try {
-      const [base, cand] = await Promise.all([input.vault.readFile(input.base.id, item.path), input.vault.readFile(input.after.id, item.path)]);
-      if (!base || !cand || !textKind(base.kind) || !textKind(cand.kind)) continue;
-      const read = await snapshotCompareNative({ root: input.root, path: item.path, mergeLimit: MERGE_FILE_MAX });
-      if (read.code !== 0) continue;
-      const current: SnapshotFile = { kind: read.kind === 2 ? 'exec' : 'file', bytes: read.data };
-      const sides = [current.bytes, base.bytes, cand.bytes];
-      if (sides.some(bytes => bytes.length > MERGE_FILE_MAX || bytes.includes(0))) continue;
-      dir = await mkdtemp(join(tmpdir(), 'lair-merge-'));
-      await Promise.all([writeFile(join(dir, 'cur'), current.bytes), writeFile(join(dir, 'base'), base.bytes), writeFile(join(dir, 'cand'), cand.bytes)]);
-      const run = await gitRunBytes(dir, ['merge-file', '-p', '--', 'cur', 'base', 'cand'], { timeoutMs: 10_000, limit: 8 * 1024 * 1024 });
-      if (run.code !== 0 || run.timedOut || run.overflow) continue;
-      merged.set(item.path, { from: { kind: current.kind, bytes: current.bytes }, to: { kind: cand.kind !== base.kind ? cand.kind : current.kind, bytes: run.stdout } });
-    } catch { /* Skip only this file's merge. */ }
-    finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+      const [base, cand] = await Promise.all([input.vault.readFile(input.base.id, path), input.vault.readFile(input.after.id, path)]);
+      if (!base || !cand || !textKind(base.kind) || !textKind(cand.kind)) return undefined;
+      const got = await mergeThreeNative(git, input.root, path, MERGE_FILE_MAX, base.bytes, cand.bytes);
+      return got ? { from: got.from, to: { kind: cand.kind !== base.kind ? cand.kind : got.from.kind, bytes: got.to } } : undefined;
+    } catch { return undefined; } // Skip only this file's merge.
+  };
+  for (let start = 0; start < items.length; start += 4) {
+    const group = items.slice(start, start + 4);
+    for (const [index, result] of (await Promise.all(group.map(item => merge(item.path)))).entries()) if (result) merged.set(group[index].path, result);
   }
   return merged;
 }

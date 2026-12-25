@@ -2,9 +2,9 @@
 // The app never reads or stores tokens. Avoid --show-token and preserve GH_TOKEN, GITHUB_TOKEN and GH_HOST. Derive repository, host and gh arguments from the folder. Never accept them from clients.
 import { createHash } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
-import { lstat, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, sep } from 'node:path';
+import { delimiter, join } from 'node:path';
 import type { AttentionChecks, GithubCheck, GithubCheckBucket, GithubChecksCounts, GithubChecksSummary, GithubCheckEvent, GithubCheckLogResult, GithubDraftIssue, GithubIssueDetail, GithubIssueLink, GithubIssueResult, GithubIssueSummary, GithubIssuesResult, GithubPrCreateExpect, GithubPrCreateRecord, GithubPrCreateResult, GithubPrDraft, GithubPrRecord, GithubReadResult, GithubReview, GithubReviewComment, GithubReviewsResult, GithubReviewThread, GithubStatus, GithubVerifyItem } from '../shared/contracts.js';
 import { redact } from './diagnostics.js';
 import { redactProviderKeys } from './provider-accounts.js';
@@ -672,8 +672,6 @@ export interface PrDraftDeps {
 
 export interface PrCreateInput { base: string; title: string; body: string; draft: boolean; sessionId?: string; expect: GithubPrCreateExpect }
 
-const TEMPLATE_LIMIT = 64 * 1024;
-const TEMPLATES = ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md', 'docs/pull_request_template.md', 'pull_request_template.md'];
 const PUSH_TIME_MS = 90_000;
 const CREATE_TIME_MS = 60_000;
 /** Creation keys active in this process. An intermediate record missing here indicates app shutdown or a lost response. */
@@ -769,29 +767,6 @@ async function baseCandidates(status: Connected, folder: string, deps: PrDraftDe
 }
 
 /** Read the first repository PR template up to 64 KB, truncating longer content. Reject symlinks outside the repository. */
-async function readTemplate(folder: string): Promise<string> {
-  const top = (await gitRun(folder, ['rev-parse', '--show-toplevel'], 10_000)).out.trim() || folder;
-  let realTop: string;
-  try { realTop = await realpath(top); } catch { return ''; }
-  for (const name of TEMPLATES) {
-    try {
-      const file = join(realTop, ...name.split('/'));
-      if (!await lstat(file).catch(() => undefined)) continue;
-      const real = await realpath(file);
-      if (!real.startsWith(realTop + sep)) return '';
-      const handle = await open(real, 'r');
-      try {
-        const info = await handle.stat();
-        if (!info.isFile()) return '';
-        const buffer = Buffer.alloc(Math.min(info.size, TEMPLATE_LIMIT));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        return buffer.subarray(0, bytesRead).toString('utf8');
-      } finally { await handle.close(); }
-    } catch { return ''; }
-  }
-  return '';
-}
-
 const branchTitle = (branch: string): string => (branch.split('/').pop() ?? branch).replace(/[-_]+/g, ' ').trim();
 
 /**
@@ -829,7 +804,7 @@ export async function readPrDraft(store: SessionStore, folder: string, requested
   const commits = JSON.parse(drawn.commits) as GithubPrDraft['commits'];
   const commitCount = count(drawn.count, '커밋 목록', 'commits', drawn.countError);
   const changedFiles = count(drawn.files, /* i18n-keep: Original text for legacy UI compatibility. The UI renders gitErrorI18n. */ '바뀐 파일', 'files', drawn.filesError);
-  const template = await readTemplate(folder);
+  const template = drawn.template.toString('utf8');
   const titleSuggestion = commitCount === 1 ? commits[0].subject : branchTitle(status.headBranch);
   let openPr: GithubPrRecord | undefined;
   let readError: string | undefined;

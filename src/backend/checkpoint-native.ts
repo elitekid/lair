@@ -225,9 +225,23 @@ export function fileKind(kind: number): 'file' | 'exec' | 'link' {
 }
 
 export async function readCheckpoint(query: Query, signal?: AbortSignal, deadline?: number): Promise<Reply> {
-  if (signal?.aborted) throw abortError(signal);
   const api = checkpoints();
   const { repo, op, ids, path, paths, sizes, withSizes, limit, capacity } = query;
+  return limited(api, signal, deadline, async flag => {
+    const state = borrow(api, repo);
+    const result = await api.read(state, flag, {
+      op, ids, path: path ?? '', filtered: path !== undefined,
+      paths: paths ?? [], selected: paths !== undefined, withSizes: withSizes ?? false,
+      sizes: sizes ?? [], limit: limit ?? -1,
+    }, capacity ?? 0);
+    release(repo, state, result.held);
+    return result;
+  });
+}
+
+/** Run one call that signal or deadline (60 seconds by default) cancels. */
+async function limited<T>(api: Native, signal: AbortSignal | undefined, deadline: number | undefined, work: (flag: Stop) => Promise<T>): Promise<T> {
+  if (signal?.aborted) throw abortError(signal);
   const end = deadline ?? Date.now() + 60_000;
   const flag = new api.PruvCancel();
   const cancel = () => flag.cancel();
@@ -235,16 +249,10 @@ export async function readCheckpoint(query: Query, signal?: AbortSignal, deadlin
   // One timer covers the deadline including worker queue time.
   const remaining = end - Date.now();
   const timer = remaining > 0 && remaining <= 2_147_483_647 ? setTimeout(cancel, remaining) : undefined;
-  let result: Reply;
+  let result: T;
   try {
     if (remaining <= 0) flag.cancel();
-    const state = borrow(api, repo);
-    result = await api.read(state, flag, {
-      op, ids, path: path ?? '', filtered: path !== undefined,
-      paths: paths ?? [], selected: paths !== undefined, withSizes: withSizes ?? false,
-      sizes: sizes ?? [], limit: limit ?? -1,
-    }, capacity ?? 0);
-    release(repo, state, result.held);
+    result = await work(flag);
   } catch (error) {
     if (signal?.aborted) throw abortError(signal);
     throw error;
@@ -442,7 +450,7 @@ export function scanCopyNative(ask: CopyAsk): Promise<CopyScanReply> {
   return api.scanCopy(new api.PruvCancel(), ask);
 }
 
-function platformCode(platform: NodeJS.Platform): number {
+export function platformCode(platform: NodeJS.Platform): number {
   return platform === 'win32' ? 2 : platform === 'darwin' ? 1 : 0;
 }
 
@@ -575,6 +583,7 @@ interface Native {
   removeCopy(flag: Stop, ask: Required<RemoveCopyInput> & { recorded: boolean; platform: number }): Promise<number>;
   snapshotValid(path: string): boolean;
   snapshotWrite(flag: Stop, ask: ReturnType<typeof writeRequest>): Promise<{ code: number; detail: string }>;
+  treesDiffer(state: Store, flag: Stop, ask: DifferAsk): Promise<{ code: number; held: number; count: number; paths: string[] }>;
   snapshotCompare(flag: Stop, ask: ReturnType<typeof writeRequest>): Promise<{
     code: number; kind: number; digest: string; data: Buffer; error: number;
   }>;
@@ -641,7 +650,7 @@ export function snapshotValidNative(path: string) {
 
 const emptySnapshotBytes = Buffer.alloc(0);
 
-function writeRequest(input: WriteInput, preview = false, mergeLimit = 0, preferSha = false) {
+export function writeRequest(input: WriteInput, preview = false, mergeLimit = 0, preferSha = false) {
   return {
     preview, mergeLimit, preferSha,
     root: input.root, path: input.path, mask: process.umask(), cloneRoot: input.cloneRoot ?? '', guarded: input.guarded,
@@ -748,6 +757,22 @@ export async function snapshotStepsNative(repos: string[], op: StepOp, root: str
     kind: out.kinds[3 * i], before: out.kinds[3 * i + 1], after: out.kinds[3 * i + 2],
     beforeDigest: out.digests[3 * i] ?? '', afterDigest: out.digests[3 * i + 1] ?? '', digest: out.digests[3 * i + 2] ?? '', afterOid: out.ids[i] ?? '',
   }));
+}
+
+/** wanted and got are commits. The lists hold what each side excluded; wantedFull: the wanted list was cut, so extra paths prove nothing. */
+export interface DifferAsk { wanted: string; got: string; wantedOut: string[]; gotOut: string[]; wantedFull: boolean }
+
+/** Count the paths that differ between two commits, apart from the ones either side excluded. repos are the hidden repositories that hold them. */
+export async function treesDifferNative(repos: string[], ask: DifferAsk, signal?: AbortSignal, deadline?: number): Promise<{ code: number; count: number; paths: string[] }> {
+  const api = checkpoints();
+  repos.sort();
+  const key = repos.join('\0');
+  return limited(api, signal, deadline, async flag => {
+    const state = borrow(api, key, repos);
+    const out = await api.treesDiffer(state, flag, ask);
+    release(key, state, out.held);
+    return out;
+  });
 }
 
 const namedErrors: Record<number, string> = { 3: 'ENOENT', 4: 'ENOTDIR', 5: 'EACCES', 6: 'EPERM' };

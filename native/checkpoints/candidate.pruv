@@ -1,0 +1,325 @@
+// Candidate copies of write delegations (delegation-write.ts): size, start check, new ignored files and three-way merge.
+
+// The size a copy needs on disk. names holds NUL-terminated snapshot paths and sizes their bytes, not a number when unknown.
+// head is the commit a worktree checks out first, or empty for a plain copy.
+pub struct NeedAsk { names: [u8], sizes: Vec<f64>, head: String }
+// failed: Git could not list the commit and err says why.
+pub struct NeedReply { failed: bool, late: bool, bytes: f64, err: String }
+
+const N_BLOCK: i64 = 4096;
+const N_LARGE: i64 = 1125899906842624;
+
+fn n_round(size: i64) -> i64 ensures 0 <= result {
+  if size <= 0 || size > N_LARGE { return if size <= 0 { 0 } else { N_LARGE }; }
+  return (size+N_BLOCK-1)/N_BLOCK*N_BLOCK;
+}
+fn n_add(total: i64, size: i64) -> i64 requires 0 <= total ensures 0 <= result {
+  let more: i64 = n_round(size);
+  return if total > N_LARGE || more > N_LARGE { N_LARGE } else { total+more };
+}
+fn n_number(b: [u8], from: i64, to: i64) -> i64 ensures -1 <= result {
+  let mut n: i64 = 0;
+  if from >= to || from < 0 || to > len(b) { return -1; }
+  for i in from..to invariant 0 <= n && n <= N_LARGE {
+    if b[i] < 48 || b[i] > 57 { return -1; }
+    n = n*10+(b[i]-48);
+    if n > N_LARGE { n = N_LARGE; }
+  }
+  return n;
+}
+
+// One `ls-tree -l` line is mode, type, object, size padded with spaces, a tab and the path. Only blobs have a size.
+fn n_line(line: [u8], inout name: i64) -> i64 {
+  let a: i64 = find_byte(line,32,0,len(line));
+  if a <= 0 || a > len(line)-6 || !gh_word(line,a+1,"blob ") { return -1; }
+  let tab: i64 = find_byte(line,9,a,len(line));
+  if tab <= a || tab >= len(line) { return -1; }
+  let mut from: i64 = tab;
+  while from > a && line[from-1] != 32 invariant a <= from && from <= tab && tab < len(line) && 0 < a decreases from { from = from-1; }
+  name = tab+1;
+  return n_number(line,from,tab);
+}
+
+pub fn place_need(flag: Stop, call: ToolCall, q: NeedAsk) -> NeedReply ! proc, alloc {
+  let mut out: NeedReply = NeedReply { failed: false, late: false, bytes: 0.0, err: string_new() };
+  let mut total: i64 = 1048576;
+  let mut sizes: HashMap<String,i64> = map_new::<String,i64>();
+  if len(q.head) > 0 {
+    // worktree add first checks out even excluded files, so the exact commit counts.
+    let mut args: Vec<String> = gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager ls-tree -r -l -z");
+    if len(args) < 64 { args = vec_push::<String>(move args,string_from(q.head)); }
+    let ran: GhRan = gh_exec(flag,call,args,67108864,60000);
+    if ran.code != 0 {
+      out.failed = true;
+      out.late = ran.late;
+      out.err = lossy(ran.err);
+      return move out;
+    }
+    let mut at: i64 = 0;
+    while at < len(ran.out) invariant 0 <= at && 0 <= total decreases len(ran.out)-at {
+      let q0: i64 = find_byte(ran.out,0,at,len(ran.out));
+      let end: i64 = if q0 >= at && q0 < len(ran.out) { q0 } else { len(ran.out) };
+      let line: ref [u8] = subview(ran.out,at,end);
+      let mut name: i64 = 0;
+      let size: i64 = n_line(line,inout name);
+      if size >= 0 && name >= 0 && name <= len(line) && len(sizes) < MAX_LEN {
+        // Even with core.autocrlf=false, eol=crlf attributes can add a byte per LF.
+        let twice: i64 = 2*minimum(size,N_LARGE/2);
+        sizes = map_insert::<String,i64>(move sizes,lossy(subview(line,name,len(line))),twice);
+        total = n_add(total,twice);
+      }
+      at = end+1;
+    }
+  }
+  let mut at: i64 = 0;
+  for i in 0..len(q.sizes) invariant 0 <= at && 0 <= total {
+    let q0: i64 = if at < len(q.names) { find_byte(q.names,0,at,len(q.names)) } else { -1 };
+    if q0 < at || q0 >= len(q.names) { break; }
+    let raw: f64 = vec_get::<f64>(q.sizes,i);
+    let size: i64 = if raw > 0.0 && raw < 1125899906842624.0 { i64(raw) } else { 0 };
+    let mut known: i64 = 0;
+    if len(sizes) > 0 {
+      let name: String = lossy(subview(q.names,at,q0));
+      if let Some(found) = map_get::<String,i64>(sizes,name) { known = found; }
+    }
+    // The commit already counted its own size. The larger one decides.
+    if size > known { total = n_add(total,n_round(size)-n_round(known)); }
+    at = q0+1;
+  }
+  out.bytes = f64(total);
+  return move out;
+}
+
+// Paths that differ between two snapshots after removing what either side excluded. An excluded entry that ends in / covers its folder.
+pub struct DifferAsk { wanted: String, got: String, wanted_out: Vec<String>, got_out: Vec<String>, wanted_full: bool }
+// count is every difference, paths the first few: missing or changed ones in tree order, then extra ones.
+pub struct DifferReply { code: i64, held: i64, count: f64, paths: Vec<String> }
+
+fn n_out(list: Vec<String>, path: [u8]) -> bool {
+  for i in 0..len(list) {
+    let item: ref [u8] = str_bytes(vec_get::<String>(list,i));
+    let n: i64 = len(item);
+    if n <= len(path) && eq_range(path,0,item,0,n) && (n == len(path) || (n > 0 && item[n-1] == 47)) { return true; }
+  }
+  return false;
+}
+fn n_order(a: [u8], b: [u8]) -> i64 {
+  let n: i64 = minimum(len(a),len(b));
+  for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 }; } }
+  return if len(a) == len(b) { 0 } else { if len(a) < len(b) { -1 } else { 1 } };
+}
+fn n_tree(inout state: CheckpointStore, flag: Stop, commit: str) -> Reply ! fs, alloc {
+  let query: Query = Query { op: string_from("listTree"), ids: string_from(commit), path: string_new(), filtered: false,
+    paths: vec_new::<String>(), selected: false, with_sizes: false, sizes: vec_new::<i64>(), limit: -1 };
+  let mut body: [u8] = no_bytes();
+  return read(inout state,flag,query,inout body);
+}
+fn n_end(names: [u8], at: i64) -> i64 ensures at <= result || result == -1 {
+  if at < 0 || at >= len(names) { return -1; }
+  let q: i64 = find_byte(names,0,at,len(names));
+  return if q >= at && q < len(names) { q } else { -1 };
+}
+fn n_note(path: [u8], inout count: i64, inout list: Vec<String>) -> () ! alloc requires 0 <= count ensures 0 <= count {
+  if len(list) < 3 { list = vec_push::<String>(move list,lossy(path)); }
+  if count < MAX_LEN { count = count+1; }
+}
+
+// Both listings hold full paths in byte order, so one pass pairs them.
+fn n_differ(a: Reply, b: Reply, q: DifferAsk, inout out: DifferReply) -> i64 ! alloc {
+  let mut extra: Vec<String> = vec_new::<String>();
+  let mut missing: i64 = 0;
+  let mut more: i64 = 0;
+  let mut i: i64 = 0;
+  let mut j: i64 = 0;
+  let mut x: i64 = 0;
+  let mut y: i64 = 0;
+  while i < len(a.kinds) || j < len(b.kinds)
+    invariant 0 <= i && 0 <= j && 0 <= x && 0 <= y && 0 <= missing && 0 <= more
+    decreases len(a.kinds)-minimum(i,len(a.kinds))+len(b.kinds)-minimum(j,len(b.kinds)) {
+    let x_end: i64 = if i < len(a.kinds) { n_end(a.names,x) } else { -1 };
+    let y_end: i64 = if j < len(b.kinds) { n_end(b.names,y) } else { -1 };
+    if (i < len(a.kinds) && x_end < x) || (j < len(b.kinds) && y_end < y) { return BAD; }
+    let mut order: i64 = if i >= len(a.kinds) { 1 } else { -1 };
+    if i < len(a.kinds) && j < len(b.kinds) && x_end <= len(a.names) && y_end <= len(b.names) {
+      order = n_order(subview(a.names,x,x_end),subview(b.names,y,y_end));
+    }
+    if order <= 0 {
+      if i >= len(a.kinds) || x_end > len(a.names) { return BAD; }
+      let path: ref [u8] = subview(a.names,x,x_end);
+      if order < 0 {
+        if !n_out(q.got_out,path) { n_note(path,inout missing,inout out.paths); }
+      } else {
+        if j >= len(b.kinds) || i >= len(a.data)/40 || j >= len(b.data)/40 { return BAD; }
+        let p: i64 = 40*i;
+        let r: i64 = 40*j;
+        if p > len(a.data)-40 || r > len(b.data)-40 { return BAD; }
+        if a.kinds[i] != b.kinds[j] || !eq_range(a.data,p,b.data,r,40) { n_note(path,inout missing,inout out.paths); }
+        j = j+1;
+        y = y_end+1;
+      }
+      i = i+1;
+      x = x_end+1;
+    } else {
+      if j >= len(b.kinds) || y_end > len(b.names) { return BAD; }
+      let path: ref [u8] = subview(b.names,y,y_end);
+      if !q.wanted_full && !n_out(q.wanted_out,path) { n_note(path,inout more,inout extra); }
+      j = j+1;
+      y = y_end+1;
+    }
+  }
+  for k in 0..len(extra) { if len(out.paths) < 3 { out.paths = vec_push::<String>(move out.paths,string_from(vec_get::<String>(extra,k))); } }
+  out.count = f64(missing)+f64(more);
+  return 0;
+}
+
+// The snapshots can live in different hidden repositories, which open_stores joins.
+pub fn trees_differ(inout state: CheckpointStore, flag: Stop, q: DifferAsk) -> DifferReply ! fs, alloc {
+  let mut out: DifferReply = DifferReply { code: 0, held: 0, count: 0.0, paths: vec_new::<String>() };
+  let a: Reply = n_tree(inout state,flag,q.wanted);
+  out.code = a.code;
+  if a.code == 0 {
+    let b: Reply = n_tree(inout state,flag,q.got);
+    out.code = b.code;
+    if b.code == 0 { let code: i64 = n_differ(a,b,q,inout out); out.code = code; }
+  }
+  out.held = state.held;
+  return move out;
+}
+
+// Files made or changed since a time in milliseconds, inside ignored folders of a copy and among single ignored files.
+// folders and singles use / and are relative to place; deep marks a folder. found holds the paths already listed.
+pub struct NewAsk { place: String, since: f64, visits: i64, cap: i64, depth: i64, paths: Vec<String>, deep: Vec<bool>, found: Vec<String> }
+
+struct NewLevel { rel: String, depth: i64 }
+// Longer than any path the system opens.
+const N_PATH: i64 = 1048576;
+
+fn n_under(place: str, rel: str) -> String ! alloc {
+  let win: bool = is_windows();
+  let b: ref [u8] = str_bytes(rel);
+  if !win { return join(win,place,rel); }
+  let mut out: String = string_from(place);
+  let mut from: i64 = 0;
+  for i in 0..len(b) invariant 0 <= from && from <= i {
+    if b[i] == 47 { out = join(win,out,path_view(rel,from,i)); from = i+1; }
+  }
+  return join(win,out,path_view(rel,from,len(b)));
+}
+fn n_listed(list: Vec<String>, path: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),path) { return true; } }
+  return false;
+}
+// The bridge has no creation time. The change time covers a new file because creating one sets it.
+fn n_fresh(info: Info, since: f64) -> bool {
+  let last: i64 = if info.ctime_ns > info.mtime_ns { info.ctime_ns } else { info.mtime_ns };
+  return f64(last)/1000000.0 > since;
+}
+
+fn n_scan(flag: Stop, q: NewAsk, folder: str, inout left: i64, inout out: Vec<String>) -> () ! fs, alloc {
+  let mut stack: Vec<NewLevel> = vec_new::<NewLevel>();
+  stack = vec_push::<NewLevel>(move stack,NewLevel { rel: string_from(folder), depth: 0 });
+  // Every folder on the stack cost a visit.
+  for _turn in 0..minimum(q.visits,MAX_LEN)+1 {
+    if left <= 0 || len(out) >= q.cap { return; }
+    let Some(top) = vec_pop::<NewLevel>(inout stack) else { return; };
+    let level: NewLevel = move top;
+    let mut err: i64 = 0;
+    let here: String = n_under(q.place,level.rel);
+    let items: Vec<DirItem> = c_entries(here,flag,inout err);
+    if err != 0 { continue; }
+    for i in 0..len(items) {
+      if left <= 0 || len(out) >= q.cap || cancelled(flag) { return; }
+      left = left-1;
+      let name: ref str = vec_get::<DirItem>(items,i).name;
+      let lower: String = name.to_lowercase();
+      if string_eq(lower,".git") { continue; }
+      if len(level.rel) > N_PATH || len(name) > N_PATH { continue; }
+      let mut path: String = string_from(level.rel);
+      path = string_push_str(move path,"/");
+      path = string_push_str(move path,name);
+      let abs: String = join(is_windows(),here,name);
+      let Some(info) = lstat(abs,inout err) else { err = 0; continue; };
+      if info.kind == 2 {
+        if q.depth > 0 && level.depth < q.depth-1 && level.depth < 64 && len(stack) < MAX_LEN {
+          stack = vec_push::<NewLevel>(move stack,NewLevel { rel: move path, depth: level.depth+1 });
+        }
+        continue;
+      }
+      if info.kind == 1 && n_fresh(info,q.since) && !n_listed(out,path) && !n_listed(q.found,path) && len(out) < MAX_LEN {
+        out = vec_push::<String>(move out,move path);
+      }
+    }
+  }
+}
+
+pub fn new_files(flag: Stop, q: NewAsk) -> Vec<String> ! fs, alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  let mut left: i64 = q.visits;
+  for i in 0..len(q.paths) {
+    if left <= 0 || len(out) >= q.cap || i >= len(q.deep) { break; }
+    let path: ref str = vec_get::<String>(q.paths,i);
+    if n_listed(q.found,path) || n_listed(out,path) { continue; }
+    if vec_get::<bool>(q.deep,i) { n_scan(flag,q,path,inout left,inout out); continue; }
+    left = left-1;
+    let mut err: i64 = 0;
+    let abs: String = n_under(q.place,path);
+    let Some(info) = lstat(abs,inout err) else { continue; };
+    if info.kind == 1 && n_fresh(info,q.since) && len(out) < MAX_LEN { out = vec_push::<String>(move out,string_from(path)); }
+  }
+  return move out;
+}
+
+// Three-way merge of the file on disk with a baseline and a candidate, all at most limit bytes of text.
+// ok only for a merge without conflicts. exec: the file on disk is executable. from is that file and to the merged text.
+pub struct MergeAsk { base: [u8], cand: [u8], temp: String }
+pub struct MergeReply { ok: bool, exec: bool, from: [u8], to: [u8] }
+
+fn n_text(b: [u8], limit: i64) -> bool { return len(b) <= limit && find_byte(b,0,0,len(b)) >= len(b); }
+fn n_put(path: str, data: [u8]) -> bool ! fs {
+  let mut err: i64 = 0;
+  let Some(made) = create_new(path,inout err) else { return false; };
+  let mut f: WriteFile = move made;
+  write_all(inout f,data,inout err);
+  let bad: bool = err != 0;
+  err = 0;
+  close_write(move f,inout err);
+  return !bad && err == 0;
+}
+
+fn n_merge(flag: Stop, call: ToolCall, dir: str, now: [u8], ask: MergeAsk, inout out: MergeReply) -> () ! fs, proc, alloc {
+  let win: bool = is_windows();
+  let cur: String = join(win,dir,"cur");
+  let base: String = join(win,dir,"base");
+  let cand: String = join(win,dir,"cand");
+  if !n_put(cur,now) || !n_put(base,ask.base) || !n_put(cand,ask.cand) { return; }
+  let mut args: Vec<String> = gh_args("-c core.longpaths=true -c core.quotepath=false -c color.ui=false --no-pager merge-file -p --");
+  if len(args) > 64 { return; }
+  args = vec_push::<String>(move args,move cur);
+  args = vec_push::<String>(move args,move base);
+  args = vec_push::<String>(move args,move cand);
+  let mut ran: GhRan = gh_exec(flag,call,args,8388608,10000);
+  if ran.code != 0 { return; }
+  let text: [u8] = replace(inout ran.out,no_bytes());
+  out.to = move text;
+  out.ok = true;
+}
+
+pub fn merge_three(flag: Stop, call: ToolCall, q: WriteRequest, ask: MergeAsk) -> MergeReply ! fs, proc, alloc {
+  let mut out: MergeReply = MergeReply { ok: false, exec: false, from: no_bytes(), to: no_bytes() };
+  let mut now: CompareResult = snapshot_compare(flag,q);
+  if now.code != 0 { return move out; }
+  if !n_text(now.data,q.merge_limit) || !n_text(ask.base,q.merge_limit) || !n_text(ask.cand,q.merge_limit) { return move out; }
+  let mut err: i64 = 0;
+  let suffix: String = w_suffix(inout err);
+  if err != 0 || len(suffix) > 32 { return move out; }
+  let name: String = string_push_str(string_from("lair-merge-"),suffix);
+  let dir: String = join(is_windows(),ask.temp,name);
+  mkdir_mode(dir,false,448,inout err);
+  if err != 0 { return move out; }
+  n_merge(flag,call,dir,now.data,ask,inout out);
+  w_remove(dir,true,inout err);
+  out.exec = now.kind == 2;
+  let from: [u8] = replace(inout now.data,no_bytes());
+  out.from = move from;
+  return move out;
+}

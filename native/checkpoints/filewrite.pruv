@@ -1,0 +1,302 @@
+// Rule file replacement, new files with a free name, the automatic memory list and images linked from replies for files.ts.
+const F_NO_WRITE: i64 = 70;
+const F_AGAIN: i64 = 71;
+const F_PARENT: i64 = 72;
+const F_DENIED: i64 = 73;
+const F_EXISTS: i64 = 74;
+const F_WORK: i64 = 75;
+const F_NAMES: i64 = 76;
+
+// The number fields describe the file version the caller read and are ignored for create.
+pub struct RuleWrite {
+  path: String, temp: String, platform: i64, create: bool, data: [u8], mode: i64,
+  dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64, size: i64, mt: i64, mr: i64, ct: i64, cr: i64
+}
+pub struct FileWritten { code: i64, name: String, path: String, why: FileFault }
+
+fn f_fill(path: str, mode: i64, data: [u8], keep: i64, inout id: FileId, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(path,mode,inout err) else { return c_fail(inout why,"open",path,err); };
+  let mut to: WriteFile = move made;
+  let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  if info.kind != 1 || info.size != 0 { return C_NOT_FILE; }
+  id = c_of(info);
+  write_all(inout to,data,inout err);
+  if err != 0 { return c_fail(inout why,"write",path,err); }
+  if keep >= 0 {
+    w_chmod(path,keep,inout err);
+    if err != 0 { return c_fail(inout why,"chmod",path,err); }
+  }
+  c_flush(inout to,inout err);
+  if err != 0 { return c_fail(inout why,"fsync",path,err); }
+  close_write(move to,inout err);
+  if err != 0 { return c_fail(inout why,"close",path,err); }
+  let Some(now) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+  return if now.kind == 1 && c_same(c_of(now),id) && now.size == len(data) { 0 } else { C_NOT_FILE };
+}
+
+fn f_current(q: RuleWrite) -> bool ! fs {
+  let mut err: i64 = 0;
+  let Some(now) = lstat(q.path,inout err) else { return false; };
+  return now.kind == 1 && now.size == q.size && now.dev_hi == q.dev_hi && now.dev_lo == q.dev_lo && now.ino_hi == q.ino_hi && now.ino_lo == q.ino_lo
+    && now.mtime_ns/1000000000 == q.mt && now.mtime_ns%1000000000 == q.mr
+    && now.ctime_ns/1000000000 == q.ct && now.ctime_ns%1000000000 == q.cr;
+}
+fn f_replace(q: RuleWrite, parent: str, folder: FileId, inout id: FileId, inout renamed: bool, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut code: i64 = f_fill(q.temp,if q.create { 420 } else { 384 },q.data,if q.create { -1 } else { q.mode & 511 },inout id,inout why);
+  if code != 0 { return code; }
+  if !q.create && !f_current(q) { return F_AGAIN; }
+  code = c_kept(parent,q.platform,folder,F_PARENT,inout why);
+  if code != 0 { return code; }
+  let mut err: i64 = 0;
+  if q.create {
+    // Commit only a new name in the same directory. Never overwrite a concurrently created file.
+    c_link(q.temp,q.path,inout err);
+    if err == 4 { return F_EXISTS; }
+    if err != 0 { return c_fail(inout why,"link",q.temp,err); }
+  } else {
+    w_rename(q.temp,q.path,inout err);
+    if err != 0 { return c_fail(inout why,"rename",q.temp,err); }
+    renamed = true;
+  }
+  return c_sync_dir(parent,inout why);
+}
+// Finish a sibling temporary file and publish it over the version that was read (F_AGAIN when it changed), or under a new name.
+pub fn rule_write(flag: Stop, q: RuleWrite) -> FileWritten ! fs, alloc {
+  let mut out: FileWritten = FileWritten { code: 0, name: string_new(), path: string_new(), why: c_fault() };
+  if cancelled(flag) { out.code = STOP; return move out; }
+  let mut err: i64 = 0;
+  if !q.create {
+    let writable: bool = store_access(q.path,2,inout err);
+    if !writable { out.code = F_NO_WRITE; return move out; }
+  }
+  let parent: String = w_parent(is_windows(),q.path);
+  let mut folder: FileId = c_id();
+  let mut code: i64 = c_folder(parent,q.platform,inout folder,inout out.why);
+  if code == 0 && q.create { if let Some(_) = lstat(q.path,inout err) { code = F_EXISTS; } }
+  if code != 0 { out.code = code; return move out; }
+  let mut id: FileId = c_id();
+  let mut renamed: bool = false;
+  code = f_replace(q,parent,folder,inout id,inout renamed,inout out.why);
+  if !renamed { c_own(q.temp,id); }
+  out.code = if code == 5 || code == 6 { F_DENIED } else { code };
+  return move out;
+}
+
+// trusted is the real path the caller verified for folder.
+pub struct NewFile { folder: String, trusted: String, name: String, platform: i64, data: [u8] }
+fn f_trusted(q: NewFile) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(q.folder,inout err);
+  return err == 0 && compare_paths(real,q.trusted,q.platform) == 0;
+}
+fn f_candidate(name: str, index: i64) -> String ! alloc {
+  if index == 1 { return string_from(name); }
+  let mut dot: i64 = len(name);
+  for i in 1..len(name) { if name[i] == 46 { dot = i; } }
+  let mut out: String = string_from(path_view(name,0,dot));
+  if len(out) > MAX_LEN-32 { return move out; }
+  out = string_push_str(move out,"-");
+  out = string_push_int(move out,index);
+  let tail: ref str = path_view(name,dot,len(name));
+  if len(tail) > 4096 || len(out) > MAX_LEN-4096 { return move out; }
+  return string_push_str(move out,tail);
+}
+fn f_new(q: NewFile, path: str, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(made) = create_new_mode(path,420,inout err) else {
+    if err == 4 { return F_EXISTS; }
+    return c_fail(inout why,"open",path,err);
+  };
+  let mut to: WriteFile = move made;
+  // Bind path checks and cleanup to the new file's identity so parent changes cannot redirect writes or deletion.
+  let mut id: FileId = c_id();
+  if let Some(info) = lstat(path,inout err) { if info.kind == 1 && info.size == 0 { id = c_of(info); } }
+  if id.dev_hi < 0 || !f_trusted(q) { c_own(path,id); return F_WORK; }
+  err = 0;
+  write_all(inout to,q.data,inout err);
+  let mut code: i64 = 0;
+  if err != 0 { code = c_fail(inout why,"write",path,err); }
+  if code == 0 { c_flush(inout to,inout err); if err != 0 { code = c_fail(inout why,"fsync",path,err); } }
+  if code != 0 { c_own(path,id); return code; }
+  close_write(move to,inout err);
+  if err != 0 { return c_fail(inout why,"close",path,err); }
+  return 0;
+}
+// Create a file directly in the folder. On collision try name-2.ext through name-99.ext without overwriting.
+pub fn new_file(flag: Stop, q: NewFile) -> FileWritten ! fs, alloc {
+  let mut out: FileWritten = FileWritten { code: 0, name: string_new(), path: string_new(), why: c_fault() };
+  if cancelled(flag) { out.code = STOP; return move out; }
+  if !f_trusted(q) { out.code = F_WORK; return move out; }
+  let clean: String = safe_name(q.name);
+  for index in 1..100 {
+    let name: String = f_candidate(clean,index);
+    let path: String = join(is_windows(),q.folder,name);
+    let code: i64 = f_new(q,path,inout out.why);
+    if code == F_EXISTS { continue; }
+    out.code = code;
+    out.name = move name;
+    out.path = move path;
+    return move out;
+  }
+  out.code = F_NAMES;
+  return move out;
+}
+
+// A visible .md name without separators.
+fn m_name(name: str) -> bool {
+  let b: ref [u8] = str_bytes(name);
+  let n: i64 = len(b);
+  if n < 3 || u16_len(b) > 255 || b[0] == 46 { return false; }
+  for i in 0..n { if b[i] < 32 || b[i] == 47 || b[i] == 92 { return false; } }
+  return b[n-3] == 46 && (b[n-2] == 109 || b[n-2] == 77) && (b[n-1] == 100 || b[n-1] == 68);
+}
+fn m_space(b: [u8], at: i64, end: i64) -> i64 ensures at <= result {
+  let mut p: i64 = at;
+  while p < end invariant at <= p decreases end-p {
+    let n: i64 = space_size(b,p);
+    if n == 0 { break; }
+    p = p+n;
+  }
+  return p;
+}
+// Unquoted value of at most 200 UTF-16 units. A line terminator inside means the line does not match.
+fn m_value(text: str, at: i64, end: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut from: i64 = m_space(b,at,end);
+  if from >= end || from < 0 || end > len(b) { return string_new(); }
+  for i in from..end { if b[i] == 13 || (b[i] == 226 && space_size(b,i) == 3 && (unit(b,i+2) == 168 || unit(b,i+2) == 169)) { return string_new(); } }
+  let span: Span = trimmed(b,from,end);
+  from = span.start;
+  let mut to: i64 = span.end;
+  if to-from >= 2 && (b[from] == 34 || b[from] == 39) && b[to-1] == b[from] { from = from+1; to = to-1; }
+  let mut units: i64 = 0;
+  let mut cut: i64 = to;
+  for i in from..to invariant 0 <= units && units <= 200 {
+    let c: i64 = unit(b,i);
+    if c >= 128 && c < 192 { continue; }
+    let width: i64 = if c >= 240 { 2 } else { 1 };
+    if units+width > 200 { cut = i; break; }
+    units = units+width;
+  }
+  return string_from(path_view(text,from,cut));
+}
+// The LF before the closing dashes.
+fn m_end(b: [u8], start: i64) -> i64 requires 0 <= start ensures -1 <= result && result < len(b)+1 && (result == -1 || result < len(b)) {
+  for i in start..len(b) { if b[i] == 10 && starts(b,i+1,len(b),"---") { return i; } }
+  return -1;
+}
+// type (also under metadata) and description of the front matter.
+fn m_head(text: str, inout kind: String, inout note: String) -> () ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let start: i64 = if starts(b,0,len(b),"---\r\n") { 5 } else if starts(b,0,len(b),"---\n") { 4 } else { 0 };
+  if start == 0 { return; }
+  let mut stop: i64 = m_end(b,start);
+  if stop < start { return; }
+  if stop > start && b[stop-1] == 13 { stop = stop-1; }
+  let mut at: i64 = start;
+  while at <= stop invariant start <= at && stop <= len(b) decreases stop-at+1 {
+    let nl: i64 = find_byte(b,10,at,stop);
+    if nl < at || nl > stop { break; }
+    let end: i64 = if nl < stop && nl > at && b[nl-1] == 13 { nl-1 } else { nl };
+    let word: i64 = m_space(b,at,end);
+    if len(kind) == 0 && word <= end-5 && starts(b,word,end,"type:") { kind = m_value(text,word+5,end); }
+    if len(note) == 0 && at <= end-12 && starts(b,at,end,"description:") { note = m_value(text,at+12,end); }
+    at = nl+1;
+  }
+}
+
+pub struct MemoryAsk { path: String, platform: i64, locale: String }
+pub struct MemoryReply { code: i64, present: bool, names: Vec<String>, kinds: Vec<String>, notes: Vec<String>, sizes: Vec<f64>, times: Vec<f64>, call: String, at: String }
+fn m_item(flag: Stop, q: MemoryAsk, name: str, inout out: MemoryReply) -> bool ! fs, alloc {
+  let path: String = join(is_windows(),q.path,name);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return true; };
+  if info.kind != 1 { return true; }
+  let mut kind: String = string_new();
+  let mut note: String = string_new();
+  if info.size <= 2097152 {
+    let read: RuleResult = rule_io(flag,RuleRequest { path: string_from(path), platform: q.platform, action: 4, offset: 0.0, want: 0.0, version: string_new() });
+    if read.code == 0 {
+      let text: String = lossy(read.data);
+      m_head(text,inout kind,inout note);
+    }
+  }
+  if len(out.names) >= MAX_LEN || len(out.kinds) >= MAX_LEN || len(out.notes) >= MAX_LEN || len(out.sizes) >= MAX_LEN || len(out.times) >= MAX_LEN { return false; }
+  out.names = vec_push::<String>(move out.names,string_from(name));
+  out.kinds = vec_push::<String>(move out.kinds,move kind);
+  out.notes = vec_push::<String>(move out.notes,move note);
+  out.sizes = vec_push::<f64>(move out.sizes,f64(info.size));
+  out.times = vec_push::<f64>(move out.times,info.mtime_ms);
+  return true;
+}
+fn m_order(q: MemoryAsk, a: DirItem, b: DirItem) -> i64 { return path_order(q.locale,a.name,b.name,false,false); }
+fn m_list(flag: Stop, q: MemoryAsk, inout out: MemoryReply, inout why: FileFault) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(q.path,inout err) else {
+    let code: i64 = c_fail(inout why,"lstat",q.path,err);
+    return if code == 3 { 0 } else { code };
+  };
+  out.present = true;
+  if info.kind != 2 || c_state(q.path,q.platform) != 0 { return C_FOLDER; }
+  let mut list: Vec<DirItem> = c_entries(q.path,flag,inout err);
+  if err != 0 { return c_fail(inout why,"scandir",q.path,err); }
+  vec_sort_by::<DirItem>(inout list,|a: DirItem, b: DirItem| -> i64 { return m_order(q,a,b); });
+  // The index file leads.
+  for pass in 0..2 {
+    for i in 0..minimum(len(list),1000) {
+      if cancelled(flag) { return STOP; }
+      let name: ref str = vec_get::<DirItem>(list,i).name;
+      if string_eq(name,"MEMORY.md") != (pass == 0) || !m_name(name) { continue; }
+      if !m_item(flag,q,name,inout out) { return BAD; }
+    }
+  }
+  return 0;
+}
+pub fn memory_list(flag: Stop, q: MemoryAsk) -> MemoryReply ! fs, alloc {
+  let mut out: MemoryReply = MemoryReply { code: 0, present: false, names: vec_new::<String>(), kinds: vec_new::<String>(), notes: vec_new::<String>(),
+    sizes: vec_new::<f64>(), times: vec_new::<f64>(), call: string_new(), at: string_new() };
+  let mut why: FileFault = c_fault();
+  let code: i64 = m_list(flag,q,inout out,inout why);
+  out.call = string_from(why.call);
+  out.at = string_from(why.at);
+  out.code = code;
+  return move out;
+}
+
+// location is that of image_location and -1 before it is known. code: 0 opened, 1 refused, 2 an unexpected read failure.
+pub struct LinkedImage { code: i64, location: i64, real: String, size: i64, image: i64, head: [u8] }
+fn i_failed(err: i64) -> i64 ! fs {
+  let why: i64 = fail_code(err);
+  return if why == 3 || why == 4 { 1 } else { 2 };
+}
+fn i_open(root: str, path: str, platform: i64, strict: bool, inout out: LinkedImage) -> i64 ! fs, alloc {
+  let mut err: i64 = 0;
+  let real: String = realpath(path,inout err);
+  out.real = move real;
+  if err != 0 { return i_failed(err); }
+  let place: i64 = image_location(root,out.real,platform);
+  if place == 2 || (strict && place != 0) { return 1; }
+  if !strict {
+    let state: i64 = c_state(path,platform);
+    if state == 1 || state == 2 { return 1; }
+    if state != 0 { return if state%PIECE == 3 || state%PIECE == 4 { 1 } else { 2 }; }
+  }
+  out.location = place;
+  let Some(opened) = open_read(out.real,inout err) else { return i_failed(err); };
+  let mut f: ReadFile = move opened;
+  let Some(info) = stat(f,inout err) else { return i_failed(err); };
+  if info.kind != 1 { return 1; }
+  out.size = info.size;
+  let Some(head) = pread(inout f,0,16,inout err) else { return i_failed(err); };
+  out.image = image_kind(head);
+  out.head = move head;
+  return 0;
+}
+// strict keeps the real file inside root. Otherwise the given path itself must be free of links.
+pub fn linked_image(root: str, path: str, platform: i64, strict: bool) -> LinkedImage ! fs, alloc {
+  let mut out: LinkedImage = LinkedImage { code: 0, location: -1, real: string_new(), size: 0, image: 0, head: no_bytes() };
+  let code: i64 = i_open(root,path,platform,strict,inout out);
+  out.code = code;
+  return move out;
+}

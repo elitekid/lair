@@ -1279,7 +1279,7 @@ pub struct DraftAsk { host: String, base_repo: String, remote: String, same: boo
 // Counts are -1 when Git failed; the matching text says why.
 pub struct Draft {
   head: String, upstream: bool, missing: bool, dirty: i64, dirty_error: String,
-  commits: String, count: i64, count_error: String, oldest: String, files: i64, files_error: String
+  commits: String, count: i64, count_error: String, oldest: String, files: i64, files_error: String, template: [u8]
 }
 
 fn gd_why(ran: GhRan) -> String ! alloc {
@@ -1403,10 +1403,45 @@ fn gd_range(from: str, dots: str) -> String ! alloc {
   return lossy(o);
 }
 
+// Up to 64 KiB of one pull request template that lies inside the repository. found stops the search, also for one that cannot be read.
+fn gd_sample(top: str, name: str, inout found: bool) -> [u8] ! fs, alloc {
+  let mut err: i64 = 0;
+  let path: String = join(is_windows(),top,name);
+  let Some(there) = lstat(path,inout err) else { return no_bytes(); };
+  found = true;
+  err = 0;
+  let real: String = realpath(path,inout err);
+  let text: ref str = real;
+  let a: ref [u8] = str_bytes(text);
+  let b: ref [u8] = str_bytes(top);
+  if err != 0 || len(a) <= len(b) || !eq_range(a,0,b,0,len(b)) || a[len(b)] != (if is_windows() { 92 } else { 47 }) { return no_bytes(); }
+  let Some(info) = lstat(real,inout err) else { return no_bytes(); };
+  if info.kind != 1 || info.size <= 0 { return no_bytes(); }
+  let Some(opened) = open_read(real,inout err) else { return no_bytes(); };
+  let mut f: ReadFile = move opened;
+  let Some(data) = pread(inout f,0,minimum(info.size,65536),inout err) else { return no_bytes(); };
+  return if err == 0 { move data } else { no_bytes() };
+}
+fn gd_template(flag: Stop, call: ToolCall) -> [u8] ! proc, fs, alloc {
+  let ran: GhRan = gh_git(flag,call,"rev-parse --show-toplevel","",10000);
+  let mut top: String = lossy(gh_trim(ran.out));
+  if len(top) == 0 { top = string_from(call.folder); }
+  let mut err: i64 = 0;
+  let real: String = realpath(top,inout err);
+  if err != 0 { return no_bytes(); }
+  let mut found: bool = false;
+  let mut data: [u8] = gd_sample(real,".github/pull_request_template.md",inout found);
+  if !found { data = gd_sample(real,".github/PULL_REQUEST_TEMPLATE.md",inout found); }
+  if !found { data = gd_sample(real,"docs/pull_request_template.md",inout found); }
+  if !found { data = gd_sample(real,"pull_request_template.md",inout found); }
+  return move data;
+}
+
 // Everything the new pull request window reads from Git. Nothing is fetched.
-pub fn git_draft(flag: Stop, call: ToolCall, ask: DraftAsk) -> Draft ! proc, alloc {
+pub fn git_draft(flag: Stop, call: ToolCall, ask: DraftAsk) -> Draft ! proc, fs, alloc {
   let mut out: Draft = Draft { head: string_new(), upstream: false, missing: true, dirty: -1, dirty_error: string_new(), commits: string_from("[]"),
-    count: 0, count_error: string_new(), oldest: string_new(), files: 0, files_error: string_new() };
+    count: 0, count_error: string_new(), oldest: string_new(), files: 0, files_error: string_new(), template: no_bytes() };
+  out.template = gd_template(flag,call);
   let head: GhRan = gh_git(flag,call,"rev-parse HEAD","",GH_GIT_MS);
   out.head = lossy(gh_trim(head.out));
   let up: GhRan = gh_git(flag,call,"rev-parse --abbrev-ref --symbolic-full-name @{upstream}","",GH_GIT_MS);

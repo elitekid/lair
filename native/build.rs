@@ -379,10 +379,10 @@ fn generate(module: &str) {
         std::fs::write(&input, sources.join("\n")).unwrap();
         let status = command.arg(input).arg("--manifest").arg(manifest)
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
-            // Git and gh children (github.pruv) run side by side on their own lanes.
-            .args(["git_identity", "git_draft", "gh_run", "gh_read"].iter().flat_map(|name| ["--napi-parallel", name]))
+            // Git and gh children (github.pruv, candidate.pruv) run side by side on their own lanes.
+            .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv) and relocation (relocate.pruv) for synchronous callers.
-            .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths"].iter().flat_map(|name| ["--napi-sync", name]))
+            .args(["folder_check", "attachment_location", "piece_plan", "scope_flags", "move_target", "folder_batch", "image_location", "image_remap", "restore_location", "relocate_paths", "linked_image"].iter().flat_map(|name| ["--napi-sync", name]))
             // Emit synchronous store entries (`pub fn ... ! fs` in store_*.pruv) for SessionStore. Entries ending in _async return Promises for long operations such as backups and archiving. Exclude alloc-only entries such as store_open_result.
             .args(parts.iter().filter(|n| n.starts_with("store_")).flat_map(|n| std::fs::read_to_string(n).unwrap().lines()
                 .filter(|l| l.starts_with("pub fn ") && l.contains("! fs"))

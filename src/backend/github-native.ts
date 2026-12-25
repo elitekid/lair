@@ -1,8 +1,8 @@
 // Git and gh children of native/checkpoints/github.pruv. Callers keep the queue, caches and messages.
 import { checkpoints } from './checkpoint-native';
 
-interface Stop { cancel(): void }
-interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
+export interface Stop { cancel(): void }
+export interface ToolCall { program: string; folder: string; names: string[]; values: string[] }
 interface GhOutput { spawned: boolean; code: number; late: boolean; full: boolean; out: string; err: string }
 
 /** fail: 0 text holds JSON, 1 gh did not start, 2 time limit, 3 output limit, 4 gh failed, 5 unreadable output, 6 another shape, 7 GitHub error, 8 sign-in unreadable. */
@@ -20,6 +20,8 @@ export interface DraftAsk { host: string; baseRepo: string; remote: string; same
 export interface Draft {
   head: string; upstream: boolean; missing: boolean; dirty: number; dirtyError: string;
   commits: string; count: number; countError: string; oldest: string; files: number; filesError: string;
+  /** Pull request template text, empty when there is none. */
+  template: Buffer;
 }
 
 interface GithubNative {
@@ -33,7 +35,7 @@ interface GithubNative {
 
 const native = (): GithubNative => checkpoints() as unknown as GithubNative;
 
-function toolCall(program: string, folder: string, env: NodeJS.ProcessEnv): ToolCall {
+export function toolCall(program: string, folder: string, env: NodeJS.ProcessEnv): ToolCall {
   const names: string[] = [];
   const values: string[] = [];
   for (const [name, value] of Object.entries(env)) if (value !== undefined) { names.push(name); values.push(value); }
@@ -41,7 +43,7 @@ function toolCall(program: string, folder: string, env: NodeJS.ProcessEnv): Tool
 }
 
 /** An abort cancels the running child. */
-async function withStop<T>(signal: AbortSignal | undefined, work: (flag: Stop) => Promise<T>): Promise<T> {
+export async function withStop<T>(signal: AbortSignal | undefined, work: (flag: Stop) => Promise<T>): Promise<T> {
   const flag = new (native().PruvCancel)();
   const cancel = () => flag.cancel();
   signal?.addEventListener('abort', cancel, { once: true });

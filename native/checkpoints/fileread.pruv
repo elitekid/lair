@@ -1,0 +1,248 @@
+// Verified file reads, header classification and small file writes for files.ts.
+// Image kinds: 1 PNG, 2 JPEG, 3 WebP, 4 GIF. Media kinds: 1 image, 2 audio, 3 video, 4 PDF.
+fn r_tag(b: [u8], at: i64, tag: str) -> bool { return starts(b,at,len(b),tag); }
+fn r_be32(b: [u8], at: i64) -> i64 ensures -1 <= result && result <= 4294967295 {
+  if at < 0 || at > len(b)-4 { return -1; }
+  return b[at]*16777216+b[at+1]*65536+b[at+2]*256+b[at+3];
+}
+fn r_le32(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b)-4 { return -1; }
+  return b[at+3]*16777216+b[at+2]*65536+b[at+1]*256+b[at];
+}
+
+pub fn image_kind(b: [u8]) -> i64 ensures 0 <= result && result <= 4 {
+  if unit(b,0) == 137 && r_tag(b,1,"PNG") && unit(b,4) == 13 && unit(b,5) == 10 && unit(b,6) == 26 && unit(b,7) == 10 { return 1; }
+  if unit(b,0) == 255 && unit(b,1) == 216 && unit(b,2) == 255 { return 2; }
+  if r_tag(b,0,"RIFF") && r_tag(b,8,"WEBP") { return 3; }
+  if r_tag(b,0,"GIF87a") || r_tag(b,0,"GIF89a") { return 4; }
+  return 0;
+}
+
+// MPEG audio bitrates in kbps, 15 rates each for MPEG-1 layers I, II and III, then MPEG-2/2.5 layer I and layers II/III.
+fn r_kbps(row: i64, rate: i64) -> i64 {
+  if row < 0 || row > 4 || rate < 0 || rate > 14 { return 0; }
+  let t0: ref [u8] = str_bytes("000 032 064 096 128 160 192 224 256 288 320 352 384 416 448 ");
+  let t1: ref [u8] = str_bytes("000 032 048 056 064 080 096 112 128 160 192 224 256 320 384 ");
+  let t2: ref [u8] = str_bytes("000 032 040 048 056 064 080 096 112 128 160 192 224 256 320 ");
+  let t3: ref [u8] = str_bytes("000 032 048 056 064 080 096 112 128 144 160 176 192 224 256 ");
+  let t4: ref [u8] = str_bytes("000 008 016 024 032 040 048 056 064 080 096 112 128 144 160 ");
+  let at: i64 = 4*rate;
+  if row == 0 { return r_dec(t0,at); }
+  if row == 1 { return r_dec(t1,at); }
+  if row == 2 { return r_dec(t2,at); }
+  if row == 3 { return r_dec(t3,at); }
+  return r_dec(t4,at);
+}
+fn r_dec(t: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(t)-3 { return 0; }
+  return (t[at]-48)*100+(t[at+1]-48)*10+t[at+2]-48;
+}
+// MPEG audio frame length at offset at, or zero for invalid version, layer, bitrate, sample rate or emphasis.
+fn r_mpeg(b: [u8], at: i64) -> i64 {
+  if at < 0 || at > len(b)-4 || b[at] != 255 || (b[at+1] & 224) != 224 { return 0; }
+  // Versions are 0 for 2.5, 1 reserved, 2 for 2 and 3 for 1. Layers are 1 for III, 2 for II and 3 for I.
+  let version: i64 = (b[at+1]/8)%4;
+  let layer: i64 = (b[at+1]/2)%4;
+  let rate: i64 = b[at+2]/16;
+  let sample: i64 = (b[at+2]/4)%4;
+  if version == 1 || layer == 0 || rate == 0 || rate == 15 || sample == 3 || b[at+3]%4 == 2 { return 0; }
+  let kbps: i64 = r_kbps(if version == 3 { 3-layer } else if layer == 3 { 3 } else { 4 },rate);
+  if kbps < 0 || kbps > 1000 { return 0; }
+  let bits: i64 = kbps*1000;
+  let base: i64 = if sample == 0 { 44100 } else if sample == 1 { 48000 } else { 32000 };
+  let hz: i64 = if version == 3 { base } else if version == 2 { base/2 } else { base/4 };
+  let padding: i64 = (b[at+2]/2)%2;
+  if hz < 8000 { return 0; }
+  if layer == 3 { return (12*bits/hz+padding)*4; }
+  return (if layer == 1 && version != 3 { 72 } else { 144 })*bits/hz+padding;
+}
+fn r_ogg(b: [u8]) -> bool {
+  // All beginning-of-stream pages come first. Any video stream such as Theora rules audio out.
+  let mut audio: bool = false;
+  let mut at: i64 = 0;
+  while at <= len(b)-27 invariant 0 <= at decreases len(b)-at {
+    if !r_tag(b,at,"OggS") || (b[at+5] & 2) == 0 { break; }
+    let count: i64 = b[at+26];
+    let body: i64 = at+27+count;
+    if body > len(b)-8 { break; }
+    if r_tag(b,body+1,"theora") || r_tag(b,body,"BBCD") { return false; }
+    if r_tag(b,body+1,"vorbis") || r_tag(b,body,"OpusHead") || r_tag(b,body+1,"FLAC") { audio = true; }
+    let mut length: i64 = 0;
+    for i in 0..count invariant 0 <= length && length <= 255*i { length = length+b[at+27+i]; }
+    at = body+length;
+  }
+  return audio;
+}
+// ID3, MPEG audio frames, ADTS AAC, WAVE, FLAC and Ogg with only Vorbis, Opus or FLAC. A headerless frame needs a valid next frame
+// when that lies within the bytes read.
+fn r_audio(b: [u8]) -> bool {
+  if len(b) >= 10 && r_tag(b,0,"ID3") && b[3] >= 2 && b[3] <= 4 && b[6] < 128 && b[7] < 128 && b[8] < 128 && b[9] < 128 { return true; }
+  if r_tag(b,0,"fLaC") || (r_tag(b,0,"RIFF") && r_tag(b,8,"WAVE")) { return true; }
+  if r_tag(b,0,"OggS") { return r_ogg(b); }
+  // The UTF-16 FF FE prefix overlaps an MPEG layer I header.
+  if len(b) < 4 || b[0] != 255 || b[1] == 254 { return false; }
+  let frame: i64 = r_mpeg(b,0);
+  if frame != 0 { return frame > len(b)-4 || r_mpeg(b,frame) > 0; }
+  if len(b) < 7 || (b[1] & 246) != 240 || (b[2]/4)%16 > 12 { return false; }
+  let adts: i64 = (b[3]%4)*2048+b[4]*8+b[5]/32;
+  if adts < 7 { return false; }
+  return adts > len(b)-2 || (b[adts] == 255 && (b[adts+1] & 246) == 240);
+}
+// Brands of HEIF, HEIC and AVIF images.
+fn r_image_brand(b: [u8], at: i64) -> bool {
+  return r_tag(b,at,"heic") || r_tag(b,at,"heix") || r_tag(b,at,"hevc") || r_tag(b,at,"hevx") || r_tag(b,at,"heim")
+    || r_tag(b,at,"heis") || r_tag(b,at,"mif1") || r_tag(b,at,"msf1") || r_tag(b,at,"avif") || r_tag(b,at,"avis");
+}
+fn r_audio_brand(b: [u8]) -> bool {
+  return r_tag(b,8,"M4A ") || r_tag(b,8,"M4B ") || r_tag(b,8,"M4P ") || r_tag(b,8,"F4A ") || r_tag(b,8,"F4B ");
+}
+// Initial box types of older QuickTime files without ftyp.
+fn r_quicktime(b: [u8]) -> bool {
+  return r_tag(b,4,"moov") || r_tag(b,4,"mdat") || r_tag(b,4,"wide") || r_tag(b,4,"free") || r_tag(b,4,"skip") || r_tag(b,4,"pnot");
+}
+fn r_within(b: [u8], end: i64, tag: str) -> bool {
+  for i in 0..minimum(end,len(b)) { if starts(b,i,minimum(end,len(b)),tag) { return true; } }
+  return false;
+}
+fn r_svg(b: [u8]) -> bool {
+  let first: i64 = if unit(b,0) == 239 && unit(b,1) == 187 && unit(b,2) == 191 { 3 } else { 0 };
+  let body: Span = trimmed(b,first,len(b));
+  if unit(b,body.start) != 60 { return false; }
+  for i in body.start..len(b) {
+    let s: i64 = unit(b,i+1);
+    let v: i64 = unit(b,i+2);
+    let g: i64 = unit(b,i+3);
+    if b[i] == 60 && (s == 115 || s == 83) && (v == 118 || v == 86) && (g == 103 || g == 71) { return true; }
+  }
+  return false;
+}
+// Classify by header only. total is the whole file size, used to check legacy QuickTime box sizes.
+fn header_media(b: [u8], total: i64) -> i64 ensures 0 <= result && result <= 4 {
+  if image_kind(b) != 0 { return 1; }
+  if r_audio(b) { return 2; }
+  let head: i64 = r_be32(b,0);
+  // Text may also start with BM, so check the BMP information header size (12 to 124).
+  if r_tag(b,0,"BM") { let size: i64 = r_le32(b,14); if size >= 12 && size <= 124 { return 1; } }
+  // TIFF in both byte orders and ICO.
+  if head == 1229531648 || head == 1296891946 || head == 256 { return 1; }
+  if len(b) >= 16 && r_tag(b,4,"ftyp") {
+    // The major brand sits at 8 and compatible brands of four bytes each from 16, within the box and the bytes read.
+    if head < 16 { return 0; }
+    if r_image_brand(b,8) { return 1; }
+    let end: i64 = minimum(head,len(b));
+    for i in 0..end/4 { if i >= 4 && r_image_brand(b,4*i) { return 1; } }
+    return if r_audio_brand(b) { 2 } else { 3 };
+  }
+  if len(b) >= 8 && r_quicktime(b) && (head == 0 || head == 1 || (head >= 8 && head <= total)) { return 3; }
+  // WebM and MKV (EBML), AVI.
+  if head == 440786851 { return 3; }
+  if r_tag(b,0,"RIFF") && r_tag(b,8,"AVI ") { return 3; }
+  if r_within(b,1024,"%PDF-") { return 4; }
+  return if r_svg(b) { 1 } else { 0 };
+}
+
+// Control characters other than tab, LF and CR mean the bytes are not text.
+fn r_plain(b: [u8]) -> bool {
+  for i in 0..len(b) { let c: i64 = b[i]; if c < 32 && c != 9 && c != 10 && c != 13 { return false; } }
+  return true;
+}
+
+// storage adds the store identity checks of a stored copy. size (-1 for any) and sha must match when given.
+// hash asks for the content hash, image refuses anything but a raster image, head reads the first 4 KiB.
+// plan: 0 no body, 1 preview, 2 image bytes up to limit, 3 the whole file up to limit.
+// doc: 0 no document name, 1 a ZIP document, 2 always a document, 3 a text name (a large one shows line by line).
+pub struct ReadAsk {
+  path: String, platform: i64, storage: String, keep: FileId, size: i64, sha: String,
+  hash: bool, image: bool, head: bool, plan: i64, limit: i64, doc: i64
+}
+// text is valid when kind is 1. kind 2 marks a large text file, 3 bytes in data and 4 an image over the limit.
+pub struct ReadResult {
+  code: i64, size: i64, sha: String, dev_hi: i64, dev_lo: i64, ino_hi: i64, ino_lo: i64, mt: i64, mr: i64,
+  image: i64, media: i64, head: [u8], kind: i64, data: [u8], start: i64, why: FileFault
+}
+
+fn r_body(q: ReadAsk, inout src: CopyOpen, size: i64, limit: i64, inout out: ReadResult) -> i64 ! fs, alloc {
+  if size > limit || size < 0 || size > BIG_FILE { return C_LIMIT; }
+  let mut data: [u8] = alloc(size,0);
+  if read_exact(inout src.file,0,inout data,size) != 0 { return C_SHORT; }
+  out.data = move data;
+  out.kind = 3;
+  return 0;
+}
+fn r_preview(q: ReadAsk, inout src: CopyOpen, inout out: ReadResult) -> i64 ! fs, alloc {
+  let size: i64 = out.size;
+  if out.image != 0 {
+    if size > 20971520 { out.kind = 4; return 0; }
+    return r_body(q,inout src,size,20971520,inout out);
+  }
+  if out.media > 1 || q.doc == 2 || (q.doc == 1 && r_tag(out.head,0,"PK")) { return 0; }
+  if size > 2097152 {
+    if q.doc == 3 {
+      let end: i64 = w_cut(out.head);
+      let part: ref [u8] = subview(out.head,0,end);
+      if utf8_valid(part) && r_plain(part) { out.kind = 2; }
+    }
+    return 0;
+  }
+  let code: i64 = r_body(q,inout src,size,2097152,inout out);
+  if code != 0 { return code; }
+  out.kind = 0;
+  let data: [u8] = replace(inout out.data,no_bytes());
+  let first: i64 = w_text_start(data,false);
+  if first < 0 || !r_plain(data) { return 0; }
+  // The host decodes the text from start, past a byte order mark.
+  out.start = first;
+  out.data = move data;
+  out.kind = 1;
+  return 0;
+}
+
+fn r_run(flag: Stop, q: ReadAsk, inout out: ReadResult) -> i64 ! fs, alloc {
+  let stored: bool = len(q.storage) > 0;
+  let mut code: i64 = 0;
+  if stored {
+    code = c_kept(q.storage,q.platform,q.keep,C_MOVED,inout out.why);
+    if code != 0 { return code; }
+  }
+  let Some(found) = c_open(q.path,q.platform,inout code,inout out.why) else { return code; };
+  let mut src: CopyOpen = move found;
+  let info: Info = src.info;
+  let size: i64 = info.size;
+  out.size = size;
+  out.dev_hi = info.dev_hi; out.dev_lo = info.dev_lo; out.ino_hi = info.ino_hi; out.ino_lo = info.ino_lo;
+  out.mt = info.mtime_ns/1000000000; out.mr = info.mtime_ns%1000000000;
+  if q.size >= 0 && size != q.size { return C_CHANGED; }
+  if q.hash {
+    code = c_hash(flag,inout src.file,size,inout out.sha,inout out.why,q.path);
+    if code != 0 { return code; }
+    if !w_verify(q.path,q.platform,info,src.file) { return 15; }
+    if len(q.sha) > 0 && !string_eq(out.sha,q.sha) { return C_CHANGED; }
+  }
+  if stored {
+    code = c_kept(q.storage,q.platform,q.keep,C_MOVED,inout out.why);
+    if code != 0 { return code; }
+  }
+  if q.head || q.image {
+    let want: i64 = if size < 0 { 0 } else { minimum(size,4096) };
+    let mut head: [u8] = alloc(want,0);
+    if read_exact(inout src.file,0,inout head,want) != 0 { return if q.image { C_NOT_IMAGE } else { 15 }; }
+    out.image = image_kind(head);
+    out.media = header_media(head,size);
+    out.head = move head;
+  }
+  if q.image && out.image == 0 { return C_NOT_IMAGE; }
+  if q.plan == 1 { code = r_preview(q,inout src,inout out); }
+  if q.plan == 2 && out.media == 1 && size <= q.limit { code = r_body(q,inout src,size,q.limit,inout out); }
+  if q.plan == 3 { code = r_body(q,inout src,size,q.limit,inout out); }
+  if code != 0 { return code; }
+  return if w_verify(q.path,q.platform,info,src.file) { 0 } else { 15 };
+}
+pub fn file_read(flag: Stop, q: ReadAsk) -> ReadResult ! fs, alloc {
+  let mut out: ReadResult = ReadResult { code: 0, size: 0, sha: string_new(), dev_hi: 0, dev_lo: 0, ino_hi: 0, ino_lo: 0, mt: 0, mr: 0,
+    image: 0, media: 0, head: no_bytes(), kind: 0, data: no_bytes(), start: 0, why: c_fault() };
+  let scope: CancelScope = enter_cancel(flag);
+  let code: i64 = r_run(flag,q,inout out);
+  leave_cancel(move scope);
+  out.code = code;
+  return move out;
+}

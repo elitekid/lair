@@ -15,7 +15,7 @@ import { CheckpointObjects, checkpointScratch, scratchName, SIZE_CHECK_MS } from
 import { metadataOnly } from './checkpoint-size-policy';
 import { KeptFileStore } from './kept-files';
 import { isBroadRoot } from './broad-scope';
-import { fileKind, readCheckpoint, snapshotStepsNative, type NativeStep, type StepOp, type StepResult } from './checkpoint-native';
+import { fileKind, readCheckpoint, snapshotStepsNative, treesDifferNative, type NativeStep, type StepOp, type StepResult } from './checkpoint-native';
 
 const MAX_FILES = 20_000;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
@@ -548,11 +548,9 @@ export class CheckpointVault {
    * The hidden repository disables filters and line ending conversion so identical bytes yield identical object IDs.
    */
   async listTree(checkpointId: string, signal?: AbortSignal, withSizes = false, deadline?: number, paths?: string[]): Promise<Map<string, TreeEntry>> {
-    this.used.set(checkpointId, Date.now());
-    const record = this.readRecord(checkpointId);
-    if (!record) throw new WireError(wire('wireWork.snapshot.recordMissing'), '스냅숏 기록을 찾지 못했습니다.');
+    const { repo, commit } = this.treeOf(checkpointId);
     const { code, names, kinds, data, values } = await readCheckpoint({
-      op: 'listTree', repo: this.repoDir(record.key), ids: record.commit, withSizes, paths,
+      op: 'listTree', repo, ids: commit, withSizes, paths,
     }, signal, deadline);
     if (code === 4) throw readTimeout(deadline);
     if (code) throw readFailed('indexReadFailed', code);
@@ -568,6 +566,34 @@ export class CheckpointVault {
       tree.set(path, entry);
     }
     return tree;
+  }
+
+  /** The paths of listTree joined by NUL bytes with their sizes, for one native call. */
+  async treeSizes(checkpointId: string, signal?: AbortSignal, deadline?: number): Promise<{ names: Buffer; sizes: Float64Array }> {
+    const { repo, commit } = this.treeOf(checkpointId);
+    const { code, names, values } = await readCheckpoint({ op: 'listTree', repo, ids: commit, withSizes: true }, signal, deadline);
+    if (code === 4) throw readTimeout(deadline);
+    if (code) throw readFailed('indexReadFailed', code);
+    return { names, sizes: values };
+  }
+
+  /** Paths, kinds and contents that differ between two snapshots after removing what either side excluded. paths holds the first three. */
+  async treesDiffer(wantedId: string, gotId: string, signal?: AbortSignal, deadline?: number): Promise<{ count: number; paths: string[] }> {
+    const wanted = this.treeOf(wantedId), got = this.treeOf(gotId);
+    const { code, count, paths } = await treesDifferNative([...new Set([wanted.repo, got.repo])], {
+      wanted: wanted.commit, got: got.commit, wantedOut: wanted.record.excluded.map(item => item.path), gotOut: got.record.excluded.map(item => item.path),
+      wantedFull: wanted.record.excludedTruncated === true,
+    }, signal, deadline);
+    if (code === 4) throw readTimeout(deadline);
+    if (code) throw readFailed('indexReadFailed', code);
+    return { count, paths };
+  }
+
+  private treeOf(checkpointId: string) {
+    this.used.set(checkpointId, Date.now());
+    const record = this.readRecord(checkpointId);
+    if (!record) throw new WireError(wire('wireWork.snapshot.recordMissing'), '스냅숏 기록을 찾지 못했습니다.');
+    return { record, repo: this.repoDir(record.key), commit: record.commit };
   }
 
   /** Allocate a buffer per batch so byte views passed to onFile remain valid after the callback. */

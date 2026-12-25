@@ -1,7 +1,8 @@
-import { attachmentLocationNative, imageLocationNative, imageRemapNative, ruleContentNative, ruleIoNative, safeNameNative, savePathValidNative, writeIoError } from './checkpoint-native';
+import { attachmentLocationNative, imageRemapNative, ruleContentNative, ruleIoNative, safeNameNative, savePathValidNative, writeIoError } from './checkpoint-native';
+import { attachCopyNative, attachDescribeNative, attachDiscardNative, attachInspectNative, attachLinkNative, attachListNative, attachRemoveNative, copyIds, FILE_BODY, FILE_CODE, FILE_MEDIA, fileError, fileReadNative, fileStore, imageTypeNative, imageTypeOf, linkedImageNative, memoryListNative, newFileNative, ruleWriteNative, type FileContent, type FileReadOptions, type FileStore, type MadeCopy } from './files-native';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
-import { access, link, lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, type FileHandle } from 'node:fs/promises';
+import { constants, lstatSync, readlinkSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import type { Attachment, FileExport, FileInfo, FilePreview, MemoryFileItem, RuleFileView, ThumbnailSource, UnusedCleanup } from '../shared/contracts';
@@ -9,12 +10,12 @@ import { OFFICE_THUMBNAIL_EXTENSIONS, fileKind } from '../shared/file-types';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from './input-limits';
 import { redactProviderKeys } from './provider-accounts';
-import { isPlainPath, pathState, pathStateSync, samePath, withinPath } from './path-compare';
-import { abandonPending, assertNotSource, commitPending, openPending, parseSaveTarget, refusedBeforeWrite, SAVE_REFUSED, SAVE_VERIFY_FAILED, sameFile, saveBytes, syncDirectory } from './save-commit';
+import { pathState, samePath, withinPath } from './path-compare';
+import { abandonPending, assertNotSource, commitPending, openPending, parseSaveTarget, refusedBeforeWrite, SAVE_REFUSED, SAVE_VERIFY_FAILED, sameFile, saveBytes } from './save-commit';
 import { isToolResultFile, sensitivePath, SENSITIVE_MESSAGE } from './sensitive-paths';
 import { svgCandidateHead, svgImage, SVG_LIMIT } from './svg-image';
 import { officeThumbnail, zipHead } from './office-thumbnail';
-import { readVideoDurationMs } from './video-duration';
+import { isVideoDurationFile, readVideoDurationMs } from './video-duration';
 import { sessionPathWithin } from './workspace';
 import { wire, WireError, wireKo, wireOf, type WireText } from '../shared/i18n/wire';
 import { message } from './requests/common';
@@ -31,36 +32,14 @@ const TEXT_IMPORT_NAME = /^[^\\/:*?"<>|\u0000-\u001f]{1,150}\.(?:txt|md)$/u;
 /** Preview browser image names allow only ASCII letters, digits, hyphens and dots, end in .png and have at most 80 characters. */
 const IMAGE_IMPORT_NAME = /^(?=.{5,80}$)[A-Za-z0-9][A-Za-z0-9.-]*\.png$/;
 const CHUNK_SIZE = 128 * 1024;
-/** Header size read for thumbnail classification. */
-const THUMBNAIL_HEADER = 4096;
 /** Office extensions eligible for first-page thumbnails. */
 const OFFICE_EXTENSIONS = new Set(OFFICE_THUMBNAIL_EXTENSIONS.map(ext => `.${ext}`));
-/** Major or compatible ftyp brands identifying HEIF, HEIC or AVIF images. */
-const IMAGE_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'avif', 'avis']);
-/** Audio-only MP4 major brands. Exclude from video. */
-const AUDIO_BRANDS = new Set(['M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
-/** Initial box types in older QuickTime files without ftyp. */
-const QUICKTIME_ATOMS = new Set(['moov', 'mdat', 'wide', 'free', 'skip', 'pnot']);
-/** MPEG audio bitrates in kbps for MPEG-1 layers I, II and III, then MPEG-2/2.5 layer I and layers II/III. */
-const MPEG_KBPS = [
-  [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
-  [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
-  [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
-  [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
-  [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
-];
 /** Flag checked by the main process when a remote device opens an external file. */
 export type OutsideMark = { outside?: true };
 
 type OpenFile = { handle: FileHandle; path: string; initial: BigIntStats; /** Opened read-only outside the workspace and registered projects. */ outside?: true };
-type CreatedCopy = { directory: string; identity: BigIntStats; files: Array<{ path: string; identity: BigIntStats }> };
 /** Copy tracked by unused-file cleanup under attachments/session ID/attachment ID/name. */
 export interface StoredCopy { sessionId: string; attachmentId: string; name: string; path: string; size: number; modifiedAt: string }
-const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-/** Temporary name left by an interrupted copy (copy's temporary). Never count it as a copy. */
-const COPY_TEMPORARY = /^\.import-[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}\.pending$/i;
-/** Does the filename inside the attachment ID directory match the app's naming pattern? */
-const copyName = (name: string) => name === safeNameNative(name) && !COPY_TEMPORARY.test(name);
 
 // Normalize Windows long paths, separators and drive letters and macOS NFC for scope checks only. Preserve the path used to open files.
 const within = (root: string, path: string): boolean => withinPath(root, path);
@@ -86,20 +65,7 @@ function checkSavePath(destination: string): void {
   throw new WireError(wire('wireWork.save.pathInvalid'), undefined, SAVE_REFUSED);
 }
 
-async function checkedDirectory(path: string): Promise<BigIntStats> {
-  const info = await lstat(path, { bigint: true });
-  if (!info.isDirectory() || info.isSymbolicLink() || !await isPlainPath(path)) {
-    throw new WireError(wire('wireWork.file.storageFolderChanged'));
-  }
-  return info;
-}
-
-async function ensureDirectory(path: string): Promise<BigIntStats> {
-  try { await mkdir(path, { mode: 0o700 }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  return checkedDirectory(path);
-}
-
+// Handles for code that reads through one itself: exports into a pending save, video headers and Office thumbnails.
 async function openRegular(path: string): Promise<OpenFile> {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new WireError(wire('wireWork.file.pathRequired'));
   const friendly = (error: NodeJS.ErrnoException): never => {
@@ -129,7 +95,7 @@ async function verifyOpenFile(file: OpenFile): Promise<void> {
   }
 }
 
-async function streamFile(file: OpenFile, destination?: FileHandle): Promise<{ sha256: string; size: number }> {
+async function streamFile(file: OpenFile, destination: FileHandle): Promise<{ sha256: string; size: number }> {
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(CHUNK_SIZE);
   const expected = fileSize(file.initial);
@@ -141,13 +107,11 @@ async function streamFile(file: OpenFile, destination?: FileHandle): Promise<{ s
     if (position > expected) throw new WireError(wire('wireWork.attach.sizeChanged'), '읽는 동안 파일 크기가 바뀌었어. 다시 선택해 줘.');
     const bytes = buffer.subarray(0, read.bytesRead);
     hash.update(bytes);
-    if (destination) {
-      let offset = 0;
-      while (offset < bytes.length) {
-        const written = await destination.write(bytes, offset, bytes.length - offset, position - bytes.length + offset);
-        if (written.bytesWritten === 0) throw new WireError(wire('wireWork.attach.writeStalled'), '첨부 사본 쓰기가 진행되지 않았어.');
-        offset += written.bytesWritten;
-      }
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = await destination.write(bytes, offset, bytes.length - offset, position - bytes.length + offset);
+      if (written.bytesWritten === 0) throw new WireError(wire('wireWork.attach.writeStalled'), '첨부 사본 쓰기가 진행되지 않았어.');
+      offset += written.bytesWritten;
     }
   }
   if (position !== expected) throw new WireError(wire('wireWork.attach.sizeChanged'), '읽는 동안 파일 크기가 바뀌었어. 다시 선택해 줘.');
@@ -155,20 +119,35 @@ async function streamFile(file: OpenFile, destination?: FileHandle): Promise<{ s
   return { sha256: hash.digest('hex'), size: position };
 }
 
-async function readBounded(file: OpenFile, limit: number): Promise<Buffer> {
-  const size = fileSize(file.initial);
-  if (size > limit) throw new WireError(wire('wireWork.preview.limitExceeded'), '미리보기 크기 한도를 넘었어.');
-  const bytes = Buffer.allocUnsafe(size);
-  let offset = 0;
-  while (offset < size) {
-    const part = await file.handle.read(bytes, offset, Math.min(CHUNK_SIZE, size - offset), offset);
-    if (!part.bytesRead) throw new WireError(wire('wireWork.preview.sizeChanged'), '미리보기를 읽는 동안 파일 크기가 바뀌었어.');
-    offset += part.bytesRead;
-  }
-  await verifyOpenFile(file);
-  return bytes;
+/** Video length of a file whose checks are done. Failures only omit the length. */
+async function videoDuration(path: string, size: number): Promise<{ durationMs?: number }> {
+  if (!isVideoDurationFile(path)) return {};
+  const file = await openRegular(path).catch(() => undefined);
+  if (!file) return {};
+  try {
+    const durationMs = await readVideoDurationMs(file.handle, path, size);
+    return durationMs === undefined ? {} : { durationMs };
+  } finally { await file.handle.close(); }
 }
 
+/** Embedded Office thumbnail of the file that was just read, if it is still the same file. */
+async function embeddedThumbnail(path: string, seen: FileContent): Promise<string | undefined> {
+  const file = await openRegular(path);
+  try {
+    if (`${file.initial.dev}:${file.initial.ino}` !== seen.file || String(file.initial.mtimeNs) !== seen.modified) throw new WireError(wire('wireWork.file.changedWhileChecking'));
+    const embedded = await officeThumbnail(file.handle, seen.size);
+    await verifyOpenFile(file);
+    return embedded?.toString('base64');
+  } finally { await file.handle.close(); }
+}
+
+async function readFile(path: string, options?: FileReadOptions): Promise<FileContent> {
+  const out = await fileReadNative(path, options);
+  if (out.code) throw fileError(out);
+  return out;
+}
+
+const ruleTemporary = (path: string) => join(dirname(path), `.${basename(path)}.lair-${randomUUID()}.tmp`);
 type RuleBuild = (text: string, bytes: Buffer, first: number) => Buffer;
 
 function ruleView(bytes: Buffer, { first, version }: { first: number; version: string }) {
@@ -230,37 +209,8 @@ export async function readRuleChunkAt(path: string, offset: number, maxBytes: nu
 export function memoryFileName(name: string): boolean {
   return typeof name === 'string' && name.length <= 255 && /\.md$/i.test(name) && !name.startsWith('.') && !/[/\\\u0000-\u001f]/.test(name);
 }
-/** Memory front matter type and description, unquoted and limited to 200 characters. */
-function memoryHead(text: string): { type?: string; description?: string } {
-  const head = text.replace(/^﻿/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!head) return {};
-  const clean = (value: string) => value.trim().replace(/^(['"])(.*)\1$/, '$2').slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-  let type: string | undefined;
-  let description: string | undefined;
-  for (const line of head[1].split(/\r?\n/)) {
-    const t = line.match(/^\s*type:\s*(.+)$/);
-    if (t && !type) type = clean(t[1]);
-    const d = line.match(/^description:\s*(.+)$/);
-    if (d && !description) description = clean(d[1]);
-  }
-  return { ...(type ? { type } : {}), ...(description ? { description } : {}) };
-}
-
 /** Detect PNG, JPEG, WebP or GIF MIME types from header bytes. Return nothing otherwise. */
-export function imageType(bytes: Buffer): string | undefined {
-  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6))) return 'image/gif';
-  return;
-}
-
-/** Synchronously identify generated and inline reply images from the first 16 bytes of an open handle and return their MIME type. */
-function headImageSync(fd: number): string | undefined {
-  const head = Buffer.alloc(16);
-  const count = readSync(fd, head, 0, 16, 0);
-  return imageType(head.subarray(0, count));
-}
+export function imageType(bytes: Buffer): string | undefined { return imageTypeNative(bytes); }
 
 /** Resolved generated_images directory in the Codex home. Return nothing if missing or link checks fail. */
 export function generatedImagesRoot(home: string): string | undefined {
@@ -275,15 +225,8 @@ export function checkGeneratedImage(home: string, path: unknown): string | undef
   if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || !isAbsolute(path)) return undefined;
   const root = generatedImagesRoot(home);
   if (!root) return undefined;
-  let fd: number | undefined;
-  try {
-    const real = realpathSync(path);
-    if (imageLocationNative(root, real) !== 0) return undefined;
-    fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size <= 0 || info.size > IMAGE_LIMIT || !headImageSync(fd)) return undefined;
-    return real;
-  } catch { return undefined; } finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* Already closed. */ } } }
+  const found = linkedImageNative(root, path, true);
+  return found.code === 0 && found.image && found.size > 0 && found.size <= IMAGE_LIMIT ? found.real : undefined;
 }
 
 /**
@@ -338,132 +281,44 @@ function resolveReplyImageExact(project: string, src: unknown, dataDir?: string,
   // Reject network locations (//host/... or UNC shares) before filesystem calls to prevent Windows contacting the host.
   // Even rendering an inline reply image invokes this path.
   if (/^[\\/]{2}/.test(src)) return refused();
-  let root: string;
-  let abs: string;
-  let fd: number | undefined;
   try {
-    root = realpathSync(project);
-    abs = isAbsolute(src) ? normalize(src) : resolve(project, src);
+    const root = realpathSync(project);
+    let abs = isAbsolute(src) ? normalize(src) : resolve(project, src);
     if (locate) abs = locate(abs, src);
     // When a trusted directory uses a linked spelling such as macOS /var, rebase paths within it on the real directory.
     if (imageRemapNative(root, project, abs)) abs = join(root, relative(project, abs));
     abs = systemTopLink(abs);
-    const real = realpathSync(abs);
-    const location = imageLocationNative(root, real);
-    if (location === 2 || pathStateSync(abs) !== 'ok') return refused();
+    // Reads only the first 16 bytes on this frequent path.
+    const { code, location, real, size, image, head } = linkedImageNative(root, abs, false);
     // Allow nonsensitive images outside the workspace. Links and real paths were checked from the filesystem root above.
     const outside = location === 1;
     if (outside && !isToolResultFile(real, dataDir) && (sensitivePath(real, { dataDir }) || sensitivePath(abs, { dataDir }))) throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
-    fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    const info = fstatSync(fd);
-    if (!info.isFile()) return refused();
-    // Limit synchronous reads on this frequent path to the first 16 bytes.
-    const head = Buffer.alloc(16);
-    const count = readSync(fd, head, 0, 16, 0);
-    if (!imageType(head.subarray(0, count))) {
-      if (info.size <= SVG_LIMIT && !isToolResultFile(real, dataDir) && svgCandidateHead(head.subarray(0, count))) return { root, path: real, svg: true, ...(outside ? { outside: true as const } : {}) };
+    // Only missing files count as expected read refusals.
+    if (code) return refused(code === 1);
+    if (!image) {
+      if (size <= SVG_LIMIT && !isToolResultFile(real, dataDir) && svgCandidateHead(head)) return { root, path: real, svg: true, ...(outside ? { outside: true as const } : {}) };
       return refused();
     }
-    if (info.size > IMAGE_LIMIT) throw new WireError(wire('wireWork.fileNote.imageTooBig'), '20 MiB를 넘는 이미지는 열 수 없어.');
+    if (size > IMAGE_LIMIT) throw new WireError(wire('wireWork.fileNote.imageTooBig'), '20 MiB를 넘는 이미지는 열 수 없어.');
     return { root, path: real, ...(outside ? { outside: true as const } : {}) };
   } catch (error) {
-    // Propagate explicit refusals. Only missing files count as expected read refusals. Keep other read errors as app errors without a code.
+    // Propagate explicit refusals. Keep other read errors as app errors without a code.
     if (error instanceof WireError) throw error;
     const errno = (error as NodeJS.ErrnoException | null)?.code;
     if (errno === 'ENOENT' || errno === 'ENOTDIR') return refused();
     return refused(false);
-  } finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* Already closed. */ } } }
-}
-
-/** MPEG audio frame length at offset at, or zero for invalid version, layer, bitrate, sample rate or emphasis. */
-function mpegFrame(bytes: Buffer, at: number): number {
-  if (at + 4 > bytes.length || bytes[at] !== 0xff || (bytes[at + 1] & 0xe0) !== 0xe0) return 0;
-  const version = (bytes[at + 1] >> 3) & 3; // 0 = 2.5, 1 = reserved, 2 = 2, 3 = 1
-  const layer = (bytes[at + 1] >> 1) & 3; // 1: III, 2: II, 3: I
-  const rate = bytes[at + 2] >> 4;
-  const sample = (bytes[at + 2] >> 2) & 3;
-  if (version === 1 || layer === 0 || rate === 0 || rate === 15 || sample === 3 || (bytes[at + 3] & 3) === 2) return 0;
-  const bits = MPEG_KBPS[version === 3 ? 3 - layer : layer === 3 ? 3 : 4][rate] * 1000;
-  const hz = [44100, 48000, 32000][sample] >> (version === 3 ? 0 : version === 2 ? 1 : 2);
-  const padding = (bytes[at + 2] >> 1) & 1;
-  if (layer === 3) return (Math.floor(12 * bits / hz) + padding) * 4;
-  return Math.floor((layer === 1 && version !== 3 ? 72 : 144) * bits / hz) + padding;
-}
-
-/**
- * Detect audio by signature, including ID3, MPEG audio frames, ADTS AAC, WAVE, FLAC
- * and Ogg containing only Vorbis, Opus or FLAC. For headerless frames, validate the next frame too if within the bytes read.
- */
-function audioHeader(bytes: Buffer): boolean {
-  const tag = bytes.toString('latin1', 0, 4);
-  if (bytes.length >= 10 && tag.startsWith('ID3') && bytes[3] >= 2 && bytes[3] <= 4 && bytes.subarray(6, 10).every(byte => byte < 0x80)) return true;
-  if (tag === 'fLaC' || (tag === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WAVE')) return true;
-  if (tag === 'OggS') {
-    // All beginning-of-stream pages come first. Reject audio classification if any stream contains video such as Theora.
-    let audio = false;
-    for (let at = 0; at + 27 <= bytes.length && bytes.toString('latin1', at, at + 4) === 'OggS' && (bytes[at + 5] & 2);) {
-      const body = at + 27 + bytes[at + 26];
-      if (body + 8 > bytes.length) break;
-      const packet = bytes.toString('latin1', body, body + 8);
-      if (packet.slice(1, 7) === 'theora' || packet.startsWith('BBCD')) return false;
-      if (packet.slice(1, 7) === 'vorbis' || packet === 'OpusHead' || packet.slice(1, 5) === 'FLAC') audio = true;
-      let length = 0;
-      for (let i = 0; i < bytes[at + 26]; i++) length += bytes[at + 27 + i];
-      at = body + length;
-    }
-    return audio;
   }
-  // The UTF-16 FF FE prefix overlaps an MPEG layer I header.
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] === 0xfe) return false;
-  const frame = mpegFrame(bytes, 0);
-  if (frame) return frame + 4 > bytes.length || mpegFrame(bytes, frame) > 0;
-  if (bytes.length < 7 || (bytes[1] & 0xf6) !== 0xf0 || ((bytes[2] >> 2) & 0xf) > 12) return false;
-  const adts = ((bytes[3] & 3) << 11) | (bytes[4] << 3) | (bytes[5] >> 5);
-  if (adts < 7) return false;
-  return adts + 2 > bytes.length || (bytes[adts] === 0xff && (bytes[adts + 1] & 0xf6) === 0xf0);
 }
 
 /**
  * Detect thumbnail and playback type from the header. Return null for text disguised by an image extension.
- * Use total file size to validate legacy QuickTime box sizes. Consult the filename only to identify
- * audio in video containers (m4a and weba).
+ * Consult the filename only to identify audio in video containers (m4a and weba).
  */
-function thumbnailMedia(bytes: Buffer, total: number, name: string): ThumbnailSource['media'] {
-  const media = headerMedia(bytes, total);
+function thumbnailMedia({ media: found, head }: FileContent, name: string): ThumbnailSource['media'] {
+  const media = FILE_MEDIA[found] ?? null;
   // Office files with ZIP headers and docx, xlsx or pptx extensions qualify for first-page thumbnails.
-  if (media === null && zipHead(bytes) && OFFICE_EXTENSIONS.has(extname(name).toLowerCase())) return 'document';
+  if (media === null && zipHead(head) && OFFICE_EXTENSIONS.has(extname(name).toLowerCase())) return 'document';
   return media === 'video' && fileKind(name) === 'audio' ? 'audio' : media;
-}
-
-function headerMedia(bytes: Buffer, total: number): ThumbnailSource['media'] {
-  if (imageType(bytes)) return 'image';
-  if (audioHeader(bytes)) return 'audio';
-  const head = bytes.length >= 4 ? bytes.readUInt32BE(0) : -1;
-  // Since text may also start with 'BM', check the following BMP information header size (12–124).
-  if (bytes.length >= 18 && bytes[0] === 0x42 && bytes[1] === 0x4d && bytes.readUInt32LE(14) >= 12 && bytes.readUInt32LE(14) <= 124) return 'image';
-  // TIFF(II*\0, MM\0*), ICO(00 00 01 00)
-  if (head === 0x49492a00 || head === 0x4d4d002a || head === 0x00000100) return 'image';
-  if (bytes.length >= 16 && bytes.toString('latin1', 4, 8) === 'ftyp') {
-    // Inspect ISO-BMFF major brand (8–12) and compatible brands (four bytes each from 16) only within the box and bytes read.
-    if (head < 16) return null;
-    const end = Math.min(head, bytes.length);
-    const major = bytes.toString('latin1', 8, 12);
-    const brands = [major];
-    for (let offset = 16; offset + 4 <= end; offset += 4) brands.push(bytes.toString('latin1', offset, offset + 4));
-    if (brands.some(brand => IMAGE_BRANDS.has(brand))) return 'image';
-    return AUDIO_BRANDS.has(major) ? 'audio' : 'video';
-  }
-  // Accept legacy QuickTime only for initial size 0 (through EOF), 1 (64-bit size follows) or larger than the header and within the file.
-  if (bytes.length >= 8 && QUICKTIME_ATOMS.has(bytes.toString('latin1', 4, 8))
-    && (head === 0 || head === 1 || (head >= 8 && head <= total))) return 'video';
-  // WebM·MKV(EBML), AVI
-  if (head === 0x1a45dfa3) return 'video';
-  if (bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'AVI ') return 'video';
-  if (bytes.subarray(0, 1024).includes('%PDF-')) return 'pdf';
-  // SVG is text. Require '<' after leading whitespace and the presence of '<svg' for image classification.
-  const text = bytes.toString('utf8').replace(/^\uFEFF/, '').trimStart();
-  if (text.startsWith('<') && text.toLowerCase().includes('<svg')) return 'image';
-  return null;
 }
 
 /** Per-file unused copy cleanup failure. Include wire keys only when supplied. Otherwise send original text once to limit remote payloads and avoid duplicate notice headings. */
@@ -472,9 +327,12 @@ export function unusedFailure(name: string, error: unknown): UnusedCleanup['fail
   return i18n ? { name, reason: wireKo(i18n), reasonI18n: i18n } : { name, reason: message(error) };
 }
 
+/** One native call holds a libuv worker until its file is done. Large files leave half of the default four to other file work. */
+const sideBySide = (files: readonly Attachment[]): number => files.some(file => file.size > 8 * 1024 * 1024) ? 2 : 4;
+
 export class FileAccess {
   private readonly directory: string;
-  private readonly directoryIdentity: BigIntStats;
+  private readonly store: FileStore;
   /** App data directory for sensitive location checks (engine-homes, secrets and remote). Temporary storage is supplied separately. */
   private readonly dataDir: string;
   /** Where the copy of an archived conversation is stored. Undefined for every other one. Rejects with the reason when its folder is missing. */
@@ -484,19 +342,14 @@ export class FileAccess {
     if (!isAbsolute(directory)) throw new WireError(wire('wireWork.file.storageAbsolutePathRequired'), '첨부 저장소의 전체 경로가 필요해.');
     this.directory = realpathSync(directory);
     this.dataDir = dataDir ?? this.directory;
-    this.directoryIdentity = statSync(this.directory, { bigint: true });
-    if (!this.directoryIdentity.isDirectory()) throw new WireError(wire('wireWork.file.storageNotDirectory'), '첨부 저장소가 폴더가 아니야.');
+    const identity = statSync(this.directory, { bigint: true });
+    this.store = fileStore(this.directory, identity);
+    if (!identity.isDirectory()) throw new WireError(wire('wireWork.file.storageNotDirectory'), '첨부 저장소가 폴더가 아니야.');
   }
 
   /** Where this conversation's copied attachments are stored. */
   attachmentFolder(sessionId: string): string {
     return join(this.directory, 'attachments', sessionId);
-  }
-
-  private async checkStorage(): Promise<void> {
-    if (!sameFile(await checkedDirectory(this.directory), this.directoryIdentity)) {
-      throw new WireError(wire('wireWork.file.storageMoved'));
-    }
   }
 
   /** Preserve a browser extension copy's original format only when header bytes match it. */
@@ -534,44 +387,20 @@ export class FileAccess {
   async readImageFile(root: string, path: string): Promise<{ name: string; bytes: Buffer }> {
     // Keep generated images inside the root. Only previews may open external files.
     if (typeof path !== 'string' || !within(root, path)) throw new WireError(wire('wireWork.file.outsideRoot'));
-    const file = await this.openTarget(root, null, { path });
-    try {
-      const bytes = await readBounded(file, IMAGE_LIMIT);
-      if (!imageType(bytes.subarray(0, 16))) throw new WireError(wire('wireWork.image.notImage'), '그림 파일이 아니야.');
-      return { name: basename(file.path), bytes };
-    } finally { await file.handle.close(); }
+    const file = await this.readTarget(root, null, { path }, { head: true, plan: 'whole', limit: IMAGE_LIMIT });
+    if (!file.image) throw new WireError(wire('wireWork.image.notImage'), '그림 파일이 아니야.');
+    return { name: basename(file.path), bytes: file.data };
   }
 
-  /** Write in-memory bytes to a temporary file and copy from the same handle to avoid reopening a different file. */
+  /** Store in-memory bytes. */
   private async importBytes(sessionId: string, value: Uint8Array, name: string, kind: 'image' | 'text' | 'version'): Promise<Attachment> {
-    await this.checkStorage();
-    const temporary = join(this.directory, `.clipboard-${randomUUID()}.pending`);
-    const handle = await open(temporary, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-    const identity = await handle.stat({ bigint: true });
-    const created: CreatedCopy[] = [];
-    try {
-      await this.checkStorage();
-      await verifyOpenFile({ handle, path: temporary, initial: identity });
-      await handle.writeFile(value);
-      const source = { handle, path: temporary, initial: await handle.stat({ bigint: true }) };
-      await verifyOpenFile(source);
-      const copied = await this.copy(sessionId, randomUUID(), name, source, created);
-      if (copied.sha256 !== createHash('sha256').update(value).digest('hex')) {
-        const changed = kind === 'image' ? 'wireWork.paste.changedImage' : kind === 'text' ? 'wireWork.paste.changedText' : 'wireWork.paste.changedVersion';
-        throw new WireError(wire(changed), `${kind === 'image' ? '붙여넣은 이미지' : kind === 'text' ? '붙인 글' : '버전 사본'}의 내용이 보관 중 바뀌었어.`);
-      }
-      return copied;
-    } catch (error) {
-      for (const copy of created.reverse()) await this.cleanup(copy);
-      throw error;
-    } finally {
-      await handle.close();
-      try {
-        await this.checkStorage();
-        const current = await lstat(temporary, { bigint: true });
-        if (current.isFile() && sameFile(identity, current)) await unlink(temporary);
-      } catch { /* Never expand deletion scope if this temporary file moves. */ }
+    const target = this.copyTarget(sessionId, name);
+    const reply = await attachCopyNative(this.store, target, value);
+    if (reply.code === FILE_CODE.bytes) {
+      const changed = kind === 'image' ? 'wireWork.paste.changedImage' : kind === 'text' ? 'wireWork.paste.changedText' : 'wireWork.paste.changedVersion';
+      throw new WireError(wire(changed), `${kind === 'image' ? '붙여넣은 이미지' : kind === 'text' ? '붙인 글' : '버전 사본'}의 내용이 보관 중 바뀌었어.`);
     }
+    return this.stored(target, reply);
   }
 
   /** Only the backend supplies names (board-<index>.png for board cards). Default to the filename. */
@@ -580,32 +409,27 @@ export class FileAccess {
     sessionPathWithin(root, root);
     if (!Array.isArray(paths) || paths.length < 1 || paths.length > ATTACHMENTS_PER_REQUEST) throw new WireError(wire('wireWork.attach.countRange', { count: ATTACHMENTS_PER_REQUEST }), `파일은 한 번에 1개부터 ${ATTACHMENTS_PER_REQUEST}개까지 선택해 줘.`);
     const attachments: Attachment[] = [];
-    const created: CreatedCopy[] = [];
+    const created: MadeCopy[] = [];
     try {
       for (const [index, path] of paths.entries()) {
         sessionPathWithin(root, root);
-        const source = await openRegular(path);
-        try {
-          const id = randomUUID();
-          // Redact secrets in names before truncating to 180 bytes.
-          const name = safeNameNative(redactProviderKeys(names?.[index] ?? path));
-          // Read only header duration for mp4, mov and m4v. Omit the field without throwing on failure.
-          const durationMs = await readVideoDurationMs(source.handle, source.path, fileSize(source.initial));
-          const duration = durationMs === undefined ? {} : { durationMs };
-          if (within(root, source.path)) {
-            await verifyOpenFile(source);
-            attachments.push({ id, name, path: source.path, mode: 'reference', size: fileSize(source.initial),
-              createdAt: new Date().toISOString(), ...duration });
-          } else {
-            attachments.push({ ...await this.copy(sessionId, id, name, source, created), ...duration });
-          }
-        } finally { await source.handle.close(); }
+        if (typeof path !== 'string') throw new WireError(wire('wireWork.file.pathRequired'));
+        // Redact secrets in names before truncating to 180 bytes.
+        const name = safeNameNative(redactProviderKeys(names?.[index] ?? path));
+        if (within(root, path)) {
+          const { size } = await readFile(path);
+          attachments.push({ id: randomUUID(), name, path, mode: 'reference', size, createdAt: new Date().toISOString(), ...await videoDuration(path, size) });
+        } else {
+          const copied = await this.copy(sessionId, name, path, created);
+          // The copy may drop the extension that marks a video.
+          attachments.push({ ...copied, ...await videoDuration(path, copied.size) });
+        }
       }
       sessionPathWithin(root, root);
       return attachments;
     } catch (error) {
       // Remove only incomplete copies from this call. Preserve earlier attachments and the storage directory.
-      for (const copy of created.reverse()) await this.cleanup(copy);
+      await this.discard(created);
       throw error;
     }
   }
@@ -618,25 +442,21 @@ export class FileAccess {
   async importLairCopies(sessionId: string, folder: string, sources: Array<{ path: string; name: string; createdAt: string }>)
     : Promise<{ results: Array<Attachment | string>; discard: () => Promise<void> }> {
     requireId(sessionId);
-    const created: CreatedCopy[] = [];
+    const created: MadeCopy[] = [];
     const results: Array<Attachment | string> = [];
     try {
       for (const source of sources) {
-        let file: OpenFile;
-        try {
-          if (!within(folder, source.path) || dirname(source.path) !== folder) throw new Error('고른 폴더 밖의 파일');
-          file = await openRegular(source.path);
-        } catch { results.push('읽지 못함'); continue; }
-        try {
-          const copied = await this.copy(sessionId, randomUUID(), safeNameNative(redactProviderKeys(source.name)), file, created);
-          results.push({ ...copied, createdAt: source.createdAt });
-        } finally { await file.handle.close(); }
+        const target = this.copyTarget(sessionId, safeNameNative(redactProviderKeys(source.name)));
+        const inside = within(folder, source.path) && dirname(source.path) === folder;
+        const reply = inside ? await attachCopyNative(this.store, target, source.path) : null;
+        if (!reply || (reply.code && !reply.opened)) { results.push('읽지 못함'); continue; }
+        results.push({ ...this.stored(target, reply, created), createdAt: source.createdAt });
       }
     } catch (error) {
-      for (const copy of created.reverse()) await this.cleanup(copy);
+      await this.discard(created);
       throw error;
     }
-    return { results, discard: async () => { for (const copy of [...created].reverse()) await this.cleanup(copy); } };
+    return { results, discard: () => this.discard(created) };
   }
 
   /**
@@ -648,79 +468,55 @@ export class FileAccess {
     : Promise<{ results: Array<Attachment | string>; discard: () => Promise<void> }> {
     requireId(fromSessionId);
     requireId(toSessionId);
-    const created: CreatedCopy[] = [];
+    const created: MadeCopy[] = [];
     const results: Array<Attachment | string> = [];
     const duplicate = async (attachment: Attachment): Promise<Attachment | string> => {
       if (attachment.mode === 'reference') { const { uploadId: _upload, ...plain } = attachment; return { ...plain, id: randomUUID() }; }
-      let file: OpenFile;
-      try { file = await this.openAttachment(root, fromSessionId, attachment); }
-      catch (error) { if (wireOf(error)?.key === 'wireWork.file.storageMoved') throw error; return '읽지 못함'; }
+      const target = this.copyTarget(toSessionId, safeNameNative(redactProviderKeys(attachment.name)));
+      let reply: Awaited<ReturnType<typeof attachCopyNative>>;
       try {
-        const copied = await this.copy(toSessionId, randomUUID(), safeNameNative(redactProviderKeys(attachment.name)), file, created);
-        // Preserve video grouping metadata (scene) in branch and rewind copies.
-        return { ...copied, createdAt: attachment.createdAt, ...(attachment.scene ? { scene: attachment.scene } : {}), ...(attachment.origin ? { origin: attachment.origin } : {}) };
-      } finally { await file.handle.close(); }
+        const { path } = await this.locate(root, fromSessionId, attachment);
+        reply = await attachCopyNative(this.store, target, path, { size: attachment.size, sha256: attachment.sha256! });
+        if (reply.code && !reply.opened) throw fileError(reply);
+      } catch (error) { if (wireOf(error)?.key === 'wireWork.file.storageMoved') throw error; return '읽지 못함'; }
+      // Preserve video grouping metadata (scene) in branch and rewind copies.
+      return { ...this.stored(target, reply, created), createdAt: attachment.createdAt, ...(attachment.scene ? { scene: attachment.scene } : {}), ...(attachment.origin ? { origin: attachment.origin } : {}) };
     };
     try {
-      for (let start = 0; start < attachments.length; start += 4) {
+      const limit = sideBySide(attachments);
+      for (let start = 0; start < attachments.length; start += limit) {
         // Propagate errors in input order after the batch finishes to prevent late copies during cleanup.
-        const batch = await Promise.allSettled(attachments.slice(start, start + 4).map(duplicate));
+        const batch = await Promise.allSettled(attachments.slice(start, start + limit).map(duplicate));
         for (const result of batch) {
           if (result.status === 'rejected') throw result.reason;
           results.push(result.value);
         }
       }
     } catch (error) {
-      for (const copy of created.reverse()) await this.cleanup(copy);
+      await this.discard(created);
       throw error;
     }
-    return { results, discard: async () => { for (const copy of [...created].reverse()) await this.cleanup(copy); } };
+    return { results, discard: () => this.discard(created) };
   }
 
-  private async copy(sessionId: string, id: string, name: string, source: OpenFile, created: CreatedCopy[]): Promise<Attachment> {
-    await this.checkStorage();
-    const attachmentRoot = join(this.directory, 'attachments');
-    await ensureDirectory(attachmentRoot);
-    const sessionRoot = join(attachmentRoot, sessionId);
-    await ensureDirectory(sessionRoot);
-    const directory = join(sessionRoot, id);
-    // Never reuse an existing directory even with a new random ID.
-    await mkdir(directory, { mode: 0o700 });
-    const identity = await checkedDirectory(directory);
-    const owned: CreatedCopy = { directory, identity, files: [] };
-    created.push(owned);
-    const destination = join(directory, name);
-    const temporary = join(directory, `.import-${randomUUID()}.pending`);
-    const output = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-    const outputIdentity = await output.stat({ bigint: true });
-    owned.files.push({ path: temporary, identity: outputIdentity });
-    let copied: { sha256: string; size: number };
-    try {
-      if (!outputIdentity.isFile()) throw new WireError(wire('wireWork.attach.copyNotFile'), '첨부 사본이 일반 파일이 아니야.');
-      await this.checkStorage();
-      if (!sameFile(await checkedDirectory(directory), identity) || !await isPlainPath(temporary)
-        || !sameFile(await lstat(temporary, { bigint: true }), outputIdentity)) {
-        throw new WireError(wire('wireWork.attach.storageMovedBeforeOpen'), '첨부 사본을 열기 전에 보관 경로가 바뀌었어.');
-      }
-      copied = await streamFile(source, output);
-      await output.sync();
-      if (!sameFile(await checkedDirectory(directory), identity)) throw new WireError(wire('wireWork.attach.storageMovedWhileCopy'), '첨부 보관 위치가 복사 중 바뀌었어.');
-      const current = await lstat(temporary, { bigint: true });
-      if (!current.isFile() || !sameFile(current, outputIdentity)) throw new WireError(wire('wireWork.attach.copyPathChanged'), '첨부 사본의 경로가 바뀌었어.');
-    } finally { await output.close(); }
-    await this.checkStorage();
-    if (!sameFile(await checkedDirectory(directory), identity)) throw new WireError(wire('wireWork.attach.storagePathChanged'), '첨부 보관 경로가 바뀌었어.');
-    // Create exclusively to avoid overwriting a file created concurrently under the same name.
-    await link(temporary, destination);
-    owned.files.push({ path: destination, identity: outputIdentity });
-    await unlink(temporary);
-    await syncDirectory(directory);
-    await syncDirectory(sessionRoot);
-    await syncDirectory(attachmentRoot);
-    await syncDirectory(this.directory);
-    return { id, name, path: destination, mode: 'copy', size: copied.size, sha256: copied.sha256,
-      createdAt: new Date().toISOString() };
+  private copyTarget(session: string, name: string) { return { session, id: randomUUID(), name, temp: `.import-${randomUUID()}.pending` }; }
+
+  /** The attachment record of a finished copy. Throws its failure. created collects copies to remove if a later step fails. */
+  private stored({ session, id, name }: ReturnType<FileAccess['copyTarget']>, reply: Awaited<ReturnType<typeof attachCopyNative>>, created?: MadeCopy[]): Attachment & { sha256: string } {
+    if (reply.code) throw fileError(reply);
+    const folder = join(this.directory, 'attachments', session, id);
+    const path = join(folder, name);
+    created?.push({ folder, file: path, ids: copyIds(reply) });
+    return { id, name, path, mode: 'copy', size: reply.size, sha256: reply.sha, createdAt: new Date().toISOString() };
   }
+
+  private async copy(sessionId: string, name: string, source: string, created?: MadeCopy[]): Promise<Attachment> {
+    const target = this.copyTarget(sessionId, name);
+    return this.stored(target, await attachCopyNative(this.store, target, source), created);
+  }
+
+  /** Remove copies made by this call, newest first. Paths that no longer hold them stay. */
+  private discard(created: readonly MadeCopy[]): Promise<void> { return attachDiscardNative(this.store, [...created].reverse()); }
 
   /**
    * Hard-link a multi-send staging copy (source) into this store for sessionId.
@@ -732,62 +528,17 @@ export class FileAccess {
     if (source.mode !== 'copy' || typeof source.sha256 !== 'string' || !isAbsolute(source.path) || !Number.isSafeInteger(source.size) || source.size < 0) {
       throw new WireError(wire('wireWork.file.copyRecordInvalid'));
     }
-    await this.checkStorage();
-    const attachmentRoot = join(this.directory, 'attachments');
-    await ensureDirectory(attachmentRoot);
-    const sessionRoot = join(attachmentRoot, sessionId);
-    await ensureDirectory(sessionRoot);
-    const id = randomUUID();
-    const directory = join(sessionRoot, id);
-    // Never reuse an existing directory even with a new random ID.
-    await mkdir(directory, { mode: 0o700 });
-    const identity = await checkedDirectory(directory);
-    const owned: CreatedCopy = { directory, identity, files: [] };
-    const name = safeNameNative(redactProviderKeys(source.name));
-    const destination = join(directory, name);
-    try {
-      const original = await lstat(source.path, { bigint: true });
-      if (!original.isFile() || original.isSymbolicLink() || fileSize(original) !== source.size) throw new WireError(wire('wireWork.file.copyChanged'));
-      await this.checkStorage();
-      if (!sameFile(await checkedDirectory(directory), identity)) throw new WireError(wire('wireWork.attach.storagePathChanged'), '첨부 보관 경로가 바뀌었어.');
-      await link(source.path, destination);
-      owned.files.push({ path: destination, identity: original });
-      await syncDirectory(directory);
-      await syncDirectory(sessionRoot);
-      await syncDirectory(attachmentRoot);
-      await syncDirectory(this.directory);
-      return { id, name, path: destination, mode: 'copy', size: source.size, sha256: source.sha256, createdAt: new Date().toISOString() };
-    } catch (error) {
-      await this.cleanup(owned);
-      // Fall back to copying only this destination across volumes or on filesystems without hard links.
-      if (['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
-      throw error;
-    }
+    const target = this.copyTarget(sessionId, safeNameNative(redactProviderKeys(source.name)));
+    const reply = await attachLinkNative(this.store, target, source.path, source.size);
+    // Fall back to copying only this destination across volumes or on filesystems without hard links.
+    if (reply.code === FILE_CODE.noLink) return null;
+    return { ...this.stored(target, reply), size: source.size, sha256: source.sha256 };
   }
 
   /** Copy files when linkStaged returns null. Read-only source access permits concurrent sends and copies to other destinations. */
   async copyStaged(sessionId: string, source: Attachment): Promise<Attachment> {
     requireId(sessionId);
-    const name = safeNameNative(redactProviderKeys(source.name));
-    const file = await openRegular(source.path);
-    const created: CreatedCopy[] = [];
-    try { return await this.copy(sessionId, randomUUID(), name, file, created); }
-    catch (copyError) { for (const copy of created.reverse()) await this.cleanup(copy); throw copyError; }
-    finally { await file.handle.close(); }
-  }
-
-  private async cleanup(copy: CreatedCopy): Promise<void> {
-    try {
-      await this.checkStorage();
-      if (!sameFile(await checkedDirectory(copy.directory), copy.identity)) return;
-      for (const file of copy.files) {
-        try {
-          const current = await lstat(file.path, { bigint: true });
-          if (current.isFile() && sameFile(current, file.identity)) await unlink(file.path);
-        } catch { /* Never follow vanished or changed paths for deletion. */ }
-      }
-      await rmdir(copy.directory);
-    } catch { /* Never expand deletion scope after cleanup failure or path replacement. */ }
+    return this.copy(sessionId, safeNameNative(redactProviderKeys(source.name)), source.path);
   }
 
   /**
@@ -795,35 +546,14 @@ export class FileAccess {
    * Count only attachment ID directories containing exactly one matching regular file. Skip ambiguous temporary files, multiple files and links.
    */
   async scanCopies(skip: (sessionId: string, attachmentId: string) => boolean): Promise<StoredCopy[]> {
-    await this.checkStorage();
-    const root = join(this.directory, 'attachments');
-    try { await checkedDirectory(root); }
-    catch (error) { if (missing(error)) return []; throw error; }
-    const found: StoredCopy[] = [];
-    for (const session of await readdir(root, { withFileTypes: true })) {
-      if (!session.isDirectory() || !UUID.test(session.name)) continue;
-      const entries = await readdir(join(root, session.name), { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
-        if (!entry.isDirectory() || !UUID.test(entry.name) || skip(session.name, entry.name)) continue;
-        const copy = await this.soleCopy(session.name, entry.name).catch(() => null);
-        if (copy) found.push(copy);
-      }
-    }
-    return found;
-  }
-
-  /** Return the sole matching regular file in the attachment ID directory, null for unexpected layouts or throw ENOENT for missing directories. */
-  private async soleCopy(sessionId: string, attachmentId: string): Promise<StoredCopy | null> {
-    const sessionDirectory = join(this.directory, 'attachments', sessionId);
-    const directory = join(sessionDirectory, attachmentId);
-    await checkedDirectory(sessionDirectory);
-    await checkedDirectory(directory);
-    const entries = await readdir(directory, { withFileTypes: true });
-    if (entries.length !== 1 || !entries[0].isFile() || !copyName(entries[0].name)) return null;
-    const path = join(directory, entries[0].name);
-    const info = await lstat(path, { bigint: true });
-    if (!info.isFile() || info.isSymbolicLink()) return null;
-    return { sessionId, attachmentId, name: entries[0].name, path, size: fileSize(info), modifiedAt: new Date(Number(info.mtimeMs)).toISOString() };
+    const all = await attachListNative(this.store);
+    if (all.code) throw fileError(all);
+    const sessions: string[] = [], ids: string[] = [];
+    for (const [index, session] of all.sessions.entries()) if (!skip(session, all.ids[index])) { sessions.push(session); ids.push(all.ids[index]); }
+    if (!ids.length) return [];
+    const found = await attachInspectNative(this.store, sessions, ids);
+    return found.names.map((name, index) => ({ sessionId: sessions[found.picks[index]], attachmentId: ids[found.picks[index]], name, path: found.paths[index],
+      size: found.sizes[index], modifiedAt: new Date(found.times[index]).toISOString() }));
   }
 
   /**
@@ -833,17 +563,11 @@ export class FileAccess {
   async describeCopy(sessionId: string, attachmentId: string): Promise<Attachment> {
     requireId(sessionId);
     requireId(attachmentId);
-    await this.checkStorage();
-    const copy = await this.soleCopy(sessionId, attachmentId).catch(error => {
-      if (missing(error)) throw new WireError(wire('wireWork.unused.copyGone'), '사본이 이미 없어. 목록을 새로 고쳐 줘.');
-      throw error;
-    });
-    if (!copy) throw new WireError(wire('wireWork.unused.copyShape'), '사본 폴더의 모양이 달라 열지 않았어.');
-    const file = await openRegular(copy.path);
-    try {
-      const { sha256, size } = await streamFile(file);
-      return { id: attachmentId, name: copy.name, path: copy.path, mode: 'copy', size, sha256, createdAt: copy.modifiedAt };
-    } finally { await file.handle.close(); }
+    const copy = await attachDescribeNative(this.store, sessionId, attachmentId);
+    if (copy.code === FILE_CODE.notEmpty) throw new WireError(wire('wireWork.unused.copyGone'), '사본이 이미 없어. 목록을 새로 고쳐 줘.');
+    if (copy.code === FILE_CODE.shape) throw new WireError(wire('wireWork.unused.copyShape'), '사본 폴더의 모양이 달라 열지 않았어.');
+    if (copy.code) throw fileError(copy);
+    return { id: attachmentId, name: copy.name, path: copy.path, mode: 'copy', size: copy.size, sha256: copy.sha, createdAt: new Date(copy.ms).toISOString() };
   }
 
   /**
@@ -854,44 +578,20 @@ export class FileAccess {
   async removeCopy(sessionId: string, attachmentId: string, name: string | null, dropSession: boolean): Promise<'removed' | 'missing'> {
     requireId(sessionId);
     requireId(attachmentId);
-    await this.checkStorage();
-    const root = join(this.directory, 'attachments');
-    const sessionDirectory = join(root, sessionId);
-    const directory = join(sessionDirectory, attachmentId);
-    let identity: BigIntStats;
-    try {
-      await checkedDirectory(root);
-      await checkedDirectory(sessionDirectory);
-      identity = await checkedDirectory(directory);
-    } catch (error) {
-      if (missing(error)) return 'missing';
-      throw error;
+    const reply = await attachRemoveNative(this.store, sessionId, attachmentId, name, dropSession);
+    if (reply.code <= 1) return reply.code ? 'missing' : 'removed';
+    if (!reply.why.call) switch (reply.code) {
+      case FILE_CODE.extra: throw new WireError(wire('wireWork.unused.extraFiles'));
+      case FILE_CODE.shape: throw new WireError(wire('wireWork.unused.folderShape'));
+      case FILE_CODE.name: throw new WireError(wire('wireWork.unused.nameMismatch'));
+      case FILE_CODE.notFile: throw new WireError(wire('wireWork.unused.notFile'));
+      case FILE_CODE.place: throw new WireError(wire('wireWork.unused.folderMoved'));
     }
-    const entries = await readdir(directory, { withFileTypes: true });
-    if (entries.length > 1) throw new WireError(wire('wireWork.unused.extraFiles'));
-    if (entries.length === 1) {
-      const entry = entries[0];
-      if (!entry.isFile() || !copyName(entry.name)) throw new WireError(wire('wireWork.unused.folderShape'));
-      if (name !== null && entry.name !== name) throw new WireError(wire('wireWork.unused.nameMismatch'));
-      const path = join(directory, entry.name);
-      const info = await lstat(path, { bigint: true });
-      if (!info.isFile() || info.isSymbolicLink()) throw new WireError(wire('wireWork.unused.notFile'));
-      // Recheck storage and directory identity immediately before deletion.
-      await this.checkStorage();
-      if (!sameFile(await checkedDirectory(directory), identity)) throw new WireError(wire('wireWork.unused.folderMoved'));
-      await unlink(path);
-    }
-    await rmdir(directory);
-    await syncDirectory(sessionDirectory);
-    if (dropSession) {
-      try { await rmdir(sessionDirectory); await syncDirectory(root); }
-      catch (error) { const code = (error as NodeJS.ErrnoException).code; if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error; }
-    }
-    return entries.length === 1 ? 'removed' : 'missing';
+    throw fileError(reply);
   }
 
   /** Only previews and info views set view. Engine intake and delivery checks still reject references outside the workspace. */
-  private async openAttachment(root: string, sessionId: string, attachment: Attachment, checkCopyContent = true, view = false): Promise<OpenFile> {
+  private async locate(root: string, sessionId: string, attachment: Attachment, view = false): Promise<{ path: string; outside: boolean }> {
     requireId(sessionId);
     requireId(attachment.id);
     sessionPathWithin(root, root);
@@ -906,36 +606,37 @@ export class FileAccess {
       if (!view && outside) throw new WireError(wire('wireWork.file.outsideRoot'));
       this.guardSensitive(root, attachment.path, outside);
     } else if (attachment.mode === 'copy') {
-      await this.checkStorage();
       // Stored paths are absolute at creation. Check only the last four components (attachments/session/attachment/name) so relocated backups work.
       const tail = attachment.path.split(/[\\/]/).slice(-4);
       if (attachment.name !== safeNameNative(attachment.name)
         || tail.join('/') !== ['attachments', sessionId, attachment.id, attachment.name].join('/')
         || typeof attachment.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(attachment.sha256)) {
+        // A moved store is reported before a bad record. The read checks the store first and then refuses the folder.
+        const store = await fileReadNative(this.directory, { store: this.store });
+        if (store.code !== FILE_CODE.directory) throw fileError(store);
         throw new WireError(wire('wireWork.file.copyRecordInvalid'));
       }
     } else throw new WireError(wire('wireWork.file.storageModeUnknown'));
     // Open stored copies relative to the current data directory. Recheck contents with SHA-256 below.
     // A packed copy is named by its hash. Name and type still come from the attachment record.
     const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, attachment.name) : undefined;
-    const file = await openRegular(packed ? await packed : attachment.mode === 'copy'
-      ? join(this.directory, 'attachments', sessionId, attachment.id, attachment.name) : attachment.path);
-    if (outside) file.outside = true;
-    try {
-      if (attachment.mode === 'copy') {
-        if (checkCopyContent && (fileSize(file.initial) !== attachment.size || (await streamFile(file)).sha256 !== attachment.sha256)) {
-          throw new WireError(wire('wireWork.file.copyChanged'));
-        }
-        await this.checkStorage();
-      }
-      sessionPathWithin(root, root);
-      return file;
-    } catch (error) { await file.handle.close(); throw error; }
+    return { outside, path: packed ? await packed : attachment.mode === 'copy'
+      ? join(this.directory, 'attachments', sessionId, attachment.id, attachment.name) : attachment.path };
+  }
+
+  /** Open and check one attachment in a single native read. A stored copy must match its record unless check is off. */
+  private async readAttachment(root: string, sessionId: string, attachment: Attachment, options: FileReadOptions = {}, check = true, view = false): Promise<FileContent & { path: string; outside: boolean }> {
+    const place = await this.locate(root, sessionId, attachment, view);
+    const copy = attachment.mode === 'copy';
+    const read = await readFile(place.path, { ...options, ...(copy ? { store: this.store } : {}),
+      ...(copy && check ? { hash: true, expected: { size: attachment.size, sha256: attachment.sha256! } } : {}) });
+    sessionPathWithin(root, root);
+    return { ...read, ...place };
   }
 
   /** Evaluate each result and cancellation immediately in original order. Cancellation during later cleanup must not override earlier errors. */
   async verifyForSend(root: string, sessionId: string, files: readonly Attachment[], refuseIfCancelled: () => void): Promise<void> {
-    const limit = 4;
+    const limit = sideBySide(files);
     for (let i = 0; i < files.length; i += limit) {
       const batch = files.slice(i, i + limit);
       const checks = batch.map(file => this.resolve(root, sessionId, file));
@@ -955,9 +656,7 @@ export class FileAccess {
 
   /** Verify large copies without loading entire contents into memory. */
   async resolve(root: string, sessionId: string, attachment: Attachment): Promise<string> {
-    const file = await this.openAttachment(root, sessionId, attachment);
-    try { await verifyOpenFile(file); return file.path; }
-    finally { await file.handle.close(); }
+    return (await this.readAttachment(root, sessionId, attachment)).path;
   }
 
   /**
@@ -966,27 +665,17 @@ export class FileAccess {
    */
   async verifyReceiptAttachment(root: string, sessionId: string, attachment: Attachment,
     expected?: { sha256?: string | null; size?: number }): Promise<{ sha256: string; size: number }> {
-    const file = await this.openAttachment(root, sessionId, attachment);
-    try {
-      await verifyOpenFile(file);
-      const size = fileSize(file.initial);
-      if (expected?.size !== undefined && expected.size !== size) {
-        throw new WireError(wire('wireWork.receipt.sizeChanged'), '준비된 접수의 첨부 크기가 바뀌었어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
-      }
-      if (expected !== undefined && 'sha256' in expected && expected.sha256 === null) {
-        throw new WireError(wire('wireWork.receipt.noHash'), '준비된 접수에 첨부 확인 값이 없어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
-      }
-      // openAttachment already verified the full copy hash on this handle and changes were rechecked above.
-      const sha256 = attachment.mode === 'copy' && attachment.sha256
-        ? attachment.sha256 : (await streamFile(file)).sha256;
-      if (typeof expected?.sha256 === 'string' && sha256 !== expected.sha256) {
-        throw new WireError(wire('wireWork.receipt.contentChanged'), '준비된 접수의 첨부 내용이 바뀌었어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
-      }
-      if (attachment.sha256 && sha256 !== attachment.sha256) {
-        throw new WireError(wire('wireWork.receipt.contentChanged'), '준비된 접수의 첨부 내용이 바뀌었어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
-      }
-      return { sha256, size };
-    } finally { await file.handle.close(); }
+    const { size, sha } = await this.readAttachment(root, sessionId, attachment, { hash: true });
+    if (expected?.size !== undefined && expected.size !== size) {
+      throw new WireError(wire('wireWork.receipt.sizeChanged'), '준비된 접수의 첨부 크기가 바뀌었어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
+    }
+    if (expected !== undefined && 'sha256' in expected && expected.sha256 === null) {
+      throw new WireError(wire('wireWork.receipt.noHash'), '준비된 접수에 첨부 확인 값이 없어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
+    }
+    if ((typeof expected?.sha256 === 'string' && sha !== expected.sha256) || (attachment.sha256 && sha !== attachment.sha256)) {
+      throw new WireError(wire('wireWork.receipt.contentChanged'), '준비된 접수의 첨부 내용이 바뀌었어. prepared 자료는 그대로 두었어. 새 요청 번호를 골라 다시 보내 줘.');
+    }
+    return { sha256: sha, size };
   }
 
   /**
@@ -994,35 +683,50 @@ export class FileAccess {
    * Skip stored copy size and hash matching so content changes appear as version differences. Retain path, link and regular file checks.
    */
   async currentSha256(root: string, sessionId: string, attachment: Attachment): Promise<{ sha256: string; size: number }> {
-    const file = await this.openAttachment(root, sessionId, attachment, false);
-    try {
-      await verifyOpenFile(file);
-      const size = fileSize(file.initial);
-      const { sha256 } = await streamFile(file);
-      return { sha256, size };
-    } finally { await file.handle.close(); }
+    const { sha, size } = await this.readAttachment(root, sessionId, attachment, { hash: true }, false);
+    return { sha256: sha, size };
   }
 
   /** Attachments require a session ID. Open only regular files within the work root for results and workspace files. */
-  private async openTarget(root: string, sessionId: string | null, target: Attachment | { path: string }): Promise<OpenFile> {
+  private async readTarget(root: string, sessionId: string | null, target: Attachment | { path: string }, options: FileReadOptions = {}): Promise<FileContent & { path: string; outside: boolean }> {
     sessionPathWithin(root, root);
     if ('id' in target) {
       if (sessionId === null) throw new WireError(wire('wireWork.file.sessionRequired'));
-      return this.openAttachment(root, sessionId, target, true, true);
+      return this.readAttachment(root, sessionId, target, options, true, true);
     }
-    const location = typeof target.path === 'string' ? attachmentLocationNative(root, target.path) : 2;
-    if (location === 2 || target.path.includes('\0')) throw new WireError(wire('wireWork.file.pathRequired'));
-    // Open external files read-only too. openRegular checks links and regular files from the filesystem root.
-    this.guardSensitive(root, target.path, location === 1);
-    const file = await openRegular(target.path);
+    const outside = this.checkTarget(root, target.path);
     // Keep tool result image exceptions only for actual images to block text or secrets named .png.
+    const read = await fileReadNative(target.path, { ...options, image: this.isToolResultPath(target.path) });
+    if (read.code === FILE_CODE.notImage) throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE);
+    if (read.code) throw fileError(read);
+    sessionPathWithin(root, root);
+    return { ...read, path: target.path, outside };
+  }
+
+  /** Is the path outside root? Refuses unusable and sensitive paths. */
+  private checkTarget(root: string, path: string): boolean {
+    const location = typeof path === 'string' ? attachmentLocationNative(root, path) : 2;
+    if (location === 2 || path.includes('\0')) throw new WireError(wire('wireWork.file.pathRequired'));
+    this.guardSensitive(root, path, location === 1);
+    return location === 1;
+  }
+
+  /** Open the source of an export. The copy into the pending save reads through this handle. */
+  private async openSource(root: string, sessionId: string | null, target: Attachment | { path: string }): Promise<OpenFile> {
+    if ('id' in target) {
+      const { path, outside } = await this.readTarget(root, sessionId, target);
+      const file = await openRegular(path);
+      return outside ? { ...file, outside: true } : file;
+    }
+    sessionPathWithin(root, root);
+    const outside = this.checkTarget(root, target.path);
+    const file = await openRegular(target.path);
     if (this.isToolResultPath(target.path)) {
       const head = Buffer.alloc(16);
       const { bytesRead } = await file.handle.read(head, 0, 16, 0).catch(() => ({ bytesRead: 0 }));
       if (!imageType(head.subarray(0, bytesRead))) { await file.handle.close(); throw new WireError(wire('wireWork.fileNote.sensitiveOpen'), SENSITIVE_MESSAGE); }
     }
-    if (location === 1) file.outside = true;
-    return file;
+    return outside ? { ...file, outside: true } : file;
   }
 
   /**
@@ -1055,12 +759,8 @@ export class FileAccess {
   }
 
   async info(root: string, sessionId: string | null, target: Attachment | { path: string }): Promise<FileInfo & OutsideMark> {
-    const file = await this.openTarget(root, sessionId, target);
-    try {
-      await verifyOpenFile(file);
-      sessionPathWithin(root, root);
-      return { name: 'name' in target ? target.name : basename(file.path), path: file.path, size: fileSize(file.initial), ...(file.outside ? { outside: true as const } : {}) };
-    } finally { await file.handle.close(); }
+    const file = await this.readTarget(root, sessionId, target);
+    return { name: 'name' in target ? target.name : basename(file.path), path: file.path, size: file.size, ...(file.outside ? { outside: true as const } : {}) };
   }
 
   /**
@@ -1083,8 +783,8 @@ export class FileAccess {
     let pending: Awaited<ReturnType<typeof openPending>> | undefined;
     try {
       // Classify all source open failures as refusedBeforeWrite to avoid wrapping them as uncertain completion.
-      source = await this.openTarget(root, sessionId, target).catch(refusedBeforeWrite);
-      // Allow saving copies of external files. openTarget already checked sensitive locations, links and regular file status.
+      source = await this.openSource(root, sessionId, target).catch(refusedBeforeWrite);
+      // Allow saving copies of external files. openSource already checked sensitive locations, links and regular file status.
       // For remote saves, files inside at lookup must also be inside when opened (insideOnly).
       if (insideOnly && source.outside) throw new WireError(wire('wireWork.file.outsideRoot'), undefined, SAVE_REFUSED);
       // Reject replacing the source itself, including hard links and case aliases, to avoid losing it.
@@ -1097,7 +797,7 @@ export class FileAccess {
       }
       await verifyOpenFile(source);
       sessionPathWithin(root, root);
-      if ('id' in target && target.mode === 'copy') await this.checkStorage();
+      if ('id' in target && target.mode === 'copy') await readFile(source.path, { store: this.store });
       await source.handle.close();
       source = undefined;
       await commitPending(pending, copied.size, place);
@@ -1164,7 +864,7 @@ export class FileAccess {
 
   /**
    * Version-checked replacement shared by rule editing and common rules sections. Use the resolved file path. build derives new bytes
-   * from current text and bytes. Skip unchanged data. Finish a sibling temporary file, match permissions and rename atomically.
+   * from current text and bytes. Skip unchanged data. rule_write finishes a sibling temporary file, matches permissions and renames atomically.
    * With null version create only if absent, never overwrite. On version mismatch return current contents as a conflict without writing.
    */
   async replaceRuleFile(path: string, version: string | null, build: RuleBuild, kind: 'rule' | 'file' = 'rule'):
@@ -1182,40 +882,15 @@ export class FileAccess {
       const bytes = build(before, read.bytes, read.first);
       if (bytes.length > TEXT_LIMIT) throw new WireError(wire(rule ? 'wireWork.edit.saveLimitRule' : 'wireWork.edit.saveLimitFile'), `${noun}은 2 MiB까지만 저장해.`);
       if (bytes.equals(read.bytes)) return { conflict: false, changed: false, ...read.view };
-      if (!await access(path, constants.W_OK).then(() => true, () => false)) throw new WireError(wire('wireWork.edit.noWrite'), '쓰기 권한이 없는 파일이라 고치지 않았어.');
-      const parent = dirname(path);
-      const parentIdentity = await checkedDirectory(parent);
-      const temporary = join(parent, `.${basename(path)}.lair-${randomUUID()}.tmp`);
-      let output: FileHandle | undefined;
-      let identity: BigIntStats | undefined;
-      let replaced = false;
-      try {
-        output = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-        identity = await output.stat({ bigint: true });
-        if (!identity.isFile()) throw new WireError(wire('wireWork.edit.tempNotFile'), '저장할 임시 파일이 일반 파일이 아니야.');
-        await output.writeFile(bytes);
-        await output.chmod(Number(read.initial.mode) & 0o777);
-        await output.sync();
-        await output.close();
-        output = undefined;
-        const now = await lstat(path, { bigint: true }).catch(() => undefined);
-        if (!now?.isFile() || now.isSymbolicLink() || !unchanged(read.initial, now)) continue;
-        if (!sameFile(await checkedDirectory(parent), parentIdentity)) throw new WireError(wire(rule ? 'wireWork.edit.folderChangedRule' : 'wireWork.edit.folderChangedFile'), `${noun}이 있는 폴더가 바뀌었어. 다시 열어 줘.`);
-        await rename(temporary, path);
-        replaced = true;
-        await syncDirectory(parent);
-        return writtenRule(bytes);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') {
-          throw new WireError(wire(rule ? 'wireWork.edit.folderNoWriteRule' : 'wireWork.edit.folderNoWriteFile'), `이 폴더에 쓸 권한이 없어서 ${noun}을 고치지 않았어.`);
-        }
-        throw error;
-      } finally {
-        await output?.close().catch(() => undefined);
-        if (identity && !replaced) {
-          const left = await lstat(temporary, { bigint: true }).catch(() => undefined);
-          if (left?.isFile() && sameFile(left, identity)) await unlink(temporary).catch(() => undefined);
-        }
+      const written = await ruleWriteNative(path, ruleTemporary(path), bytes, read.initial);
+      if (written.code === FILE_CODE.again) continue;
+      if (!written.code) return writtenRule(bytes);
+      switch (written.code) {
+        case FILE_CODE.noWrite: throw new WireError(wire('wireWork.edit.noWrite'), '쓰기 권한이 없는 파일이라 고치지 않았어.');
+        case FILE_CODE.notFile: throw new WireError(wire('wireWork.edit.tempNotFile'), '저장할 임시 파일이 일반 파일이 아니야.');
+        case FILE_CODE.parent: throw new WireError(wire(rule ? 'wireWork.edit.folderChangedRule' : 'wireWork.edit.folderChangedFile'), `${noun}이 있는 폴더가 바뀌었어. 다시 열어 줘.`);
+        case FILE_CODE.denied: throw new WireError(wire(rule ? 'wireWork.edit.folderNoWriteRule' : 'wireWork.edit.folderNoWriteFile'), `이 폴더에 쓸 권한이 없어서 ${noun}을 고치지 않았어.`);
+        default: throw fileError(written);
       }
     }
     throw new WireError(wire(rule ? 'wireWork.edit.keepChangingRule' : 'wireWork.edit.keepChangingFile'), `저장하는 동안 ${noun}이 계속 바뀌었어. 잠시 뒤 다시 저장해 줘.`);
@@ -1237,126 +912,62 @@ export class FileAccess {
    * Read front matter type (also under metadata) and description. Put MEMORY.md first.
    */
   async listMemoryFolder(dir: string): Promise<{ exists: boolean; files: MemoryFileItem[] }> {
-    const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error; });
-    if (!info) return { exists: false, files: [] };
-    if (!info.isDirectory() || !await isPlainPath(dir)) throw new WireError(wire('wireWork.rules.memoryFolderNotReal'), '기억 폴더가 실제 폴더가 아니야.');
-    const files: MemoryFileItem[] = [];
-    for (const name of (await readdir(dir)).sort((a, b) => a.localeCompare(b)).slice(0, 1000)) {
-      if (!memoryFileName(name)) continue;
-      const path = join(dir, name);
-      const stat = await lstat(path).catch(() => undefined);
-      if (!stat?.isFile() || stat.isSymbolicLink()) continue;
-      const item: MemoryFileItem = { name, size: stat.size, modifiedAt: stat.mtime.toISOString() };
-      if (stat.size <= TEXT_LIMIT) {
-        const text = await ruleOperation(path, 4).then(read => read.code === 0 ? read.data.toString('utf8') : undefined, () => undefined);
-        if (text !== undefined) Object.assign(item, memoryHead(text));
-      }
-      files.push(item);
-    }
-    files.sort((a, b) => Number(b.name === 'MEMORY.md') - Number(a.name === 'MEMORY.md'));
-    return { exists: true, files };
+    const list = await memoryListNative(dir);
+    if (list.code === 50) throw new WireError(wire('wireWork.rules.memoryFolderNotReal'), '기억 폴더가 실제 폴더가 아니야.');
+    if (list.code) throw fileError({ code: list.code, why: list });
+    return { exists: list.present, files: list.names.map((name, index) => ({ name, size: list.sizes[index], modifiedAt: new Date(Math.round(list.times[index])).toISOString(),
+      ...(list.kinds[index] ? { type: list.kinds[index] } : {}), ...(list.notes[index] ? { description: list.notes[index] } : {}) })) };
   }
 
   /** Create a missing rule file. If created concurrently, return its contents as a conflict without overwriting. */
   private async createRuleFile(path: string, build: RuleBuild) {
-    const parent = dirname(path);
-    const parentIdentity = await checkedDirectory(parent);
     const bytes = build('', Buffer.alloc(0), 0);
     if (bytes.length > TEXT_LIMIT) throw new WireError(wire('wireWork.rules.createLimit'), '규칙 파일은 2 MiB까지만 저장해.');
-    const existing = async () => { const read = await readRuleBytes(path); if (!read.bytes) throw new WireError(wire('wireWork.rules.createExistingTooLarge'), '2 MiB를 넘는 규칙 파일은 고치지 않아.'); return { conflict: true, changed: false, ...read.view }; };
-    if (await lstat(path).then(() => true, () => false)) return existing();
-    const temporary = join(parent, `.${basename(path)}.lair-${randomUUID()}.tmp`);
-    let identity: BigIntStats | undefined;
-    let output: FileHandle | undefined;
-    try {
-      output = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o644);
-      identity = await output.stat({ bigint: true });
-      await output.writeFile(bytes);
-      await output.sync();
-      await output.close();
-      output = undefined;
-      if (!sameFile(await checkedDirectory(parent), parentIdentity)) throw new WireError(wire('wireWork.rules.createFolderChanged'), '규칙 파일을 둘 폴더가 바뀌었어.');
-      // Commit only a new name in the same directory. Never overwrite a concurrently created file.
-      try { await link(temporary, path); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return existing(); throw error; }
-      await syncDirectory(parent);
-      return writtenRule(bytes);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') {
-        throw new WireError(wire('wireWork.rules.createNoWrite'), '이 폴더에 쓸 권한이 없어서 규칙 파일을 만들지 않았어.');
-      }
-      throw error;
-    } finally {
-      await output?.close().catch(() => undefined);
-      if (identity) {
-        const left = await lstat(temporary, { bigint: true }).catch(() => undefined);
-        if (left?.isFile() && sameFile(left, identity)) await unlink(temporary).catch(() => undefined);
-      }
+    const written = await ruleWriteNative(path, ruleTemporary(path), bytes);
+    if (written.code === FILE_CODE.exists) {
+      const read = await readRuleBytes(path);
+      if (!read.bytes) throw new WireError(wire('wireWork.rules.createExistingTooLarge'), '2 MiB를 넘는 규칙 파일은 고치지 않아.');
+      return { conflict: true, changed: false, ...read.view };
     }
+    if (written.code === FILE_CODE.parent) throw new WireError(wire('wireWork.rules.createFolderChanged'), '규칙 파일을 둘 폴더가 바뀌었어.');
+    if (written.code === FILE_CODE.denied) throw new WireError(wire('wireWork.rules.createNoWrite'), '이 폴더에 쓸 권한이 없어서 규칙 파일을 만들지 않았어.');
+    if (written.code) throw fileError(written);
+    return writtenRule(bytes);
   }
 
   async preview(root: string, sessionId: string | null, target: Attachment | { path: string }, svgCandidate = false): Promise<FilePreview> {
-    const file = await this.openTarget(root, sessionId, target);
-    try {
-      const size = fileSize(file.initial);
-      // Use only the open file's existing stat for modification time. Omit if unavailable without another stat call.
-      const modifiedMs = Number(file.initial.mtimeMs);
-      const modifiedAt = Number.isFinite(modifiedMs) && Math.abs(modifiedMs) <= 8.64e15 ? new Date(modifiedMs).toISOString() : undefined;
-      const meta = { name: 'name' in target ? target.name : basename(file.path), path: file.path, size, ...(modifiedAt ? { modifiedAt } : {}) };
-      if (svgCandidate) {
-        // Read each inline SVG candidate fully from the same handle, classify once and send the checked source and aspect ratio to the desktop.
-        if (size > SVG_LIMIT) throw replyImageRefused();
-        const bytes = await readBounded(file, SVG_LIMIT);
-        const box = svgImage(bytes);
-        if (!box) throw replyImageRefused();
-        const preview: FilePreview = { ...meta, kind: 'image', svg: { bytes: bytes.toString('base64'), ...box } };
-        await verifyOpenFile(file);
-        sessionPathWithin(root, root);
-        return file.outside ? { ...preview, outside: true } : preview;
-      }
-      // Identify video from the first 4 KiB as in thumbnail source checks.
-      const header = Buffer.alloc(Math.min(THUMBNAIL_HEADER, size));
-      let filled = 0;
-      while (filled < header.length) {
-        const part = await file.handle.read(header, filled, header.length - filled, filled);
-        if (!part.bytesRead) break;
-        filled += part.bytesRead;
-      }
-      const mime = imageType(header.subarray(0, Math.min(filled, 16)));
-      const docKind = kindOf(meta.name);
-      let preview: FilePreview;
-      let media: ThumbnailSource['media'];
-      if (mime && size <= IMAGE_LIMIT) {
-        preview = { ...meta, kind: 'image', dataUrl: `data:${mime};base64,${(await readBounded(file, IMAGE_LIMIT)).toString('base64')}` };
-      } else if (mime) {
-        preview = { ...meta, kind: 'unsupported', notice: '20 MiB를 넘는 이미지는 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.imageTooBig') };
-      } else if ((media = thumbnailMedia(header.subarray(0, filled), size, meta.name)) === 'video' || media === 'audio' || media === 'pdf') {
-        // Omit contents. The UI obtains playback or viewing URLs separately.
-        preview = { ...meta, kind: media };
-      } else if ((docKind === 'docx' && header[0] === 0x50 && header[1] === 0x4b) || (docKind === 'xlsx' && header[0] === 0x50 && header[1] === 0x4b) || docKind === 'csv') {
-        // Omit contents. The UI requests a read-only docx preview or xlsx/csv/tsv sheet window separately via 'source-view document'.
-        preview = { ...meta, kind: docKind === 'docx' ? 'docx' : 'sheet' };
-      } else if (size > TEXT_LIMIT) {
-        // Display large text around the target line only. Show only file info if the first 4 KiB are not UTF-8 text.
-        let largeText = false;
-        if (docKind === 'text' || docKind === 'unknown') {
-          try { largeText = !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(new TextDecoder('utf-8', { fatal: true }).decode(header.subarray(0, Math.min(filled, 4096)), { stream: true })); } catch { largeText = false; }
-        }
-        preview = largeText ? { ...meta, kind: 'text-large', notice: '2 MiB를 넘는 글 파일은 보고 싶은 줄 둘레만 읽어 보여 줘.', noticeI18n: wire('wireWork.preview.textLarge') }
-          : { ...meta, kind: 'unsupported', notice: '2 MiB를 넘는 파일은 텍스트 미리보기 대신 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.fileTooBig') };
-      } else {
-        const bytes = await readBounded(file, TEXT_LIMIT);
-        let text: string | undefined;
-        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* Never execute or arbitrarily convert non-UTF-8 input. */ }
-        if (text !== undefined && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) {
-          // The UI runs HTML in a canvas isolated from the app and displays source in the code view.
-          preview = { ...meta, kind: 'text', text };
-        } else preview = { ...meta, kind: 'unsupported', notice: 'UTF-8 텍스트나 지원 이미지가 아니어서 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.unsupported') };
-      }
-      await verifyOpenFile(file);
-      sessionPathWithin(root, root);
-      return file.outside ? { ...preview, outside: true } : preview;
-    } finally { await file.handle.close(); }
+    const docKind = 'name' in target ? kindOf(target.name) : kindOf(basename(target.path));
+    const doc = docKind === 'docx' || docKind === 'xlsx' ? 1 : docKind === 'csv' ? 2 : docKind === 'text' || docKind === 'unknown' ? 3 : 0;
+    // One read opens the file, classifies its first 4 KiB and returns the body the preview shows. Never execute or arbitrarily convert non-UTF-8 input.
+    const file = await this.readTarget(root, sessionId, target, svgCandidate ? { plan: 'whole', limit: SVG_LIMIT } : { head: true, plan: 'preview', doc })
+      .catch(error => { throw svgCandidate && wireOf(error)?.key === 'wireWork.preview.limitExceeded' ? replyImageRefused() : error; });
+    const modifiedAt = Math.abs(file.modifiedMs) <= 8.64e15 ? new Date(file.modifiedMs).toISOString() : undefined;
+    const meta = { name: 'name' in target ? target.name : basename(file.path), path: file.path, size: file.size, ...(modifiedAt ? { modifiedAt } : {}) };
+    let preview: FilePreview;
+    let media: ThumbnailSource['media'];
+    if (svgCandidate) {
+      const box = svgImage(file.data);
+      if (!box) throw replyImageRefused();
+      preview = { ...meta, kind: 'image', svg: { bytes: file.data.toString('base64'), ...box } };
+    } else if (file.image && file.kind === FILE_BODY.bytes) {
+      preview = { ...meta, kind: 'image', dataUrl: `data:${imageTypeOf(file.image)};base64,${file.data.toString('base64')}` };
+    } else if (file.image) {
+      preview = { ...meta, kind: 'unsupported', notice: '20 MiB를 넘는 이미지는 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.imageTooBig') };
+    } else if ((media = thumbnailMedia(file, meta.name)) === 'video' || media === 'audio' || media === 'pdf') {
+      // Omit contents. The UI obtains playback or viewing URLs separately.
+      preview = { ...meta, kind: media };
+    } else if (doc === 2 || (doc === 1 && file.head[0] === 0x50 && file.head[1] === 0x4b)) {
+      // Omit contents. The UI requests a read-only docx preview or xlsx/csv/tsv sheet window separately via 'source-view document'.
+      preview = { ...meta, kind: docKind === 'docx' ? 'docx' : 'sheet' };
+    } else if (file.size > TEXT_LIMIT) {
+      // Display large text around the target line only. Show only file info if the first 4 KiB are not UTF-8 text.
+      preview = file.kind === FILE_BODY.largeText ? { ...meta, kind: 'text-large', notice: '2 MiB를 넘는 글 파일은 보고 싶은 줄 둘레만 읽어 보여 줘.', noticeI18n: wire('wireWork.preview.textLarge') }
+        : { ...meta, kind: 'unsupported', notice: '2 MiB를 넘는 파일은 텍스트 미리보기 대신 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.fileTooBig') };
+    } else if (file.kind === FILE_BODY.text) {
+      // The UI runs HTML in a canvas isolated from the app and displays source in the code view.
+      preview = { ...meta, kind: 'text', text: file.data.toString('utf8', file.start) };
+    } else preview = { ...meta, kind: 'unsupported', notice: 'UTF-8 텍스트나 지원 이미지가 아니어서 파일 정보만 표시해.', noticeI18n: wire('wireWork.preview.unsupported') };
+    return file.outside ? { ...preview, outside: true } : preview;
   }
 
   /**
@@ -1365,50 +976,35 @@ export class FileAccess {
    * The main process keys cached thumbnails by this path, size and modification time.
    */
   async thumbnailSource(root: string, sessionId: string | null, target: Attachment | { path: string }, withBytes = false, svgCandidate = false, extra: { svgByName?: true; explicitBytes?: true } = {}): Promise<ThumbnailSource & OutsideMark> {
-    const file = await this.openTarget(root, sessionId, target);
-    try {
-      const size = fileSize(file.initial);
+    if (svgCandidate) {
+      // For inline SVG candidates without bytes, flag only candidacy. With bytes, classify the entire file once to determine svg and bytes.
+      const refuse = extra.svgByName ? undefined : replyImageRefused();
+      const file = await this.readTarget(root, sessionId, target, withBytes ? { plan: 'whole', limit: SVG_LIMIT } : {})
+        .catch(error => { if (wireOf(error)?.key !== 'wireWork.preview.limitExceeded') throw error; if (refuse) throw refuse; return undefined; });
       // Route .svg results and attachments exceeding SVG_LIMIT through normal handling.
-      if (svgCandidate && extra.svgByName && size > SVG_LIMIT) svgCandidate = false;
-      if (svgCandidate) {
-        // For inline SVG candidates without bytes, flag only candidacy. With bytes, classify the entire file once to determine svg and bytes.
-        // Skip thumbnailMedia's first-4-KiB classification.
+      if (file && !(extra.svgByName && file.size > SVG_LIMIT)) {
         let svg: Pick<ThumbnailSource, 'svgCandidate' | 'svg' | 'bytes'> = { svgCandidate: true };
         if (withBytes) {
-          if (size > SVG_LIMIT) throw replyImageRefused();
-          const bytes = await readBounded(file, SVG_LIMIT);
-          const box = svgImage(bytes);
+          const box = svgImage(file.data);
           if (!box) throw replyImageRefused();
-          svg = { svg: box, bytes: bytes.toString('base64') };
+          svg = { svg: box, bytes: file.data.toString('base64') };
         }
-        await verifyOpenFile(file);
-        sessionPathWithin(root, root);
-        const opened = await file.handle.stat({ bigint: true });
-        return { path: file.path, size, modified: String(file.initial.mtimeNs), media: 'image', ...svg, file: `${opened.dev}:${opened.ino}`, ...(file.outside ? { outside: true as const } : {}) };
+        return { path: file.path, size: file.size, modified: file.modified, media: 'image', ...svg, file: file.file, ...(file.outside ? { outside: true as const } : {}) };
       }
-      const header = Buffer.alloc(Math.min(THUMBNAIL_HEADER, size));
-      let filled = 0;
-      while (filled < header.length) {
-        const part = await file.handle.read(header, filled, header.length - filled, filled);
-        if (!part.bytesRead) break;
-        filled += part.bytesRead;
-      }
-      const media = thumbnailMedia(header.subarray(0, filled), size, 'name' in target ? target.name : basename(file.path));
-      // For results, generated images and inline images, use bytes from the same verified handle without reopening the path.
-      let image: Pick<ThumbnailSource, 'bytes' | 'noBytes'> = {};
-      if (withBytes && media === 'image') {
-        image = size <= THUMBNAIL_BYTES_LIMIT ? { bytes: (await readBounded(file, THUMBNAIL_BYTES_LIMIT)).toString('base64') } : { noBytes: true };
-      } else if (extra.explicitBytes && media === 'document') {
-        // Extract embedded Office thumbnails from that handle only on explicit desktop byte requests after OS thumbnail failure.
-        const embedded = await officeThumbnail(file.handle, size);
-        if (embedded) image = { bytes: embedded.toString('base64') };
-      }
-      await verifyOpenFile(file);
-      sessionPathWithin(root, root);
-      // Verified device and inode for checking that remote streaming reopened the same file.
-      const opened = await file.handle.stat({ bigint: true });
-      return { path: file.path, size, modified: String(file.initial.mtimeNs), media, ...image, file: `${opened.dev}:${opened.ino}`, ...(file.outside ? { outside: true as const } : {}) };
-    } finally { await file.handle.close(); }
+    }
+    const file = await this.readTarget(root, sessionId, target, { head: true, ...(withBytes ? { plan: 'image', limit: THUMBNAIL_BYTES_LIMIT } : {}) });
+    const media = thumbnailMedia(file, 'name' in target ? target.name : basename(file.path));
+    // For results, generated images and inline images, use bytes from the same verified handle without reopening the path.
+    let image: Pick<ThumbnailSource, 'bytes' | 'noBytes'> = {};
+    if (withBytes && media === 'image') {
+      image = file.kind === FILE_BODY.bytes ? { bytes: file.data.toString('base64') } : { noBytes: true };
+    } else if (extra.explicitBytes && media === 'document') {
+      // Extract embedded Office thumbnails only on explicit desktop byte requests after OS thumbnail failure.
+      const bytes = await embeddedThumbnail(file.path, file);
+      if (bytes) image = { bytes };
+    }
+    // file is the verified device and inode for checking that remote streaming reopened the same file.
+    return { path: file.path, size: file.size, modified: file.modified, media, ...image, file: file.file, ...(file.outside ? { outside: true as const } : {}) };
   }
 }
 
@@ -1417,39 +1013,9 @@ export class FileAccess {
  * On collision try name-2.ext through name-99.ext without overwriting.
  */
 export async function writeNewCopy(folder: string, name: string, bytes: Uint8Array, expectedReal?: string): Promise<{ path: string; name: string }> {
-  const changed = (): never => { throw new WireError(wire('wireWork.copy.workFolderChanged'), '작업 폴더가 바뀌어 저장하지 않았어.'); };
-  const trusted = expectedReal ?? await realpath(folder);
-  const parentIsTrusted = async (): Promise<boolean> => samePath(await realpath(folder).catch(() => ''), trusted);
-  if (!await parentIsTrusted()) changed();
-  const clean = safeNameNative(name);
-  const extension = extname(clean);
-  const stem = extension ? clean.slice(0, -extension.length) : clean;
-  for (let index = 1; index <= 99; index++) {
-    const candidate = index === 1 ? clean : `${stem}-${index}${extension}`;
-    const path = join(folder, candidate);
-    let handle: FileHandle;
-    try { handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o644); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue; throw error; }
-    // Bind path checks and cleanup to the new file's identity so parent changes cannot redirect writes or deletion.
-    const made = await handle.stat({ bigint: true }).catch(() => undefined);
-    const isMade = async (): Promise<boolean> => {
-      if (!made) return false;
-      const named = await lstat(path, { bigint: true }).catch(() => undefined);
-      return Boolean(named?.isFile() && named.dev === made.dev && named.ino === made.ino);
-    };
-    try {
-      // After exclusive creation, write only if the real parent matches the verified workspace and the path identifies the newly opened file.
-      if (!await parentIsTrusted() || !await isMade()) changed();
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } catch (error) {
-      await handle.close().catch(() => undefined);
-      // Delete only if the path still identifies the file just created. Otherwise leave the potentially unrelated file and report failure.
-      if (await isMade()) await unlink(path).catch(() => undefined);
-      throw error;
-    }
-    await handle.close();
-    return { path, name: candidate };
-  }
-  throw new WireError(wire('wireWork.copy.tooManySame'), '같은 이름이 너무 많아 작업 폴더에 저장하지 못했어.');
+  const made = await newFileNative(folder, expectedReal ?? await realpath(folder), name, bytes);
+  if (made.code === FILE_CODE.workFolder) throw new WireError(wire('wireWork.copy.workFolderChanged'), '작업 폴더가 바뀌어 저장하지 않았어.');
+  if (made.code === FILE_CODE.names) throw new WireError(wire('wireWork.copy.tooManySame'), '같은 이름이 너무 많아 작업 폴더에 저장하지 못했어.');
+  if (made.code) throw fileError(made);
+  return { path: made.path, name: made.name };
 }
