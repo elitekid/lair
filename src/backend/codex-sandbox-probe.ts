@@ -3,10 +3,11 @@
 // On failure, return guidance only. Leave engine status and approval policy unchanged.
 import type { ChildProcessByStdio } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { access, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdtemp, open, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
+import { processes } from './process-native';
 import { spawnEngine } from './engine-children';
 import type { EngineSandboxNote } from '../shared/contracts';
 import { wire, wireKo, type WireText } from '../shared/i18n/wire';
@@ -22,8 +23,6 @@ const POLICY_DIR = '/etc/apparmor.d';
 const BWRAP_PROFILE = `${POLICY_DIR}/bwrap-userns-restrict`;
 const EXTRA_PROFILE = '/usr/share/apparmor/extra-profiles/bwrap-userns-restrict';
 const RESTRICT_FILE = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
-const MAX_POLICY_FILES = 500;
-const MAX_POLICY_BYTES = 1024 * 1024;
 
 export interface SandboxProbeTarget {
   binary: string;
@@ -71,25 +70,8 @@ export function lastCodexSandboxNote(): EngineSandboxNote | undefined {
   return last;
 }
 
-async function mtimeOf(path: string): Promise<string> {
-  try { return String((await stat(path)).mtimeMs); } catch { return 'none'; }
-}
-
-async function firstBwrap(path: string | undefined): Promise<string | undefined> {
-  for (const folder of (path ?? '').split(':')) {
-    if (!folder) continue;
-    const candidate = join(folder, 'bwrap');
-    try {
-      if (!(await stat(candidate)).isFile()) continue;
-      await access(candidate, constants.X_OK);
-      return await realpath(candidate);
-    } catch { /* Try the next directory. */ }
-  }
-  return undefined;
-}
-
-async function readRestriction(): Promise<number> {
-  try { return Number.parseInt((await readFile(RESTRICT_FILE, 'utf8')).trim(), 10) === 1 ? 1 : 0; } catch { return 0; }
+function mtimeKey(time: number): string {
+  return Number.isNaN(time) ? 'none' : String(time);
 }
 
 /** The kernel increments this on every AppArmor policy load, replacement or removal. Use 'none' if unreadable. */
@@ -118,10 +100,11 @@ async function inspectEnvironment(target: SandboxProbeTarget): Promise<Environme
   let real = target.binary;
   try { real = await realpath(target.binary); } catch { /* Use the original path in the key. */ }
   if (target.version) versions.set(real, target.version);
-  const bwrap = await firstBwrap(target.env.PATH);
-  const restricted = await readRestriction() === 1;
-  const key = JSON.stringify([real, target.version ?? versions.get(real) ?? '', await mtimeOf(real), target.env.PATH ?? '',
-    bwrap ?? 'none', bwrap ? await mtimeOf(bwrap) : 'none', restricted ? 1 : 0, await mtimeOf(POLICY_DIR), existsSync(BWRAP_PROFILE), await readRevision()]);
+  const search = target.env.PATH ?? '';
+  const { bwrap, restricted, binaryTime, bwrapTime, policyTime, profile } =
+    await processes().sandboxFacts(real, search, RESTRICT_FILE, POLICY_DIR, BWRAP_PROFILE);
+  const key = JSON.stringify([real, target.version ?? versions.get(real) ?? '', mtimeKey(binaryTime), search,
+    bwrap || 'none', mtimeKey(bwrapTime), restricted ? 1 : 0, mtimeKey(policyTime), profile, await readRevision()]);
   return { key, ...(bwrap ? { bwrap: { real: bwrap } } : {}), restricted };
 }
 
@@ -221,27 +204,8 @@ function blocked(cause: EngineSandboxNote['cause'], textI18n: WireText, commands
  * Return 'exists' if /etc/apparmor.d has a dedicated bwrap policy file or a direct child containing the real bwrap path
  * (follow symlinks only to regular files). Return 'unknown' if read errors or size or count limits prevent a full check.
  */
-async function bwrapPolicyExists(bwrapReal: string): Promise<'exists' | 'none' | 'unknown'> {
-  if (existsSync(BWRAP_PROFILE)) return 'exists';
-  let names: string[];
-  try {
-    const entries = await readdir(POLICY_DIR, { withFileTypes: true });
-    names = entries.filter(entry => entry.isFile() || entry.isSymbolicLink()).map(entry => entry.name);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'none' : 'unknown';
-  }
-  if (names.length > MAX_POLICY_FILES) return 'unknown';
-  let unknown = false;
-  for (const name of names) {
-    try {
-      const path = join(POLICY_DIR, name);
-      const info = await stat(path);
-      if (!info.isFile()) continue;
-      if (info.size > MAX_POLICY_BYTES) { unknown = true; continue; }
-      if ((await readFile(path, 'utf8')).includes(bwrapReal)) return 'exists';
-    } catch { unknown = true; }
-  }
-  return unknown ? 'unknown' : 'none';
+function bwrapPolicyExists(bwrapReal: string): Promise<'exists' | 'none' | 'unknown'> {
+  return processes().bwrapPolicyExists(POLICY_DIR, BWRAP_PROFILE, bwrapReal);
 }
 
 async function classify(result: RunResult, environment: Environment): Promise<EngineSandboxNote | undefined> {

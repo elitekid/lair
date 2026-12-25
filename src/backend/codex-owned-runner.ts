@@ -1,11 +1,12 @@
 // Owned runner for additional Codex accounts.
 // On POSIX a watcher launches Codex and cleans up its process tree. On Windows a PowerShell helper cleans up the Job tree.
-import { execFile, fork, spawn, type ChildProcess } from 'node:child_process';
+import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { wire, wireKo, WireError, type WireText } from '../shared/i18n/wire';
 import { assertEngineFree, trackEngineProcess } from './engine-children';
 import { systemPowerShellPath } from './windows-system';
+import { processes } from './process-native';
 import { sameProcess } from './process-tree';
 
 const KILL_AFTER_MS = 5_000;
@@ -1040,15 +1041,11 @@ function runPosixOwned(options: CodexOwnedSpawn): CodexOwnedRun {
       if (pgid === undefined) return { gone: false };
       if (!groupAlive(pgid)) return { gone: true };
       // The group ID is the exited watcher's PID. Report a surviving member's PID, or report unverifiable status without a PID if unreadable.
-      const group = pgid;
-      const member = await new Promise<number | undefined>(resolve => {
-        execFile('ps', ['-A', '-o', 'pid=,pgid='], { encoding: 'utf8', timeout: 2_000, killSignal: 'SIGKILL' }, (error, stdout) => {
-          if (error) { resolve(undefined); return; }
-          const pids = stdout.split('\n').map(line => line.trim().split(/\s+/).map(Number)).filter(([pid, owner]) => owner === group && pid > 0).map(([pid]) => pid);
-          resolve(pids.length ? Math.min(...pids) : undefined);
-        });
-      });
-      return member === undefined ? { gone: false } : { gone: false, pid: member };
+      try {
+        const bytes = await processes().readPsTable(['-A', '-o', 'pid=,pgid='], Date.now() + 2_000, 2_000, 1024 * 1024, process.platform, false);
+        const member = bytes && processes().groupMember(bytes, pgid);
+        return member ? { gone: false, pid: member } : { gone: false };
+      } catch { return { gone: false }; }
     },
   };
 }

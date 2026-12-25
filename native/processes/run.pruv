@@ -38,3 +38,9 @@ pub fn hidden_cleanup_plan(windows: bool) -> [f64] ! alloc {
   plan[8] = hidden_output_limit();
   return move plan;
 }
+
+pub fn run_command_bytes(file: str, args: Vec<String>, timeout_ms: i64, locale: str, cap: i64) -> Option<[u8]> ! proc, alloc {
+  let Some(output) = capture(file,args,timeout_ms,locale,cap) else { return None; };
+  let text: str = string_into_str(move output);
+  return Some(str_into_bytes(move text));
+}

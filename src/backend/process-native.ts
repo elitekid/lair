@@ -6,6 +6,7 @@ import { DIAGNOSTICS_NATIVE, type DiagnosticsNative } from './process-native-dia
 import { FINDS_NATIVE, type FindsNative } from './process-native-finds';
 import { HOMES_NATIVE, type HomesNative } from './process-native-homes';
 import { INSTALLS_NATIVE, type InstallsNative } from './process-native-installs';
+import { STALLED_NATIVE, type StalledNative } from './process-native-stalled';
 import { LIMITS_NATIVE, type LimitsNative } from './process-native-limits';
 import { LOCATES_NATIVE, type LocatesNative } from './process-native-locates';
 import { PROC_NATIVE, type ProcNative } from './process-native-proc';
@@ -17,7 +18,7 @@ export interface Processes {
   startAccountFlags(engine: string, kind: string, state: string): number;
 }
 
-interface NativeProcesses extends Processes, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
+interface NativeProcesses extends Processes, StalledNative, SystemNative, DiagnosticsNative, AccountsNative, LimitsNative, ProcNative,
   InstallsNative, SourcesNative, HomesNative, FindsNative, LocatesNative {}
 
 type ProcessApi = NativeProcesses & ReturnType<typeof systemReaders>;
@@ -43,7 +44,7 @@ export function processes(): ProcessApi {
     // Check exports to avoid calling older versions with incompatible arguments or return types.
     const entries: (keyof NativeProcesses)[] = [
       'startAccountFlags',
-      ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
+      ...STALLED_NATIVE, ...SYSTEM_NATIVE, ...DIAGNOSTICS_NATIVE, ...ACCOUNTS_NATIVE,
       ...LIMITS_NATIVE, ...PROC_NATIVE,
       ...INSTALLS_NATIVE, ...SOURCES_NATIVE, ...HOMES_NATIVE, ...FINDS_NATIVE, ...LOCATES_NATIVE,
     ];

@@ -22,6 +22,10 @@ export function runCommand(file: string, args: readonly string[], timeoutMs: num
   return enqueue(() => processes().runCommand(file, args, timeoutMs, locale, COMMAND_OUTPUT_MAX));
 }
 
+export function runCommandBytes(file: string, args: readonly string[], timeoutMs = COMMAND_TIMEOUT_MS, locale = 'C'): Promise<Uint8Array | null> {
+  return enqueue(() => processes().runCommandBytes(file, args, timeoutMs, locale, COMMAND_OUTPUT_MAX));
+}
+
 const noIds = new Float64Array();
 
 export function runColumns(

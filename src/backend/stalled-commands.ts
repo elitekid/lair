@@ -6,9 +6,11 @@
 // Terminate only a unique topmost match containing every title word among descendants of live engine roots launched by the turn's sessionId.
 // Restart sampling when process membership changes from the previous sample. Recheck start identity immediately before forced termination.
 import type { EngineEvent } from './engine-contract';
+import { processes } from './process-native';
+import type { StalledGroup } from './process-native-stalled';
 import { captureStartId } from './process-tree';
 import { liveEngineRoots } from './system-resources/owners';
-import { POWERSHELL_TIMEOUT_MS, runCommand } from './system-resources/exec';
+import { POWERSHELL_TIMEOUT_MS, runCommand, runCommandBytes } from './system-resources/exec';
 import { systemPowerShellPath, systemTaskkillPath } from './windows-system';
 
 export interface StalledCommandsDeps {
@@ -27,13 +29,10 @@ interface Sample { at: number; cpu: number; pids: Set<number> }
 /** Empty title indicates an app placeholder such as command preparation. Monitor without evaluating. */
 interface Watched { id: string; title: string; startedAt: number; samples: Sample[] }
 interface TurnRecord { sessionId: string; lastEventAt: number; commands: Map<string, Watched> }
-interface ProcessRow { pid: number; ppid: number; cpu: number; command: string }
 
 const MINUTE_MS = 60_000;
 const KILL_GRACE_MS = 5_000;
 const FORGOTTEN_MAX = 200;
-const KEYWORD_MIN = 3;
-const KEYWORD_MAX = 5;
 
 interface Limits { stall: number; quiet: number; probe: number; tick: number }
 
@@ -45,90 +44,14 @@ function limits(): Limits {
   return { stall: seconds * 1000, quiet: Math.ceil(seconds * 0.6) * 1000, probe: Math.ceil(seconds * 0.4) * 1000, tick: Math.max(5, Math.ceil(seconds / 10)) * 1000 };
 }
 
-/** Convert cumulative ps CPU time [[dd-]hh:]mm:ss(.ss) to seconds. Return zero if unreadable. */
-function cpuSeconds(text: string): number {
-  const [days, clock] = text.includes('-') ? text.split('-', 2) : ['0', text];
-  let clockSeconds = 0;
-  for (const part of clock.split(':')) clockSeconds = clockSeconds * 60 + Number(part);
-  const value = Number(days) * 86400 + clockSeconds;
-  return Number.isFinite(value) ? value : 0;
-}
-
-async function readTable(): Promise<ProcessRow[] | undefined> {
-  const rows: ProcessRow[] = [];
+function readTable(): Promise<Uint8Array | null> {
   if (process.platform === 'win32') {
     // Force UTF-8 output for Korean command lines as in system-resources/disks.ts.
     const script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
       + "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$([math]::Floor(($_.UserModeTime + $_.KernelModeTime) / 1e7))`t$($_.CommandLine -replace '[\\r\\n\\t]', ' ')\" }";
-    const output = await runCommand(systemPowerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', script], POWERSHELL_TIMEOUT_MS);
-    if (output === null) return undefined;
-    for (const line of output.split(/\r?\n/)) {
-      const [pid, ppid, cpu, ...rest] = line.split('\t');
-      if (!/^\d+$/.test(pid ?? '') || !/^\d+$/.test(ppid ?? '')) continue;
-      rows.push({ pid: Number(pid), ppid: Number(ppid), cpu: Number(cpu) || 0, command: rest.join('\t') });
-    }
-    return rows;
+    return runCommandBytes(systemPowerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', script], POWERSHELL_TIMEOUT_MS);
   }
-  const output = await runCommand('ps', ['-ax', '-o', 'pid=,ppid=,time=,command='], undefined, 'C.UTF-8');
-  if (output === null) return undefined;
-  for (const line of output.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), cpu: cpuSeconds(match[3]), command: match[4] });
-  }
-  return rows;
-}
-
-/**
- * Take up to five longest unquoted title words of at least three characters. Return an empty list if none qualify.
- * If the engine appended an ellipsis to a long title, drop it and the possibly truncated last word.
- */
-function keywords(title: string): string[] {
-  const words = new Set<string>();
-  const tokens = title.split(/\s+/);
-  if (title.endsWith('…')) tokens.pop();
-  for (const raw of tokens) {
-    const word = raw.replace(/^['"`]+|['"`]+$/g, '');
-    if (word.length >= KEYWORD_MIN) words.add(word);
-  }
-  return [...words].sort((a, b) => b.length - a.length).slice(0, KEYWORD_MAX);
-}
-
-/** Build child lists by parent. */
-function childrenOf(rows: ProcessRow[]): Map<number, ProcessRow[]> {
-  const map = new Map<number, ProcessRow[]>();
-  for (const row of rows) {
-    const list = map.get(row.ppid);
-    if (list) list.push(row); else map.set(row.ppid, [row]);
-  }
-  return map;
-}
-
-/** Collect descendants excluding root in breadth-first order. Visit cycles only once. */
-function descendantsOf(root: number, children: Map<number, ProcessRow[]>): ProcessRow[] {
-  const out: ProcessRow[] = [];
-  const seen = new Set<number>([root]);
-  const queue = [root];
-  while (queue.length) {
-    for (const child of children.get(queue.shift()!) ?? []) {
-      if (seen.has(child.pid)) continue;
-      seen.add(child.pid);
-      out.push(child);
-      queue.push(child.pid);
-    }
-  }
-  return out;
-}
-
-/**
- * Among backend grandchildren and deeper descendants, find the topmost process whose command line contains every word and whose parent fails that test.
- * Require exactly one match. Return undefined for zero or multiple matches because two chats might run the same command.
- */
-function findRoot(words: string[], candidates: ProcessRow[]): ProcessRow | undefined {
-  if (!words.length) return undefined;
-  const matched = candidates.filter(row => words.every(word => row.command.includes(word)));
-  const ids = new Set(matched.map(row => row.pid));
-  const tops = matched.filter(row => !ids.has(row.ppid));
-  return tops.length === 1 ? tops[0] : undefined;
+  return runCommandBytes('ps', ['-ax', '-o', 'pid=,ppid=,time=,command='], undefined, 'C.UTF-8');
 }
 
 type SignalResult = 'ok' | 'gone' | 'failed';
@@ -165,15 +88,15 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
   };
 
   /** After five seconds reread the process table. Send SIGKILL only if PID, command line and original start identity still match. */
-  const killLeftovers = async (tree: ProcessRow[], startIds: (string | null)[]): Promise<void> => {
-    const rows = await readTable();
-    if (!rows || disposed) return;
-    const now = new Map(rows.map(row => [row.pid, row.command]));
-    for (const [index, row] of tree.entries()) {
-      if (now.get(row.pid) !== row.command) continue;
-      const startId = await captureStartId(row.pid);
+  const killLeftovers = async ({ pids, commands }: StalledGroup, startIds: (string | null)[]): Promise<void> => {
+    const bytes = await readTable();
+    if (!bytes || disposed) return;
+    const same = processes().stalledSurvivors(bytes, pids, commands);
+    for (const [index, pid] of pids.entries()) {
+      if (!same[index]) continue;
+      const startId = await captureStartId(pid);
       if (disposed) return;
-      if (startId === startIds[index]) signal(row.pid, 'SIGKILL');
+      if (startId === startIds[index]) signal(pid, 'SIGKILL');
     }
   };
 
@@ -181,18 +104,19 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
    * Send SIGTERM descendants first, then SIGKILL to survivors after five seconds. On Windows run taskkill /T /F once. Never signal process groups.
    * Return true on termination, false on failure or undefined if the top process already exited on macOS/Linux.
    */
-  const terminate = async (root: ProcessRow, children: Map<number, ProcessRow[]>): Promise<boolean | undefined> => {
+  const terminate = async (group: StalledGroup): Promise<boolean | undefined> => {
     if (process.platform === 'win32') {
-      return (await runCommand(systemTaskkillPath(), ['/PID', String(root.pid), '/T', '/F'], POWERSHELL_TIMEOUT_MS)) !== null;
+      return (await runCommand(systemTaskkillPath(), ['/PID', String(group.pids[0]), '/T', '/F'], POWERSHELL_TIMEOUT_MS)) !== null;
     }
-    const tree = [root, ...descendantsOf(root.pid, children)].reverse();
-    const startIds = await Promise.all(tree.map(row => captureStartId(row.pid)));
+    const pids = group.pids.reverse();
+    group.commands.reverse();
+    const startIds = await Promise.all(pids.map(pid => captureStartId(pid)));
     if (disposed) return false;
     let rootResult: SignalResult = 'failed';
     let anyFailed = false;
-    for (const row of tree) {
-      const result = signal(row.pid, 'SIGTERM');
-      if (row === root) rootResult = result;
+    for (const [index, pid] of pids.entries()) {
+      const result = signal(pid, 'SIGTERM');
+      if (index === pids.length - 1) rootResult = result;
       if (result === 'failed') anyFailed = true;
     }
     if (rootResult === 'gone') return undefined;
@@ -200,7 +124,7 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
     const grace = setTimeout(() => {
       graceTimers.delete(grace);
       if (disposed) return;
-      void killLeftovers(tree, startIds).catch(() => undefined);
+      void killLeftovers(group, startIds).catch(() => undefined);
     }, KILL_GRACE_MS);
     grace.unref?.();
     graceTimers.add(grace);
@@ -216,35 +140,18 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
     if (!due.length) return;
     checking = true;
     try {
-      const rows = await readTable();
-      if (!rows || disposed) return;
-      const children = childrenOf(rows);
-      // Consider only descendants of live engine roots launched by this chat. Skip evaluation without such roots.
-      const roots = liveEngineRoots();
-      const candidatesBySession = new Map<string, ProcessRow[]>();
-      const candidatesOf = (sessionId: string): ProcessRow[] => {
-        let list = candidatesBySession.get(sessionId);
-        if (!list) {
-          const seen = new Set<number>();
-          list = roots.filter(root => root.owner === sessionId)
-            .flatMap(root => descendantsOf(root.pid, children))
-            .filter(row => !seen.has(row.pid) && seen.add(row.pid));
-          candidatesBySession.set(sessionId, list);
-        }
-        return list;
-      };
+      const bytes = await readTable();
+      if (!bytes || disposed) return;
+      const roots = liveEngineRoots().flatMap(({ pid, owner }) => owner === undefined ? [] : [{ pid, owner }]);
       const at = Date.now();
-      // If commands in two chats point to the same process, ownership is uncertain. Terminate neither.
-      const found = due.map(entry => findRoot(keywords(entry.command.title), candidatesOf(entry.record.sessionId)));
-      const claims = new Map<number, number>();
-      for (const root of found) if (root) claims.set(root.pid, (claims.get(root.pid) ?? 0) + 1);
-      for (const [index, { turnId, record, command }] of due.entries()) {
+      const groups = processes().stalledGroups(bytes, process.platform === 'win32', roots,
+        due.map(({ record, command }) => ({ session: record.sessionId, title: command.title })));
+      for (const group of groups) {
+        const { turnId, record, command } = due[group.index];
         if (turns.get(turnId) !== record || record.commands.get(command.id) !== command) continue;
-        const root = found[index];
-        if (!root || (claims.get(root.pid) ?? 0) > 1) continue;
-        const group = [root, ...descendantsOf(root.pid, children)];
-        const cpu = group.reduce((sum, row) => sum + row.cpu, 0);
-        const pids = new Set(group.map(row => row.pid));
+        const rootPid = group.pids[0];
+        const cpu = group.cpu;
+        const pids = new Set(group.pids);
         // Compare against the newest sample older than three minutes (quiet). Skip evaluation until enough history exists.
         const base = command.samples.filter(sample => at - sample.at >= limit.quiet).pop();
         const sample: Sample = { at, cpu, pids };
@@ -263,14 +170,14 @@ export function createStalledCommands(deps: StalledCommandsDeps): StalledCommand
         unwatch(record, command.id);
         const minutes = Math.max(1, Math.round((at - Math.max(record.lastEventAt, base.at)) / MINUTE_MS));
         const firstLine = command.title.split('\n')[0] ?? '';
-        const result = await terminate(root, children);
+        const result = await terminate(group);
         if (result === undefined) continue;
         // Never log raw commands because they may contain keys.
         if (!result) {
-          deps.log(/* i18n-keep: Backend log. */ `멈춘 명령을 끊지 못했어. 이 명령은 더 보지 않아: pid ${root.pid}`);
+          deps.log(/* i18n-keep: Backend log. */ `멈춘 명령을 끊지 못했어. 이 명령은 더 보지 않아: pid ${rootPid}`);
           continue;
         }
-        deps.log(/* i18n-keep: Backend log. */ `멈춘 명령을 끊었어. ${minutes}분 진행 없음: pid ${root.pid}`);
+        deps.log(/* i18n-keep: Backend log. */ `멈춘 명령을 끊었어. ${minutes}분 진행 없음: pid ${rootPid}`);
         deps.addNotice(record.sessionId, turnId, minutes, firstLine);
       }
     } catch (error) {

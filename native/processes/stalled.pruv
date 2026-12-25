@@ -1,0 +1,349 @@
+// Keep command spans in the decoded table until a group is returned.
+struct StRow { pid: i64, parent: i64, cpu: f64, lo: i64, hi: i64 }
+struct StTable { rows: Vec<StRow>, heads: HashMap<i64,i64>, next: [i64] }
+pub struct StRoot { pid: f64, owner: String }
+pub struct StDue { session: String, title: String }
+pub struct StGroup { index: i64, cpu: f64, pids: Vec<f64>, commands: Vec<String> }
+
+// Nonnegative Number IDs, including rounded large digit sequences.
+fn st_id(n: f64) -> i64 {
+  if !(n > 0.0) { return 0; }
+  let bits: u64 = f64_to_bits(n);
+  if bits > u64(9223372036854775807) { return 0; }
+  return i64(bits);
+}
+
+// Retain at least 55 significant bits and a sticky bit for a single round to nearest.
+fn st_radix(s: str, radix: i64) -> f64 {
+  if len(s) <= 2 || radix < 2 || radix > 16 { return 0.0 / 0.0; }
+  let mut high: i64 = 0;
+  let mut scale: f64 = 1.0;
+  for i in 2..len(s) invariant 0 <= high && high < 288230376151711744 {
+    let c: i64 = es_fold(i64(s[i]));
+    let d: i64 = if es_digit(c) { c-48 } else if c >= 97 && c <= 102 { c-87 } else { 16 };
+    if d < 0 || d >= radix { return 0.0 / 0.0; }
+    if high < 18014398509481984 {
+      high = high * radix + d;
+    } else {
+      if d != 0 && high % 2 == 0 { high = high + 1; }
+      scale = scale * f64(radix);
+    }
+  }
+  return f64(high) * scale;
+}
+
+fn st_number(s: str) -> f64 {
+  if len(s) == 0 { return 0.0; }
+  if len(s) > 2 && s[0] == 48 {
+    let prefix: i64 = es_fold(i64(s[1]));
+    if prefix == 120 { return st_radix(s,16); }
+    if prefix == 111 { return st_radix(s,8); }
+    if prefix == 98 { return st_radix(s,2); }
+  }
+  let Some(n) = str_parse_f64(s) else { return 0.0 / 0.0; };
+  // Rust also accepts case-insensitive inf. JS only accepts Infinity or overflow.
+  let first: i64 = if s[0] == 43 || s[0] == 45 { 1 } else { 0 };
+  if f64_is_infinite(n) && es_fold(es_octet(s,first)) == 105 && es_span(s,first,len(s)) != "Infinity" {
+    return 0.0 / 0.0;
+  }
+  return n;
+}
+
+fn st_cpu(s: str) -> f64 {
+  let dash: i64 = so_find(s,0,"-",false);
+  let days: f64 = if dash < 0 { 0.0 } else { st_number(es_span(s,0,dash)) };
+  let start: i64 = if dash >= 0 && dash < len(s) { dash+1 } else { 0 };
+  let clock: ref str = so_before(es_span(s,start,len(s)),45);
+  let mut seconds: f64 = 0.0;
+  for part in clock.split(":") { seconds = seconds * 60.0 + st_number(part); }
+  let total: f64 = days * 86400.0 + seconds;
+  return if f64_is_finite(total) { total } else { 0.0 };
+}
+
+fn st_end(s: str, start: i64, win: bool) -> i64 {
+  if start < 0 || start >= len(s) { return len(s); }
+  for i in start..len(s) {
+    if (win && s[i] == 9) || (!win && es_space(s,i) != 0) { return i; }
+  }
+  return len(s);
+}
+
+fn st_after(s: str, at: i64, win: bool) -> i64 {
+  if at < 0 || at >= len(s) { return len(s); }
+  if !win { return so_skip_spaces(s,at); }
+  return if s[at] == 9 { at+1 } else { at };
+}
+
+fn st_line(s: str, offset: i64, win: bool) -> Option<StRow> {
+  let a: i64 = if win { 0 } else { so_skip_spaces(s,0) };
+  let b: i64 = so_digits_end(s,a);
+  let c: i64 = st_after(s,b,win);
+  if a >= b || b >= c { return None; }
+  let d: i64 = so_digits_end(s,c);
+  let e: i64 = st_after(s,d,win);
+  if c >= d || (d >= e && (!win || d != len(s))) { return None; }
+  let f: i64 = st_end(s,e,win);
+  if !win && e >= f { return None; }
+  let start: i64 = st_after(s,f,win);
+  if start < 0 || start > len(s) || offset < 0 || offset > ES_MAX-len(s) { return None; }
+  let cmd: ref str = es_span(s,start,len(s));
+  if !win && (cmd.contains("\r") || cmd.contains(" ") || cmd.contains(" ")) { return None; }
+  let time: ref str = es_span(s,e,f);
+  let cpu: f64 = if win { st_number(so_trimmed(time)) } else { st_cpu(time) };
+  return Some(StRow { pid: st_id(st_number(es_span(s,a,b))), parent: st_id(st_number(es_span(s,c,d))),
+    cpu: if f64_is_nan(cpu) || cpu == 0.0 { 0.0 } else { cpu }, lo: offset+start, hi: offset+len(s) });
+}
+
+fn st_rows(text: str, win: bool) -> Vec<StRow> ! alloc {
+  let mut rows: Vec<StRow> = vec_new::<StRow>();
+  let mut start: i64 = 0;
+  for line in text.split("\n") {
+    if start < 0 || start > ES_MAX-len(line) || len(rows) >= ES_MAX { break; }
+    let cr: bool = win && start+len(line) < len(text) && es_octet(line,len(line)-1) == 13;
+    let end: i64 = if cr { len(line)-1 } else { len(line) };
+    if let Some(row) = st_line(es_span(line,0,end),start,win) {
+      rows = vec_push::<StRow>(move rows,StRow { pid: row.pid, parent: row.parent, cpu: row.cpu, lo: row.lo, hi: row.hi });
+    }
+    start = start+len(line)+1;
+  }
+  return move rows;
+}
+
+pub fn group_member(bytes: [u8], group: f64) -> f64 ! alloc {
+  let text: str = string_into_str(es_text(bytes));
+  let mut smallest: f64 = 0.0;
+  for line in text.split("\n") {
+    let a: i64 = so_skip_spaces(line,0);
+    let b: i64 = st_end(line,a,false);
+    let c: i64 = so_skip_spaces(line,b);
+    if c >= len(line) || st_number(es_span(line,c,st_end(line,c,false))) != group { continue; }
+    let pid: f64 = st_number(es_span(line,a,b));
+    if pid > 0.0 && (smallest == 0.0 || pid < smallest) { smallest = pid; }
+  }
+  return smallest;
+}
+
+struct StWord { text: String, units: i64 }
+
+fn st_quote(c: i64) -> bool { return c == 39 || c == 34 || c == 96; }
+
+fn st_keep(inout words: Vec<StWord>, word: str) -> () ! alloc {
+  let units: i64 = i64(word.encode_utf16().count());
+  if units < 3 || len(words) > 5 { return; }
+  let mut pos: i64 = len(words);
+  for i in 0..len(words) {
+    let prev: ref StWord = vec_get::<StWord>(words,i);
+    if string_eq(prev.text,word) { return; }
+    if prev.units < units { pos = i; break; }
+  }
+  if pos < 0 || pos > len(words) || pos >= 5 { return; }
+  vec_insert::<StWord>(inout words,pos,StWord { text: string_from(word), units: units });
+  if len(words) > 5 { let dropped: StWord = vec_remove::<StWord>(inout words,5); }
+}
+
+fn st_words(title: str) -> Vec<StWord> ! alloc {
+  let mut words: Vec<StWord> = vec_new::<StWord>();
+  let mut start: i64 = 0;
+  for k in 0..len(title) {
+    let a: i64 = so_skip_spaces(title,start);
+    if a < 0 || a >= len(title) { break; }
+    let b: i64 = st_end(title,a,false);
+    if b <= a || b > len(title) || (b == len(title) && es_matches(title,b-3,"…",false)) { break; }
+    start = b;
+    let mut lo: i64 = a;
+    let mut hi: i64 = b;
+    while lo < b && st_quote(es_octet(title,lo))
+      invariant 0 <= lo && lo <= b
+      decreases b-lo
+    { lo = lo+1; }
+    while hi > lo && st_quote(es_octet(title,hi-1))
+      invariant lo <= hi && hi <= b
+      decreases hi-lo
+    { hi = hi-1; }
+    st_keep(inout words,es_span(title,lo,hi));
+  }
+  return move words;
+}
+
+fn st_contains(cmd: str, word: str) -> bool { return cmd.contains(word); }
+
+fn st_matches(cmd: str, words: Vec<StWord>) -> bool {
+  for i in 0..len(words) {
+    let word: ref StWord = vec_get::<StWord>(words,i);
+    if !st_contains(cmd,word.text) { return false; }
+  }
+  return len(words) > 0;
+}
+
+fn st_table(text: str, win: bool) -> StTable ! alloc {
+  let rows: Vec<StRow> = st_rows(text,win);
+  let mut heads: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut next: [i64] = alloc(len(rows),-1);
+  // Insert backwards to retain sibling order in the breadth-first walk.
+  for k in 0..len(rows) {
+    let i: i64 = len(rows)-1-k;
+    let row: ref StRow = vec_get::<StRow>(rows,i);
+    if let Some(head) = map_get::<i64,i64>(heads,row.parent) {
+      if i >= 0 && i < len(next) { next[i] = head; }
+    }
+    if len(heads) >= ES_MAX { break; }
+    heads = map_insert::<i64,i64>(move heads,row.parent,i);
+  }
+  return StTable { rows: move rows, heads: move heads, next: move next };
+}
+
+// Queue and result share row indices. Mark the engine itself before visiting children.
+fn st_desc(table: StTable, root: i64) -> Vec<i64> ! alloc {
+  let mut queue: Vec<i64> = vec_new::<i64>();
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  seen = map_insert::<i64,i64>(move seen,root,1);
+  for k in 0..(len(table.rows)+1) {
+    let mut pid: i64 = root;
+    if k > 0 {
+      if k-1 >= len(queue) { break; }
+      let at: i64 = vec_get::<i64>(queue,k-1);
+      if at < 0 || at >= len(table.rows) { break; }
+      pid = vec_get::<StRow>(table.rows,at).pid;
+    }
+    let Some(head) = map_get::<i64,i64>(table.heads,pid) else { continue; };
+    let mut i: i64 = head;
+    let size: i64 = len(table.rows);
+    while i >= 0 && i < size
+      decreases size-i
+    {
+      let child: i64 = vec_get::<StRow>(table.rows,i).pid;
+      if !map_contains::<i64,i64>(seen,child) {
+        if len(seen) >= ES_MAX || len(queue) >= ES_MAX { break; }
+        seen = map_insert::<i64,i64>(move seen,child,1);
+        queue = vec_push::<i64>(move queue,i);
+      }
+      if i >= len(table.next) || table.next[i] <= i || table.next[i] >= size { break; }
+      i = table.next[i];
+    }
+  }
+  return move queue;
+}
+
+fn st_candidates(table: StTable, roots: Vec<StRoot>, session: str) -> Vec<i64> ! alloc {
+  let mut list: Vec<i64> = vec_new::<i64>();
+  let mut seen: HashMap<i64,i64> = map_new::<i64,i64>();
+  for r in 0..len(roots) {
+    let root: ref StRoot = vec_get::<StRoot>(roots,r);
+    if !string_eq(root.owner,session) { continue; }
+    let branch: Vec<i64> = st_desc(table,st_id(root.pid));
+    for j in 0..len(branch) {
+      let i: i64 = vec_get::<i64>(branch,j);
+      if i < 0 || i >= len(table.rows) { continue; }
+      let pid: i64 = vec_get::<StRow>(table.rows,i).pid;
+      if map_contains::<i64,i64>(seen,pid) { continue; }
+      if len(list) >= ES_MAX || len(seen) >= ES_MAX { break; }
+      seen = map_insert::<i64,i64>(move seen,pid,1);
+      list = vec_push::<i64>(move list,i);
+    }
+  }
+  return move list;
+}
+
+fn st_top(text: str, table: StTable, list: Vec<i64>, title: str) -> i64 ! alloc {
+  let words: Vec<StWord> = st_words(title);
+  if len(words) == 0 { return -1; }
+  let mut ids: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut matched: Vec<i64> = vec_new::<i64>();
+  for j in 0..len(list) {
+    let i: i64 = vec_get::<i64>(list,j);
+    if i < 0 || i >= len(table.rows) { continue; }
+    let row: ref StRow = vec_get::<StRow>(table.rows,i);
+    if !st_matches(es_span(text,row.lo,row.hi),words) { continue; }
+    if len(ids) >= ES_MAX || len(matched) >= ES_MAX { return -1; }
+    ids = map_insert::<i64,i64>(move ids,row.pid,1);
+    matched = vec_push::<i64>(move matched,i);
+  }
+  let mut top: i64 = -1;
+  for j in 0..len(matched) {
+    let i: i64 = vec_get::<i64>(matched,j);
+    if i < 0 || i >= len(table.rows) { continue; }
+    let row: ref StRow = vec_get::<StRow>(table.rows,i);
+    if map_contains::<i64,i64>(ids,row.parent) { continue; }
+    if top >= 0 { return -1; }
+    top = i;
+  }
+  return top;
+}
+
+fn st_group(text: str, table: StTable, index: i64, at: i64, pid: i64) -> StGroup ! alloc {
+  let branch: Vec<i64> = st_desc(table,pid);
+  let mut pids: Vec<f64> = vec_new::<f64>();
+  let mut commands: Vec<String> = vec_new::<String>();
+  let mut cpu: f64 = 0.0;
+  for j in 0..(len(branch)+1) {
+    let mut i: i64 = at;
+    if j > 0 && j-1 < len(branch) { i = vec_get::<i64>(branch,j-1); }
+    if i < 0 || i >= len(table.rows) || len(pids) >= ES_MAX { break; }
+    let row: ref StRow = vec_get::<StRow>(table.rows,i);
+    if row.pid < 0 { break; }
+    cpu = cpu + row.cpu;
+    pids = vec_push::<f64>(move pids,f64_from_bits(u64(row.pid)));
+    so_add(inout commands,es_span(text,row.lo,row.hi));
+  }
+  return StGroup { index: index, cpu: cpu, pids: move pids, commands: move commands };
+}
+
+fn st_scan(text: str, win: bool, roots: Vec<StRoot>, due: Vec<StDue>) -> Vec<StGroup> ! alloc {
+  let table: StTable = st_table(text,win);
+  let mut found: [i64] = alloc(len(due),-2);
+  let mut claims: HashMap<i64,i64> = map_new::<i64,i64>();
+  for k in 0..len(due) {
+    if k >= len(found) || found[k] != -2 { continue; }
+    let first: ref StDue = vec_get::<StDue>(due,k);
+    let list: Vec<i64> = st_candidates(table,roots,first.session);
+    for j in k..len(due) {
+      if j < 0 || j >= len(due) || j >= len(found) { continue; }
+      let item: ref StDue = vec_get::<StDue>(due,j);
+      if !string_eq(first.session,item.session) { continue; }
+      let i: i64 = st_top(text,table,list,item.title);
+      found[j] = i;
+      if i < 0 || i >= len(table.rows) { continue; }
+      let pid: i64 = vec_get::<StRow>(table.rows,i).pid;
+      let unique: i64 = if map_contains::<i64,i64>(claims,pid) { -1 } else { j };
+      if len(claims) >= ES_MAX { return vec_new::<StGroup>(); }
+      claims = map_insert::<i64,i64>(move claims,pid,unique);
+    }
+  }
+  let mut out: Vec<StGroup> = vec_new::<StGroup>();
+  for j in 0..len(found) {
+    let i: i64 = found[j];
+    if i < 0 || i >= len(table.rows) { continue; }
+    let pid: i64 = vec_get::<StRow>(table.rows,i).pid;
+    let Some(owner) = map_get::<i64,i64>(claims,pid) else { continue; };
+    if owner == j && len(out) < ES_MAX {
+      out = vec_push::<StGroup>(move out,st_group(text,table,j,i,pid));
+    }
+  }
+  return move out;
+}
+
+pub fn stalled_groups(bytes: [u8], win: bool, roots: Vec<StRoot>, due: Vec<StDue>) -> Vec<StGroup> ! alloc {
+  if let Some(text) = str_from_utf8_view(bytes) { return st_scan(text,win,roots,due); }
+  let decoded: String = es_text(bytes);
+  return st_scan(decoded,win,roots,due);
+}
+
+// Preserve last-row-wins behavior on a PID repeated in the second snapshot.
+pub fn stalled_survivors(bytes: [u8], pids: [f64], commands: Vec<String>) -> [u8] ! alloc {
+  let text: str = string_into_str(es_text(bytes));
+  let rows: Vec<StRow> = st_rows(text,false);
+  let mut current: HashMap<i64,i64> = map_new::<i64,i64>();
+  let mut same: [u8] = alloc(len(pids),0);
+  for i in 0..len(rows) {
+    let row: ref StRow = vec_get::<StRow>(rows,i);
+    if len(current) >= ES_MAX { return move same; }
+    current = map_insert::<i64,i64>(move current,row.pid,i);
+  }
+  for k in 0..len(pids) {
+    let Some(i) = map_get::<i64,i64>(current,st_id(pids[k])) else { continue; };
+    if k >= len(commands) || k >= len(same) || i < 0 || i >= len(rows) { continue; }
+    let row: ref StRow = vec_get::<StRow>(rows,i);
+    if string_eq(vec_get::<String>(commands,k),es_span(text,row.lo,row.hi)) { same[k] = 1; }
+  }
+  return move same;
+}

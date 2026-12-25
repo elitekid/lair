@@ -1,0 +1,101 @@
+// JS formats times in the cache key. NaN indicates a missing timestamp.
+pub struct SbFacts {
+  bwrap: String, restricted: bool, binary_time: f64, bwrap_time: f64, policy_time: f64, profile: bool
+}
+
+fn sb_stat(path: str) -> Option<Info> ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else { return None; };
+  if info.kind != 3 { return Some(info); }
+  let target: String = realpath(path,inout err);
+  if err != 0 { return None; }
+  return lstat(target,inout err);
+}
+
+fn sb_time(path: str) -> f64 ! fs, alloc {
+  if len(path) > 0 {
+    match sb_stat(path) {
+      Some(info) => { return info.mtime_ms; }
+      None => {}
+    }
+  }
+  return 0.0 / 0.0;
+}
+
+fn sb_first(search: str) -> String ! fs, alloc {
+  for folder in search.split(":") {
+    if len(folder) == 0 { continue; }
+    let candidate: String = join(false,folder,"bwrap");
+    let mut err: i64 = 0;
+    if !lo_file(candidate) { continue; }
+    if !lo_access(candidate,1,inout err) { continue; }
+    let resolved: String = realpath(candidate,inout err);
+    if err == 0 { return move resolved; }
+  }
+  return string_new();
+}
+
+// Only a decimal prefix equal to one enables the restriction.
+fn sb_one(s: str) -> bool {
+  let start: i64 = if es_octet(s,0) == 43 { 1 } else { 0 };
+  if start >= len(s) { return false; }
+  for i in start..len(s) {
+    if s[i] != 48 { return s[i] == 49 && !es_digit(es_octet(s,i+1)); }
+  }
+  return false;
+}
+
+fn sb_exists(path: str) -> bool ! fs {
+  let mut err: i64 = 0;
+  return lo_access(path,0,inout err);
+}
+
+pub fn sandbox_facts(binary: str, search: str, restriction: str, policy: str, profile: str) -> SbFacts ! fs, alloc {
+  let bwrap: String = sb_first(search);
+  let mut err: i64 = 0;
+  let raw: [u8] = lo_bytes(restriction,inout err);
+  let text: String = es_text(raw);
+  let restricted: bool = err == 0 && sb_one(so_trimmed(text));
+  let binary_time: f64 = sb_time(binary);
+  let bwrap_time: f64 = sb_time(bwrap);
+  return SbFacts { bwrap: move bwrap, restricted: restricted, binary_time: binary_time,
+    bwrap_time: bwrap_time, policy_time: sb_time(policy), profile: sb_exists(profile) };
+}
+
+fn sb_policy(path: str, target: str) -> i64 ! fs, alloc {
+  let Some(info) = sb_stat(path) else { return -1; };
+  if info.kind != 1 { return 0; }
+  if info.size > 1048576 { return -1; }
+  let mut err: i64 = 0;
+  let bytes: [u8] = lo_bytes(path,inout err);
+  if err != 0 { return -1; }
+  let text: str = string_into_str(es_text(bytes));
+  return if text.contains(target) { 1 } else { 0 };
+}
+
+pub fn bwrap_policy_exists(policy: str, profile: str, target: str) -> String ! fs, alloc {
+  if sb_exists(profile) { return string_from("exists"); }
+  let mut err: i64 = 0;
+  let entries: Vec<Entry> = readdir(policy,inout err);
+  if err == 1 { return string_from("none"); }
+  if err != 0 { return string_from("unknown"); }
+  let mut count: i64 = 0;
+  for i in 0..len(entries) invariant 0 <= count && count <= 500 {
+    let kind: i64 = vec_get::<Entry>(entries,i).kind;
+    if kind == 1 || kind == 3 {
+      if count >= 500 { return string_from("unknown"); }
+      count = count + 1;
+    }
+  }
+  let mut unknown: bool = false;
+  for i in 0..len(entries) {
+    let kind: i64 = vec_get::<Entry>(entries,i).kind;
+    if kind != 1 && kind != 3 { continue; }
+    let entry: ref Entry = vec_get::<Entry>(entries,i);
+    let path: String = join(false,policy,entry.name);
+    let status: i64 = sb_policy(path,target);
+    if status == 1 { return string_from("exists"); }
+    if status < 0 { unknown = true; }
+  }
+  return if unknown { string_from("unknown") } else { string_from("none") };
+}
