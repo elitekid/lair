@@ -174,12 +174,12 @@ export function createCommonMemoryRequests(deps: CommonMemoryDeps) {
     }
     if (kind === 'read-revisions') {
       if (!Array.isArray(action.items) || action.items.length > 500) return fail('invalid', /* i18n-keep: Fallback for older clients without errorI18n */ '읽을 버전 목록을 확인해 줘.', wire('wireWork.memory.badItems'));
-      const items = [];
+      const asked: Array<{ id: string; rev: number }> = [];
       for (const item of action.items as Array<Record<string, unknown>>) {
         if (!item || !isId(item.id) || !isRev(item.rev)) return fail('invalid', /* i18n-keep: Fallback for older clients without errorI18n */ '읽을 버전 목록을 확인해 줘.', wire('wireWork.memory.badItems'));
-        const found = tables.revision(item.id, item.rev);
-        items.push(view.show(found) ?? { id: found.id, rev: found.rev, ...(found.latest ? { latest: found.latest } : {}) });
+        asked.push({ id: item.id, rev: item.rev });
       }
+      const items = tables.revisions(asked).map(found => view.show(found) ?? { id: found.id, rev: found.rev, ...(found.latest ? { latest: found.latest } : {}) });
       return { ok: true, kind: 'read-revisions', items };
     }
     if (kind === 'add') {

@@ -31,6 +31,8 @@ type MemoryRemove = { ok: true; removedId: string } | { ok: false; code: 'stale'
 type Delivery = Pick<CommonMemory, 'id' | 'rev' | 'scope' | 'text'> & { expiresAt: string | null };
 const live = (ms?: number) => ms === undefined ? undefined : new Date(ms).toISOString();
 
+type MemoryRevisionRow = { id: string; rev: number; scope?: CommonMemoryScope; sessionId?: string; text?: string; expiresAt?: string; engines?: EngineId[]; enabled?: false; title?: string; deleted?: true; latest?: true };
+
 export class CommonMemoryTables {
   // Read the default clock from SQLite after acquiring the write lock.
   constructor(private readonly db: SessionDb, private readonly now?: () => string) {}
@@ -95,8 +97,12 @@ export class CommonMemoryTables {
   logs(limit: number): CommonMemoryLogEntry[] {
     return autoCall(this.db, 'saLogs', { limit });
   }
-  revision(id: string, rev: number): { id: string; rev: number; scope?: CommonMemoryScope; sessionId?: string; text?: string; expiresAt?: string; engines?: EngineId[]; enabled?: false; title?: string; deleted?: true; latest?: true } {
+  revision(id: string, rev: number): MemoryRevisionRow {
     return autoCall(this.db, 'saRevision', { id, rev });
+  }
+  /** revision for a whole list in one query, in the order asked. */
+  revisions(items: ReadonlyArray<{ id: string; rev: number }>): MemoryRevisionRow[] {
+    return autoCall(this.db, 'saRevisions', { items: items.map(({ id, rev }) => ({ id, rev })) });
   }
   /** Save shared rules in one transaction. adopt also clears the rules an older version kept in settings. */
   saveRules(change: { at: string; remove: string[]; edits: Array<Omit<RuleRow, 'place' | 'at' | 'expiresAt'>>; adds: RuleRow[]; order: string[]; adopt?: true }): void {

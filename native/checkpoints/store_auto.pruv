@@ -1266,6 +1266,15 @@ pub fn sa_revision(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   return move out;
 }
 
+// sa_revision for a whole list, in the order asked.
+pub fn sa_revisions(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT json_group_array(json(item)) FROM (SELECT json_patch(json_object('id',(e.value->>'$.id'),'rev',(e.value->>'$.rev')),json_object('scope',l.scope,'sessionId',CASE WHEN l.scope='session' THEN nullif(l.session_id,'') END,'deleted',json(CASE WHEN l.text IS NULL THEN 'true' END),'text',l.text,'expiresAt',CASE WHEN l.text IS NOT NULL THEN nullif(l.expires_at,'') END,'engines',json(l.engines),'enabled',json(iif(l.enabled=0,'false',NULL)),'title',nullif(l.title,''),'latest',json(CASE WHEN l.text IS NOT NULL AND EXISTS(SELECT 1 FROM common_memories m WHERE m.id=(e.value->>'$.id') AND m.rev=(e.value->>'$.rev')) THEN 'true' END))) item FROM json_each(?1,'$.items') e LEFT JOIN common_memory_log l ON l.seq=(SELECT seq FROM common_memory_log WHERE memory_id=(e.value->>'$.id') AND rev=(e.value->>'$.rev') AND action<>'delete' ORDER BY seq DESC LIMIT 1) ORDER BY e.key)",args,1,false,true);
+  return move out;
+}
+
 pub fn sa_revision_text(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);
