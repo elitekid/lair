@@ -677,48 +677,47 @@ pub fn sa_remove_action(inout s: SessionDb, args: str) -> StoreResult ! fs, allo
   return sg_finish(db,move out,true);
 }
 
-fn sa_read_open(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",args,1,false,true);
-}
-
-fn sa_read_last(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1",args,1,false,true);
-}
-
 pub fn sa_last_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);
-  sa_read_last(db,inout out,args);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1",args,1,false,true);
   return move out;
 }
 
 pub fn sa_open_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);
-  sa_read_open(db,inout out,args);
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",args,1,false,true);
   return move out;
 }
 
-// Read the same event retry would select. Whitelist summary fields so new payload fields stay private.
-pub fn sa_task_state(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  sa_read_open(db,inout out,args);
-  if out.code == 0 && out.message == "null" { sa_read_last(db,inout out,args); }
-  if out.code != 0 { return move out; }
-  if out.message != "null" {
-    sg_step(db,inout out,"SELECT CASE WHEN ?1->>'detail' THEN ?2 ELSE json_remove(json_object('id',?2->>'id','at',?2->>'at','state',?2->>'state','attempts',?2->>'attempts','result',?2->>'result','nextAt',?2->>'nextAt','kind',?2->>'$.data.kind','rootId',?2->>'rootId','depth',?2->'depth','needs',?2->'needs'),iif(nullif(?2->>'result','') IS NULL,'$.result','$.none'),iif(nullif(?2->>'nextAt','') IS NULL,'$.nextAt','$.none'),iif(?2->>'data' IS NULL,'$.kind','$.none'),iif(nullif(?2->>'rootId','') IS NULL,'$.rootId','$.none'),iif(?2->'depth' IS NULL,'$.depth','$.none'),iif(json_array_length(?2,'$.needs')>0,'$.none','$.needs')) END",args,2,false,true);
-    if out.code != 0 { return move out; }
+// Read the same event retry would select. Cells: event JSON or "", calls used on the day, daily cap.
+// The summary names the fields it returns so new payload fields stay private.
+pub fn sa_task_state(inout s: SessionDb, task: str, day: str, detail: bool, default_max: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut open: str = "SELECT json_patch('{}',json_object('id',data->>'id','at',data->>'at','state',data->>'state','attempts',data->>'attempts','result',nullif(data->>'result',''),'nextAt',nullif(data->>'nextAt',''),'kind',data->>'$.data.kind','rootId',nullif(data->>'rootId',''),'depth',data->'depth','needs',iif(json_array_length(data,'$.needs')>0,data->'needs'))) FROM task_events WHERE schedule_id=?1 AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1";
+  let mut last: str = "SELECT json_patch('{}',json_object('id',data->>'id','at',data->>'at','state',data->>'state','attempts',data->>'attempts','result',nullif(data->>'result',''),'nextAt',nullif(data->>'nextAt',''),'kind',data->>'$.data.kind','rootId',nullif(data->>'rootId',''),'depth',data->'depth','needs',iif(json_array_length(data,'$.needs')>0,data->'needs'))) FROM task_events WHERE schedule_id=?1 ORDER BY rowid DESC LIMIT 1";
+  if detail {
+    open = "SELECT data FROM task_events WHERE schedule_id=?1 AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1";
+    last = "SELECT data FROM task_events WHERE schedule_id=?1 ORDER BY rowid DESC LIMIT 1";
   }
-  // Keep the raw detail out of the usage and settings queries.
-  let mut counts: StoreResult = st_status(0,0);
-  sg_step(db,inout counts,"SELECT CAST(coalesce((SELECT count FROM task_ai_calls WHERE schedule_id=(?1->>'scheduleId') AND day=(?1->>'day')),0) AS TEXT)",args,1,false,true);
-  sg_step(db,inout counts,"SELECT json_object('aiUsedToday',json(?2),'aiDailyMax',coalesce((SELECT data->>'aiDailyMax' FROM task_actions WHERE schedule_id=(?1->>'scheduleId')),?1->>'defaultMax'))",args,2,false,true);
-  if counts.code != 0 || out.message == "null" { return move counts; }
-  out.message = sa_with_limits(sn_add(string_from("{\"event\":"),out.message),counts.message);
-  return move out;
+  let mut event: Sl_Rows = sl_read(db,open,1,1,task,"",-1,0);
+  if event.code != 0 { return move event; }
+  if len(event.cells) == 0 {
+    event = sl_read(db,last,1,1,task,"",-1,0);
+    if event.code != 0 { return move event; }
+  }
+  let counts: Sl_Rows = sl_read(db,"SELECT CAST(coalesce((SELECT count FROM task_ai_calls WHERE schedule_id=?1 AND day=?2),0) AS TEXT),coalesce(CAST((SELECT data->>'aiDailyMax' FROM task_actions WHERE schedule_id=?1) AS TEXT),'')",2,2,task,day,-1,0);
+  if counts.code != 0 || len(counts.cells) != 2 { return move counts; }
+  let mut cells: Vec<String> = vec_new::<String>();
+  if len(event.cells) == 1 { cells = vec_push::<String>(move cells,string_from(vec_get::<String>(event.cells,0))); }
+  else { cells = vec_push::<String>(move cells,string_new()); }
+  cells = vec_push::<String>(move cells,string_from(vec_get::<String>(counts.cells,0)));
+  if len(vec_get::<String>(counts.cells,1)) > 0 { cells = vec_push::<String>(move cells,string_from(vec_get::<String>(counts.cells,1))); }
+  else { cells = vec_push::<String>(move cells,string_from(default_max)); }
+  return sa_result(move cells);
 }
 
 pub fn sa_insert_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
@@ -748,33 +747,53 @@ pub fn sa_update_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc
   return sa_update(db,args);
 }
 
+// The event written back for a claim that never finished or for a manual retry, with the fields its report needs.
+fn sa_pump_write(db: SqConn, sql: str, event: str, task: str, limits: str) -> Sl_Rows ! fs, alloc {
+  let changed: Sl_Rows = sl_read(db,sql,3,1,event,"",-1,0);
+  if changed.code != 0 || len(changed.cells) != 3 { return move changed; }
+  let mut write: String = sn_add(string_from("{\"event\":"),vec_get::<String>(changed.cells,0));
+  write = sa_field(move write,",\"scheduleId\":",task);
+  let args: String = sa_with_limits(move write,limits);
+  let saved: StoreResult = sa_update(db,args);
+  if saved.code != 0 { return sl_empty(move saved); }
+  return move changed;
+}
+
 // nextAt is written by Date.toISOString(). Compare integer milliseconds, including the fractional part.
 // A manual retry must persist even under a path lock. An interrupted claim never gains a closedAt here.
-pub fn sa_pump_head(inout s: SessionDb, args: str) -> Sl_Rows ! fs, alloc {
+pub fn sa_pump_head(inout s: SessionDb, task: str, now: str, manual: bool, blocked: bool, limits: str) -> Sl_Rows ! fs, alloc {
   let mut cells: Vec<String> = vec_new::<String>();
   let Some(db) = inout s.db else {
     let failure: StoreResult = st_failure(21);
     sa_report(inout cells,"error","",failure.message,failure.value);
     return sa_result(move cells);
   };
-  let head: Sl_Rows = sl_read(db,"WITH head AS MATERIALIZED (SELECT data,nullif(data->>'nextAt','') due FROM task_events WHERE schedule_id=(?1->>'scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1), plan AS MATERIALIZED (SELECT data,due,CASE WHEN data->>'claimed' THEN 'interrupted' WHEN data->>'state'='waiting' THEN 'waiting' WHEN (?1->>'manual') AND due IS NOT NULL THEN 'manual' WHEN unixepoch(due)*1000+CAST(substr(strftime('%f',due),4) AS INTEGER)>(?1->>'now') THEN 'later' WHEN ?1->>'blocked' THEN 'blocked' ELSE 'run' END action FROM head) SELECT action,CASE action WHEN 'interrupted' THEN json_set(json_remove(data,'$.nextAt','$.claimed'),'$.state','closed','$.note','interrupted') WHEN 'manual' THEN json_set(json_remove(data,'$.nextAt'),'$.cause','manual') WHEN 'waiting' THEN data->>'id' WHEN 'later' THEN due WHEN 'run' THEN data ELSE '' END,coalesce(data->>'cause','time'),data->>'at',iif(?1->>'blocked','1','0') FROM plan",5,1,args,"",-1,0);
+  let head: Sl_Rows = sl_read(db,"SELECT CASE WHEN data->>'claimed' THEN 'claimed' WHEN data->>'state'='waiting' THEN 'waiting' WHEN nullif(data->>'nextAt','') IS NULL THEN 'due' WHEN unixepoch(data->>'nextAt')*1000+CAST(substr(strftime('%f',data->>'nextAt'),4) AS INTEGER)>CAST(?2 AS INTEGER) THEN 'later' ELSE 'timed' END,coalesce(iif(data->>'state'='waiting',data->>'id',data->>'nextAt'),''),data FROM task_events WHERE schedule_id=?1 AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",3,2,task,now,-1,0);
   if head.code != 0 {
     sa_report(inout cells,"error","",head.message,head.value);
     return sa_result(move cells);
   }
-  if len(head.cells) != 5 { return sa_result(move cells); }
-  let action: String = string_from(vec_get::<String>(head.cells,0));
-  if action == "interrupted" || action == "manual" {
-    let event: String = string_from(vec_get::<String>(head.cells,1));
-    let write: String = sa_with_limits(sn_add(string_from("{\"event\":"),event),args);
-    let saved: StoreResult = sa_update(db,write);
-    if saved.code != 0 { return sl_empty(move saved); }
-    if action == "interrupted" {
-      sa_report(inout cells,"interrupted",vec_get::<String>(head.cells,2),vec_get::<String>(head.cells,3),0);
-    } else if string_eq(vec_get::<String>(head.cells,4),"1") {
-      sa_report(inout cells,"blocked","","",0);
-    } else { sa_report(inout cells,"run","",event,0); }
-  } else { sa_report(inout cells,action,"",vec_get::<String>(head.cells,1),0); }
+  if len(head.cells) != 3 { return sa_result(move cells); }
+  if string_eq(vec_get::<String>(head.cells,0),"claimed") {
+    let changed: Sl_Rows = sa_pump_write(db,"SELECT json_set(json_remove(?1,'$.nextAt','$.claimed'),'$.state','closed','$.note','interrupted'),coalesce(?1->>'cause','time'),coalesce(?1->>'at','')",vec_get::<String>(head.cells,2),task,limits);
+    if changed.code != 0 || len(changed.cells) != 3 { return move changed; }
+    sa_report(inout cells,"interrupted",vec_get::<String>(changed.cells,1),vec_get::<String>(changed.cells,2),0);
+    return sa_result(move cells);
+  }
+  if string_eq(vec_get::<String>(head.cells,0),"waiting") {
+    sa_report(inout cells,"waiting","",vec_get::<String>(head.cells,1),0);
+  } else if manual && !string_eq(vec_get::<String>(head.cells,0),"due") {
+    let changed: Sl_Rows = sa_pump_write(db,"SELECT json_set(json_remove(?1,'$.nextAt'),'$.cause','manual'),'',''",vec_get::<String>(head.cells,2),task,limits);
+    if changed.code != 0 || len(changed.cells) != 3 { return move changed; }
+    if blocked { sa_report(inout cells,"blocked","","",0); }
+    else { sa_report(inout cells,"run","",vec_get::<String>(changed.cells,0),0); }
+  } else if string_eq(vec_get::<String>(head.cells,0),"later") {
+    sa_report(inout cells,"later","",vec_get::<String>(head.cells,1),0);
+  } else if blocked {
+    sa_report(inout cells,"blocked","","",0);
+  } else {
+    sa_report(inout cells,"run","",vec_get::<String>(head.cells,2),0);
+  }
   return sa_result(move cells);
 }
 

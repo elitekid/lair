@@ -5,6 +5,7 @@ import type { ActionStore, BootReport } from './action-types';
 import { eventRetention } from '../store-automation';
 
 export function createActionStore(db: SessionDb): ActionStore {
+  const retention = JSON.stringify(eventRetention);
   return {
     settings(scheduleId) {
       return autoCall<ReturnType<ActionStore['settings']>>(db, 'saSettings', { scheduleId });
@@ -59,11 +60,12 @@ export function createActionStore(db: SessionDb): ActionStore {
       return autoCall<ReturnType<ActionStore['recoverJudge']>>(db, 'saRecoverJudge', { scheduleId, once });
     },
     taskState(scheduleId, day, detail) {
-      return autoCall(db, 'saTaskState', { scheduleId, day, detail, defaultMax: TASK_ACTION_DEFAULTS.aiDailyMax });
+      const [event, used, max] = actionCells(native => native.saTaskState(db, scheduleId, day, detail, String(TASK_ACTION_DEFAULTS.aiDailyMax)));
+      return { ...(event ? { event: JSON.parse(event) } : {}), aiUsedToday: Number(used), aiDailyMax: Number(max) };
     },
     actionBoot(tasks) {
       const input = tasks.flatMap(({ id, enabled, cached }) => [id, enabled ? '1' : '0', cached === undefined ? '' : cached ? 'on' : 'off']);
-      const cells = actionCells(native => native.saActionBoot(db, JSON.stringify(eventRetention), input));
+      const cells = actionCells(native => native.saActionBoot(db, retention, input));
       const reports: BootReport[] = [];
       for (let i = 0; i < cells.length; i += 4) {
         const [kind, id, text, code] = cells.slice(i, i + 4);
@@ -77,8 +79,7 @@ export function createActionStore(db: SessionDb): ActionStore {
       return reports;
     },
     pumpHead(scheduleId, manual, blocked, now) {
-      const args = JSON.stringify({ scheduleId, manual, blocked, now, ...eventRetention });
-      const [kind, cause, text, code] = actionCells(native => native.saPumpHead(db, args));
+      const [kind, cause, text, code] = actionCells(native => native.saPumpHead(db, scheduleId, String(now), manual, blocked, retention));
       if (!kind) return undefined;
       if (kind === 'error') return { kind, error: sqliteError({ value: Number(code), message: text }) };
       if (kind === 'interrupted') return { kind, cause: cause as NonNullable<TaskEvent['cause']>, at: text };

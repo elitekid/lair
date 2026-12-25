@@ -7,7 +7,8 @@ interface ActionRows { code: number; value: number; message: string; cells: stri
 interface ActionNative {
   saJudgeGate(db: SessionDb, task: string, mode: string, day: string, cap: string, events: string[]): ActionRows;
   saActionBoot(db: SessionDb, limits: string, tasks: string[]): ActionRows;
-  saPumpHead(db: SessionDb, args: string): ActionRows;
+  saPumpHead(db: SessionDb, task: string, now: string, manual: boolean, blocked: boolean, limits: string): ActionRows;
+  saTaskState(db: SessionDb, task: string, day: string, detail: boolean, defaultMax: string): ActionRows;
   saIngest(db: SessionDb, limits: string, now: string, since: string, key: string, data: string, request: string, cause: string[], tasks: string[]): ActionRows;
   saWebhook(db: SessionDb, limits: string, now: string, since: string, task: string, enabled: boolean, given: string, event: string, keyMax: number, contentType: string, body: string, bodyMax: number): ActionRows;
   saCatchUp(db: SessionDb, limits: string, now: string, since: string, watchers: string, sources: string): ActionRows;
@@ -46,7 +47,6 @@ interface Native {
   saVoidJudges(db: SessionDb, args: string): StoreResult;
   saAiAccept(db: SessionDb, args: string): StoreResult;
   saAiAccepted(db: SessionDb, args: string): StoreResult;
-  saTaskState(db: SessionDb, args: string): StoreResult;
   saRemoveActionSchedule(db: SessionDb, args: string): StoreResult;
   saClaim(db: SessionDb, args: string): StoreResult;
   saSettleClaim(db: SessionDb, args: string): StoreResult;
