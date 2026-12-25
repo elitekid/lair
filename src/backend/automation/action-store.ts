@@ -2,7 +2,7 @@ import { TASK_ACTION_DEFAULTS, type TaskEvent } from '../../shared/task-actions'
 import { sqliteError, type SessionDb } from '../store-native';
 import { actionCells, autoCall } from '../store-native-auto';
 import type { ActionStore, BootReport } from './action-types';
-import { eventRetention } from '../store-automation';
+import { effectLimits, eventRetention } from '../store-automation';
 
 export function createActionStore(db: SessionDb): ActionStore {
   const retention = JSON.stringify(eventRetention);
@@ -10,14 +10,29 @@ export function createActionStore(db: SessionDb): ActionStore {
     settings(scheduleId) {
       return autoCall<ReturnType<ActionStore['settings']>>(db, 'saSettings', { scheduleId });
     },
+    exportSettings(ids) {
+      const cells = actionCells(native => native.saExportSettings(db, JSON.stringify(ids)));
+      return ids.map((_, index) => ({
+        needsSession: cells[2 * index] === '1',
+        action: JSON.parse(cells[2 * index + 1]) ?? undefined,
+      }));
+    },
     setSettings(scheduleId, settings) {
       autoCall(db, 'saSetSettings', { scheduleId, settings });
     },
     removeAction(scheduleId) {
       autoCall(db, 'saRemoveAction', { scheduleId, ...eventRetention });
     },
-    lastEvent(scheduleId) {
-      return autoCall<ReturnType<ActionStore['lastEvent']>>(db, 'saLastEvent', { scheduleId });
+    retry(scheduleId, expected, waiting) {
+      const args = JSON.stringify({ scheduleId, ...eventRetention });
+      const [kind, id, text] = actionCells(native => native.saRetry(db, args, expected ?? '', waiting ?? ''));
+      if (kind === 'invalid') JSON.parse(text);
+      return { kind: kind as ReturnType<ActionStore['retry']>['kind'], id };
+    },
+    resume(scheduleId, waiting, person) {
+      const args = JSON.stringify({ scheduleId, waiting, person, ...eventRetention });
+      const [kind, , text, code] = actionCells(native => native.saResume(db, args));
+      return kind === 'error' ? sqliteError({ value: Number(code), message: text }) : undefined;
     },
     openEvent(scheduleId) {
       return autoCall<ReturnType<ActionStore['openEvent']>>(db, 'saOpenEvent', { scheduleId });
@@ -91,14 +106,25 @@ export function createActionStore(db: SessionDb): ActionStore {
     removeSchedule(scheduleId) {
       autoCall(db, 'saRemoveActionSchedule', { scheduleId });
     },
-    claim(key, scheduleId, action) {
-      return autoCall<ReturnType<ActionStore['claim']>>(db, 'saClaim', { key, scheduleId, action, at: new Date().toISOString() });
+    beginDelivery(scheduleId, sessionId, { id, key, rootId, depth }) {
+      const args = JSON.stringify({
+        scheduleId, sessionId, eventId: id, key, rootId, depth,
+        at: new Date().toISOString(),
+        ...effectLimits,
+      });
+      const [requestId, claimKey, text, code] = actionCells(native => native.saBeginDelivery(db, args));
+      if (!requestId) return undefined;
+      // The third cell is the effect id, or a diagnostic when the effect could not be written.
+      return code === '0' ? { requestId, claimKey, effectId: text } : { requestId, claimKey, effectId: '', effectFailed: true };
     },
-    settleClaim(key, state) {
-      autoCall(db, 'saSettleClaim', { key, state });
-    },
-    releaseClaim(key) {
-      autoCall(db, 'saReleaseClaim', { key });
+    finishDelivery(claimKey, effectId, sent) {
+      const cells = actionCells(native => native.saFinishDelivery(db, claimKey, effectId, sent));
+      const result: ReturnType<ActionStore['finishDelivery']> = {};
+      for (let i = 0; i < cells.length; i += 4) {
+        if (cells[i] === 'effect') result.effectFailed = true;
+        else result.claimError = sqliteError({ value: Number(cells[i + 3]), message: cells[i + 2] });
+      }
+      return result;
     },
     answer(scheduleId, eventId, values, resumed) {
       return autoCall<ReturnType<ActionStore['answer']>>(db, 'saAnswer', { scheduleId, eventId, values, resumed });

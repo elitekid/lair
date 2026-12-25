@@ -1,14 +1,19 @@
 import { storeNative, sqliteError, type SessionDb, type StoreResult } from './store-native';
 import { decode } from './store-native-settings-calls';
 
-/** Four strings per report (sa_report in store_auto.pruv). */
+/** Flat rows of strings. Entries using sa_report return four strings per report. */
 interface ActionRows { code: number; value: number; message: string; cells: string[] }
 
 interface ActionNative {
+  saBeginDelivery(db: SessionDb, args: string): ActionRows;
+  saFinishDelivery(db: SessionDb, key: string, effect: string, sent: boolean): ActionRows;
+  saExportSettings(db: SessionDb, ids: string): ActionRows;
   saJudgeGate(db: SessionDb, task: string, mode: string, day: string, cap: string, events: string[]): ActionRows;
   saActionBoot(db: SessionDb, limits: string, tasks: string[]): ActionRows;
   saPumpHead(db: SessionDb, task: string, now: string, manual: boolean, blocked: boolean, limits: string): ActionRows;
   saTaskState(db: SessionDb, task: string, day: string, detail: boolean, defaultMax: string): ActionRows;
+  saRetry(db: SessionDb, args: string, expected: string, waiting: string): ActionRows;
+  saResume(db: SessionDb, args: string): ActionRows;
   saIngest(db: SessionDb, limits: string, now: string, since: string, key: string, data: string, request: string, cause: string[], tasks: string[]): ActionRows;
   saWebhook(db: SessionDb, limits: string, now: string, since: string, task: string, enabled: boolean, given: string, event: string, keyMax: number, contentType: string, body: string, bodyMax: number): ActionRows;
   saCatchUp(db: SessionDb, limits: string, now: string, since: string, watchers: string, sources: string): ActionRows;
@@ -26,8 +31,6 @@ interface Native {
   saLastGap(db: SessionDb, args: string): StoreResult;
   saLocalLog(db: SessionDb, args: string): StoreResult;
   saRemoveSchedule(db: SessionDb, args: string): StoreResult;
-  saTaskEvent(db: SessionDb, args: string): StoreResult;
-  saSaveDelivery(db: SessionDb, args: string): StoreResult;
   saWebhookSecret(db: SessionDb, args: string): StoreResult;
   saSaveWebhookSecret(db: SessionDb, args: string): StoreResult;
   saRecoverJudge(db: SessionDb, args: string): StoreResult;
@@ -39,7 +42,6 @@ interface Native {
   saSettings(db: SessionDb, args: string): StoreResult;
   saSetSettings(db: SessionDb, args: string): StoreResult;
   saRemoveAction(db: SessionDb, args: string): StoreResult;
-  saLastEvent(db: SessionDb, args: string): StoreResult;
   saOpenEvent(db: SessionDb, args: string): StoreResult;
   saInsertEvent(db: SessionDb, args: string): StoreResult;
   saUpdateEvent(db: SessionDb, args: string): StoreResult;
@@ -48,9 +50,6 @@ interface Native {
   saAiAccept(db: SessionDb, args: string): StoreResult;
   saAiAccepted(db: SessionDb, args: string): StoreResult;
   saRemoveActionSchedule(db: SessionDb, args: string): StoreResult;
-  saClaim(db: SessionDb, args: string): StoreResult;
-  saSettleClaim(db: SessionDb, args: string): StoreResult;
-  saReleaseClaim(db: SessionDb, args: string): StoreResult;
   saAnswer(db: SessionDb, args: string): StoreResult;
   saList(db: SessionDb, args: string): StoreResult;
   saListSession(db: SessionDb, args: string): StoreResult;

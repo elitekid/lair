@@ -208,7 +208,7 @@ const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'atta
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
   'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
-  'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
+  'targetResultAbsolute', 'targetRoute', 'taskOutputClip', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
 export function checkpoints(): Native {
@@ -936,6 +936,11 @@ interface TextFindResult {
   output: number; bom: number; data: Uint16Array; values: Float64Array;
 }
 interface Native {
+  taskOutputClip(text: Uint16Array, end: Uint16Array, separate: boolean, limit: number, tail: number): {
+    head: number;
+    tail: number;
+    omitted: number;
+  };
   textDecode(flag: Stop, data: Buffer): Promise<TextFindResult>;
   textPattern(flag: Stop, query: Uint16Array, global: boolean, sensitive: boolean): Promise<number>;
   textFind(flag: Stop, ask: TextFindAsk, query: Uint16Array, replacement: Uint16Array, wanted: Uint16Array, picks: Float64Array): Promise<TextFindResult>;
@@ -945,6 +950,10 @@ interface Native {
 function utf16(text: string) {
   const bytes = Buffer.from(text, 'utf16le');
   return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2);
+}
+
+export function taskOutputClipNative(text: string, end: string | undefined, limit: number, tail: number) {
+  return checkpoints().taskOutputClip(utf16(text), utf16(end ?? ''), end !== undefined, limit, tail);
 }
 
 /** View UTF-16 data returned by Pruv as bytes without copying. */

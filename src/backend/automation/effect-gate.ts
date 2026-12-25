@@ -49,14 +49,14 @@ export function createEffectGate(appendEffect: (row: EffectRow) => boolean, now 
  * Record mutations with result 'unknown' before dispatch and update via the returned function.
  * Interrupted updates leave unknown. Log write or update failures once without propagating them.
  */
-export function createEffectIntent(appendEffect: (row: EffectRow) => boolean, updateResult: (id: string, result: EffectRow['result'], label?: string) => void, now = Date.now): EffectIntent {
+export function createEffectIntent(appendEffect: (row: EffectRow) => boolean, updateResult: (id: string, result: EffectRow['result'], label?: string) => void, now = Date.now): EffectIntent & { failed(): void } {
   let reported = false;
   const report = (): void => {
     if (reported) return;
     reported = true;
     try { logLine('backend', 'Failed to write the effect log.'); } catch { /* Isolate logging failures from callers. */ }
   };
-  return ({ args, ...effect }) => {
+  const intent: EffectIntent = ({ args, ...effect }) => {
     let id: string | undefined;
     try {
       const row = prepareEffect({ ...effect, result: 'unknown', args }, now());
@@ -72,4 +72,6 @@ export function createEffectIntent(appendEffect: (row: EffectRow) => boolean, up
       try { updateResult(id, result, label?.replace(/\s+/g, ' ').trim().slice(0, TASK_READ_LIMITS.label).replace(/[\uD800-\uDBFF]$/, '') || undefined); } catch { report(); }
     };
   };
+  // A write made outside this intent reports its failure through the same once-only log line.
+  return Object.assign(intent, { failed: report });
 }

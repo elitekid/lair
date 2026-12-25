@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { WireError, wire, wireKo } from '../../shared/i18n/wire';
 import { wireReason } from '../wire-reason';
+import type { ActionStore } from './action-types';
 import type { Schedule, ScheduleInput, ScheduleScript, ScriptTrigger } from '../../shared/schedules';
 import type { TaskActionSettings, TaskExportBundle, TaskExportItem, TaskImportResult, TaskNeed } from '../../shared/task-actions';
 
@@ -102,18 +103,10 @@ function definitionOf(item: Schedule): ScheduleInput {
   };
 }
 
-/** Clear the delivery conversation ID while preserving the prefix. */
-function portableAction(settings: TaskActionSettings, needs: Needs): NonNullable<TaskExportItem['action']> {
-  const { deliver, ...rest } = settings;
-  if (!deliver) return rest;
-  needs.add('deliver.sessionId');
-  return { ...rest, deliver: deliver.prefix !== undefined ? { prefix: deliver.prefix } : {} };
-}
-
 /** Accept only export readers. Missing and nonscript task IDs raise a lookup error. */
 export function exportTasks(ids: readonly string[], deps: {
   schedule(id: string): Schedule | undefined;
-  settings(id: string): TaskActionSettings | undefined;
+  exportSettings: ActionStore['exportSettings'];
 }): TaskExportBundle {
   const unique = [...new Set(ids)];
   const items = unique.map(id => {
@@ -122,11 +115,12 @@ export function exportTasks(ids: readonly string[], deps: {
     return item;
   });
   const inBundle = new Set(unique);
-  const tasks = items.map((item): TaskExportItem => {
+  const settings = deps.exportSettings(items.map(item => item.id));
+  const tasks = items.map((item, index): TaskExportItem => {
     const needs = new Needs();
     const definition = portableDefinition(definitionOf(item), id => (inBundle.has(id) ? id : undefined), needs);
-    const settings = deps.settings(item.id);
-    const action = settings ? portableAction(settings, needs) : undefined;
+    const { action, needsSession } = settings[index];
+    if (needsSession) needs.add('deliver.sessionId');
     return { ref: item.id, name: item.name, definition, ...(action ? { action } : {}), needs: needs.list() };
   });
   return { format: 'lair-task-export', version: 1, exportedAt: new Date().toISOString(), tasks };

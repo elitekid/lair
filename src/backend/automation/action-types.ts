@@ -1,6 +1,6 @@
 // Types shared by task script storage and execution.
 import type { TaskOp, TaskOpResult } from '../../shared/automation-ops';
-import type { DryRunState, TaskActionSettings, TaskEvent, TaskEventSummary, TaskProgress } from '../../shared/task-actions';
+import type { DryRunState, TaskActionSettings, TaskEvent, TaskEventSummary, TaskExportItem, TaskProgress } from '../../shared/task-actions';
 import type { EffectActor, EffectRow } from '../store-automation';
 
 export type BootReport =
@@ -20,11 +20,16 @@ export type PumpHead =
 /** Synchronous SQLite implementation in action-store.ts. */
 export interface ActionStore {
   settings(scheduleId: string): TaskActionSettings | undefined;
+  exportSettings(ids: readonly string[]): { action?: TaskExportItem['action']; needsSession: boolean }[];
   setSettings(scheduleId: string, settings: TaskActionSettings | null): void;
   /** Atomically delete action settings and close the task's unfinished events (waiting and pending). */
   removeAction(scheduleId: string): void;
-  /** Most recent event. */
-  lastEvent(scheduleId: string): TaskEvent | undefined;
+  retry(scheduleId: string, expected?: string, waiting?: string): {
+    kind: 'busy' | 'eventChanged' | 'noEvent' | 'waiting' | 'saved';
+    id: string;
+  };
+  /** Return a head read error for reporting. Write errors propagate. */
+  resume(scheduleId: string, waiting: string, person: boolean): Error | undefined;
   /** Oldest unfinished event (pending or waiting). */
   openEvent(scheduleId: string): TaskEvent | undefined;
   insertEvent(event: TaskEvent): boolean;
@@ -53,13 +58,17 @@ export interface ActionStore {
   pumpHead(scheduleId: string, manual: boolean, blocked: boolean, now: number): PumpHead | undefined;
   /** Delete the task. */
   removeSchedule(scheduleId: string): void;
-  /**
-   * Delivery idempotency key. First acquisition returns fresh true and state pending. Otherwise return existing state. Retain until task deletion.
-   */
-  claim(key: string, scheduleId: string, action: string): { fresh: boolean; state: 'pending' | 'done' | 'failed' | 'unknown' };
-  settleClaim(key: string, state: 'done' | 'failed' | 'unknown'): void;
-  /** Release an unsent key to retry with the same request ID. */
-  releaseClaim(key: string): void;
+  /** A finished duplicate returns undefined. Effect failures never invalidate a send. */
+  beginDelivery(scheduleId: string, sessionId: string, event: Pick<TaskEvent, 'id' | 'key' | 'rootId' | 'depth'>): {
+    requestId: string;
+    claimKey: string;
+    effectId: string;
+    effectFailed?: boolean;
+  } | undefined;
+  finishDelivery(claimKey: string, effectId: string, sent: boolean): {
+    effectFailed?: boolean;
+    claimError?: Error;
+  };
   /**
    * Atomically save human responses and reset the waiting event for a fresh run (pending, attempt 0).
    * Return the saved event or undefined without changes unless it belongs to this task and awaits input.

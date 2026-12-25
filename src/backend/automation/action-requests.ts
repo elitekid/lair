@@ -52,7 +52,7 @@ function mergeSettings(stored: TaskActionSettings | undefined, patch: TaskAction
 
 /** Expose only storage methods needed here, excluding task deletion, AI quota charges and AI acceptance records. */
 export type ActionRequestStore = Pick<ActionStore,
-  'settings' | 'setSettings' | 'removeAction' | 'taskState'>;
+  'settings' | 'exportSettings' | 'setSettings' | 'removeAction' | 'taskState'>;
 
 export function createActionRequests(deps: {
   store: ActionRequestStore; engine: ActionEngine; script(id: string): boolean; today(): string; changed(settingsOf?: string): void;
@@ -76,7 +76,7 @@ export function createActionRequests(deps: {
       const schedule = deps.schedule;
       if (!schedule) throw new WireError(wire('wireRecords.task.notReady'));
       for (const id of request.ids) if (!deps.script(id)) throw new WireError(wire('wireGithub.schedule.notFound'));
-      const bundle = exportTasks(request.ids, { schedule, settings: id => store.settings(id) });
+      const bundle = exportTasks(request.ids, { schedule, exportSettings: ids => store.exportSettings(ids) });
       for (const id of new Set(request.ids)) record(actor, 'task-export', id, { on: true });
       return bundle;
     }

@@ -2,22 +2,11 @@
 // Deduplicate via deliver:<task>:<event key or id> and a deterministic request ID. Backend send accepts matching IDs and text (judgeSendBeforeRun in run-record.ts).
 import type { RequestSource } from '../../shared/request-source';
 import { requestTitle } from '../request-source';
-import { createHash } from 'node:crypto';
 import type { TaskDeliver, TaskEvent } from '../../shared/task-actions';
-import type { AutoDeliveryRow } from '../store-automation';
-import type { ActionStore, EffectIntent } from './action-types';
+import type { ActionStore } from './action-types';
 
 /** Message limit below the 50,000-character send limit. */
 const DELIVER_TEXT_MAX = 40_000;
-
-/**
- * Use the first 32 SHA-256 characters of task ID plus event key. send requires a UUID-shaped ID (idSchema in inputs/common).
- * Group characters as 8-4-4-4-12 without an auto- prefix.
- */
-export function deliveryRequestId(scheduleId: string, eventKey: string): string {
-  const hex = createHash('sha256').update(scheduleId + eventKey).digest('hex').slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
 
 /** Build deterministic text for the receiving AI using only event data. Omit times and attempt counts so duplicate IDs match. */
 export function deliveryText(event: TaskEvent, prefix: string | undefined): string {
@@ -36,36 +25,30 @@ export function deliveryText(event: TaskEvent, prefix: string | undefined): stri
 }
 
 export interface DeliverDeps {
-  claims: Pick<ActionStore, 'claim' | 'settleClaim' | 'releaseClaim'>;
-  intent: EffectIntent;
+  actions: Pick<ActionStore, 'beginDelivery' | 'finishDelivery'>;
+  /** The delivery writes its own effect row. A failure there is logged, never thrown. */
+  effectFailed(): void;
   /** Local backend send accepts a previous submission with matching ID and text. */
   send(sessionId: string, requestId: string, text: string, source: RequestSource): Promise<void>;
-  saveDelivery(row: AutoDeliveryRow): void;
 }
 
 /** Return true for current or prior delivery or acceptance. Release failed keys to retry with the same ID. */
 export function createDeliver(deps: DeliverDeps) {
   return async (scheduleId: string, deliver: TaskDeliver, event: TaskEvent): Promise<boolean> => {
-    const eventKey = event.key ?? event.id;
-    const claimKey = `deliver:${scheduleId}:${eventKey}`;
-    const claimed = deps.claims.claim(claimKey, scheduleId, 'task-deliver');
-    // Skip done. Resend pending, unknown (interrupted delivery) and failed with the same ID for recipient deduplication.
-    if (!claimed.fresh && claimed.state === 'done') return true;
-    const requestId = deliveryRequestId(scheduleId, eventKey);
-    // Record lineage before sending so resulting delegations inherit it. Keep the first entry per ID.
-    deps.saveDelivery({ requestId, scheduleId, eventId: event.id, rootId: event.rootId ?? event.id, depth: event.depth ?? 0, sessionId: deliver.sessionId, at: new Date().toISOString() });
-    const settle = deps.intent({ actor: { kind: 'task', scheduleId, runId: event.id }, action: 'task-deliver', target: deliver.sessionId });
+    const delivery = deps.actions.beginDelivery(scheduleId, deliver.sessionId, event);
+    if (!delivery) return true;
+    const { requestId, claimKey, effectId } = delivery;
+    if (delivery.effectFailed) deps.effectFailed();
+    let sent = false;
     try {
       await deps.send(deliver.sessionId, requestId, deliveryText(event, deliver.prefix), {
         kind: 'schedule', id: scheduleId, title: requestTitle(event.note || deliver.prefix || ''),
       });
-    } catch {
-      settle('failed');
-      deps.claims.releaseClaim(claimKey);
-      return false;
-    }
-    settle('done');
-    deps.claims.settleClaim(claimKey, 'done');
-    return true;
+      sent = true;
+    } catch { /* Release the key so a retry can send the same request id. */ }
+    const result = deps.actions.finishDelivery(claimKey, effectId, sent);
+    if (result.effectFailed) deps.effectFailed();
+    if (result.claimError) throw result.claimError;
+    return sent;
   };
 }

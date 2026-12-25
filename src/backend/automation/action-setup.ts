@@ -44,7 +44,7 @@ function connectorSpec(item: Schedule | undefined): ConnectorSpec | undefined {
 }
 
 /** Event storage functions from store-automation. */
-type IngestTables = EventIngestDeps['tables'] & Pick<AutomationTables, 'taskEvent' | 'taskEvents' | 'saveDelivery'>;
+type IngestTables = EventIngestDeps['tables'] & Pick<AutomationTables, 'taskEvents'>;
 
 export function createTaskActions(deps: {
   actions: ActionStore;
@@ -89,7 +89,7 @@ export function createTaskActions(deps: {
     return { url: item.script.url, profile: item.script.profile, folder: item.projectPath };
   };
   const browser = createTaskBrowser({ target, held: id => held(id) });
-  const deliver = createDeliver({ claims: deps.actions, intent, send: deps.sendText, saveDelivery: row => deps.tables.saveDelivery(row) });
+  const deliver = createDeliver({ actions: deps.actions, send: deps.sendText, effectFailed: intent.failed });
   // Resolve both references lazily. Ingestion wakes the runner and the runner returns closed events to ingestion.
   let wake: (id: string) => void = () => undefined;
   const ingest = createEventIngest({
@@ -105,7 +105,6 @@ export function createTaskActions(deps: {
     ? { ...deps.tables.taskEvents(scheduleId, since, TASK_EVENT_LIMITS.eventsMax), bootAt: new Date(deps.bootAt).toISOString() } : undefined;
   const runner = createActionRunner({
     actions: deps.actions,
-    event: id => deps.tables.taskEvent(id),
     run: input => runScript({ browser, intent, directory: deps.directory, env: environment, taskEvents }, input),
     deliver: (id, settings, event) => deliver(id, settings, event),
     closed: event => ingest.actionClosed(event),

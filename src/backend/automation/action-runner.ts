@@ -44,8 +44,7 @@ function runTrace(outcome: ScriptOutcome, crashed = false): string | undefined {
 export interface ActionTask { id: string; name: string; url?: string; cwd: string; enabled: boolean }
 
 export interface ActionRunnerDeps {
-  actions: Pick<ActionStore, 'actionBoot' | 'pumpHead' | 'settings' | 'lastEvent' | 'openEvent' | 'updateEvent' | 'closeEvents' | 'answer'>;
-  event(eventId: string): TaskEvent | undefined;
+  actions: Pick<ActionStore, 'actionBoot' | 'pumpHead' | 'settings' | 'retry' | 'resume' | 'updateEvent' | 'closeEvents' | 'answer'>;
   run(input: ScriptInput): Promise<ScriptOutcome>;
   /** Optional delivery sends one message per event to the target conversation. Return true if sent or already accepted. */
   deliver?(id: string, deliver: TaskDeliver, event: TaskEvent): Promise<boolean>;
@@ -354,23 +353,14 @@ export function createActionRunner(deps: ActionRunnerDeps) {
     if (slot) closeUnsaved(id, slot, ['pending'], 'stopped');
   }
 
-  /** Save this event for a fresh run and check the queue. */
-  function rerun(id: string, event: TaskEvent): void {
-    const { nextAt: _n, claimed: _c, judgeVoid: _v, ...rest } = event;
-    deps.actions.updateEvent({ ...rest, state: 'pending', attempts: 0, cause: 'manual' });
-    pump(id);
-  }
-
   /** Resume or retry after human input. Clear in-memory waits first to prevent tab closure from triggering another run. */
-  function comeBack(id: string, slot: Slot, actor: EffectActor): void {
-    const waitingId = slot.waiting;
+  function comeBack(id: string, slot: Slot, waitingId: string, actor: EffectActor): void {
     slot.waiting = undefined;
     deps.returnTab(id);
     guard(() => deps.record({ actor, action: 'task-resume', target: id, result: 'done' }));
-    let head: TaskEvent | undefined;
-    try { head = deps.actions.openEvent(id); } catch (error) { deps.reportError(error); }
-    if (head && head.id === waitingId) rerun(id, { ...head, ...(actor.kind === 'person' ? { resumed: { by: 'person' as const, at: new Date().toISOString() } } : {}) });
-    else pump(id);
+    const error = deps.actions.resume(id, waitingId, actor.kind === 'person');
+    if (error) deps.reportError(error);
+    pump(id);
     deps.releaseIdle(id);
     changed();
   }
@@ -450,22 +440,19 @@ export function createActionRunner(deps: ActionRunnerDeps) {
       if (!settingsOf(id)) throw new WireError(wire('wireWork.taskRun.noAction'));
       const slot = slotOf(id);
       if (slot.running || slot.unsaved) throw new WireError(wire('wireWork.taskRun.busy'));
-      const head = deps.actions.openEvent(id);
-      const current = head ?? deps.actions.lastEvent(id);
-      if (expected && head && head.id !== expected) throw new WireError(wire('wireWork.taskRun.busy'));
-      const target = expected && expected !== current?.id ? deps.event(expected) : current;
-      if (expected && (target?.scheduleId !== id || (slot.waiting && slot.waiting !== expected))) throw new WireError(wire('wireWork.taskRun.eventChanged'));
-      const targetId = slot.waiting ?? target?.id;
-      if (!targetId) throw new WireError(wire('wireWork.taskRun.noEvent'));
-      if (slot.waiting) comeBack(id, slot, actor);
-      else rerun(id, target!);
+      const { kind, id: targetId } = deps.actions.retry(id, expected, slot.waiting);
+      if (kind === 'busy') throw new WireError(wire('wireWork.taskRun.busy'));
+      if (kind === 'eventChanged') throw new WireError(wire('wireWork.taskRun.eventChanged'));
+      if (kind === 'noEvent') throw new WireError(wire('wireWork.taskRun.noEvent'));
+      if (kind === 'waiting') comeBack(id, slot, targetId, actor);
+      else pump(id);
       return targetId;
     },
     /** End the human wait and restart the same event. */
     resume(id: string, actor: EffectActor): void {
       const slot = slots.get(id);
       if (!slot?.waiting) return;
-      comeBack(id, slot, actor);
+      comeBack(id, slot, slot.waiting, actor);
     },
     /** Show the waiting task's existing tab without changing its lease. */
     async show(id: string, actor: EffectActor): Promise<void> {

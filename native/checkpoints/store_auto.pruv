@@ -516,22 +516,6 @@ pub fn sa_catch_up(inout s: SessionDb, limits: str, now: str, since: str, watche
   return sa_result(move cells);
 }
 
-pub fn sa_task_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT data FROM task_events WHERE id=(?1->>'$.id')",args,1,false,true);
-  return move out;
-}
-
-pub fn sa_save_delivery(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"INSERT INTO auto_deliveries(request_id,schedule_id,event_id,root_id,depth,session_id,at) VALUES((?1->>'$.requestId'),(?1->>'$.scheduleId'),(?1->>'$.eventId'),(?1->>'$.rootId'),(?1->>'$.depth'),(?1->>'$.sessionId'),(?1->>'$.at')) ON CONFLICT(request_id) DO NOTHING",args,1,false,false);
-  return move out;
-}
-
 pub fn sa_webhook_secret(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);
@@ -615,8 +599,7 @@ pub fn sa_trim_connector_down(inout s: SessionDb, args: str) -> StoreResult ! fs
   return move out;
 }
 
-pub fn sa_append_effect(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
+fn sa_append(db: SqConn, args: str) -> StoreResult ! fs, alloc {
   let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   if err != 0 { return st_db_failure(db,err); }
   let mut out: StoreResult = st_status(0,0);
@@ -625,12 +608,21 @@ pub fn sa_append_effect(inout s: SessionDb, args: str) -> StoreResult ! fs, allo
   return sg_finish(db,move out,true);
 }
 
-pub fn sa_update_effect_result(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+pub fn sa_append_effect(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
+  return sa_append(db,args);
+}
+
+fn sa_effect_result(db: SqConn, args: str) -> StoreResult ! fs, alloc {
   let mut out: StoreResult = st_status(0,0);
   out.message = string_from("null");
   sg_step(db,inout out,"UPDATE effects SET result=(?1->>'$.result'),detail=CASE WHEN (?1->>'$.label') IS NULL THEN detail ELSE json_set(iif(json_valid(detail),detail,'{}'),'$.label',(?1->>'$.label')) END WHERE id=(?1->>'$.id')",args,1,false,false);
   return move out;
+}
+
+pub fn sa_update_effect_result(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
+  let Some(db) = inout s.db else { return st_failure(21); };
+  return sa_effect_result(db,args);
 }
 
 pub fn sa_effects(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
@@ -647,6 +639,12 @@ pub fn sa_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   out.message = string_from("null");
   sg_step(db,inout out,"SELECT data FROM task_actions WHERE schedule_id=(?1->>'$.scheduleId')",args,1,false,true);
   return move out;
+}
+
+// Keep one position per requested id. Rebuild deliver at the end, retaining even an empty prefix.
+pub fn sa_export_settings(inout s: SessionDb, ids: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  return sl_read(db,"WITH items AS (SELECT j.key pos,a.data,CASE WHEN json_valid(a.data) THEN json_type(a.data,'$.deliver')='object' END needs FROM json_each(?1) j LEFT JOIN task_actions a ON a.schedule_id=j.value) SELECT iif(needs,'1','0'),CASE WHEN data IS NULL THEN 'null' WHEN NOT json_valid(data) THEN data WHEN needs THEN json_set(json_remove(data,'$.deliver'),'$.deliver',json(CASE WHEN json_type(data,'$.deliver.prefix') IS NULL THEN '{}' ELSE json_object('prefix',data->'$.deliver.prefix') END)) ELSE json_remove(data,'$.deliver') END FROM items ORDER BY pos",2,1,ids,"",-1,0);
 }
 
 pub fn sa_set_settings(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
@@ -677,19 +675,20 @@ pub fn sa_remove_action(inout s: SessionDb, args: str) -> StoreResult ! fs, allo
   return sg_finish(db,move out,true);
 }
 
-pub fn sa_last_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
+fn sa_read_open(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
+  out.message = string_from("null");
+  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",args,1,false,true);
+}
+
+fn sa_read_last(db: SqConn, inout out: StoreResult, args: str) -> () ! fs, alloc {
   out.message = string_from("null");
   sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') ORDER BY rowid DESC LIMIT 1",args,1,false,true);
-  return move out;
 }
 
 pub fn sa_open_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"SELECT data FROM task_events WHERE schedule_id=(?1->>'$.scheduleId') AND json_extract(data,'$.state') IN ('pending','waiting') ORDER BY rowid LIMIT 1",args,1,false,true);
+  sa_read_open(db,inout out,args);
   return move out;
 }
 
@@ -745,6 +744,93 @@ fn sa_update(db: SqConn, args: str) -> StoreResult ! fs, alloc {
 pub fn sa_update_event(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
   let Some(db) = inout s.db else { return st_failure(21); };
   return sa_update(db,args);
+}
+
+// Preserve closedAt, previous responses and any earlier human resume unless a person resumes again.
+fn sa_rerun(db: SqConn, args: str, data: str) -> StoreResult ! fs, alloc {
+  let mut out: StoreResult = st_status(0,0);
+  out.message = string_from(data);
+  sg_step(db,inout out,"SELECT json_set(json_remove(CASE WHEN ?1->>'person' THEN json_set(?2,'$.resumed',json_object('by','person','at',strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ELSE ?2 END,'$.nextAt','$.claimed','$.judgeVoid'),'$.state','pending','$.attempts',0,'$.cause','manual')",args,2,false,true);
+  if out.code != 0 { return move out; }
+  let write: String = sa_with_limits(sn_add(string_from("{\"event\":"),out.message),args);
+  return sa_update(db,write);
+}
+
+// Preserve JSON.parse errors from reading a malformed stored event.
+fn sa_retry_info(db: SqConn, args: str, data: str) -> Sl_Rows ! fs, alloc {
+  return sl_read(db,"SELECT CASE WHEN NOT json_valid(?2) THEN 'invalid' WHEN ?2->>'scheduleId'=?1->>'scheduleId' THEN 'own' ELSE 'foreign' END,CASE WHEN json_valid(?2) THEN coalesce(?2->>'id','') ELSE '' END",2,2,args,data,-1,0);
+}
+
+// A waiting retry only validates here. Returning the tab can change the queue before sa_resume reads it again.
+pub fn sa_retry(inout s: SessionDb, args: str, expected: str, waiting: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut cells: Vec<String> = vec_new::<String>();
+  let mut out: StoreResult = st_status(0,0);
+  sa_read_open(db,inout out,args);
+  if out.code != 0 { return sl_empty(move out); }
+  let head: bool = out.message != "null";
+  if !head { sa_read_last(db,inout out,args); }
+  if out.code != 0 { return sl_empty(move out); }
+  let mut info: Sl_Rows = sa_retry_info(db,args,out.message);
+  if info.code != 0 { return move info; }
+  if len(info.cells) != 2 || string_eq(vec_get::<String>(info.cells,0),"invalid") {
+    sa_report(inout cells,"invalid","",out.message,0);
+    return sa_result(move cells);
+  }
+  if len(expected) > 0 && !string_eq(vec_get::<String>(info.cells,1),expected) {
+    if head {
+      sa_report(inout cells,"busy","","",0);
+      return sa_result(move cells);
+    }
+    out.message = string_from("null");
+    sg_step(db,inout out,"SELECT data FROM task_events WHERE id=?1",expected,1,false,true);
+    if out.code != 0 { return sl_empty(move out); }
+    info = sa_retry_info(db,args,out.message);
+    if info.code != 0 { return move info; }
+  }
+  if len(info.cells) != 2 || string_eq(vec_get::<String>(info.cells,0),"invalid") {
+    sa_report(inout cells,"invalid","",out.message,0);
+    return sa_result(move cells);
+  }
+  if len(expected) > 0 && (string_eq(vec_get::<String>(info.cells,0),"foreign") || (len(waiting) > 0 && !string_eq(waiting,expected))) {
+    sa_report(inout cells,"eventChanged","","",0);
+    return sa_result(move cells);
+  }
+  if len(waiting) > 0 {
+    sa_report(inout cells,"waiting",waiting,"",0);
+    return sa_result(move cells);
+  }
+  let id: String = string_from(vec_get::<String>(info.cells,1));
+  if len(id) == 0 {
+    sa_report(inout cells,"noEvent","","",0);
+    return sa_result(move cells);
+  }
+  let saved: StoreResult = sa_rerun(db,args,out.message);
+  if saved.code != 0 { return sl_empty(move saved); }
+  sa_report(inout cells,"saved",id,"",0);
+  return sa_result(move cells);
+}
+
+// Resume reports a read failure and still pumps. A failed update must throw before the pump.
+pub fn sa_resume(inout s: SessionDb, args: str) -> Sl_Rows ! fs, alloc {
+  let mut cells: Vec<String> = vec_new::<String>();
+  let Some(db) = inout s.db else {
+    let failure: StoreResult = st_failure(21);
+    sa_report(inout cells,"error","",failure.message,failure.value);
+    return sa_result(move cells);
+  };
+  let mut out: StoreResult = st_status(0,0);
+  sa_read_open(db,inout out,args);
+  if out.code == 0 && out.message != "null" {
+    sg_step(db,inout out,"SELECT iif(?2->>'id'=?1->>'waiting',?2,'null')",args,2,false,true);
+  }
+  if out.code != 0 {
+    sa_report(inout cells,"error","",out.message,out.value);
+  } else if out.message != "null" {
+    let saved: StoreResult = sa_rerun(db,args,out.message);
+    if saved.code != 0 { return sl_empty(move saved); }
+  }
+  return sa_result(move cells);
 }
 
 // The event written back for a claim that never finished or for a manual retry, with the fields its report needs.
@@ -995,31 +1081,97 @@ pub fn sa_remove_action_schedule(inout s: SessionDb, args: str) -> StoreResult !
   return sg_finish(db,move out,true);
 }
 
-pub fn sa_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
+// Use the first 128 digest bits unchanged, including the UUID version and variant positions.
+fn sa_delivery_id(task: str, event_key: str) -> String ! alloc {
+  let mut h: Sl_Sha = sl_begin();
+  sb_feed(inout h,task);
+  sb_feed(inout h,event_key);
+  let digest: String = sb_hex(move h);
+  let mut id: String = sv_put_at(string_with_capacity(36),digest,0,8);
+  id = sv_put_at(sn_addc(move id,45),digest,8,12);
+  id = sv_put_at(sn_addc(move id,45),digest,12,16);
+  id = sv_put_at(sn_addc(move id,45),digest,16,20);
+  return sv_put_at(sn_addc(move id,45),digest,20,32);
+}
+
+fn sa_claim_delivery(db: SqConn, key: str, args: str) -> StoreResult ! fs, alloc {
   let err: i64 = sq_exec(db,"BEGIN IMMEDIATE");
   if err != 0 { return st_db_failure(db,err); }
   let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"INSERT INTO task_claims(key,schedule_id,action,state,at) VALUES((?1->>'$.key'),(?1->>'$.scheduleId'),(?1->>'$.action'),'pending',(?1->>'$.at')) ON CONFLICT(key) DO NOTHING",args,1,false,false);
-  sg_step(db,inout out,"SELECT json_object('fresh',json(iif(changes(),'true','false')),'state',iif(state IN ('done','failed','unknown'),state,'pending')) FROM task_claims WHERE key=(?1->>'$.key')",args,1,false,true);
+  out.message = string_from(key);
+  sg_step(db,inout out,"INSERT INTO task_claims(key,schedule_id,action,state,at) VALUES(?2,?1->>'scheduleId','task-deliver','pending',?1->>'at') ON CONFLICT(key) DO NOTHING",args,2,false,false);
+  sg_step(db,inout out,"SELECT iif(changes()=0 AND state='done','done','send') FROM task_claims WHERE key=?1",key,1,false,true);
   return sg_finish(db,move out,true);
 }
 
-pub fn sa_settle_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
-  let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"UPDATE task_claims SET state=(?1->>'$.state') WHERE key=(?1->>'$.key')",args,1,false,false);
-  return move out;
+// Use the ordinary effect transaction and retention rules. Only an inserted row gets a result update.
+fn sa_delivery_effect(db: SqConn, args: str, target: str) -> StoreResult ! fs, alloc {
+  let mut row: StoreResult = st_status(0,0);
+  sg_step(db,inout row,"SELECT lower(hex(randomblob(16)))","",0,false,true);
+  if row.code != 0 { return move row; }
+  let id: String = sa_uuid(row.message);
+  row.message = string_from(target);
+  sg_step(db,inout row,"SELECT json_object('at',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'actor',json_object('kind','task','scheduleId',?1->>'scheduleId','runId',?1->>'eventId'),'action','task-deliver','target',?2,'detail',json('{}'),'result','unknown')",args,2,false,true);
+  if row.code != 0 { return move row; }
+  let start: String = sa_field(string_new(),"{\"effects\":[{\"id\":",id);
+  let effect: String = sa_with_limits(move start,row.message);
+  let effects: String = sa_with_limits(sn_addc(move effect,93),args);
+  let saved: StoreResult = sa_append(db,effects);
+  if saved.code != 0 { return move saved; }
+  row.message = string_new();
+  if saved.message == "true" { row.message = string_from(id); }
+  return move row;
 }
 
-pub fn sa_release_claim(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {
-  let Some(db) = inout s.db else { return st_failure(21); };
+// Commit the claim before the lineage insert. A failed insert leaves a pending claim for a later attempt.
+pub fn sa_begin_delivery(inout s: SessionDb, args: str) -> Sl_Rows ! fs, alloc {
+  let Some(db) = inout s.db else { return sl_empty(st_failure(21)); };
+  let mut cells: Vec<String> = vec_new::<String>();
+  let parts: Sl_Rows = sl_read(db,"SELECT ?1->>'scheduleId',coalesce(?1->>'key',?1->>'eventId'),?1->>'sessionId'",3,1,args,"",-1,0);
+  if parts.code != 0 { return move parts; }
+  if len(parts.cells) != 3 { return sl_empty(st_failure(20)); }
+  let task: String = string_from(vec_get::<String>(parts.cells,0));
+  let event_key: String = string_from(vec_get::<String>(parts.cells,1));
+  let key: String = sn_add(sn_addc(sn_add(string_from("deliver:"),task),58),event_key);
+  let claimed: StoreResult = sa_claim_delivery(db,key,args);
+  if claimed.code != 0 { return sl_empty(move claimed); }
+  if claimed.message == "done" { return sa_result(move cells); }
+  let request: String = sa_delivery_id(task,event_key);
   let mut out: StoreResult = st_status(0,0);
-  out.message = string_from("null");
-  sg_step(db,inout out,"DELETE FROM task_claims WHERE key=(?1->>'$.key')",args,1,false,false);
-  return move out;
+  out.message = string_from(request);
+  sg_step(db,inout out,"INSERT INTO auto_deliveries(request_id,schedule_id,event_id,root_id,depth,session_id,at) VALUES(?2,?1->>'scheduleId',?1->>'eventId',coalesce(?1->>'rootId',?1->>'eventId'),coalesce(?1->>'depth',0),?1->>'sessionId',strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(request_id) DO NOTHING",args,2,false,false);
+  if out.code != 0 { return sl_empty(move out); }
+  let target: String = sw_clip(vec_get::<String>(parts.cells,2),160,false);
+  let effect: StoreResult = sa_delivery_effect(db,args,target);
+  // The third cell holds the effect id on success or the diagnostic on failure.
+  sa_report(inout cells,request,key,effect.message,effect.value);
+  return sa_result(move cells);
+}
+
+// Keep the effect outcome even if the subsequent settle or release fails.
+pub fn sa_finish_delivery(inout s: SessionDb, key: str, effect: str, sent: bool) -> Sl_Rows ! fs, alloc {
+  let mut cells: Vec<String> = vec_new::<String>();
+  let Some(db) = inout s.db else {
+    let failure: StoreResult = st_failure(21);
+    if len(effect) > 0 { sa_report(inout cells,"effect","",failure.message,failure.value); }
+    sa_report(inout cells,"error","",failure.message,failure.value);
+    return sa_result(move cells);
+  };
+  if len(effect) > 0 {
+    let mut args: String = sa_field(string_new(),"{\"id\":",effect);
+    if sent { args = sn_add(move args,",\"result\":\"done\"}"); }
+    else { args = sn_add(move args,",\"result\":\"failed\"}"); }
+    let update: StoreResult = sa_effect_result(db,args);
+    if update.code != 0 { sa_report(inout cells,"effect","",update.message,update.value); }
+  }
+  let mut out: StoreResult = st_status(0,0);
+  if sent {
+    sg_step(db,inout out,"UPDATE task_claims SET state='done' WHERE key=?1",key,1,false,false);
+  } else {
+    sg_step(db,inout out,"DELETE FROM task_claims WHERE key=?1",key,1,false,false);
+  }
+  if out.code != 0 { sa_report(inout cells,"error","",out.message,out.value); }
+  return sa_result(move cells);
 }
 
 pub fn sa_answer(inout s: SessionDb, args: str) -> StoreResult ! fs, alloc {

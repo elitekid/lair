@@ -24,7 +24,7 @@ const UNSENT_JUDGE_KEEP = 5;
 
 
 export const eventRetention = { keep: TASK_EVENT_KEEP, judgeKeep: UNSENT_JUDGE_KEEP };
-const effectLimits = { detailBytes: EFFECT_DETAIL_BYTES, effectLimit: EFFECT_LIMIT };
+export const effectLimits = { detailBytes: EFFECT_DETAIL_BYTES, effectLimit: EFFECT_LIMIT };
 /** Retention and default chain limits read by the event ingestion entries in store_auto.pruv. */
 const ingestLimits = JSON.stringify({ ...eventRetention, ...effectLimits, ...TASK_CHAIN_DEFAULTS });
 const HOUR_MS = 3600_000;
@@ -50,8 +50,6 @@ interface RunnerSummary {
   gapCount: number;
 }
 export interface EffectFilter { scheduleId?: string; actorKind?: EffectActor['kind']; action?: string; from?: string; to?: string }
-/** One delivered turn ID. Delegation completions produced by that run in the receiving session inherit lineage from this row. */
-export interface AutoDeliveryRow { requestId: string; scheduleId: string; eventId: string; rootId: string; depth: number; sessionId: string; at: string }
 
 /** One pushed event for every task in tasks. cause is the parent event, and requestId names the run that produced the payload. */
 export interface PushedEvent { tasks: string[]; key: string; data: TaskEventData; cause?: { id: string; rootId: string; depth: number }; requestId?: string }
@@ -101,12 +99,6 @@ export function createAutomationTables(db: SessionDb) {
     /** Store completions that watchers missed since they were saved. */
     catchUp(watchers: DelegationWatcher[], sources: TaskWatcher[]): IngestOutcome[] {
       return ingestCall(native => native.saCatchUp(db, ingestLimits, ...ingestTimes(), JSON.stringify(watchers), JSON.stringify(sources)));
-    },
-    taskEvent(id: string): TaskEvent | undefined {
-      return autoCall<TaskEvent | undefined>(db, 'saTaskEvent', { id });
-    },
-    saveDelivery(row: AutoDeliveryRow): void {
-      autoCall(db, 'saSaveDelivery', row);
     },
     webhookSecret(scheduleId: string): string | undefined {
       return autoCall<string | undefined>(db, 'saWebhookSecret', { scheduleId });

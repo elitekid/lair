@@ -8,7 +8,7 @@ import type { EngineId, EngineModel } from '../shared/contracts';
 import type { ScheduleStart } from '../shared/schedules';
 import type { StartChoice } from '../shared/start-choice';
 import { choiceAccount, refreshStoredPreferred, type StartAccountDeps } from './start-account';
-import { checkpoints } from './checkpoint-native';
+import { checkpoints, taskOutputClipNative } from './checkpoint-native';
 import { appendRemedies, scheduledTargetLimit, scheduleStartReason } from './schedule-credit-stop';
 import { t as workText } from '../shared/i18n/work-panels';
 import { ENGINE_IDS, type Schedule, type ScheduleDoneReason, type ScheduleEventInfo, type ScheduleInput, type SchedulePrecheck, type ScheduleRepeat, type ScheduleRun, type ScheduleSkipReason, type ScheduleStop, type Session } from '../shared/contracts';
@@ -625,19 +625,15 @@ export function clippedTaskOutput(text: string, tail = 0, language?: Instruction
   // Append separately collected tails even if redaction shortened the leading fragment.
   if (!collectionNotice && collectedTail === undefined && text.length <= TASK_OUTPUT_MAX) return text;
   const collection = collectionNotice && wireLocal(collectionNotice, '', language);
-  const chars = [...text];
+  const clip = taskOutputClipNative(text, collectedTail, TASK_OUTPUT_MAX, tail);
+  const count = clip.omitted;
+  const omitted = count ? wireLocal(wire('wireWork.schedule.outputOmitted', { limit: TASK_OUTPUT_MAX, count }), '', language) : undefined;
   if (collectedTail !== undefined) {
-    const end = [...collectedTail];
-    const retainedTail = end.slice(-tail);
-    const retainedHead = chars.slice(0, TASK_OUTPUT_MAX - tail);
-    const count = chars.length + end.length - retainedHead.length - retainedTail.length;
-    const omitted = count ? wireLocal(wire('wireWork.schedule.outputOmitted', { limit: TASK_OUTPUT_MAX, count }), '', language) : undefined;
-    return [retainedHead.join(''), [omitted, collection].filter(Boolean).join(' '), retainedTail.join('')].filter(Boolean).join('\n');
+    return [text.slice(0, clip.head), [omitted, collection].filter(Boolean).join(' '), collectedTail.slice(clip.tail)].filter(Boolean).join('\n');
   }
-  if (chars.length <= TASK_OUTPUT_MAX) return [text, collection].filter(Boolean).join('\n');
-  const omitted = wireLocal(wire('wireWork.schedule.outputOmitted', { limit: TASK_OUTPUT_MAX, count: chars.length - TASK_OUTPUT_MAX }), '', language);
-  const lines = [chars.slice(0, TASK_OUTPUT_MAX - tail).join(''), [omitted, collection].filter(Boolean).join(' ')];
-  if (tail) lines.push(chars.slice(-tail).join(''));
+  if (!count) return [text, collection].filter(Boolean).join('\n');
+  const lines = [text.slice(0, clip.head), [omitted, collection].filter(Boolean).join(' ')];
+  if (tail) lines.push(text.slice(clip.tail));
   return lines.join('\n');
 }
 
