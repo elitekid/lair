@@ -5,9 +5,9 @@
 import { shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { hostname, homedir } from 'node:os';
-import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isValidSshHost, isValidSshUser, type SshRoute } from '../../remote/ssh-route';
+import type { SshRoute } from '../../remote/ssh-route';
+import { processes } from '../../backend/process-native';
 import { offsetOf, pageOf } from '../../backend/requests/ai-result';
 import type { RemoteSshAction } from '../../remote/shared';
 import { WireError, wire } from '../../shared/i18n/wire';
@@ -159,33 +159,15 @@ export async function collectSshLinkInfo(): Promise<{ routes: Array<{ user: stri
 /** Literal Host blocks only. Never evaluate Match, ProxyCommand, Include or shell substitutions. */
 export async function sshCandidates(): Promise<SshRoute[]> {
   if (process.env.LAIR_OPT_DIST) return [];
-  const file = await open(join(homedir(), '.ssh', 'config'), 'r').catch(() => null);
-  if (!file) return [];
   try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 512 * 1024) return [];
+    const rows = (await processes().sshConfigFile(join(homedir(), '.ssh', 'config'))).split('\n');
     const routes: SshRoute[] = [];
-    let current: SshRoute | undefined;
-    const flush = () => {
-      if (current && isValidSshHost(current.host) && (!current.user || isValidSshUser(current.user))
-        && Number.isInteger(current.port) && current.port > 0 && current.port <= 65535) routes.push(current);
-    };
-    for (const raw of (await file.readFile('utf8')).split(/\r?\n/)) {
-      const [key, value] = raw.trim().split(/(?:\s*=\s*|\s+)/);
-      if (!key || key.startsWith('#')) continue;
-      switch (key.toLowerCase()) {
-        case 'match': case 'host':
-          flush();
-          current = key.toLowerCase() === 'host' && isValidSshHost(value) ? { host: value, port: 22, user: '' } : undefined;
-          break;
-        case 'hostname': if (current) current.host = value; break;
-        case 'port': if (current) current.port = Number(value); break;
-        case 'user': if (current) current.user = value; break;
+    for (let i = 0; i + 2 < rows.length && routes.length < 100; i += 3) {
+      const port = Number(rows[i + 2]);
+      if (Number.isInteger(port) && port > 0 && port <= 65535) {
+        routes.push({ host: rows[i], port, user: rows[i + 1] });
       }
-      if (routes.length >= 100) return routes;
     }
-    flush();
     return routes;
   } catch { return []; }
-  finally { await file.close(); }
 }

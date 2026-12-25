@@ -545,6 +545,18 @@ fn generate(module: &str) {
             assert!(status.success(), "pruvc {name}.pruv: {status}");
         }
 
+        // Short answers cross as plain arrays, which cost less than typed array ownership.
+        println!("cargo:rerun-if-changed=remote.pruv");
+        let bridge = PathBuf::from(env::var_os("PRUV_ROOT").unwrap()).join("bridge/fs/src/lib.rs");
+        let status = pruvc()
+            .arg("--rust-extern")
+            .arg(format!("pruv_fs={}", bridge.display()))
+            .args(["remote.pruv", "--emit", "napi", "-o"])
+            .arg(output.with_file_name("remote.rs"))
+            .status()
+            .expect("run remote pruvc");
+        assert!(status.success(), "pruvc remote.pruv: {status}");
+
         for name in ["os", "limits", "rating", "usage", "models"] {
             println!("cargo:rerun-if-changed={name}.pruv");
             let status = pruvc()

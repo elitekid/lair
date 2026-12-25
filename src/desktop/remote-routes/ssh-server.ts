@@ -9,11 +9,12 @@ import { constants } from 'node:fs';
 import { homedir, networkInterfaces, userInfo } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildAuthorizedKeyLine, isTailscaleAddress, isValidDeviceId, isValidSshHost, MAX_ROUTES, parseAuthorizedKeyLines, parseLaunchctlSshd, parseSshPublicKey,
-  judgeWindowsSshFirewall, parseSystemctlIsActive, parseSystemdSshUnits, parseWindowsSshStateOutput, removeAuthorizedKeyLines, windowsAdminAclScript, WINDOWS_KEY_LINE_MATCH_SCRIPT,
+  buildAuthorizedKeyLine, isTailscaleAddress, isValidDeviceId, isValidSshHost, MAX_ROUTES, parseLaunchctlSshd, parseSshPublicKey,
+  judgeWindowsSshFirewall, parseSystemctlIsActive, parseSystemdSshUnits, parseWindowsSshStateOutput, windowsAdminAclScript, WINDOWS_KEY_LINE_MATCH_SCRIPT,
   type AuthorizedKeyEntry, type SshFirewallJudgement, type SshNetworkKind, type SshOsState, type SshPlatform,
 } from '../../remote/ssh-route';
 import { CAPABILITY_INSTALL_TIMEOUT_MS, type ElevateCode, type ElevateRunner } from './elevate';
+import { parseAuthorizedKeyLines, removeAuthorizedKeyLines } from './ssh-authorized-keys';
 import { findSshTool, parseKeyscanOutput, runKeyscan } from './ssh-keys';
 import { canConnectLocal } from './tunnels';
 
@@ -166,7 +167,7 @@ const LINUX_ENABLE_SCRIPT = [
 
 /**
  * For Windows administrator keys, add or remove lair-device lines or list UTF-8 text to $d.outFile. Read inputs only from $d.mode, $d.id and $d.line.
- * Use UTF-8 without a BOM. As in removeAuthorizedKeyLines in ssh-route.ts, the first comment word after the public key must match lair-device:<id> exactly.
+ * Use UTF-8 without a BOM. As in removeAuthorizedKeyLines, the first comment word after the public key must match lair-device:<id> exactly.
  * Write a unique random temporary file, restrict and verify its ACL for SYSTEM and Administrators SIDs only, then move it into place.
  */
 const WINDOWS_ADMIN_KEYS_SCRIPT = [
