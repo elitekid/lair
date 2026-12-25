@@ -5,7 +5,7 @@ import type { LocalProviderSetting } from '../shared/contracts';
 import { type Board, type BoardCard, type BoardCardKind, type BoardMoveResult, type BoardPlacement, type BoardSummary, type Note, type NoteSearchHit, type NoteSummary } from '../shared/contracts';
 import { type BrowserActionRisk } from '../shared/browser-origins';
 import { ACTIVITY_DETAIL_LIMITS, ACTIVITY_READ_PATHS_MAX } from '../shared/session-run';
-import { closeSync, fsyncSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { type Schedule, type Activity, type FileChangeSummary, type Draft, type Project, type Session, type SessionFolder, type Turn, type CheckpointRecord, type RestoreOp, type WorktreeRecord, type WorktreeSettings, WEB_EVIDENCE_LIMITS, type WebCite, type WebEvidence, type WebSearchRecord, type WebSourceRecord, type McpCallRecord, type RecoverySettings, type Delegation } from '../shared/contracts';
 import { type RolePolicy } from '../shared/role-policy';
@@ -68,6 +68,21 @@ const FILE_CHANGE_KINDS = new Set(['added', 'modified', 'deleted', 'unknown']);
 const OP_STAGES = new Set(['preparing', 'writing', 'done', 'partial', 'failed', 'interrupted']);
 const OP_RESULTS = new Set(['pending', 'written', 'deleted', 'skipped', 'failed']);
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'unknown']);
+
+/**
+ * SQLite creates -wal and -shm with the database's mode. A start against a read-only database leaves them read-only,
+ * which would keep blocking writes after the database is writable again, so give them back the owner's write permission.
+ */
+function unlockSidecars(database: string): void {
+  const mode = (path: string) => statSync(path, { throwIfNoEntry: false })?.mode;
+  try {
+    if (!((mode(database) ?? 0) & 0o200)) return;
+    for (const path of [`${database}-wal`, `${database}-shm`]) {
+      const sidecar = mode(path);
+      if (sidecar !== undefined && !(sidecar & 0o200)) chmodSync(path, sidecar | 0o200);
+    }
+  } catch { /* Opening the database reports what still blocks it. */ }
+}
 
 /** Read project and conversation policies. Preserve stored originals regardless of status, include only non-ok statuses and omit normalized policies for invalid data. */
 function readScopedRolePolicyFields(value: Record<string, unknown>): { rolePolicy?: RolePolicy; rolePolicyState?: 'retired' | 'unknown' | 'invalid'; rolePolicyRaw?: unknown } {
@@ -350,7 +365,9 @@ export class SessionStore {
       ACTIVITY_KINDS, ACTIVITY_STATUS, CHANGE_KINDS, STEER_STATUS, COMPACTION_STATUS, NATIVE_STATES, CHAT_REF_MISSING, FAILURE_KINDS, RECOVERY_ENDS, RECOVERY_KINDS,
       RULE_KINDS, ASK_STATES, BUDGET_ORIGINS, DOC_KINDS, ATTEMPT_STATUS, DELEGATION_STATUS, FILE_CHANGE_KINDS, OP_STAGES, OP_RESULTS, TERMINAL,
     });
-    this.db = native.storeOpen(join(directory, 'lair.sqlite'), options.upgrade !== false, new Date().toISOString(), rules);
+    const database = join(directory, 'lair.sqlite');
+    unlockSidecars(database);
+    this.db = native.storeOpen(database, options.upgrade !== false, new Date().toISOString(), rules);
     this.packs = createPackReader(directory, rules);
     try { storeValue(native.storeOpenResult(this.db)); }
     catch (error) { native.storeClose(this.db); throw error; }
