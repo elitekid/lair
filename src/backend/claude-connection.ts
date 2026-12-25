@@ -6,6 +6,7 @@ import { APP_MCP_SERVER } from './app-tool-names';
 import type { AppTool, EngineConnection, McpRelay } from './engine-contract';
 import { stdinGone } from './engine-command';
 import { claudeEventReader, type ClaudeEventReader, type ClaudeStreamHandlers } from './engine-events-native';
+import { providerRedactionForms, redactedValueCount } from './provider-accounts';
 import { PendingCalls } from './rpc-pending';
 import { wire, WireError } from '../shared/i18n/wire';
 
@@ -35,7 +36,7 @@ function errorOf(value: unknown): Error { return value instanceof Error ? value 
 
 /** Connection events delivered to the active request. */
 export interface ClaudeSink extends ClaudeStreamHandlers {
-  /** One line excluding stream events, control_response and controls handled locally. Treat exceptions as connection errors. */
+  /** One line excluding stream events, messages, control_response and controls handled locally. Treat exceptions as connection errors. */
   line(message: RecordValue): void;
   /** Connection failure (I/O, line limit or initialization timeout). */
   fatal(error: Error): void;
@@ -81,7 +82,8 @@ export class ClaudeConnection implements EngineConnection {
   private generation = 0;
   private active = 0;
   /** Splits stdout into lines and owns the reply of the active request. */
-  readonly events: ClaudeEventReader = claudeEventReader(MAX_LINE, line => this.readLine(line), () => this.closing);
+  readonly events: ClaudeEventReader = claudeEventReader(MAX_LINE, line => this.readLine(line), () => this.closing,
+    { count: redactedValueCount, forms: providerRedactionForms });
   private stderrText = '';
   private didClose = false;
   private closing = false;
@@ -306,7 +308,7 @@ export class ClaudeConnection implements EngineConnection {
       }
       case 'control_request': this.controlRequest(message); return;
       case 'system': if (message.subtype === 'init') this.initMessage = message; break;
-      case 'stream_event': this.events.stream(line); return;
+      case 'stream_event': case 'assistant': case 'user': this.events.stream(line); return;
       default:
     }
     // Discard remaining lines while idle.

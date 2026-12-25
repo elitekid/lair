@@ -1,22 +1,32 @@
-import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { wire, WireError } from '../shared/i18n/wire';
+import type { Activity, NativeAgent } from '../shared/contracts';
+import { ACTIVITY_LIMIT, type EngineWebEvent } from './engine-contract';
 
 /** Opaque connection state owned by the native module. */
 type State = object;
 interface CodexEvents {
-  start(prefix: string, thread: string): State;
-  begin(state: State, prefix: string, thread: string): void;
+  start(prefix: string, thread: string, room: number): State;
+  begin(state: State, prefix: string, thread: string, room: number): void;
   finish(state: State): void;
   setThread(state: State, id: string): void;
   setTurn(state: State, id: string): void;
   takeDiff(state: State): Uint8Array;
   takeLine(state: State, out: Uint8Array): void;
   markAsync(state: State, id: string, out: Float64Array): string;
-  feed(state: State, bytes: Uint8Array, end: boolean, out: Float64Array): string;
+  feed(state: State, bytes: Uint8Array, end: boolean, now: number, out: Float64Array): string;
+  item(state: State, line: Uint8Array, now: number, out: Float64Array): string;
+  due(state: State, row: number, now: number, out: Float64Array): string;
+  endTexts(state: State, now: number, out: Float64Array): string;
+  claim(state: State, id: string): number;
+  child(state: State, id: string, parent: string, model: string, effort: string, now: number, out: Float64Array): string;
+  answer(state: State, id: string, text: string, now: number, out: Float64Array): string;
+  full(state: State, id: string): boolean;
+  edit(state: State, id: string): string;
+  edited(state: State, out: Float64Array): string;
 }
-const EXPORTS: (keyof CodexEvents)[] = ['start', 'begin', 'finish', 'setThread', 'setTurn', 'takeDiff', 'takeLine', 'markAsync', 'feed'];
+const EXPORTS: (keyof CodexEvents)[] = ['start', 'begin', 'finish', 'setThread', 'setTurn', 'takeDiff', 'takeLine', 'markAsync', 'feed', 'item', 'due', 'endTexts', 'claim', 'child', 'answer', 'full', 'edit', 'edited'];
 
 let loaded: CodexEvents | undefined;
 /** Native Codex event module (native/codex-events). Throw if missing or incompatible. No TypeScript fallback. */
@@ -28,69 +38,110 @@ export function codexEvents(): CodexEvents {
   return loaded = api;
 }
 
-/** Fields of one item event. The same object is reused for every fragment of a record, so handlers must not keep it. */
-export type CodexDelta = {
-  itemId: string; delta: string; summaryIndex: number; threadId?: string; turnId?: string; startedAtMs?: number; completedAtMs?: number;
-};
-export interface CodexMessage { id: string; phase?: string; text: string; startedAtMs?: number; completedAtMs?: number }
+/** An activity that native code read, by record kind of index.pruv. */
+export interface CodexProgress {
+  what: 'command' | 'output' | 'note' | 'reasoning' | 'web-search' | 'image' | 'file-change';
+  id: string;
+  /** Place of the activity in the turn. */
+  row: number;
+  status: Activity['status'];
+  /** Milliseconds. */
+  startedAt: number;
+  completedAt?: number;
+  /** All but output. */
+  title?: string;
+  detail?: string;
+  truncated: boolean;
+  /** Commands: whether the title leaves something out, the shown command and the whole one when it is a single search. */
+  titleCut: boolean;
+  action?: Activity['action'];
+  shown?: string;
+  search?: string;
+  exitCode?: number;
+  duration?: number;
+  /** Read files of a command, the file of an image. */
+  paths: string[];
+  lines?: { added: number; removed: number };
+}
+const WHAT: CodexProgress['what'][] = ['command', 'output', 'note', 'reasoning', 'web-search', 'image', 'file-change'];
+const STATES: Activity['status'][] = ['running', 'completed', 'failed', 'declined'];
+const COMMAND_ACTIONS: Activity['action'][] = [undefined, 'read', 'search', 'list'];
+const CHILD_STATES: NativeAgent['state'][] = ['starting', 'running', 'completed', 'failed', 'interrupted', 'closed', 'unconfirmed'];
+const WEB_STATUS = ['unknown', 'ok', 'empty', 'failed'] as const;
+const WEB_ACTION = ['search', 'open', 'find'] as const;
+
+/** An MCP tool or a tool of this app. A call without a place in the turn (row -1 when it is full, -2 when that was said before) has no texts. */
+export interface CodexToolCall {
+  id: string;
+  row: number;
+  dynamic: boolean;
+  /** A completed tool of this app that reported no success. */
+  refused: boolean;
+  status: Activity['status'];
+  /** Milliseconds. */
+  startedAt: number;
+  completedAt?: number;
+  duration?: number;
+  /** Server of an MCP tool, namespace of another one. */
+  server?: string;
+  tool?: string;
+  /** JSON text. */
+  input?: string;
+  /** Error or result. Only a browser tool of this app has all of it. */
+  output: string;
+}
+/** An image that Codex made. path is empty when it is not saved. */
+export interface CodexPicture extends Pick<CodexToolCall, 'id' | 'row' | 'status' | 'startedAt' | 'completedAt'> {
+  title: string;
+  path: string;
+  prompt: string;
+}
+
+/** An item about children: a call that handles them (action, prompt, model, effort) or what one reports (action, path, model). Texts are empty when missing. */
+export interface CodexCrewItem extends Pick<CodexToolCall, 'id' | 'row' | 'status' | 'startedAt' | 'completedAt'> {
+  report: boolean;
+  action: string;
+  /** First line of the prompt and one unit more of it than a detail holds. */
+  title: string;
+  prompt: string;
+  path: string;
+  model: string;
+  effort: string;
+}
+
 export interface CodexEventHandlers {
   /** The connection stopped reading. Remaining records are dropped. */
   retired(): boolean;
   /** A line this module does not interpret. large marks lines allowed above the normal limit for image or tool results. */
-  line(text: string, large: boolean, cuts?: CodexCuts): void;
+  line(text: string, large: boolean): void;
   /** An oversized supplemental read response was discarded. */
   oversized(id: string): void;
   bound(kind: 'thread' | 'turn' | 'completed' | 'interrupted', id: string): void;
-  /** Check the item count before the reply changes. */
-  item(id: string): void;
-  message(method: 'item/started' | 'item/completed', message: CodexMessage): void;
   reply(text: string): void;
-  delta(kind: 'message' | 'command' | 'reason', params: CodexDelta): void;
-}
-
-const CUT = `cut-${randomUUID()}-`;
-const CUT_MARK = new RegExp(`${CUT}(\\d+);`);
-/** Long plain pieces inside strings of one line. The line has marks in their place, so parsing does not copy them. */
-export class CodexCuts {
-  bytes = 0;
-  private readonly runs: string[][] = [];
-  private left = 0;
-
-  /** Start a run and return its mark. */
-  open(): string { this.left++; return `${CUT}${this.runs.push([]) - 1};`; }
-  add(piece: Buffer): void { this.bytes += piece.length; this.runs[this.runs.length - 1].push(piece.toString('latin1')); }
-  private fill(text: string): string {
-    const all: string[] = [];
-    text.split(CUT_MARK).forEach((part, i) => {
-      if (i % 2 === 0) all.push(part);
-      else { this.left--; for (const piece of this.runs[Number(part)]) all.push(piece); }
-    });
-    return all.join('');
-  }
-  /** Count the marks of a value that is thrown away. */
-  drop(value: unknown): void { if (typeof value === 'string') this.left -= (value.split(CUT_MARK).length - 1) / 2; }
-  parse(line: string): unknown {
-    try { return JSON.parse(line); } catch { return JSON.parse(this.fill(line)); }
-  }
-  /** Put the pieces back. A mark lost to a repeated key or used as a key needs the whole line. */
-  restore<T extends object>(message: T, line: string): T {
-    // A list instead of recursion: tool results can be nested deeper than the call stack.
-    const open: object[] = this.left ? [message] : [];
-    for (let value = open.pop(); value; value = open.pop()) {
-      for (const [key, child] of Object.entries(value)) {
-        if (typeof child === 'string') { if (child.includes(CUT)) (value as Record<string, unknown>)[key] = this.fill(child); }
-        else if (child && typeof child === 'object') open.push(child);
-      }
-    }
-    return this.left ? JSON.parse(this.fill(line)) as T : message;
-  }
+  progress(progress: CodexProgress): void;
+  tool(call: CodexToolCall): void;
+  picture(picture: CodexPicture): void;
+  crew(item: CodexCrewItem): void;
+  /** What is known about a child changed. phase marks the first record and the one where a run ended. */
+  agent(agent: NativeAgent, phase: { start: boolean; end: boolean }): void;
+  /** The thread of a child began. */
+  childStarted(id: string): void;
+  web(event: EngineWebEvent): void;
+  /** File tools changed these files. */
+  files(paths: string[]): void;
+  /** The turn is full and an activity was left out. */
+  dropped(): void;
+  /** Call due with this row after the wait. A progress event for the row comes first when it is no longer needed. */
+  later(row: number, wait: number): void;
 }
 
 const replyOverLimit = () => new WireError(wire('wireEngine.codex.replyOverLimit'), 'Codex 답변이 처리 한도를 넘었어.');
+const itemsOverLimit = () => new WireError(wire('wireEngine.codex.itemOverLimit'), 'Codex 항목 수가 처리 한도를 넘었어.');
 /** Error codes of index.pruv. Other codes mean an unreadable response. */
 function feedError(code: number): WireError {
   if (code === 1) return replyOverLimit();
   if (code === 2) return new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
+  if (code === 7) return itemsOverLimit();
   if (code === 3) return new WireError(wire('wireEngine.codex.configOverLimit'), 'Codex 설정 응답이 처리 한도를 넘었어.');
   return new WireError(wire('wireEngine.codex.responseFormat'), 'Codex 응답 형식이 올바르지 않아.');
 }
@@ -114,12 +165,30 @@ export interface CodexEventReader {
   /** The last diff notification line of this turn, empty without one. */
   takeDiff(): Uint8Array;
   reply(): string;
+  /** Read an item event of this turn that came back as a raw line. */
+  item(method: string, params: object): void;
+  /** The wait of a row ended. */
+  due(row: number): void;
+  /** At the end of a turn, complete the texts that still run and mark children without an end as unconfirmed. */
+  endTexts(): void;
+  /** Add what reading the thread of a child gave. */
+  child(id: string, parent: string, model: string, effort: string): void;
+  /** Fill the answer of a child when none came as an event. */
+  answer(id: string, text: string): void;
+  /** Row of an activity made outside native code, -1 when the turn is full and -2 when that was said before. */
+  claim(id: string): number;
+  /** Throw when the turn has too many file items for another one. */
+  checkItem(id: string): void;
+  /** Changes of a file item, undefined when they are not known. */
+  fileChanges(id: string): unknown;
+  /** Path of each change of file items, the new one of a moved file. */
+  editedPaths(): string[];
 }
 
 /** Convert the records of native/codex-events/index.pruv (layout described before Out) into handler calls. */
 export function codexEventReader(prefix: string, threadId: string, on: CodexEventHandlers): CodexEventReader {
   const api = codexEvents();
-  const state = api.start(prefix, threadId);
+  const state = api.start(prefix, threadId, ACTIVITY_LIMIT);
   // The native side sends text once. Keep the pieces of the visible reply here so fragments extend them without copying the whole reply.
   let pieces: string[] = [];
   let text = '';
@@ -127,8 +196,8 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
   let after = '';
   /** Decoded pieces of a line the native side passes on before it ends. */
   let partial = '';
-  let cuts: CodexCuts | undefined;
-  let cutting = false;
+  /** Children of this turn. Records repeat their long texts only when those change. */
+  let agents: NativeAgent[] = [];
   const decoder = new StringDecoder('utf8');
   function show(view: string[]): void {
     pieces = view;
@@ -136,24 +205,16 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
     before = after = '';
   }
 
-  function record(kind: number, id: string, parts: string[], view: string[] | undefined, index: number, phase: string | undefined,
-    startedAtMs: number | undefined, completedAtMs: number | undefined, flags: number): void {
+  function record(kind: number, id: string, parts: string[], view: string[] | undefined, index: number, flags: number): void {
     if (kind === 1) { on.line(id, (flags & 1) === 1); return; }
-    if (kind === 2) { partial = ''; cuts = undefined; cutting = false; decoder.end(); on.oversized(id); return; }
+    if (kind === 2) { partial = ''; decoder.end(); on.oversized(id); return; }
     if (kind === 13) { on.bound('thread', id); return; }
     if (kind === 14) { on.bound('turn', id); return; }
     if (kind === 15) { on.bound(index === 1 ? 'completed' : 'interrupted', id); return; }
-    if (kind <= 5) {
-      on.item(id);
-      if (kind === 5) return;
+    if (kind === 8) { for (let i = 0; i < index; i++) on.reply(text); return; }
+    if (kind === 3) {
       if (view) show(view);
       on.reply(text);
-      on.message(kind === 3 ? 'item/started' : 'item/completed', { id, phase, text: parts[0], startedAtMs, completedAtMs });
-      return;
-    }
-    const params: CodexDelta = { itemId: id, delta: '', summaryIndex: index, startedAtMs, completedAtMs };
-    if (kind === 6 || kind === 7) {
-      for (const part of parts) { params.delta = part; on.delta(kind === 6 ? 'command' : 'reason', params); }
       return;
     }
     const append = kind === 10;
@@ -174,8 +235,74 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
         text = last ? text + part : before + pieces[index] + after;
       }
       on.reply(text);
-      params.delta = part;
-      on.delta('message', params);
+    }
+  }
+
+  function web(out: Float64Array, at: number, itemId: string, [target, pattern, ...found]: string[]): void {
+    const status = WEB_STATUS[out[at + 7]], action = WEB_ACTION[out[at + 8] - 1];
+    const results: Array<{ url: string; title?: string; snippet?: string }> = [];
+    for (let i = 0; i < found.length; i += 3) results.push({ url: found[i], ...(found[i + 1] ? { title: found[i + 1] } : {}), ...(found[i + 2] ? { snippet: found[i + 2] } : {}) });
+    const rest = { ...(results.length ? { results } : {}), status };
+    on.web(action === 'search' ? { kind: 'web', itemId, action, ...(target ? { query: target } : {}), ...rest }
+      : { kind: 'web', itemId, action, url: target, ...(pattern ? { query: pattern } : {}), ...rest });
+  }
+
+  function child(out: Float64Array, at: number, id: string, [parentThreadId, callId, path, requestedModel, requestedEffort, model, configuredModel, configuredEffort, error, newTask, newResult]: string[]): void {
+    const row = out[at + 1], flags = out[at + 4], before = agents[row];
+    const task = flags & 1 ? newTask : before?.task, result = flags & 2 ? newResult : before?.result;
+    agents[row] = { id, ...(parentThreadId ? { parentThreadId } : {}), ...(callId ? { callId } : {}), ...(path ? { path } : {}), ...(task ? { task } : {}),
+      ...(requestedModel ? { requestedModel } : {}), ...(requestedEffort ? { requestedEffort } : {}), ...(model ? { model } : {}), ...(configuredModel ? { configuredModel } : {}), ...(configuredEffort ? { configuredEffort } : {}),
+      state: CHILD_STATES[out[at + 7]], ...(error ? { error } : {}), ...(result ? { result } : {}), ...(flags & 8 ? { resultTruncated: true } : {}),
+      startedAt: new Date(out[at + 2]).toISOString(), ...(flags & 4 ? { completedAt: new Date(out[at + 3]).toISOString() } : {}) };
+    on.agent({ ...agents[row] }, { start: Boolean(flags & 16), end: Boolean(flags & 32) });
+  }
+
+  /** Report a record of kind 20 or more and return the cell after it. */
+  function activity(all: string, out: Float64Array, at: number): number {
+    const kind = out[at], row = out[at + 1], flags = out[at + 4], count = out[at + 9];
+    let from = out[at + 5];
+    const id = all.slice(from, from += out[at + 6]);
+    const parts = new Array<string>(count);
+    for (let i = 0; i < count; i++) parts[i] = all.slice(from, from += out[at + 14 + i]);
+    if (kind === 27) on.later(row, out[at + 2]);
+    else if (kind === 28) web(out, at, id, parts);
+    else if (kind === 29) on.files(parts);
+    else if (kind === 30) on.dropped();
+    else if (kind === 33) child(out, at, id, parts);
+    else if (kind === 35) on.childStarted(id);
+    else if (kind >= 31) {
+      const base = { id, row, status: STATES[out[at + 7]], startedAt: out[at + 2], ...(flags & 4 ? { completedAt: out[at + 3] } : {}) };
+      if (kind === 34) {
+        const report = out[at + 8] === 2, [action] = parts, [title, prompt, model, effort] = report ? ['', '', parts[2], ''] : parts.slice(1);
+        on.crew({ ...base, report, action, title, prompt, path: report ? parts[1] : '', model, effort });
+      } else if (kind === 32) on.picture({ ...base, title: parts[0], path: parts[1], prompt: parts[2] });
+      else {
+        const [server, tool, input, output = ''] = parts;
+        on.tool({ ...base, dynamic: out[at + 8] === 2, refused: (flags & 36) === 36, ...(flags & 1 ? { server } : {}), ...(flags & 2 ? { tool } : {}), ...(flags & 16 ? { duration: out[at + 11] } : {}), input, output });
+      }
+    } else {
+      const what = WHAT[kind - 20], text = what === 'output' ? 0 : 1;
+      on.progress({ what, id, row, status: STATES[out[at + 7]], startedAt: out[at + 2], ...(flags & 4 ? { completedAt: out[at + 3] } : {}),
+        ...(text ? { title: parts[0] } : {}), detail: what === 'image' ? undefined : parts[text], truncated: Boolean(flags & 1), titleCut: Boolean(flags & 2),
+        paths: what === 'command' ? parts.slice(4) : what === 'image' ? parts.slice(1) : [],
+        ...(what === 'command' ? { action: COMMAND_ACTIONS[out[at + 8]], shown: parts[2], ...(flags & 32 ? { search: parts[3] } : {}) } : {}),
+        ...(flags & 8 ? { exitCode: out[at + 10] } : {}), ...(flags & 16 ? { duration: out[at + 11] } : {}),
+        ...(flags & 128 ? { lines: { added: out[at + 12], removed: out[at + 13] } } : {}) });
+    }
+    return at + 14 + count;
+  }
+
+  /** Call native code for activities only. */
+  function acts(call: (out: Float64Array) => string): void {
+    let out = pool.pop() ?? new Float64Array(CELLS);
+    try {
+      let all = call(out);
+      if (out[2] === 9) { out = new Float64Array(out[3] * 2); all = call(out); }
+      const used = out[0], error = out[2];
+      for (let at = 4; at < used;) at = activity(all, out, at);
+      if (error) throw feedError(error);
+    } finally {
+      if (out.length <= KEPT_CELLS) pool.push(out);
     }
   }
 
@@ -183,16 +310,20 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
     let out = pool.pop() ?? new Float64Array(CELLS);
     try {
       for (;;) {
-        let all = api.feed(state, bytes, end, out);
+        const now = Date.now();
+        let all = api.feed(state, bytes, end, now, out);
         // The state is unchanged when the buffer is too small.
-        if (out[2] === 9) { out = new Float64Array(out[3] * 2); all = api.feed(state, bytes, end, out); }
+        while (out[2] === 9) { out = new Float64Array(out[3] * 2); all = api.feed(state, bytes, end, now, out); }
         const used = out[0], next = out[1], error = out[2];
         for (let at = 4; at < used;) {
-          const kind = out[at], index = out[at + 1], length = out[at + 2], flags = out[at + 4], phaseWidth = out[at + 7], views = out[at + 8];
-          const startedAtMs = flags & 2 ? out[at + 2] : undefined, completedAtMs = flags & 4 ? out[at + 3] : undefined;
+          const kind = out[at], index = out[at + 1], length = out[at + 2], flags = out[at + 4], views = out[at + 8];
+          if (kind >= 20) {
+            if (on.retired()) return;
+            at = activity(all, out, at);
+            continue;
+          }
           let from = out[at + 5], cell = at + 10;
           const id = all.slice(from, from += out[at + 6]);
-          const phase = phaseWidth >= 0 ? all.slice(from, from += phaseWidth) : undefined;
           let view: string[] | undefined;
           if (views >= 0) {
             view = new Array<string>(views);
@@ -206,22 +337,13 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
             let piece: Buffer;
             if (index < 0) api.takeLine(state, piece = Buffer.allocUnsafe(length));
             else piece = bytes.subarray(index, index + length);
-            if (kind === 18) {
-              cuts ??= new CodexCuts();
-              if (!cutting) partial += decoder.end() + cuts.open();
-              cutting = true;
-              cuts.add(piece);
-              continue;
-            }
-            cutting = false;
             if (kind === 17) { partial += decoder.write(piece); continue; }
-            const line = partial + decoder.end(piece), own = cuts;
+            const line = partial + decoder.end(piece);
             partial = '';
-            cuts = undefined;
-            on.line(line, (flags & 1) === 1, own);
+            on.line(line, (flags & 1) === 1);
             continue;
           }
-          record(kind, id, parts, view, index, phase, startedAtMs, completedAtMs, flags);
+          record(kind, id, parts, view, index, flags);
         }
         if (on.retired()) return;
         if (error) {
@@ -238,7 +360,7 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
   }
 
   return {
-    begin: thread => { show([]); api.begin(state, prefix, thread); },
+    begin: thread => { show([]); agents = []; api.begin(state, prefix, thread, ACTIVITY_LIMIT); },
     finish: () => api.finish(state),
     setThread: id => api.setThread(state, id),
     setTurn: id => api.setTurn(state, id),
@@ -258,5 +380,20 @@ export function codexEventReader(prefix: string, threadId: string, on: CodexEven
     },
     takeDiff: () => api.takeDiff(state),
     reply: () => text,
+    item: (method, params) => acts(out => api.item(state, Buffer.from(JSON.stringify({ method, params })), Date.now(), out)),
+    due: row => acts(out => api.due(state, row, Date.now(), out)),
+    endTexts: () => acts(out => api.endTexts(state, Date.now(), out)),
+    child: (id, parent, model, effort) => acts(out => api.child(state, id, parent, model, effort, Date.now(), out)),
+    answer: (id, text) => acts(out => api.answer(state, id, text, Date.now(), out)),
+    claim: id => api.claim(state, id),
+    checkItem: id => { if (api.full(state, id)) throw itemsOverLimit(); },
+    fileChanges: id => { const changes = api.edit(state, id); return changes ? JSON.parse(changes) : undefined; },
+    editedPaths: () => {
+      let out = new Float64Array(256);
+      let all = api.edited(state, out);
+      if (out[2] === 9) { out = new Float64Array(out[3]); all = api.edited(state, out); }
+      let from = 0;
+      return Array.from({ length: out[4 + 9] }, (_, i) => all.slice(from, from += out[18 + i]));
+    },
   };
 }

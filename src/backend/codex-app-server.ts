@@ -18,8 +18,8 @@ import { homedir } from 'node:os';
 import { hostCodexHome, isHostCodexHome } from './codex-home';
 import { writeCodexConfirmRules } from './confirm-commands';
 import { isAbsolute, join } from 'node:path';
-import { createCodexActivity, type AppFailureText } from './codex-activity';
-import { codexEventReader, codexEvents, type CodexCuts } from './codex-events-native';
+import { NATIVE_ITEMS, childAnswer, childFacts, createCodexActivity, type AppFailureText } from './codex-activity';
+import { codexEventReader, codexEvents } from './codex-events-native';
 import { codexLimitUpdate } from './limits';
 import { APP_MCP_TOOL_NAMES, EngineFailure, ExecutionUnknownError, ThreadLostError, WORKER_PARTIAL_REPLY_MAX, type AppTool, type EngineApproval, type EngineConnection, type EngineInput, type EngineLaunch, type EngineResult, type McpRelay, type SteerOutcome, type SteerRequest } from './engine-contract';
 import type { ApprovalQuestion, ElicitationRequest, FailureCause, FailureKind, RuleFile } from '../shared/contracts';
@@ -79,8 +79,6 @@ function codexUserInput(prompt: string, attachments: Attachment[], language: Ins
 }
 /** Maximum wait in ms for close after worker exit and descendant cleanup before closing streams. */
 const CLOSE_AFTER_REAP_MS = 2000;
-/** Mark app failures in items with a symbol key that external JSON file change entries cannot supply. */
-const APP_FAILURE = Symbol('appFailure');
 /** native/codex-events allows lines above MAX_LINE, up to 48 MB, when these names appear near the start. */
 const LARGE_ITEM_TYPES = ['imageGeneration', 'mcpToolCall', 'dynamicToolCall'];
 const IMAGE_RESULT_KEYS = ['result', 'resultBase64', 'result_base64', 'base64', 'b64_json', 'imageBase64', 'image_base64'];
@@ -442,7 +440,8 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     let notices = 0;
     const seenApprovals = new Set<string>();
     let elicitationCount = 0;
-    const items = new Map<string, RecordValue>();
+    /** App errors of dynamic tools until their completion events. */
+    const appFailures = new Map<string, AppFailureText>();
     // Store subagent file changes separately by thread ID and item ID.
     const childItems = new Map<string, RecordValue>();
     /** Track parent async question IDs and already emitted IDs. Discard matching deltas. */
@@ -510,9 +509,10 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
     /** A non-retried error for this turn overrides a completed status in turn/completed. */
     let finalError: { reason: string; failure: FailureKind; cause?: FailureCause; i18n?: WireText } | undefined;
     // Activity conversion failures must never interrupt execution.
-    const makeActivity = () => createCodexActivity(event => event.kind === 'web' ? input.onWeb?.(event)
+    const makeActivity = () => createCodexActivity(event =>
       // Resolve image storage from this environment's Codex home (CODEX_HOME or ~/.codex for default, account directory otherwise).
-      : input.onEvent(event.kind === 'generated-image' ? { ...event, home: env.CODEX_HOME?.trim() || join(homedir(), '.codex') } : event), () => threadId, (child, phase) => readChild(child, phase));
+      input.onEvent(event.kind === 'generated-image' ? { ...event, home: env.CODEX_HOME?.trim() || join(homedir(), '.codex') } : event),
+      { claim: id => events.claim(id), due: row => events.due(row), endTexts: () => events.endTexts() });
     let activity = makeActivity();
     function track(apply: () => void): void { try { apply(); } catch { /* Skip only the display entry. */ } }
     /** Does this notification belong to another thread? Only subagents share this dedicated connection. */
@@ -627,7 +627,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       events.finish();
       input.signal.removeEventListener('abort', onAbort);
       activity.close();
-      dropAppFailures();
+      appFailures.clear();
       expireApprovals();
       if (stopTimer) clearTimeout(stopTimer);
       stopTimer = undefined;
@@ -729,7 +729,11 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       requests.add(key(id), {
         resolve: value => {
           clearTimeout(timer); supplemental.delete(id);
-          track(() => { if (end) activity.childLastTurn(child, value); else activity.childRead(child, object(object(value)?.thread)); });
+          track(() => {
+            if (end) { events.answer(child, childAnswer(value)); return; }
+            const facts = childFacts(child, object(object(value)?.thread));
+            if (facts) events.child(child, facts.parent, facts.model, facts.effort);
+          });
         },
         reject: () => { clearTimeout(timer); supplemental.delete(id); }, timer });
       try {
@@ -924,7 +928,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           decline('세션 전체의 폴더 쓰기 권한 승인은 아직 지원하지 않아.', FILE_CHANGE_WHAT, "Approving folder write access for the whole session isn't supported yet.", wire('wireEngine.codex.refuse.sessionFolderWrite'));
           return;
         }
-        const changes = (child ? childItems.get(`${params.threadId}:${params.itemId}`) : items.get(params.itemId))?.changes;
+        const changes = (child ? childItems.get(`${params.threadId}:${params.itemId}`) : { changes: events.fileChanges(params.itemId) })?.changes;
         if (!Array.isArray(changes) || changes.length === 0) {
           refuse('파일 변경 내용을 확인할 수 없어.', FILE_CHANGE_WHAT, "The file change couldn't be verified.", wire('wireEngine.codex.refuse.fileChangeUnverified'));
           return;
@@ -1124,21 +1128,17 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
 
     /**
      * Cache app-generated tool errors until activity completion by raw DynamicToolCallParams.callId (completed item.id).
-     * Symbol-tagged bilingual values stay distinct from external fields and fileChange entries. Preserve existing keys.
+     * Preserve existing keys.
      */
     function rememberAppFailure(params: RecordValue, ko: string, en: string): void {
       const callId = params.callId;
-      if (typeof callId !== 'string' || !mine(params) || items.has(callId) || items.size >= 10000) return;
-      items.set(callId, { [APP_FAILURE]: { ko, en } });
+      if (typeof callId !== 'string' || !mine(params) || appFailures.has(callId) || appFailures.size >= 10000) return;
+      appFailures.set(callId, { ko, en });
     }
     function takeAppFailure(itemId: string): AppFailureText | undefined {
-      const meta = (items.get(itemId) as { [APP_FAILURE]?: AppFailureText } | undefined)?.[APP_FAILURE];
-      if (meta) items.delete(itemId);
+      const meta = appFailures.get(itemId);
+      appFailures.delete(itemId);
       return meta;
-    }
-    /** Remove only app errors without completion events. Preserve file change values. */
-    function dropAppFailures(): void {
-      for (const [itemId, value] of items) if (APP_FAILURE in value) items.delete(itemId);
     }
 
     /**
@@ -1187,7 +1187,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         });
     }
 
-    /** Store child file changes separately and report only completed paths as changed. Forward only subagent items to activity. */
+    /** Store child file changes separately and report only completed paths as changed. */
     function childItem(method: string, params: RecordValue): void {
       const item = object(params.item);
       if (!item || typeof item.id !== 'string' || typeof params.threadId !== 'string') return;
@@ -1200,26 +1200,13 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           input.onEvent({ kind: 'files', paths });
         }
       }
-      if (item.type === 'agentMessage' && method === 'item/completed' && typeof item.text === 'string') {
-        // Store child final answers only in subagent records, separate from the parent answer.
-        const sub = params.threadId;
-        track(() => activity.childMessage(sub, item));
-      }
-      if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
-        track(() => activity.item(method as 'item/started' | 'item/completed', { ...params, item: { ...item, id: `${params.threadId}:${item.id}` } }));
-      }
     }
 
     function notification(method: string, params: RecordValue): void {
       if (method === 'thread/started') {
         const started = object(params.thread)?.id;
-        // Register child starts only for model display without calling bindThread.
-        if (threadId && typeof started === 'string' && started !== threadId) {
-          // Use zero usage baselines only for children observed starting after dispatch. Otherwise use the first total minus last.
-          if (dispatched && childUsageFresh.size < 200) childUsageFresh.add(started);
-          track(() => { activity.child(started); activity.childThread(object(params.thread)); });
-          return;
-        }
+        // The reader handles children. One that it could not read must not fail the request.
+        if (threadId && typeof started === 'string' && started !== threadId) return;
         bindThread(started);
         return;
       }
@@ -1276,19 +1263,14 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         return;
       }
       if (method === 'turn/started') {
-        if (params.threadId !== threadId) {
-          if (isChild(params)) { const sub = params.threadId as string; track(() => activity.childTurn(sub, object(params.turn), false)); return; }
-          throw new WireError(wire('wireEngine.codex.otherThreadStart'), '다른 대화의 실행 시작을 받았어.');
-        }
+        if (isChild(params)) return;
+        if (params.threadId !== threadId) throw new WireError(wire('wireEngine.codex.otherThreadStart'), '다른 대화의 실행 시작을 받았어.');
         bindTurn(object(params.turn)?.id);
         return;
       }
       if (method === 'turn/completed') {
-        if (params.threadId !== threadId) {
-          // Child run end events establish actual completion, failure or interruption.
-          if (isChild(params)) { const sub = params.threadId as string; track(() => activity.childTurn(sub, object(params.turn), true)); return; }
-          throw new WireError(wire('wireEngine.codex.otherThreadDone'), '다른 대화의 완료를 받았어.');
-        }
+        if (isChild(params)) return;
+        if (params.threadId !== threadId) throw new WireError(wire('wireEngine.codex.otherThreadDone'), '다른 대화의 완료를 받았어.');
         const turn = object(params.turn);
         bindTurn(turn?.id);
         const complete = () => {
@@ -1298,19 +1280,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
             const thread = threadId, current = turnId;
             // Skip only the display summary for malformed diff notifications, including lines deferred by the fast path.
             track(() => {
-              const patched: string[] = [];
-              for (const item of items.values()) {
-                if (item.type !== 'fileChange' || !Array.isArray(item.changes)) continue;
-                for (const change of item.changes) {
-                  const record = object(change);
-                  const kind = object(record?.kind);
-                  const move = kind ? (kind.movePath ?? kind.move_path) : undefined;
-                  // For moves consider only the destination because the diff uses the new path.
-                  const target = typeof move === 'string' ? move : record?.path;
-                  if (typeof target === 'string') patched.push(target);
-                }
-              }
-              const { status, changes, dropped } = turnChangesNative(line, thread, current, patched);
+              const { status, changes, dropped } = turnChangesNative(line, thread, current, events.editedPaths());
               if (status === 'ok') input.onEvent({ kind: 'changes', changes, dropped });
             });
           }
@@ -1345,19 +1315,14 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (!mine(params)) return;
         const item = object(params.item);
         if (!item || typeof item.id !== 'string') throw new WireError(wire('wireEngine.codex.itemNoId'), 'Codex 항목 번호가 없어.');
-        checkItem(item.id);
-        if (item.type === 'fileChange') {
-          items.set(item.id, item);
-          if (method === 'item/completed' && item.status === 'completed' && Array.isArray(item.changes)) {
-            const paths = item.changes.map(change => object(change)?.path)
-              .filter((path): path is string => typeof path === 'string' && path.length <= PATH_MAX);
-            input.onEvent({ kind: 'files', paths });
-          }
-        }
+        events.checkItem(item.id);
         if (item.type === 'userMessage' && typeof item.clientId === 'string' && item.clientId !== input.requestId) {
           input.onEvent({ kind: 'steered', id: item.clientId });
         }
-        if (item.type === 'contextCompaction') input.onEvent({ kind: 'compacted', ...(method === 'item/completed' ? { done: {} } : {}) });
+        if (item.type === 'contextCompaction') {
+          input.onEvent({ kind: 'compacted', ...(method === 'item/completed' ? { done: {} } : {}) });
+          track(() => activity.compaction(item.id as string, method === 'item/completed', params));
+        }
         const asyncQuestions = item.type === 'agentMessage' ? asyncQuestionsOf(item) : undefined;
         if (asyncQuestions || (item.type === 'agentMessage' && asyncIds.has(item.id))) {
           // Exclude async questions from the body. If recognized only at completion, remove any buffered text.
@@ -1370,8 +1335,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
           }
           if (removed || (!known && method === 'item/completed')) input.onEvent({ kind: 'reply', text: events.reply() });
         }
-        const appFailure = method === 'item/completed' && item.type === 'dynamicToolCall' ? takeAppFailure(item.id) : undefined;
-        track(() => activity.item(method, params, appFailure));
+        if (NATIVE_ITEMS.has(item.type)) { events.item(method, params); return; }
         return;
       }
       if (method === 'turn/plan/updated') { if (mine(params)) track(() => activity.plan(params)); return; }
@@ -1393,7 +1357,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         return;
       }
       if (method === 'model/rerouted') {
-        if (isChild(params)) { const sub = params.threadId as string; track(() => activity.childRerouted(sub, params)); return; }
         if (mine(params)) track(() => activity.rerouted(params));
         return;
       }
@@ -1408,7 +1371,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         if (!threadId || params.threadId !== threadId) belongs(params);
         if (!mine(params)) return;
         if (typeof params.itemId !== 'string' || !Array.isArray(params.changes)) throw new WireError(wire('wireEngine.codex.fileItemInvalid'), '파일 변경 항목이 올바르지 않아.');
-        items.set(params.itemId, { type: 'fileChange', changes: params.changes });
+        events.item(method, params);
         return;
       }
       if (method === 'item/agentMessage/delta') {
@@ -1418,10 +1381,6 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         // Native code already assembled valid fragments. Only async question fragments and malformed ones arrive here.
         if (typeof params.itemId !== 'string' || typeof params.delta !== 'string') throw new WireError(wire('wireEngine.codex.replyDeltaInvalid'), 'Codex 답변 조각이 올바르지 않아.');
       }
-    }
-
-    function checkItem(id: string): void {
-      if (items.size >= 10000 && !items.has(id)) throw new WireError(wire('wireEngine.codex.itemOverLimit'), 'Codex 항목 수가 처리 한도를 넘었어.');
     }
 
     /** Native code (native/codex-events) splits stdout into lines, assembles the reply and keeps the last diff. Other lines come back as text. */
@@ -1438,19 +1397,26 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
         fromReader = true;
         try { if (active) notification(method, params); } finally { fromReader = false; }
       },
-      item: checkItem,
-      message: (method, { id, phase, text, startedAtMs, completedAtMs }) => track(() => activity.item(method,
-        { threadId, turnId, startedAtMs, completedAtMs, item: { type: 'agentMessage', id, phase, text } })),
       reply: text => input.onEvent({ kind: 'reply', text }),
-      delta: (kind, params) => {
-        params.threadId = threadId;
-        params.turnId = turnId;
-        try {
-          if (kind === 'message') activity.messageDelta(params);
-          else if (kind === 'command') activity.commandOutput(params);
-          else activity.reasoningSummary(params);
-        } catch { /* Skip only the display entry. */ }
+      progress: value => track(() => activity.progress(value)),
+      tool: call => {
+        const failure = call.dynamic && call.completedAt !== undefined ? takeAppFailure(call.id) : undefined;
+        track(() => activity.tool(call, failure));
       },
+      picture: value => track(() => activity.picture(value)),
+      crew: item => track(() => activity.crew(item)),
+      agent: (value, { start, end }) => {
+        track(() => activity.agent(value));
+        // Read the thread of a child only when it is new or its run ended.
+        if (start) track(() => readChild(value.id, 'start'));
+        if (end) track(() => readChild(value.id, 'end'));
+      },
+      // Use zero usage baselines only for children observed starting after dispatch. Otherwise use the first total minus last.
+      childStarted: id => { if (dispatched && childUsageFresh.size < 200) childUsageFresh.add(id); },
+      web: event => track(() => input.onWeb?.(event)),
+      files: paths => input.onEvent({ kind: 'files', paths }),
+      dropped: () => track(() => activity.dropped()),
+      later: (row, wait) => activity.later(row, wait),
     });
     /** Process a final unterminated line once, avoiding duplicates during post-exit pipe cleanup. */
     function flushLine(): void {
@@ -1477,18 +1443,17 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       if (total) lastTotal = total;
     }
 
-    function readLine(line: string, large = false, cuts?: CodexCuts): void {
+    function readLine(line: string, large = false): void {
       if (!line.trim() || retired) return;
-      let message = object(cuts ? cuts.parse(line) : JSON.parse(line));
+      const message = object(JSON.parse(line));
       if (!message) throw new WireError(wire('wireEngine.codex.responseFormat'), 'Codex 응답 형식이 올바르지 않아.');
       if (large) {
         // Text checks grant provisional exceptions only. Enforce normal limits for ordinary items and strip imageGeneration payloads immediately after parsing.
         const item = object(object(message.params)?.item);
         if (!item || typeof item.type !== 'string' || !LARGE_ITEM_TYPES.includes(item.type)) {
-          if (Buffer.byteLength(line) + (cuts?.bytes ?? 0) > MAX_LINE) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
-        } else if (item.type === 'imageGeneration') for (const key of IMAGE_RESULT_KEYS) { cuts?.drop(item[key]); delete item[key]; }
+          if (Buffer.byteLength(line) > MAX_LINE) throw new WireError(wire('wireEngine.codex.lineOverLimit'), 'Codex 응답 한 줄이 처리 한도를 넘었어.');
+        } else if (item.type === 'imageGeneration') for (const key of IMAGE_RESULT_KEYS) delete item[key];
       }
-      if (cuts) message = cuts.restore(message, line);
       if (typeof message.method === 'string') {
         const params = object(message.params) ?? {};
         if (rpcId(message.id)) {
@@ -1629,7 +1594,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       notices = 0;
       seenApprovals.clear();
       elicitationCount = 0;
-      items.clear();
+      appFailures.clear();
       childItems.clear();
       events.begin(threadId ?? '');
       asyncIds.clear();

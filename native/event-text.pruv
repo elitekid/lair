@@ -1,0 +1,574 @@
+// Text and JSON helpers of engine-events and codex-events. native/build.rs puts this file before their index.pruv.
+// UTF-16 units of the text.
+fn wide(b:[u8]) -> i64
+  ensures 0<=result && result<=2305843009213693952
+{
+  let mut p:i64=0;
+  let mut n:i64=0;
+  while p<len(b) && n<2305843009213693940
+    invariant 0<=p && p<=len(b) && 0<=n && n<=2305843009213693952
+    decreases len(b)-p {
+    if p<=len(b)-8 { if band(load_le(b,p,8),-9187201950435737472)==0 { n=n+8; p=p+8; continue; } }
+    let c:i64=b[p];
+    if c<128 || c>=192 { n=n+1; }
+    if c>=240 { n=n+1; }
+    p=p+1;
+  }
+  return n;
+}
+// Compare unescaped keys directly. Only escaped keys need JSON decoding.
+fn same(a:[u8],lo:i64,hi:i64,key:str) -> bool
+  requires 0<=lo && lo<=hi && hi<=len(a)
+{
+  if hi-lo==len(key)+2 && eq_range(a,lo+1,key,0,len(key)) { return true; }
+  if hi-lo<3 || len(key)==0 { return false; }
+  // An equal key starts with the same character or with an escape.
+  if a[lo+1]!=key[0] && a[lo+1]!=92 { return false; }
+  if hi-lo<len(key)+3 || hi-lo>33554432 { return false; }
+  return crate::jstr::ascii_equal(subview(a,lo,hi),0,hi-lo,key);
+}
+fn decoded(a:[u8],lo:i64,hi:i64) -> String ! alloc
+  requires 0<=lo && lo<=hi && hi<=len(a)
+{
+  if hi-lo<=33554432 {
+    let b:[u8]=crate::jstr::string_utf8_scanned(subview(a,lo,hi),0,hi-lo);
+    return string_from_utf8_lossy(b);
+  }
+  // jstr accepts 32 MiB windows. Split between complete escapes.
+  let mut buf:[u8]=alloc(0,0);
+  let mut p:i64=lo+1;
+  while p<hi-1
+    invariant lo<p && p<hi && len(buf)<=1099511627776
+    decreases hi-p {
+    let stop:i64=find_byte(a,92,p,hi-1);
+    if stop>p {
+      if len(buf)>1099511627776-(stop-p) { return string_new(); }
+      arr_append(inout buf,a,p,stop-p);
+      p=stop;
+      continue;
+    }
+    let mut k:i64=2;
+    if a[p+1]==117 {
+      k=6;
+      if hi-p>=13 && (a[p+2]==100 || a[p+2]==68) {
+        if (a[p+3]==56 || a[p+3]==57 || a[p+3]==65 || a[p+3]==66 || a[p+3]==97 || a[p+3]==98) && a[p+6]==92 && a[p+7]==117 { k=12; }
+      }
+    }
+    if k>=hi-p { break; }
+    let piece:[u8]=crate::jstr::string_utf8_scanned(subview(a,p-1,p+k+1),0,k+2);
+    if len(buf)>1099511627776-len(piece) { return string_new(); }
+    arr_append(inout buf,piece,0,len(piece));
+    p=p+k;
+  }
+  return string_from_utf8_lossy(buf);
+}
+fn numeric(a:[u8],lo:i64,hi:i64) -> Option<f64> ! alloc {
+  if lo<0 || lo>hi || hi>len(a) { return None; }
+  if hi>lo && hi-lo<=15 {
+    let mut n:i64=0;
+    let mut p:i64=lo;
+    while p<hi && n<100000000000000
+      invariant lo<=p && p<=hi && 0<=n && n<=1000000000000000
+      decreases hi-p {
+      let c:i64=a[p];
+      if c<48 || c>57 { break; }
+      n=n*10+(c-48);
+      p=p+1;
+    }
+    if p==hi { return Some(f64(n)); }
+  }
+  let bytes:ref [u8]=subview(a,lo,hi);
+  let digits:String=string_from_utf8_lossy(bytes);
+  let t:str=string_into_str(move digits);
+  return str_parse_f64(t);
+}
+fn named(a:[u8],l:i64,h:i64,coded:bool,key:str) -> bool
+  requires 0<=l && l<=h && h<=len(a)
+{
+  if h-l!=len(key)+2 && !coded { return false; }
+  return same(a,l,h,key);
+}
+// Starts, ends (+22), kinds of select (+44, -1 when missing) and escape flags (+66). A later key replaces an earlier one.
+fn keep(inout f:[i64],j:i64,lo:i64,hi:i64,kind:i64,escaped:bool) -> ()
+  requires len(f)==88 && 0<=j && j<22
+  ensures len(f)==88
+{
+  f[j]=lo; f[j+22]=hi; f[j+44]=kind; f[j+66]=0;
+  if escaped { f[j+66]=1; }
+}
+fn is_object(f:[i64],j:i64) -> bool
+  requires len(f)==88 && 0<=j && j<22
+{
+  return f[j+44]==6;
+}
+fn is_text(f:[i64],j:i64) -> bool
+  requires len(f)==88 && 0<=j && j<22
+{
+  return f[j+44]==4;
+}
+fn word(a:[u8],f:[i64],j:i64,key:str) -> bool
+  requires len(f)==88 && 0<=j && j<22
+{
+  let lo:i64=f[j];
+  let hi:i64=f[j+22];
+  if f[j+44]!=4 || lo<0 || hi<lo || hi>len(a) { return false; }
+  return same(a,lo,hi,key);
+}
+fn value(a:[u8],f:[i64],j:i64) -> String ! alloc
+  requires len(f)==88 && 0<=j && j<22
+{
+  let lo:i64=f[j];
+  let hi:i64=f[j+22];
+  if f[j+44]!=4 || lo<0 || lo>len(a) || hi>len(a) || lo+2>hi { return string_new(); }
+  if f[j+66]==1 { return decoded(a,lo,hi); }
+  let span:ref [u8]=subview(a,lo+1,hi-1);
+  return string_from_utf8_lossy(span);
+}
+// coded says that the key has an escape, escaped that the text value has one.
+pub struct Member { start:i64, stop:i64, coded:bool, lo:i64, hi:i64, escaped:bool, kind:i64 }
+// The position after the plain characters from p on: no quote, backslash, control or byte above 127. Eight bytes at a time.
+fn plain(a:[u8],from:i64) -> i64
+  requires 0<=from && from<=len(a)
+  ensures from<=result && result<=len(a)
+{
+  let mut p:i64=from;
+  while p<=len(a)-8
+    invariant from<=p && p<=len(a)
+    decreases len(a)-p {
+    let w:i64=load_le(a,p,8);
+    if band(w,-9187201950435737472)!=0 { return p; }
+    let low:i64=wrapping_add(w,6944656592455360608);
+    let quote:i64=wrapping_add(bxor(w,2459565876494606882),9187201950435737471);
+    let slash:i64=wrapping_add(bxor(w,6655295901103053916),9187201950435737471);
+    let odd:i64=bxor(band(band(low,quote),band(slash,-9187201950435737472)),-9187201950435737472);
+    if odd!=0 { let k:i64=trailing_zeros(odd)/8; if k<0 || k>7 { return p; } return p+k; }
+    p=p+8;
+  }
+  return p;
+}
+fn characters(a:[u8]) -> bool { return utf8_valid(a); }
+// Move from an opening quote past the closing one.
+fn string_end(a:[u8],inout p:i64,inout escaped:bool) -> bool
+  requires 0<=p && p<len(a)
+  ensures old(p)<p && p<=len(a) && (result ==> old(p)+2<=p)
+{
+  let from:i64=p;
+  let mut wide_text:bool=false;
+  p=p+1;
+  while p<len(a)
+    invariant from<p && p<=len(a)
+    decreases len(a)-p {
+    let q:i64=plain(a,p);
+    p=q;
+    if p==len(a) { return false; }
+    let c:i64=a[p];
+    if c==34 {
+      p=p+1;
+      if wide_text { return characters(subview(a,from,p)); }
+      return true;
+    }
+    if c<32 { return false; }
+    if c>=128 {
+      wide_text=true;
+      let at:i64=p;
+      p=p+1;
+      while p<=len(a)-8 && band(load_le(a,p,8),-9187201950435737472)== -9187201950435737472
+        invariant from<p && at<p && p<=len(a)
+        decreases len(a)-p { p=p+8; }
+      while p<len(a) && a[p]>=128
+        invariant from<p && at<p && p<=len(a)
+        decreases len(a)-p { p=p+1; }
+      continue;
+    }
+    if c==92 {
+      escaped=true;
+      if p+1>=len(a) { return false; }
+      let e:i64=a[p+1];
+      if e==117 {
+        if p+6>len(a) { return false; }
+        let mut k:i64=2;
+        while k<6
+          invariant 2<=k && k<=6 && p+6<=len(a) && from<p
+          decreases 6-k {
+          let h:i64=a[p+k];
+          if !((48<=h && h<=57) || (65<=h && h<=70) || (97<=h && h<=102)) { return false; }
+          k=k+1;
+        }
+        p=p+6;
+      } else {
+        if e!=110 && e!=34 && e!=92 && e!=116 && e!=114 && e!=47 && e!=98 && e!=102 { return false; }
+        p=p+2;
+      }
+      continue;
+    }
+    // Fewer than eight bytes are left.
+    p=p+1;
+  }
+  return false;
+}
+// Move past a value that is no object or array, or at the brace of one. Its kind as in select, -1 when it is not valid.
+fn scalar(a:[u8],inout p:i64,inout escaped:bool) -> i64
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a) && (result>=0 && result<5 ==> old(p)<p)
+{
+  if p==len(a) { return -1; }
+  let c:i64=a[p];
+  if c==34 { let ok:bool=string_end(a,inout p,inout escaped); if ok { return 4; } return -1; }
+  if c==123 { return 6; }
+  if c==91 { return 5; }
+  if c==110 && p+4<=len(a) && eq_range(a,p,"null",0,4) { p=p+4; return 0; }
+  if c==116 && p+4<=len(a) && eq_range(a,p,"true",0,4) { p=p+4; return 1; }
+  if c==102 && p+5<=len(a) && eq_range(a,p,"false",0,5) { p=p+5; return 2; }
+  if c!=45 && (c<48 || c>57) { return -1; }
+  let r:Result<(),crate::lex::Fault> =crate::lex::scan_number(a,inout p,len(a));
+  match r { Ok(()) => { return 3; } Err(e) => { return -1; } }
+}
+fn gap(a:[u8],inout p:i64) -> ()
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a)
+{
+  if p<len(a) && a[p]>32 { return; }
+  crate::select::space(a,inout p);
+}
+// The position after a key and its colon.
+fn key_end(a:[u8],inout p:i64,inout coded:bool) -> i64
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a) && (result>=0 ==> old(p)<result && result<p)
+{
+  if p==len(a) || a[p]!=34 { return -1; }
+  let ok:bool=string_end(a,inout p,inout coded);
+  if !ok { return -1; }
+  let stop:i64=p;
+  gap(a,inout p);
+  if p==len(a) || a[p]!=58 { return -1; }
+  p=p+1;
+  gap(a,inout p);
+  return stop;
+}
+// The next member of an object from its brace on. Kind -2 ends the object, -1 is not valid. An object or array value stays unread at lo.
+fn member(a:[u8],inout p:i64,first:bool) -> Member
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a)
+  ensures result.kind== -2 ==> old(p)<p
+  ensures result.kind>=0 ==> old(p)<p && 0<=result.start && result.start<result.stop && result.stop<=len(a) && 0<=result.lo && result.lo<=p
+{
+  let mut m:Member=Member{start:0,stop:0,coded:false,lo:0,hi:0,escaped:false,kind:-1};
+  gap(a,inout p);
+  if p==len(a) { return m; }
+  if !first && a[p]==125 { p=p+1; m.kind= -2; return m; }
+  if (first && a[p]!=123) || (!first && a[p]!=44) { return m; }
+  p=p+1;
+  gap(a,inout p);
+  if first && p<len(a) && a[p]==125 { p=p+1; m.kind= -2; return m; }
+  let start:i64=p;
+  let mut coded:bool=false;
+  let stop:i64=key_end(a,inout p,inout coded);
+  if stop<0 { return m; }
+  m.coded=coded; m.start=start; m.stop=stop; m.lo=p;
+  let mut escaped:bool=false;
+  let kind:i64=scalar(a,inout p,inout escaped);
+  m.escaped=escaped;
+  m.kind=kind;
+  m.hi=p;
+  return m;
+}
+// Move past an object or array.
+fn over(a:[u8],inout p:i64) -> bool ! alloc
+  requires 0<=p && p<len(a)
+  ensures old(p)<=p && p<=len(a)
+{
+  // One byte for each open object (1) or array (0).
+  let mut stack:[u8]=alloc(0,0);
+  let mut opened:bool=false;
+  while p<len(a)
+    invariant old(p)<=p && p<=len(a)
+    decreases len(a)-p {
+    // At a value.
+    let at:i64=p;
+    let mut escaped:bool=false;
+    let kind:i64=scalar(a,inout p,inout escaped);
+    if kind<0 { return false; }
+    if kind>=5 {
+      if p==len(a) || len(stack)>1099511627775 { return false; }
+      p=p+1;
+      let mut object:i64=0;
+      if kind==6 { object=1; }
+      arr_push(inout stack,object);
+      gap(a,inout p);
+      opened=true;
+    } else { opened=false; gap(a,inout p); }
+    // Close what ends here, then go to the next value.
+    while p<len(a)
+      invariant old(p)<=p && at<p && p<=len(a)
+      decreases len(a)-p {
+      let n:i64=len(stack);
+      if n==0 { return false; }
+      let object:bool=stack[n-1]==1;
+      let c:i64=a[p];
+      if (object && c==125) || (!object && c==93) {
+        p=p+1;
+        arr_truncate(inout stack,n-1);
+        if n==1 { return true; }
+        opened=false;
+        gap(a,inout p);
+        continue;
+      }
+      if !opened {
+        if c!=44 { return false; }
+        p=p+1;
+        gap(a,inout p);
+      }
+      if object { let mut coded:bool=false; let stop:i64=key_end(a,inout p,inout coded); if stop<0 { return false; } }
+      break;
+    }
+  }
+  return false;
+}
+fn forget_slots(inout f:[i64],from:i64,to:i64) -> ()
+  requires len(f)==88 && 0<=from && to<=22
+  ensures len(f)==88
+{
+  let mut i:i64=from;
+  while i<to invariant from<=i && len(f)==88 decreases to-i { f[i+44]= -1; i=i+1; }
+}
+fn white(a:[u8],p:i64) -> i64
+  requires 0<=p && p<len(a)
+  ensures 0<=result && result<=len(a)-p
+{
+    let c:i64=a[p];
+    let left:i64=len(a)-p;
+    let mut w:i64=0;
+    if c==32 || (9<=c && c<=13) { w=1; }
+    else if c==194 && left>=2 { if a[p+1]==160 { w=2; } }
+    else if c>=225 && left>=3 {
+      let d:i64=a[p+1];
+      let e:i64=a[p+2];
+      if (c==225 && d==154 && e==128) || (c==226 && d==128 && ((128<=e && e<=138) || e==168 || e==169 || e==175)) ||
+         (c==226 && d==129 && e==159) || (c==227 && d==128 && e==128) || (c==239 && d==187 && e==191) { w=3; }
+    }
+    return w;
+}
+fn left_trim(a:[u8]) -> i64
+  ensures 0<=result && result<=len(a)
+{
+  let mut p:i64=0;
+  while p<len(a) invariant 0<=p && p<=len(a) decreases len(a)-p {
+    let n:i64=white(a,p);
+    if n==0 { break; }
+    p=p+n;
+  }
+  return p;
+}
+fn right_trim(a:[u8]) -> i64
+  ensures 0<=result && result<=len(a)
+{
+  let mut p:i64=len(a);
+  while p>0 invariant 0<=p && p<=len(a) decreases p {
+    let mut q:i64=p-1;
+    while q>0 && a[q]>=128 && a[q]<192 invariant 0<=q && q<p && p<=len(a) decreases q { q=q-1; }
+    if white(a,q)==0 { break; }
+    p=q;
+  }
+  return p;
+}
+fn prefix(a:[u8],limit:i64) -> i64
+  ensures 0<=result && result<=len(a)
+{
+  if len(a)<=limit { return len(a); }
+  let mut p:i64=0;
+  let mut n:i64=0;
+  while p<len(a) && n<1099511627776
+    invariant 0<=p && p<=len(a) && 0<=n && n<=1099511627778
+    decreases len(a)-p {
+    let c:i64=a[p];
+    if c<128 || c>=192 { n=n+1; }
+    if c>=240 { n=n+1; }
+    if n>limit { break; }
+    p=p+1;
+  }
+  return p;
+}
+// Go to the next element of an array, from its bracket on with first: 1 at an element, 0 after the end, -1 when it is not valid.
+fn element(a:[u8],inout p:i64,first:bool) -> i64
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a)
+  ensures -1<=result && result<=1
+  ensures result==1 ==> old(p)<p && p<len(a)
+{
+  gap(a,inout p);
+  if p==len(a) { return -1; }
+  let c:i64=a[p];
+  if !first && c==93 { p=p+1; return 0; }
+  if (first && c!=91) || (!first && c!=44) { return -1; }
+  p=p+1;
+  gap(a,inout p);
+  if p==len(a) { return -1; }
+  if first && a[p]==93 { p=p+1; return 0; }
+  return 1;
+}
+// Move past any value. Its kind, -1 when it is not valid.
+fn pass(a:[u8],inout p:i64,inout escaped:bool) -> i64 ! alloc
+  requires 0<=p && p<=len(a)
+  ensures old(p)<=p && p<=len(a)
+{
+  let kind:i64=scalar(a,inout p,inout escaped);
+  if kind>=5 {
+    if p==len(a) { return -1; }
+    let ok:bool=over(a,inout p);
+    if !ok { return -1; }
+  }
+  return kind;
+}
+fn no_bytes() -> [u8] ! alloc { let b:[u8]=alloc(0,0); return move b; }
+fn raw_of(t:str) -> ref [u8] from(t) { return str_bytes(t); }
+// Bytes appended to a text.
+fn glue(take t:String,b:[u8]) -> String ! alloc {
+  if len(t)>1099511627776-len(b) { return move t; }
+  if let Some(v) = str_from_utf8_view(b) { return string_push_str(move t,v); }
+  let fixed:String=string_from_utf8_lossy(b);
+  if len(t)>1099511627776-len(fixed) { return move t; }
+  return string_push_str(move t,fixed);
+}
+pub struct Cut { t:String, cut:bool }
+// The first characters of a text.
+fn clip(take t:String,limit:i64) -> Cut ! alloc {
+  let b:ref [u8]=raw_of(t);
+  let n:i64=prefix(b,limit);
+  if n==len(b) { return Cut{t:move t,cut:false}; }
+  let short:String=glue(string_new(),subview(b,0,n));
+  return Cut{t:move short,cut:true};
+}
+// The last 2,000 UTF-16 units of a text.
+fn ending(take t:String) -> Cut ! alloc {
+  let b:ref [u8]=raw_of(t);
+  let mut from:i64=len(b);
+  let mut p:i64=len(b);
+  let mut n:i64=0;
+  while p>0 && n<=2000
+    invariant 0<=p && p<=len(b) && 0<=from && from<=len(b) && 0<=n && n<=2002
+    decreases p {
+    p=p-1;
+    let c:i64=b[p];
+    if c<128 || c>=192 {
+      n=n+1;
+      if c>=240 { n=n+1; }
+      if n<=2000 { from=p; }
+    }
+  }
+  if n<=2000 { return Cut{t:move t,cut:false}; }
+  let short:String=glue(string_new(),subview(b,from,len(b)));
+  return Cut{t:move short,cut:true};
+}
+// The title of a text with masked keys: its first line with content, without heading and bold marks. cut says that there is more.
+fn headline(t:str) -> Cut ! alloc {
+  let b:ref [u8]=raw_of(t);
+  let mut lo:i64=0;
+  let mut hi:i64=0;
+  let mut cut:bool=false;
+  let mut p:i64=0;
+  while p<len(b)
+    invariant 0<=p && p<=len(b) && 0<=lo && lo<=hi && hi<=len(b)
+    decreases len(b)-p {
+    let end:i64=find_byte(b,10,p,len(b));
+    let row_text:ref [u8]=subview(b,p,end);
+    let l:i64=left_trim(row_text);
+    if l<end-p {
+      if hi>lo { cut=true; break; }
+      let r:i64=right_trim(row_text);
+      if l<r { lo=p+l; hi=p+r; }
+    }
+    if end>=len(b) { break; }
+    p=end+1;
+  }
+  if hi>lo && wide(subview(b,lo,hi))>300 { cut=true; }
+  if lo<hi && b[lo]==35 {
+    while lo<hi && b[lo]==35 invariant 0<=lo && lo<=hi && hi<=len(b) decreases hi-lo { lo=lo+1; }
+    let l:i64=left_trim(subview(b,lo,hi));
+    lo=lo+l;
+  }
+  if hi-lo>=5 && b[lo]==42 && b[lo+1]==42 && b[hi-1]==42 && b[hi-2]==42 {
+    let mut plain_line:bool=true;
+    let mut q:i64=lo+2;
+    while q<hi-2 invariant lo+2<=q && 0<=lo && hi<=len(b) decreases hi-q {
+      if b[q]==13 { plain_line=false; }
+      if b[q]==226 && q+2<len(b) { if b[q+1]==128 && (b[q+2]==168 || b[q+2]==169) { plain_line=false; } }
+      q=q+1;
+    }
+    if plain_line { lo=lo+2; hi=hi-2; }
+  }
+  let line_text:ref [u8]=subview(b,lo,hi);
+  let n:i64=prefix(line_text,300);
+  let mut title:String=glue(string_new(),subview(line_text,0,n));
+  if n<len(line_text) { title=glue(move title,raw_of("…")); }
+  return Cut{t:move title,cut:cut};
+}
+// The last place at or before p, not before lo, where a character or an escape of JSON text starts. Escaped surrogate pairs stay whole.
+fn edge(a:[u8],lo:i64,p:i64) -> i64
+  requires 0<=lo && lo<=p && p<=len(a)
+  ensures lo<=result && result<=p
+{
+  let mut q:i64=p;
+  while q>lo && q<len(a) && a[q]>=128 && a[q]<192 invariant lo<=q && q<=p && p<=len(a) decreases q { q=q-1; }
+  let mut b:i64=q-1;
+  while b>=lo && b>q-6 && a[b]!=92 invariant q-6<=b && b<q && q<=len(a) && 0<=lo && -1<=b decreases b+1 { b=b-1; }
+  if b<lo || b<=q-6 || a[b]!=92 { return high(a,lo,q); }
+  let mut r:i64=b;
+  while r>lo && a[r-1]==92 invariant lo<=r && r<=b && b<len(a) decreases r { r=r-1; }
+  if (b-r)%2==1 { return high(a,lo,q); }
+  let mut w:i64=2;
+  if b+1<len(a) { if a[b+1]==117 { w=6; } }
+  if b+w<=q { return high(a,lo,q); }
+  return high(a,lo,b);
+}
+// Step back over an escaped high surrogate that ends at q.
+fn high(a:[u8],lo:i64,q:i64) -> i64
+  requires 0<=lo && lo<=q && q<=len(a)
+  ensures lo<=result && result<=q
+{
+  if q-lo<6 { return q; }
+  if a[q-6]!=92 || a[q-5]!=117 || (a[q-4]!=100 && a[q-4]!=68) { return q; }
+  let c:i64=a[q-3];
+  if c==56 || c==57 || c==65 || c==66 || c==97 || c==98 { return q-6; }
+  return q;
+}
+// Text up to a number of bytes. cut says that some was left out.
+pub struct Sink { t:String, room:i64, cut:bool }
+fn sink(room:i64) -> Sink ! alloc { return Sink{t:string_new(),room:room,cut:false}; }
+fn pour(inout k:Sink,b:[u8]) -> () ! alloc {
+  if k.cut || len(b)==0 { return; }
+  let mut n:i64=len(b);
+  if n>k.room {
+    k.cut=true;
+    n=k.room;
+    if n<0 { n=0; }
+    while n>0 && b[n]>=128 && b[n]<192 invariant 0<=n && n<len(b) decreases n { n=n-1; }
+  }
+  k.t=glue(move k.t,subview(b,0,n));
+  if k.room>=n { k.room=k.room-n; }
+}
+// The text of a JSON string from its quotes.
+fn pour_json(inout k:Sink,a:[u8],lo:i64,hi:i64,escaped:bool) -> () ! alloc {
+  if k.cut || lo<0 || hi<3 || hi>len(a) || lo>hi-3 { return; }
+  let mut stop:i64=hi-1;
+  let mut short:bool=false;
+  if k.room<0 { k.cut=true; return; }
+  if stop-(lo+1)>k.room { stop=edge(a,lo+1,lo+1+k.room); short=true; }
+  if stop>lo+1 {
+    if escaped {
+      let t:String=decoded(a,lo,stop+1);
+      pour(inout k,raw_of(t));
+    } else { pour(inout k,subview(a,lo+1,stop)); }
+  }
+  if short { k.cut=true; }
+}
+// The last characters of a text that are enough for a detail, after what came before. Each unit takes at most six bytes.
+fn trail(take t:String,a:[u8],lo:i64,hi:i64,escaped:bool) -> String ! alloc {
+  if lo<0 || hi<3 || hi>len(a) || lo>hi-3 { return move t; }
+  let mut from:i64=lo+1;
+  if hi-1-from>12024 { from=edge(a,lo+1,hi-1-12024); }
+  let mut all:String=move t;
+  if len(all)>49152 { let last:Cut=ending(move all); all=glue(string_from(" "),raw_of(last.t)); }
+  if len(all)>0 { all=glue(move all,raw_of("\n")); }
+  if escaped { let piece:String=decoded(a,from-1,hi); return glue(move all,raw_of(piece)); }
+  return glue(move all,subview(a,from,hi-1));
+}
