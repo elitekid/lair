@@ -54,7 +54,7 @@ const AUTO_CONTINUE_FIELDS: Fields = { of: isString, round: isNumber };
 /** One additional instruction without sentFrom. Check nested delivery and cut types because the UI reads arrays and objects. */
 const STEER_FIELDS: Fields = {
   id: isString, text: isString, createdAt: isString, status: oneOf(['sending', 'accepted', 'delivered', 'unknown']),
-  delivery: listOf(isString), deliveryCut: isBoolean, attachments: listOf(isObject), cut: isObject, cancelled: isTrue,
+  delivery: listOf(isString), deliveryCut: isBoolean, attachments: listOf(isObject), cut: isObject, cancelled: isTrue, settingsTopic: isString,
 };
 const STEER_CUT_FIELDS: Fields = { at: isString, reply: isString, messageId: isString };
 

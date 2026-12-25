@@ -56,7 +56,7 @@ import { settleBackup } from './backup-settle';
 import { BoardService } from './boards';
 import { stampAnswered } from './approval-answer';
 import { copyApprovalTurn, respondApproval, type ApprovalRespondDeps } from './approval-respond';
-import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, newSteerChain, releaseClaim, reopenChain, restoreSteer, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
+import { adoptableOrigin, claimOrigin, enqueueSteer, markSteerStart, clearQuiet, newSteerChain, reopenChain, returnSteps, steerOf, takeRetry, type SteerChain, type SteerStep } from './steer-steps';
 import { createNoteRequests, noteHandlers } from './requests/notes';
 import { createBoardRequests, boardHandlers } from './requests/boards';
 import { inAppRequests, type AppRequestHandlers, type DomainRequest } from './requests/types';
@@ -248,11 +248,12 @@ import { createSourceViews } from './source-view';
 import { projectSourceViews, recordProjectRead, type DocRead, type ProjectReadRecordDeps, type ProjectSourceViewsDeps } from './project-source-state';
 import { findCitations, uniqueCitations } from '../shared/evidence';
 import { docStateView, normalizeEvidence, pickExcerpt, sentenceBefore } from './evidence';
-import { chatRefPlain, hasChatRef, parseChatRefs } from '../shared/chat-ref';
+import { chatRefPlain, parseChatRefs } from '../shared/chat-ref';
 import { sessionImages } from './session-images';
 import { CHAT_REF_BUDGET, CHAT_REF_EACH, CHAT_REF_INTRO, CHAT_REF_LIMIT, noteChatRefs, slimChatRefs } from './chat-ref-slim';
 import type { ChatRefRecord, PreparedChangeItem, PreparedChangeResult } from '../shared/contracts';
 import { copiedTurn, threadSlot } from '../logic/records';
+import { topicsOf } from '../logic/settings-topics';
 import type { PendingRecovery, RecoveryEnd, RecoveryPatch, RecoverySettings, RecoveryTarget, TurnRecovery } from '../shared/contracts';
 import { collectWebRecords, extractAnswerUrls, fitWebEvidence, judgeCitations, type WebEngineEvent } from '../shared/web-sources';
 import type { SessionWebPolicy, UpdateStatus, Usage, WebEvidence, WebSiteControl } from '../shared/contracts';
@@ -367,7 +368,6 @@ interface ActiveRun {
   attemptId: string;
   /** Follow-up channel received after the engine assigned a run ID. */
   steer?: (request: SteerRequest) => Promise<SteerOutcome>;
-  /** Stop inserting follow-ups once this run rejects an insertion. */
   /** Fixed when passing tools to the engine. Whether this request received the continuation reader determines whether to truncate follow-up results. */
   canReadMore?: boolean;
   /** In-memory image routing decision for this run. Images sent to the engine bypass the OCR wait. */
@@ -1063,7 +1063,7 @@ export class SessionService {
       accountCheck: id => this.accountStatus.accountCheck(id),
       createSession: (request, extra) => this.creator.createSessionFrom(request, extra),
       startTurn: (session, spec) => this.startTurn(session, spec),
-      takesRun: (session, target) => { const turn = this.steering(session); return Boolean(turn && sameTarget(turn, target) && !this.preparing.has(session.id) && !this.restarting.has(session.id) && !this.ending.has(session.id) && !this.lockReasonOf(session)); },
+      takesRun: (session, target) => { const turn = this.steering(session); return Boolean(turn && (!target || sameTarget(turn, target)) && !this.preparing.has(session.id) && !this.restarting.has(session.id) && !this.ending.has(session.id) && !this.lockReasonOf(session)); },
       joinRun: (session, spec) => { queueForRun({ accept: this.store.accept.bind(this.store), drain: live => this.drain(live) }, session, this.steering(session)!, spec); this.changed(); },
       sendText: (sessionId, requestId, text, scheduleSource) => this.handleRequest({ kind: 'send', sessionId, requestId, text }, false, false, undefined, scheduleSource).then(() => undefined),
       callerBudget: caller => this.budget.callerBudget(caller), scheduleBudget: ref => this.budget.scheduleStart(ref),
@@ -6093,13 +6093,13 @@ export class SessionService {
     // Only engine-accepted human text supplies an originless turn's origin. Save just the origin if already delivered. Leave unset on rejection or silence.
     const adopt = outcome?.kind === 'accepted' && this.active.get(session.id) === active && turn.id === active.turnId && adoptableOrigin(turn, chain.claim, item?.sentFrom);
     const sending = steer.status === 'sending';
-    if (!sending && !adopt) return;
-    if (sending && outcome?.kind === 'accepted') {
-      if (item?.settingsTopic) turn.settingsTopic = item.settingsTopic;
-      noteChatRefs(turn, refs);
-    }
+    let behind: SteerStep[] = [];
+    // Codex can report the text as read before it answers this call. What acceptance changes on the turn still applies then.
+    if (!sending && outcome?.kind !== 'accepted') return;
+    if (outcome?.kind === 'accepted') noteChatRefs(turn, refs);
     const next = this.store.copyForSave(session);
     const nextTurn = next.turns.find(item => item.id === turn.id)!;
+    if (outcome?.kind === 'accepted') clearQuiet(session, nextTurn, step);
     if (adopt) nextTurn.sentFrom = structuredClone(item!.sentFrom!);
     // Preserve delivered state if the event arrived first. Include only the origin change in the same save below.
     if (sending && outcome?.kind === 'accepted') {
@@ -6107,15 +6107,12 @@ export class SessionService {
       accepted.status = 'accepted';
       // Cancel pending restart if user text was accepted after invocation.
       cancelAskForSteer(nextTurn, accepted);
-      // Clear parent notification suppression on accepted human follow-ups. Keep it for delegation and child result delivery stages.
-      if (!delivery && !item?.noParentReport && clearsOnSteer(session, item?.sentFrom)) delete nextTurn.noParentReport;
     } else if (sending && outcome?.kind === 'rejected') {
-      nextTurn.steers = nextTurn.steers!.filter(item => item.id !== id);
-      if (!nextTurn.steers.length) delete nextTurn.steers;
-      // A refusal by the engine itself may pass, so try again at its next event. The connection refuses only what this run can never take.
-      const back = restoreSteer(next, chain, step, steer.createdAt);
-      if (outcome.sent === false) chain.refused.add(back); else chain.retry = true;
-      releaseClaim(chain, step);
+      // A refusal by the engine itself may pass, so try again at its next event. Later steps wait with it, or they would overtake it.
+      // The connection refuses only what this run can never take.
+      if (outcome.sent !== false) { chain.retry = true; behind = chain.steps.splice(0); }
+      const [back] = returnSteps(next, nextTurn, chain, [step, ...behind]);
+      if (outcome.sent === false) chain.refused.add(back!);
     } else if (sending) nextTurn.steers!.find(item => item.id === id)!.status = 'unknown';
     // For delegation writes record explicit rejection as refused and silence or exceptions as unknown. Skip unsent connector refusals (sent false). The steered event records accepted.
     if (sending && started && delivery && outcome?.kind !== 'accepted' && !(outcome?.kind === 'rejected' && outcome.sent === false)) recordSteerAttempts([next, session], delivery, turn.id, started, outcome ? 'refused' : 'unknown', this.applyOnlyDelivery);
@@ -6125,6 +6122,7 @@ export class SessionService {
     catch (error) {
       this.storage.set(error);
       this.reportError(`추가 지시의 전달 결과를 저장하지 못했어. ${message(error)}`);
+      chain.steps.unshift(...behind);
       if (outcome?.kind === 'rejected' || !outcome) { steer.status = 'unknown'; this.changed(); }
       return;
     }
@@ -9077,7 +9075,7 @@ export class SessionService {
       if (notice) this.announce(session, notice);
     }
     // Close review topics when their turn ends.
-    if (turn.settingsTopic && !canceled) this.settingsHelper.topicTurnEnded(session.id);
+    if (topicsOf(turn).length && !canceled) this.settingsHelper.topicTurnEnded(session.id);
     if (canceled) afterSendCancel(this.afterCancelDeps, session); else this.afterRun(session, turn);
     this.budget.turnEnded(turn); // End the interval on completion, failure, or stop and close the budget if its owner session is idle.
     // Attempt withdrawal once after shared finalization of claims, browser, sources, approvals, follow-ups, delegation holds, post-checkpoint, finish, and queue holds.

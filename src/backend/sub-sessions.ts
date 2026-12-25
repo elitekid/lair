@@ -337,7 +337,11 @@ export function recoverAtBoot(deps: SubSessionDeps): void {
     const next = deliveryCopy(session);
     next.childResults = results;
     // queueDelivery filters queued and in-flight IDs and adds items only for missing IDs.
-    if (candidates.length) queueDelivery(next, candidates, 'held', '앱을 다시 시작해 멈춰 뒀어.', wire('wireWork.held.appRestarted'));
+    // Results being handed to a request when the app exited may already have been read.
+    const handing = new Set(session.turns.at(-1)?.steers?.flatMap(steer => steer.status === 'delivered' ? [] : steer.delivery ?? []));
+    const unsure = candidates.filter(id => handing.has(id));
+    if (unsure.length) queueDelivery(next, unsure, 'held', '엔진이 받았는지 확인하지 못했어. 다시 보내면 두 번 받을 수 있어.', wire('wireWork.held.deliveryUnconfirmed'));
+    if (candidates.length > unsure.length) queueDelivery(next, candidates.filter(id => !handing.has(id)), 'held', '앱을 다시 시작해 멈춰 뒀어.', wire('wireWork.held.appRestarted'));
     if (next.queue?.length === session.queue?.length && results.length === session.childResults.length) continue;
     try { deps.saveHeads([next]); }
     catch (error) { deps.reportError(`하위 대화 결과를 부모 대화에 기록하지 못했어. ${errorText(error)}`, wire('wireWork.notice.childReportNotSaved', { reason: errorText(error) })); continue; }

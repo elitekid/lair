@@ -62,10 +62,6 @@ export function parseChatRefs(text: string): ChatRefTarget[] {
   return lex(text, chatRefExtension).map(token => ({ title: String(token.title), id: String(token.id) }));
 }
 
-export function hasChatRef(text: string): boolean {
-  return parseChatRefs(text).length > 0;
-}
-
 /** Private-use marker (U+E000 plus candidate index) supports 6,400 values per digit. */
 // Two private-use characters encode a base-6400 index, avoiding practical candidate limits and preserving trailing text.
 const MARK_BASE = 0xE000;

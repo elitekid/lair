@@ -4,7 +4,6 @@
   "src/shared/async-reply.ts:parseAsyncReply",
   "src/shared/chat-ref.ts:chatRefPlain",
   "src/shared/chat-ref.ts:chatRefText",
-  "src/shared/chat-ref.ts:hasChatRef",
   "src/shared/chat-ref.ts:parseChatRefs",
   "src/shared/chat-ref.ts:splitChatRefs",
   "src/shared/commands.ts:menuCommandIds",

@@ -1,13 +1,14 @@
 // Sent message cancellation handlers take only the required functions and values from the service.
-import type { Attachment, EngineId, EngineThread, Session, Steer, Turn } from '../shared/contracts';
+import type { Attachment, EngineId, EngineThread, QueuedRequest, Session, Steer, Turn } from '../shared/contracts';
 import type { SteerCut } from '../shared/session-run';
 import { WireError, wire, type WireText } from '../shared/i18n/wire';
 import type { LastCanceled } from '../shared/send-cancel-types';
 import { copiedTurn, threadSlot } from '../logic/records';
-import { sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
+import { personSent, sameSendCancelTarget, sendCancelTarget, type SendCancelTarget } from '../logic/send-cancel';
 import { logLine } from './app-log';
 import { addUsageRow, usageRowOf } from './delegation/usage';
 import { RUNNING, message } from './requests/common';
+import { stoppedHold } from './run-end';
 import { mergeIntoDraft, planWithdraw } from './run-stop';
 import { wireReason } from './wire-reason';
 import { copySession } from './turn-detail';
@@ -219,12 +220,18 @@ function planSentCancel(live: Session, turn: Turn, target: SendCancelTarget, dra
   }
 
   if (way.way === 'turn') {
-    const userSteers = (turn.steers ?? []).filter(item => !item.delivery);
+    const texts = (turn.steers ?? []).filter(item => !item.delivery);
+    const userSteers = texts.filter(item => personSent(item.sentFrom));
     const plan = planWithdraw(live, turn, draftText, { prompts: userSteers.map(item => item.text), attachments: userSteers.flatMap(item => item.attachments ?? []) });
     if (!plan) return 'too-long';
     const { next, text } = plan;
     const rewind = planEngineRewind(live, turn, undefined, capabilityOf);
     if (rewind.threads !== live.engineThreads) { if (rewind.threads) next.engineThreads = rewind.threads; else delete next.engineThreads; }
+    // Schedules and other chats did not cancel anything, so what they sent stays in the queue, paused like the rest of it.
+    const hold = stoppedHold();
+    const others = texts.filter(item => !personSent(item.sentFrom)).map(({ id, text, createdAt, attachments, sentFrom, requestSource }): QueuedRequest => ({ id, text, createdAt, state: 'held', heldReason: hold.text, heldReasonI18n: hold.i18n,
+      ...(attachments ? { attachments } : {}), ...(sentFrom ? { sentFrom } : {}), ...(sentFrom?.via === 'ai' ? { aiWritten: true as const } : {}), ...(requestSource ? { requestSource } : {}) }));
+    if (others.length) next.queue = [...structuredClone(others), ...(next.queue ?? [])];
     if (next.settingsProposals) {
       next.settingsProposals = next.settingsProposals.filter(item => item.turnId !== turn.id || item.items.some(entry => entry.state === 'applied'));
       if (!next.settingsProposals.length) delete next.settingsProposals;

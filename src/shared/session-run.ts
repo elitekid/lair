@@ -277,6 +277,8 @@ export interface Steer extends RequestSourceFields {
   deliveryCut?: boolean;
   /** Attachments added with this instruction on supported engines. */
   attachments?: Attachment[];
+  /** Topic ID if an AI settings topic chip sent this instruction. */
+  settingsTopic?: string;
   /** Origin recorded per inserted instruction. Absent for legacy entries or delegation result steps. */
   sentFrom?: SentFrom;
   /** Engine insertion point for cancelling only this instruction. Absent if unknown. */

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { QueuedRequest, SentFrom, Session, Steer, Turn } from '../shared/contracts';
 import { sameSentFrom } from './app-actions';
+import { clearsOnSteer } from './delivery-queue';
 
 /** One engine steering step. User steps carry the queue item they came from so a refusal puts the same item back. Delivery steps and app notices omit it. */
 export interface SteerStep { session: Session; turn: Turn; id: string; text: string; delivery?: string[]; item?: QueuedRequest; seq: number }
@@ -28,10 +29,17 @@ export function reopenChain(chain: SteerChain | undefined): void {
   if (chain) delete chain.retry;
 }
 
+/** Let the turn report to the parent chat once it accepts text that asks for it. Delegation and child results leave the setting alone. */
+export function clearQuiet(session: Session, turn: Turn, step: SteerStep): void {
+  if (step.delivery || step.item?.noParentReport) return;
+  if (step.item?.parentReport || clearsOnSteer(session, step.item?.sentFrom)) delete turn.noParentReport;
+}
+
 /** The steering record shown on the turn for a user step. */
 export function steerOf(item: QueuedRequest, createdAt: string): Steer {
   return { id: item.id, text: item.text, createdAt, status: 'sending', ...(item.requestSource ? { requestSource: item.requestSource } : {}),
-    ...(item.attachments?.length ? { attachments: item.attachments } : {}), ...(item.sentFrom ? { sentFrom: structuredClone(item.sentFrom) } : {}) };
+    ...(item.attachments?.length ? { attachments: item.attachments } : {}), ...(item.settingsTopic ? { settingsTopic: item.settingsTopic } : {}),
+    ...(item.sentFrom ? { sentFrom: structuredClone(item.sentFrom) } : {}) };
 }
 
 /** agy separates acceptance from model invocation. Preserve original budget and order for restoration if cancellation is confirmed before execution ends. */
@@ -91,4 +99,16 @@ export function restoreSteer(next: Session, chain: SteerChain, step: SteerStep, 
   queue.splice(index, 0, item);
   next.queue = queue;
   return item.id;
+}
+
+/** Put steps the engine has not taken back in the queue in their send order. Return the queue item IDs. */
+export function returnSteps(next: Session, turn: Turn, chain: SteerChain, steps: readonly SteerStep[]): string[] {
+  const back = steps.map(step => {
+    const createdAt = turn.steers?.find(item => item.id === step.id)?.createdAt ?? new Date().toISOString();
+    releaseClaim(chain, step);
+    return restoreSteer(next, chain, step, createdAt);
+  });
+  turn.steers = turn.steers?.filter(item => !steps.some(step => step.id === item.id));
+  if (!turn.steers?.length) delete turn.steers;
+  return back;
 }

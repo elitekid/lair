@@ -54,7 +54,7 @@ export async function withSession(fn, { sandbox, normalizer: shared } = {}) {
     root: box.root,
     normalizer,
     steps: [],
-    start: async ({ hostContext } = {}) => { backend = await startBackend({ directory: box.directory, home: box.home, root: box.root, ...(hostContext ? { hostContext } : {}) }); },
+    start: async ({ hostContext } = {}) => { backend = await startBackend({ directory: box.directory, home: box.home, root: box.root, ...(box.workerFile ? { workerFile: box.workerFile } : {}), ...(hostContext ? { hostContext } : {}) }); },
     call: async (label, request, options) => {
       // New response timestamps must fall between request start and completion.
       const before = Date.now();

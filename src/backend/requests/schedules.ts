@@ -113,8 +113,8 @@ export interface ScheduleRequestDeps {
   createSession(request: Extract<AppRequest, { kind: 'create-session' }>, extra: { id: string; title: string; scheduled: NonNullable<Session['scheduled']>; startChoice?: StartChoice }): Session;
   /** execution fixes the engine, model, effort and account at acceptance. */
   /** noParentReport suppresses parent reporting for runs continuing a session without notifyParent enabled. */
-  /** Whether the chat is running a request whose engine takes text mid-run and matches this target. */
-  takesRun(session: Session, target: RequestExecution): boolean;
+  /** Whether the chat is running a request whose engine takes text mid-run. A target set on the schedule itself must match it. */
+  takesRun(session: Session, target?: RequestExecution): boolean;
   /** Hand a run to the request already running in the chat. */
   joinRun(session: Session, spec: Parameters<ScheduleRequestDeps['startTurn']>[1]): void;
   startTurn(session: Session, spec: { id: string; text: string; attachments: Attachment[]; sentFrom?: SentFrom; budget?: BudgetRef; execution?: RequestExecution; requestSource?: Turn['requestSource']; noParentReport?: true; parentReport?: true }): Promise<Snapshot>;
@@ -375,7 +375,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const last = !retryTarget && !schedule.script && schedule.lastSessionId ? deps.session(schedule.lastSessionId) : undefined;
     const targetId = retryTarget ?? sameTargetId(schedule.chat);
     const chat = targetId ? deps.session(targetId) : undefined;
-    if (chat && joins(chat, schedule.deferredRetry?.run.start ?? pickScheduleStart(schedule, chat, Date.now(), deps.engineEnabled(), deps.startOptions))) return false;
+    if (chat && joins(chat, schedule, () => schedule.deferredRetry?.run.start ?? pickScheduleStart(schedule, chat, Date.now(), deps.engineEnabled(), deps.startOptions))) return false;
     if ((last && sessionOccupied(last)) || (chat && sessionOccupied(chat))) return true;
     const lastGate = last ? deps.chatGate(last, paths) : undefined;
     if (lastGate?.busy) return true;
@@ -388,9 +388,17 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     return { engine: start.engine, model: start.model, effort: start.effort, account: start.account };
   }
 
+  /** Whether the schedule names its own engine, model and account. Otherwise a run in an existing chat uses whatever that chat runs. */
+  function ownTarget(schedule: Pick<Schedule, 'script' | 'engineAny'>): boolean {
+    return Boolean(schedule.script || schedule.engineAny?.tier);
+  }
+
   /** Whether other work running in the chat can take this run now instead of making it wait. */
-  function joins(chat: Session, start: ScheduleStart | undefined): boolean {
-    return start !== undefined && !start.choice?.allBlocked && chatUsable(chat) && deps.takesRun(chat, executionOf(start));
+  function joins(chat: Session, schedule: Pick<Schedule, 'script' | 'engineAny'>, pick: () => ScheduleStart | undefined): boolean {
+    if (!chatUsable(chat)) return false;
+    if (!ownTarget(schedule)) return deps.takesRun(chat);
+    const start = pick();
+    return start !== undefined && !start.choice?.allBlocked && deps.takesRun(chat, executionOf(start));
   }
 
   /** The turn a run started, or the running turn it was handed to. */
@@ -404,10 +412,11 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
     const session = run?.sessionId ? deps.session(run.sessionId) : undefined;
     if (!run || !session) return false;
     const queued = session.queue?.find(entry => entry.id === run.turnId);
-    if (queued) return includeQueued;
+    // A stopped run waits for a person, so it no longer keeps the next one back.
+    if (queued) return includeQueued && queued.state !== 'held';
     const cached = runTurnPositions.get(run) ?? session.turns.length - 1;
     const known = session.turns[cached];
-    if (known && known.id === run.turnId) return RUNNING.has(known.status);
+    if (known && (known.id === run.turnId || known.steers?.some(steer => steer.id === run.turnId))) return RUNNING.has(known.status);
     const index = turnOfRun(session, run.turnId);
     if (index < 0) return false;
     runTurnPositions.set(run, index);
@@ -957,7 +966,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         const receiver = deps.session(run.sessionId!);
         const gate = receiver ? deps.chatGate(receiver) : undefined;
         // For unavailable sessions, let acceptance checks below record the reason without waiting.
-        const occupied = receiver !== undefined && gate !== undefined && chatUsable(receiver) && !joins(receiver, start) && (sessionOccupied(receiver) || gate.busy || deps.scheduleFreshBusy(receiver));
+        const occupied = receiver !== undefined && gate !== undefined && chatUsable(receiver) && !joins(receiver, item, () => start) && (sessionOccupied(receiver) || gate.busy || deps.scheduleFreshBusy(receiver));
         if (occupied || judge?.eventId !== run.taskEventId || !item.script || wakeBlocked(item) || !settings || limited || accepted
           || !judgeWaiting.get(scheduleId)?.has(run.taskEventId) || event?.scheduleId !== scheduleId || event.state !== 'closed' || event.judgeVoid || (event.result !== 'judge' && event.result !== 'retry')
           || taskActions.runner.epoch(scheduleId) !== judge.epoch) {
@@ -993,7 +1002,8 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id);
         return;
       }
-      const joined = target !== undefined && joins(target, start);
+      const joined = target !== undefined && joins(target, item, () => start);
+      const follows = joined && !ownTarget(item);
       if (!run.taskEventId && target && !joined && (gate?.busy || sessionOccupied(target) || (!callerBudget && deps.scheduleFreshBusy(target)))) {
         const { due, at, trigger, requestId, remoteRun, manualAI } = run;
         const deferred = { due, at, trigger, ...(requestId !== undefined ? { requestId } : {}), ...(remoteRun ? { remoteRun } : {}), ...(manualAI ? { manualAI } : {}) };
@@ -1057,10 +1067,10 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         requestSource: { message: { kind: 'schedule', id: scheduleId, senderTitle: item.name, title: requestTitle(event?.note || item.name) } },
         // Scheduled requests originate on this computer. Mark them as having no user submission page.
         // Set remoteRun for manual runs from connected windows, web or phone to prevent the local browser panel opening automatically.
-        sentFrom: { via: 'local', scheduled: true, ...(run.remoteRun ? { remoteRun: true as const } : {}) }, ...(budgeted.ref ? { budget: budgeted.ref } : {}), execution,
+        sentFrom: { via: 'local', scheduled: true, ...(run.remoteRun ? { remoteRun: true as const } : {}) }, ...(budgeted.ref ? { budget: budgeted.ref } : {}), ...(follows ? {} : { execution }),
         // Suppress parent reporting for continued sessions unless notifyParent is enabled. Omit this flag for new sessions.
         // Record account changes above the turn for continued sessions. New sessions already show the account in the header.
-        ...(target && start.choice && !(humanPress && start.choice.allBlocked) ? { startChoice: start.choice } : {}),
+        ...(target && !follows && start.choice && !(humanPress && start.choice.allBlocked) ? { startChoice: start.choice } : {}),
         ...(target && item.notifyParent !== true ? { noParentReport: true as const } : {}),
         // Treat runs with parent reporting enabled as parent-delegated requests even in child sessions.
         ...(target && item.notifyParent === true ? { parentReport: true as const } : {}) };

@@ -2,6 +2,7 @@
 import type { AttentionEvent, QueuedRequest, RecoveryEnd, Session, Turn } from '../shared/contracts';
 import { WireError, wire, wireOf, type WireText } from '../shared/i18n/wire';
 import { splitReply } from '../logic/reply-blocks';
+import { personSent } from '../logic/send-cancel';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { displayText, turnDisplay } from '../logic/narration';
 import { firstLine, message } from './requests/common';
@@ -90,7 +91,7 @@ export function autoOrigin(turn: Turn, turns: Turn[], isRunTurn: (turnId: string
     if (!found) break;
     head = found;
   }
-  const humanSteer = [turn, head].some((item) => (item.steers ?? []).some((steer) => !steer.delivery?.length && steer.status !== 'sending' && steer.sentFrom?.via !== 'ai'));
+  const humanSteer = [turn, head].some((item) => (item.steers ?? []).some((steer) => !steer.delivery?.length && steer.status !== 'sending' && personSent(steer.sentFrom)));
   if (turn.status !== 'completed' || humanSteer) return undefined;
   if (head.sentFrom?.via === 'ai') return 'ai';
   if (deliveryOnly(head)) return 'delivery';
@@ -191,7 +192,8 @@ export function takeQueueBatch(queue: QueuedRequest[] | undefined, userFirst = f
     // Apply the same rule to entries queued for folder access.
     // Likewise isolate request-specific execution targets to avoid combining different targets.
     // Run settings topic chip entries separately to keep one topic marker per turn.
-    if (item.continuation || item.folderWait || item.execution || item.settingsTopic) { if (!batch.length) batch.push(item); break; }
+    // Schedule runs stay separate so each keeps its own request ID.
+    if (item.continuation || item.folderWait || item.execution || item.settingsTopic || (item.sentFrom?.via === 'local' && item.sentFrom.scheduled)) { if (!batch.length) batch.push(item); break; }
     // Never merge different sources or aiWritten flags. Ignore source for delegation results since they contain no user message.
     const batchOrigin = batch.find(entry => !entry.delivery);
     if (batchOrigin && !item.delivery && (!sameSentFrom(batchOrigin.sentFrom, item.sentFrom) || Boolean(batchOrigin.aiWritten) !== Boolean(item.aiWritten))) break;

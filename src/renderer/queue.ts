@@ -44,6 +44,7 @@ function otherTarget(turn: Turn, item: QueuedRequest): boolean {
 function pendingReason(session: Session, item: QueuedRequest, steerable: boolean, files: boolean): string {
   const turn = runningTurn(session);
   if (!turn) return '';
+  if (item.continuation) return composerText('composer.queue.reason.separate');
   if (turn.status === 'stopping') return composerText('composer.queue.reason.ending');
   if (turn.execution && !app.snapshot?.engines?.[turn.execution.engine]?.capabilities?.steer) return composerText('composer.queue.reason.engine');
   if (otherTarget(turn, item)) return composerText('composer.queue.reason.target');
@@ -157,8 +158,7 @@ export function renderQueueBars(pane: Pane, host: HTMLElement) {
   list.innerHTML = (inline ? `<div class="queue-header">${escapeHtml(convoText('convo.progress.queued', { n: queue.length }))}</div>` : `<div class="queue-header">${icon('clipboard', undefined, 'ic-inline')} ${escapeHtml(composerText('composer.queue.header', { n: queue.length }))}</div>`)
     + queue.map((item, index) => {
       const wait = item.state === 'held' ? 'held' : item.state === 'waiting' ? (item.waitingFor?.prep ? 'prep' : item.waitingFor?.admin ? 'admin' : item.waitingFor?.children ? 'children' : 'folder') : 'queued';
-      // Say why queued text waits, excluding app-inserted delegation results and AI instructions.
-      const reason = item.state === 'pending' && !item.delivery && !item.continuation ? pendingReason(session, item, pane.steerable, steerFiles) : '';
+      const reason = item.state === 'pending' ? pendingReason(session, item, pane.steerable, steerFiles) : '';
       const waitText = composerText(`composer.queue.wait.${wait}`) + (reason ? ` · ${reason}` : '');
       const shownText = item.delivery ? queuedDeliveryText(session, item) : chatRefPlain(asyncReplyDisplay(item.text)) || composerText('composer.queue.attachmentsOnly');
       // Show the wait target on hover like the pause reason.

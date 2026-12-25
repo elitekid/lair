@@ -75,9 +75,9 @@ function gitPath() {
  * - events holds events without IDs, such as changed and notice.
  */
 // Include hostContext({ hostId, bootGeneration }) in startup data only when supplied for receipt scenarios.
-export async function startBackend({ directory, home, root = dirname(home), desktop = false, hostContext }) {
+export async function startBackend({ directory, home, root = dirname(home), desktop = false, hostContext, workerFile = desktop ? DESKTOP_WORKER_FILE : WORKER_FILE }) {
   const workerData = { directory, readyMeta: { node: process.version, pid: process.pid }, ...(hostContext ? { hostContext } : {}) };
-  const worker = fork(desktop ? DESKTOP_WORKER_FILE : WORKER_FILE, [JSON.stringify(workerData)], {
+  const worker = fork(workerFile, [JSON.stringify(workerData)], {
     env: isolatedEnv(home, root),
     execArgv: [],
     serialization: 'advanced',

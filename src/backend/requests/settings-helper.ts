@@ -3,7 +3,7 @@
 import { autoCompactOfRequest } from '../context-cap';
 import { type SettingsProposalItem, type Session, type EngineId, type EngineInfo, ENGINE_IDS, type Turn, type SettingsProposal, type AppRequest, type ApprovalMode, type AutoCompactTokens, type RecoveryPatch, type RecoverySettings, type Snapshot, ENGINE_LABELS, type Project } from '../../shared/contracts';
 import { type SettingContext, readSetting, modelValues, settingValueAllowed, sameSetting, trimProposals, catalogText, policyModels, pendingQuickSetup, usableEngine, markQuickSetup, settingRisk, refreshDoneTopics } from '../settings-assistant';
-import { topicOfTurn } from '../../logic/settings-topics';
+import { topicOfTurn, topicsOf } from '../../logic/settings-topics';
 import { engineEnabledMap } from '../../logic/engines';
 import type { EngineEnabled } from '../../shared/engine-release-data';
 import { SETTINGS_TOPICS } from '../../shared/settings-topics';
@@ -187,7 +187,7 @@ export function createSettingsHelper(deps: SettingsHelperDeps) {
       }
       if (items.length) {
         // Proposals often follow a question on the next turn. Search backward from this turn for the nearest topic marker.
-        const topic = topicOfTurn(session, turn.id) ?? turn.settingsTopic;
+        const topic = topicOfTurn(session, turn.id) ?? topicsOf(turn)[0];
         const proposal: SettingsProposal = { id: randomUUID(), turnId: turn.id, createdAt: new Date().toISOString(), items,
           ...(typeof args.note === 'string' && args.note.trim() ? { note: args.note.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '') } : {}), ...(topic ? { topic } : {}) };
         const previous = session.settingsProposals;

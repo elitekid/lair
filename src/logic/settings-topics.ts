@@ -1,5 +1,5 @@
 // Pure completion and visibility rules for AI-assisted settings topics, shared by the UI and backend.
-import type { Session } from '../shared/contracts';
+import type { Session, Turn } from '../shared/contracts';
 import { SETTINGS_TOPICS } from '../shared/settings-topics';
 
 /** Content for the closing group and pill row. */
@@ -9,10 +9,16 @@ export interface SettingsTopicsView {
   showEnd: boolean;
 }
 
+/** The topics a request worked on, latest first. Topics handed to it mid-run count once the engine has read them. */
+export function topicsOf(turn: Pick<Turn, 'settingsTopic' | 'steers'>): string[] {
+  const read = (turn.steers ?? []).flatMap(steer => steer.settingsTopic && steer.status === 'delivered' ? [steer.settingsTopic] : []);
+  return [...read.reverse(), ...(turn.settingsTopic ? [turn.settingsTopic] : [])];
+}
+
 /** Find the nearest topic marker starting at this turn and moving backward. Proposals following a question inherit the same topic. */
 export function topicOfTurn(session: Pick<Session, 'turns'>, turnId: string): string | undefined {
   for (let index = session.turns.findIndex(turn => turn.id === turnId); index >= 0; index--) {
-    const topic = session.turns[index]!.settingsTopic;
+    const topic = topicsOf(session.turns[index]!)[0];
     if (topic) return topic;
   }
   return undefined;
@@ -26,7 +32,7 @@ export function topicDone(session: Pick<Session, 'turns' | 'settingsProposals'>,
   const proposals = (session.settingsProposals ?? []).filter(proposal => proposal.topic === topic);
   if (!proposals.length) {
     return SETTINGS_TOPICS.find(item => item.id === topic)?.kind === 'review'
-      && session.turns.some(turn => turn.settingsTopic === topic && turn.status === 'completed');
+      && session.turns.some(turn => turn.status === 'completed' && topicsOf(turn).includes(topic));
   }
   const items = proposals.flatMap(proposal => proposal.items);
   return !items.some(item => item.state === 'pending') && items.some(item => item.state === 'applied');

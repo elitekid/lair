@@ -425,6 +425,8 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
     let lastErrorKind: string | undefined;
     let results = 0;
     let identified = false;
+    /** Ends the request with the last result once nothing sent is outstanding. Set while later messages still wait for theirs. */
+    let settle: (() => void) | undefined;
     let finalReply = '';
     let cost: number | undefined;
     let usageTotal: Usage | undefined;
@@ -946,7 +948,9 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
       if (steerCancelled) input.onEvent({ kind: 'steer-cancelled', id });
       if (stopping && state !== 'queued' && state !== 'started' && !covered.has(id) && !(steerCancelled && !covered.has(input.requestId))) finish(undefined, abortError());
       // No result will answer a cancelled message, so stop waiting for one.
-      if (steerCancelled) covered.add(id);
+      if (!steerCancelled) return;
+      covered.add(id);
+      if (!stopping && allCovered()) settle?.();
     }
 
     function rateLimit(message: RecordValue): void {
@@ -1017,19 +1021,28 @@ function startRequest(connection: ClaudeConnection, input: EngineInput, setup: C
         return;
       }
       // Each injected instruction adds a result. Wait for acknowledgment of all sent messages.
-      const all = identified ? [...sent].every(id => covered.has(id)) : results >= sent.size;
-      if (!all) {
+      const failed = (): void => {
+        const given = finalReply.trim() || (Array.isArray(message.errors) ? message.errors.filter(item => typeof item === 'string').join('\n') : '');
+        const reason = given || 'Claude가 실행 실패를 확인했어.';
+        finish(undefined, new EngineFailure(reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), failureKind(lastErrorKind, reason, limited), failureKind(lastErrorKind, reason, limited) === 'retry-later' ? failureCause(lastErrorKind, reason) : undefined,
+          given ? undefined : wire('wireEngine.failure.claudeRunFailed')));
+      };
+      if (!allCovered()) {
         // Finalize the earlier answer so later results and messages cannot overwrite it.
         // Strip trailing suggestion and report blocks because the live UI hides everything after the first delimiter.
         const settled = splitReply(finalReply || latestText()).body.trim();
+        // If every message still outstanding is cancelled, no further result comes and this one ends the request.
+        settle = succeeded ? () => { if (settled) finalReply = ''; complete(); } : failed;
         if (succeeded && settled) { answered = answered ? `${answered}\n\n${settled}` : settled; answeredBytes = Buffer.byteLength(answered); sinceAnswer = 0; input.onEvent({ kind: 'reply', text: currentReply() }); }
         return;
       }
       if (succeeded) { complete(); return; }
-      const given = finalReply.trim() || (Array.isArray(message.errors) ? message.errors.filter(item => typeof item === 'string').join('\n') : '');
-      const reason = given || 'Claude가 실행 실패를 확인했어.';
-      finish(undefined, new EngineFailure(reason.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), failureKind(lastErrorKind, reason, limited), failureKind(lastErrorKind, reason, limited) === 'retry-later' ? failureCause(lastErrorKind, reason) : undefined,
-        given ? undefined : wire('wireEngine.failure.claudeRunFailed')));
+      failed();
+    }
+
+    /** Whether every message sent to Claude has its result. Versions that name no messages answer each with one result. */
+    function allCovered(): boolean {
+      return identified ? [...sent].every(id => covered.has(id)) : results >= sent.size;
     }
 
     /** Last call's context (input, cache writes, cache reads and output) and model window. Leave unset if any value is unknown. */

@@ -12,6 +12,7 @@ import { AUTO_OUTPUT_HEAD_CHARS, type AutoGapRow } from './store-automation';
 import { drawCardParts } from './app-action-change';
 import type { AppActionBridgeMessage, AppActionCall, AppActionDisplay, AppActionDisplayEffect, AppActionOutcome, AppActionReply } from '../shared/app-action-wire';
 import { APP_ACTION_CHANNELS, APP_ACTION_FAIL_CODES, APP_ACTION_CHAIN_EXTEND, APP_ACTION_CHAIN_LIMIT, APP_ACTION_DUP_WINDOW_MS, APP_ACTION_PLAN_MAX_BYTES, APP_ACTION_PLAN_MAX_STEPS, APP_ACTION_RECORDS_PER_TURN, SCREEN_COMMAND_ARGS_MAX_BYTES, SCREEN_COMMAND_DATA_MAX_BYTES, SCREEN_PREVIEW_ARG } from '../shared/app-action-wire';
+import { personSent } from '../logic/send-cancel';
 import { ENGINE_LABELS, type AppActionPlanCard, type AppActionRecord, type CommonMemory, type Approval, type ApprovalMode, type EngineId, type SentFrom, type SentFromRoot, type Session, type SessionParent, type Turn, type WorktreeMergePreview } from '../shared/contracts';
 import { APPROVAL_RANK, REMOTE_AI_TITLE_MAX } from '../shared/core-types';
 import { BOARD_CLIP_MAX_MS } from '../shared/board-video';
@@ -382,7 +383,7 @@ export function deliveryOnly(turn: Pick<Turn, 'delivery' | 'prompt' | 'attachmen
 
 /** Treat result-only requests as screenless until the user injects follow-up instructions. Bundled delegation results do not count. */
 export function unattendedScreen(turn: Pick<Turn, 'delivery' | 'prompt' | 'attachments' | 'steers'>): boolean {
-  return deliveryOnly(turn) && !turn.steers?.some(steer => !steer.delivery?.length);
+  return deliveryOnly(turn) && !turn.steers?.some(steer => !steer.delivery?.length && personSent(steer.sentFrom));
 }
 
 /** The memory written by an AI save or edit. The activity row keeps its id and revision for undo. */

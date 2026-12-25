@@ -1,13 +1,12 @@
 // Whether an AI may write memory now. Memory, rules and memory moved from other tools share this answer.
 import type { SentFrom, Session, Turn } from '../shared/contracts';
+import { personSent } from '../logic/send-cancel';
 import type { RequestSource } from '../shared/request-source';
 import { wire, type WireText } from '../shared/i18n/wire';
 
 /** Whether a person wrote this text, as opposed to a schedule, a parent conversation or another AI. */
 function fromPerson(item: { requestSource?: { message?: RequestSource }; sentFrom?: SentFrom }): boolean {
-  const from = item.sentFrom;
-  if (item.requestSource?.message) return false;
-  return !from || (from.via === 'local' ? !from.scheduled : from.via === 'remote' && !from.ai);
+  return !item.requestSource?.message && personSent(item.sentFrom);
 }
 
 function hasUserWords(turn: Turn): boolean {

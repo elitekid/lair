@@ -2,6 +2,7 @@
 import type { Compaction, QueuedRequest, Session, Steer, Turn } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
 import { threadSlot } from '../logic/records';
+import { personSent } from '../logic/send-cancel';
 
 /**
  * Restrict the tool description to ongoing work assigned by the user.
@@ -33,8 +34,7 @@ export const RESTART_NEW_WORK_REQUESTS = 20;
 /** Only direct human messages take precedence over a scheduled restart. Check receipt time for follow-ups and current author for editable queue entries. */
 export function restartUserInput(item: Steer | QueuedRequest, after?: string): boolean {
   if (item.delivery || ('state' in item ? item.continuation || item.aiWritten : item.cancelled)) return false;
-  const from = item.sentFrom;
-  if (from?.via === 'ai' || (from?.via === 'remote' && from.ai) || (from?.via === 'local' && from.scheduled)) return false;
+  if (!personSent(item.sentFrom)) return false;
   return after === undefined || Date.parse(item.createdAt) > Date.parse(after);
 }
 
