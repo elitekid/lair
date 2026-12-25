@@ -27,7 +27,7 @@ export function processTables() {
 }
 
 // PRUV_ROOT points to Pruv sources (engineimport 0.4.0, documents 0.2.0, main at PRUV_PIN). pruvc and pruv-order are build tools. N-API builds without LLVM. Only the macOS Vision helper (buildVision) needs pruvc with LLVM 22.
-const PRUV_PIN = '9b257db6a36d087dea840db106aff1a50356b814';
+const PRUV_PIN = 'aec22e8275b9d844280a772259f310fc54d94cb6';
 // cross accepts a list of Linux targets or Windows x64 alone. The Vision helper runs only on macOS.
 export async function buildNative(out, modules, cross) {
   const windows = cross?.includes('win32-x64');
@@ -80,7 +80,7 @@ export async function buildNative(out, modules, cross) {
   }
   if (compiler && (names.includes('engine-import') || names.includes('assets') || names.includes('checkpoints') || names.includes('codex-events') || names.includes('agent-tools') || names.includes('engine-events') || names.includes('processes'))) {
     const digest = parserDigest(join(compiler.root, 'pkgs', 'engineimport'));
-    if (digest !== '0ed151c9ee9263c7d9e18a65d53c8d879705454586ac08431cfc5de38ddfa78c') {
+    if (digest !== '6738d3d8c99fc4d88f2bccb07f91b7071440f065db35aaf7c680213aef8a17c3') {
       throw new Error(`engineimport 0.4.0 소스 지문이 달라: ${digest}`);
     }
   }
@@ -298,7 +298,7 @@ const bridgeFiles = {
   checkpoints: ['crypto/Cargo.toml', 'crypto/src/lib.rs', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs',
     'fs/src/bounded.rs', 'collate/Cargo.toml', 'collate/src/lib.rs',
     'regex/Cargo.toml', 'regex/src/lib.rs', 'regex/NOTICE.md', 'regex/vendor/SHA256SUMS', '../bench/l3/pkgs/regex/regex.pruv', '../bench/l3/pkgs/regex/engine.pruv',
-    'host/Cargo.toml', 'host/src/lib.rs', 'host/src/sys.rs', 'host/src/zstream.rs',
+    'host/Cargo.toml', 'host/src/lib.rs', 'host/src/sys.rs', 'host/src/zone.rs', 'host/src/zstream.rs',
     'watch/Cargo.toml', 'watch/src/lib.rs', 'watch/src/batch.rs', 'watch/src/linux.rs', 'watch/src/macos.rs', 'watch/src/windows.rs', 'watch/src/watch_generated.rs',
     'sqlite/Cargo.toml', 'sqlite/src/lib.rs'],
 };
@@ -308,10 +308,10 @@ bridgeFiles.ocr = ['ocr/CMakeLists.txt', 'ocr/Cargo.toml', 'ocr/NOTICE.md', 'ocr
   'ocr/src/header.rs', 'ocr/src/lib.rs', 'ocr/vendor/SHA256SUMS', 'fs/Cargo.toml', 'fs/src/lib.rs', 'fs/src/kind_generated.rs', 'fs/src/checkpoint.rs', 'fs/src/batch.rs', 'fs/src/bounded.rs',
   '../pkgs/engineimport/native/fs/src/path.rs', '../pkgs/engineimport/native/fs/src/path_generated.rs', '../pkgs/engineimport/adapter/Cargo.toml'];
 const bridgeDigests = {
-  'agent-tools': '4f10cd13287e45bc0529a3276fbfccbb2c92e57eb4ff5442be1b4cb055519137',
-  assets: 'e02b593af1f75de8a0a09a37a401642ea28a6790a4861c8285eb93d891907bb2',
-  checkpoints: '20cd9ad928a37dec7380ed1c65b8f61facc0384d704e96af975d2690893c194d',
-  ocr: '2da27f0b10fc1636a107cd71426a0ca8cd2ca2a198872474e3ddae36681a6941',
+  'agent-tools': 'c3ef813109f742e8ba0fb3b941185f52ccea1ffd6c16dac480461856fda41239',
+  assets: 'eaee837460fa6c408ff38f32bffeff67a34cc7d6b748d0023484ee806c40604d',
+  checkpoints: '4e274fd3558cd497ae7babbfcd1fef4cd1e44066d0feba73772580b953b23afb',
+  ocr: '6c949ef658907e7dcf9747921f26c5521f6795f9b14aeefdf0e3facdafc5419c',
 };
 
 // Point Cargo path dependencies (native/<module>/pruv/...) at the pinned Pruv sources. Windows junctions require no administrator privileges.
@@ -376,7 +376,7 @@ function buildCompiler(target, cargo, needOrderTool, llvm = undefined) {
     .filter(file => /\.(rs|toml|c|ll)$/.test(file))
     .map(file => 'crates/' + file.replaceAll('\\', '/'));
   const digest = sourceDigest(pruv, ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', ...sources]);
-  if (digest !== 'a71544e745c1252e806989700be3b3e5d30c36d86c94c752f8e761d871470a56') {
+  if (digest !== '418073bb15b8265eab8acc511543415998b60d7c4cfcb9ec50f4c994157b9a5c') {
     throw new Error(`Pruv 빌드 도구 소스 지문이 달라(고정 Pruv ${PRUV_PIN}이 필요해): ${digest}`);
   }
   return sharedCompiler(pruv, digest, sourceDigest, cargo, needOrderTool, llvm);
