@@ -421,26 +421,26 @@
         },
         "aiFirst": {
           "offset": 0,
-          "end": 1946,
+          "end": 5368,
           "total": 12000,
-          "nextOffset": 1946,
+          "nextOffset": 5368,
           "resultLength": 12000,
           "text": {
-            "length": 1946,
-            "sha256": "1ed9ab70bc1221e9",
+            "length": 5368,
+            "sha256": "857edc6c496fb43b",
             "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
           }
         },
         "aiNext": {
-          "offset": 1946,
-          "end": 3888,
+          "offset": 5368,
+          "end": 12000,
           "total": 12000,
-          "nextOffset": 3888,
+          "nextOffset": null,
           "resultLength": 12000,
           "text": {
-            "length": 1942,
-            "sha256": "56b8806041df847f",
-            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+            "length": 6632,
+            "sha256": "5c68daef8ff215d2",
+            "head": "한다. (156) Second, the text must survive a restart. (157) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(158) 조사 결과를 정리한다.\n(159) The quick brown "
           }
         },
         "queued": {
@@ -889,26 +889,26 @@
         },
         "aiFirst": {
           "offset": 0,
-          "end": 1946,
+          "end": 5368,
           "total": 12000,
-          "nextOffset": 1946,
+          "nextOffset": 5368,
           "resultLength": 12000,
           "text": {
-            "length": 1946,
-            "sha256": "1ed9ab70bc1221e9",
+            "length": 5368,
+            "sha256": "857edc6c496fb43b",
             "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
           }
         },
         "aiNext": {
-          "offset": 1946,
-          "end": 3888,
+          "offset": 5368,
+          "end": 12000,
           "total": 12000,
-          "nextOffset": 3888,
+          "nextOffset": null,
           "resultLength": 12000,
           "text": {
-            "length": 1942,
-            "sha256": "56b8806041df847f",
-            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+            "length": 6632,
+            "sha256": "5c68daef8ff215d2",
+            "head": "한다. (156) Second, the text must survive a restart. (157) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(158) 조사 결과를 정리한다.\n(159) The quick brown "
           }
         },
         "queued": {
@@ -1357,26 +1357,26 @@
         },
         "aiFirst": {
           "offset": 0,
-          "end": 1946,
+          "end": 5368,
           "total": 12000,
-          "nextOffset": 1946,
+          "nextOffset": 5368,
           "resultLength": 12000,
           "text": {
-            "length": 1946,
-            "sha256": "1ed9ab70bc1221e9",
+            "length": 5368,
+            "sha256": "857edc6c496fb43b",
             "head": "[long-result]\nThe quick brown fox jumps over the lazy dog.\n(0) 첫째, 저장된 값은 그대로 읽혀야 한다. (1) Second, the text must survive "
           }
         },
         "aiNext": {
-          "offset": 1946,
-          "end": 3888,
+          "offset": 5368,
+          "end": 12000,
           "total": 12000,
-          "nextOffset": 3888,
+          "nextOffset": null,
           "resultLength": 12000,
           "text": {
-            "length": 1942,
-            "sha256": "56b8806041df847f",
-            "head": "d, the text must survive a restart. (57) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(58) 조사 결과를 정리한다.\n(59) The quick brown fox jumps over the"
+            "length": 6632,
+            "sha256": "5c68daef8ff215d2",
+            "head": "한다. (156) Second, the text must survive a restart. (157) \n\n셋째 줄바꿈 두 번 뒤의 문단이다.\n(158) 조사 결과를 정리한다.\n(159) The quick brown "
           }
         },
         "queued": {

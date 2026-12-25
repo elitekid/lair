@@ -847,7 +847,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'history.list-children': {
-    doc: '부모 대화의 직계 하위 대화 목록을 읽는다(상태 running·waiting·held·failed·idle, 보류 개수·사유, 마지막 오류; 부른 대화나 그 직계 하위의 것만 읽을 수 있다).',
+    doc: '부모 대화의 직계 하위 대화 목록을 읽는다(상태 running·waiting·held·failed·idle, 보류 개수·사유, 마지막 오류; 부른 대화와 그 아래 대화의 것만 읽을 수 있다).',
     args: {
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },

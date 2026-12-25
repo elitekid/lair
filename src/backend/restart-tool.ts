@@ -25,6 +25,13 @@ export const RESTART_NEXT_INVALID = {
 /** Validate trimmed next. Allow empty for batch closure, which prepares a fresh engine thread without submitting a first request. */
 export const restartNextOk = (kind: 'batch' | 'new_work' | 'user_asked', next: string): boolean =>
   next.length <= RESTART_NEXT_LIMIT && (next.length > 0 || kind === 'batch');
+/** List files outside the working folder at the end of next when they fit. note tells the model what happened to them. */
+export function nameOutsideFiles(next: string, outside: string[], text: (typeof ENGINE_TEXT.restartResults)['ko']): { next: string; note: string } {
+  if (!outside.length) return { next, note: '' };
+  const paths = outside.join(', ');
+  const listed = `${next}${text.outsideFiles(paths)}`;
+  return next && listed.length <= RESTART_NEXT_LIMIT ? { next: listed, note: text.outsideNamed(paths) } : { next, note: text.outsideLeft(paths) };
+}
 /** Limit consecutive automatic fresh starts without a user message. */
 export const RESTART_CHAIN_LIMIT = 8;
 /** Conversation length threshold for new_work. Use measured context tokens or fall back to the user request count. */

@@ -140,6 +140,8 @@ export interface AppActionHost {
   closed(session: Pick<Session, 'id'>, turn: Pick<Turn, 'id' | 'attemptId'>, signal: AbortSignal): boolean;
   /** Look up a conversation in memory. */
   session(id: string): Session | undefined;
+  /** Conversations sharing this short ID, a few at most. */
+  sessionsLike(id: string): Session[];
   /** Conversation instruction language. */
   /** Language for user-facing activity rows and approval cards. */
   textLanguageOf(session: Session): EngineLanguage;
@@ -202,6 +204,8 @@ const PLAN_SINGLE_TRANSFER: ReadonlySet<string> = new Set(['request.transfer-not
   'request.transfer-folder-retarget', 'request.transfer-preview', 'request.transfer-candidates', 'request.transfer-themes-inspect']);
 const RESULT_BYTES = 4 * 1024;
 const PLAN_RESULT_BYTES = 12 * 1024;
+/** Room for the largest page of history.read-delegation (DELEGATION_PAGE_BYTES) and its wrapper. */
+const DELEGATION_RESULT_BYTES = 17 * 1024;
 /** Wait 10 minutes for merge or base updates and 2 minutes for other steps. On timeout report unknown without retrying. */
 const REPLY_WAIT_MS = 120_000;
 const MERGE_WAIT_MS = 600_000;
@@ -261,14 +265,39 @@ const SHORT_REF = /^[0-9a-f-]{6,35}$/i;
 /** Apply the same short ID expansion and rejection rules to every session ID argument here. */
 const SESSION_REF_FIELDS = ['sessionId', 'parentSessionId', 'sessionIds', 'targetSessionId', 'fromSessionId', 'terminalSessionId'] as const;
 
+/** Delegation and request ID arguments that take a short ID, looked up inside the target conversation. */
+const INNER_REF_FIELDS = { delegationId: 'delegations', turnId: 'turns', turnIds: 'turns' } as const;
+/** Candidates listed when a short ID matches several items. */
+const REF_CANDIDATES_MAX = 5;
+
 /** Prefer exact session IDs. On a miss, scan for a unique 6–35 character prefix and return undefined for zero or multiple matches. */
-export function resolveSessionRef(sessions: ReadonlyMap<string, Session>, id: string): Session | undefined {
+function resolveSessionRef(sessions: ReadonlyMap<string, Session>, id: string): Session | undefined {
   const exact = sessions.get(id);
   if (exact || !SHORT_REF.test(id)) return exact;
-  let found: Session | undefined;
+  const found = shortRefMatches(sessions.values(), id, 2);
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** Items whose ID starts with this short ID, up to max. A full ID matches nothing here. */
+function shortRefMatches<T extends { id: string }>(items: Iterable<T>, id: string, max = REF_CANDIDATES_MAX): T[] {
+  const found: T[] = [];
+  if (!SHORT_REF.test(id)) return found;
   const low = id.toLowerCase();
-  for (const [key, session] of sessions) if (key.startsWith(low)) { if (found) return undefined; found = session; }
+  for (const item of items) if (item.id.startsWith(low)) { found.push(item); if (found.length >= max) break; }
   return found;
+}
+
+/** Conversation lookups by full or short ID over the live conversation map. */
+export const sessionRefs = (sessions: () => ReadonlyMap<string, Session>): Pick<AppActionHost, 'session' | 'sessionsLike'> => ({
+  session: id => resolveSessionRef(sessions(), id),
+  sessionsLike: id => shortRefMatches(sessions().values(), id),
+});
+
+/** Refuse a short ID shared by several items and list them. */
+function ambiguousRef(field: string, candidates: { id: string; title?: string }[], language: EngineLanguage): Refusal {
+  const detail = wire('wireWork.appAction.refAmbiguous', { field });
+  const message = wireLocal(detail, '', language === 'ko' ? 'ko' : 'en');
+  return { code: 'invalid', message, extra: { field, candidates }, display: { outcome: 'failed', detail: message, detailI18n: detail } };
 }
 
 /** Suggest real names ranked by shared name fragments for unknown actions. Return an empty list without matches. */
@@ -1431,6 +1460,11 @@ export class AppActionRunner {
   private admit(session: Session, turn: Turn, entry: AppActionEntry, rawArgs: Record<string, unknown>, sessionIdArg: unknown, language: EngineLanguage): Admitted | { refuse: Refusal } {
     const args: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(rawArgs)) if (!STRIPPED_ARGS.has(key)) args[key] = value;
+    // Models often name the conversation to open in sessionId. Their own ID there still means the caller.
+    if (entry.name === 'screen.pane-open-session' && args.targetSessionId === undefined && typeof args.sessionId === 'string' && this.host.session(args.sessionId)?.id !== session.id) {
+      args.targetSessionId = args.sessionId;
+      delete args.sessionId;
+    }
     // Both automatic compaction requests target one level only. Skip the session ID default for project or global settings.
     const layerOther = (entry.name === 'request.file-favorites' && args.projectId !== undefined) || (entry.name === 'request.auto-compact-read' && args.scope !== 'session') || (entry.name === 'request.set-auto-compact-override' && args.projectId !== undefined);
     if ('sessionId' in entry.params.properties && args.sessionId === undefined && !layerOther) {
@@ -1459,10 +1493,26 @@ export class AppActionRunner {
         const given = args[field];
         const unresolved = (Array.isArray(given) ? given : [given]).find((id): id is string => typeof id === 'string' && SHORT_REF.test(id));
         if (unresolved === undefined) continue;
+        const alike = this.host.sessionsLike(unresolved);
+        if (alike.length > 1) return { refuse: ambiguousRef(field, alike.map(item => ({ id: item.id, title: clip(item.title, 80) })), language) };
         const detail = wire('wireWork.appAction.receiverNotFoundDetail', { field, received: describeReceived(unresolved) });
         const message = wireLocal(detail, '', language === 'ko' ? 'ko' : 'en');
         return { refuse: { code: 'invalid', message, extra: { field }, display: { outcome: 'failed', detail: message, detailI18n: detail } } };
       }
+    }
+    // Expand short delegation and request IDs the same way. Leave unmatched ones for the action's own not-found reply.
+    const owner = remote ? undefined : typeof args.sessionId === 'string' ? this.host.session(args.sessionId) : session;
+    for (const [field, list] of Object.entries(INNER_REF_FIELDS)) {
+      const given = args[field];
+      if (!owner || given === undefined || !(field in entry.params.properties)) continue;
+      const items: readonly { id: string }[] = owner[list] ?? [];
+      const ids = Array.isArray(given) ? [...given] : [given];
+      for (const [index, id] of ids.entries()) {
+        const alike = typeof id === 'string' ? shortRefMatches(items, id) : [];
+        if (alike.length > 1) return { refuse: ambiguousRef(field, alike.map(item => ({ id: item.id })), language) };
+        if (alike.length) ids[index] = alike[0].id;
+      }
+      args[field] = Array.isArray(given) ? ids : ids[0];
     }
     const generated = new Set<string>();
     // Always generate request IDs in the app because model values may fail format checks.
@@ -1532,7 +1582,7 @@ export class AppActionRunner {
     return { args, generated, judged, view: grade === 'view' };
   }
 
-  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach and children to caller or direct children. Allow session-set-parent only for parentless or direct children with caller as parent. Return refusal reasons. */
+  /** create-session accepts only the caller as parent and sets parentBy to 'ai'. Limit detach to caller or direct children and child lists to the caller or anything below it. Allow session-set-parent only for parentless or direct children with caller as parent. Return refusal reasons. */
   private childRelation(session: Session, entry: AppActionEntry, args: Record<string, unknown>): WireText | undefined {
     if (entry.name === 'request.create-session' && args.parentSessionId !== undefined) {
       if (args.parentSessionId !== session.id) return wire('wireWork.appAction.parentOnlyThis');
@@ -1545,8 +1595,18 @@ export class AppActionRunner {
     }
     const foreign = typeof args.sessionId === 'string' && args.sessionId !== session.id && this.host.session(args.sessionId)?.parent?.sessionId !== session.id;
     if (foreign && entry.name === 'request.session-detach-parent') return wire('wireWork.appAction.detachOnlyOwn');
-    if (foreign && (entry.name === 'request.session-children' || entry.name === 'history.list-children')) return wire('wireWork.appAction.childrenOnlyOwn');
+    if (foreign && (entry.name === 'request.session-children' || entry.name === 'history.list-children') && !this.isBelow(args.sessionId as string, session.id)) return wire('wireWork.appAction.childrenOnlyOwn');
     return undefined;
+  }
+
+  /** Whether the conversation sits anywhere below ancestorId, stopping at a parent loop. */
+  private isBelow(id: string, ancestorId: string): boolean {
+    const seen = new Set<string>();
+    for (let at = this.host.session(id)?.parent?.sessionId; at !== undefined && !seen.has(at); at = this.host.session(at)?.parent?.sessionId) {
+      if (at === ancestorId) return true;
+      seen.add(at);
+    }
+    return false;
   }
 
   /**
@@ -2149,6 +2209,7 @@ export class AppActionRunner {
     const attachGuide = entry.name === 'request.worktree-merge-view' && okRecord && args.action === 'merge';
     // Return this text unchanged within the limit, matching limited. Shrink oversized pages only if offset is supported to avoid repeating the same prefix.
     let fitText = page?.text;
+    const resultBytes = entry.name === 'history.read-delegation' ? DELEGATION_RESULT_BYTES : RESULT_BYTES;
     if (!attachGuide && !page) {
       let text = (LONG_VALUE_ACTIONS.has(entry.name) ? longValueText(shown, args.offset) : undefined) ?? JSON.stringify(shown);
       if (entry.name === 'request.migrate-rules-preview' && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) {
@@ -2157,7 +2218,7 @@ export class AppActionRunner {
       // For oversized results or explicit offsets, slice long fields as text and provide nextOffset.
       const longField = LONG_FIELD_ACTIONS.get(entry.name);
       if (longField && (args.offset !== undefined || Buffer.byteLength(text, 'utf8') > RESULT_BYTES)) text = longValueText(shown, args.offset, longField) ?? text;
-      if (Buffer.byteLength(text, 'utf8') <= RESULT_BYTES) fitText = text;
+      if (Buffer.byteLength(text, 'utf8') <= resultBytes) fitText = text;
       else if (takesOffset) shown = shrinkPage(replyResult, entry.channel === 'screen', args, outcome, redact) ?? shown;
     }
     // If a follow-up stops, render activity with a UI wire key, preferring the main process key over model text.
@@ -2171,7 +2232,7 @@ export class AppActionRunner {
     // For reads without offset support, suggest narrower arguments when clipped because the remainder is inaccessible. limited adds extra only on truncation.
     // Restrict retry guidance to reads to avoid repeating changes.
     const hint = takesOffset || effect !== 'read' ? {} : { hint: tx(language, /* i18n-keep: App action result for the model only. */ '결과가 잘렸습니다. 인자를 좁혀(대상 수를 줄여) 다시 부르세요.', 'The result was cut off. Call again with narrower arguments (fewer targets).') };
-    return { text: fitText ?? limitedWithMergeNextStep(shown, RESULT_BYTES, { outcome, ...hint }, language, attachGuide, redact) };
+    return { text: fitText ?? limitedWithMergeNextStep(shown, resultBytes, { outcome, ...hint }, language, attachGuide, redact) };
   }
 
   // Plans

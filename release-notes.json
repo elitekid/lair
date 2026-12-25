@@ -20,6 +20,16 @@
         "kind": "fixed",
         "ko": "AI가 띄어쓰기 없이 긴 값이 든 주소를 열 때 앱이 잠시 멈추던 문제를 고쳤습니다.",
         "en": "Fixed a freeze when the AI opened an address containing a very long value without spaces."
+      },
+      {
+        "kind": "improved",
+        "ko": "AI가 작업 카드를 쓰지 않고 일을 위임해도 거절하지 않고, 위임 내용으로 작업 카드를 만듭니다.",
+        "en": "When the AI delegates work without a work card, Lair now makes the card from the delegation instead of refusing it."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 줄임 번호로 위임을 멈추거나 읽지 못하던 문제와 하위 대화 아래의 하위 목록을 읽지 못하던 문제를 고쳤습니다.",
+        "en": "Fixed the AI failing to stop or read a delegation by its short id, or to list sub-chats below a sub-chat."
       }
     ]
   },

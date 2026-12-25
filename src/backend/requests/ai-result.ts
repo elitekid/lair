@@ -3,6 +3,8 @@
 import { WireError, wire } from '../../shared/i18n/wire';
 
 export const AI_RESULT_BYTES = 3000;
+/** Delegation results are read to the end more often than other results, so their pages are larger, most of all once a read continues. */
+export const DELEGATION_PAGE_BYTES = { first: 8000, next: 16000 } as const;
 
 export const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
@@ -84,11 +86,11 @@ export function fillLists(base: unknown, lists: readonly (readonly unknown[])[])
  * Take text from the aligned UTF-16 offset while the full JSON fits. build(body, end) includes nextOffset unless at the end.
  * Preserve surrogate pairs and return empty text at or beyond the end.
  */
-export function fitSlice(text: string, offset: number, build: (body: string, end: number) => unknown): { body: string; end: number } {
+export function fitSlice(text: string, offset: number, build: (body: string, end: number) => unknown, bytes = AI_RESULT_BYTES): { body: string; end: number } {
   const total = text.length;
   if (offset >= total) return { body: '', end: total };
   // Each UTF-16 unit costs at least one JSON byte. Bound the search by the budget to avoid serializing the entire remainder.
-  const size = largestFit(Math.min(total - offset, AI_RESULT_BYTES), count => bytesOf(build(text.slice(offset, offset + count), offset + count)) <= AI_RESULT_BYTES);
+  const size = largestFit(Math.min(total - offset, bytes), count => bytesOf(build(text.slice(offset, offset + count), offset + count)) <= bytes);
   let end = offset + size;
   if (end < total && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end += end - 1 > offset ? -1 : 1;
   return { body: text.slice(offset, end), end };

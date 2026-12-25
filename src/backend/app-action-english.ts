@@ -200,7 +200,7 @@ export const ENGLISH_APP_ACTIONS: Readonly<Record<string, string>> = {
   'history.list-worktrees': 'Reads worktrees and isolated copies (kind, stage, branch, folder, source, linked conversations, setup command and error, PR), filtered by worktreeId or a folder/branch substring. Setup output is read with request.worktree-prep-view action "output".',
   'history.list-chat-folders': 'Reads the chat organizing folders (folderId, name, path) and the folder root, optionally filtered by a name or path substring. Use it to find the folderId for request.move-session-folder.',
   'history.list-effects': 'Reads the log of real effects, newest first (actor: person, ai or task (local task); action; target; summarized detail; result). Saving or changing schedules, local command runs and changing AI app actions are recorded. Filter by scheduleId, actorKind, action, from, or to (ISO). If the result has nextOffset, pass it as offset to keep reading.',
-  'history.list-children': 'Reads the direct sub-conversations of a conversation (state running/waiting/held/failed/idle, held count and reason, last error). Only this conversation or its direct sub-conversations can be read.',
+  'history.list-children': 'Reads the direct sub-conversations of a conversation (state running/waiting/held/failed/idle, held count and reason, last error). Only this conversation and those below it can be read.',
   'history.list-account-models':'Reads the model ids of a connected account (custom or local provider) with one GET to the saved model list address using the saved settings. Nothing is saved, no key is in the result, and API-key-only accounts are refused. Optionally filtered by a substring.',
 
   // memory

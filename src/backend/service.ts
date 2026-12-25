@@ -153,7 +153,7 @@ import { claudeSkillOverrides, codexSkillsOffArgs, setSkillsOff } from './skills
 import { ATTACH_LIMIT_TEXT, ATTACH_LIMIT_WIRE, ATTACHMENTS_PER_REQUEST, ENDING_TEXT, ENDING_WIRE, sessionRunOf, type SessionRunBlock } from './session-run';
 import { askWithFreshNotices, restartBlockerDetails, restartBlockersOf, restartNoticeLines, saveRestartAsk, settleRestartNotices } from './restart-blockers';
 import { compactedAlready, contextReading, startGuardedRestart, type GuardedRestartDeps } from './context-cap';
-import { cancelAskForSteer, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
+import { cancelAskForSteer, nameOutsideFiles, restartDescription, restartSchema, RESTART_ASK_DOCUMENT_LIMIT, RESTART_CHAIN_LIMIT, RESTART_NEW_WORK_REQUESTS, RESTART_NEW_WORK_TOKENS, RESTART_NEXT_INVALID, restartLengthOf, restartNextOk, restartUserInput } from './restart-tool';
 import { SentContexts, withoutSentContext, type ContextBlocks } from './sent-context';
 import { releaseNotesView } from './release-notes-state';
 import { carryLiveRecords, heldResult, resultCopy } from './retry-save';
@@ -203,7 +203,7 @@ import { conversationLanguages } from './conversation-language';
 import { approvalWithSender, stampSenderApproval } from './sender-approval';
 import { createSessionHost } from './app-action-create-host';
 import { LIMIT_ACCOUNT_SWITCH } from './app-action-descriptions';
-import { actionTargetNames, aiCallScope, AppActionRunner, holdExempt, leanResultOf, leanScope, readAppActionMergeBasis, resolveSessionRef, recordAppActionActivity, type AppActionMergeBasis } from './app-actions';
+import { actionTargetNames, aiCallScope, AppActionRunner, holdExempt, leanResultOf, leanScope, readAppActionMergeBasis, sessionRefs, recordAppActionActivity, type AppActionMergeBasis } from './app-actions';
 import { readAppActionProjectBasis } from './app-action-project-basis';
 import { afterTurnProjectRelocation } from './project-relocate/deferred';
 import { isViewRequestKind } from './app-action-view-request';
@@ -457,7 +457,7 @@ export class SessionService {
     savedScheduleId: requestId => this.scheduleRequests.savedScheduleId(requestId),
     runnerStatus: () => this.scheduleRequests.runnerStatus(),
     closed: (session, turn, signal) => this.approvalClosed(session, turn, signal),
-    session: id => resolveSessionRef(this.sessions, id),
+    ...sessionRefs(() => this.sessions),
     ...this.languages,
     open:(session, turn, signal, card, body, bodyI18n) => this.openApproval(session, turn, signal, { kind: 'app-action', cwd: session.projectPath, appAction: card }, body, bodyI18n),
     record: (session, turn, record) => recordAppActionActivity(session, turn, record, {
@@ -8203,6 +8203,7 @@ export class SessionService {
     const known = this.knownDocuments(first.session);
     const projectPath = first.session.projectPath;
     const documents: RestartDocument[] = [];
+    const outside: string[] = [];
     const seen = new Set<string>();
     for (const path of paths) {
       if (typeof path !== 'string' || !path || path.length > 4096 || !isAbsolute(path)) return refuse(R.documentPath(String(path).slice(0, 200)));
@@ -8213,12 +8214,12 @@ export class SessionService {
       } catch { return refuse(R.notFound(path)); }
       if (seen.has(real)) continue;
       seen.add(real);
-      // Use existing session attachment or result records when available. Otherwise require repository documents inside the workspace and reject links leading outside.
+      // Use existing session attachment or result records when available, then files inside the workspace. Name anything else, links leading outside included, by path only.
       const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(doc.path, real));
       if (recorded) { documents.push(recorded); continue; }
       let root: string;
       try { root = await realpath(projectPath); } catch { return refuse(R.folderUnknown); }
-      if (!withinPath(root, real)) return refuse(R.outside(path));
+      if (!withinPath(root, real)) { outside.push(path); continue; }
       documents.push({ name: basename(real), path: real, source: 'project' });
     }
     // Recheck current state because the request may have ended or delegations changed during validation.
@@ -8249,7 +8250,8 @@ export class SessionService {
     const notices = chain || !next ? [] : blockers.notices;
     // Preserve file changes since the prior schedule even when rescheduling in the same request.
     const afterWork = kind === 'new_work' && turn.restartAsk?.kind === 'new_work' && turn.restartAsk.afterWork === true;
-    const ask: RestartAsk = { id: randomUUID(), next: next ? `${restartNoticeLines(notices, chain ? [] : blockers.parked, this.languages.textLanguageOf(session), 'reserve')}${next}` : '', ...(reason ? { reason } : {}), kind, ...(afterWork ? { afterWork: true as const } : {}), documents, askedAt,
+    const named = nameOutsideFiles(next, outside, R);
+    const ask: RestartAsk = { id: randomUUID(), next: next ? `${restartNoticeLines(notices, chain ? [] : blockers.parked, this.languages.textLanguageOf(session), 'reserve')}${named.next}` : '', ...(reason ? { reason } : {}), kind, ...(afterWork ? { afterWork: true as const } : {}), documents, askedAt,
       state: chain ? 'skipped' : 'pending',
       ...(chain ? { stateReason: `사용자 글 없이 새로 시작을 ${RESTART_CHAIN_LIMIT}번 이어 했어` } : {}) };
     // Repeated calls in one request replace the ID. Retain suggestions even at the limit to prefill confirmation.
@@ -8266,7 +8268,7 @@ export class SessionService {
     turn.restartAsk = structuredClone(ask);
     this.changed();
     if (chain) return refuse(R.chain(RESTART_CHAIN_LIMIT));
-    return { text: kind === 'new_work' ? R.acceptedAutoNewWork : next ? R.acceptedAuto : R.acceptedWait };
+    return { text: (kind === 'new_work' ? R.acceptedAutoNewWork : next ? R.acceptedAuto : R.acceptedWait) + named.note };
   }
 
   /**

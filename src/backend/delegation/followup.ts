@@ -29,11 +29,11 @@ export function resolveFollowup(session: Pick<Session, 'delegations'>, ref: stri
   return matched.length === 1 ? { item: matched[0] } : { code: 'followup-not-found' };
 }
 
-/** True if continue includes role, mode, target, folder, directory or command. */
-export function fixedFieldsGiven(args: Record<string, unknown>): boolean {
+/** True if continue tries to set role, mode, target, folder, directory or command. Repeating the earlier role or mode changes nothing. */
+function fixedFieldsGiven(args: Record<string, unknown>, prev: Pick<Delegation, 'role' | 'mode'>): boolean {
   return FIXED_FIELDS.some(key => {
     const value = args[key];
-    if (value === undefined || value === null) return false;
+    if (value === undefined || value === null || ((key === 'role' || key === 'mode') && value === prev[key])) return false;
     return typeof value === 'string' ? value.trim() !== '' : true;
   });
 }
@@ -229,13 +229,13 @@ export function followupTarget(prev: Delegation, candidate: DelegationAttempt | 
  * Call plan.gate() again immediately before creation because folder validation awaits in between.
  */
 export async function prepareFollowup(deps: FollowupDeps, args: Record<string, unknown>): Promise<{ refuse: string } | { plan: FollowupPlan }> {
-  if (fixedFieldsGiven(args)) return refused(deps, { code: 'followup-fixed' });
   const early = deps.session();
   const first = early ? resolveFollowup(early, args.continue as string) : undefined;
   if (first && 'item' in first && first.item.status === 'unknown' && first.item.mode !== 'write' && !first.item.unknownReleasedAt) await deps.recheckUnknown();
   const checked = checkFollowup(deps, args.continue);
   if ('refuse' in checked) return checked;
   const { prev } = checked;
+  if (fixedFieldsGiven(args, prev)) return refused(deps, { code: 'followup-fixed' });
 
   const text = engineText(DELEGATION_TEXT.followup, deps.language);
   const outcome = prev.write?.outcome;
@@ -258,7 +258,7 @@ export async function prepareFollowup(deps: FollowupDeps, args: Record<string, u
   const planned: Record<string, unknown> = { task: args.task, mode: prev.mode, folder: prev.directory, ...(prev.role ? { role: prev.role } : {}), ...(target ? { target } : {}) };
   const carriedFields = ['done', 'returns', 'timeoutMinutes', 'attempts'];
   for (const key of carriedFields) if (args[key] !== undefined) planned[key] = args[key];
-  const ignored = Object.keys(args).filter(key => key !== 'continue' && key !== 'task' && !carriedFields.includes(key));
+  const ignored = Object.keys(args).filter(key => key !== 'continue' && key !== 'task' && !carriedFields.includes(key) && !(FIXED_FIELDS as readonly string[]).includes(key));
   const ignoredNotice = ignored.length ? engineText({
     ko: /* i18n-keep: Sentence returned as an AI tool result */ `continue에서는 task, done, returns, timeoutMinutes, attempts만 사용합니다. 무시한 필드: ${ignored.join(', ')}.`,
     en: `With continue, only task, done, returns, timeoutMinutes and attempts are used. Ignored: ${ignored.join(', ')}.`,

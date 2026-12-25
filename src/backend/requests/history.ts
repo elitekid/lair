@@ -17,7 +17,7 @@ import { describeReceived } from '../inputs/common';
 import { redactProviderKeys } from '../provider-accounts';
 import type { SubSessionDetail } from '../sub-sessions';
 import type { FindDetailResult } from '../../shared/session-search';
-import { AI_RESULT_BYTES, alignOffset, bytesOf, clipChars, fillLists, fitSlice, largestFit, offsetOf, pageOf } from './ai-result';
+import { AI_RESULT_BYTES, alignOffset, bytesOf, clipChars, DELEGATION_PAGE_BYTES, fillLists, fitSlice, largestFit, offsetOf, pageOf } from './ai-result';
 import type { ListEffectsResult } from '../../shared/requests/history-actions';
 import { identifier } from './common';
 import type { DomainRequest } from './types';
@@ -301,14 +301,14 @@ const schedulePartInvalid = (): WireError => new WireError(wire('wireWork.aiResu
 
 export function createHistoryRequests(deps: HistoryRequestDeps) {
   /** Page text from character offset within budget, placing head fields first and adding nextOffset if more remains. */
-  function textPage(text: string, offset: unknown, head: Record<string, unknown> = {}, whole?: { total: number; from: number }): Record<string, unknown> {
+  function textPage(text: string, offset: unknown, head: Record<string, unknown> = {}, whole?: { total: number; from: number }, bytes?: number): Record<string, unknown> {
     // With whole, text starts at from within the full body. Report positions and total against that body.
     const from = whole?.from ?? 0;
     const total = whole?.total ?? text.length;
     // Clamp offsets to end even if text shrank between reads.
     const start = alignOffset(text, Math.min(offsetOf(offset), total) - from) + from;
     const build = (body: string, end: number) => ({ ...head, offset: start, end, total, ...(end < total ? { nextOffset: end } : {}), text: body });
-    const { body, end } = fitSlice(text, start - from, (part, last) => build(part, last + from));
+    const { body, end } = fitSlice(text, start - from, (part, last) => build(part, last + from), bytes);
     return build(body, end + from);
   }
 
@@ -316,14 +316,15 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
     if (part !== undefined && !DELEGATION_PARTS.includes(part as DelegationPart)) throw new WireError(wire('wireWork.aiResult.delegationPartInvalid'), 'part 는 task·result·partial·activity 중 하나여야 합니다.');
     const chosen: DelegationPart = (part as DelegationPart | undefined) ?? 'result';
     const found = deps.readDelegation(sessionId, delegationId);
+    const bytes = offsetOf(offset) > 0 ? DELEGATION_PAGE_BYTES.next : DELEGATION_PAGE_BYTES.first;
     // Build only the requested part. Generate activity text only within the requested window and include just activityCount elsewhere.
     const base = { part: chosen, taskLength: found.task.length, resultLength: found.result.length, partialLength: found.partialResult?.length ?? 0 };
     if (chosen === 'activity') {
-      const window = activityWindow(found.activity, offsetOf(offset));
-      return textPage(window.text, offset, { ...base, activityLength: window.total, ...(found.missing ? { missing: true } : {}) }, window);
+      const window = activityWindow(found.activity, offsetOf(offset), bytes);
+      return textPage(window.text, offset, { ...base, activityLength: window.total, ...(found.missing ? { missing: true } : {}) }, window, bytes);
     }
     const text = chosen === 'task' ? found.task : chosen === 'partial' ? found.partialResult ?? '' : found.result;
-    return textPage(text, offset, { ...base, activityCount: found.activity?.length ?? 0, ...(found.missing ? { missing: true } : {}) });
+    return textPage(text, offset, { ...base, activityCount: found.activity?.length ?? 0, ...(found.missing ? { missing: true } : {}) }, undefined, bytes);
   }
 
   /** Format status, kind, target and exit code with an optional indented output tail on the next line. Preserve status and kind codes. */
@@ -337,9 +338,9 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
    * Build one page of newline-separated activity from offset. Count every entry for total but retain only overlapping text.
    * Start at offset minus one for surrogate alignment and allow the page character bound (at most the byte budget) plus two. Return empty text without activity.
    */
-  function activityWindow(list: DelegationActivity[] | undefined, offset: number): { text: string; from: number; total: number } {
+  function activityWindow(list: DelegationActivity[] | undefined, offset: number, bytes: number): { text: string; from: number; total: number } {
     const wantFrom = Math.max(0, offset - 1);
-    const wantTo = offset + AI_RESULT_BYTES + 2;
+    const wantTo = offset + bytes + 2;
     const pieces: string[] = [];
     let pos = 0;
     let pieceStart = 0;
