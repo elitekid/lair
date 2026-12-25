@@ -8,6 +8,11 @@ import { assertAllRead, engineLog, marks, pause, upTo, withChat } from './harnes
 
 const ROUNDS = Number(process.env.LAIR_CHAR_STEER_ROUNDS ?? 1);
 
+// A stop before the engine reads the first text drops the whole turn, and a fake engine can take longer than a fixed pause to start.
+async function engineRead(chat, n) {
+  for (const end = Date.now() + 10_000; !marks(engineLog(chat.session.root), 'k').includes(n); await pause(20)) assert.ok(Date.now() < end, `엔진이 <k${n}> 을 읽지 않았어`);
+}
+
 for (const engine of ['claude', 'codex']) {
   test(`${engine}: 한 차례에 150개를 넣어도 순서대로 한 번씩 읽는다`, async () => {
     await withChat(engine, async chat => {
@@ -56,7 +61,7 @@ for (const engine of ['claude', 'codex']) {
     await withChat(engine, async chat => {
       const id = await chat.create();
       await chat.send(id, '<k0> [steps=4] [ms=1500]');
-      await pause(300);
+      await engineRead(chat, 0);
       await Promise.all([1, 2, 3].map(n => chat.send(id, `<k${n}>`)));
       await chat.must({ kind: 'stop', sessionId: id });
       await chat.settled(id);
@@ -69,7 +74,7 @@ for (const engine of ['claude', 'codex']) {
       const shown = [...(state.turns[0].steers ?? []), ...(state.queue ?? [])].map(item => item.text).sort();
       assert.deepEqual(shown, ['<k1>', '<k2>', '<k3>']);
       await chat.send(id, '<k9> [steps=2] [ms=1500]');
-      await pause(300);
+      await engineRead(chat, 9);
       // Text sent while the stop is still finishing is new work, not part of what was stopped.
       await Promise.all([chat.must({ kind: 'stop', sessionId: id }).then(() => chat.send(id, '<z1>'))]);
       await chat.settled(id);

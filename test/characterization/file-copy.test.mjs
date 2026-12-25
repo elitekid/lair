@@ -12,6 +12,12 @@ import { join } from 'node:path';
 import { checkBaseline, withSession } from './harness/scenario.mjs';
 
 const BODY = '사본으로 저장할 글\n둘째 줄\n';
+// chmod cannot make a file unreadable on Windows, so that source case is left out there, along with its recorded entries.
+const WINDOWS = process.platform === 'win32';
+const withoutUnreadable = ({ steps, disk }) => ({
+  steps: steps.filter(entry => entry.step !== 'export-source-unreadable'),
+  disk: disk.filter(entry => entry.step !== 'disk-export-source-unreadable'),
+});
 
 test('J3 사본 저장', async () => {
   await withSession(async session => {
@@ -60,7 +66,7 @@ test('J3 사본 저장', async () => {
       ['export-source-missing', 'source-gone.txt'],
       ['export-source-folder', 'source-folder'],
       ['export-source-link', 'source-link.txt'],
-      ['export-source-unreadable', 'source-locked.txt'],
+      ...(WINDOWS ? [] : [['export-source-unreadable', 'source-locked.txt']]),
     ];
     for (const [label, name] of sources) {
       const destination = join(folder, `${label}.txt`);
@@ -96,6 +102,6 @@ test('J3 사본 저장', async () => {
     await session.call('export-after-lock', { kind: 'export-file', target, destination: after });
     written('disk-export-after-lock', after);
 
-    checkBaseline('J3-file-copy', { steps: session.steps, disk });
+    checkBaseline('J3-file-copy', { steps: session.steps, disk }, WINDOWS ? withoutUnreadable : undefined);
   });
 });

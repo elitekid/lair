@@ -1,0 +1,59 @@
+{
+  "initial": [
+    "checkpoints",
+    "lair.sqlite",
+    "no-folder-chats",
+    "outcomes",
+    "terminal-events",
+    "transfer"
+  ],
+  "first": {
+    "fatal": "백엔드 기동 실패: attempt to write a readonly database",
+    "files": [
+      "checkpoints",
+      "lair.sqlite",
+      "lair.sqlite-shm",
+      "lair.sqlite-wal",
+      "no-folder-chats",
+      "outcomes",
+      "terminal-events",
+      "transfer"
+    ]
+  },
+  "reopened": {
+    "snapshot": {
+      "sessions": [],
+      "folders": []
+    },
+    "notes": {
+      "value": [
+        {
+          "id": "<id-1>",
+          "title": "살아 있는 기록",
+          "createdAt": "<t>",
+          "updatedAt": "<t>",
+          "revision": 1,
+          "size": 8
+        }
+      ]
+    },
+    "opened": [
+      "checkpoints",
+      "lair.sqlite",
+      "lair.sqlite-shm",
+      "lair.sqlite-wal",
+      "no-folder-chats",
+      "outcomes",
+      "terminal-events",
+      "transfer"
+    ],
+    "closed": [
+      "checkpoints",
+      "lair.sqlite",
+      "no-folder-chats",
+      "outcomes",
+      "terminal-events",
+      "transfer"
+    ]
+  }
+}

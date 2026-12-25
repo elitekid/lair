@@ -54,6 +54,9 @@ export function createNormalizer() {
         if (coded) {
           try { return `${coded[1]}:${JSON.stringify(walk(JSON.parse(coded[2]), `${path}#json`, undefined, undefined))}`; } catch { /* Treat invalid JSON as plain text. */ }
         }
+        // Workspace-relative paths use backslashes on Windows, and recordings use forward slashes. This hides a product
+        // difference: the file panel compares these paths with slash paths, so do not read it as both being accepted.
+        if (key === 'relative' && process.platform === 'win32') return text(value).replace(/\\/g, '/');
         return text(value);
       }
       if (Array.isArray(value)) return value.map((item, index) => walk(item, `${path}[${index}]`, undefined, undefined));

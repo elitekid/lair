@@ -372,6 +372,18 @@ function buildTables(root, work, project) {
   return { CASES, VALID };
 }
 
+// An 8192-character path fails with ENAMETOOLONG in the recording but with ENOENT on Windows, where the product reports a missing folder.
+function windowsLongPath(expected) {
+  for (const [label, name] of [['add-project-path-8192', '프로젝트 폴더'], ['create-session-project-path-8192', '이 대화의 작업 폴더']]) {
+    const { response } = expected.steps.find(entry => entry.step === label);
+    const { path } = response.i18n.args;
+    response.code = 'folder-missing';
+    response.error = `${name}를 찾을 수 없어(${path}). 지워졌거나 옮겨졌거나 이름이 바뀌었을 수 있고, 외장 디스크라면 연결이 끊겼을 수 있어.`;
+    response.i18n = { key: 'wireWork.folder.generic.missing', args: { path } };
+  }
+  return expected;
+}
+
 test('H1 대화별 설정·폴더·자료 입력 검사', async () => {
   await withSession(async session => {
     const work = join(session.root, 'h1-work');
@@ -406,6 +418,6 @@ test('H1 대화별 설정·폴더·자료 입력 검사', async () => {
       }
       return step;
     });
-    checkBaseline('H1-session-settings-input', { steps });
+    checkBaseline('H1-session-settings-input', { steps }, process.platform === 'win32' ? windowsLongPath : undefined);
   });
 });

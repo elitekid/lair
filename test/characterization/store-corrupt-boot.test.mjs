@@ -43,7 +43,9 @@ for (const mode of ['header', 'wal', 'readonly']) {
       let first;
       try { first = await boot(); }
       finally { if (mode === 'readonly' && existsSync(file)) chmodSync(file, 0o600); }
-      checkBaseline('S4-corrupt-' + mode, { initial, first, reopened: await boot() });
+      // Windows opens the database again once it is writable, where the other recording keeps failing as read-only.
+      const platform = mode === 'readonly' && process.platform === 'win32' ? '-win32' : '';
+      checkBaseline('S4-corrupt-' + mode + platform, { initial, first, reopened: await boot() });
     });
   });
 }
