@@ -368,8 +368,12 @@ async function inspectGrok(dataDir: string, signal?: AbortSignal, account?: Acco
   if (account?.provider && (account.provider.config.kind !== 'api-key' || account.provider.versionOnly)) return info('ready', `grok ${version}`, { version });
   // No model call. Before login grok first prints "You are not authenticated."
   let listed: { code: number | null; stdout: string; stderr: string };
-  try { listed = await runGrokCommand(binary, [...prepared.leader, 'models'], prepared.env, prepared.home, MODELS_TIMEOUT, signal); }
-  catch (error) {
+  const listModels = () => runGrokCommand(binary, [...prepared.leader, 'models'], prepared.env, prepared.home, MODELS_TIMEOUT, signal);
+  try {
+    listed = await listModels();
+    // With an expired token, the run that renews it still prints "not authenticated". Only a second such answer means signed out.
+    if (NOT_SIGNED_IN.test(`${listed.stdout}\n${listed.stderr}`)) listed = await listModels();
+  } catch (error) {
     if (signal?.aborted) throw error;
     const { reason, reasonEn } = wireReason(error);
     return info('unknown', `Grok ${version} · 로그인 상태를 확인하지 못했어. ${asError(error).message}`, { version, detailI18n: wire('wireEngine.detail.grokLoginUnknown', { head: `Grok ${version}`, reason, ...{ reasonEn } }) });

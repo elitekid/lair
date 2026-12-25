@@ -8,6 +8,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "Grok 로그인 토큰이 만료된 뒤 앱을 켜면 로그인되어 있는데도 전송이 막히던 문제를 고쳤습니다.",
+        "en": "Fixed sending being blocked when the app started after the Grok login token expired, although you were still signed in."
+      },
+      {
+        "kind": "fixed",
         "ko": "node_modules/electron이 든 위임 사본을 버려도 파일이 남던 문제를 고쳤습니다.",
         "en": "Fixed discarding a delegation copy that contains node_modules/electron leaving files behind."
       },
