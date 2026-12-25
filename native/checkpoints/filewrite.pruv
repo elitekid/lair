@@ -24,6 +24,9 @@ fn f_fill(path: str, mode: i64, data: [u8], keep: i64, inout id: FileId, inout w
   write_all(inout to,data,inout err);
   if err != 0 { return c_fail(inout why,"write",path,err); }
   if keep >= 0 {
+    // The bridge changes modes by path only, so the name must still be this file.
+    let Some(there) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
+    if there.kind != 1 || !c_same(c_of(there),id) { return C_NOT_FILE; }
     w_chmod(path,keep,inout err);
     if err != 0 { return c_fail(inout why,"chmod",path,err); }
   }

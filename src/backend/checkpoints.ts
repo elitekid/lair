@@ -354,7 +354,7 @@ export class CheckpointVault {
 
   /**
    * Read, check and write paths under root in order without passing their contents through JS. before, after and backup are checkpoint IDs.
-   * An unknown ID counts as absent, as in readFile. A nonzero fail in a result is the argument for snapshotReadError.
+   * An unknown ID counts as absent, as in readFile, except for the side an apply call writes: absence there would delete the file. A nonzero fail in a result is the argument for snapshotReadError.
    */
   async steps(op: StepOp, root: string, items: readonly NativeStep[]): Promise<StepResult[]> {
     const repos = new Set<string>();
@@ -366,6 +366,9 @@ export class CheckpointVault {
       commits.set(id, record?.commit);
       return record?.commit;
     };
+    if (op === 'apply' && items.some(item => item.after !== undefined && !commit(item.after))) {
+      throw new WireError(wire('wireWork.snapshot.recordMissing'), '스냅숏 기록을 찾지 못했습니다.');
+    }
     const steps = items.map(item => ({ ...item, before: commit(item.before), after: commit(item.after), backup: commit(item.backup) }));
     return snapshotStepsNative([...repos], op, root, steps);
   }
