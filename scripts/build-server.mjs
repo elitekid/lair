@@ -30,6 +30,7 @@ const bundles = await Promise.all([
     platform: 'node',
     format: 'cjs',
     target: 'node22',
+    external: ['original-fs'],
     sourcemap: false,
   }),
   build({
