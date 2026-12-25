@@ -13,8 +13,16 @@ struct HeadName { found: bool, name: String }
 
 fn no_name() -> HeadName ! alloc { return HeadName { found: false, name: string_new() }; }
 
+// Node rejects a path that holds NUL. Windows would cut it there and find another file.
+fn has_nul(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  for i in 0..len(b) { if b[i] == 0 { return true; } }
+  return false;
+}
+
 // The path to open when this is a file, following a final link, or empty.
 fn file_behind(path: str) -> String ! fs, alloc {
+  if has_nul(path) { return string_new(); }
   let mut err: i64 = 0;
   let Some(info) = lstat(path,inout err) else { return string_new(); };
   if info.kind == 1 { return string_from(path); }
@@ -103,8 +111,9 @@ fn head_name(path: str) -> HeadName ! fs, alloc {
 // readdir().sort(): UTF-16 code unit order. A folder that cannot be read has no entries.
 fn sorted_entries(folder: str) -> Vec<String> ! fs, alloc {
   let mut err: i64 = 0;
-  let mut items: Vec<DirItem> = readdir(folder,inout err);
   let mut out: Vec<String> = vec_new::<String>();
+  if has_nul(folder) { return move out; }
+  let mut items: Vec<DirItem> = readdir(folder,inout err);
   if err != 0 { return move out; }
   vec_sort_unstable_by::<DirItem>(inout items,listed_order);
   for i in 0..len(items) invariant len(out) == i {
@@ -253,6 +262,7 @@ fn skill_text_state(state: i64, take issue: Failure) -> SkillText ! alloc {
 // The text of the resolved SKILL.md, up to limit bytes.
 pub fn skill_text(path: str, limit: i64) -> SkillText ! fs, alloc {
   let win: bool = is_windows();
+  if has_nul(path) { return skill_text_state(1,no_failure()); }
   let mut err: i64 = 0;
   let real: String = realpath(path,inout err);
   if err != 0 { return skill_text_state(1,no_failure()); }
