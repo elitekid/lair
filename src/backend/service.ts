@@ -507,7 +507,7 @@ export class SessionService {
   private readonly browserStepPending = new Map<string, number>();
   /** Protect browser evidence directories during calls and schedule cleanup (browser-evidence-live.ts). */
   private readonly browserEvidence = createBrowserEvidenceLive(() => this.store.directory);
-  private readonly engineLeftovers = createEngineLeftovers(() => this.store.directory);
+  private readonly engineLeftovers = createEngineLeftovers(() => this.store.directory, id => this.sessions.has(id));
   /** Upload copy preparation by turnId. At request end, signal cancellation, wait briefly for completion, then delete the directory. */
   private readonly browserPrepares = new Map<string, Set<BrowserPrepareJob>>();
   private readonly engineInfo = Object.fromEntries(ENGINE_IDS.map(id => [id, { ...checkingEngineInfo(id),

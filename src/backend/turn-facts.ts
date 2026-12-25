@@ -112,8 +112,9 @@ export function hasOpenTurn(session: Session): boolean {
 /** Whether the last turn has an unknown result that nobody settled. */
 export function endsUnknown(session: Session): boolean {
   const facts = unreadFacts(session);
-  if (facts) return facts.unknown > 0 && facts.last?.status === 'unknown';
-  const last = session.turns.at(-1);
+  if (facts && !(facts.unknown > 0 && facts.last?.status === 'unknown')) return false;
+  // The totals do not say which of the unknown turns was settled.
+  const last = lastTurn(session);
   return last?.status === 'unknown' && !last.unknownResolvedAt;
 }
 

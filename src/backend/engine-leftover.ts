@@ -7,6 +7,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { logLine } from './app-log';
+import { processes } from './process-native';
 import { captureStartId, sameProcess, terminateProcessTree } from './process-tree';
 import { withRunOwner } from './system-resources/owners';
 import { finishRun, trackRun } from './worker-run';
@@ -14,6 +15,8 @@ import { finishRun, trackRun } from './worker-run';
 /** Session ID, PID and, for an engine leading its own process group, a mark. The content is the start time from stampOf. */
 const FILE_NAME = /^(.+)\.(\d+)(\.group)?\.txt$/;
 const WINDOWS_WAIT_MS = 5_000;
+/** Every time zone offset is a multiple of this. */
+const ZONE_STEP_MS = 15 * 60_000;
 
 export interface EngineLeftovers {
   /** End what the previous app run left in this chat, then run with the chat as owner of the engines it starts. */
@@ -26,15 +29,21 @@ interface Leftover { pid: number; group: boolean; file: string }
 
 const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-/** macOS start IDs are local time text, which changes with the time zone. */
-const stampOf = (startId: string): string => process.platform === 'darwin' ? String(Date.parse(startId)) : startId;
+/** macOS start IDs are local time text, which changes with the time zone. Node may also keep reading them in the zone the app started in; this app's own start time shows by how much. */
+async function stampOf(startId: string): Promise<string> {
+  if (process.platform !== 'darwin') return startId;
+  // Not captureStartId: it keeps the first text it read for this app.
+  const own = await processes().startMarker(process.pid, 2_000);
+  const shift = own ? Math.round((Date.parse(own) - (Date.now() - process.uptime() * 1_000)) / ZONE_STEP_MS) * ZONE_STEP_MS : 0;
+  return String(Date.parse(startId) - shift);
+}
 
 /** End the engine with the commands it started. Return whether anything was still running and whether it is confirmed gone. */
 async function endLeftover({ pid, group, file }: Leftover): Promise<{ found: boolean; gone: boolean }> {
   // PIDs start over with the computer.
   if (statSync(file).mtimeMs < Date.now() - uptime() * 1_000) return { found: false, gone: true };
   const startId = await captureStartId(pid);
-  const state = startId ? stampOf(startId) === readFileSync(file, 'utf8') ? 'same' : 'other' : await sameProcess(pid, null);
+  const state = startId ? await stampOf(startId) === readFileSync(file, 'utf8') ? 'same' : 'other' : await sameProcess(pid, null);
   // The engine is gone, but commands in its own process group may still run.
   if (state === 'gone' && group) return { found: false, gone: (await terminateProcessTree(pid, { startId })).reaped === true };
   if (state !== 'same' || !startId) return { found: false, gone: state === 'gone' };
@@ -51,7 +60,7 @@ async function endLeftover({ pid, group, file }: Leftover): Promise<{ found: boo
   return { found: true, gone: false };
 }
 
-export function createEngineLeftovers(dataDirectory: () => string): EngineLeftovers {
+export function createEngineLeftovers(dataDirectory: () => string, exists: (sessionId: string) => boolean): EngineLeftovers {
   const folder = (): string => join(dataDirectory(), 'engine-live');
   let left: Map<string, Leftover[]> | undefined;
   /** Read once, before this app run starts its first engine. */
@@ -77,9 +86,10 @@ export function createEngineLeftovers(dataDirectory: () => string): EngineLeftov
       try { rmSync(file, { force: true }); } catch (error) { logLine('backend', /* i18n-keep: Backend log. */ `끝난 엔진의 기록을 지우지 못했어. ${reasonOf(error)}`); }
     });
     const startId = await captureStartId(pid);
-    if (ended || !startId) return;
+    const stamp = startId && await stampOf(startId);
+    if (ended || !stamp) return;
     mkdirSync(folder(), { recursive: true, mode: 0o700 });
-    writeFileSync(file, stampOf(startId), { mode: 0o600 });
+    writeFileSync(file, stamp, { mode: 0o600 });
   };
 
   const clear = async (sessionId: string): Promise<void> => {
@@ -98,6 +108,8 @@ export function createEngineLeftovers(dataDirectory: () => string): EngineLeftov
   return {
     clear,
     async run(sessionId, work) {
+      // A temporary chat is gone after a restart, so nothing else ends what it left.
+      for (const id of leftovers().keys()) if (!exists(id)) void clear(id);
       await clear(sessionId);
       return withRunOwner(sessionId, work, (child, groupLeader) => {
         void record(child, groupLeader, sessionId).catch(error => logLine('backend', /* i18n-keep: Backend log. */ `엔진 실행 기록을 남기지 못했어. ${reasonOf(error)}`));
