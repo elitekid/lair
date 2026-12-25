@@ -38,6 +38,10 @@ export class CommonMemoryTables {
   list(liveAt?: number): CommonMemory[] {
     return autoCall(this.db, 'saList', { live: live(liveAt) });
   }
+  /** Only the rows that hold shared rules. */
+  rules(liveAt?: number): CommonMemory[] {
+    return autoCall(this.db, 'saList', { live: live(liveAt), placed: true });
+  }
   listSession(sessionId: string, liveAt?: number): CommonMemory[] {
     return autoCall(this.db, 'saListSession', { sessionId, live: live(liveAt) });
   }

@@ -7,7 +7,10 @@ export interface Stop { cancel(): void }
 /** One skill to locate (native/agent-tools/skill-find.pruv). kind 0 searches folders, 1 the project chain of cwd, 2 the groups of each folder. */
 export interface SkillAsk { kind: number; name: string; folders: string[] }
 
-/** Skill copies, skill paths and browser files (native/agent-tools/skills.pruv, skill-find.pruv, browser-files.pruv). */
+/** One candidate rule file (native/agent-tools/rule-files.pruv). real is empty when the path cannot be resolved. */
+export interface RuleSpot { real: string; file: boolean; size: number; stamp: string }
+
+/** Skill copies, skill paths, rule file lookups and browser files (native/agent-tools/skills.pruv, skill-find.pruv, rule-files.pruv, browser-files.pruv). */
 export interface FileFailure { code: number; os: number; name: string; path: string }
 export interface SkillSlot { dest: string; boundary: string; hash: string; dev: number; ino: number; account: string; codex: boolean }
 interface SkillEnv { locale: string; platform: number }
@@ -27,6 +30,8 @@ interface AgentFiles {
   skillNames(stop: Stop, targets: Array<{ destPath: string; root: string; folderName: string }>, platform: number): Promise<string[]>;
   skillPaths(stop: Stop, cwd: string, asks: SkillAsk[]): Promise<string[]>;
   skillText(path: string, limit: number): Promise<{ state: number; issue: FileFailure; path: string; name: string; text: string; truncated: boolean }>;
+  ruleSpots(paths: string[]): Promise<RuleSpot[]>;
+  ruleMarked(paths: string[]): Promise<number>;
   captureWrite(folder: string, full: string, temp: string, data: Buffer, thumb: string, preview: string, small: Buffer): Promise<FileFailure>;
   captureRead(path: string): Promise<Uint8Array | null>;
   browserFolders(root: string, downloads: boolean): Promise<Array<{ path: string; bytes: number; newest: number }>>;
@@ -48,7 +53,7 @@ interface AgentText {
 type AgentTools = AgentFiles & AgentText;
 const FILES: (keyof AgentFiles)[] = [
   'PruvCancel', 'skillRegister', 'skillVerify', 'skillCommit', 'skillRollback', 'skillRoots',
-  'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
+  'skillAccountCopy', 'skillRemove', 'skillNames', 'skillPaths', 'skillText', 'ruleSpots', 'ruleMarked', 'captureWrite', 'captureRead', 'browserFolders', 'browserRemove',
 ];
 const TEXT: (keyof AgentText)[] = ['normalizeBody', 'rulesFind', 'rulesRemove', 'mcpTables', 'codexFileNames', 'mcpNameUsed', 'codexTableNames', 'toolFingerprint'];
 

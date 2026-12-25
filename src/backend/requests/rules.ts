@@ -1,7 +1,8 @@
 // Rule files, project instructions, shared rules and engine file memory.
 // Avoid service and runtime imports. Read only commonRules and update it via commitSettings. The runtime calls ruleHandlers.
 import { createHash } from 'node:crypto';
-import { access, lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { access, lstat, readdir, realpath } from 'node:fs/promises';
+import { agentTools, type RuleSpot } from '../agent-tools-native';
 import { constants as fsConstants } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -482,14 +483,12 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
   // Avoid rereading and hashing during transmission. Reflect replacements, link changes and content edits on the next request.
   type RuleRead = Awaited<ReturnType<FileAccess['readRuleTarget']>>;
   const copies = new Map<string, { stamp: string; read: RuleRead }>();
-  async function readSource(path: string) {
-    const info = await stat(path, { bigint: true }).catch(() => undefined);
-    if (!info?.isFile()) return;
-    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+  async function readSource({ real: path, file, size, stamp }: RuleSpot) {
+    if (!file) return;
     const copy = copies.get(path);
     if (copy?.stamp === stamp) return copy.read;
     const read = await deps.files.readRuleTarget(path).catch(() => undefined);
-    if (read?.version && info.size <= 2 * 1024 * 1024) {
+    if (read?.version && size <= 2 * 1024 * 1024) {
       if (copies.size >= 16 && !copy) copies.delete(copies.keys().next().value!);
       copies.set(path, { stamp, read });
     }
@@ -529,15 +528,19 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
     const texts = new Set<string>();
     const sources: InstructionPreview['sources'] = [];
     let remaining = ENGINE_RULE_FILES[engine].combinedLimit;
+    // Resolve every listed file in one call. Imports found while reading are looked up one at a time.
+    const listed = [...targets[0], ...targets[1] ?? []].map(target => target.path).concat(link ? [link] : []).filter(path => allowedPath(path, active));
+    const spots = new Map<string, RuleSpot>((await agentTools().ruleSpots(listed)).map((spot, index) => [listed[index], spot]));
     async function include(path: string, scope: RuleScope, linked = false) {
       if (!allowedPath(path, active)) return;
-      const real = await realpath(path).catch(() => undefined);
+      const spot = spots.get(path) ?? (await agentTools().ruleSpots([path]))[0];
+      const real = spot.real;
       if (real && !allowedPath(real, active)) {
         if (preview && linked) delete preview.link;
         return;
       }
       if (!real || (!linked && seen.has(real))) return;
-      const read = await readSource(real);
+      const read = await readSource(spot);
       if (!read?.version || read.text === undefined) return;
       let text = instructionFileText(read.text, active);
       // Exclude path-specific and manual rules from always-on rules.
@@ -947,26 +950,31 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       const targets: CommonRulesTarget[] = [];
       if (!folder || !names) return targets;
       const folders = [folder];
+      const gitAt = (dirs: readonly string[]) => agentTools().ruleMarked(dirs.map(dir => join(dir, '.git')));
       if (scope === 'workspace' && detailed && table.walk !== 'folder') {
-        let cursor = folder;
-        while (dirname(cursor) !== cursor) {
-          if (table.walk === 'git' && await lstat(join(cursor, '.git')).then(() => true, () => false)) break;
-          cursor = dirname(cursor);
-          folders.unshift(cursor);
-        }
-        if (table.walk === 'git' && dirname(cursor) === cursor) folders.splice(0, folders.length - 1);
+        const above: string[] = [];
+        for (let cursor = folder; dirname(cursor) !== cursor; cursor = dirname(cursor)) above.push(dirname(cursor));
+        // A git walk ends at the nearest repository below the file system root, and stays in the folder without one.
+        const end = table.walk === 'git' ? await gitAt([folder, ...above].slice(0, above.length)) : above.length;
+        if (end > 0) folders.unshift(...above.slice(0, end).reverse());
       }
       const collect = async (candidates: readonly string[]) => {
-        for (const dir of folders) {
-          for (const name of candidates) {
-            if (scope === 'workspace' && table.rootOnly?.includes(name) && dir !== folders[0]) continue;
-            const path = join(dir, name);
-            if (!allowedPath(path, active)) continue;
-            if (scope === 'workspace' && engine === 'claude' && samePath(path, join(homedir(), '.claude', 'CLAUDE.md'))) continue;
-            const resolved = await realpath(path).catch(() => undefined);
-            if (!resolved || !allowedPath(resolved, active) || names.pick === 'first' && !await stat(resolved).then(info => info.isFile() && info.size > 0, () => false)) continue;
-            targets.push({ engine, path, realPath: resolved, exists: true, state: 'plain', consented: false });
-            if (names.pick === 'first') break;
+        const listed = folders.map(dir => candidates.flatMap(name => {
+          if (scope === 'workspace' && table.rootOnly?.includes(name) && dir !== folders[0]) return [];
+          const path = join(dir, name);
+          if (!allowedPath(path, active)) return [];
+          if (scope === 'workspace' && engine === 'claude' && samePath(path, join(homedir(), '.claude', 'CLAUDE.md'))) return [];
+          return [path];
+        }));
+        const spots = await agentTools().ruleSpots(listed.flat());
+        let at = 0;
+        for (const paths of listed) {
+          let taken = false;
+          for (const path of paths) {
+            const { real, file, size } = spots[at++];
+            if (taken || !real || !allowedPath(real, active) || names.pick === 'first' && !(file && size > 0)) continue;
+            targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
+            taken = names.pick === 'first';
           }
         }
       };
@@ -974,15 +982,15 @@ export function createRuleRequests(deps: RuleRequestDeps, activeAccounts: () => 
       if (!targets.length && scope === 'workspace') await collect(table.fallback);
       if (!targets.length && engine === 'opencode' && scope === 'user' && active.get('claude')?.includes('default')) {
         const path = join(homedir(), '.claude', 'CLAUDE.md');
-        const resolved = await realpath(path).catch(() => undefined);
-        if (resolved && allowedPath(resolved, active)) targets.push({ engine, path, realPath: resolved, exists: true, state: 'plain', consented: false });
+        const [{ real }] = await agentTools().ruleSpots([path]);
+        if (real && allowedPath(real, active)) targets.push({ engine, path, realPath: real, exists: true, state: 'plain', consented: false });
       }
       if (detailed) {
         const near = new Set([folder]);
         if (scope === 'workspace' && table.ruleFolders.length) {
-          for (const dir of [...folders].reverse()) {
-            if (await lstat(join(dir, '.git')).then(() => true, () => false)) { near.add(dir); break; }
-          }
+          const nearest = [...folders].reverse();
+          const at = await gitAt(nearest);
+          if (at >= 0) near.add(nearest[at]);
         }
         for (const dir of near) {
           for (const sub of scope === 'user' ? table.home?.folders ?? [] : table.ruleFolders) {
