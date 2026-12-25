@@ -2,10 +2,11 @@
 // Keep the source read-only. Count skipped progress records and canceled inputs hidden by the legacy UI. Copy attachments when found.
 // Otherwise append their display and stored names to the prompt.
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import type { FileAccess } from './files';
 import { ATTACHMENTS_PER_REQUEST } from './session-run';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { lairUploadsNative } from './checkpoint-native';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { Attachment, ResultFile, Session, Steer, Turn, Usage } from '../shared/contracts';
 import { splitReply } from '../logic/reply-blocks';
 import { PATH_MAX } from './input-limits';
@@ -374,27 +375,32 @@ export async function* prepareLairImport(root: string, files: Array<{ file: stri
  * and regular files directly inside the folder, excluding links. Keep only names beyond 16 attachments per request.
  */
 export async function lairAttachmentPlan(refs: LairAttachmentRef[], uploads: string | null, language: InstructionLanguage): Promise<Array<{ path?: string; reason?: string }>> {
-  const used = new Map<Turn, number>();
-  const plan: Array<{ path?: string; reason?: string }> = [];
-  for (const ref of refs) {
-    if (!uploads) { plan.push({}); continue; }
-    const stored = ref.stored;
-    if (!stored) { plan.push({ reason: wireLocal(wire('wireExtra.import.noStored'), '보관 위치를 모름', language) }); continue; }
-    if (stored.length > 255 || stored !== basename(stored) || stored.startsWith('.') || /[\\/\0]/.test(stored)) {
-      plan.push({ reason: wireLocal(wire('wireExtra.import.badStored'), '보관 이름이 올바르지 않음', language) });
-      continue;
+  if (!uploads || !refs.length) return refs.map(() => ({}));
+  const ids = new Map<Turn, number>();
+  const initial: number[] = [];
+  const names: string[] = [];
+  const turns: number[] = [];
+  for (const { turn, stored } of refs) {
+    let id = ids.get(turn);
+    if (id === undefined) {
+      id = initial.length;
+      ids.set(turn, id);
+      initial.push(turn.attachments?.length ?? 0);
     }
-    const count = used.get(ref.turn) ?? ref.turn.attachments?.length ?? 0;
-    if (count >= ATTACHMENTS_PER_REQUEST) { plan.push({ reason: wireLocal(wire('wireExtra.import.overLimit', { limit: ATTACHMENTS_PER_REQUEST }), `요청당 첨부 ${ATTACHMENTS_PER_REQUEST}개를 넘음`, language) }); continue; }
-    const path = join(uploads, stored);
-    try {
-      if (!(await lstat(path)).isFile()) { plan.push({ reason: wireLocal(wire('wireExtra.import.notFile'), '일반 파일이 아님', language) }); continue; }
-    } catch (error) {
-      plan.push({ reason: (error as NodeJS.ErrnoException).code === 'ENOENT' ? wireLocal(wire('wireExtra.import.noFile'), '실물 없음', language) : wireLocal(wire('wireExtra.import.unreadable'), '읽지 못함', language) });
-      continue;
-    }
-    used.set(ref.turn, count + 1);
-    plan.push({ path });
+    names.push(stored ?? '');
+    turns.push(id);
   }
-  return plan;
+  const limit = ATTACHMENTS_PER_REQUEST;
+  const codes = await lairUploadsNative({ folder: uploads, names, turns, initial, limit });
+  return names.map((name, i) => {
+    switch (codes[i]) {
+      case 0: return { path: join(uploads, name) };
+      case 1: return { reason: wireLocal(wire('wireExtra.import.noStored'), '보관 위치를 모름', language) };
+      case 2: return { reason: wireLocal(wire('wireExtra.import.badStored'), '보관 이름이 올바르지 않음', language) };
+      case 3: return { reason: wireLocal(wire('wireExtra.import.overLimit', { limit }), `요청당 첨부 ${limit}개를 넘음`, language) };
+      case 4: return { reason: wireLocal(wire('wireExtra.import.notFile'), '일반 파일이 아님', language) };
+      case 5: return { reason: wireLocal(wire('wireExtra.import.noFile'), '실물 없음', language) };
+      default: return { reason: wireLocal(wire('wireExtra.import.unreadable'), '읽지 못함', language) };
+    }
+  });
 }

@@ -1,0 +1,48 @@
+// Turn indices preserve object identity across interleaved requests.
+pub struct LairUploads {
+  folder: String, names: Vec<String>, turns: Vec<i64>, initial: Vec<i64>, limit: i64
+}
+
+fn lair_bad_name(b: [u8], win: bool) -> bool {
+  if len(b) == 0 || len(b) > 765 || b[0] == 46 || sl_units(b) > 255 { return true; }
+  // With both separators forbidden, only a Windows drive can change basename.
+  if win && len(b) >= 2 && drive_letter(b[0]) && b[1] == 58 { return true; }
+  for i in 0..len(b) {
+    if b[i] == 0 || b[i] == 47 || b[i] == 92 { return true; }
+  }
+  return false;
+}
+
+// 0 copy, 1 unknown name, 2 invalid name, 3 full, 4 non-file, 5 missing, 6 unreadable.
+fn lair_upload(folder: str, name: str, count: i64, limit: i64) -> i64 ! fs, alloc
+  ensures 0 <= result && result <= 6 {
+  if len(name) == 0 { return 1; }
+  if lair_bad_name(str_bytes(name),is_windows()) { return 2; }
+  if count >= limit { return 3; }
+  let path: String = join(is_windows(),folder,name);
+  let mut err: i64 = 0;
+  let Some(info) = lstat(path,inout err) else {
+    if fail_code(err) == 3 { return 5; }
+    return 6;
+  };
+  if info.kind != 1 { return 4; }
+  return 0;
+}
+
+pub fn lair_uploads(a: LairUploads) -> [u8] ! fs, alloc {
+  let mut used: [i64] = alloc(len(a.initial),0);
+  for i in 0..len(a.initial) invariant len(used) == len(a.initial) {
+    used[i] = vec_get::<i64>(a.initial,i);
+  }
+  let mut codes: [u8] = alloc(len(a.names),6);
+  for i in 0..len(a.names) invariant len(codes) == len(a.names) {
+    if i >= len(a.turns) { break; }
+    let t: i64 = vec_get::<i64>(a.turns,i);
+    if t < 0 || t >= len(used) { continue; }
+    let n: i64 = used[t];
+    let code: i64 = lair_upload(a.folder,vec_get::<String>(a.names,i),n,a.limit);
+    codes[i] = code;
+    if code == 0 && n < a.limit { used[t] = n+1; }
+  }
+  return move codes;
+}

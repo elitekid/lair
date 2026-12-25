@@ -199,11 +199,11 @@ function release(repo: string, state: Store, held: number, kept = 0): void {
 let loaded: Native | undefined;
 /** Sorted exports for this build include public functions and state from native/checkpoints/*.pruv plus watchOpen, PruvWatch and PruvCancel. */
 const EXPORTS = ['CheckpointStore', 'PathMemo', 'PruvCancel', 'PruvWatch', 'attachmentBase', 'attachmentLocation',
-  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'moveTarget',
+  'cleanPreview', 'copyIncluded', 'directoryList', 'distinctFolders', 'folderBatch', 'folderCheck', 'imageLocation', 'imageRemap', 'lairUploads', 'moveTarget',
   'openStore', 'openStores', 'osErrorName', 'pathMemo', 'pathState', 'pathStateMemo', 'pathStateSync', 'pathStates', 'piecePlan',
   'prepareOutput', 'previewPaths', 'projectExisting', 'projectRequest', 'quickFold', 'quickPaths', 'rankPaths', 'read', 'recordSignatures', 'relocatePaths',
   'removeCopy', 'replyBase', 'replySource', 'restoreLocation', 'ruleContent', 'ruleIo', 'safeName', 'savePathValid', 'scanCopy',
-  'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'targetMedia',
+  'scanFiles', 'scopeFlags', 'snapshotBatch', 'snapshotCompare', 'snapshotSteps', 'snapshotValid', 'snapshotWrite', 'svgImage', 'targetMedia',
   'targetResultAbsolute', 'targetRoute', 'textDecode', 'textFind', 'textPattern', 'turnChanges', 'watchOpen'];
 
 /** store-native.ts shares this .node module to keep one SQLite instance. */
@@ -1022,3 +1022,23 @@ async function textFindRun(api: Native, flag: Stop, options: FindOptions, query:
   }
   return { ...out, matches, hits, skipped, text: options.mode === 2 && !out.code ? all : '' };
 }
+
+interface LairUploads {
+  folder: string;
+  names: string[];
+  turns: number[];
+  initial: number[];
+  limit: number;
+}
+
+interface Native {
+  svgImage(bytes: Buffer, limit: number): { width: number; height: number };
+  lairUploads(ask: LairUploads): Promise<Buffer>;
+}
+
+export function svgImageNative(bytes: Buffer, limit: number) {
+  const box = checkpoints().svgImage(bytes, limit);
+  return box.width === 0 ? null : box;
+}
+
+export const lairUploadsNative = (ask: LairUploads) => checkpoints().lairUploads(ask);

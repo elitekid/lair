@@ -1,0 +1,216 @@
+// Zero dimensions signal rejection. Only finite positive dimensions reach rendering.
+pub struct SvgBox { width: f64, height: f64 }
+
+fn svg_empty() -> SvgBox { return SvgBox { width: 0.0, height: 0.0 }; }
+
+// JS Number accepts unsigned binary, octal and hex. Round once, ties to even.
+fn svg_radix(b: [u8], base: i64) -> f64 requires base == 2 || base == 8 || base == 16 {
+  let mut sig: i64 = 0;
+  let mut scale: f64 = 1.0;
+  let mut guard: bool = false;
+  let mut sticky: bool = false;
+  for i in 0..len(b) invariant 0 <= sig && sig < 9007199254740992 {
+    if !sh_hexch(b[i]) { return 0.0; }
+    let digit: i64 = tw_hex(b[i]);
+    if digit >= base { return 0.0; }
+    let mut mask: i64 = base/2;
+    while mask > 0 invariant 0 <= mask && mask <= 8 && 0 <= sig && sig < 9007199254740992 decreases mask {
+      let bit: bool = (digit & mask) != 0;
+      if sig < 4503599627370496 {
+        sig = sig*2 + (if bit { 1 } else { 0 });
+      } else {
+        if scale == 1.0 { guard = bit; } else if bit { sticky = true; }
+        scale = scale*2.0;
+        if !f64_is_finite(scale) { return 0.0; }
+      }
+      mask = mask/2;
+    }
+  }
+  if guard && (sticky || (sig & 1) == 1) { sig = sig+1; }
+  let v: f64 = f64(sig)*scale;
+  return if f64_is_finite(v) { v } else { 0.0 };
+}
+
+fn svg_number(b: [u8], radix: bool) -> f64 {
+  if radix && len(b) > 2 && b[0] == 48 {
+    let c: i64 = b[1] | 32;
+    if c == 120 { return svg_radix(subview(b,2,len(b)),16); }
+    if c == 111 { return svg_radix(subview(b,2,len(b)),8); }
+    if c == 98 { return svg_radix(subview(b,2,len(b)),2); }
+  }
+  // Rust's other spellings of infinity and NaN also fail the finite check.
+  let Some(s) = str_from_utf8_view(b) else { return 0.0; };
+  let Some(v) = str_parse_f64(s) else { return 0.0; };
+  return if f64_is_finite(v) && v > 0.0 { v } else { 0.0 };
+}
+
+fn svg_length(b: [u8]) -> f64 {
+  let r: Span = trimmed(b,0,len(b));
+  let mut end: i64 = r.end;
+  if end-r.start >= 2 && eq_range(b,end-2,"px",0,2) { end = end-2; }
+  return svg_number(subview(b,r.start,end),false);
+}
+
+fn svg_separator(b: [u8], i: i64) -> i64 requires 0 <= i && i < len(b)
+  ensures 0 <= result && result <= 3 {
+  if b[i] == 44 { return 1; }
+  return space_size(b,i);
+}
+
+// Count empty edge fields from commas, skipping runs of separators as one.
+fn svg_view(b: [u8]) -> SvgBox {
+  let r: Span = trimmed(b,0,len(b));
+  let mut i: i64 = r.start;
+  let mut width: f64 = 0.0;
+  for part in 0..4 invariant 0 <= i && i <= r.end && r.end <= len(b) {
+    let start: i64 = i;
+    while i < r.end && svg_separator(b,i) == 0
+      invariant start <= i && i <= r.end decreases r.end-i { i = i+1; }
+    if part == 2 { width = svg_number(subview(b,start,i),true); }
+    if part == 3 {
+      if i != r.end { return svg_empty(); }
+      return SvgBox { width: width, height: svg_number(subview(b,start,i),true) };
+    }
+    if i == r.end { return svg_empty(); }
+    while i < r.end invariant 0 <= i && i <= r.end decreases r.end-i {
+      let n: i64 = svg_separator(b,i);
+      if n == 0 || n > r.end-i { break; }
+      i = i+n;
+    }
+  }
+  return svg_empty();
+}
+
+fn svg_space(c: i64) -> bool { return c == 32 || c == 9 || c == 13 || c == 10; }
+
+fn svg_skip(b: [u8], start: i64) -> i64 requires 0 <= start && start <= len(b)
+  ensures start <= result && result <= len(b) {
+  let mut i: i64 = start;
+  while i < len(b) && svg_space(b[i]) invariant start <= i && i <= len(b) decreases len(b)-i { i = i+1; }
+  return i;
+}
+
+fn svg_close(b: [u8], start: i64, token: str) -> i64
+  requires 0 <= start && start <= len(b) && len(token) > 0
+  ensures result == -1 || (start < result && result <= len(b)) {
+  let mut i: i64 = start;
+  while i < len(b) invariant start <= i && i <= len(b) decreases len(b)-i {
+    let p: i64 = find_byte(b,token[0],i,len(b));
+    if p == len(b) { break; }
+    if len(token) <= len(b)-p && eq_range(b,p,token,0,len(token)) { return p+len(token); }
+    i = p+1;
+  }
+  return -1;
+}
+
+fn svg_root(b: [u8]) -> i64 ensures -1 <= result && result <= len(b) {
+  let n: i64 = len(b);
+  let mut i: i64 = 0;
+  if n >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { i = 3; }
+  while i < n invariant 0 <= i && i <= n decreases n-i {
+    let p: i64 = svg_skip(b,i);
+    if p+2 <= n && eq_range(b,p,"<?",0,2) {
+      i = svg_close(b,p+2,"?>");
+    } else if p+4 <= n && eq_range(b,p,"<!--",0,4) {
+      i = svg_close(b,p+4,"-->");
+    } else if p+9 <= n && eq_range(b,p,"<!DOCTYPE",0,9) {
+      let q: i64 = find_byte(b,62,p+9,n);
+      if q == n || find_byte(b,91,p,q) < q { return -1; }
+      i = q+1;
+    } else {
+      if p+4 >= n || !eq_range(b,p,"<svg",0,4) { return -1; }
+      let c: i64 = b[p+4];
+      if svg_space(c) || c == 62 || c == 47 { return p+4; }
+      return -1;
+    }
+    if i < 0 { return -1; }
+  }
+  return -1;
+}
+
+// Non-Unicode JS /i never folds a non-ASCII character to these ASCII letters.
+fn svg_entity(b: [u8]) -> bool {
+  let mut i: i64 = 0;
+  while i+8 <= len(b) invariant 0 <= i && i <= len(b) decreases len(b)-i {
+    let p: i64 = find_byte(b,33,i+1,len(b)-6);
+    if p >= len(b)-6 { break; }
+    if b[p-1] == 60 && (b[p+1] | 32) == 101 && (b[p+2] | 32) == 110
+      && (b[p+3] | 32) == 116 && (b[p+4] | 32) == 105
+      && (b[p+5] | 32) == 116 && (b[p+6] | 32) == 121 { return true; }
+    i = p;
+  }
+  return false;
+}
+
+fn svg_dimensions(view: SvgBox, w: f64, h: f64) -> SvgBox {
+  let mut width: f64 = w;
+  let mut height: f64 = h;
+  if view.width > 0.0 && view.height > 0.0 {
+    width = view.width;
+    height = view.height;
+  } else if w <= 0.0 || h <= 0.0 {
+    width = 300.0;
+    height = 150.0;
+  }
+  if width > height*20.0 { width = height*20.0; }
+  else if height > width*20.0 { height = width*20.0; }
+  return SvgBox { width: width, height: height };
+}
+
+fn svg_attributes(b: [u8], start: i64) -> SvgBox requires 0 <= start && start <= len(b) {
+  let n: i64 = len(b);
+  let mut i: i64 = start;
+  let mut seen: bool = false;
+  let mut view: SvgBox = svg_empty();
+  let mut width: f64 = -1.0;
+  let mut height: f64 = -1.0;
+  while i < n invariant 0 <= i && i <= n decreases n-i {
+    let name: i64 = svg_skip(b,i);
+    if name == n { break; }
+    if b[name] == 62 { return svg_dimensions(view,width,height); }
+    if b[name] == 47 { i = name+1; continue; }
+    i = name;
+    while i < n invariant name <= i && i <= n decreases n-i {
+      let c: i64 = b[i];
+      if svg_space(c) || c == 61 || c == 62 || c == 47 { break; }
+      i = i+1;
+    }
+    let end: i64 = i;
+    i = svg_skip(b,i);
+    if i == n { break; }
+    if b[i] != 61 {
+      if i == name { return svg_empty(); }
+      continue;
+    }
+    i = svg_skip(b,i+1);
+    if i == n { break; }
+    let quote: i64 = b[i];
+    let quoted: bool = quote == 34 || quote == 39;
+    if quoted { i = i+1; }
+    let value: i64 = i;
+    if quoted {
+      i = find_byte(b,quote,i,n);
+      if i == n { break; }
+    } else {
+      while i < n && !svg_space(b[i]) && b[i] != 62
+        invariant value <= i && i <= n decreases n-i { i = i+1; }
+    }
+    if !seen && end-name == 7 && eq_range(b,name,"viewBox",0,7) {
+      seen = true;
+      view = svg_view(subview(b,value,i));
+    } else if width < 0.0 && end-name == 5 && eq_range(b,name,"width",0,5) {
+      width = svg_length(subview(b,value,i));
+    } else if height < 0.0 && end-name == 6 && eq_range(b,name,"height",0,6) {
+      height = svg_length(subview(b,value,i));
+    }
+    if quoted { i = i+1; }
+  }
+  return svg_empty();
+}
+
+pub fn svg_image(b: [u8], limit: i64) -> SvgBox {
+  if len(b) == 0 || len(b) > limit { return svg_empty(); }
+  let start: i64 = svg_root(b);
+  if start < 0 || crate::lex::validate_utf8(b,0,len(b)) >= 0 || svg_entity(b) { return svg_empty(); }
+  return svg_attributes(b,start);
+}
