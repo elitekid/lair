@@ -1,0 +1,161 @@
+
+// ---- Claude settings and hooks JSON
+// Read with the .claude.json lexer instead of a parsed tree: a large tree leaves freed blocks behind in the
+// system allocator. Only the facts below are kept, and the last value of a repeated key wins.
+//
+// Roles: 1 the top object, 2 disableAllHooks, 3 skillOverrides, 4 hooks, 5 pluginConfigs, 6 enabledPlugins,
+// 7 permissions, 8/9 one plugin config, 10/11 its options, 12/13 its instructionFiles, 14/15 one enabled
+// plugin, 16 deny, 17 a deny entry, 18 a hook event, 19 a group, 20 its hooks, 21 a handler.
+
+fn cw_plugin(p: i64) -> str ! alloc {
+  return if p == 0 { "cc-plugin-agents-md@builtin" } else { "agents-md@builtin" };
+}
+
+fn cw_set_wants(role: i64) -> bool {
+  return role == 1 || (role >= 3 && role <= 11) || role == 19;
+}
+
+fn cw_element(role: i64) -> i64
+  ensures 0 <= result && result <= 21
+{
+  if role == 16 { return 17; }
+  if role == 18 { return 19; }
+  if role == 20 { return 21; }
+  return 0;
+}
+
+// instructionFiles: 0 absent, 1 managed-only, 2 claude-md-or-agents-md, 3 anything else.
+fn cw_set_instr(inout s: CwLex, p: i64, value: i64) -> () {
+  if p == 0 { s.instr_first = value; } else { s.instr_second = value; }
+}
+
+fn cw_set_off(inout s: CwLex, p: i64, value: bool) -> () {
+  if p == 0 { s.off_first = value; } else { s.off_second = value; }
+}
+
+// The first byte c of a value with this role.
+fn cw_set_value(inout s: CwLex, role: i64, c: i64) -> () {
+  if role == 1 { s.top_object = c == 123; }
+  if role == 2 { s.hooks_off = if c == 116 { 1 } else if c == 102 { 0 } else { -1 }; }
+  if (role == 12 || role == 13) && c != 34 { cw_set_instr(inout s,role-12,3); }
+  if role == 14 || role == 15 { cw_set_off(inout s,role-14,c == 102); }
+  if role == 19 { s.group = 0; }
+  if role == 21 && s.group < 1099511627776 { s.group = s.group + 1; }
+}
+
+fn cw_set_text(inout s: CwLex, name: str) -> () {
+  if s.want == 12 || s.want == 13 {
+    let value: i64 = if string_eq(name,"managed-only") { 1 } else if string_eq(name,"claude-md-or-agents-md") { 2 } else { 3 };
+    let p: i64 = s.want-12;
+    cw_set_instr(inout s,p,value);
+    return;
+  }
+  if string_eq(name,"Skill") || name.starts_with("Skill(") { s.deny_skill = true; }
+  if string_eq(name,"Agent") || name.starts_with("Agent(") || string_eq(name,"Task") || name.starts_with("Task(") { s.deny_agent = true; }
+}
+
+fn cw_set_event(inout s: CwLex, name: str) -> () ! alloc {
+  if let Some(found) = map_get::<String, i64>(s.slots,name) {
+    let at: i64 = found;
+    s.slot = at;
+    if at >= 0 && at < len(s.counts) { let previous: i64 = replace(inout s.counts[at],0); }
+    return;
+  }
+  s.slot = -1;
+  if len(s.counts) >= MAX_LEN || len(s.slots) >= MAX_LEN { return; }
+  let at: i64 = len(s.counts);
+  s.slot = at;
+  let key: String = string_from(name);
+  s.slots = map_insert::<String, i64>(move s.slots,move key,at);
+  s.counts = vec_push::<i64>(move s.counts,0);
+  cw_push(inout s.events,string_from(name));
+}
+
+// A key of an object with this role: give its value a role and forget what an earlier value of it said.
+fn cw_set_key(inout s: CwLex, parent: i64, name: str) -> () ! alloc {
+  if parent == 1 {
+    if string_eq(name,"disableAllHooks") { s.role = 2; s.hooks_off = -1; }
+    else if string_eq(name,"skillOverrides") { s.role = 3; s.skill_over = false; }
+    else if string_eq(name,"hooks") {
+      s.role = 4;
+      s.events = vec_new::<String>();
+      s.counts = vec_new::<i64>();
+      s.slots = map_new::<String, i64>();
+    } else if string_eq(name,"pluginConfigs") {
+      s.role = 5;
+      s.instr_first = 0;
+      s.instr_second = 0;
+    } else if string_eq(name,"enabledPlugins") {
+      s.role = 6;
+      s.off_first = false;
+      s.off_second = false;
+    } else if string_eq(name,"permissions") {
+      s.role = 7;
+      s.deny_skill = false;
+      s.deny_agent = false;
+    }
+  } else if parent == 3 {
+    s.skill_over = true;
+  } else if parent == 4 {
+    cw_set_event(inout s,name);
+    s.role = 18;
+  } else if parent == 5 || parent == 6 {
+    for p in 0..2 {
+      if !string_eq(name,cw_plugin(p)) { continue; }
+      if parent == 5 { s.role = 8+p; cw_set_instr(inout s,p,0); }
+      else { s.role = 14+p; cw_set_off(inout s,p,false); }
+    }
+  } else if parent == 7 {
+    if string_eq(name,"deny") { s.role = 16; s.deny_skill = false; s.deny_agent = false; }
+  } else if parent == 8 || parent == 9 {
+    if string_eq(name,"options") { s.role = parent+2; cw_set_instr(inout s,parent-8,0); }
+  } else if parent == 10 || parent == 11 {
+    if string_eq(name,"instructionFiles") { s.role = parent+2; cw_set_instr(inout s,parent-10,0); }
+  } else if parent == 19 {
+    if string_eq(name,"hooks") { s.role = 20; s.group = 0; }
+  }
+}
+
+fn cw_group_end(inout s: CwLex) -> () {
+  let at: i64 = s.slot;
+  if at < 0 || at >= len(s.counts) { return; }
+  let sum: i64 = ar_add(vec_get::<i64>(s.counts,at),s.group);
+  let previous: i64 = replace(inout s.counts[at],sum);
+}
+
+// Count hooks[event][].hooks[] and collect the event names that have any.
+fn cw_set_hooks(s: CwLex, inout events: Vec<String>) -> i64 ! alloc {
+  let mut total: i64 = 0;
+  for i in 0..len(s.events) {
+    if i >= len(s.counts) { break; }
+    let own: i64 = vec_get::<i64>(s.counts,i);
+    if own <= 0 { continue; }
+    total = ar_add(total,own);
+    cw_push(inout events,string_from(vec_get::<String>(s.events,i)));
+  }
+  return total;
+}
+
+// false when input is not what JSON.parse accepts.
+fn cw_scan_all(inout s: CwLex, inout out: CwNames, input: [u8]) -> bool ! alloc {
+  let ok: bool = cw_chunk(inout s,inout out,input,len(input));
+  if !ok { return false; }
+  if s.token == 5 && cw_number_complete(s.step) { cw_value_end(inout s); }
+  return s.token == 0 && s.mode == 6;
+}
+
+fn cw_set_read(input: [u8]) -> CwSet ! alloc {
+  let mut s: CwLex = cw_lex_new();
+  s.settings = true;
+  let mut unused: CwNames = cw_names_state(0);
+  let ok: bool = cw_scan_all(inout s,inout unused,input);
+  if !ok || !s.top_object { return cw_set_state(2); }
+  let mut events: Vec<String> = vec_new::<String>();
+  let hook_count: i64 = cw_set_hooks(s,inout events);
+  let managed: bool = s.instr_first == 1 || s.instr_second == 1;
+  let changed: bool = s.instr_first == 3 || s.instr_second == 3 || s.off_first || s.off_second;
+  return CwSet {
+    state: 0, mode: if managed { 2 } else if changed { 1 } else { 0 }, hooks_off: s.hooks_off, skill_over: s.skill_over,
+    deny_skill: s.deny_skill, deny_agent: s.deny_agent, hook_count: hook_count, events: move events
+  };
+}

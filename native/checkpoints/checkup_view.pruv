@@ -297,21 +297,6 @@ fn cw_files(ask: CwAsk, rows: CwRows, states: [u8], count: i64, limit: i64, inou
   out.files_more = if total > len(out.files) { total-len(out.files) } else { 0 };
 }
 
-// The keys of an mcpServers object.
-fn cw_server_names(doc: crate::json::JsonDocument, inout names: HashMap<String, bool>) -> () ! alloc
-  requires crate::json::doc_members(doc)
-{
-  if crate::access::kind(doc,0) != 6 { return; }
-  let servers: i64 = cw_object(doc,0,"mcpServers");
-  if servers < 0 { return; }
-  let members: Vec<MsMember> = ms_members(doc,servers);
-  for i in 0..len(members) {
-    if len(names) >= MAX_LEN { return; }
-    let key: String = string_from(vec_get::<MsMember>(members,i).key);
-    names = map_insert::<String, bool>(move names,move key,true);
-  }
-}
-
 // false when a .mcp.json cannot be read or parsed.
 fn cw_shared_names(path: str, inout names: HashMap<String, bool>) -> bool ! fs, alloc {
   let read: CwText = cw_read(path,16777216);
@@ -320,14 +305,17 @@ fn cw_shared_names(path: str, inout names: HashMap<String, bool>) -> bool ! fs, 
   let view: ref str = read.text;
   let input: ref [u8] = str_bytes(view);
   if cw_bom(input) { return false; }
-  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
-  match parsed {
-    crate::json::JsonParse::Parsed(document) => {
-      cw_server_names(document,inout names);
-      return true;
-    }
-    crate::json::JsonParse::Failed(error) => { return false; }
+  // The top mcpServers names are what the .claude.json scan keeps as the user's.
+  let mut scan: CwLex = cw_lex_new();
+  let mut found: CwNames = cw_names_state(0);
+  let ok: bool = cw_scan_all(inout scan,inout found,input);
+  if !ok { return false; }
+  for i in 0..len(found.user) {
+    if len(names) >= MAX_LEN { break; }
+    let key: String = string_from(vec_get::<String>(found.user,i));
+    names = map_insert::<String, bool>(move names,move key,true);
   }
+  return true;
 }
 
 fn cw_claude_mcp(ask: CwAsk, chain: CwChain, inout out: CwOut) -> () ! fs, alloc {

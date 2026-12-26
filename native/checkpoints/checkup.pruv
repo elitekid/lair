@@ -128,52 +128,6 @@ fn cw_key(text: str) -> String ! alloc {
   return lossy(out);
 }
 
-// ---- Settings and hooks JSON
-
-fn cw_object(doc: crate::json::JsonDocument, id: i64, key: str) -> i64
-  requires crate::json::doc_members(doc)
-{
-  let found: i64 = crate::access::field(doc,id,key);
-  if found < 0 || crate::access::kind(doc,found) != 6 { return -1; }
-  return found;
-}
-
-// Count hooks[event][].hooks[] and collect the event names without reading commands, matchers or env.
-fn cw_hooks(doc: crate::json::JsonDocument, inout events: Vec<String>) -> i64 ! alloc
-  requires crate::json::doc_members(doc)
-{
-  let hooks: i64 = cw_object(doc,0,"hooks");
-  if hooks < 0 { return 0; }
-  let members: Vec<MsMember> = ms_members(doc,hooks);
-  let count: i64 = len(doc.tape)/6;
-  let mut total: i64 = 0;
-  for m in 0..len(members) {
-    let groups: i64 = vec_get::<MsMember>(members,m).value;
-    if groups < 0 || groups >= count || doc.tape[6*groups] != 5 { continue; }
-    let stop: i64 = doc.tape[6*groups+3];
-    let mut j: i64 = groups+1;
-    let mut own: i64 = 0;
-    for step in 0..count invariant 0 <= j && count == len(doc.tape)/6 {
-      if j >= stop || j >= count { break; }
-      if doc.tape[6*j] == 6 {
-        let inner: i64 = crate::access::field(doc,j,"hooks");
-        if inner >= 0 && inner < count && doc.tape[6*inner] == 5 {
-          let n: i64 = doc.tape[6*inner+5];
-          if n > 0 { own = ar_add(own,n); }
-        }
-      }
-      let next: i64 = doc.tape[6*j+3];
-      if next <= j { break; }
-      j = next;
-    }
-    if own > 0 {
-      total = ar_add(total,own);
-      cw_push(inout events,string_from(vec_get::<MsMember>(members,m).key));
-    }
-  }
-  return total;
-}
-
 // Unique names in UTF-16 order, at most max of them.
 fn cw_sorted_unique(names: Vec<String>, max: i64) -> Vec<String> ! alloc {
   let order: Vec<i64> = cw_order(names);
@@ -208,95 +162,11 @@ fn cw_set_state(state: i64) -> CwSet ! alloc {
   return CwSet { state: state, mode: mode, hooks_off: -1, skill_over: false, deny_skill: false, deny_agent: false, hook_count: 0, events: vec_new::<String>() };
 }
 
-fn cw_mode(doc: crate::json::JsonDocument) -> i64 ! alloc
-  requires crate::json::doc_members(doc)
-{
-  let configs: i64 = cw_object(doc,0,"pluginConfigs");
-  let enabled: i64 = cw_object(doc,0,"enabledPlugins");
-  let mut changed: bool = false;
-  for p in 0..2 {
-    let id: str = if p == 0 { "cc-plugin-agents-md@builtin" } else { "agents-md@builtin" };
-    if configs >= 0 {
-      let config: i64 = cw_object(doc,configs,id);
-      if config >= 0 {
-        let options: i64 = cw_object(doc,config,"options");
-        if options >= 0 {
-          let value: i64 = crate::access::field(doc,options,"instructionFiles");
-          if value >= 0 {
-            if crate::access::string_is(doc,value,"managed-only") == 1 { return 2; }
-            if crate::access::string_is(doc,value,"claude-md-or-agents-md") != 1 { changed = true; }
-          }
-        }
-      }
-    }
-    if enabled >= 0 {
-      let value: i64 = crate::access::field(doc,enabled,id);
-      if value >= 0 && crate::access::kind(doc,value) == 1 { changed = true; }
-    }
-  }
-  return if changed { 1 } else { 0 };
-}
-
-// permissions.deny holds name or name(…).
-fn cw_denied(doc: crate::json::JsonDocument, name: str, prefix: str) -> bool ! alloc
-  requires crate::json::doc_members(doc)
-{
-  let permissions: i64 = cw_object(doc,0,"permissions");
-  if permissions < 0 { return false; }
-  let deny: i64 = crate::access::field(doc,permissions,"deny");
-  let count: i64 = len(doc.tape)/6;
-  if deny < 0 || deny >= count || doc.tape[6*deny] != 5 { return false; }
-  let stop: i64 = doc.tape[6*deny+3];
-  let mut j: i64 = deny+1;
-  for step in 0..count invariant 0 <= j && count == len(doc.tape)/6 {
-    if j >= stop || j >= count { break; }
-    if doc.tape[6*j] == 4 {
-      let text: Option<String> = json_text(doc,j);
-      if let Some(value) = text {
-        let view: ref str = value;
-        if string_eq(view,name) || view.starts_with(prefix) { return true; }
-      }
-    }
-    let next: i64 = doc.tape[6*j+3];
-    if next <= j { break; }
-    j = next;
-  }
-  return false;
-}
-
-fn cw_set_facts(doc: crate::json::JsonDocument) -> CwSet ! alloc
-  requires crate::json::doc_members(doc)
-{
-  let mut hooks_off: i64 = -1;
-  let disabled: i64 = crate::access::field(doc,0,"disableAllHooks");
-  if disabled >= 0 {
-    let kind: i64 = crate::access::kind(doc,disabled);
-    if kind == 1 { hooks_off = 0; }
-    if kind == 2 { hooks_off = 1; }
-  }
-  let overrides: i64 = cw_object(doc,0,"skillOverrides");
-  let mut skill_over: bool = false;
-  if overrides >= 0 && overrides < len(doc.tape)/6 { skill_over = doc.tape[6*overrides+5] > 0; }
-  let mut events: Vec<String> = vec_new::<String>();
-  let hook_count: i64 = cw_hooks(doc,inout events);
-  return CwSet {
-    state: 0, mode: cw_mode(doc), hooks_off: hooks_off, skill_over: skill_over, deny_skill: cw_denied(doc,"Skill","Skill("),
-    deny_agent: cw_denied(doc,"Agent","Agent(") || cw_denied(doc,"Task","Task("), hook_count: hook_count, events: move events
-  };
-}
-
 fn cw_settings(path: str) -> CwSet ! fs, alloc {
   let read: CwText = cw_read(path,1048576);
   if read.state != 0 { return cw_set_state(read.state); }
   let view: ref str = read.text;
   let input: ref [u8] = str_bytes(view);
   if cw_bom(input) { return cw_set_state(2); }
-  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
-  match parsed {
-    crate::json::JsonParse::Parsed(document) => {
-      if crate::access::kind(document,0) != 6 { return cw_set_state(2); }
-      return cw_set_facts(document);
-    }
-    crate::json::JsonParse::Failed(error) => { return cw_set_state(2); }
-  }
+  return cw_set_read(input);
 }

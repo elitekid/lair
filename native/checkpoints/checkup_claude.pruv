@@ -17,12 +17,13 @@ fn cw_names_state(state: i64) -> CwNames ! alloc {
 // mode: 0 value, 1 value or ], 2 key or }, 3 key, 4 colon, 5 comma or close, 6 after the top value.
 // token: 0 none, 1 string, 2 escape, 3 \u digits, 4 literal (word 0 true, 1 false, 2 null), 5 number.
 // stack holds role * 2 + 1 for an open object and role * 2 for an open array.
-struct CwLex { role: i64, mode: i64, token: i64, step: i64, word: i64, is_key: bool, keep: bool, stack: [u8], key: [u8], folder: String, found: Vec<String>, listed: HashMap<String, bool>, seen_user: HashMap<String, bool>, seen_found: HashMap<String, bool> }
+// settings switches the roles to the ones in checkup_settings.pruv; the fields from want on belong to it.
+struct CwLex { role: i64, mode: i64, token: i64, step: i64, word: i64, is_key: bool, keep: bool, stack: [u8], key: [u8], folder: String, found: Vec<String>, listed: HashMap<String, bool>, seen_user: HashMap<String, bool>, seen_found: HashMap<String, bool>, settings: bool, want: i64, top_object: bool, hooks_off: i64, skill_over: bool, deny_skill: bool, deny_agent: bool, instr_first: i64, instr_second: i64, off_first: bool, off_second: bool, group: i64, slot: i64, events: Vec<String>, counts: Vec<i64>, slots: HashMap<String, i64> }
 
 fn cw_lex_new() -> CwLex ! alloc {
   let stack: [u8] = alloc(0,0);
   let key: [u8] = alloc(0,0);
-  return CwLex { role: 1, mode: 0, token: 0, step: 0, word: 0, is_key: false, keep: false, stack: move stack, key: move key, folder: string_new(), found: vec_new::<String>(), listed: map_new::<String, bool>(), seen_user: map_new::<String, bool>(), seen_found: map_new::<String, bool>() };
+  return CwLex { role: 1, mode: 0, token: 0, step: 0, word: 0, is_key: false, keep: false, stack: move stack, key: move key, folder: string_new(), found: vec_new::<String>(), listed: map_new::<String, bool>(), seen_user: map_new::<String, bool>(), seen_found: map_new::<String, bool>(), settings: false, want: 0, top_object: false, hooks_off: -1, skill_over: false, deny_skill: false, deny_agent: false, instr_first: 0, instr_second: 0, off_first: false, off_second: false, group: 0, slot: -1, events: vec_new::<String>(), counts: vec_new::<i64>(), slots: map_new::<String, i64>() };
 }
 
 fn cw_top_role(s: CwLex) -> i64 {
@@ -69,21 +70,32 @@ fn cw_unique(inout seen: HashMap<String, bool>, inout list: Vec<String>, name: s
   cw_push(inout list,string_from(name));
 }
 
+// The kept string with its quotes, decoded; empty when it cannot be.
+fn cw_kept(s: CwLex) -> String ! alloc {
+  let raw: String = lossy(s.key);
+  let view: ref str = raw;
+  let bytes: ref [u8] = str_bytes(view);
+  let mut name: String = string_new();
+  if len(bytes) > crate::json::MAX_INPUT { return move name; }
+  let decoded: crate::jstr::Text = crate::jstr::string_text_scanned_owned(bytes,0,len(bytes));
+  match decoded {
+    crate::jstr::Text::Decoded(v) => { name = str_into_string(move v); }
+    crate::jstr::Text::InternalInvariant(e) => {}
+  }
+  return move name;
+}
+
 fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
   s.token = 0;
   s.mode = 4;
   s.role = 0;
   if !s.keep { return; }
   let parent: i64 = cw_top_role(s);
-  let raw: String = lossy(s.key);
-  let view: ref str = raw;
-  let bytes: ref [u8] = str_bytes(view);
-  if len(bytes) > crate::json::MAX_INPUT { return; }
-  let decoded: crate::jstr::Text = crate::jstr::string_text_scanned_owned(bytes,0,len(bytes));
-  let mut name: String = string_new();
-  match decoded {
-    crate::jstr::Text::Decoded(v) => { name = str_into_string(move v); }
-    crate::jstr::Text::InternalInvariant(e) => {}
+  if len(s.key) > crate::json::MAX_INPUT { return; }
+  let mut name: String = cw_kept(s);
+  if s.settings {
+    cw_set_key(inout s,parent,name);
+    return;
   }
   if parent == 1 {
     if string_eq(name,"mcpServers") {
@@ -117,9 +129,14 @@ fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
 
 // c is the first byte of a value.
 fn cw_value_start(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc {
-  let role: i64 = s.role;
+  let mut role: i64 = s.role;
   s.role = 0;
-  if role < 0 || role > 5 || len(s.stack) >= 1099511627776 { return false; }
+  if s.settings {
+    let d: i64 = len(s.stack);
+    if d > 0 && s.stack[d-1] % 2 == 0 { role = cw_element(s.stack[d-1] / 2); }
+    cw_set_value(inout s,role,c);
+  }
+  if role < 0 || role > 21 || len(s.stack) >= 1099511627776 { return false; }
   if c == 123 {
     let entry: i64 = role * 2 + 1;
     arr_push(inout s.stack,entry);
@@ -127,13 +144,25 @@ fn cw_value_start(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc {
     return true;
   }
   // A folder that is not an object has no servers.
-  if role == 4 { cw_commit(inout s,inout out); }
+  if !s.settings && role == 4 { cw_commit(inout s,inout out); }
   if c == 91 {
-    arr_push(inout s.stack,0);
+    let entry: i64 = if s.settings { role * 2 } else { 0 };
+    arr_push(inout s.stack,entry);
     s.mode = 1;
     return true;
   }
-  if c == 34 { s.token = 1; s.is_key = false; s.keep = false; return true; }
+  if c == 34 {
+    s.token = 1;
+    s.is_key = false;
+    s.keep = false;
+    if s.settings && (role == 12 || role == 13 || role == 17) {
+      s.want = role;
+      s.keep = true;
+      arr_truncate(inout s.key,0);
+      cw_keep(inout s,34);
+    }
+    return true;
+  }
   if c == 45 { s.token = 5; s.step = 0; return true; }
   if c == 48 { s.token = 5; s.step = 1; return true; }
   if c >= 49 && c <= 57 { s.token = 5; s.step = 2; return true; }
@@ -150,7 +179,11 @@ fn cw_close(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc {
   let object: bool = top % 2 == 1;
   if (c == 125) != object { return false; }
   arr_truncate(inout s.stack,d-1);
-  if top / 2 == 4 { cw_commit(inout s,inout out); }
+  if s.settings {
+    if object && top / 2 == 19 { cw_group_end(inout s); }
+  } else if top / 2 == 4 {
+    cw_commit(inout s,inout out);
+  }
   cw_value_end(inout s);
   return true;
 }
@@ -180,7 +213,13 @@ fn cw_byte(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc
   if s.token == 1 {
     cw_keep(inout s,c);
     if c == 34 {
-      if s.is_key { cw_key_end(inout s,inout out); } else { cw_value_end(inout s); }
+      if s.is_key { cw_key_end(inout s,inout out); } else {
+        if s.keep {
+          let text: String = cw_kept(s);
+          cw_set_text(inout s,text);
+        }
+        cw_value_end(inout s);
+      }
       return true;
     }
     if c == 92 { s.token = 2; return true; }
@@ -227,7 +266,8 @@ fn cw_byte(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc
     if c != 34 { return false; }
     s.token = 1;
     s.is_key = true;
-    s.keep = cw_top_role(s) > 0;
+    let owner: i64 = cw_top_role(s);
+    s.keep = if s.settings { cw_set_wants(owner) } else { owner > 0 };
     arr_truncate(inout s.key,0);
     cw_keep(inout s,c);
     return true;

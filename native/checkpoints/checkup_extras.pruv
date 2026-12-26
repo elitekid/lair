@@ -329,16 +329,15 @@ fn cw_hooks_file(path: str) -> CwHookFile ! fs, alloc {
   let view: ref str = read.text;
   let input: ref [u8] = str_bytes(view);
   if cw_bom(input) { return cw_hook_state(2); }
-  let parsed: crate::json::JsonParse = crate::parse::parse_json(input);
-  match parsed {
-    crate::json::JsonParse::Parsed(document) => {
-      let mut events: Vec<String> = vec_new::<String>();
-      let mut count: i64 = 0;
-      if crate::access::kind(document,0) == 6 { count = cw_hooks(document,inout events); }
-      return CwHookFile { state: 0, count: count, events: move events };
-    }
-    crate::json::JsonParse::Failed(error) => { return cw_hook_state(2); }
-  }
+  let mut s: CwLex = cw_lex_new();
+  s.settings = true;
+  let mut unused: CwNames = cw_names_state(0);
+  let ok: bool = cw_scan_all(inout s,inout unused,input);
+  if !ok { return cw_hook_state(2); }
+  let mut events: Vec<String> = vec_new::<String>();
+  let mut count: i64 = 0;
+  if s.top_object { count = cw_set_hooks(s,inout events); }
+  return CwHookFile { state: 0, count: count, events: move events };
 }
 
 struct CwCand { loc: i64, path: String, dir: String, rank: i64 }
