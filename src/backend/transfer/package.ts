@@ -27,7 +27,8 @@ export function safeId(id: string): string {
 export function directory(parent: string, name: string): string {
   const path = join(parent, safeId(name));
   mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (!lstatSync(path).isDirectory() || lstatSync(path).isSymbolicLink()) throw new Error('transfer-invalid-directory');
+  // lstat does not follow, so a link is not a directory here.
+  if (!lstatSync(path).isDirectory()) throw new Error('transfer-invalid-directory');
   return path;
 }
 export async function ensureDirectory(parent: string, name: string): Promise<string> {
@@ -357,7 +358,8 @@ function parseManifest(header: Buffer, size: number, length: number): TransferMa
 }
 
 export function openPackage(root: string, packageId: string, side: 'in' | 'out' = 'in') {
-  const fd = openRegular(packagePath(root, side, packageId));
+  const file = packagePath(root, side, packageId);
+  const fd = openRegular(file);
   try {
     const size = fstatSync(fd).size;
     if (size < 12 || size > MAX_BYTES) throw new Error('transfer-invalid-size');
@@ -370,16 +372,15 @@ export function openPackage(root: string, packageId: string, side: 'in' | 'out' 
     // Before import, stage yields while extracting and verifying all blobs. During synchronous import extract only moves staged files so other requests cannot interleave.
     let staged: string | null = null;
     const outcome = new Map<string, string>();
-    return { manifest, size, file: packagePath(root, side, packageId), blobStart: 12 + length,
+    return { manifest, size, file, blobStart: 12 + length,
       close: () => { closeSync(fd); if (staged) rmSync(staged, { recursive: true, force: true }); },
       async stage(): Promise<void> {
         const stagingName = manifest.kind === 'themes' ? 'theme-staging' : 'staging';
         const folder = directory(directory(directory(root, 'transfer'), stagingName), randomUUID());
         staged = folder;
         const api = packageNative();
-        const source = packagePath(root, side, packageId);
         const small = manifest.blobs.length <= SMALL_PACKAGE.files && manifest.blobs.reduce((sum, blob) => sum + blob.bytes, 0) <= SMALL_PACKAGE.bytes;
-        const result = small ? api.tfStageSmall(source, 12 + length, manifest.blobs, folder) : await api.tfStagePackage(source, 12 + length, manifest.blobs, folder);
+        const result = small ? api.tfStageSmall(file, 12 + length, manifest.blobs, folder) : await api.tfStagePackage(file, 12 + length, manifest.blobs, folder);
         for (const [index, code] of result.outcomes.entries()) {
           outcome.set(manifest.blobs[index].name, code === -2 ? 'hash-mismatch' : code === -1 ? 'missing-file' : join(folder, String(index)));
         }
