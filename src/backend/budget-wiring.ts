@@ -60,6 +60,8 @@ const LENDER_GONE_I18N: WireText = wire('budget.held.lenderGone');
 function noteUndecidable(items: QueuedRequest[]): void {
   for (const item of items) { item.heldReason = wireKo(LENDER_GONE_I18N); item.heldReasonI18n = LENDER_GONE_I18N; }
 }
+/** Held under a budget id that a later decision on that budget may release, drop or move. Not so once the item stopped offering it. */
+const heldBy = (item: QueuedRequest, budgetId: string): boolean => item.state === 'held' && item.budget?.budgetId === budgetId && item.heldReasonI18n?.key !== LENDER_GONE_I18N.key;
 /** Main Activity.kind values counted as tool executions. */
 const TOOL_KINDS: ReadonlySet<string> = new Set(['command', 'file-change', 'tool', 'web-search', 'agent']);
 
@@ -194,7 +196,7 @@ export class BudgetWiring {
   private releaseHeld(_owner: Session, budgetId: string): boolean {
     let released = false;
     for (const session of this.host.sessions()) {
-      const held = (session.queue ?? []).filter(item => item.state === 'held' && item.budget?.budgetId === budgetId);
+      const held = (session.queue ?? []).filter(item => heldBy(item, budgetId));
       if (!held.length) continue;
       for (const item of held) { item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor; }
       this.host.save(session);
@@ -210,7 +212,7 @@ export class BudgetWiring {
     const oldBudgetId = old.id;
     for (const session of this.host.sessions()) {
       if (session.id === owner.id) continue;
-      const items = (session.queue ?? []).filter(item => (item.state === 'held' || item.state === 'pending') && item.budget?.budgetId === oldBudgetId);
+      const items = (session.queue ?? []).filter(item => heldBy(item, oldBudgetId) || (item.state === 'pending' && item.budget?.budgetId === oldBudgetId));
       // Migrate turn and delegation references too so late child results use the new budget.
       // Nothing recorded in a conversation before the budget opened can point at it.
       const turns = unreadFacts(session) && session.updatedAt < old.openedAt ? [] : session.turns.filter(turn => turn.budget?.budgetId === oldBudgetId && turn.budget.sessionId === owner.id);
@@ -249,11 +251,11 @@ export class BudgetWiring {
   private dropHeld(owner: Session, budgetId: string): void {
     for (const session of this.host.sessions()) {
       const borrowed = session.id === owner.id ? [] : (session.delegations ?? []).filter(item => item.budgetId === budgetId && delegationBudgetRef(session, item)?.sessionId === owner.id);
-      const held = (session.queue ?? []).some(item => item.state === 'held' && item.budget?.budgetId === budgetId);
+      const held = (session.queue ?? []).some(item => heldBy(item, budgetId));
       if (!held && !borrowed.length) continue;
       for (const item of borrowed) item.budgetEnded = true;
       if (held) {
-        session.queue = (session.queue ?? []).filter(item => !(item.state === 'held' && item.budget?.budgetId === budgetId));
+        session.queue = (session.queue ?? []).filter(item => !heldBy(item, budgetId));
         if (!session.queue.length) delete session.queue;
       }
       this.host.save(session);
