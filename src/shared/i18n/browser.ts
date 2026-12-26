@@ -988,7 +988,7 @@ const ko = defineKo({
   'browser.settings.storage.toProject': '프로젝트별로 바꾸기',
   'browser.settings.storage.reading': '로그인 저장 방식을 읽는 중입니다.',
   'browser.settings.origins.title': '사이트 허용',
-  'browser.settings.vault.title': '저장된 로그인과 채우기 정보',
+  'browser.settings.vault.title': '저장된 로그인과 자동 입력 정보',
   'browser.settings.vault.sharedNote': '모든 프로젝트가 같은 보관함을 씁니다.',
   'browser.settings.vault.unavailable': '이 창에서는 저장된 로그인을 볼 수 없습니다.',
   'browser.settings.advanced': '고급',

@@ -162,7 +162,7 @@ export const ko = defineKo({
   "wireEngine.detail.grokPrepareAccount": "Grok 계정 폴더를 준비하지 못했습니다. {reason}",
   "wireEngine.detail.agyPrepareApp": "앱 agy 폴더를 준비하지 못했습니다. {reason}",
   "wireEngine.detail.agyPrepareAccount": "agy 계정 폴더를 준비하지 못했습니다. {reason}",
-  "wireEngine.agy.accountSplitUnsupported": "이 운영체제에서는 agy 로그인이 운영체제 자격 증명 저장소 한 곳에만 저장되어 추가 계정마다 따로 로그인할 수 없습니다. agy는 엔진 로그인(기본 계정)으로 쓰세요.",
+  "wireEngine.agy.accountSplitUnsupported": "이 운영체제에서는 agy 로그인이 운영체제의 로그인 정보 저장소 한 곳에만 저장되어 추가 계정마다 따로 로그인할 수 없습니다. agy는 엔진 로그인(기본 계정)으로 쓰세요.",
   "wireEngine.detail.agyLoginUnknown": "{head} · 로그인 상태를 확인하지 못했습니다. {reason}",
   // Connected account checks and model loading (src/backend/provider-accounts.ts)
   "wireEngine.provider.keyWait": "키를 아직 받지 못했습니다.",

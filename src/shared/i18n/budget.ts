@@ -64,7 +64,7 @@ export const ko = defineKo({
   'budget.extend.unlimited': '제한 없이 계속',
   'budget.extend.title': '늘릴 예산',
   'budget.bar.unlimited': '제한 없음',
-  'budget.settings.title': '요청 하나에 쓸 수 있는 양',
+  'budget.settings.title': '요청 한 번의 한도',
   'budget.settings.rowTitle': '기본 한도',
   'budget.settings.hint': '기본은 제한 없음입니다. 버튼을 누르거나 숫자를 직접 입력해 기본 한도를 정할 수 있습니다. 입력한 숫자는 입력창의 예산 표시와 한도를 늘릴 때의 1묶음으로도 쓰입니다. 이미 실행 중인 요청에는 적용되지 않습니다.',
   'budget.settings.presets': '기본 한도 고르기',

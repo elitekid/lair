@@ -719,7 +719,7 @@
         },
         {
           "kind": "improved",
-          "ko": "잠깐 보기가 대화 칸과 같은 테마를 따릅니다. 설정의 ‘Lair 화면 움직임’에서 잠깐 보기 전환 속도를 조절하거나 움직임을 끌 수 있습니다. 테마 장면과 배경 동영상 재생은 따로 설정합니다.",
+          "ko": "잠깐 보기가 대화 칸과 같은 테마를 따릅니다. 설정의 ‘화면 전환 속도’에서 잠깐 보기 전환 속도를 조절하거나 움직임을 끌 수 있습니다. 테마 장면과 배경 동영상 재생은 따로 설정합니다.",
           "en": "Peek follows your chat pane theme. Adjust its transition speed or turn it off under Lair UI motion. Theme scenes and background videos have separate playback settings."
         },
         {
@@ -1703,7 +1703,7 @@
         },
         {
           "kind": "fixed",
-          "ko": "다른 컴퓨터에 연결한 창에서도 연결한 컴퓨터의 꾸민 테마를 고를 수 있습니다. 목록에 두 컴퓨터 테마가 묶음으로 나뉘고, 연결한 컴퓨터 테마는 그 창에만 적용됩니다.",
+          "ko": "다른 컴퓨터에 연결한 창에서도 연결한 컴퓨터의 사용자 테마를 고를 수 있습니다. 목록에 두 컴퓨터 테마가 묶음으로 나뉘고, 연결한 컴퓨터 테마는 그 창에만 적용됩니다.",
           "en": "Windows connected to another computer can now pick its custom themes. The list groups both computers' themes, and a connected computer's theme applies only to that window."
         }
       ]
@@ -2160,7 +2160,7 @@
       "items": [
         {
           "kind": "fixed",
-          "ko": "웹 작업 화면에서도 꾸민 테마를 고르고 만들고 고칠 수 있습니다. 웹에서 고른 테마는 그 브라우저에만 켜지고, 만든 테마는 이 컴퓨터의 Lair 앱 테마 목록에도 함께 보입니다.",
+          "ko": "웹 작업 화면에서도 사용자 테마를 고르고 만들고 고칠 수 있습니다. 웹에서 고른 테마는 그 브라우저에만 켜지고, 만든 테마는 이 컴퓨터의 Lair 앱 테마 목록에도 함께 보입니다.",
           "en": "Custom themes can now be picked, created and edited on the web. A theme picked there applies only to that browser, and new themes also appear in the Lair app's theme list."
         },
         {
@@ -2175,7 +2175,7 @@
         },
         {
           "kind": "fixed",
-          "ko": "꾸민 테마를 켜면 설정 화면의 본문 바탕·카드·글자·강조색도 테마 색을 따르도록 고쳤습니다. 꾸미지 않은 상태의 모습은 그대로입니다.",
+          "ko": "사용자 테마를 켜면 설정 화면의 본문 바탕·카드·글자·강조색도 테마 색을 따르도록 고쳤습니다. 꾸미지 않은 상태의 모습은 그대로입니다.",
           "en": "Fixed the Settings screen so its page background, cards, text and accent colors follow a customized theme. The default look is unchanged."
         },
         {
@@ -2221,7 +2221,7 @@
         },
         {
           "kind": "new",
-          "ko": "글꼴 파일(ttf·otf·woff2)을 가져와 테마 글꼴로 쓰고, 꾸민 테마 목록에서 고르거나 AI에게 말해 색·배경 그림·글자 크기·글꼴을 바꾸고 되돌릴 수 있습니다. 설정의 꾸민 테마 아래에서 아이콘 굵기도 여섯 가지 중에서 고릅니다.",
+          "ko": "글꼴 파일(ttf·otf·woff2)을 가져와 테마 글꼴로 쓰고, 사용자 테마 목록에서 고르거나 AI에게 말해 색·배경 그림·글자 크기·글꼴을 바꾸고 되돌릴 수 있습니다. 설정의 사용자 테마 아래에서 아이콘 굵기도 여섯 가지 중에서 고릅니다.",
           "en": "Import font files (ttf, otf, woff2) as theme fonts, pick a theme or ask the AI to change colors, backgrounds, text size and fonts, with undo. Icon weight has six choices in Settings."
         },
         {

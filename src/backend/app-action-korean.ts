@@ -591,7 +591,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'app.theme-export-file': {
-    doc: '꾸민 테마를 .lairtheme 파일로 저장하고 기록한 경로를 돌려줍니다.',
+    doc: '사용자 테마를 .lairtheme 파일로 저장하고 기록한 경로를 돌려줍니다.',
     args: {
       themeId: 'screen.theme-read에서 확인한 테마 ID',
       path: '작업 폴더나 결과 폴더 안의 절대 경로(생략하면 결과 폴더에 테마 이름으로 저장)',
