@@ -25,6 +25,16 @@
         "kind": "fixed",
         "ko": "Windows에서 되돌리기·위임 결과 적용이 링크를 잘못 다루던 문제를 고쳤습니다. 상대 경로 링크와 이미 있는 폴더를 가리키는 링크가 열리는 링크로 다시 만들어지고, 손대지 않은 링크를 '그사이 바뀜'으로 판단하지 않습니다.",
         "en": "Fixed Windows symbolic links in undo and delegated work: relative links and links to existing folders are now written so they open, and untouched links are no longer reported as changed."
+      },
+      {
+        "kind": "fixed",
+        "ko": "이름이 긴 파일을 첨부하면 줄인 이름이 점이나 공백으로 끝나 그 첨부를 열거나 지울 수 없던 문제를 고쳤습니다.",
+        "en": "Fixed attachments with long names that could not be opened or removed because the shortened name ended in a dot or space."
+      },
+      {
+        "kind": "fixed",
+        "ko": "COM¹, LPT²처럼 위 첨자 숫자가 붙은 Windows 장치 이름이 파일 이름으로 허용되던 문제를 고쳤습니다.",
+        "en": "Fixed Windows device names with superscript digits, such as COM¹ and LPT², being accepted as file names."
       }
     ]
   },

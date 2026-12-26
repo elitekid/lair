@@ -608,7 +608,9 @@ export class FileAccess {
     } else if (attachment.mode === 'copy') {
       // Stored paths are absolute at creation. Check only the last four components (attachments/session/attachment/name) so relocated backups work.
       const tail = attachment.path.split(/[\\/]/).slice(-4);
-      if (attachment.name !== safeNameNative(attachment.name)
+      // Copies saved before COM¹ and the like counted as device names keep their stored name (safeName now prefixes it).
+      const safe = safeNameNative(attachment.name);
+      if ((safe !== attachment.name && !(/^(com|lpt)[¹²³]/i.test(attachment.name) && safe === `_${attachment.name}`))
         || tail.join('/') !== ['attachments', sessionId, attachment.id, attachment.name].join('/')
         || typeof attachment.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(attachment.sha256)) {
         // A moved store is reported before a bad record. The read checks the store first and then refuses the folder.

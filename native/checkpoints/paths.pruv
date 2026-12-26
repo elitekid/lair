@@ -229,7 +229,9 @@ fn save_forbidden(c: i64) -> bool {
 
 fn save_tail(c: i64) -> bool { return c == 46 || c == 32; }
 
-fn save_reserved(name: [u8]) -> bool {
+fn save_reserved(name: [u8]) -> bool
+  ensures result == device_name(name)
+{
   if len(name) < 3 { return false; }
   let a: i64 = name[0] | 32;
   let b: i64 = name[1] | 32;
@@ -238,7 +240,11 @@ fn save_reserved(name: [u8]) -> bool {
     return (a == 99 && b == 111 && c == 110) || (a == 112 && b == 114 && c == 110)
       || (a == 97 && b == 117 && c == 120) || (a == 110 && b == 117 && c == 108);
   }
-  return name[3] >= 49 && name[3] <= 57 && (len(name) == 4 || name[4] == 46)
+  // The number is 1-9 or a superscript 1, 2 or 3 (bytes C2 B9, C2 B2, C2 B3), which Windows also reserves.
+  let digit: bool = name[3] >= 49 && name[3] <= 57;
+  let raised: bool = len(name) >= 5 && name[3] == 194 && (name[4] == 185 || name[4] == 178 || name[4] == 179);
+  let stem: i64 = if digit { 4 } else { if raised { 5 } else { 0 } };
+  return stem > 0 && (len(name) == stem || name[stem] == 46)
     && ((a == 99 && b == 111 && c == 109) || (a == 108 && b == 112 && c == 116));
 }
 
@@ -253,17 +259,19 @@ pub pred fn plain_file_name(name: str) -> bool {
     // Windows drops a trailing dot or space. This also rules out "." and "..".
     && name[len(name)-1] != 46 && name[len(name)-1] != 32;
 }
-pub pred fn three_letters(name: str, word: str) -> bool {
+pub pred fn three_letters(name: [u8], word: str) -> bool {
   return len(name) >= 3 && len(word) == 3 && (name[0] == word[0] || name[0] == word[0] + 32)
     && (name[1] == word[1] || name[1] == word[1] + 32) && (name[2] == word[2] || name[2] == word[2] + 32);
 }
-// The Windows device names, in either case, alone or followed by a dot: CON PRN AUX NUL COM1-9 LPT1-9.
-// The superscript digit forms (COM¹ and the like) are not in this list.
-pub pred fn device_name(name: str) -> bool {
+// The Windows device names, in either case, alone or followed by a dot: CON PRN AUX NUL, and COM or LPT with 1-9
+// or a superscript 1, 2 or 3 (COM¹ and the like, UTF-8 C2 B9, C2 B2, C2 B3).
+pub pred fn device_name(name: [u8]) -> bool {
   return len(name) >= 3 && (((len(name) == 3 || name[3] == 46)
       && (three_letters(name,"CON") || three_letters(name,"PRN") || three_letters(name,"AUX") || three_letters(name,"NUL")))
-    || (len(name) >= 4 && name[3] >= 49 && name[3] <= 57 && (len(name) == 4 || name[4] == 46)
-      && (three_letters(name,"COM") || three_letters(name,"LPT"))));
+    || ((three_letters(name,"COM") || three_letters(name,"LPT"))
+      && ((len(name) >= 4 && name[3] >= 49 && name[3] <= 57 && (len(name) == 4 || name[4] == 46))
+        || (len(name) >= 5 && name[3] == 194 && (name[4] == 185 || name[4] == 178 || name[4] == 179)
+          && (len(name) == 5 || name[5] == 46)))));
 }
 pub pred fn absolute_path(p: str, platform: i64) -> bool {
   return (len(p) > 0 && (p[0] == 47 || (platform == 2 && p[0] == 92)))
@@ -273,8 +281,8 @@ pub pred fn absolute_path(p: str, platform: i64) -> bool {
 
 fn save_name_valid(name: str) -> bool
   // Allowed exactly when the name is plain and is not a device name.
-  ensures result ==> plain_file_name(name) && !device_name(name)
-  ensures plain_file_name(name) && !device_name(name) ==> result
+  ensures result ==> plain_file_name(name) && !device_name(str_bytes(name))
+  ensures plain_file_name(name) && !device_name(str_bytes(name)) ==> result
 {
   if len(name) == 0 || len(name) > SAVE_LIMIT || save_tail(name[len(name)-1]) { return false; }
   for i in 0..len(name)
@@ -284,29 +292,42 @@ fn save_name_valid(name: str) -> bool
   return !save_reserved(str_bytes(name));
 }
 
+// Where a name cut to the limit ends: on a character boundary, with no dot or space left at the tail.
+fn save_end(part: [u8]) -> i64
+  ensures 0 <= result && result <= len(part)
+  // Windows would drop them and store the file under another name.
+  ensures result > 0 ==> part[result-1] != 46 && part[result-1] != 32
+{
+  let mut n: i64 = w_cut(part);
+  while n > 0 && save_tail(part[n-1])
+    invariant 0 <= n && n <= len(part)
+    decreases n { n = n-1; }
+  return n;
+}
+
 pub fn safe_name(name: str) -> String ! alloc {
   let win: bool = is_windows();
   let start: i64 = if win && len(name) >= 2 && drive_letter(name[0]) && name[1] == 58 { 2 } else { 0 };
   // Reserve the first slot for a reserved-name prefix. Discard the previous component only when the next starts.
   let mut buf: [u8] = alloc(SAVE_LIMIT+1,95);
   let mut next: i64 = 1;
-  let mut end: i64 = 1;
   let mut separated: bool = false;
-  for i in start..len(name) invariant len(buf) == SAVE_LIMIT+1 && 1 <= next && next <= len(buf) && 1 <= end && end <= next {
+  for i in start..len(name) invariant len(buf) == SAVE_LIMIT+1 && 1 <= next && next <= len(buf) {
     let c: i64 = name[i];
     if path_sep(c,win) { separated = true; continue; }
-    if separated { next = 1; end = 1; separated = false; }
+    if separated { next = 1; separated = false; }
     if next < len(buf) {
       buf[next] = if save_forbidden(c) { 95 } else { c };
       next = next+1;
     }
-    // If characters follow the limit, dots and spaces within it are nonterminal.
-    if !save_tail(c) { end = next; }
   }
-  if end == 1 { return string_from("attachment"); }
-  let first: i64 = if save_reserved(subview(buf,1,end)) { 0 } else { 1 };
-  let part: ref [u8] = subview(buf,first,minimum(end,first+SAVE_LIMIT));
-  return lossy(subview(part,0,w_cut(part)));
+  let kept: i64 = save_end(subview(buf,1,next));
+  if kept == 0 { return string_from("attachment"); }
+  // Judge device names on what is left after the cut: "CON", many spaces and a letter end up as "CON".
+  if !save_reserved(subview(buf,1,1+kept)) { return lossy(subview(buf,1,1+kept)); }
+  // The prefix takes one byte of the limit, so cut once more.
+  let prefixed: ref [u8] = subview(buf,0,minimum(1+kept,SAVE_LIMIT));
+  return lossy(subview(prefixed,0,save_end(prefixed)));
 }
 
 // Necessary conditions for allowing a save, not sufficient ones.
@@ -315,7 +336,7 @@ pub fn safe_name(name: str) -> String ! alloc {
 pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc
   ensures result ==> absolute_path(path,platform)
   ensures result ==> forall i in 0..len(path): path[i] != 0
-  ensures result ==> plain_file_name(name) && !device_name(name)
+  ensures result ==> plain_file_name(name) && !device_name(str_bytes(name))
   // Elsewhere than macOS and Windows the three spellings are identical.
   ensures result && platform != 1 && platform != 2 ==> string_eq(path,normalized) && string_eq(path,joined)
 {

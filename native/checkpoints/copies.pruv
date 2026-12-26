@@ -396,7 +396,9 @@ fn c_uuid(b: [u8], at: i64) -> bool {
 // The name pattern of the app, never the temporary name an interrupted copy left behind.
 fn c_name(name: str) -> bool ! alloc {
   let safe: String = safe_name(name);
-  if !string_eq(safe,name) { return false; }
+  // Copies saved before COM¹ and the like counted as device names keep their stored name (safe_name now prefixes it).
+  let earlier: bool = len(name) >= 5 && name[3] == 194 && len(safe) == len(name)+1 && safe.starts_with("_") && safe.ends_with(name);
+  if !earlier && !string_eq(safe,name) { return false; }
   let lower: String = name.to_lowercase();
   return !(len(name) == 52 && len(lower) == 52 && lower.starts_with(".import-") && lower.ends_with(".pending") && c_uuid(str_bytes(name),8));
 }
