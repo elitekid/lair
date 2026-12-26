@@ -54,7 +54,7 @@ export class HostKeeper {
 
   /**
    * Replace only the first Exec field in an enabled XDG autostart file if the executable disappeared after a move, e.g. .tar.gz to .deb.
-   * File existence alone indicates enabled status, so stale paths silently prevent startup. Preserve other lines, disable flags and arguments.
+   * The app counts the file as the login item unless a disable flag is set, so stale paths silently prevent startup. Preserve other lines, disable flags and arguments.
    */
   private repairAutostart(): void {
     if (process.platform !== 'linux' || !app.isPackaged) return;
