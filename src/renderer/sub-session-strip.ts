@@ -113,6 +113,8 @@ export function chipState(summary: SessionSummary): ChipState {
   if (summary.status === 'running') return { dot: 'sdot-live', text: sidebarText('sidebar.row.replying') };
   if (summary.status === 'stopping') return { dot: 'sdot-live', text: sidebarText('sidebar.row.stopping') };
   if (summary.delegating) return { dot: 'sdot-live', text: sidebarText('sidebar.row.delegPlain', { n: summary.delegating }) };
+  const screens = screenRunning(summary.id).n;
+  if (screens) return { dot: 'sdot-live', text: sidebarText('sidebar.row.screenRunning', { n: screens }) };
   if (summary.queued) return { dot: 'sdot-info', text: sidebarText('sidebar.sub.chipQueued') };
   if (summary.held) return { dot: summary.parentRole === 'screen' ? 'sdot-warn' : 'sdot-info', text: attentionText('attention.kind.held') };
   if (summary.status === 'failed') return { dot: 'sdot-danger', text: sidebarText('sidebar.row.failed') };
@@ -121,6 +123,24 @@ export function chipState(summary: SessionSummary): ChipState {
   if (summary.status === 'idle') return { dot: '', text: sidebarText('sidebar.sub.chipIdle') };
   if (worktreeRecord(summary)?.merged?.length) return { dot: 'sdot-success', text: sidebarText('sidebar.sub.chipMerged') };
   return { dot: '', text: sidebarText('sidebar.sub.chipDone') };
+}
+
+/**
+ * Delegated screen work of a conversation that is not finished: how many, and when the earliest current work started.
+ * It has no row of its own, so its parent counts it like a delegation.
+ */
+export function screenRunning(sessionId: string): { n: number; since?: string } {
+  let n = 0;
+  let since: string | undefined;
+  for (const child of childIndex(app.snapshot?.sessions ?? noSessions).get(sessionId) ?? []) {
+    if (child.parentRole !== 'screen') continue;
+    // Screen work below screen work has no row either.
+    const below = screenRunning(child.id);
+    if (!(subRunning(child) || child.status === 'waiting-approval' || child.queued || child.delegating || below.n)) continue;
+    n++;
+    for (const at of [child.workingSince, below.since]) if (at && (!since || at < since)) since = at;
+  }
+  return { n, since };
 }
 
 /** Text for a conversation whose delegated screen work waits for the user, or an empty string. */
