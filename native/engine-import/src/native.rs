@@ -513,13 +513,11 @@ pub struct Batch {
 }
 #[napi]
 pub struct Board {
-    keys: kernel::board::Keys,
     state: kernel::board::Board,
 }
 #[napi]
 pub fn create_board() -> Board {
     Board {
-        keys: kernel::board_keys(),
         state: kernel::board_new(),
     }
 }
@@ -598,11 +596,8 @@ impl Board {
         let mut fresh = Vec::new();
         let mut conversations = None;
         for (folder, count, approx, lair, human, last) in adds {
-            let next = kernel::board_size_of(&self.state);
-            let place = kernel::board_place(&mut self.keys, &folder, next);
             let a = kernel::board_add(
                 &mut self.state,
-                place,
                 &folder,
                 engine,
                 count,

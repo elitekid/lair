@@ -30,27 +30,30 @@ const KEYS: i64 = 50;
 const RECORDS: i64 = 200;
 const MAX: i64 = 1099511627776;
 
+// Walk and scanner state cross to the host on every call, so their string lists
+// are kept end to end (see board.pruv) to keep each call's cost constant.
+
 // Bound conversation keys, sorted for lookup.
-pub struct Scanner { engine: String, home: String, bound: Vec<String>, edge: i64 }
+pub struct Scanner { engine: String, home: String, text: String, ends: Vec<i64>, edge: i64 }
 
 /// Folder counts for the board. A folder may appear repeatedly.
 pub struct Add { folder: String, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool }
 
 pub struct Step { used: i64, done: bool, names: Vec<String>, adds: Vec<Add> }
 
-pub struct Stamp { name: String, time: f64 }
+pub struct Stamp { index: i64, time: f64 }
 pub struct Pick { path: String, time: f64 }
 pub struct Sample { cwd: String, has_cwd: bool, human: bool, time: f64 }
 
 pub struct Walk {
   kind: String, name: String, started: bool,
-  dir: String, real_home: String, names: Vec<String>, at: i64, stride: i64,
+  dir: String, real_home: String, text: String, ends: Vec<i64>, at: i64, stride: i64,
   found: Vec<Stamp>, total: i64, lair: i64, newest: Vec<Pick>,
-  hits: Vec<Hit>
+  hits: Vec<Hit>, hit_text: String, hit_ends: Vec<i64>
 }
 
 /// One conversation before counting by folder.
-pub struct Hit { folder: String, lair: bool, human: bool, time: f64 }
+pub struct Hit { folder: i64, lair: bool, human: bool, time: f64 }
 
 fn ordered(a: String, b: String) -> i64 { return str_cmp(a, b); }
 
@@ -60,17 +63,23 @@ pub fn scanner(take engine: String, take home: String, bound: Vec<String>, edge:
     if len(keys) < MAX { keys = vec_push::<String>(move keys, string_from(vec_get::<String>(bound, i))); }
   }
   vec_sort_by::<String>(inout keys, ordered);
-  return Scanner { engine: move engine, home: move home, bound: move keys, edge: edge };
+  let mut text: String = string_new();
+  let mut ends: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(keys) {
+    let at: i64 = crate::board::text_push(inout text, inout ends, vec_get::<String>(keys, i));
+  }
+  return Scanner { engine: move engine, home: move home, text: move text, ends: move ends, edge: edge };
 }
 
-fn holds(keys: Vec<String>, key: str) -> bool {
+fn holds(s: Scanner, key: str) -> bool ! alloc {
   let mut lo: i64 = 0;
-  let mut hi: i64 = len(keys);
-  while lo >= 0 && lo < hi && hi <= len(keys)
+  let mut hi: i64 = len(s.ends);
+  while lo >= 0 && lo < hi && hi <= len(s.ends)
     decreases hi - lo
   {
     let mid: i64 = lo + (hi - lo) / 2;
-    let order: i64 = str_cmp(vec_get::<String>(keys, mid), key);
+    let found: String = crate::board::text_at(s.text, s.ends, mid);
+    let order: i64 = str_cmp(found, key);
     if order == 0 { return true; }
     if order < 0 { lo = mid + 1; } else { hi = mid; }
   }
@@ -81,9 +90,9 @@ fn holds(keys: Vec<String>, key: str) -> bool {
 /// A day walk reads every stride-th rollout from first, so several can share one day.
 pub fn walk(kind: str, name: str, first: i64, stride: i64) -> Walk ! alloc {
   return Walk { kind: string_from(kind), name: string_from(name), started: false,
-    dir: string_new(), real_home: string_new(), names: vec_new::<String>(), at: first, stride: stride,
+    dir: string_new(), real_home: string_new(), text: string_new(), ends: vec_new::<i64>(), at: first, stride: stride,
     found: vec_new::<Stamp>(), total: 0, lair: 0, newest: vec_new::<Pick>(),
-    hits: vec_new::<Hit>() };
+    hits: vec_new::<Hit>(), hit_text: string_new(), hit_ends: vec_new::<i64>() };
 }
 
 // The name of a listed directory, without its marker. Empty for other entries.
@@ -96,6 +105,22 @@ fn dir_name(entry: str) -> ref str from(entry) {
 fn entry_name(entry: str) -> ref str from(entry) {
   if len(entry) > 0 && entry[len(entry) - 1] == 47 && is_char_boundary(entry, len(entry) - 1) { return subview(entry, 0, len(entry) - 1); }
   return subview(entry, 0, len(entry));
+}
+
+fn list(inout w: Walk, name: str) -> () ! alloc {
+  let at: i64 = crate::board::text_push(inout w.text, inout w.ends, name);
+}
+
+fn listed(w: Walk, i: i64) -> String ! alloc { return crate::board::text_at(w.text, w.ends, i); }
+
+// A finished walk keeps nothing; the host may hold it until collection.
+fn release(inout w: Walk) -> () ! alloc {
+  w.text = string_new();
+  w.ends = vec_new::<i64>();
+  w.found = vec_new::<Stamp>();
+  w.hits = vec_new::<Hit>();
+  w.hit_text = string_new();
+  w.hit_ends = vec_new::<i64>();
 }
 
 fn blank() -> Step ! alloc {
@@ -152,35 +177,38 @@ fn step_folders(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
     if err == 0 {
       for i in 0..len(list) {
         let name: ref str = dir_name(vec_get::<String>(list, i));
-        if len(name) > 0 && len(w.names) < MAX { w.names = vec_push::<String>(move w.names, string_from(name)); }
+        if len(name) > 0 { list(inout w, name); }
       }
     }
   }
   let mut out: Step = blank();
   let mut n: i64 = 0;
-  while n < CHUNK && w.at >= 0 && w.at < len(w.names)
+  while n < CHUNK && w.at >= 0 && w.at < len(w.ends)
     invariant 0 <= n && n <= CHUNK
     decreases CHUNK - n
   {
     if cancelled() { break; }
-    let name: String = string_from(vec_get::<String>(w.names, w.at));
+    let name: String = listed(w, w.at);
     let path: String = join(w.dir, name);
     let mut time: f64 = 0.0;
     if let Some(info) = look(path) { time = info.time; }
-    if len(w.found) < MAX { w.found = vec_push::<Stamp>(move w.found, Stamp { name: move name, time: time }); }
+    let at: i64 = w.at;
+    if len(w.found) < MAX { w.found = vec_push::<Stamp>(move w.found, Stamp { index: at, time: time }); }
     w.at = w.at + 1;
     n = n + 1;
   }
   out.used = n;
-  if w.at >= 0 && w.at < len(w.names) {
+  if w.at >= 0 && w.at < len(w.ends) {
     out.done = false;
     return move out;
   }
   vec_sort_by::<Stamp>(inout w.found, newer);
   for i in 0..len(w.found) {
     let stamp: ref Stamp = vec_get::<Stamp>(w.found, i);
-    if len(out.names) < MAX { out.names = vec_push::<String>(move out.names, string_from(stamp.name)); }
+    let name: String = listed(w, stamp.index);
+    if len(out.names) < MAX { out.names = vec_push::<String>(move out.names, move name); }
   }
+  release(inout w);
   return move out;
 }
 
@@ -350,18 +378,17 @@ fn start_folder(s: Scanner, inout w: Walk) -> () ! fs, alloc {
   }
   w.real_home = crate::files::real(s.home);
   let mut err: i64 = 0;
-  let list: Vec<String> = children(w.dir, inout err);
+  let found: Vec<String> = children(w.dir, inout err);
   if err != 0 { return; }
-  for i in 0..len(list) {
-    if len(w.names) >= MAX { break; }
-    let entry: ref str = vec_get::<String>(list, i);
+  for i in 0..len(found) {
+    let entry: ref str = vec_get::<String>(found, i);
     if grok {
       let name: ref str = dir_name(entry);
-      if len(name) > 0 && valid(name) { w.names = vec_push::<String>(move w.names, string_from(name)); }
+      if len(name) > 0 && valid(name) { list(inout w, name); }
     } else {
       let name: ref str = entry_name(entry);
       if len(name) >= 6 && name.ends_with(".jsonl") && is_char_boundary(name, len(name) - 6) && valid(subview(name, 0, len(name) - 6)) {
-        w.names = vec_push::<String>(move w.names, string_from(name));
+        list(inout w, name);
       }
     }
   }
@@ -407,12 +434,12 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
   }
   let mut out: Step = blank();
   let mut n: i64 = 0;
-  while n < CHUNK && w.at >= 0 && w.at < len(w.names)
+  while n < CHUNK && w.at >= 0 && w.at < len(w.ends)
     invariant 0 <= n && n <= CHUNK
     decreases CHUNK - n
   {
     if cancelled() { break; }
-    let name: String = string_from(vec_get::<String>(w.names, w.at));
+    let name: String = listed(w, w.at);
     w.at = w.at + 1;
     n = n + 1;
     let mut path: String = join(w.dir, name);
@@ -425,14 +452,15 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
     if w.total >= 0 && w.total < MAX { w.total = w.total + 1; }
     let thread: String = if grok { string_from(name) } else { stem(name) };
     let key: String = key_of(s.engine, thread);
-    if holds(s.bound, key) && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
+    if holds(s, key) && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
     keep(inout w.newest, move path, info.time);
   }
   out.used = n;
-  if w.at >= 0 && w.at < len(w.names) {
+  if w.at >= 0 && w.at < len(w.ends) {
     out.done = false;
     return move out;
   }
+  release(inout w);
   if w.total <= 0 || cancelled() { return move out; }
   let fallback: String = if grok { decoded(w.name) } else { string_from(w.name) };
   let mut samples: Vec<Sample> = vec_new::<Sample>();
@@ -584,12 +612,13 @@ fn tally(inout list: Vec<Add>, inout index: HashMap<String, i64>, folder: str, l
 }
 
 // Count hits by folder, in order of first appearance.
-fn by_folder(hits: Vec<Hit>) -> Vec<Add> ! alloc {
+fn by_folder(hits: Vec<Hit>, text: str, ends: Vec<i64>) -> Vec<Add> ! alloc {
   let mut out: Vec<Add> = vec_new::<Add>();
   let mut index: HashMap<String, i64> = map_new::<String, i64>();
   for i in 0..len(hits) {
     let hit: ref Hit = vec_get::<Hit>(hits, i);
-    tally(inout out, inout index, hit.folder, hit.lair, hit.human, hit.time);
+    let folder: String = crate::board::text_at(text, ends, hit.folder);
+    tally(inout out, inout index, folder, hit.lair, hit.human, hit.time);
   }
   return move out;
 }
@@ -625,8 +654,9 @@ fn rollout(s: Scanner, inout w: Walk, path: str) -> () ! fs, alloc {
   if let Some(value) = head_field(head, "originator") { originator = move value; }
   let human: bool = !automated(originator, source, has_source, other);
   let key: String = key_of("codex", thread);
-  let lair: bool = holds(s.bound, key);
-  if len(w.hits) < MAX { w.hits = vec_push::<Hit>(move w.hits, Hit { folder: move folder, lair: lair, human: human, time: m.time }); }
+  let lair: bool = holds(s, key);
+  let at: i64 = crate::board::text_push(inout w.hit_text, inout w.hit_ends, folder);
+  if len(w.hits) < MAX { w.hits = vec_push::<Hit>(move w.hits, Hit { folder: at, lair: lair, human: human, time: m.time }); }
 }
 
 fn step_day(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
@@ -634,33 +664,35 @@ fn step_day(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
     w.started = true;
     w.dir = string_from(w.name);
     let mut err: i64 = 0;
-    let list: Vec<String> = children(w.dir, inout err);
+    let found: Vec<String> = children(w.dir, inout err);
     if err == 0 {
-      for i in 0..len(list) {
-        let name: ref str = entry_name(vec_get::<String>(list, i));
-        if name.ends_with(".jsonl") && len(w.names) < MAX { w.names = vec_push::<String>(move w.names, string_from(name)); }
+      for i in 0..len(found) {
+        let name: ref str = entry_name(vec_get::<String>(found, i));
+        if name.ends_with(".jsonl") { list(inout w, name); }
       }
     }
   }
   let mut out: Step = blank();
   let mut n: i64 = 0;
-  while n < READS && w.at >= 0 && w.at < len(w.names)
+  while n < READS && w.at >= 0 && w.at < len(w.ends)
     invariant 0 <= n && n <= READS
     decreases READS - n
   {
     if cancelled() { break; }
-    let path: String = join(w.dir, vec_get::<String>(w.names, w.at));
+    let name: String = listed(w, w.at);
+    let path: String = join(w.dir, name);
     w.at = w.at + (if w.stride > 0 && w.stride <= READS { w.stride } else { 1 });
     n = n + 1;
     rollout(s, inout w, path);
   }
   out.used = n;
-  if w.at >= 0 && w.at < len(w.names) {
+  if w.at >= 0 && w.at < len(w.ends) {
     out.done = false;
     return move out;
   }
-  let finished: Vec<Add> = by_folder(w.hits);
+  let finished: Vec<Add> = by_folder(w.hits, w.hit_text, w.hit_ends);
   out.adds = move finished;
+  release(inout w);
   return move out;
 }
 
@@ -688,7 +720,7 @@ pub fn tally_threads(s: Scanner, rows: Vec<Thread>) -> Vec<Add> ! alloc {
     if row.ephemeral || len(row.id) == 0 || !valid(row.id) || len(row.cwd) == 0 { continue; }
     let human: bool = !automated(row.originator, row.source, row.has_source, row.other);
     let key: String = key_of("codex", row.id);
-    let lair: bool = holds(s.bound, key);
+    let lair: bool = holds(s, key);
     tally(inout out, inout index, row.cwd, lair, human, row.time);
   }
   return move out;
@@ -704,7 +736,7 @@ pub fn group(s: Scanner, rows: Vec<Conversation>) -> Vec<Add> ! fs, alloc {
     if cancelled() { break; }
     let row: ref Conversation = vec_get::<Conversation>(rows, i);
     let key: String = key_of(s.engine, row.id);
-    let lair: bool = holds(s.bound, key);
+    let lair: bool = holds(s, key);
     tally(inout out, inout index, row.folder, lair, true, row.time);
   }
   return move out;

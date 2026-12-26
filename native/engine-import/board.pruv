@@ -12,41 +12,80 @@ const MAIN: i64 = 40;
 /// Maximum suggested folders, evicting oldest first.
 const SUGGESTED: i64 = 500;
 
-pub struct Use { engine: String, count: i64, approx: bool }
+// Every exported call checks the lengths of the strings it can reach, so the
+// scan keeps them end to end in one String with their end offsets. Rows and
+// the folder key table then hold only integers and a call costs the same
+// however many folders there are.
 
-pub struct Line {
-  folder: String, log_at: i64, last: f64, has_last: bool, uses: Vec<Use>,
-  lair: i64, human: i64, inspected: bool, broad: bool,
-  other: String, branch: String, repo: bool, key: String, root: String, label: String
+/// Append s and return its index, or -1 when full.
+pub fn text_push(inout text: String, inout ends: Vec<i64>, s: str) -> i64 ! alloc
+  ensures -1 <= result
+{
+  if len(s) > MAX || len(text) > MAX - len(s) || len(ends) >= MAX { return -1; }
+  text = string_push_str(move text, s);
+  let at: i64 = len(ends);
+  ends = vec_push::<i64>(move ends, len(text));
+  return at;
 }
 
-pub struct Board { lines: Vec<Line>, log: Vec<i64>, consumed: i64, conversations: i64 }
+fn start_of(ends: Vec<i64>, i: i64) -> i64
+  requires 0 <= i && i < len(ends)
+{
+  if i == 0 { return 0; }
+  return vec_get::<i64>(ends, i - 1);
+}
 
-/// Folder comparison key to line. Kept apart from the board so both can cross to the host.
-pub struct Keys { at: HashMap<String, i64> }
+/// The i-th string, empty when there is none.
+pub fn text_at(text: str, ends: Vec<i64>, i: i64) -> String ! alloc {
+  if i < 0 || i >= len(ends) { return string_new(); }
+  let from: i64 = start_of(ends, i);
+  let to: i64 = vec_get::<i64>(ends, i);
+  if from < 0 || from > to || to > len(text) { return string_new(); }
+  if !is_char_boundary(text, from) || !is_char_boundary(text, to) { return string_new(); }
+  return string_from(subview(text, from, to));
+}
+
+/// Whether the i-th string is s, without copying it.
+pub fn text_is(text: str, ends: Vec<i64>, i: i64, s: str) -> bool {
+  if i < 0 || i >= len(ends) { return false; }
+  let from: i64 = start_of(ends, i);
+  let to: i64 = vec_get::<i64>(ends, i);
+  if from < 0 || from > to || to > len(text) || to - from != len(s) { return false; }
+  return eq_range(str_bytes(text), from, str_bytes(s), 0, len(s));
+}
+
+pub struct Use { engine: i64, count: i64, approx: bool, next: i64 }
+
+// Strings are text indices, -1 when empty. Engine counts are a list in first-added order.
+pub struct Line {
+  folder: i64, comp: i64, log_at: i64, last: f64, has_last: bool, first: i64, tail: i64,
+  lair: i64, human: i64, inspected: bool, broad: bool,
+  other: i64, branch: i64, repo: bool, key: i64, root: i64, label: i64
+}
+
+// A slot of the folder key table: line index plus one, 0 when empty.
+pub struct Cell { line: i64 }
+
+pub struct Board {
+  lines: Vec<Line>, uses: Vec<Use>, log: Vec<i64>, text: String, ends: Vec<i64>,
+  table: Vec<Cell>, consumed: i64, conversations: i64
+}
+
+pub struct Tally { engine: String, count: i64, approx: bool }
 
 pub struct Row {
-  id: i64, folder: String, name: String, last: f64, has_last: bool, uses: Vec<Use>,
+  id: i64, folder: String, name: String, last: f64, has_last: bool, uses: Vec<Tally>,
   lair: i64, branch: String, repo: bool, key: String, root: String, label: String,
   other: String, broad: bool
 }
 
-pub struct Added { line: i64, fresh: bool, suggest: bool, conversations: i64 }
+pub struct Added { line: i64, fresh: bool, suggest: bool, folders: i64, conversations: i64 }
 
 pub struct Page { rows: Vec<Row>, end: i64, more: bool, total: i64, folded: i64 }
 
 pub fn board() -> Board ! alloc {
-  return Board { lines: vec_new::<Line>(), log: vec_new::<i64>(), consumed: 0, conversations: 0 };
-}
-
-pub fn keys() -> Keys ! alloc {
-  return Keys { at: map_new::<String, i64>() };
-}
-
-fn blank(take folder: String) -> Line ! alloc {
-  return Line { folder: move folder, log_at: -1, last: 0.0, has_last: false, uses: vec_new::<Use>(),
-    lair: 0, human: 0, inspected: false, broad: false, other: string_new(), branch: string_new(),
-    repo: false, key: string_new(), root: string_new(), label: string_new() };
+  return Board { lines: vec_new::<Line>(), uses: vec_new::<Use>(), log: vec_new::<i64>(),
+    text: string_new(), ends: vec_new::<i64>(), table: vec_new::<Cell>(), consumed: 0, conversations: 0 };
 }
 
 fn sum(a: i64, b: i64) -> i64 {
@@ -54,12 +93,107 @@ fn sum(a: i64, b: i64) -> i64 {
   return a;
 }
 
-// The other-history reason shown for a row. Automated means nobody opened any of it.
-fn reason(line: Line) -> String ! alloc {
-  if len(line.other) > 0 { return string_from(line.other); }
-  if line.lair == 0 && line.human == 0 { return string_from("automated"); }
-  return string_new();
+fn hash(s: str) -> i64
+  ensures 0 <= result && result < 2147483647
+{
+  let mut h: i64 = 0;
+  for i in 0..len(s)
+    invariant 0 <= h && h < 2147483647
+  {
+    let c: i64 = s[i];
+    if c >= 0 && c < 256 { h = (h * 131 + c) % 2147483647; }
+  }
+  return h;
 }
+
+// The slot holding the folder key, or the empty slot where it belongs. -1 when the table is unusable.
+fn probe(b: Board, comp: str) -> i64
+  ensures -1 <= result && result < len(b.table)
+{
+  let n: i64 = len(b.table);
+  if n <= 0 || n > MAX { return -1; }
+  let mut at: i64 = hash(comp) % n;
+  let mut tried: i64 = 0;
+  while tried < n
+    invariant 0 <= at && at < n && 0 <= tried && tried <= n
+    decreases n - tried
+  {
+    let cell: ref Cell = vec_get::<Cell>(b.table, at);
+    if cell.line <= 0 { return at; }
+    if cell.line <= len(b.lines) {
+      let line: ref Line = vec_get::<Line>(b.lines, cell.line - 1);
+      if text_is(b.text, b.ends, line.comp, comp) { return at; }
+    }
+    at = (at + 1) % n;
+    tried = tried + 1;
+  }
+  return -1;
+}
+
+fn fill(inout b: Board, at: i64, i: i64) -> () ! alloc {
+  if at < 0 || i < 0 || i >= MAX { return; }
+  match vec_at_mut::<Cell>(inout b.table, at) { Some(cell) => { cell.line = i + 1; } None => {} }
+}
+
+// Keep the table at least half empty.
+fn grow(inout b: Board) -> () ! alloc {
+  let n: i64 = len(b.table);
+  if len(b.lines) >= MAX || n > 274877906944 { return; }
+  if 2 * len(b.lines) + 2 <= n { return; }
+  let size: i64 = if n < 8 { 16 } else { 2 * n };
+  let mut table: Vec<Cell> = vec_new::<Cell>();
+  for i in 0..size
+    invariant len(table) <= i
+  {
+    table = vec_push::<Cell>(move table, Cell { line: 0 });
+  }
+  b.table = move table;
+  for i in 0..len(b.lines) {
+    if i >= len(b.lines) { break; }
+    let line: ref Line = vec_get::<Line>(b.lines, i);
+    let comp: String = text_at(b.text, b.ends, line.comp);
+    let at: i64 = probe(b, comp);
+    fill(inout b, at, i);
+  }
+}
+
+// The line of a folder, created when new. -1 refuses it.
+fn place(inout b: Board, folder: str) -> i64 ! alloc {
+  if len(folder) == 0 { return -1; }
+  let comp: String = crate::files::key(folder);
+  grow(inout b);
+  let at: i64 = probe(b, comp);
+  if at < 0 || at >= len(b.table) { return -1; }
+  let cell: ref Cell = vec_get::<Cell>(b.table, at);
+  if cell.line > 0 { return cell.line - 1; }
+  let i: i64 = len(b.lines);
+  if i >= MAX { return -1; }
+  let name: i64 = text_push(inout b.text, inout b.ends, folder);
+  let key: i64 = text_push(inout b.text, inout b.ends, comp);
+  b.lines = vec_push::<Line>(move b.lines, Line { folder: name, comp: key, log_at: -1, last: 0.0, has_last: false,
+    first: -1, tail: -1, lair: 0, human: 0, inspected: false, broad: false,
+    other: -1, branch: -1, repo: false, key: -1, root: -1, label: -1 });
+  fill(inout b, at, i);
+  return i;
+}
+
+// The engine's counts in a line, -1 when the engine is new to it.
+fn used(b: Board, first: i64, engine: str) -> i64 {
+  let mut at: i64 = first;
+  let mut seen: i64 = 0;
+  while at >= 0 && at < len(b.uses) && seen >= 0 && seen < len(b.uses)
+    decreases len(b.uses) - seen
+  {
+    let entry: ref Use = vec_get::<Use>(b.uses, at);
+    if text_is(b.text, b.ends, entry.engine, engine) { return at; }
+    at = entry.next;
+    seen = seen + 1;
+  }
+  return -1;
+}
+
+// Whether a line belongs to the main list. Automated means nobody opened any of it.
+fn listed(line: Line) -> bool { return line.other < 0 && !(line.lair == 0 && line.human == 0); }
 
 // Log a changed row unless an unread entry already covers it.
 fn publish(inout b: Board, i: i64) -> bool ! alloc
@@ -67,8 +201,7 @@ fn publish(inout b: Board, i: i64) -> bool ! alloc
 {
   if i >= len(b.lines) { return false; }
   let line: ref Line = vec_get::<Line>(b.lines, i);
-  let other: String = reason(line);
-  let suggest: bool = len(other) == 0 && !line.broad;
+  let suggest: bool = listed(line) && !line.broad;
   if line.log_at >= 0 && line.log_at >= b.consumed { return suggest; }
   if len(b.log) < MAX {
     let entry: i64 = len(b.log);
@@ -80,46 +213,17 @@ fn publish(inout b: Board, i: i64) -> bool ! alloc
 
 pub fn line_count(b: Board) -> i64 { return len(b.lines); }
 
-/// The line of a folder, or next for a folder not seen yet. -1 refuses it.
-pub fn place(inout keys: Keys, folder: str, next: i64) -> i64 ! alloc {
-  if len(folder) == 0 { return -1; }
-  let key: String = crate::files::key(folder);
-  if let Some(found) = map_get::<String, i64>(keys.at, key) { return found; }
-  if next < 0 || next >= MAX || len(keys.at) >= MAX { return -1; }
-  keys.at = map_insert::<String, i64>(move keys.at, move key, next);
-  return next;
-}
-
-/// Add scanner counts to the folder row at the placed line.
-pub fn add(inout b: Board, place: i64, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> Added ! alloc {
-  let at: i64 = place;
-  if at < 0 || at > len(b.lines) { return Added { line: -1, fresh: false, suggest: false, conversations: b.conversations }; }
-  let mut fresh: bool = false;
-  if at == len(b.lines) {
-    if len(b.lines) >= MAX { return Added { line: -1, fresh: false, suggest: false, conversations: b.conversations }; }
-    b.lines = vec_push::<Line>(move b.lines, blank(string_from(folder)));
-    fresh = true;
-  }
+/// Add scanner counts to the folder row, creating it when new.
+pub fn add(inout b: Board, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> Added ! alloc {
+  let before: i64 = len(b.lines);
+  let at: i64 = place(inout b, folder);
+  if at < 0 || at >= len(b.lines) { return Added { line: -1, fresh: false, suggest: false, folders: len(b.lines), conversations: b.conversations }; }
+  let mut first: i64 = -1;
+  let mut tail: i64 = -1;
   let mut inspected: bool = false;
   match vec_at_mut::<Line>(inout b.lines, at) { Some(line) => {
-    let mut slot: i64 = -1;
-    for i in 0..len(line.uses)
-      invariant -1 <= slot && slot < i
-    {
-      let used: ref Use = vec_get::<Use>(line.uses, i);
-      if string_eq(used.engine, engine) { slot = i; }
-    }
-    if slot < 0 {
-      if len(line.uses) < MAX { line.uses = vec_push::<Use>(move line.uses, Use { engine: string_from(engine), count: count, approx: approx }); }
-    } else {
-      match vec_at_mut::<Use>(inout line.uses, slot) {
-        Some(used) => {
-          used.count = sum(used.count, count);
-          used.approx = used.approx || approx;
-        }
-        None => {}
-      }
-    }
+    first = line.first;
+    tail = line.tail;
     line.lair = sum(line.lair, lair);
     line.human = sum(line.human, human);
     if has_last && (!line.has_last || last > line.last) {
@@ -128,24 +232,60 @@ pub fn add(inout b: Board, place: i64, folder: str, engine: str, count: i64, app
     }
     inspected = line.inspected;
   } None => {} }
+  let slot: i64 = used(b, first, engine);
+  if slot >= 0 {
+    match vec_at_mut::<Use>(inout b.uses, slot) {
+      Some(entry) => {
+        entry.count = sum(entry.count, count);
+        entry.approx = entry.approx || approx;
+      }
+      None => {}
+    }
+  } else if len(b.uses) < MAX {
+    let entry: i64 = len(b.uses);
+    let name: i64 = text_push(inout b.text, inout b.ends, engine);
+    b.uses = vec_push::<Use>(move b.uses, Use { engine: name, count: count, approx: approx, next: -1 });
+    if tail >= 0 {
+      match vec_at_mut::<Use>(inout b.uses, tail) { Some(prior) => { prior.next = entry; } None => {} }
+    }
+    match vec_at_mut::<Line>(inout b.lines, at) { Some(line) => {
+      if tail < 0 { line.first = entry; }
+      line.tail = entry;
+    } None => {} }
+  }
   b.conversations = sum(b.conversations, count);
   let mut suggest: bool = false;
-  if inspected && at >= 0 { suggest = publish(inout b, at); }
-  return Added { line: at, fresh: fresh, suggest: suggest, conversations: b.conversations };
+  if inspected { suggest = publish(inout b, at); }
+  return Added { line: at, fresh: len(b.lines) > before, suggest: suggest, folders: len(b.lines), conversations: b.conversations };
+}
+
+fn stored(inout b: Board, s: str) -> i64 ! alloc {
+  if len(s) == 0 { return -1; }
+  return text_push(inout b.text, inout b.ends, s);
 }
 
 /// Record the facts of an inspected folder. Returns whether to suggest it.
 pub fn inspected(inout b: Board, i: i64, other: str, branch: str, repo: bool, key: str, root: str, label: str, broad: bool) -> bool ! alloc {
   if i < 0 || i >= len(b.lines) { return false; }
+  let reason: i64 = stored(inout b, other);
+  let head: i64 = stored(inout b, branch);
+  let mut common: i64 = -1;
+  let mut top: i64 = -1;
+  let mut name: i64 = -1;
+  if repo {
+    common = stored(inout b, key);
+    top = stored(inout b, root);
+    name = stored(inout b, label);
+  }
   match vec_at_mut::<Line>(inout b.lines, i) { Some(line) => {
     line.inspected = true;
-    if len(other) > 0 { line.other = string_from(other); }
-    if len(branch) > 0 { line.branch = string_from(branch); }
+    if reason >= 0 { line.other = reason; }
+    if head >= 0 { line.branch = head; }
     if repo {
       line.repo = true;
-      line.key = string_from(key);
-      line.root = string_from(root);
-      line.label = string_from(label);
+      line.key = common;
+      line.root = top;
+      line.label = name;
     }
     if broad { line.broad = true; }
   } None => {} }
@@ -155,24 +295,33 @@ pub fn inspected(inout b: Board, i: i64, other: str, branch: str, repo: bool, ke
 pub fn folder_of(b: Board, i: i64) -> String ! alloc {
   if i < 0 || i >= len(b.lines) { return string_new(); }
   let line: ref Line = vec_get::<Line>(b.lines, i);
-  return string_from(line.folder);
+  return text_at(b.text, b.ends, line.folder);
 }
 
 fn row(b: Board, i: i64) -> Row ! alloc
   requires 0 <= i && i < len(b.lines) && len(b.lines) <= MAX
 {
   let line: ref Line = vec_get::<Line>(b.lines, i);
-  let mut name: String = basename(line.folder);
-  if len(name) == 0 { name = string_from(line.folder); }
-  let mut uses: Vec<Use> = vec_new::<Use>();
-  for j in 0..len(line.uses) {
-    let used: ref Use = vec_get::<Use>(line.uses, j);
-    if len(uses) < MAX { uses = vec_push::<Use>(move uses, Use { engine: string_from(used.engine), count: used.count, approx: used.approx }); }
+  let folder: String = text_at(b.text, b.ends, line.folder);
+  let mut name: String = basename(folder);
+  if len(name) == 0 { name = string_from(folder); }
+  let mut uses: Vec<Tally> = vec_new::<Tally>();
+  let mut at: i64 = line.first;
+  let mut seen: i64 = 0;
+  while at >= 0 && at < len(b.uses) && seen >= 0 && seen < len(b.uses) && len(uses) <= seen
+    decreases len(b.uses) - seen
+  {
+    let entry: ref Use = vec_get::<Use>(b.uses, at);
+    if len(uses) < MAX { uses = vec_push::<Tally>(move uses, Tally { engine: text_at(b.text, b.ends, entry.engine), count: entry.count, approx: entry.approx }); }
+    at = entry.next;
+    seen = seen + 1;
   }
-  return Row { id: i + 1, folder: string_from(line.folder), name: move name, last: line.last, has_last: line.has_last,
-    uses: move uses, lair: line.lair, branch: string_from(line.branch), repo: line.repo,
-    key: string_from(line.key), root: string_from(line.root), label: string_from(line.label),
-    other: reason(line), broad: line.broad };
+  let mut other: String = text_at(b.text, b.ends, line.other);
+  if line.other < 0 && !listed(line) { other = string_from("automated"); }
+  return Row { id: i + 1, folder: move folder, name: move name, last: line.last, has_last: line.has_last,
+    uses: move uses, lair: line.lair, branch: text_at(b.text, b.ends, line.branch), repo: line.repo,
+    key: text_at(b.text, b.ends, line.key), root: text_at(b.text, b.ends, line.root), label: text_at(b.text, b.ends, line.label),
+    other: move other, broad: line.broad };
 }
 
 fn clamp(value: i64, top: i64) -> i64
@@ -234,8 +383,7 @@ pub fn main_page(b: Board, offset: i64) -> Page ! alloc {
   {
     let line: ref Line = vec_get::<Line>(b.lines, i);
     if !line.inspected { continue; }
-    let other: String = reason(line);
-    if len(other) > 0 { folded = folded + 1; }
+    if !listed(line) { folded = folded + 1; }
     else if len(order) < MAX {
       order = vec_push::<Order>(move order, Order { line: i, time: if line.has_last { millis(line.last) } else { 0 }, dated: line.has_last });
     }
