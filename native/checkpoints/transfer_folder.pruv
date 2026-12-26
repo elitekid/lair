@@ -38,37 +38,47 @@ fn tf_parent(path: str) -> ref str from(path) {
 
 pub struct TfEntry { path: String, kind: String, bytes: f64, mtime: f64, sha: String, target: String }
 
-// The manifest is validated in TypeScript first. Each entry arrives as six NUL-terminated fields in one string,
-// which crosses the boundary much faster than one object per entry.
+// The manifest is validated in TypeScript first. Entries arrive as NUL-terminated fields in two strings, which
+// cross the boundary much faster than one object per entry: names holds path and link target, meta holds kind,
+// size, mtime and sha256. V8 keeps meta at one byte per character even when names are not Latin-1.
 fn tf_field_end(rows: str, at: i64) -> i64 requires 0 <= at && at <= len(rows) ensures at <= result && result <= len(rows) {
   return find_byte(rows,0,at,len(rows));
 }
-// Read the row at `at` into entry. Rows are read one at a time, so a large folder is never held twice.
-// Returns the start of the next row, or -1 at an incomplete row.
-fn tf_row(rows: str, at: i64, inout entry: TfEntry) -> i64 ! alloc
-  requires 0 <= at && at <= len(rows) ensures result == -1 || (at < result && result <= len(rows))
+// Read one row of each string into entry. Rows are read one at a time, so a large folder is never held twice.
+// Each returns the start of its next row, or -1 at an incomplete row.
+fn tf_row_names(names: str, at: i64, inout entry: TfEntry) -> i64 ! alloc
+  requires 0 <= at && at <= len(names) ensures result == -1 || (at < result && result <= len(names))
 {
-  let a: i64 = tf_field_end(rows,at);
-  if a >= len(rows) { return -1; }
-  let b: i64 = tf_field_end(rows,a+1);
-  if b >= len(rows) { return -1; }
-  let c: i64 = tf_field_end(rows,b+1);
-  if c >= len(rows) { return -1; }
-  let d: i64 = tf_field_end(rows,c+1);
-  if d >= len(rows) { return -1; }
-  let e: i64 = tf_field_end(rows,d+1);
-  if e >= len(rows) { return -1; }
-  let f: i64 = tf_field_end(rows,e+1);
-  if f >= len(rows) { return -1; }
-  let parsed_bytes: Option<i64> = str_parse_i64(path_view(rows,b+1,c));
-  let parsed_mtime: Option<i64> = str_parse_i64(path_view(rows,c+1,d));
+  let a: i64 = tf_field_end(names,at);
+  if a >= len(names) { return -1; }
+  let b: i64 = tf_field_end(names,a+1);
+  if b >= len(names) { return -1; }
+  entry.path = string_from(path_view(names,at,a));
+  entry.target = string_from(path_view(names,a+1,b));
+  return b+1;
+}
+fn tf_row_meta(meta: str, at: i64, inout entry: TfEntry) -> i64 ! alloc
+  requires 0 <= at && at <= len(meta) ensures result == -1 || (at < result && result <= len(meta))
+{
+  let a: i64 = tf_field_end(meta,at);
+  if a >= len(meta) { return -1; }
+  let b: i64 = tf_field_end(meta,a+1);
+  if b >= len(meta) { return -1; }
+  let c: i64 = tf_field_end(meta,b+1);
+  if c >= len(meta) { return -1; }
+  let d: i64 = tf_field_end(meta,c+1);
+  if d >= len(meta) { return -1; }
+  let parsed_bytes: Option<i64> = str_parse_i64(path_view(meta,a+1,b));
+  let parsed_mtime: Option<i64> = str_parse_i64(path_view(meta,b+1,c));
   let mut bytes: i64 = 0;
   if let Some(value) = parsed_bytes { bytes = value; }
   let mut mtime: i64 = 0;
   if let Some(value) = parsed_mtime { mtime = value; }
-  entry = TfEntry { path: string_from(path_view(rows,at,a)), kind: string_from(path_view(rows,a+1,b)),
-    bytes: f64(bytes), mtime: f64(mtime), sha: string_from(path_view(rows,d+1,e)), target: string_from(path_view(rows,e+1,f)) };
-  return f+1;
+  entry.kind = string_from(path_view(meta,at,a));
+  entry.bytes = f64(bytes);
+  entry.mtime = f64(mtime);
+  entry.sha = string_from(path_view(meta,c+1,d));
+  return d+1;
 }
 fn tf_blank_entry() -> TfEntry ! alloc {
   return TfEntry { path: string_new(), kind: string_new(), bytes: 0.0, mtime: 0.0, sha: string_new(), target: string_new() };
@@ -538,15 +548,15 @@ fn tf_fold_path(path: str) -> String ! alloc {
   return text_lower(normalized);
 }
 
-fn tf_paths(rows: str, insensitive: bool) -> TfPaths ! alloc {
+fn tf_paths(names: str, insensitive: bool) -> TfPaths ! alloc {
   // Each folded path remembers where its first row starts.
   let mut seen: HashMap<String,i64> = map_new::<String,i64>();
   let mut clashes: HashSet<String> = set_new::<String>();
   let mut parents: HashSet<String> = set_new::<String>();
   let mut entry: TfEntry = tf_blank_entry();
   let mut at: i64 = 0;
-  while at < len(rows) invariant 0 <= at && at <= len(rows) decreases len(rows)-at {
-    let next: i64 = tf_row(rows,at,inout entry);
+  while at < len(names) invariant 0 <= at && at <= len(names) decreases len(names)-at {
+    let next: i64 = tf_row_names(names,at,inout entry);
     if next < 0 { break; }
     let row: i64 = at;
     at = next;
@@ -559,7 +569,7 @@ fn tf_paths(rows: str, insensitive: bool) -> TfPaths ! alloc {
     if !insensitive { continue; }
     let key: String = tf_fold_path(path);
     if let Some(first) = map_get::<String,i64>(seen,key) {
-      if first >= 0 && first < len(rows) && !string_eq(path_view(rows,first,tf_field_end(rows,first)),path) && len(clashes) < MAX_LEN {
+      if first >= 0 && first < len(names) && !string_eq(path_view(names,first,tf_field_end(names,first)),path) && len(clashes) < MAX_LEN {
         let added: bool = set_insert::<String>(inout clashes,move key);
       }
       continue;
@@ -742,19 +752,23 @@ fn tf_plan_item(inout out: String, item: TfItem) -> () ! alloc {
   }
 }
 
-fn tf_plan_rows(flag: Stop, q: TfPlanRequest, rows: str, inout out: TfPlan) -> i64 ! fs, alloc {
-  let paths: TfPaths = tf_paths(rows,q.insensitive);
+fn tf_plan_rows(flag: Stop, q: TfPlanRequest, names: str, meta: str, inout out: TfPlan) -> i64 ! fs, alloc {
+  let paths: TfPaths = tf_paths(names,q.insensitive);
   let safe: String = tf_safe_computer_name(q.computer,q.name_limit,q.unnamed);
   let mut cache: TfCache = TfCache { indices: map_new::<String,i64>(), stats: vec_new::<TfStat>(),
     listed: set_new::<String>(), exact: set_new::<String>(), folded: set_new::<String>() };
   let Some(root_key) = inside_key(q.root,q.platform) else { return -1; };
   let mut entry: TfEntry = tf_blank_entry();
   let mut at: i64 = 0;
+  let mut meta_at: i64 = 0;
   let mut i: i64 = 0;
-  while at < len(rows) invariant 0 <= at && at <= len(rows) && 0 <= i && i <= at decreases len(rows)-at {
-    let next: i64 = tf_row(rows,at,inout entry);
-    if next < 0 { break; }
+  while at < len(names)
+    invariant 0 <= at && at <= len(names) && 0 <= meta_at && meta_at <= len(meta) && 0 <= i && i <= at decreases len(names)-at {
+    let next: i64 = tf_row_names(names,at,inout entry);
+    let meta_next: i64 = tf_row_meta(meta,meta_at,inout entry);
+    if next < 0 || meta_next < 0 { break; }
     at = next;
+    meta_at = meta_next;
     let index: i64 = i;
     i = i+1;
     let path: ref str = entry.path;
@@ -788,9 +802,9 @@ fn tf_plan_rows(flag: Stop, q: TfPlanRequest, rows: str, inout out: TfPlan) -> i
   return 0;
 }
 
-pub fn tf_plan_folder(flag: Stop, q: TfPlanRequest, rows: str) -> TfPlan ! fs, alloc {
+pub fn tf_plan_folder(flag: Stop, q: TfPlanRequest, names: str, meta: str) -> TfPlan ! fs, alloc {
   let mut out: TfPlan = TfPlan { code: 0, why: c_fault(), items: string_new(), dirs: vec_new::<String>() };
-  let code: i64 = tf_plan_rows(flag,q,rows,inout out);
+  let code: i64 = tf_plan_rows(flag,q,names,meta,inout out);
   out.code = code;
   return move out;
 }

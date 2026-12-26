@@ -32,7 +32,7 @@ interface FolderNative {
   tfCopyDestinationBad(root: string, dest: string, platform: number, limit: number): boolean;
   tfScanFolder(flag: Stop, request: ScanRequest): Promise<Scan>;
   tfResolveFolderTarget(root: string, target: string, name: string, platform: number, fallback: boolean, unnamed: string): Promise<Target>;
-  tfPlanFolder(flag: Stop, request: PlanRequest, rows: string): Promise<Status & { items: string; dirs: string[] }>;
+  tfPlanFolder(flag: Stop, request: PlanRequest, names: string, meta: string): Promise<Status & { items: string; dirs: string[] }>;
   tfExtractBlob(range: { source: string; start: number; bytes: number; sha256: string; dest: string }): Promise<Status>;
 }
 
@@ -55,13 +55,22 @@ const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
 export const folderNative = (): FolderNative => checkpoints() as unknown as FolderNative;
 export const copyTemplate = (language: string) => copyTitle('\0', '\x01', language);
 /**
- * Six NUL-terminated fields per entry. Validation keeps NUL out of paths, hashes and link targets.
- * It does not check linkTarget on other entries, so only links send it: a NUL there would forge rows.
+ * NUL-terminated fields: path and link target of each entry, and kind, size, mtime and sha256 in a second string,
+ * which V8 keeps at one byte per character when names are not Latin-1. Joining builds no per-entry strings.
+ * Validation keeps NUL out of paths, hashes and link targets. It does not check linkTarget on other entries,
+ * so only links send it: a NUL there would forge rows.
  */
-const planRows = (entries: TransferFolderEntry[], blobs: TransferBlob[]): string => {
+const planRows = (entries: TransferFolderEntry[], blobs: TransferBlob[]): [names: string, meta: string] => {
   const sha = new Map(blobs.map(blob => [blob.name, blob.sha256]));
-  return entries.map(({ path, type, bytes, mtime, blob, linkTarget }) =>
-    `${path}\0${type}\0${bytes}\0${mtime}\0${(blob && sha.get(blob)) || ''}\0${(type === 'link' && linkTarget) || ''}\0`).join('');
+  const names: string[] = [], meta: (string | number)[] = [];
+  for (const { path, type, bytes, mtime, blob, linkTarget } of entries) {
+    names.push(path, (type === 'link' && linkTarget) || '');
+    meta.push(type, bytes, mtime, (blob && sha.get(blob)) || '');
+  }
+  // The empty last element ends the final field.
+  names.push('');
+  meta.push('');
+  return [names.join('\0'), meta.join('\0')];
 };
 
 function checkIo({ code, why }: Status): void {
@@ -116,7 +125,7 @@ export async function resolveNative(root: string, path: string | undefined, name
 
 export async function planNative(request: PlanRequest, entries: TransferFolderEntry[], blobs: TransferBlob[]) {
   const api = folderNative();
-  const result = await api.tfPlanFolder(new api.PruvCancel(), request, planRows(entries, blobs));
+  const result = await api.tfPlanFolder(new api.PruvCancel(), request, ...planRows(entries, blobs));
   if (result.code === -1) throw new Error('transfer-invalid-folder');
   checkIo(result);
   // Eight NUL-terminated fields per item.
