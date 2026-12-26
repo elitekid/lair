@@ -20,6 +20,11 @@
         "kind": "improved",
         "ko": "왼쪽 '열린 터미널'이 프로젝트를 안 골라도 보이고 다른 세트의 셸까지 보여 줍니다. 잠깐 보기를 닫아도 셸은 켜진 채 남고 그 줄의 닫기 단추로 끕니다.",
         "en": "\"Open terminals\" now shows without a project and lists shells from other sets. Closing a preview keeps the shell running; close it from its row."
+      },
+      {
+        "kind": "fixed",
+        "ko": "Windows에서 되돌리기나 위임 결과 적용으로 쓴 상대 심볼릭 링크가 열리지 않거나, 손대지 않은 링크를 '그사이 바뀜'으로 판단하던 문제를 고쳤습니다.",
+        "en": "Fixed symbolic links on Windows: a relative link written by undo or by applying delegated work now opens, and an untouched link is no longer reported as changed."
       }
     ]
   },

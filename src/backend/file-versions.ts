@@ -9,6 +9,7 @@ import { asyncReplyDisplay } from '../shared/async-reply';
 import type { CheckpointVault } from './checkpoints';
 import { excludedAt, firstLine } from './file-restore';
 import { imageType } from './files';
+import { gitLinkTarget } from './link-target';
 import { redactProviderKeys } from './provider-accounts';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 
@@ -144,7 +145,7 @@ class Reader {
 }
 
 async function linkNow(P: string, mtime?: string): Promise<{ now: FileVersionNow; content: Content; mtime?: string }> {
-  const target = await readlink(P).catch(() => '');
+  const target = gitLinkTarget(await readlink(P).catch(() => ''));
   const digest = sha(Buffer.from(target, 'utf8'));
   return { now: { state: 'link', sha256: digest, unrecorded: false, app: false }, content: { state: 'present', fileKind: 'link', sha256: digest, size: Buffer.byteLength(target), bytes: Buffer.from(target, 'utf8') }, ...(mtime ? { mtime } : {}) };
 }

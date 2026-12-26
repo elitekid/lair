@@ -204,7 +204,7 @@ fn step_matches(abs: str, kind: i64, data: [u8], inout here: i64) -> bool ! fs, 
     if info.kind != 3 { return false; }
     let target: String = w_target(abs,inout err);
     let wanted: String = lossy(data);
-    return err == 0 && string_eq(target,wanted);
+    return err == 0 && w_same_target(target,wanted);
   }
   if info.kind != 1 || info.size != len(data) { return false; }
   return w_clone_ok(abs,data);

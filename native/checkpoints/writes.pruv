@@ -427,6 +427,14 @@ fn w_absent(q: WriteRequest) -> i64 {
   if q.use_sha || len(q.from_kind) != 0 { return 31; }
   return 0;
 }
+// Git records a link target with slashes; Windows keeps it with backslashes.
+fn w_same_target(found: str, wanted: str) -> bool ! alloc {
+  if string_eq(found,wanted) { return true; }
+  if !is_windows() { return false; }
+  let left: String = found.replace("\\","/");
+  let right: String = wanted.replace("\\","/");
+  return string_eq(left,right);
+}
 fn w_mode(kind: str, exec: bool) -> bool {
   return (string_eq(kind,"file") || string_eq(kind,"exec")) && (is_windows() || exec == string_eq(kind,"exec"));
 }
@@ -448,11 +456,11 @@ fn w_compare(q: WriteRequest, abs: str, inout out: CompareResult) -> i64 ! fs, a
     }
     if string_eq(q.to_kind,"link") {
       let wanted: String = lossy(q.data);
-      if string_eq(target,wanted) { return 30; }
+      if w_same_target(target,wanted) { return 30; }
     }
     if !q.use_sha && string_eq(q.from_kind,"link") {
       let prior: String = lossy(q.prior);
-      if string_eq(target,prior) { return 0; }
+      if w_same_target(target,prior) { return 0; }
     }
     return 31;
   }

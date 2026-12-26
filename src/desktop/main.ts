@@ -1,15 +1,16 @@
 // Wrap ipcMain.handle before other modules register handlers.
 import './ipc-errors';
 import { app, clipboard, dialog, powerMonitor, protocol, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { lstat as lstatAsync, readdir as readdirAsync, readFile as readFileAsync, readlink as readlinkAsync, realpath as realpathAsync, stat as statAsync } from 'node:fs/promises';
+import { lstat as lstatAsync, readdir as readdirAsync, realpath as realpathAsync, stat as statAsync } from 'node:fs/promises';
 import type { AttentionEvent, ChangesResult, ProjectFilesResult, ProjectTrashApproval,
   Snapshot } from '../shared/contracts';
 import { ENGINE_LABELS } from '../shared/contracts';
 import { createScreenCommandWait } from './screen-command-wait';
+import { matchesExpected } from './trash-expect';
 import { MAIN_COMMANDS, menuCommandIds, type CommandId, type MainCommandId } from '../shared/commands';
 import { createAppMenu } from './app-menu';
 import { createKeybindingStore } from './keybindings';
@@ -218,12 +219,7 @@ async function trashApproved(approval: ProjectTrashApproval): Promise<{ trashed:
     const info = await lstatAsync(approval.abs);
     if (info.dev !== approval.dev || info.ino !== approval.ino) return { trashed: false, reason: systemText('desktopSystem.trash.fileChanged') };
     // For reverts with expect, require the inspected content to match, catching in-place edits and file replacement.
-    if (approval.expect) {
-      const link = info.isSymbolicLink();
-      const bytes = link ? Buffer.from(await readlinkAsync(approval.abs), 'utf8') : info.isFile() ? await readFileAsync(approval.abs) : undefined;
-      if (!bytes || link !== (approval.expect.kind === 'link') || bytes.length !== approval.expect.size
-        || createHash('sha256').update(bytes).digest('hex') !== approval.expect.sha256) return { trashed: false, reason: systemText('desktopSystem.trash.changed') };
-    }
+    if (approval.expect && !await matchesExpected(approval.abs, info, approval.expect)) return { trashed: false, reason: systemText('desktopSystem.trash.changed') };
     await shell.trashItem(approval.abs);
     return { trashed: true };
   } catch (error) { return { trashed: false, reason: error instanceof Error ? error.message : String(error) }; }
