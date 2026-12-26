@@ -601,7 +601,7 @@ async function runWindows(engine: EngineId, jobId: string, dir: string, onPhase:
   if (stage === 3 || watched.code === 81) {
     installLog(engine, 'job-object unavailable');
     const fallback = await runWindowsFallback(engine, jobId, env, onPhase, deadline, cancelled, plan);
-    return { ...fallback, jobFallback: JOB_OBJECT_FALLBACK, detail: fallback.ok ? fallback.detail : `${fallback.detail} ${JOB_OBJECT_FALLBACK}`, ...(fallback.ok ? {} : { detailI18n: undefined }) };
+    return { ...fallback, jobFallback: JOB_OBJECT_FALLBACK, detail: fallback.ok ? fallback.detail : `${fallback.detail} ${JOB_OBJECT_FALLBACK}` };
   }
   if (stage === 0 && watched.snap.blocked) {
     installLog(engine, 'policy');

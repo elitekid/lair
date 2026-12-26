@@ -1356,8 +1356,8 @@ function statusText(status: SpeechStatus): string {
     : status.state === 'downloading' ? composerText('composer.dict.stateDownloading', { percent: percent(status), received: megabytes(status.received), total: megabytes(status.bytes) })
       : status.state === 'verifying' ? composerText('composer.dict.stateVerifying')
         : status.received > 0 ? composerText('composer.dict.statePaused', { percent: percent(status) })
-          // The web and a remote host transcribe elsewhere, so the recording does leave this device.
-          : composerText(isWeb() || status.runner?.where === 'host' ? 'composer.dict.stateMissingHost' : 'composer.dict.stateMissing', { size: megabytes(status.bytes) });
+          // The web reports the host's model. A desktop window reports its own model and may send recordings to the host.
+          : composerText(isWeb() ? 'composer.dict.stateMissingHost' : status.runner?.where === 'host' ? 'composer.dict.stateMissingSent' : 'composer.dict.stateMissing', { size: megabytes(status.bytes) });
   return status.error ? composerText('composer.dict.stateLastError', { state, error: status.error }) : state;
 }
 

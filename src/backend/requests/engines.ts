@@ -492,8 +492,8 @@ export function createEngineRequests(input: EngineRequestDeps) {
           const locate = info.locate ? { ...info.locate, reveal: true } : { searched: '', lines: [], reveal: true };
           const notFound = notFoundDetail(id, outcome.tail);
           const notFoundInfo: EngineInfo = { ...info, detail: note(notFound), locate };
-          // Omit key and arguments after appending text because the message no longer matches.
-          if (note(notFound) === notFound) notFoundInfo.detailI18n = notFoundWire(id, outcome.tail); else delete notFoundInfo.detailI18n;
+          // Keep the key with any appended fallback note so the engine row can still say why.
+          notFoundInfo.detailI18n = notFoundWire(id, outcome.tail);
           deps.setEngineInfo(id, notFoundInfo);
         }
       } finally {

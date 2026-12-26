@@ -143,12 +143,12 @@
 #more-engines .cv-side:has(input) { flex-basis: 100%; }
 
 /* Move right column below the name at narrow widths. */
-/* Only rows showing progress or version text need the second line before phone widths. */
+/* Only rows with progress or update detail lines need the second line before phone widths. */
 @media (max-width: 900px) {
-  #eng-main .eng-line.sp-row:has(.eng-ver-line > *) { flex-wrap: wrap; }
-  #eng-main .eng-line.sp-row:has(.eng-ver-line > *) .eng-id { flex-basis: 12rem; }
+  #eng-main .eng-line.sp-row:has(.eng-ver-sub) { flex-wrap: wrap; }
+  #eng-main .eng-line.sp-row:has(.eng-ver-sub) .eng-id { flex-basis: 12rem; }
   /* Keep only version text at left. Right-align buttons, switches and chevrons so switches line up with or without buttons. */
-  #eng-main .eng-line.sp-row:has(.eng-ver-line > *) .eng-side { flex: 1 1 100%; justify-content: flex-end; max-width: 100%; padding-left: 53px; }
+  #eng-main .eng-line.sp-row:has(.eng-ver-sub) .eng-side { flex: 1 1 100%; justify-content: flex-end; max-width: 100%; padding-left: 53px; }
   #eng-main .eng-ver { margin-right: auto; align-items: flex-start; text-align: left; }
   #eng-main .eng-ver-line { justify-content: flex-start; }
 }

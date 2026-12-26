@@ -506,6 +506,8 @@ function installFailure(info: EngineInfo): HTMLElement | null {
   const key = info.detailI18n?.key;
   if (info.install || info.state !== 'missing' || !key) return null;
   if (key !== 'wireEngine.install.notFound' && !key.startsWith('wireEngine.install.fail.')) return null;
+  // Cancelling is the user's own choice, not a failure.
+  if (key.startsWith('wireEngine.install.fail.cancel')) return null;
   const below = node('div', 'eng-below');
   const text = node('p', 'lair-setup-error lair-wrap', engineDisplayDetail(info));
   text.setAttribute('role', 'alert');
