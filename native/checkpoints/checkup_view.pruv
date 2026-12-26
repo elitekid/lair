@@ -423,12 +423,12 @@ pub fn cw_check(flag: Stop, take ask: CwAsk) -> CwOut ! fs, alloc {
 
 // ---- Claude .claude.json server names
 
-// state: 0 ok, 1 missing, 2 failed. unchanged keeps the caller's cached names. Folder k of projects holds
-// names[ends[k-1]..ends[k]].
-pub struct CwNames { state: i64, unchanged: bool, mtime: f64, size: i64, user: Vec<String>, projects: Vec<String>, names: Vec<String>, ends: Vec<i64> }
+// state: 0 ok, 1 missing, 2 failed. unchanged keeps the caller's cached names; otherwise from is the file to
+// read and pass to cw_claude_parse. Folder k of projects holds names[ends[k-1]..ends[k]].
+pub struct CwNames { state: i64, unchanged: bool, from: String, mtime: f64, size: i64, user: Vec<String>, projects: Vec<String>, names: Vec<String>, ends: Vec<i64> }
 
 fn cw_names_state(state: i64) -> CwNames ! alloc {
-  return CwNames { state: state, unchanged: false, mtime: 0.0, size: 0, user: vec_new::<String>(), projects: vec_new::<String>(), names: vec_new::<String>(), ends: vec_new::<i64>() };
+  return CwNames { state: state, unchanged: false, from: string_new(), mtime: 0.0, size: 0, user: vec_new::<String>(), projects: vec_new::<String>(), names: vec_new::<String>(), ends: vec_new::<i64>() };
 }
 
 fn cw_keys(doc: crate::json::JsonDocument, id: i64, inout out: Vec<String>) -> () ! alloc
@@ -503,13 +503,16 @@ pub fn cw_claude_names(flag: Stop, path: str, cached: bool, mtime: f64, size: i6
     out.unchanged = true;
     return move out;
   }
-  let from: String = if len(real) > 0 { string_from(real) } else { string_from(path) };
-  let mut data: [u8] = alloc(0,0);
-  let read_ok: bool = ot_bytes(from,16777216,inout data);
-  if !read_ok || len(data) > 16777216 { return cw_names_state(2); }
+  out.from = if len(real) > 0 { string_from(real) } else { string_from(path) };
+  return move out;
+}
+
+// Synchronous on purpose: parsing on libuv workers grows one allocator arena per thread.
+pub fn cw_claude_parse(input: [u8]) -> CwNames ! alloc {
+  if len(input) > 16777216 { return cw_names_state(2); }
   // A valid file is parsed in place; only broken UTF-8 needs the replaced copy.
-  if let Some(view) = str_from_utf8_view(data) { return cw_names_parse(str_bytes(view),move out); }
-  let text: String = lossy(data);
+  if let Some(view) = str_from_utf8_view(input) { return cw_names_parse(str_bytes(view),cw_names_state(0)); }
+  let text: String = lossy(input);
   let view: ref str = text;
-  return cw_names_parse(str_bytes(view),move out);
+  return cw_names_parse(str_bytes(view),cw_names_state(0));
 }

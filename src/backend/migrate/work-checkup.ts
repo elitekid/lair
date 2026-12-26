@@ -3,7 +3,7 @@
 // judgments and shapes the answer. rule() reads individual bodies. Return codes only without running git or producing UI text.
 // Verdicts reflect documented behavior in engine-rule-files.ts and current settings. Actual model compliance may vary.
 import { createHash } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { EngineId } from '../../shared/core-types';
@@ -181,8 +181,12 @@ export function createWorkCheckup(deps: WorkCheckupDeps) {
     if (read.state !== 0) return { user: [], failed: read.state === 2 };
     let known = read.unchanged ? cached : undefined;
     if (!known) {
-      const projects = new Map(read.projects.map((name, index) => [name, read.names.slice(index ? read.ends[index - 1] : 0, read.ends[index])]));
-      known = claudeCache = { path, mtime: read.mtime, size: read.size, user: read.user, projects };
+      let bytes: Buffer;
+      try { bytes = await readFile(read.from); } catch { return { user: [], failed: true }; }
+      const parsed = migrateNative().cwClaudeParse(bytes);
+      if (parsed.state !== 0) return { user: [], failed: true };
+      const projects = new Map(parsed.projects.map((name, index) => [name, parsed.names.slice(index ? parsed.ends[index - 1] : 0, parsed.ends[index])]));
+      known = claudeCache = { path, mtime: read.mtime, size: read.size, user: parsed.user, projects };
     }
     return { user: [...known.user, ...known.projects.get(folder) ?? known.projects.get(folder.replace(/\\/g, '/')) ?? []], failed: false };
   }
