@@ -1,0 +1,320 @@
+
+// ---- Claude .claude.json server names
+// The file holds megabytes of prompt history, so it is read in chunks and only server names are kept: memory
+// does not grow with the file. It accepts what JSON.parse accepts on the decoded text, and the last value of a
+// repeated key wins. Callers only count distinct names, so their order and repeats do not matter.
+
+// state: 0 ok, 1 missing, 2 failed. unchanged keeps the caller's cached names.
+// Folder k of projects holds names[ends[k-1]..ends[k]].
+pub struct CwNames { state: i64, unchanged: bool, mtime: f64, size: i64, user: Vec<String>, projects: Vec<String>, names: Vec<String>, ends: Vec<i64> }
+
+fn cw_names_state(state: i64) -> CwNames ! alloc {
+  return CwNames { state: state, unchanged: false, mtime: 0.0, size: 0, user: vec_new::<String>(), projects: vec_new::<String>(), names: vec_new::<String>(), ends: vec_new::<i64>() };
+}
+
+// role is what the next value, and the object it opens, is for: 0 other, 1 the top object, 2 the top
+// mcpServers, 3 projects, 4 one project folder, 5 the mcpServers of a folder.
+// mode: 0 value, 1 value or ], 2 key or }, 3 key, 4 colon, 5 comma or close, 6 after the top value.
+// token: 0 none, 1 string, 2 escape, 3 \u digits, 4 literal (word 0 true, 1 false, 2 null), 5 number.
+// stack holds role * 2 + 1 for an open object and role * 2 for an open array.
+struct CwLex { role: i64, mode: i64, token: i64, step: i64, word: i64, is_key: bool, keep: bool, stack: [u8], key: [u8], folder: String, found: Vec<String>, listed: HashMap<String, bool> }
+
+fn cw_lex_new() -> CwLex ! alloc {
+  let stack: [u8] = alloc(0,0);
+  let key: [u8] = alloc(0,0);
+  return CwLex { role: 1, mode: 0, token: 0, step: 0, word: 0, is_key: false, keep: false, stack: move stack, key: move key, folder: string_new(), found: vec_new::<String>(), listed: map_new::<String, bool>() };
+}
+
+fn cw_top_role(s: CwLex) -> i64 {
+  let d: i64 = len(s.stack);
+  if d == 0 { return 0; }
+  return s.stack[d-1] / 2;
+}
+
+fn cw_keep(inout s: CwLex, c: i64) -> () ! alloc
+  requires 0 <= c && c <= 255
+{
+  if s.keep && len(s.key) < 33554432 { arr_push(inout s.key,c); }
+}
+
+fn cw_value_end(inout s: CwLex) -> () {
+  s.token = 0;
+  s.mode = if len(s.stack) == 0 { 6 } else { 5 };
+}
+
+// A project folder ended. A repeated folder keeps its last value, so one without servers is listed too when
+// the folder was listed before; the caller then drops it.
+fn cw_commit(inout s: CwLex, inout out: CwNames) -> () ! alloc {
+  let mut known: bool = false;
+  if let Some(found) = map_get::<String, bool>(s.listed,s.folder) { known = true; }
+  if len(s.found) == 0 && !known { return; }
+  if len(out.ends) >= MAX_LEN || len(s.listed) >= MAX_LEN { return; }
+  if !known {
+    let folder: String = string_from(s.folder);
+    s.listed = map_insert::<String, bool>(move s.listed,move folder,true);
+  }
+  for i in 0..len(s.found) { cw_push(inout out.names,string_from(vec_get::<String>(s.found,i))); }
+  cw_push(inout out.projects,string_from(s.folder));
+  let end: i64 = len(out.names);
+  if len(out.ends) < MAX_LEN { out.ends = vec_push::<i64>(move out.ends,end); }
+}
+
+fn cw_key_end(inout s: CwLex, inout out: CwNames) -> () ! alloc {
+  s.token = 0;
+  s.mode = 4;
+  s.role = 0;
+  if !s.keep { return; }
+  let parent: i64 = cw_top_role(s);
+  let raw: String = lossy(s.key);
+  let view: ref str = raw;
+  let bytes: ref [u8] = str_bytes(view);
+  if len(bytes) > crate::json::MAX_INPUT { return; }
+  let decoded: crate::jstr::Text = crate::jstr::string_text_scanned_owned(bytes,0,len(bytes));
+  let mut name: String = string_new();
+  match decoded {
+    crate::jstr::Text::Decoded(v) => { name = str_into_string(move v); }
+    crate::jstr::Text::InternalInvariant(e) => {}
+  }
+  if parent == 1 {
+    if string_eq(name,"mcpServers") {
+      out.user = vec_new::<String>();
+      s.role = 2;
+    } else if string_eq(name,"projects") {
+      out.projects = vec_new::<String>();
+      out.names = vec_new::<String>();
+      out.ends = vec_new::<i64>();
+      s.listed = map_new::<String, bool>();
+      s.role = 3;
+    }
+  } else if parent == 2 {
+    cw_push(inout out.user,move name);
+  } else if parent == 3 {
+    s.folder = move name;
+    s.found = vec_new::<String>();
+    s.role = 4;
+  } else if parent == 4 {
+    if string_eq(name,"mcpServers") {
+      s.found = vec_new::<String>();
+      s.role = 5;
+    }
+  } else if parent == 5 {
+    cw_push(inout s.found,move name);
+  }
+}
+
+// c is the first byte of a value.
+fn cw_value_start(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc {
+  let role: i64 = s.role;
+  s.role = 0;
+  if role < 0 || role > 5 || len(s.stack) >= 1099511627776 { return false; }
+  if c == 123 {
+    let entry: i64 = role * 2 + 1;
+    arr_push(inout s.stack,entry);
+    s.mode = 2;
+    return true;
+  }
+  // A folder that is not an object has no servers.
+  if role == 4 { cw_commit(inout s,inout out); }
+  if c == 91 {
+    arr_push(inout s.stack,0);
+    s.mode = 1;
+    return true;
+  }
+  if c == 34 { s.token = 1; s.is_key = false; s.keep = false; return true; }
+  if c == 45 { s.token = 5; s.step = 0; return true; }
+  if c == 48 { s.token = 5; s.step = 1; return true; }
+  if c >= 49 && c <= 57 { s.token = 5; s.step = 2; return true; }
+  if c == 116 { s.token = 4; s.word = 0; s.step = 1; return true; }
+  if c == 102 { s.token = 4; s.word = 1; s.step = 1; return true; }
+  if c == 110 { s.token = 4; s.word = 2; s.step = 1; return true; }
+  return false;
+}
+
+fn cw_close(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc {
+  let d: i64 = len(s.stack);
+  if d == 0 { return false; }
+  let top: i64 = s.stack[d-1];
+  let object: bool = top % 2 == 1;
+  if (c == 125) != object { return false; }
+  arr_truncate(inout s.stack,d-1);
+  if top / 2 == 4 { cw_commit(inout s,inout out); }
+  cw_value_end(inout s);
+  return true;
+}
+
+// Number states: 0 after -, 1 after a leading 0, 2 integer digits, 3 after ., 4 fraction digits, 5 after e,
+// 6 after the exponent sign, 7 exponent digits. -1 ends a complete number before c, -2 is invalid.
+fn cw_number_next(step: i64, c: i64) -> i64 {
+  let digit: bool = c >= 48 && c <= 57;
+  let exponent: bool = c == 101 || c == 69;
+  if step == 0 { if c == 48 { return 1; } if digit { return 2; } return -2; }
+  if step == 1 { if c == 46 { return 3; } if exponent { return 5; } if digit { return -2; } return -1; }
+  if step == 2 { if digit { return 2; } if c == 46 { return 3; } if exponent { return 5; } return -1; }
+  if step == 3 { if digit { return 4; } return -2; }
+  if step == 4 { if digit { return 4; } if exponent { return 5; } return -1; }
+  if step == 5 { if c == 43 || c == 45 { return 6; } if digit { return 7; } return -2; }
+  if step == 6 { if digit { return 7; } return -2; }
+  if digit { return 7; }
+  return -1;
+}
+
+fn cw_number_complete(step: i64) -> bool { return step == 1 || step == 2 || step == 4 || step == 7; }
+
+// One byte of the file. false when the text cannot be JSON.
+fn cw_byte(inout s: CwLex, inout out: CwNames, c: i64) -> bool ! alloc
+  requires 0 <= c && c <= 255
+{
+  if s.token == 1 {
+    cw_keep(inout s,c);
+    if c == 34 {
+      if s.is_key { cw_key_end(inout s,inout out); } else { cw_value_end(inout s); }
+      return true;
+    }
+    if c == 92 { s.token = 2; return true; }
+    return c >= 32;
+  }
+  if s.token == 2 {
+    cw_keep(inout s,c);
+    if c == 117 { s.token = 3; s.step = 4; return true; }
+    s.token = 1;
+    return c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116;
+  }
+  if s.token == 3 {
+    cw_keep(inout s,c);
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false; }
+    if s.step <= 1 { s.token = 1; } else { s.step = s.step - 1; }
+    return true;
+  }
+  if s.token == 4 {
+    let word: str = if s.word == 0 { "true" } else if s.word == 1 { "false" } else { "null" };
+    let letters: ref [u8] = str_bytes(word);
+    let at: i64 = s.step;
+    if at < 0 || at >= len(letters) || letters[at] != c { return false; }
+    s.step = at + 1;
+    if at + 1 == len(letters) { cw_value_end(inout s); }
+    return true;
+  }
+  if s.token == 5 {
+    let next: i64 = cw_number_next(s.step,c);
+    if next == -2 { return false; }
+    if next >= 0 { s.step = next; return true; }
+    cw_value_end(inout s);
+  }
+  if c == 32 || c == 9 || c == 10 || c == 13 { return true; }
+  let mode: i64 = s.mode;
+  if mode == 0 || (mode == 1 && c != 93) {
+    let started: bool = cw_value_start(inout s,inout out,c);
+    return started;
+  }
+  if mode == 1 || (mode == 2 && c == 125) || (mode == 5 && (c == 93 || c == 125)) {
+    let closed: bool = cw_close(inout s,inout out,c);
+    return closed;
+  }
+  if mode == 2 || mode == 3 {
+    if c != 34 { return false; }
+    s.token = 1;
+    s.is_key = true;
+    s.keep = cw_top_role(s) > 0;
+    arr_truncate(inout s.key,0);
+    cw_keep(inout s,c);
+    return true;
+  }
+  if mode == 4 {
+    if c != 58 { return false; }
+    s.mode = 0;
+    return true;
+  }
+  if mode == 5 && c == 44 {
+    let d: i64 = len(s.stack);
+    if d == 0 { return false; }
+    s.mode = if s.stack[d-1] % 2 == 1 { 3 } else { 0 };
+    return true;
+  }
+  return false;
+}
+
+// Strings that are not kept are most of the file, so their plain run is skipped without a call per byte.
+fn cw_chunk(inout s: CwLex, inout out: CwNames, chunk: [u8], count: i64) -> bool ! alloc
+  requires 0 <= count && count <= len(chunk)
+{
+  let mut i: i64 = 0;
+  while i < count
+    invariant 0 <= i && i <= count && count <= len(chunk)
+    decreases count - i
+  {
+    if s.token == 1 && !s.keep {
+      let mut j: i64 = i;
+      while j < count && chunk[j] != 34 && chunk[j] != 92 && chunk[j] >= 32
+        invariant i <= j && j <= count && count <= len(chunk)
+        decreases count - j
+      {
+        j = j + 1;
+      }
+      i = j;
+      if i >= count { break; }
+    }
+    let ok: bool = cw_byte(inout s,inout out,chunk[i]);
+    if !ok { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn cw_names_scan(flag: Stop, path: str, take given: CwNames) -> CwNames ! fs, alloc {
+  let mut out: CwNames = move given;
+  let mut err: i64 = 0;
+  let Some(file) = open_read(path,inout err) else { return cw_names_state(2); };
+  let mut scan: CwLex = cw_lex_new();
+  let mut chunk: [u8] = alloc(65536,0);
+  let mut at: i64 = 0;
+  while at <= 16777216
+    invariant 0 <= at && len(chunk) == 65536
+    decreases 16777217 - at
+  {
+    if cancelled(flag) { return cw_names_state(2); }
+    let got: i64 = pread_into(inout file,at,inout chunk,65536,inout err);
+    if err != 0 || got < 0 || got > 65536 { return cw_names_state(2); }
+    if got == 0 {
+      if scan.token == 5 && cw_number_complete(scan.step) { cw_value_end(inout scan); }
+      if scan.token != 0 || scan.mode != 6 { return cw_names_state(2); }
+      return move out;
+    }
+    let ok: bool = cw_chunk(inout scan,inout out,chunk,got);
+    if !ok { return cw_names_state(2); }
+    at = at + got;
+  }
+  return cw_names_state(2);
+}
+
+pub fn cw_claude_names(flag: Stop, path: str, cached: bool, mtime: f64, size: i64) -> CwNames ! fs, alloc {
+  let mut err: i64 = 0;
+  let Some(found) = lstat(path,inout err) else {
+    let code: i64 = fail_code(err);
+    return cw_names_state(if code == 3 { 1 } else { 2 });
+  };
+  let mut kind: i64 = found.kind;
+  let mut bytes: i64 = found.size;
+  let mut stamp: f64 = found.mtime_ms;
+  let mut real: String = string_new();
+  if kind == 3 {
+    real = realpath(path,inout err);
+    if err != 0 {
+      let code: i64 = fail_code(err);
+      return cw_names_state(if code == 3 { 1 } else { 2 });
+    }
+    let Some(target) = lstat(real,inout err) else { return cw_names_state(2); };
+    kind = target.kind;
+    bytes = target.size;
+    stamp = target.mtime_ms;
+  }
+  if kind != 1 || bytes > 16777216 { return cw_names_state(2); }
+  let mut out: CwNames = cw_names_state(0);
+  out.mtime = stamp;
+  out.size = bytes;
+  if cached && mtime == stamp && size == bytes {
+    out.unchanged = true;
+    return move out;
+  }
+  let from: String = if len(real) > 0 { string_from(real) } else { string_from(path) };
+  return cw_names_scan(flag,from,move out);
+}

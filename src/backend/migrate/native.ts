@@ -111,7 +111,7 @@ export interface NativeCheckOut {
   claudeAbove: boolean; linked: boolean; agentsClaude: number; codexAbove: number; extras: NativeExtLine[]; extrasMore: number;
 }
 export interface NativeClaudeNames {
-  state: number; unchanged: boolean; from: string; mtime: number; size: number; user: string[]; projects: string[]; names: string[]; ends: number[];
+  state: number; unchanged: boolean; mtime: number; size: number; user: string[]; projects: string[]; names: string[]; ends: number[];
 }
 
 export interface NativeUndoItem {
@@ -127,7 +127,6 @@ interface Native {
   cwFolderState(flag: Stop, folder: string, platform: number, keys: string[]): Promise<number>;
   cwFolderFiles(flag: Stop, folder: string): Promise<{ paths: string[]; rels: string[] }>;
   cwClaudeNames(flag: Stop, path: string, cached: boolean, mtime: number, size: number): Promise<NativeClaudeNames>;
-  cwClaudeParse(input: Buffer): NativeClaudeNames;
   /** "\r" means the input itself is the answer. Call it through outsideFences. */
   cwOutside(text: string): string;
   cwAgentsLink(text: string, rel: string): boolean;
