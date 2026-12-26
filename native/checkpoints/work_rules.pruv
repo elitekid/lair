@@ -247,11 +247,24 @@ fn wr_replace_link(before: str, line: str) -> String ! alloc {
 }
 
 // The transform one write applies to the current text of its target.
-pub fn wr_apply_text(text: str, op: i64, from: str, has_from: bool, line: str, body: str) -> String ! alloc {
+fn wr_apply_text(text: str, op: i64, from: str, has_from: bool, line: str, body: str) -> String ! alloc {
   if op == 1 { return wr_append(text,from,has_from,body); }
   if op == 2 { return wr_append(text,"",false,line); }
   if op == 3 { return wr_replace_link(text,line); }
   return string_from(text);
+}
+
+pub struct WrEdit { op: i64, from: String, has_from: bool, line: String, body: String }
+
+// Apply the edits of one file in order. One call keeps the growing text on this side.
+pub fn wr_apply_edits(text: str, edits: Vec<WrEdit>) -> String ! alloc {
+  let mut out: String = string_from(text);
+  for i in 0..len(edits) {
+    let edit: ref WrEdit = vec_get::<WrEdit>(edits,i);
+    let next: String = wr_apply_text(out,edit.op,edit.from,edit.has_from,edit.line,edit.body);
+    out = move next;
+  }
+  return move out;
 }
 
 fn wr_has_marker(text: str) -> bool {

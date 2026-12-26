@@ -103,7 +103,7 @@ interface Native {
   wrNew(): NativeRulePlanner;
   wrGather(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, project: boolean): Promise<NativeRulePaths>;
   wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, files: NativeRuleFile[], problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
-  wrApplyText(text: string, op: number, from: string, hasFrom: boolean, line: string, body: string): string;
+  wrApplyEdits(text: string, edits: Array<{ op: number; from: string; hasFrom: boolean; line: string; body: string }>): string;
   memoryBases(flag: Stop, folder: string, home: string, platform: number, depth: number): Promise<{ bases: string[]; repo: number }>;
   memoryFacts(flag: Stop, claudeHome: string, codexHome: string, home: string, forced: string, limit: number): Promise<{ claude: number; codex: number; autoDir: string }>;
   omMemoryNew(ask: NativeMemoryAsk): NativeMemory;

@@ -340,10 +340,8 @@ export function createWorkRules(deps: WorkRulesDeps) {
       if (bytes && bytes.length > RULE_FILE_LIMIT) return { code: 'target-too-large', wrote: false };
       let next: Buffer;
       try {
-        let text = decode(bytes);
-        const native = migrateNative();
-        for (const { plan, write } of job.entries) text = native.wrApplyText(text, write.op, write.from, write.hasFrom, write.line, plan.body);
-        next = encode(text, bomOf(bytes));
+        const edits = job.entries.map(({ plan, write }) => ({ op: write.op, from: write.from, hasFrom: write.hasFrom, line: write.line, body: plan.body }));
+        next = encode(migrateNative().wrApplyEdits(decode(bytes), edits), bomOf(bytes));
       } catch { return { code: 'rule-stale', wrote: false }; }
       if (next.length > RULE_FILE_LIMIT) return { code: 'target-too-large', wrote: false };
       if (bytes?.equals(next)) return { wrote: false };
