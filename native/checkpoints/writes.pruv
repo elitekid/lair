@@ -542,11 +542,33 @@ fn w_clone_ok(temp: str, data: [u8]) -> bool ! fs, alloc {
   return true;
 }
 
-fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, inout created: bool) -> i64 ! fs, alloc {
+// Where a link at link with this target leads: 2 a folder, 1 something else, 0 nothing yet. Windows needs a different link for a folder.
+fn w_leads_to(link: str, target: str) -> i64 ! fs, alloc {
+  let mut at: String = string_from(target);
+  if !w_absolute(true,target) {
+    let folder: String = w_parent(true,link);
+    at = join(true,folder,target);
+  }
+  let mut err: i64 = 0;
+  let real: String = realpath(at,inout err);
+  if err != 0 { return 0; }
+  let Some(info) = lstat(real,inout err) else { return 0; };
+  return if info.kind == 2 { 2 } else { 1 };
+}
+
+fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, was_folder: bool, inout created: bool) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   if string_eq(q.to_kind,"link") {
-    let target: String = lossy(data);
-    w_link(target,temp,false,inout err);
+    let mut target: String = lossy(data);
+    let mut dir: bool = false;
+    if is_windows() {
+      // The target is stored as given, and Windows cannot follow one written with slashes.
+      target = target.replace("/","\\");
+      let found: i64 = w_leads_to(temp,target);
+      // A folder restored after its link is not there yet, so the replaced link tells the kind.
+      dir = found == 2 || (found == 0 && was_folder);
+    }
+    w_link(target,temp,dir,inout err);
     if err == 0 { created = true; return 0; }
     let why: i64 = fail_code(err);
     if is_windows() || why == 6 || (q.platform == 1 && why == 1078) || (q.platform != 1 && why == 1038) { return 37; }
@@ -664,9 +686,17 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: H
   }
   err = 0;
   let mut keep: i64 = 420;
+  let mut over_link: bool = false;
   if let Some(existing) = lstat(abs,inout err) {
     if existing.kind == 2 { return 36; }
+    over_link = win && existing.kind == 3;
     if existing.kind == 1 { keep = existing.mode & 438; }
+  }
+  let mut was_folder: bool = false;
+  if over_link {
+    let mut why: i64 = 0;
+    let old: String = w_target(abs,inout why);
+    if why == 0 { was_folder = w_leads_to(abs,old) == 2; }
   }
   if string_eq(q.to_kind,"exec") { keep = keep | 73; }
   let mode: i64 = keep & (511-(q.mask & 511));
@@ -681,11 +711,23 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: H
   tmp = string_push_str(move tmp,".tmp");
   let temp: String = join(win,folder,tmp);
   let mut created: bool = false;
-  let mut code: i64 = w_stage(q,data,temp,mode,inout created);
+  let mut code: i64 = w_stage(q,data,temp,mode,was_folder,inout created);
   if code == 0 {
     if cancelled(flag) { code = STOP; }
     else {
       w_rename(temp,abs,inout err);
+      // Windows refuses to rename onto a link to a folder. The old link steps aside and comes back if the new entry cannot take its place.
+      if err != 0 && over_link && len(temp) <= MAX_LEN-4 {
+        err = 0;
+        let mut aside: String = string_from(temp);
+        aside = string_push_str(move aside,".old");
+        w_rename(abs,aside,inout err);
+        if err == 0 {
+          w_rename(temp,abs,inout err);
+          let mut after: i64 = 0;
+          if err == 0 { w_unlink(aside,inout after); } else { w_rename(aside,abs,inout after); }
+        }
+      }
       if err != 0 { code = fail_code(err); }
     }
   }

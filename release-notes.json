@@ -23,8 +23,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "Windows에서 되돌리기나 위임 결과 적용으로 쓴 상대 심볼릭 링크가 열리지 않거나, 손대지 않은 링크를 '그사이 바뀜'으로 판단하던 문제를 고쳤습니다.",
-        "en": "Fixed symbolic links on Windows: a relative link written by undo or by applying delegated work now opens, and an untouched link is no longer reported as changed."
+        "ko": "Windows에서 되돌리기·위임 결과 적용이 링크를 잘못 다루던 문제를 고쳤습니다. 상대 경로 링크와 이미 있는 폴더를 가리키는 링크가 열리는 링크로 다시 만들어지고, 손대지 않은 링크를 '그사이 바뀜'으로 판단하지 않습니다.",
+        "en": "Fixed Windows symbolic links in undo and delegated work: relative links and links to existing folders are now written so they open, and untouched links are no longer reported as changed."
       }
     ]
   },
