@@ -245,12 +245,17 @@ export class BudgetWiring {
     if (wake) this.host.drain(session);
   }
 
-  /** Clear held items across chats sharing the budget reference. */
-  private dropHeld(_owner: Session, budgetId: string): void {
+  /** Clear held items across chats sharing the budget reference, and note the end on what other chats delegated under it. */
+  private dropHeld(owner: Session, budgetId: string): void {
     for (const session of this.host.sessions()) {
-      if (!(session.queue ?? []).some(item => item.state === 'held' && item.budget?.budgetId === budgetId)) continue;
-      session.queue = (session.queue ?? []).filter(item => !(item.state === 'held' && item.budget?.budgetId === budgetId));
-      if (!session.queue.length) delete session.queue;
+      const borrowed = session.id === owner.id ? [] : (session.delegations ?? []).filter(item => item.budgetId === budgetId && delegationBudgetRef(session, item)?.sessionId === owner.id);
+      const held = (session.queue ?? []).some(item => item.state === 'held' && item.budget?.budgetId === budgetId);
+      if (!held && !borrowed.length) continue;
+      for (const item of borrowed) item.budgetEnded = true;
+      if (held) {
+        session.queue = (session.queue ?? []).filter(item => !(item.state === 'held' && item.budget?.budgetId === budgetId));
+        if (!session.queue.length) delete session.queue;
+      }
       this.host.save(session);
     }
   }
@@ -286,7 +291,8 @@ export class BudgetWiring {
   /**
    * Determine why to hold a delegation result during batch insertion. Use the delegation's budgetId and owner so direct human delegations work without a Turn.
    * Use budget.attention.note for limit halts and budget.held.ended for late results after a user end, or after this chat's own budget was replaced.
-   * A borrowed budget of another chat that is gone or replaced does not end this chat's request. Otherwise return undefined, including unbudgeted delegations.
+   * A borrowed budget of another chat that is gone or replaced does not end this chat's request unless the user had ended it.
+   * Otherwise return undefined, including unbudgeted delegations.
    */
   deliveryHold(session: Session, item: Delegation, applied = false): { text: string; i18n: WireText } | undefined {
     const ref = delegationBudgetRef(session, item);
@@ -294,7 +300,7 @@ export class BudgetWiring {
     const budget = this.budgets.current(ref);
     if (budget?.state === 'halted') return { text: HOLD_REASON, i18n: HOLD_I18N };
     // An apply result can come long after its request (applied), so a later request replacing that budget did not end it.
-    const ended = budget ? budget.ended?.how === 'user-end' : ref.sessionId === session.id && !applied;
+    const ended = budget ? budget.ended?.how === 'user-end' : !applied && (ref.sessionId === session.id || item.budgetEnded === true);
     return ended ? { text: ENDED_REASON, i18n: ENDED_I18N } : undefined;
   }
 

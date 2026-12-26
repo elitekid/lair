@@ -231,6 +231,8 @@ export interface BatchDeps {
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
   budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
+  /** Delegations whose queued entry only carries an apply result. */
+  applyOnly?: ReadonlySet<string>;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
@@ -295,7 +297,7 @@ export class DeliveryBatches {
   private holdLeftOver(session: Session): void {
     for (const item of session.queue ?? []) {
       if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
-      const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry)).find(Boolean);
+      const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
       item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
       this.announceHeld(session, item.id);

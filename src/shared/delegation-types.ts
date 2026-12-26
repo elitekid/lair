@@ -250,6 +250,8 @@ export interface Delegation {
   turnId: string;
   /** Request budget ID. Turn.budget identifies the owning chat, falling back to the chat containing the delegation when no request exists. */
   budgetId?: string;
+  /** The user ended the budget borrowed from another chat for this. That chat's next request replaces the budget, so the end is kept here. */
+  budgetEnded?: true;
   /** Delegation target omitted for mode 'command' to avoid showing a secondary model on shell commands. */
   engine?: EngineId;
   model?: string;
