@@ -252,7 +252,7 @@ export interface Delegation {
   budgetId?: string;
   /**
    * The user ended the budget borrowed from another chat for this. That chat's next request replaces the budget, so the end is kept here.
-   * Also set on a result still held when a chat comes back from the trash after that budget was replaced.
+   * Also set on a result still held when a chat comes back from the trash after that budget was replaced, unless a new message continued it.
    */
   budgetEnded?: true;
   /** Delegation target omitted for mode 'command' to avoid showing a secondary model on shell commands. */
