@@ -92,7 +92,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
   if (queue.length) next.queue = queue; else delete next.queue;
   try { deps.save(next); }
-  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았어. ${message(error)}`); return; }
+  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`); return; }
   // Assign the same saved arrays to the active objects so completion writes preserve these changes.
   if (queue.length) session.queue = queue; else delete session.queue;
   session.updatedAt = now;
@@ -212,7 +212,7 @@ export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Tu
   }
   if (live !== session) {
     try { deps.save(live); }
-    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했어. ${message(error)}`); }
+    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했습니다. ${message(error)}`); }
   }
 }
 

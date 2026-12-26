@@ -48,7 +48,7 @@ export function isHostCodexHome(home: string): boolean {
 /** Write only if the path matches the one derived from the ID. Reject the default home. */
 export function codexAccountFolder(dataDir: string, account: AccountRef): string {
   const expected = accountHome(dataDir, 'codex', account.id);
-  if (account.home !== expected) throw new Error('Codex 계정 폴더를 확인하지 못해 쓰지 않았어.');
+  if (account.home !== expected) throw new Error('Codex 계정 폴더를 확인하지 못해 쓰지 않았습니다.');
   if (isHostCodexHome(expected)) throw new WireError(wire('wireEngine.account.folder.codexHostExecution'), '기본 Codex 계정 폴더에서는 추가 계정으로 실행하지 않아.');
   return expected;
 }

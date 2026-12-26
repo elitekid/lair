@@ -31,10 +31,10 @@ async function walk(root: string, rel: string, files: Set<string>, errors: strin
   for (const name of await readdir(join(root, rel))) {
     const next = rel ? `${rel}/${name}` : name;
     const info = await lstat(join(root, next));
-    if (info.isSymbolicLink()) errors.push(`링크가 있어: ${next}`);
+    if (info.isSymbolicLink()) errors.push(`링크가 있습니다: ${next}`);
     else if (info.isDirectory()) await walk(root, next, files, errors);
     else if (info.isFile()) files.add(next);
-    else errors.push(`일반 파일이 아니야: ${next}`);
+    else errors.push(`일반 파일이 아닙니다: ${next}`);
   }
 }
 
@@ -48,40 +48,40 @@ export async function verifyPackageManifest(root: string): Promise<ManifestVerdi
   let manifest: { format?: unknown; files?: unknown };
   try {
     const manifestInfo = await lstat(join(root, MANIFEST));
-    if (!manifestInfo.isFile()) return { ok: false, errors: [`${MANIFEST} 가 일반 파일이 아니야.`] };
+    if (!manifestInfo.isFile()) return { ok: false, errors: [`${MANIFEST} 파일이 일반 파일이 아닙니다.`] };
     manifest = JSON.parse(await readFile(join(root, MANIFEST), 'utf8')) as typeof manifest;
   } catch (error) {
-    return { ok: false, errors: [`${MANIFEST} 를 읽지 못했어: ${(error as Error).message}`] };
+    return { ok: false, errors: [`${MANIFEST} 파일을 읽지 못했습니다: ${(error as Error).message}`] };
   }
-  if (manifest.format !== 1 || !Array.isArray(manifest.files)) return { ok: false, errors: [`${MANIFEST} 모양이 맞지 않아(format 1 과 files 목록이 필요해).`] };
+  if (manifest.format !== 1 || !Array.isArray(manifest.files)) return { ok: false, errors: [`${MANIFEST} 형식이 맞지 않습니다(format 1 과 files 목록이 필요합니다).`] };
 
   const entries: ManifestEntry[] = [];
   const listed = new Set<string>();
   for (const item of manifest.files as Array<Partial<ManifestEntry>>) {
     if (!item || !safeRelative(item.path) || item.path === MANIFEST || !Number.isInteger(item.size) || (item.size as number) < 0
       || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(item.sha256) || !Number.isInteger(item.mode) || (item.mode as number) < 0 || (item.mode as number) > 0o7777) {
-      errors.push(`확인표 항목이 맞지 않아: ${typeof item?.path === 'string' ? item.path : JSON.stringify(item)}`);
+      errors.push(`파일 목록의 항목이 잘못되었습니다: ${typeof item?.path === 'string' ? item.path : JSON.stringify(item)}`);
       continue;
     }
-    if (listed.has(item.path)) { errors.push(`확인표에 같은 경로가 두 번 있어: ${item.path}`); continue; }
+    if (listed.has(item.path)) { errors.push(`파일 목록에 같은 경로가 두 번 있습니다: ${item.path}`); continue; }
     listed.add(item.path);
     entries.push(item as ManifestEntry);
   }
   if (errors.length) return fail();
 
   const present = new Set<string>();
-  try { await walk(root, '', present, errors); } catch (error) { errors.push(`폴더를 읽지 못했어: ${(error as Error).message}`); return fail(); }
-  for (const path of present) if (path !== MANIFEST && !listed.has(path)) errors.push(`확인표에 없는 파일이 있어: ${path}`);
+  try { await walk(root, '', present, errors); } catch (error) { errors.push(`폴더를 읽지 못했습니다: ${(error as Error).message}`); return fail(); }
+  for (const path of present) if (path !== MANIFEST && !listed.has(path)) errors.push(`파일 목록에 없는 파일이 있습니다: ${path}`);
 
   let bytes = 0;
   for (const entry of entries) {
     if (errors.length >= MAX_ERRORS) break;
-    if (!present.has(entry.path)) { errors.push(`확인표의 파일이 없어: ${entry.path}`); continue; }
+    if (!present.has(entry.path)) { errors.push(`파일 목록에 있는 파일이 없습니다: ${entry.path}`); continue; }
     const full = join(root, entry.path);
     const info = await lstat(full);
-    if (info.size !== entry.size) { errors.push(`크기가 달라: ${entry.path} (${info.size} ≠ ${entry.size})`); continue; }
-    if ((info.mode & 0o777) !== (entry.mode & 0o777)) { errors.push(`권한이 달라: ${entry.path} (${(info.mode & 0o777).toString(8)} ≠ ${(entry.mode & 0o777).toString(8)})`); continue; }
-    if (await hashFile(full) !== entry.sha256) { errors.push(`SHA-256 이 달라: ${entry.path}`); continue; }
+    if (info.size !== entry.size) { errors.push(`크기가 다릅니다: ${entry.path} (${info.size} ≠ ${entry.size})`); continue; }
+    if ((info.mode & 0o777) !== (entry.mode & 0o777)) { errors.push(`권한이 다릅니다: ${entry.path} (${(info.mode & 0o777).toString(8)} ≠ ${(entry.mode & 0o777).toString(8)})`); continue; }
+    if (await hashFile(full) !== entry.sha256) { errors.push(`SHA-256 이 다릅니다: ${entry.path}`); continue; }
     bytes += info.size;
   }
   return errors.length ? fail() : { ok: true, files: entries.length, bytes, entries };
@@ -98,10 +98,10 @@ export async function verifyRequiredLayout(root: string, platform: string): Prom
   const errors: string[] = [];
   const need = async (rel: string, mode?: number): Promise<void> => {
     let info;
-    try { info = await lstat(join(root, rel)); } catch { errors.push(`필수 파일이 없어: ${rel}`); return; }
-    if (!info.isFile()) { errors.push(`필수 파일이 일반 파일이 아니야: ${rel}`); return; }
-    if (info.size === 0) { errors.push(`필수 파일이 비어 있어: ${rel}`); return; }
-    if (mode !== undefined && (info.mode & 0o777) !== mode) errors.push(`필수 파일의 실행 권한이 ${mode.toString(8).padStart(4, '0')} 이 아니야: ${rel} (${(info.mode & 0o777).toString(8)})`);
+    try { info = await lstat(join(root, rel)); } catch { errors.push(`필수 파일이 없습니다: ${rel}`); return; }
+    if (!info.isFile()) { errors.push(`필수 파일이 일반 파일이 아닙니다: ${rel}`); return; }
+    if (info.size === 0) { errors.push(`필수 파일이 비어 있습니다: ${rel}`); return; }
+    if (mode !== undefined && (info.mode & 0o777) !== mode) errors.push(`필수 파일의 실행 권한이 ${mode.toString(8).padStart(4, '0')} 값이 아닙니다: ${rel} (${(info.mode & 0o777).toString(8)})`);
   };
   await need('bin/lair', 0o755);
   await need('node/bin/node', 0o755);
@@ -132,7 +132,7 @@ export async function verifyRequiredLayout(root: string, platform: string): Prom
     const main = (JSON.parse(await readFile(join(root, 'app/node_modules/node-pty/package.json'), 'utf8')) as { main?: unknown }).main;
     if (typeof main === 'string' && main) ptyMain = main.replace(/^\.\//, '');
   } catch { /* need already reported package.json issues */ }
-  if (ptyMain.split('/').includes('..') || isAbsolute(ptyMain)) errors.push(`node-pty main 이 꾸러미 밖을 가리켜: ${ptyMain}`);
+  if (ptyMain.split('/').includes('..') || isAbsolute(ptyMain)) errors.push(`node-pty main 이 패키지 밖을 가리킵니다: ${ptyMain}`);
   else await need(`app/node_modules/node-pty/${ptyMain}`);
   for (const name of ['terminal.js', 'unixTerminal.js', 'utils.js', 'eventEmitter2.js', 'types.js', 'interfaces.js']) await need(`app/node_modules/node-pty/lib/${name}`);
   await need(`app/node_modules/node-pty/prebuilds/${platform}/pty.node`);

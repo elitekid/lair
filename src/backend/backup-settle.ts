@@ -32,13 +32,13 @@ export async function settleBackup(deps: BackupSettleDeps): Promise<{ folder: st
   }
   if (!settled) {
     job.retire();
-    const detail = job.cleanup === 'deleting' ? '미완성 백업 폴더 삭제가 끝났는지 확인하지 못했어.'
-      : job.published ? '15초 안에 백업의 완료를 확인하지 못했어. 백업 확인표는 게시됐지만 마지막 동기화를 확인하지 못했어.'
-      : '15초 안에 백업의 중단·완료를 확인하지 못했어. 백업 폴더는 미완성일 수 있어 지우지 않았어.';
+    const detail = job.cleanup === 'deleting' ? '미완성 백업 폴더 삭제가 끝났는지 확인하지 못했습니다.'
+      : job.published ? '15초 안에 백업의 완료를 확인하지 못했습니다. 백업 파일 목록은 저장됐지만 마지막 동기화를 확인하지 못했습니다.'
+      : '15초 안에 백업의 중단·완료를 확인하지 못했습니다. 백업 폴더는 미완성일 수 있어 지우지 않았습니다.';
     return { folder: job.folder, detail };
   }
   if (job.state === 'aborted' && job.cleanup === 'kept') return { folder: job.folder, detail: job.detail };
   // Include the cause in structured results for backup failures and uncertain outcomes after a post-publication sync error.
-  if (job.state === 'failed' || job.state === 'unknown') return { folder: job.folder, detail: job.detail || '백업의 완료를 확인하지 못했어.' };
+  if (job.state === 'failed' || job.state === 'unknown') return { folder: job.folder, detail: job.detail || '백업의 완료를 확인하지 못했습니다.' };
   return undefined;
 }

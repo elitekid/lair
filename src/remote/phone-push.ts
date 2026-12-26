@@ -20,12 +20,12 @@ type PushLanguage = (typeof PUSH_LANGUAGES)[number];
 const SEND_URL = 'https://exp.host/--/api/v2/push/send';
 const RECEIPT_URL = 'https://exp.host/--/api/v2/push/getReceipts';
 const BODY: Record<string, string> = {
-  approval: '승인이 필요해', question: '질문에 답해 줘', failed: '요청이 실패했어', unknown: '결과를 확인해 줘', result: '답이 끝났어',
-  held: '대기 요청이 멈췄어', delegation: '위임이 명령 승인을 기다려', ended: '터미널이 끝났어',
-  budget: /* i18n-keep: Fixed text for legacy phones without a language. Localize via wireRemote.push.budget. */ '예산 한도에 닿았어',
+  approval: '승인이 필요합니다', question: '질문에 답해 주세요', failed: '요청이 실패했습니다', unknown: '결과를 확인해 주세요', result: '답변이 끝났습니다',
+  held: '대기 요청이 멈췄습니다', delegation: '위임이 명령 승인을 기다립니다', ended: '터미널이 종료되었습니다',
+  budget: /* i18n-keep: Fixed text for legacy phones without a language. Localize via wireRemote.push.budget. */ '예산 한도에 도달했습니다',
 };
 /** Send check notifications only for failures and only to phones that supplied prefs. */
-const CHECKS_BODY = '검사가 실패했어';
+const CHECKS_BODY = '검사가 실패했습니다';
 type CheckOutcome = 'pass' | 'fail';
 /** Wire keys by kind for the phone's language. Use other for kinds missing from BODY. */
 const BODY_KEYS = {
@@ -152,7 +152,7 @@ export interface BuildInput {
  */
 export function buildPushMessage(input: BuildInput): Json {
   const { token, hostId, kind, target, title, prefs } = input;
-  const koBody = kind === 'checks' && prefs ? CHECKS_BODY : BODY[kind] ?? '확인할 일이 있어';
+  const koBody = kind === 'checks' && prefs ? CHECKS_BODY : BODY[kind] ?? '확인할 일이 있습니다';
   const body = input.language ? wireLocal(wire(bodyKey(kind, prefs !== undefined)), koBody, input.language) : koBody;
   if (!prefs) {
     // Omit checksNumber to keep legacy messages byte-identical.

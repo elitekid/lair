@@ -1810,7 +1810,7 @@ function addDevice(registry: Registry, info: ClientInfo, who: TunnelIdentity, br
 
 /** One-line new device notification. */
 function registeredText(device: DeviceRecord, branch: Branch): string {
-  const what = `새 ${device.kind === 'desktop' ? '컴퓨터' : '폰'} "${device.name}"을(를) 연결했어`;
+  const what = `새 ${device.kind === 'desktop' ? '컴퓨터' : '폰'} "${device.name}" 기기를 연결했습니다`;
   return branch === 'password' ? `${what}(접속 암호, 클라우드플레어).` : branch === 'tailscale' ? `${what}(같은 테일스케일 계정).` : `${what}.`;
 }
 
@@ -2219,7 +2219,7 @@ const doorActions: Record<DoorActionName, DoorAction> = {
     confirmNeeded(args);
     canChange(device);
     // Notify the host before shutdown removes the notification channel.
-    notifyHost(`"${device.name}"이(가) 원격 연결을 껐어. 다시 켜기는 이 컴퓨터 앞에서만 돼.`);
+    notifyHost(`"${device.name}" 기기가 원격 연결을 껐습니다. 다시 켜려면 이 컴퓨터에서 직접 켜 주세요.`);
     send({ kind: 'disable-requested', deviceId: device.id });
     return null;
   },
@@ -2752,7 +2752,7 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
   if (typeof id !== 'string' || !TERMINAL_ID.test(id)) return;
   // View-only devices may observe but cannot send input or resize.
   if ((t === 'in' || t === 'resize') && client.device.permission !== 'full') {
-    if (t === 'in') sendTerminal(client, { t: 'refused', id, code: 'view-only', message: '이 기기는 보기만 할 수 있어.' });
+    if (t === 'in') sendTerminal(client, { t: 'refused', id, code: 'view-only', message: '이 기기는 보기만 할 수 있습니다.' });
     return;
   }
   if (t === 'in' || t === 'resize' || t === 'attach' || t === 'detach' || t === 'visible') {
@@ -2760,12 +2760,12 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
       if (client.authCtx) assertLiveWebDevice(client.device, client.authCtx);
       else assertRegistryContext(authContextFrom(client.device, client.regEpoch));
     } catch (error) {
-      if (t === 'in') sendTerminal(client, { t: 'refused', id, code: error instanceof Refusal ? error.code : 'not-registered', message: error instanceof Refusal ? error.message : '기기 자격이 바뀌었어.' });
+      if (t === 'in') sendTerminal(client, { t: 'refused', id, code: error instanceof Refusal ? error.code : 'not-registered', message: error instanceof Refusal ? error.message : '기기 인증 정보가 바뀌었습니다.' });
       return;
     }
   }
   // New commands during restart preparation could launch programs after blocker checks and terminate them without consent.
-  if (t === 'in' && transition) { sendTerminal(client, { t: 'refused', id, code: 'restarting', message: '연결한 컴퓨터가 다시 시작을 준비하고 있어. 끝난 뒤 다시 입력해 줘.' }); return; }
+  if (t === 'in' && transition) { sendTerminal(client, { t: 'refused', id, code: 'restarting', message: '연결한 컴퓨터가 다시 시작을 준비하고 있습니다. 끝난 뒤 다시 입력해 주세요.' }); return; }
   let forward: TerminalPortInbound;
   if (t === 'attach') forward = { t, id, visible: message.visible === true, kind: 'desktop', v: client.v };
   else if (t === 'detach') forward = { t, id, v: client.v };
@@ -3762,7 +3762,7 @@ const phoneEvents: PhoneEvents = new PhoneEvents({
     const busy = new Map(status.map(item => [item.id, item]));
     return list.map(item => {
       const out: Record<string, unknown> = { terminalId: item.id, kind: item.kind, label: item.label, cwd: item.cwd, state: item.state, cols: item.cols, rows: item.rows,
-        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '도는 중'}` };
+        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '실행 중'}` };
       if (item.sessionId) out.sessionId = item.sessionId;
       if (item.engine) out.engine = item.engine;
       if (item.shellId) out.shellId = item.shellId;
@@ -6712,7 +6712,7 @@ function onDoorInbound(message: DoorInbound, ports?: DoorPort[]): void {
     closeStaleWebLinks();
     void cleanupDeadWebCredentials();
     if (!settings.screen?.enabled && screenViewer) {
-      sendScreenJson(screenViewer, { t: 'notice', message: '연결한 컴퓨터에서 원격 화면을 껐어.' });
+      sendScreenJson(screenViewer, { t: 'notice', message: '연결한 컴퓨터에서 원격 화면을 껐습니다.' });
       closeScreenViewer(screenViewer, SCREEN_CLOSE.ended, 'screen-off');
     }
     pushStatus();

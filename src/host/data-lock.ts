@@ -155,19 +155,19 @@ function lockError(kind: DataLockErrorKind, message: string, i18n?: WireText): n
 function assertSameOwner(mode: number, uid: number, gid: number): void {
   const expectedUid = process.getuid?.();
   // Require only the owner's UID and modes 0700/0600. Group ownership may be inherited from /tmp and grants no access with 0700.
-  if (expectedUid === undefined) lockError('permission', 'Unix 사용자 정보를 확인할 수 없어.', wire('wireDoor.lock.unixUser'));
-  if (uid !== expectedUid) lockError('permission', '데이터 폴더 소유자가 현재 사용자와 달라.', wire('wireDoor.lock.dirOwner'));
-  if ((mode & 0o777) !== 0o700) lockError('permission', '데이터 폴더 권한이 0700이 아니야. 기존 권한을 자동으로 바꾸지 않아.', wire('wireDoor.lock.dirMode'));
+  if (expectedUid === undefined) lockError('permission', 'Unix 사용자 정보를 확인할 수 없습니다.', wire('wireDoor.lock.unixUser'));
+  if (uid !== expectedUid) lockError('permission', '데이터 폴더 소유자가 현재 사용자와 다릅니다.', wire('wireDoor.lock.dirOwner'));
+  if ((mode & 0o777) !== 0o700) lockError('permission', '데이터 폴더 권한이 0700이 아닙니다. 기존 권한은 자동으로 바꾸지 않습니다.', wire('wireDoor.lock.dirMode'));
 }
 
 /** Use label in Korean messages and the literal filename in name for other languages. */
 function assertRegularFile(mode: number, uid: number, gid: number, nlink: number, expectedMode: number, label: string, name: string): void {
-  if ((mode & constants.S_IFMT) !== constants.S_IFREG) lockError('kind', `${label}이 일반 파일이 아니야.`, wire('wireDoor.lock.fileNotRegular', { name }));
-  if (nlink !== 1) lockError('kind', `${label}의 링크 수가 1이 아니야.`, wire('wireDoor.lock.fileLinks', { name }));
-  if ((mode & 0o777) !== expectedMode) lockError('permission', `${label} 권한이 ${expectedMode.toString(8)}이 아니야.`, wire('wireDoor.lock.fileMode', { name, mode: expectedMode.toString(8) }));
+  if ((mode & constants.S_IFMT) !== constants.S_IFREG) lockError('kind', `일반 파일이 아닙니다: ${label}`, wire('wireDoor.lock.fileNotRegular', { name }));
+  if (nlink !== 1) lockError('kind', `파일의 링크 수가 1이 아닙니다: ${label}`, wire('wireDoor.lock.fileLinks', { name }));
+  if ((mode & 0o777) !== expectedMode) lockError('permission', `파일 권한이 올바르지 않습니다(필요한 권한 ${expectedMode.toString(8)}): ${label}`, wire('wireDoor.lock.fileMode', { name, mode: expectedMode.toString(8) }));
   const expectedUid = process.getuid?.();
-  if (expectedUid === undefined) lockError('permission', 'Unix 사용자 정보를 확인할 수 없어.', wire('wireDoor.lock.unixUser'));
-  if (uid !== expectedUid) lockError('permission', `${label} 소유자가 현재 사용자와 달라.`, wire('wireDoor.lock.fileOwner', { name }));
+  if (expectedUid === undefined) lockError('permission', 'Unix 사용자 정보를 확인할 수 없습니다.', wire('wireDoor.lock.unixUser'));
+  if (uid !== expectedUid) lockError('permission', `파일 소유자가 현재 사용자와 다릅니다: ${label}`, wire('wireDoor.lock.fileOwner', { name }));
 }
 
 function assertLocalFilesystem(path: string): void {
@@ -176,34 +176,34 @@ function assertLocalFilesystem(path: string): void {
     const type = fs.type ?? fs.fstype;
     if (process.platform === 'linux' && type !== undefined) {
       const network = new Set([0x6969, 0xff534d42, 0x65735546, 0x6e667364]);
-      if (network.has(type)) lockError('kind', '데이터 폴더가 로컬 파일 시스템이 아니야.', wire('wireDoor.lock.notLocalFs'));
+      if (network.has(type)) lockError('kind', '데이터 폴더가 로컬 파일 시스템에 있지 않습니다.', wire('wireDoor.lock.notLocalFs'));
     }
   } catch (error) {
-    lockError('io', `데이터 폴더 파일 시스템을 확인하지 못했어: ${(error as Error).message}`, wireOf(error) ?? wire('wireDoor.lock.fsCheckFailed', { reason: (error as Error).message }));
+    lockError('io', `데이터 폴더의 파일 시스템을 확인하지 못했습니다: ${(error as Error).message}`, wireOf(error) ?? wire('wireDoor.lock.fsCheckFailed', { reason: (error as Error).message }));
   }
 }
 
 export async function resolveDataDirectory(input: string): Promise<ResolvedDataDirectory> {
-  if (!input.trim()) lockError('kind', '데이터 폴더 경로가 비어 있어.', wire('wireDoor.lock.pathEmpty'));
+  if (!input.trim()) lockError('kind', '데이터 폴더 경로가 비어 있습니다.', wire('wireDoor.lock.pathEmpty'));
   let path: string;
   try {
     path = await realpath(input);
   } catch {
-    lockError('kind', '데이터 폴더를 찾을 수 없어.', wire('wireDoor.lock.dirNotFound'));
+    lockError('kind', '데이터 폴더를 찾을 수 없습니다.', wire('wireDoor.lock.dirNotFound'));
   }
   let stat;
   try {
     stat = lstatSync(path);
   } catch (error) {
-    lockError('io', `데이터 폴더 상태를 읽지 못했어: ${(error as Error).message}`, wire('wireDoor.lock.dirStatFailed', { reason: (error as Error).message }));
+    lockError('io', `데이터 폴더 상태를 읽지 못했습니다: ${(error as Error).message}`, wire('wireDoor.lock.dirStatFailed', { reason: (error as Error).message }));
   }
-  if (!stat.isDirectory() || stat.isSymbolicLink()) lockError('kind', '데이터 폴더가 실제 디렉터리가 아니야.', wire('wireDoor.lock.dirNotDirectory'));
+  if (!stat.isDirectory() || stat.isSymbolicLink()) lockError('kind', '데이터 폴더가 실제 폴더가 아닙니다.', wire('wireDoor.lock.dirNotDirectory'));
   if (path !== input && path !== input.replace(/\/+$/, '')) {
     try {
-      if (lstatSync(input).isSymbolicLink()) lockError('kind', '데이터 폴더 경로에 심볼릭 링크가 있어.', wire('wireDoor.lock.pathSymlink'));
+      if (lstatSync(input).isSymbolicLink()) lockError('kind', '데이터 폴더 경로에 심볼릭 링크가 있습니다.', wire('wireDoor.lock.pathSymlink'));
     } catch (error) {
       if (error instanceof DataLockError) throw error;
-      lockError('io', `데이터 폴더 입력 경로를 확인하지 못했어: ${(error as Error).message}`, wire('wireDoor.lock.inputPathFailed', { reason: (error as Error).message }));
+      lockError('io', `입력한 데이터 폴더 경로를 확인하지 못했습니다: ${(error as Error).message}`, wire('wireDoor.lock.inputPathFailed', { reason: (error as Error).message }));
     }
   }
   assertSameOwner(stat.mode, stat.uid, stat.gid);
@@ -214,41 +214,41 @@ export async function resolveDataDirectory(input: string): Promise<ResolvedDataD
 function readMetadata(path: string): LockMetadata | null {
   try {
     const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) lockError('kind', '잠금 메타데이터 경로에 심볼릭 링크가 있어.', wire('wireDoor.lock.metaSymlink'));
-    assertRegularFile(stat.mode, stat.uid, stat.gid, stat.nlink, 0o600, '잠금 메타데이터', LOCK_META);
+    if (stat.isSymbolicLink()) lockError('kind', '잠금 정보 파일 경로에 심볼릭 링크가 있습니다.', wire('wireDoor.lock.metaSymlink'));
+    assertRegularFile(stat.mode, stat.uid, stat.gid, stat.nlink, 0o600, '잠금 정보 파일', LOCK_META);
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<LockMetadata>;
     if (parsed.version !== 1 || typeof parsed.pid !== 'number' || typeof parsed.startId !== 'string'
       || typeof parsed.nonce !== 'string' || typeof parsed.acquiredAt !== 'string'
       || !HOST_ID.test(parsed.nonce)) {
-      lockError('corruption', '잠금 메타데이터 형식이 올바르지 않아.', wire('wireDoor.lock.metaFormat'));
+      lockError('corruption', '잠금 정보 파일 형식이 올바르지 않습니다.', wire('wireDoor.lock.metaFormat'));
     }
-    if (parsed.releasedAt !== undefined && typeof parsed.releasedAt !== 'string') lockError('corruption', '잠금 메타데이터의 해제 시각이 올바르지 않아.', wire('wireDoor.lock.metaReleasedAt'));
+    if (parsed.releasedAt !== undefined && typeof parsed.releasedAt !== 'string') lockError('corruption', '잠금 정보의 해제 시각이 올바르지 않습니다.', wire('wireDoor.lock.metaReleasedAt'));
     if (parsed.terminalHelper !== undefined) {
       const helper = parsed.terminalHelper as Partial<TerminalHelperEntry> | null;
       if (!helper || typeof helper.id !== 'string' || typeof helper.recordedAt !== 'string' || typeof helper.pid !== 'number'
         || typeof helper.startId !== 'string' || typeof helper.bootId !== 'string'
         || !['starting', 'running', 'stopping', 'unconfirmed'].includes(String(helper.status))) {
-        lockError('corruption', '잠금 메타데이터의 터미널 보조 프로세스 항목이 올바르지 않아.', wire('wireDoor.lock.metaHelper'));
+        lockError('corruption', '잠금 정보의 터미널 보조 프로세스 항목이 올바르지 않습니다.', wire('wireDoor.lock.metaHelper'));
       }
     }
     if (parsed.backendProcess !== undefined) {
       const backend = parsed.backendProcess as Partial<BackendProcessEntry> | null;
       if (!backend || typeof backend.id !== 'string' || typeof backend.recordedAt !== 'string' || typeof backend.pid !== 'number'
         || typeof backend.startId !== 'string' || typeof backend.bootId !== 'string') {
-        lockError('corruption', '잠금 메타데이터의 실행부 항목이 올바르지 않아.', wire('wireDoor.lock.metaBackend'));
+        lockError('corruption', '잠금 정보의 백그라운드 프로세스 항목이 올바르지 않습니다.', wire('wireDoor.lock.metaBackend'));
       }
     }
     if (parsed.lastCleanup !== undefined) {
       const last = parsed.lastCleanup as Partial<LastCleanupRecord> | null;
       if (!last || typeof last.at !== 'string' || typeof last.confirmed !== 'boolean' || !Array.isArray(last.remaining) || !Array.isArray(last.reasons)) {
-        lockError('corruption', '잠금 메타데이터의 마지막 정리 결과가 올바르지 않아.', wire('wireDoor.lock.metaCleanup'));
+        lockError('corruption', '잠금 정보의 마지막 정리 결과가 올바르지 않습니다.', wire('wireDoor.lock.metaCleanup'));
       }
     }
     if (parsed.children !== undefined) {
-      if (!Array.isArray(parsed.children)) lockError('corruption', '잠금 메타데이터의 자식 목록이 올바르지 않아.', wire('wireDoor.lock.metaChildren'));
+      if (!Array.isArray(parsed.children)) lockError('corruption', '잠금 정보의 하위 프로세스 목록이 올바르지 않습니다.', wire('wireDoor.lock.metaChildren'));
       for (const child of parsed.children) {
         if (!child || typeof child.pid !== 'number' || typeof child.startId !== 'string') {
-          lockError('corruption', '잠금 메타데이터의 자식 기록이 올바르지 않아.', wire('wireDoor.lock.metaChild'));
+          lockError('corruption', '잠금 정보의 하위 프로세스 기록이 올바르지 않습니다.', wire('wireDoor.lock.metaChild'));
         }
       }
     }
@@ -256,7 +256,7 @@ function readMetadata(path: string): LockMetadata | null {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     if (error instanceof DataLockError) throw error;
-    lockError('io', `잠금 메타데이터를 읽지 못했어: ${(error as Error).message}`, wire('wireDoor.lock.metaReadFailed', { reason: (error as Error).message }));
+    lockError('io', `잠금 정보 파일을 읽지 못했습니다: ${(error as Error).message}`, wire('wireDoor.lock.metaReadFailed', { reason: (error as Error).message }));
   }
 }
 
@@ -264,7 +264,7 @@ function writeMetadata(path: string, metadata: LockMetadata): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(metadata)}\n`, { mode: 0o600, flag: 'wx' });
   const stat = lstatSync(temporary);
-  assertRegularFile(stat.mode, stat.uid, stat.gid, stat.nlink, 0o600, '잠금 메타데이터 임시 파일', `${LOCK_META}.tmp`);
+  assertRegularFile(stat.mode, stat.uid, stat.gid, stat.nlink, 0o600, '잠금 정보 임시 파일', `${LOCK_META}.tmp`);
   renameSync(temporary, path);
 }
 
@@ -322,30 +322,30 @@ export function probeTerminalHelper(entry: Pick<TerminalHelperEntry, 'pid' | 'st
 /** Give separate guidance for alive and unknown. Restarting the host may leave either condition unresolved. */
 export function helperBlockMessage(entry: TerminalHelperEntry, presence: 'alive' | 'unknown'): string {
   return presence === 'alive'
-    ? `이전 터미널 보조 프로세스(${entry.pid})가 아직 실행 중이야. 그 프로세스가 끝나면 다시 쓸 수 있어.`
-    : `이전 터미널 보조 프로세스(${entry.pid})의 종료 여부를 확인하지 못했어.`;
+    ? `이전 터미널 보조 프로세스(${entry.pid})가 아직 실행 중입니다. 그 프로세스가 종료되면 다시 사용할 수 있습니다.`
+    : `이전 터미널 보조 프로세스(${entry.pid})의 종료 여부를 확인하지 못했습니다.`;
 }
 
 function verifyPreviousOwner(metadata: LockMetadata | null): void {
   if (!metadata) return;
   const selfStartId = readProcessStartId(process.pid);
-  if (!selfStartId) lockError('io', '현재 프로세스 시작 시각을 확인하지 못했어.', wire('wireDoor.lock.startTimeUnknown'));
+  if (!selfStartId) lockError('io', '현재 프로세스 시작 시각을 확인하지 못했습니다.', wire('wireDoor.lock.startTimeUnknown'));
   if (metadata.pid === process.pid && metadata.startId === selfStartId) return;
   // A clean release lets a live owner relinquish the lock. Still check registered children below.
   const ownerPresence = metadata.releasedAt ? 'absent' : probeProcess(metadata.pid, metadata.startId);
   if (ownerPresence === 'alive') {
-    lockError('contention', '같은 데이터 폴더를 다른 Lair가 사용 중이야.', wire('wireDoor.lock.inUse'));
+    lockError('contention', '같은 데이터 폴더를 다른 Lair가 사용 중입니다.', wire('wireDoor.lock.inUse'));
   }
   if (ownerPresence === 'unknown') {
-    lockError('stale-owner', '이전 Lair 프로세스 상태를 확인하지 못했어. 스토어를 기동하지 않아.', wire('wireDoor.lock.ownerUnknown'));
+    lockError('stale-owner', '이전 Lair 프로세스 상태를 확인하지 못했습니다. 저장소를 열지 않습니다.', wire('wireDoor.lock.ownerUnknown'));
   }
   for (const child of metadata.children ?? []) {
     const childPresence = probeProcess(child.pid, child.startId);
     if (childPresence === 'alive') {
-      lockError('stale-owner', '이전 Lair의 등록된 자식이 아직 살아 있어. 스토어를 기동하지 않아.', wire('wireDoor.lock.childAlive'));
+      lockError('stale-owner', '이전 Lair가 실행한 하위 프로세스가 아직 실행 중입니다. 저장소를 열지 않습니다.', wire('wireDoor.lock.childAlive'));
     }
     if (childPresence === 'unknown') {
-      lockError('stale-owner', '이전 Lair의 등록된 자식 상태를 확인하지 못했어. 스토어를 기동하지 않아.', wire('wireDoor.lock.childUnknown'));
+      lockError('stale-owner', '이전 Lair가 실행한 하위 프로세스의 상태를 확인하지 못했습니다. 저장소를 열지 않습니다.', wire('wireDoor.lock.childUnknown'));
     }
   }
 }
@@ -363,16 +363,16 @@ function prepareLockSqlite(path: string): void {
       fd = undefined;
     }
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      lockError('io', `lock.sqlite를 준비하지 못했어: ${(error as Error).message}`, wire('wireDoor.lock.sqlitePrepareFailed', { reason: (error as Error).message }));
+      lockError('io', `lock.sqlite 파일을 준비하지 못했습니다: ${(error as Error).message}`, wire('wireDoor.lock.sqlitePrepareFailed', { reason: (error as Error).message }));
     }
   }
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) lockError('kind', 'lock.sqlite 경로에 심볼릭 링크가 있어.', wire('wireDoor.lock.sqliteSymlink'));
+  if (stat.isSymbolicLink()) lockError('kind', 'lock.sqlite 경로에 심볼릭 링크가 있습니다.', wire('wireDoor.lock.sqliteSymlink'));
   assertRegularFile(stat.mode, stat.uid, stat.gid, stat.nlink, 0o600, 'lock.sqlite', LOCK_SQLITE);
 }
 
 function openExclusiveLockSqlite(path: string): SessionDb {
-  if (heldLockDb) lockError('contention', '이 프로세스가 이미 lock.sqlite 연결을 유지하고 있어.', wire('wireDoor.lock.sqliteHeld'));
+  if (heldLockDb) lockError('contention', '이 프로세스가 이미 lock.sqlite 연결을 사용 중입니다.', wire('wireDoor.lock.sqliteHeld'));
   let db: SessionDb | undefined;
   let opened = { code: 3, message: '' };
   try {
@@ -385,10 +385,10 @@ function openExclusiveLockSqlite(path: string): SessionDb {
   if (opened.code === 0 && db) { heldLockDb = db; return db; }
   const reason = opened.message;
   switch (opened.code) {
-    case 3: lockError('io', `lock.sqlite를 열지 못했어: ${reason}`, wire('wireDoor.lock.sqliteOpenFailed', { reason }));
-    case 4: lockError('corruption', `lock.sqlite journal_mode가 DELETE가 아니야(${reason || '없음'}).`, wire('wireDoor.lock.journalMode', { mode: reason || '-' }));
-    case 5: lockError('contention', '같은 데이터 폴더 잠금을 다른 실행이 잡고 있어.', wire('wireDoor.lock.sqliteBusy'));
-    default: lockError('io', `lock.sqlite 잠금을 잡지 못했어: ${reason}`, wire('wireDoor.lock.sqliteLockFailed', { reason }));
+    case 3: lockError('io', `lock.sqlite 파일을 열지 못했습니다: ${reason}`, wire('wireDoor.lock.sqliteOpenFailed', { reason }));
+    case 4: lockError('corruption', `lock.sqlite journal_mode 값이 DELETE가 아닙니다(현재 값: ${reason || '없음'}).`, wire('wireDoor.lock.journalMode', { mode: reason || '-' }));
+    case 5: lockError('contention', '다른 프로세스가 같은 데이터 폴더를 잠그고 있습니다.', wire('wireDoor.lock.sqliteBusy'));
+    default: lockError('io', `lock.sqlite 파일을 잠그지 못했습니다: ${reason}`, wire('wireDoor.lock.sqliteLockFailed', { reason }));
   }
 }
 
@@ -401,7 +401,7 @@ function rollbackHeldLock(db: SessionDb): void {
 
 function buildMetadata(previous: LockMetadata | null): LockMetadata {
   const startId = readProcessStartId(process.pid);
-  if (!startId) lockError('io', '현재 프로세스 시작 시각을 확인하지 못했어.', wire('wireDoor.lock.startTimeUnknown'));
+  if (!startId) lockError('io', '현재 프로세스 시작 시각을 확인하지 못했습니다.', wire('wireDoor.lock.startTimeUnknown'));
   const sameProcess = previous?.pid === process.pid && previous.startId === startId;
   return {
     version: 1,
@@ -419,7 +419,7 @@ function buildMetadata(previous: LockMetadata | null): LockMetadata {
 }
 
 export async function acquireDataLock(directory: string): Promise<DataLock> {
-  if (heldLockDb) lockError('contention', '이 프로세스가 이미 데이터 잠금을 유지하고 있어.', wire('wireDoor.lock.processHeld'));
+  if (heldLockDb) lockError('contention', '이 프로세스가 이미 데이터 폴더를 잠그고 있습니다.', wire('wireDoor.lock.processHeld'));
   const resolved = await resolveDataDirectory(directory);
   const metaPath = join(resolved.path, LOCK_META);
   const sqlitePath = join(resolved.path, LOCK_SQLITE);
@@ -482,15 +482,15 @@ export async function acquireDataLock(directory: string): Promise<DataLock> {
         return true;
       },
       release() {
-        if (heldLockDb !== db) lockError('io', 'lock.sqlite 연결 상태가 맞지 않아.', wire('wireDoor.lock.releaseState'));
+        if (heldLockDb !== db) lockError('io', 'lock.sqlite 연결 상태가 맞지 않습니다.', wire('wireDoor.lock.releaseState'));
         // Release the lock connection even with a helper outstanding. The next host rechecks its persisted entry.
         for (const child of metadata.children ?? []) {
           const presence = probeProcess(child.pid, child.startId);
           if (presence === 'alive') {
-            lockError('stale-owner', '등록된 자식이 아직 살아 있어 잠금을 해제하지 않아.', wire('wireDoor.lock.releaseChildAlive'));
+            lockError('stale-owner', '실행한 하위 프로세스가 아직 실행 중이어서 잠금을 해제하지 않습니다.', wire('wireDoor.lock.releaseChildAlive'));
           }
           if (presence === 'unknown') {
-            lockError('stale-owner', '등록된 자식 상태를 확인하지 못해 잠금을 해제하지 않아.', wire('wireDoor.lock.releaseChildUnknown'));
+            lockError('stale-owner', '실행한 하위 프로세스의 상태를 확인하지 못해 잠금을 해제하지 않습니다.', wire('wireDoor.lock.releaseChildUnknown'));
           }
         }
         // Mark a clean release so the next owner knows this process no longer owns the lock even while still alive.
@@ -539,10 +539,10 @@ export function assertNoRegisteredChildrenSurvive(metadata: LockMetadata | null)
   for (const child of metadata.children) {
     const presence = probeProcess(child.pid, child.startId);
     if (presence === 'alive') {
-      lockError('stale-owner', '이전 Lair의 등록된 자식이 아직 살아 있어. 스토어를 기동하지 않아.', wire('wireDoor.lock.childAlive'));
+      lockError('stale-owner', '이전 Lair가 실행한 하위 프로세스가 아직 실행 중입니다. 저장소를 열지 않습니다.', wire('wireDoor.lock.childAlive'));
     }
     if (presence === 'unknown') {
-      lockError('stale-owner', '이전 Lair의 등록된 자식 상태를 확인하지 못했어. 스토어를 기동하지 않아.', wire('wireDoor.lock.childUnknown'));
+      lockError('stale-owner', '이전 Lair가 실행한 하위 프로세스의 상태를 확인하지 못했습니다. 저장소를 열지 않습니다.', wire('wireDoor.lock.childUnknown'));
     }
   }
 }

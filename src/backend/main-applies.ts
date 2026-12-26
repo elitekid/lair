@@ -176,7 +176,7 @@ export function createMainApplies(deps: MainAppliesDeps) {
         item.mainApply = { attempt: plan.attempt, at: new Date().toISOString(), state, ...(conflicts ? { conflicts } : {}), detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(plan.by ? { by: plan.by } : {}) };
         delete item.deliveredTurnId;
       });
-    } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했어. ${message(error)}`); return; }
+    } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했습니다. ${message(error)}`); return; }
     const session = deps.session(sessionId);
     if (!session) return;
     if (wasDelivered) deps.applyOnlyDelivery.add(id); else deps.applyOnlyDelivery.delete(id);

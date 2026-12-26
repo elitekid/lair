@@ -8,7 +8,7 @@ export const ko = defineKo({
   'wireSetup.locate.line.missing': '{path} — 없음',
   'wireSetup.locate.line.notExe': '{path} — .exe 파일 아님',
   'wireSetup.locate.line.brokenLink': '{path} — 링크 끊김',
-  'wireSetup.locate.line.shim': '{path} — 명령 래퍼만 있음',
+  'wireSetup.locate.line.shim': '{path} — 실행 스크립트만 있음',
   'wireSetup.locate.line.noExec': '{path} — 실행 권한 없음',
   'wireSetup.locate.line.found': '{path} — 찾음',
   'wireSetup.locate.line.packageMissing': '공식 설치본 패키지 — 없음',
@@ -25,27 +25,27 @@ export const ko = defineKo({
   // Join searched location fragments with ', '. The first includes the introduction.
   'wireSetup.locate.searched.head': '찾아본 곳: 공식 설치 위치 {official}곳',
   'wireSetup.locate.searched.path': 'PATH {count}곳',
-  'wireSetup.locate.searched.extra': '보충 {count}곳',
+  'wireSetup.locate.searched.extra': '추가 위치 {count}곳',
   'wireSetup.locate.searched.shellPath': '로그인 셸 PATH {count}곳',
   'wireSetup.locate.searched.env': '찾아본 곳: 지정한 경로',
   'wireSetup.locate.searched.setting': '찾아본 곳: 저장한 경로',
   'wireSetup.locate.searched.official': '찾아본 곳: 공식 설치 위치',
   // Engine missing guidance (detail). Render searched locations separately.
   'wireSetup.locate.miss': '실행 가능한 {label} 파일을 찾지 못했습니다.',
-  'wireSetup.locate.grokUnresolved': 'npm으로 설치한 grok이 아직 실행 파일을 풀지 않았습니다.',
-  'wireSetup.locate.grokShimOnly': 'grok 명령 래퍼만 찾았고 설치 상태는 확인하지 못했습니다.',
-  'wireSetup.codex.linkBroken': 'Codex 공식 설치본의 폴더 연결이 실행 파일을 가리키지 않습니다({path}). 끊겼거나 업데이트 중일 수 있습니다. 시작 안내의 공식 설치 명령을 다시 실행해 주세요.',
+  'wireSetup.locate.grokUnresolved': 'npm으로 설치한 grok의 실행 파일 압축이 아직 풀리지 않았습니다.',
+  'wireSetup.locate.grokShimOnly': 'grok 실행 스크립트만 찾았고 설치 상태는 확인하지 못했습니다.',
+  'wireSetup.codex.linkBroken': 'Codex 공식 설치본의 폴더 링크가 실행 파일을 가리키지 않습니다({path}). 끊겼거나 업데이트 중일 수 있습니다. 시작 안내의 공식 설치 명령을 다시 실행해 주세요.',
   'wireSetup.codex.appOnly': 'Codex 앱만 설치되어 있습니다. Lair는 Codex 명령줄 도구(CLI)를 쓰므로 시작 안내의 공식 설치 명령으로 따로 설치해 주세요.',
-  'wireSetup.codex.wrapperOnly': 'codex 명령 래퍼(.cmd)만 찾았습니다. npm 설치본이 아니면 실행 파일 위치를 알 수 없습니다. LAIR_NEXT_CODEX_BIN에 실제 codex.exe 경로를 지정해 주세요.',
+  'wireSetup.codex.wrapperOnly': 'codex 실행 스크립트(.cmd)만 찾았습니다. npm 설치본이 아니면 실행 파일 위치를 알 수 없습니다. LAIR_NEXT_CODEX_BIN에 실제 codex.exe 경로를 지정해 주세요.',
   'wireSetup.codex.notFound': '실행 가능한 codex.exe를 찾지 못했습니다. 시작 안내의 공식 설치 명령으로 Codex를 설치해 주세요.',
   // Installation and update progress
-  'wireSetup.install.jobFallback': '작업 개체를 만들지 못해 taskkill /T /F 명령으로 프로세스 트리를 종료합니다. 부모 프로세스가 먼저 종료되면 남은 자식 프로세스를 추적할 수 없습니다.',
+  'wireSetup.install.jobFallback': '프로세스를 묶어 관리하지 못해 taskkill /T /F 명령으로 관련 프로세스를 모두 종료합니다. 상위 프로세스가 먼저 종료되면 남은 하위 프로세스를 추적할 수 없습니다.',
   'wireSetup.install.outputOmitted': '…(일부 출력 생략)',
   'wireSetup.install.leftover': '정리하지 못한 프로세스가 남아 있습니다.',
-  'wireSetup.update.changedBeforeRaise': '업데이트 직전에 설치본이 달라져 여기서 올리지 않았습니다. {text}',
-  'wireSetup.update.unverifiedBeforeRaise': '업데이트 직전에 설치본을 확인하지 못해 올리지 않았습니다.',
+  'wireSetup.update.changedBeforeRaise': '업데이트 직전에 설치본이 달라져 여기서 업데이트하지 않았습니다. {text}',
+  'wireSetup.update.unverifiedBeforeRaise': '업데이트 직전에 설치본을 확인하지 못해 업데이트하지 않았습니다.',
   'wireSetup.update.cancelMutating': '파일을 바꾸는 중이므로 끝날 때까지 기다려 주세요.',
-  'wireSetup.update.otherInstallSearched': '업데이트한 뒤 다른 설치본이 잡혔습니다({path}). 찾아본 곳: {searched}',
+  'wireSetup.update.otherInstallSearched': '업데이트한 뒤 다른 설치본이 발견됐습니다({path}). 찾아본 곳: {searched}',
   'wireSetup.source.agyGuide': '기본 위치 밖에 설치돼 있어 앱이 업데이트하지 않습니다. 터미널에서 아래 명령으로 업데이트하세요.',
 });
 
@@ -84,11 +84,11 @@ export const en = defineEn(ko, {
   'wireSetup.install.outputOmitted': '…(some output omitted)',
   'wireSetup.install.leftover': 'Some processes couldn\'t be cleaned up and are still running.',
   // Send both messages, {text} for ko and {textEn} for en. Match the ko type because the placeholder check recognizes only one name.
-  'wireSetup.update.changedBeforeRaise': 'The install changed just before updating, so no update was run here. {textEn}' as unknown as '업데이트 직전에 설치본이 달라져 여기서 올리지 않았습니다. {text}',
+  'wireSetup.update.changedBeforeRaise': 'The install changed just before updating, so no update was run here. {textEn}' as unknown as '업데이트 직전에 설치본이 달라져 여기서 업데이트하지 않았습니다. {text}',
   'wireSetup.update.unverifiedBeforeRaise': 'Couldn\'t verify the install just before updating, so no update was run.',
   'wireSetup.update.cancelMutating': 'Files are being changed. Please wait until it finishes.',
   // Send searched locations as {searched} for ko and {searchedEn} for en. Match the ko type.
-  'wireSetup.update.otherInstallSearched': 'A different install was found after updating ({path}). Places checked: {searchedEn}' as unknown as '업데이트한 뒤 다른 설치본이 잡혔습니다({path}). 찾아본 곳: {searched}',
+  'wireSetup.update.otherInstallSearched': 'A different install was found after updating ({path}). Places checked: {searchedEn}' as unknown as '업데이트한 뒤 다른 설치본이 발견됐습니다({path}). 찾아본 곳: {searched}',
   'wireSetup.source.agyGuide': 'This copy is outside the default location, so Lair does not update it. Run the command below in a terminal to update it.',
 });
 

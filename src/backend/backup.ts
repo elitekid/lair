@@ -204,7 +204,7 @@ export class BackupJob {
     if (this.retiredFlag) return;
     this.state = this.published ? 'unknown' : 'failed';
     this.detail = this.published
-      ? `백업 확인표는 게시됐지만 그 뒤 동기화 등에서 오류가 나 완료를 확인하지 못했습니다: ${reason}`
+      ? `백업 파일 목록은 저장됐지만 그 뒤 동기화 등에서 오류가 나 완료를 확인하지 못했습니다: ${reason}`
       : `백업이 실패했습니다: ${reason}`;
   }
 }

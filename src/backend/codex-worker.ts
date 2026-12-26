@@ -54,7 +54,7 @@ export function abortError(): Error {
 /** Temporary sessions use read-only access for research and generation, copy-only writes for write, and session approvals in the original folder for checks. args and apiKey come from the selected account or the default account. Both external stops and overall deadlines use the shared runner's interrupt and exit wait. */
 export async function runCodexWorker(input: WorkerInput, binary: string, env: NodeJS.ProcessEnv, args: string[] = [], apiKey?: string): Promise<WorkerResult> {
   const { mode } = input;
-  if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없어.');
+  if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없습니다.');
   if (input.signal.aborted) throw Object.assign(abortError(), { partial: { usage: null } });
   const controller = new AbortController();
   const announced = new Set<string>();

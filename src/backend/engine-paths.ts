@@ -72,7 +72,7 @@ async function persist(): Promise<void> {
  * Call inside withEnginePathLock to keep validation and saving atomic.
  */
 export async function setEnginePath(engine: EngineId, path: string | null): Promise<void> {
-  if (path !== null && !usableEnginePath(path)) throw new Error('엔진 실행 파일 경로 모양이 올바르지 않아.');
+  if (path !== null && !usableEnginePath(path)) throw new Error('엔진 실행 파일 경로 형식이 올바르지 않습니다.');
   const before = paths[engine];
   if (path === null) delete paths[engine]; else paths[engine] = path;
   const turn = writeTail.then(persist);

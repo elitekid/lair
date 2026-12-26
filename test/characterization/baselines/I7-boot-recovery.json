@@ -110,7 +110,7 @@
             "mode": "command",
             "status": "unknown",
             "interruption": null,
-            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 종료 증거가 없습니다.",
+            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 작업이 끝났는지는 알 수 없습니다.",
             "unknownReasonI18n": {
               "key": "wireWork.unknown.fileMissingGone",
               "args": null
@@ -424,7 +424,7 @@
             "mode": "command",
             "status": "unknown",
             "interruption": null,
-            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 종료 증거가 없습니다.",
+            "unknownReason": "앱이 꺼진 뒤 종료 기록을 찾지 못했습니다. 프로세스는 없지만 작업이 끝났는지는 알 수 없습니다.",
             "unknownReasonI18n": {
               "key": "wireWork.unknown.fileMissingGone",
               "args": null

@@ -20,7 +20,7 @@ export async function connectTerminalSocketPort(options: {
 }): Promise<{ port: DoorPort; close(): Promise<void> }> {
   const client = createConnection({ path: options.socketPath });
   // Release the socket on failure or cancellation during connection or handshake.
-  const onAbort = () => { client.destroy(new Error('연결 시도가 취소됐어.')); };
+  const onAbort = () => { client.destroy(new Error('연결 시도가 취소되었습니다.')); };
   if (options.signal?.aborted) onAbort();
   else options.signal?.addEventListener('abort', onAbort, { once: true });
   try {
@@ -35,19 +35,19 @@ export async function connectTerminalSocketPort(options: {
 
 async function establish(client: Socket, options: { bootSecret: string; bootEpoch: number; signal?: AbortSignal }): Promise<{ port: DoorPort; close(): Promise<void> }> {
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('터미널 출력 소켓 연결 시간 제한을 넘었어.')), 10_000);
+    const timer = setTimeout(() => reject(new Error('터미널 출력 소켓 연결 시간이 초과되었습니다.')), 10_000);
     client.once('error', error => { clearTimeout(timer); reject(error); });
-    client.once('close', () => { clearTimeout(timer); reject(new Error('터미널 출력 소켓이 연결 전에 닫혔어.')); });
+    client.once('close', () => { clearTimeout(timer); reject(new Error('터미널 출력 소켓이 연결 전에 닫혔습니다.')); });
     client.once('connect', () => { clearTimeout(timer); resolve(); });
   });
 
   const hello = `${JSON.stringify({ t: 'hello', secret: options.bootSecret, epoch: options.bootEpoch })}\n`;
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('터미널 출력 소켓 handshake 시간 제한을 넘었어.')), 5_000);
+    const timer = setTimeout(() => reject(new Error('터미널 출력 소켓의 연결 확인 시간이 초과되었습니다.')), 5_000);
     let buffer = '';
     client.setEncoding('utf8');
     client.once('error', error => { clearTimeout(timer); reject(error); });
-    client.once('close', () => { clearTimeout(timer); reject(new Error('터미널 출력 소켓이 handshake 전에 닫혔어.')); });
+    client.once('close', () => { clearTimeout(timer); reject(new Error('터미널 출력 소켓이 연결 확인 전에 닫혔습니다.')); });
     client.on('data', chunk => {
       buffer += chunk;
       if (!buffer.includes('\n')) return;
@@ -56,9 +56,9 @@ async function establish(client: Socket, options: { bootSecret: string; bootEpoc
       client.removeAllListeners('data');
       try {
         const payload = JSON.parse(line) as { t?: string };
-        if (payload.t !== 'ok') { reject(new Error('터미널 출력 소켓 handshake가 거절됐어.')); return; }
+        if (payload.t !== 'ok') { reject(new Error('터미널 출력 소켓의 연결 확인이 거부되었습니다.')); return; }
         resolve();
-      } catch { reject(new Error('터미널 출력 소켓 handshake 응답 형식이 올바르지 않아.')); }
+      } catch { reject(new Error('터미널 출력 소켓의 연결 확인 응답 형식이 올바르지 않습니다.')); }
     });
     client.write(hello);
   });

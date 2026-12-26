@@ -2,14 +2,14 @@ import { defineKo, defineEn, makeText } from './core';
 
 const ko = defineKo({
   'quickSetup.title': 'AI와 설정하기',
-  'quickSetup.desc': '대화로 설정을 묻고, AI가 낸 제안을 카드에서 골라 적용합니다. 비밀값은 다루지 않습니다.',
+  'quickSetup.desc': '대화로 설정을 묻고, AI의 제안을 카드에서 골라 적용합니다. 비밀값은 다루지 않습니다.',
   'quickSetup.open': '열기',
   'quickSetup.summary': '작업 방식과 언어 정하기(건너뛰어도 됩니다)',
   'quickSetup.workStyle': '작업 방식',
   'quickSetup.review': '확인 우선',
   'quickSetup.reviewDesc': '명령·파일마다 묻습니다.',
   'quickSetup.autonomous': '자율',
-  'quickSetup.autonomousDesc': '묻지 않고 실행하며 Codex 격리도 풀립니다.',
+  'quickSetup.autonomousDesc': '묻지 않고 실행하며 Codex 격리도 해제됩니다.',
   'quickSetup.engine': '주로 사용할 AI',
   'quickSetup.noEngine': '지금 쓸 수 있는 엔진이 없습니다. 설정의 \'엔진과 계정\'에서 연결하세요.',
   'quickSetup.delegation': '위임 방식',

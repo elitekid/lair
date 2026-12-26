@@ -63,7 +63,7 @@ export function putI18nList(target: Json, outKey: string, source: unknown, field
 
 const ROW_STATUS: Record<string, string> = {
   idle: '쉬는 중', running: '답하는 중', 'waiting-approval': '승인 기다리는 중', stopping: '멈추는 중', completed: '끝남', failed: '실패',
-  interrupted: '중단됨', unknown: '결과 불명',
+  interrupted: '중단됨', unknown: '결과 확인 안 됨',
 };
 const APPROVAL_STATUS: Record<string, string> = { pending: '기다리는 중', accepted: '허용함', declined: '거절함', expired: '만료됨' };
 /** Match app approval wording to the session instruction language. The backend already localizes titles, step names and targets. */
@@ -158,14 +158,14 @@ function planPreviewLines(step: PlanCardStep, budget: number, language: PhoneLan
 }
 
 const RUN_STATUS: Record<string, string> = {
-  running: '도는 중', completed: '끝남', failed: '실패', interrupted: '중단됨', unknown: '결과 불명', timeout: '시간 초과', stopped: '멈춤',
+  running: '실행 중', completed: '끝남', failed: '실패', interrupted: '중단됨', unknown: '결과 확인 안 됨', timeout: '시간 초과', stopped: '멈춤',
 };
 const ACTIVITY_KIND: Record<string, string> = {
   note: '설명', reasoning: '추론', plan: '계획', command: '명령', 'file-change': '파일 변경', tool: '도구', 'web-search': '웹 검색', image: '이미지',
   agent: '보조 에이전트', notice: '알림',
 };
 const ATTENTION_KIND: Record<string, string> = {
-  approval: '승인', question: '질문', failed: '실패', unknown: '결과 불명', held: '멈춘 대기', result: '새 결과', delegation: '위임 승인',
+  approval: '승인', question: '질문', failed: '실패', unknown: '결과 확인 안 됨', held: '멈춘 대기열', result: '새 결과', delegation: '위임 승인',
   checks: '검사 결과',
   budget: /* i18n-keep: Fixed legacy phone summary label like adjacent entries. */ '예산 한도',
 };
@@ -885,7 +885,7 @@ function approvalBaseOf(item: Approval, language: PhoneLanguage, structured: boo
         plan.summary ? firstLine(plan.summary, 300) : '',
         info?.irreversible || plan.steps.some(step => step.irreversible) ? t('되돌리기: 되돌릴 수 없는 단계가 있습니다', 'Undo: some steps cannot be undone') : '',
         plan.steps.some(step => step.problem) ? t('문제가 있는 단계가 있어 허용해도 실행되지 않습니다', 'Some steps have problems, so allowing will not run them') : '',
-        info?.external ? t('이 요청에서 AI 가 바깥 웹 자료를 읽었습니다', 'The AI read outside web material in this request') : '',
+        info?.external ? t('이 요청에서 AI가 외부 웹 자료를 읽었습니다', 'The AI read outside web material in this request') : '',
       ].filter(Boolean);
       details = lines.join('\n');
       if (info?.details) details += `\n${firstLine(info.details, 300)}`;
@@ -917,7 +917,7 @@ function approvalBaseOf(item: Approval, language: PhoneLanguage, structured: boo
         info?.targets?.length ? `${t('대상', 'Target')}: ${info.targets.join(', ')}` : '',
         info?.change ? `${t('바뀌는 값', 'Change')}: ${info.change.from} → ${info.change.to}` : '',
         info?.irreversible || !info?.undo ? t('되돌리기: 되돌릴 수 없습니다', 'Undo: cannot be undone') : `${t('되돌리기', 'Undo')}: ${info.undo}`,
-        info?.external ? t('이 요청에서 AI 가 바깥 웹 자료를 읽었습니다', 'The AI read outside web material in this request') : '',
+        info?.external ? t('이 요청에서 AI가 외부 웹 자료를 읽었습니다', 'The AI read outside web material in this request') : '',
       ].filter(Boolean);
       if (info?.details) details = info.details.length > 2000 ? `${info.details.slice(0, 1999).replace(/[\uD800-\uDBFF]$/, '')}…` : info.details;
       // Include the first six key-value lines because the target session may appear on the second line.
@@ -932,8 +932,8 @@ function approvalBaseOf(item: Approval, language: PhoneLanguage, structured: boo
     return out;
   }
   const what = item.kind === 'elicitation' ? `도구 요청 ${status}: ${firstLine(item.elicitation?.message, 150)}`
-    : item.kind === 'browser-origin' ? `브라우저 바깥 주소 승인 ${status}: ${firstLine(item.origin, 150)} · 앱에서 답해 줘`
-    : item.kind === 'browser-handoff' ? `브라우저 넘겨받기 ${status}: ${firstLine(scrub(item.reason ?? ''), 150)} · 이 컴퓨터의 Lair 앱에서 해 줘`
+    : item.kind === 'browser-origin' ? `브라우저 바깥 주소 승인 ${status}: ${firstLine(item.origin, 150)} · 앱에서 답해 주세요`
+    : item.kind === 'browser-handoff' ? `브라우저 넘겨받기 ${status}: ${firstLine(scrub(item.reason ?? ''), 150)} · 이 컴퓨터의 Lair 앱에서 진행해 주세요`
     : item.kind === 'question' ? `질문 ${status}: ${firstLine(item.questions?.[0]?.question, 150)}`
     : item.kind === 'file-change' ? `파일 변경 승인 ${status}` : `명령 승인 ${status}: ${firstLine(item.command, 150)}`;
   const out: Json = { id: item.id, attemptId: item.attemptId, kind: item.kind, cwd: item.cwd, status: item.status, createdAt: item.createdAt, summary: cut(what) };
@@ -969,8 +969,8 @@ function rewindOf(turn: Turn, context: TurnContext | undefined): Json | undefine
   if (turn.copiedFrom || turn.imported || !context) return undefined;
   if (!turn.execution || !turn.checkpoint) return { available: false };
   const slot = turn.checkpoint;
-  if (!slot.before && !(Array.isArray(slot.kept?.entries) && slot.kept.entries.length)) return { available: false, ...(slot.beforeMissing ? { reason: `이 요청 앞의 파일 상태를 남기지 못해 되돌릴 수 없어. ${slot.beforeMissing}` } : {}) };
-  if (slot.dir !== context.projectPath || (slot.worktreeId ?? '') !== (context.worktreeId ?? '')) return { available: false, reason: '대화가 다른 폴더로 옮겨져 이 요청 앞으로는 되돌릴 수 없어.' };
+  if (!slot.before && !(Array.isArray(slot.kept?.entries) && slot.kept.entries.length)) return { available: false, ...(slot.beforeMissing ? { reason: `이 요청 이전의 파일 상태를 남기지 못해 되돌릴 수 없습니다. ${slot.beforeMissing}` } : {}) };
+  if (slot.dir !== context.projectPath || (slot.worktreeId ?? '') !== (context.worktreeId ?? '')) return { available: false, reason: '대화가 다른 폴더로 옮겨져 이 요청 이전으로는 되돌릴 수 없습니다.' };
   return { available: true };
 }
 
@@ -1194,7 +1194,7 @@ export function scrub(text: string): string {
     } else if (close) end = out.indexOf(close, found.index);
     if (end >= 0) { out = `${out.slice(0, found.index)}경로는 그 컴퓨터에서 확인${out.slice(end)}`; continue; }
     const head = out.slice(0, found.index).replace(/[\s"'(:=[,]+$/, '');
-    return `${head}${head ? ' ' : ''}(경로·주소는 그 컴퓨터에서 확인해 줘)`;
+    return `${head}${head ? ' ' : ''}(경로·주소는 그 컴퓨터에서 확인해 주세요)`;
   }
   return out;
 }
@@ -1482,7 +1482,7 @@ export function attentionOf(item: AttentionItem, structured = false, browser = f
   const handoffAny = item.approval?.kind === 'browser-handoff';
   // Browser-wait text may contain raw paths in handoff reasons. Scrub source, localized arguments and summary as for Turn.browserWaits.reason.
   const scrubbed = handoffAny || item.kind === 'browser-wait';
-  const detail = handoffPc ? `브라우저 넘겨받기 · ${firstLine(scrub(item.approval?.reason ?? item.detail ?? ''), 150)} · 이 컴퓨터의 Lair 앱에서 해 줘` : scrubbed && typeof item.detail === 'string' ? scrub(item.detail) : item.detail;
+  const detail = handoffPc ? `브라우저 넘겨받기 · ${firstLine(scrub(item.approval?.reason ?? item.detail ?? ''), 150)} · 이 컴퓨터의 Lair 앱에서 진행해 주세요` : scrubbed && typeof item.detail === 'string' ? scrub(item.detail) : item.detail;
   const out: Json = { key: item.key, kind: item.kind, sessionId: item.sessionId, sessionTitle: item.sessionTitle, detail, at: item.at,
     summary: cut(`${ATTENTION_KIND[item.kind] ?? item.kind}: ${item.sessionTitle}${detail ? ` · ${firstLine(detail, 120)}` : ''}`) };
   for (const key of ['turnId', 'queueItemId', 'request', 'count', 'approvalId', 'delegationId'] as const) put(out, key, item[key]);

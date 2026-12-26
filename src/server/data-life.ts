@@ -59,7 +59,7 @@ export interface ManagementStatus {
   webCleanup?: WebCleanupView;
 }
 
-const HOST_PROBE_FAILED_TEXT = '이 서버 상태를 확인하지 못했어(프로세스 조회 실패).';
+const HOST_PROBE_FAILED_TEXT = '이 서버 상태를 확인하지 못했습니다(프로세스 조회 실패).';
 
 export interface EngineReadiness { state: string; available: boolean; detail: string; version?: string }
 export interface LastRestoreView { ok: boolean; message: string; at: string; id?: string; outcome?: 'restored' | 'rolled-back' | 'stuck' }
@@ -124,26 +124,26 @@ function managePaths(directory: string): { dir: string; socket: string } {
   const dir = join(directory, MANAGE_DIR);
   const socket = join(dir, MANAGE_SOCK);
   if (Buffer.byteLength(socket) > MAX_SOCK_PATH) {
-    throw new Error(`관리 소켓 경로가 너무 길어(${Buffer.byteLength(socket)} > ${MAX_SOCK_PATH}).`);
+    throw new Error(`관리 소켓 경로가 너무 깁니다(${Buffer.byteLength(socket)} > ${MAX_SOCK_PATH}).`);
   }
   return { dir, socket };
 }
 
 function assertManageDirectory(dir: string): void {
   const dirStat = lstatSync(dir);
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error('관리 폴더가 올바르지 않아.');
-  if ((dirStat.mode & 0o777) !== 0o700) throw new Error('관리 폴더 권한이 0700이 아니야.');
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error('관리 폴더가 올바르지 않습니다.');
+  if ((dirStat.mode & 0o777) !== 0o700) throw new Error('관리 폴더 권한이 0700이 아닙니다.');
   const expectedUid = process.getuid?.();
-  if (expectedUid !== undefined && dirStat.uid !== expectedUid) throw new Error('관리 폴더 소유자가 현재 사용자와 달라.');
+  if (expectedUid !== undefined && dirStat.uid !== expectedUid) throw new Error('관리 폴더 소유자가 현재 사용자와 다릅니다.');
 }
 
 function assertSocketFile(path: string): void {
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) throw new Error('관리 소켓 경로에 심볼릭 링크가 있어.');
-  if ((stat.mode & constants.S_IFMT) !== constants.S_IFSOCK) throw new Error('관리 소켓 파일 종류가 맞지 않아.');
-  if ((stat.mode & 0o777) !== 0o600) throw new Error('관리 소켓 권한이 0600이 아니야.');
+  if (stat.isSymbolicLink()) throw new Error('관리 소켓 경로에 심볼릭 링크가 있습니다.');
+  if ((stat.mode & constants.S_IFMT) !== constants.S_IFSOCK) throw new Error('관리 소켓 파일 종류가 맞지 않습니다.');
+  if ((stat.mode & 0o777) !== 0o600) throw new Error('관리 소켓 권한이 0600이 아닙니다.');
   const expectedUid = process.getuid?.();
-  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('관리 소켓 소유자가 현재 사용자와 달라.');
+  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('관리 소켓 소유자가 현재 사용자와 다릅니다.');
 }
 
 /** Call only under lock. Create private with 0700 or validate existing permissions unchanged, then remove only stale sockets. */
@@ -167,17 +167,17 @@ export function removeStaleManageSocket(directory: string): void {
 interface ManagementRequest { reason?: string; stopRunning?: boolean; id?: string; forget?: 'terminal-helper' | 'last-cleanup'; entryId?: string; action: string; path?: string; confirmed?: boolean; jobId?: string; deviceId?: string; name?: string; permission?: string; addresses?: string[]; via?: string }
 
 function parseRequest(line: string, bootNonce: string): ManagementRequest {
-  if (Buffer.byteLength(line, 'utf8') > MAX_LINE) throw new Error('요청 크기가 128KiB를 넘어.');
+  if (Buffer.byteLength(line, 'utf8') > MAX_LINE) throw new Error('요청 크기가 128KiB를 넘습니다.');
   let payload: { reason?: unknown; stopRunning?: unknown; id?: unknown; forget?: unknown; entryId?: unknown; action?: unknown; bootNonce?: unknown; path?: unknown; confirmed?: unknown; jobId?: unknown; deviceId?: unknown; name?: unknown; permission?: unknown; addresses?: unknown; via?: unknown };
   try {
     payload = JSON.parse(line) as typeof payload;
   } catch {
-    throw new Error('요청 JSON 형식이 올바르지 않아.');
+    throw new Error('요청 JSON 형식이 올바르지 않습니다.');
   }
   if (typeof payload.action !== 'string' || !ALLOWED.has(payload.action)) {
-    throw new Error('허용되지 않은 관리 동작이야.');
+    throw new Error('허용되지 않은 관리 동작입니다.');
   }
-  if (payload.bootNonce !== bootNonce) throw new Error('server boot nonce가 맞지 않아.');
+  if (payload.bootNonce !== bootNonce) throw new Error('server boot nonce가 맞지 않습니다.');
   return {
     action: payload.action,
     ...(typeof payload.path === 'string' ? { path: payload.path } : {}),
@@ -210,7 +210,7 @@ function buildStatus(options: ManagementServerOptions): ManagementStatus {
     hostName: options.hostConfig?.hostName ?? null,
     workspace: options.hostConfig?.workspace ?? null,
     pid: process.pid,
-    message: live?.message ?? '이 서버를 시작하는 중이야.',
+    message: live?.message ?? '이 서버를 시작하는 중입니다.',
     remoteState: live?.remoteState ?? null,
     backendReady: live?.backendReady ?? false,
     backendFailure: live?.backendFailure ?? null,
@@ -265,7 +265,7 @@ export async function startManagementServer(options: ManagementServerOptions): P
     conn.setEncoding('utf8');
     const timer = setTimeout(() => {
       if (!handled) {
-        reply({ ok: false, error: '요청 시간 제한을 넘었어.', kind: 'timeout' });
+        reply({ ok: false, error: '요청 시간 제한을 넘었습니다.', kind: 'timeout' });
       }
     }, REQUEST_TIMEOUT_MS);
 
@@ -275,7 +275,7 @@ export async function startManagementServer(options: ManagementServerOptions): P
       if (Buffer.byteLength(buffer, 'utf8') > MAX_LINE) {
         handled = true;
         clearTimeout(timer);
-        reply({ ok: false, error: '요청 크기가 128KiB를 넘어.', kind: 'protocol' });
+        reply({ ok: false, error: '요청 크기가 128KiB를 넘습니다.', kind: 'protocol' });
         return;
       }
       const index = buffer.indexOf('\n');
@@ -288,7 +288,7 @@ export async function startManagementServer(options: ManagementServerOptions): P
 
     // Bound processing time so a stalled hook cannot retain the connection and request indefinitely.
     const limit = <T,>(work: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('처리 시간 제한을 넘었어.')), HANDLE_TIMEOUT_MS);
+      const t = setTimeout(() => reject(new Error('처리 시간 제한을 넘었습니다.')), HANDLE_TIMEOUT_MS);
       work.then(value => { clearTimeout(t); resolve(value); }, error => { clearTimeout(t); reject(error); });
     });
 
@@ -296,14 +296,14 @@ export async function startManagementServer(options: ManagementServerOptions): P
       try {
         const request = parseRequest(line, options.bootNonce);
         if (shuttingDown && request.action !== 'status' && request.action !== 'job-status' && request.action !== 'shutdown') {
-          throw new Error('이 서버가 종료 중이라 이 동작을 받을 수 없어.');
+          throw new Error('이 서버가 종료 중이라 이 동작을 받을 수 없습니다.');
         }
         if (request.action === 'status') {
           await options.getHooks?.()?.refreshOps?.().catch(() => undefined);
           reply(buildStatus(options));
           return;
         }
-        if (!options.getHooks?.()) throw new Error('서버 controller가 아직 준비되지 않았어.');
+        if (!options.getHooks?.()) throw new Error('서버 controller가 아직 준비되지 않았습니다.');
         const hooks = options.getHooks()!;
         if (request.action === 'pair') {
           reply({ ok: true, ...(await limit(hooks.pair())) });
@@ -319,12 +319,12 @@ export async function startManagementServer(options: ManagementServerOptions): P
           return;
         }
         if (request.action === 'device-rename' || request.action === 'device-permission' || request.action === 'device-revoke') {
-          if (!request.deviceId) throw new Error('deviceId가 필요해.');
+          if (!request.deviceId) throw new Error('deviceId가 필요합니다.');
           if (request.action === 'device-rename') {
-            if (!request.name?.trim()) throw new Error('name이 필요해.');
+            if (!request.name?.trim()) throw new Error('name이 필요합니다.');
             await limit(hooks.renameDevice(request.deviceId, request.name.trim()));
           } else if (request.action === 'device-permission') {
-            if (request.permission !== 'full' && request.permission !== 'view-only') throw new Error('permission은 full 또는 view-only 여야 해.');
+            if (request.permission !== 'full' && request.permission !== 'view-only') throw new Error('permission은 full 또는 view-only 여야 합니다.');
             await limit(hooks.setDevicePermission(request.deviceId, request.permission));
           } else {
             await limit(hooks.revokeDevice(request.deviceId));
@@ -338,29 +338,29 @@ export async function startManagementServer(options: ManagementServerOptions): P
         }
         if (request.action === 'address-add' || request.action === 'address-remove' || request.action === 'address-via') {
           const op = request.action === 'address-add' ? 'add' : request.action === 'address-remove' ? 'remove' : 'via';
-          if (op !== 'via' && !request.addresses?.length) throw new Error('addresses가 필요해.');
-          if (op === 'via' && !request.via) throw new Error('via가 필요해.');
+          if (op !== 'via' && !request.addresses?.length) throw new Error('addresses가 필요합니다.');
+          if (op === 'via' && !request.via) throw new Error('via가 필요합니다.');
           // The later spread overrides ok with false if application or cleanup remains unconfirmed even after a successful save.
           reply({ ok: true, ...(await limit(hooks.addressChange(op, request.addresses ?? [], request.via, request.confirmed === true))) });
           return;
         }
         if (request.action === 'backup') {
-          if (!request.path) throw new Error('backup path가 필요해.');
+          if (!request.path) throw new Error('backup path가 필요합니다.');
           reply({ ok: true, ...(await limit(hooks.startBackup(request.path))) });
           return;
         }
         if (request.action === 'restore') {
-          if (!request.path) throw new Error('restore path가 필요해.');
+          if (!request.path) throw new Error('restore path가 필요합니다.');
           reply({ ok: true, ...(await limit(hooks.startRestore(request.path, request.confirmed === true))) });
           return;
         }
         if (request.action === 'job-status') {
-          if (!request.jobId) throw new Error('jobId가 필요해.');
+          if (!request.jobId) throw new Error('jobId가 필요합니다.');
           reply({ ok: true, ...(await limit(hooks.jobStatus(request.jobId)) as object) });
           return;
         }
         if (request.action === 'terminal-forget') {
-          if (!request.forget) throw new Error('forget 대상이 필요해.');
+          if (!request.forget) throw new Error('forget 대상이 필요합니다.');
           // The host handles the change and rechecks the entry ID immediately before removal.
           const result = hooks.forgetTerminal(request.forget, request.entryId);
           reply({ ok: result.ok, message: result.message, ...(result.ok ? {} : { error: result.message, kind: 'protocol' }) });
@@ -371,12 +371,12 @@ export async function startManagementServer(options: ManagementServerOptions): P
           return;
         }
         if (request.action === 'maintenance-status') {
-          if (!request.id) throw new Error('id가 필요해.');
+          if (!request.id) throw new Error('id가 필요합니다.');
           reply({ ok: true, ...(await limit(hooks.maintenanceStatus(request.id))) });
           return;
         }
         if (request.action === 'maintenance-cancel') {
-          if (!request.id) throw new Error('id가 필요해.');
+          if (!request.id) throw new Error('id가 필요합니다.');
           reply({ ok: true, ...(await limit(hooks.maintenanceCancel(request.id))) });
           return;
         }
@@ -400,7 +400,7 @@ export async function startManagementServer(options: ManagementServerOptions): P
           await options.onShutdown();
           return;
         }
-        throw new Error('허용되지 않은 관리 동작이야.');
+        throw new Error('허용되지 않은 관리 동작입니다.');
       } catch (error) {
         const message = (error as Error).message;
         const kind = /boot nonce/.test(message) ? 'nonce' : 'protocol';
@@ -498,15 +498,15 @@ export async function queryManagementSocket(directory: string, action: string, e
     if (code === 'ENOENT') {
       const presence = metadata.releasedAt ? 'absent' : probeLockOwner(metadata.pid, metadata.startId);
       if (presence === 'alive') {
-        return { ok: false, error: '관리 소켓이 없지만 잠금 소유 프로세스는 살아 있어. 상태가 깨졌을 수 있어.', kind: 'unknown' };
+        return { ok: false, error: '관리 소켓이 없지만 잠금 소유 프로세스는 실행 중입니다. 상태가 손상되었을 수 있습니다.', kind: 'unknown' };
       }
       if (presence === 'unknown') return { ok: false, error: HOST_PROBE_FAILED_TEXT, kind: 'unknown' };
       return { ok: false, error: '이 서버가 실행 중이 아니야.', kind: 'unknown' };
     }
     if (code === 'EACCES' || code === 'EPERM') {
-      return { ok: false, error: '관리 소켓에 접근할 권한이 없어.', kind: 'permission' };
+      return { ok: false, error: '관리 소켓에 접근할 권한이 없습니다.', kind: 'permission' };
     }
-    return { ok: false, error: `관리 소켓 상태를 확인하지 못했어: ${(error as Error).message}`, kind: 'unknown' };
+    return { ok: false, error: `관리 소켓 상태를 확인하지 못했습니다: ${(error as Error).message}`, kind: 'unknown' };
   }
 
   return new Promise(resolve => {
@@ -521,19 +521,19 @@ export async function queryManagementSocket(directory: string, action: string, e
       resolve(value);
     };
     const timer = setTimeout(() => {
-      finish({ ok: false, error: '관리 소켓 응답 시간 제한을 넘었어.', kind: 'timeout' });
+      finish({ ok: false, error: '관리 소켓 응답 시간 제한을 넘었습니다.', kind: 'timeout' });
     }, action === 'address-add' || action === 'address-remove' || action === 'address-via' ? ADDRESS_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     conn.setEncoding('utf8');
     conn.on('data', chunk => {
       response += chunk;
       if (Buffer.byteLength(response, 'utf8') > MAX_LINE) {
-        finish({ ok: false, error: '관리 소켓 응답이 128KiB를 넘어.', kind: 'protocol' });
+        finish({ ok: false, error: '관리 소켓 응답이 128KiB를 넘습니다.', kind: 'protocol' });
       }
     });
     conn.on('error', error => {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'EACCES' || code === 'EPERM') {
-        finish({ ok: false, error: '관리 소켓에 연결할 권한이 없어.', kind: 'permission' });
+        finish({ ok: false, error: '관리 소켓에 연결할 권한이 없습니다.', kind: 'permission' });
         return;
       }
       // A killed host can leave a socket file without a listener. Report it as stopped if no process owns the lock either.
@@ -553,13 +553,13 @@ export async function queryManagementSocket(directory: string, action: string, e
     conn.on('end', () => {
       // The server closed before replying, possibly during shutdown. Report this separately from malformed responses.
       if (!response.trim()) {
-        finish({ ok: false, error: '관리 소켓이 응답 없이 닫혔어(이 서버가 종료되는 중일 수 있어).', kind: 'unknown' });
+        finish({ ok: false, error: '관리 소켓이 응답 없이 닫혔습니다(이 서버가 종료되는 중일 수 있습니다).', kind: 'unknown' });
         return;
       }
       try {
         finish(JSON.parse(response.trim()) as ManagementResponse);
       } catch {
-        finish({ ok: false, error: '관리 소켓 응답 JSON 형식이 올바르지 않아.', kind: 'protocol' });
+        finish({ ok: false, error: '관리 소켓 응답 JSON 형식이 올바르지 않습니다.', kind: 'protocol' });
       }
     });
     // Keep the write side open. The server closes after replying.

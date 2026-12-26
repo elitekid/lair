@@ -36,7 +36,7 @@ export function threadInput(binding: EngineThread | undefined): { threadId: stri
  * (claude-compact.ts runs without --fork-session). Return undefined if unbound.
  */
 export function assertNotForkPending(binding: EngineThread | undefined): string | undefined {
-  if (binding?.fork) throw new WireError(wire('wireWork.engineImport.compactForkPending'), '터미널에서 가져온 대화는 첫 요청을 보내 갈래가 생긴 뒤에 줄일 수 있어.');
+  if (binding?.fork) throw new WireError(wire('wireWork.engineImport.compactForkPending'), '터미널에서 가져온 대화는 첫 요청을 보내 분기가 생긴 뒤에 줄일 수 있어.');
   // Likewise reject pending message undo to avoid compacting the thread before rewind.
   if (binding?.rewind) throw new WireError(wire('wireWork.engineImport.compactRewindPending'), '취소한 글 뒤 첫 요청을 보낸 뒤에 줄일 수 있습니다.');
   return binding?.threadId;

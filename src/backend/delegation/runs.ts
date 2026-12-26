@@ -87,7 +87,7 @@ export function keepWorkerOutput(item: Delegation, worker: WorkerPartial | undef
 /** Shared fallback error text and key for ordinary delegations and write candidates. */
 export function emptyFailure(error: unknown, worker: WorkerPartial | undefined): { error: string; errorI18n: WireText } {
   const detail = emptyFailureDetail(error, worker);
-  return { error: /* i18n-keep: Legacy fallback text. The UI uses errorI18n */ `작업자가 까닭을 알리지 않고 끝났습니다. ${detail}`, errorI18n: wire('wireWork.deleg.emptyFailure', { detail }) };
+  return { error: /* i18n-keep: Legacy fallback text. The UI uses errorI18n */ `작업자가 이유를 알리지 않고 끝났습니다. ${detail}`, errorI18n: wire('wireWork.deleg.emptyFailure', { detail }) };
 }
 
 /** Summarize common error fields in one diagnostic line, explicitly noting when none are available. */

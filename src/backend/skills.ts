@@ -349,7 +349,7 @@ async function collectClaude(opts: SkillsCollectOptions): Promise<Parsed> {
       engine: 'claude', key,
       entry: {
         name, description: clip(description), source: { kind, ...(label ? { label } : {}) }, state: 'on', canDisable,
-        ...(canDisable ? {} : { why: 'Claude 는 플러그인 스킬을 하나씩 끄는 설정이 없어' }),
+        ...(canDisable ? {} : { why: 'Claude에는 플러그인 스킬을 하나씩 끄는 설정이 없습니다.' }),
       },
     });
   }
@@ -434,7 +434,7 @@ async function collectCodex(opts: SkillsCollectOptions): Promise<Parsed> {
           name, description: clip(text(item.description).trim()), source: { kind, ...(label ? { label } : {}) },
           state: off ? 'off-engine' : 'on', canDisable: Boolean(path),
           ...(off ? { why: 'Codex 설정에서 꺼짐' } : {}),
-          ...(!path ? { why: 'SKILL.md 경로를 알 수 없어' } : {}),
+          ...(!path ? { why: 'SKILL.md 경로를 알 수 없습니다.' } : {}),
         },
       });
     }

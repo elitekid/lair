@@ -222,8 +222,8 @@ export class TerminalEvents {
         const path = join(folder, name as string);
         if (this.registered.get(match[1])?.path === path) this.read(match[1], path);
       });
-      this.watcher.on('error', error => this.report(`엔진 터미널 사건 폴더를 지켜보지 못했어. ${error.message}`));
-    } catch (error) { this.report(`엔진 터미널 사건 폴더를 지켜보지 못했어. ${error instanceof Error ? error.message : String(error)}`); }
+      this.watcher.on('error', error => this.report(`엔진 터미널 이벤트 폴더를 감시하지 못했습니다. ${error.message}`));
+    } catch (error) { this.report(`엔진 터미널 이벤트 폴더를 감시하지 못했습니다. ${error instanceof Error ? error.message : String(error)}`); }
   }
 
   /** Unregister the conversation and discard read state. The caller decides when to delete the file. */
@@ -291,7 +291,7 @@ export class TerminalEvents {
 
   private read(sessionId: string, path: string) {
     if (this.reading.has(path)) { this.again.add(path); return; }
-    const job = this.readNew(sessionId, path).catch(error => this.report(`엔진 터미널 사건을 읽지 못했어. ${error instanceof Error ? error.message : String(error)}`))
+    const job = this.readNew(sessionId, path).catch(error => this.report(`엔진 터미널 이벤트를 읽지 못했습니다. ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => {
         this.reading.delete(path);
         if (this.again.delete(path)) this.read(sessionId, path);

@@ -14,7 +14,7 @@ const ko = defineKo({
   'notepad.list.empty': '메모가 없습니다.',
   'notepad.list.noHit': '찾은 메모가 없습니다.',
   'notepad.conflict.text': '다른 곳에서 이 메모가 바뀌었습니다.',
-  'notepad.conflict.theirs': '그쪽 내용으로',
+  'notepad.conflict.theirs': '다른 곳의 내용 사용',
   'notepad.conflict.mine': '내 글로 덮어쓰기',
   'notepad.missing.text': '다른 곳에서 이 메모를 지웠습니다.',
   'notepad.missing.keep': '새 메모로 보존',

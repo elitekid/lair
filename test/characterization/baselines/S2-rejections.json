@@ -5,7 +5,7 @@
       "code": "ERR_SQLITE_ERROR"
     },
     "mismatch": {
-      "error": "백업 DB가 확인표와 다릅니다. 백업을 --data-dir로 열어 바뀌었을 수 있습니다. 다른 백업을 골라 주세요.",
+      "error": "백업 DB가 파일 목록의 기록과 다릅니다. 백업을 --data-dir로 열어 바뀌었을 수 있습니다. 다른 백업을 골라 주세요.",
       "code": "LAIR_BACKUP_CONTENT",
       "key": "wireRecords.restore.dbDiffers"
     },

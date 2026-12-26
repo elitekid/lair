@@ -28,7 +28,7 @@ const ko = defineKo({
   'capture.notify.limitTitle': '보드가 가득 찼습니다',
   'capture.notify.limitBody': '카드를 정리한 뒤 다시 캡처하세요.',
   'capture.notify.unsupportedTitle': '이 환경에서는 화면을 캡처할 수 없습니다',
-  'capture.notify.unsupportedBody': '화면을 가져올 수 있는 소스를 찾지 못했습니다.',
+  'capture.notify.unsupportedBody': '캡처할 수 있는 화면을 찾지 못했습니다.',
   // Video recording bar and global recording shortcut notifications
   'capture.record.hint': '끌어서 녹화할 영역을 고르세요. Esc를 누르면 취소합니다.',
   'capture.record.preparing': '준비 중',
@@ -44,7 +44,7 @@ const ko = defineKo({
   'capture.record.error.codec': '이 환경에서는 영상을 녹화할 수 없습니다.',
   'capture.record.error.tooLarge': '녹화한 영상이 너무 커서 보드에 넣을 수 없습니다.',
   'capture.record.error.failed': '영상을 녹화하지 못했습니다.',
-  'capture.record.error.start': '녹화 막대를 열지 못했습니다.',
+  'capture.record.error.start': '녹화 도구 막대를 열지 못했습니다.',
   'capture.record.error.timeout': '녹화를 시작하는 데 시간이 너무 오래 걸렸습니다. 다시 시도하세요.',
   'capture.notify.recordFailedTitle': '영상을 녹화하지 못했습니다',
   'capture.notify.recordShortTitle': '녹화가 너무 짧습니다',

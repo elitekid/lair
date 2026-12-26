@@ -2009,7 +2009,7 @@
         }
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -2149,11 +2149,11 @@
         }
       },
       "response": {
-        "error": "입력을 확인하세요. nope: 이 양식에 없는 칸입니다.",
+        "error": "입력을 확인하세요. nope: 이 양식에 없는 항목입니다.",
         "i18n": {
           "key": "wireWork.elicit.reject.fields",
           "args": {
-            "detailKo": "nope: 이 양식에 없는 칸입니다.",
+            "detailKo": "nope: 이 양식에 없는 항목입니다.",
             "detailEn": "nope: This field is not in the form."
           }
         },
@@ -2818,7 +2818,7 @@
         ]
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -2837,7 +2837,7 @@
         "content": "text"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -4677,7 +4677,7 @@
         }
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },

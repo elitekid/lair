@@ -98,8 +98,8 @@ export class TempArea {
   async sweepPreviousLogged(report: (text: string) => void): Promise<void> {
     try {
       const swept = await this.sweepPrevious();
-      for (const item of swept.failed) report(`지난 임시 보관소를 지우지 못했어: ${item.path}`);
-    } catch { report(`지난 임시 보관소를 확인하지 못했어: ${this.root}`); }
+      for (const item of swept.failed) report(`지난 임시 보관소를 지우지 못했습니다: ${item.path}`);
+    } catch { report(`지난 임시 보관소를 확인하지 못했습니다: ${this.root}`); }
   }
 
   /** Remove the entire current startup directory on clean shutdown. */

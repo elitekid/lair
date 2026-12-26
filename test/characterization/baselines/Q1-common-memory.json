@@ -2718,7 +2718,7 @@
           "errorI18n": {
             "key": "wireWork.memory.sensitive"
           },
-          "sensitive": "키처럼 보여"
+          "sensitive": "키처럼 보입니다."
         }
       }
     },
@@ -2741,7 +2741,7 @@
           "errorI18n": {
             "key": "wireWork.memory.sensitive"
           },
-          "sensitive": "키처럼 보여"
+          "sensitive": "키처럼 보입니다."
         }
       }
     },
@@ -3019,7 +3019,7 @@
           "errorI18n": {
             "key": "wireWork.memory.sensitive"
           },
-          "sensitive": "키처럼 보여"
+          "sensitive": "키처럼 보입니다."
         }
       }
     },

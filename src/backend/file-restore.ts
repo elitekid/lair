@@ -113,7 +113,7 @@ const REASON_NOTES: Record<RestoreProtectReason, string> = {
   overlap: '겹치는 다른 폴더 범위의 기록에서도 바뀌었어',
   unknown: '기록에 없는 변경이라 확인하지 못했어',
   later: '원래 요청 뒤의 요청이나 되돌리기가 바꿨어',
-  'branch-excluded': '갈래 쪽에서 체크포인트 밖이 됐어',
+  'branch-excluded': '분기 대화 쪽에서 체크포인트 밖이 됐어',
 };
 /** Skip apply planning above this target path limit. */
 const APPLY_PATHS = 3000;
@@ -228,17 +228,17 @@ function writeFailed(error: unknown): { text: string; i18n: WireText } {
 }
 
 const writeRefused = (path: string, action: 'write' | 'trash', error: unknown): RestoreFileResult =>
-  ({ path, action, outcome: 'skipped', reason: `쓰지 못했어. ${error instanceof Error ? error.message : String(error)}` });
+  ({ path, action, outcome: 'skipped', reason: `쓰지 못했습니다. ${error instanceof Error ? error.message : String(error)}` });
 
 function writeOutcome(path: string, action: 'write' | 'trash', result: StepResult): RestoreFileResult {
   const skipped = (reason: string): RestoreFileResult => ({ path, action, outcome: 'skipped', reason });
   if (result.fail) return writeRefused(path, action, snapshotReadError(result.fail));
   switch (result.code) {
-    case 34: return skipped('쓸 수 없는 경로야.');
-    case 31: return skipped('그사이 바뀌어 쓰지 않았어.');
+    case 34: return skipped('쓸 수 없는 경로입니다.');
+    case 31: return skipped('그사이 바뀌어 쓰지 않았습니다.');
     case 40: return { path, action, outcome: 'pending' };
-    case 41: return skipped('쓸 내용의 스냅숏을 찾지 못했어.');
-    case 42: return skipped('목표 스냅숏에서 파일을 읽지 못했어.');
+    case 41: return skipped('쓸 내용의 스냅숏을 찾지 못했습니다.');
+    case 42: return skipped('목표 스냅숏에서 파일을 읽지 못했습니다.');
   }
   const reason = snapshotReason(result, path);
   return reason ? skipped(reason.text) : { path, action, outcome: 'written' };
@@ -364,8 +364,8 @@ export class RestoreService {
     const { store, vault } = this.deps;
     const link = branch.branch;
     const compare = link?.compare;
-    if (!link || link.kind !== 'compare') return refuse('다른 모델로 받은 갈래의 답만 원래 폴더에 적용할 수 있어.', wire('wireWork.restore.applyNotCompare'));
-    if (compare?.where !== 'worktree' || !compare.baseline) return refuse('이 갈래는 실행 비교 기준이 없어 적용할 수 없어. 비교 기준을 남기지 못한 갈래야.', wire('wireWork.restore.applyNoBaseline'));
+    if (!link || link.kind !== 'compare') return refuse('다른 모델로 받은 분기 대화의 답만 원래 폴더에 적용할 수 있어.', wire('wireWork.restore.applyNotCompare'));
+    if (compare?.where !== 'worktree' || !compare.baseline) return refuse('이 분기 대화는 실행 비교 기준이 없어 적용할 수 없어. 비교 기준을 남기지 못한 분기 대화야.', wire('wireWork.restore.applyNoBaseline'));
     const origin = this.deps.session(link.fromSessionId);
     if (!origin) return refuse('원래 대화를 찾지 못해 적용할 수 없어.', wire('wireWork.restore.applyOriginMissing'));
     const originTurn = origin.turns.find(item => item.id === link.atTurnId);
@@ -375,7 +375,7 @@ export class RestoreService {
     if (!resolved.ok) return refuse(`원래 요청 앞 상태를 쓸 수 없어. ${resolved.reason}`, resolved.reasonI18n ?? wire('wireWork.restore.applyOriginUnusable', { detail: resolved.reason }));
     if (resolved.value.kept) return refuse('이 요청 앞의 체크포인트가 없어.', wire('wireWork.restore.noBefore'));
     const branchTurn = branch.turns.find(item => item.id === branchTurnId);
-    if (!branchTurn || copiedTurn(branchTurn)) return refuse('적용할 답을 이 갈래에서 찾지 못했어.', wire('wireWork.restore.applyAnswerMissing'));
+    if (!branchTurn || copiedTurn(branchTurn)) return refuse('적용할 답을 이 분기 대화에서 찾지 못했어.', wire('wireWork.restore.applyAnswerMissing'));
     if (branchTurn.status !== 'completed') return refuse('끝나지 않았거나 결과를 알 수 없는 답은 적용하지 않아.', wire('wireWork.restore.applyNotCompleted'));
     const afterId = branchTurn.checkpoint?.after;
     const after = afterId ? store.readCheckpoint(afterId) : undefined;
@@ -786,7 +786,7 @@ export class RestoreService {
       if (existing.sessionId !== input.sessionId || existing.kind !== input.kind) throw new WireError(wire('wireWork.restore.requestIdUsed'), '이 요청 번호는 다른 되돌리기 작업이 이미 썼어.');
       return this.view(existing);
     }
-    if (this.deps.closing()) throw new Error('앱 종료 중이야.');
+    if (this.deps.closing()) throw new Error('앱 종료 중입니다.');
     const resolved = await this.resolve(input.sessionId, applying ? undefined : input.turnId, input.opId, applying ? input.turnId : undefined);
     if (!resolved.ok) throw resolved.reasonI18n ? new WireError(resolved.reasonI18n, resolved.reason) : new Error(resolved.reason);
     const target = resolved.value;
@@ -897,7 +897,7 @@ export class RestoreService {
         if (outcome.outcome === 'pending') {
           const rel = target.kept ? item.path : relative(target.dir, join(target.key, ...item.path.split('/'))).split(sep).join('/');
           if (!rel || rel.split('/')[0] === '..' || isAbsolute(rel)) {
-            results[results.length - 1] = { path: item.path, action, outcome: 'skipped', reason: '작업 폴더 밖 경로라 휴지통으로 옮기지 못했어.' };
+            results[results.length - 1] = { path: item.path, action, outcome: 'skipped', reason: '작업 폴더 밖 경로라 휴지통으로 옮기지 못했습니다.' };
           } else pending.push({ path: item.path, rel });
         }
       }
@@ -972,7 +972,7 @@ export class RestoreService {
         if (got?.unknown) return { path: item.path, action: item.action, outcome: 'unknown' as const, reason: got.reason ? `휴지통 이동 결과를 받지 못해 옮겼는지 알 수 없어. ${got.reason}` : '휴지통 이동 결과를 받지 못해 옮겼는지 알 수 없어.' };
         if (got) return { path: item.path, action: item.action, outcome: 'skipped' as const, reason: wait.lastCheck.get(rel) === 'changed' ? '그사이 바뀌어 옮기지 않았어.' : got.reason ? `휴지통으로 옮기지 못했어. ${got.reason}` : '휴지통으로 옮기지 못했어.' };
         // Without a report the move remains uncertain. Do not record a definite failure.
-        return { path: item.path, action: item.action, outcome: 'unknown' as const, reason: timedOut ? '화면이 휴지통 결과를 알리지 않아 옮겼는지 알 수 없어.' : '휴지통 결과에 이 파일이 없어 옮겼는지 알 수 없어.' };
+        return { path: item.path, action: item.action, outcome: 'unknown' as const, reason: timedOut ? '화면이 휴지통 결과를 알리지 않아 옮겼는지 알 수 없습니다.' : '휴지통 결과에 이 파일이 없어 옮겼는지 알 수 없습니다.' };
       });
       return await this.finish(wait.target, op);
     } finally { wait.release(); }
@@ -1105,9 +1105,9 @@ export class RestoreService {
     const { store } = this.deps;
     for (const op of store.listRestoreOps(['planned', 'writing'])) {
       const now = new Date().toISOString();
-      if (op.stage === 'planned') { op.stage = 'failed'; op.error = '앱이 끝나 시작하지 못했어.'; op.updatedAt = now; store.saveRestoreOp(op); continue; }
+      if (op.stage === 'planned') { op.stage = 'failed'; op.error = '앱이 끝나 시작하지 못했습니다.'; op.updatedAt = now; store.saveRestoreOp(op); continue; }
       op.stage = 'interrupted';
-      op.error = '앱이 끝나 되돌리기가 끝나지 않았어.';
+      op.error = '앱이 끝나 되돌리기가 끝나지 않았습니다.';
       op.updatedAt = now;
       store.saveRestoreOp(op);
       const view = this.view(op);

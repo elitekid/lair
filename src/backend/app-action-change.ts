@@ -268,7 +268,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
       const reason = counter >= 0 ? budgetLabels[counter] : undefined;
       const size = args.size === undefined ? 1 : args.size;
       return {
-        from: [`${target.title} · `, ko ? /* i18n-keep: Approval card text selected by language. */ '예산에 닿아 멈춤' : 'stopped at the budget', ...(reason ? [' (', reason, ')'] : [])],
+        from: [`${target.title} · `, ko ? /* i18n-keep: Approval card text selected by language. */ '예산 한도에 도달해 멈춤' : 'stopped at the budget', ...(reason ? [' (', reason, ')'] : [])],
         to: [size === 'unlimited' ? (ko ? /* i18n-keep: Approval card text selected by language. */ '제한을 풀고 작업 재개' : 'Remove the limit and resume the work')
           : (ko ? /* i18n-keep: Approval card text selected by language. */ `${String(size)}묶음 늘리고 작업 재개` : `Add ${String(size)} unit(s) and resume the work`)],
         details: ko ? /* i18n-keep: Approval card text selected by language. */ '승인하면 멈춘 예산을 늘리고 이 대화의 작업이 바로 다시 시작됩니다.'
@@ -397,7 +397,7 @@ function changeParts(deps: AppActionChangeDeps, name: string, args: Record<strin
           text, ...(typeof entry.confirmSensitive === 'boolean' ? { confirmSensitive: entry.confirmSensitive } : {}) });
       }
       const skipped = args.items.length - shown.length;
-      if (skipped > 0) lines.push(ko ? /* i18n-keep: Approval card text selected by language. */ `카드에 싣지 못해 이번에 저장하지 않는 항목 ${skipped}개. 다시 훑은 뒤 나눠서 올리십시오.` : `${skipped} item(s) did not fit on the card and are not saved this time. Scan again and upload in smaller batches.`);
+      if (skipped > 0) lines.push(ko ? /* i18n-keep: Approval card text selected by language. */ `카드에 다 담지 못해 이번에 저장하지 않는 항목 ${skipped}개. 다시 확인한 뒤 나눠서 올리세요.` : `${skipped} item(s) did not fit on the card and are not saved this time. Scan again and upload in smaller batches.`);
       return { from: [wire('wireWork.appActionChange.memoryCurrent')],
         to: [shown.length === 1 ? wire('wireWork.appActionChange.memoryAddedOne') : wire('wireWork.appActionChange.memoryAdded', { count: shown.length })],
         details: lines.join('\n'), pin: { items: shown } };

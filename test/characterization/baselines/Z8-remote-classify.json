@@ -46,7 +46,7 @@
       "item": "skills-list refresh='true'",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },
@@ -63,7 +63,7 @@
       "item": "lair-custom-skills-list refresh=true",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },
@@ -120,7 +120,7 @@
       "item": "skills-list refresh='true'",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },
@@ -137,7 +137,7 @@
       "item": "lair-custom-skills-list refresh=true",
       "channel": "lair:request",
       "ok": false,
-      "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+      "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
       "i18n": {
         "key": "wireWork.request.inputShape"
       },

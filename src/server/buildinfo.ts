@@ -47,14 +47,14 @@ export function loadBuildInfo(root: string | null): ServerBuildInfo | null {
   let raw: unknown;
   try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new Error(`build.json 을 읽지 못했어(${path}): ${(error as Error).message}`);
+    throw new Error(`build.json 파일을 읽지 못했습니다(${path}): ${(error as Error).message}`);
   }
   const value = raw as Record<string, unknown>;
   if (!value || typeof value !== 'object' || value.kind !== 'server') return null;
   const { build, release, version, storeVersion, platform, updateFeed } = value;
   if (typeof build !== 'string' || !build || typeof version !== 'string' || typeof platform !== 'string'
     || !Number.isInteger(release) || (release as number) < 1 || !Number.isInteger(storeVersion) || (storeVersion as number) < 0) {
-    throw new Error(`build.json 모양이 맞지 않아(${path}).`);
+    throw new Error(`build.json 파일 형식이 올바르지 않습니다(${path}).`);
   }
   return { root, build, release: release as number, version, storeVersion: storeVersion as number, platform, ...(typeof updateFeed === 'string' ? { updateFeed } : {}) };
 }

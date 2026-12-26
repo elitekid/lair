@@ -120,7 +120,7 @@ const endedRoots = new Set<string>();
 export const markRootEnded = (root: string): void => { if (root) endedRoots.add(root); };
 export const reopenRoot = (root: string): void => { endedRoots.delete(root); };
 export const isRootEnded = (path: string): boolean => { for (const root of endedRoots) if (under(path, root)) return true; return false; };
-const endedError = (): Error => new Error('이 임시 대화가 끝나서 읽지 않아');
+const endedError = (): Error => new Error('이 임시 대화가 끝나서 읽지 않습니다');
 
 const TABLE_CACHE_LIMIT = 8;
 interface CachedTable {

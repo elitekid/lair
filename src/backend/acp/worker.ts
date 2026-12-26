@@ -20,7 +20,7 @@ export async function runWorker(spec: AcpAgentSpec, bin: string, input: WorkerIn
   const mode = input.mode;
   const readMode = mode === 'research' || mode === 'generate';
   if (readMode ? !spec.readOnly : !spec.approvalsEnforced) throw new Error(spec.workerNote ?? '이 엔진은 이 위임 모드의 도구 제한을 앱에서 강제하지 못합니다.');
-  if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없어.');
+  if (mode === 'write' && !input.writeRoot) throw new Error('쓰기 작업자에 사본 위치가 없습니다.');
   if (input.signal.aborted) throw abortError();
   let id: string | undefined; let timedOut = false; let failure: unknown;
   const controller = new AbortController();

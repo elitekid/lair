@@ -97,12 +97,12 @@ export function routeGuide(input: RouteGuideInput): RouteGuide {
       '}',
     ].join('\n'),
     notes: [
-      '프록시는 Lair 가 도는 같은 컴퓨터에서 127.0.0.1 로 보내.',
-      '바깥 https 주소를 "이 컴퓨터 주소"에 넣고 외부용 통로를 켜 줘.',
-      '통로 종류는 "자기 HTTPS 프록시"로 골라. 한 포트에 클라우드플레어와 자기 프록시를 섞지 마.',
-      '외부용 포트를 인터넷에 직접 열지 마. 프록시만 바깥에 보여.',
-      '클라우드플레어 빠른 터널(trycloudflare)은 주소가 매번 바뀌어 등록이 풀려. 이름 있는 터널을 써.',
-      'client_max_body_size 8m 은 Lair 가 한 번에 받는 상한(8MiB)에 맞춘 값이야.',
+      '프록시는 Lair가 실행 중인 같은 컴퓨터에서 127.0.0.1 주소로 전달해야 합니다.',
+      '외부에서 접속할 https 주소를 "이 컴퓨터 주소"에 넣고 외부용 연결을 켜 주세요.',
+      '연결 방식은 "자기 HTTPS 프록시"를 선택하세요. 한 포트에 클라우드플레어와 자기 프록시를 함께 사용하지 마세요.',
+      '외부용 포트를 인터넷에 직접 열지 마세요. 외부에는 프록시만 공개해야 합니다.',
+      '클라우드플레어 빠른 터널(trycloudflare)은 주소가 매번 바뀌어 등록이 해제됩니다. 이름 있는 터널을 사용하세요.',
+      'client_max_body_size 8m 설정은 Lair가 한 번에 받을 수 있는 최대 크기(8MiB)에 맞춘 값입니다.',
     ],
     notesI18n: [wire('wireDoor.guide.proxyLocal'), wire('wireDoor.guide.externalAddress'), wire('wireDoor.guide.ownProxy'), wire('wireDoor.guide.noDirectOpen'),
       wire('wireDoor.guide.quickTunnel'), wire('wireDoor.guide.bodyLimit')],
@@ -119,14 +119,14 @@ export function reachDiagnosis(item: { result: ReachResult; detail: string; deta
   if (item.result === 'none') {
     const own = item.detailI18n ? { detailI18n: item.detailI18n } : {};
     if (item.detailI18n?.key === 'wireDoor.reach.certFailed') {
-      return [{ stage: 'address', result: 'ok', detail: '주소에 연결은 됐어.', detailI18n: wire('wireDoor.diagnosis.addressConnected'), ...stamp }, { stage: 'tls', result: 'fail', detail: item.detail, ...own, ...stamp }];
+      return [{ stage: 'address', result: 'ok', detail: '주소에는 연결되었습니다.', detailI18n: wire('wireDoor.diagnosis.addressConnected'), ...stamp }, { stage: 'tls', result: 'fail', detail: item.detail, ...own, ...stamp }];
     }
     return [{ stage: 'address', result: 'fail', detail: item.detail, ...own, ...stamp }];
   }
-  const reached: DiagnosisStep[] = [{ stage: 'address', result: 'ok', detail: '주소가 답했어.', detailI18n: wire('wireDoor.diagnosis.addressAnswered'), ...stamp },
-    { stage: 'tls', result: 'ok', detail: '인증서를 확인하고 연결했어.', detailI18n: wire('wireDoor.diagnosis.tlsOk'), ...stamp }];
+  const reached: DiagnosisStep[] = [{ stage: 'address', result: 'ok', detail: '주소에서 응답했습니다.', detailI18n: wire('wireDoor.diagnosis.addressAnswered'), ...stamp },
+    { stage: 'tls', result: 'ok', detail: '인증서를 확인하고 연결했습니다.', detailI18n: wire('wireDoor.diagnosis.tlsOk'), ...stamp }];
   const own = item.detailI18n ? { detailI18n: item.detailI18n } : {};
-  if (item.result === 'lair') return [...reached, { stage: 'gate', result: 'ok', detail: '외부 로그인에 막히지 않고 Lair 가 답했어(해당 없음이거나 통과).', detailI18n: wire('wireDoor.diagnosis.gateOk'), ...stamp }];
+  if (item.result === 'lair') return [...reached, { stage: 'gate', result: 'ok', detail: '외부 로그인에 막히지 않고 Lair가 응답했습니다(해당 없음이거나 통과).', detailI18n: wire('wireDoor.diagnosis.gateOk'), ...stamp }];
   if (item.result === 'guarded') return [...reached, { stage: 'gate', result: 'guarded', detail: item.detail, ...own, ...stamp }];
   return [...reached, { stage: 'gate', result: 'unknown', detail: item.detail, ...own, ...stamp }];
 }

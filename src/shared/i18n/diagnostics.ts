@@ -11,7 +11,7 @@ const ko = defineKo({
   'diag.head.included': '- 담은 것: {list}',
   'diag.head.excluded': '- 담지 않은 것: 대화 제목·요청·답, 첨부·결과 파일의 이름과 내용, 진행 기록, 위임 결과 전문, 인계 글, 규칙 파일 내용{left}',
   'diag.head.excludedLeft': ', 고르지 않은 항목({list})',
-  'diag.head.redacted': '- 가린 곳: 비밀값 모양 {secrets}곳, 이메일 {emails}곳, 사용자 폴더 경로 {paths}곳. 가림은 자동이라 완벽하지 않습니다. 보내기 전에 직접 확인하세요.',
+  'diag.head.redacted': '- 가린 곳: 비밀값으로 보이는 문자열 {secrets}곳, 이메일 {emails}곳, 사용자 폴더 경로 {paths}곳. 가림은 자동이라 완벽하지 않습니다. 보내기 전에 직접 확인하세요.',
   'diag.head.noSend': '- 이 앱은 진단 자료를 어디에도 보내지 않습니다. 저장하거나 복사한 뒤 직접 전달하세요.',
 
   // Section headings
@@ -45,7 +45,7 @@ const ko = defineKo({
   'diag.status.completed': '완료',
   'diag.status.failed': '실패',
   'diag.status.interrupted': '중단됨',
-  'diag.status.unknown': '결과 불명',
+  'diag.status.unknown': '결과 확인 안 됨',
   'diag.status.running': '진행 중',
   'diag.status.waitingApproval': '승인 대기',
   'diag.status.stopping': '멈추는 중',
@@ -68,34 +68,34 @@ const ko = defineKo({
   'diag.app.dev': '개발 실행',
   'diag.app.language': '언어 {locale}',
   'diag.app.localeUnknown': '모름',
-  'diag.app.uptime': '- 실행부 가동 {duration}',
+  'diag.app.uptime': '- 백그라운드 프로세스 실행 시간 {duration}',
   'diag.duration.hm': '{hours}시간 {minutes}분',
   'diag.duration.m': '{minutes}분',
 
   // Startup records
-  'diag.startup.head': '- 기동 {time} · {version} · {kind} · 첫 화면 {paint} · 입력 가능 {input} · 멈춤 {stalls}회(합계 {stalled})',
-  'diag.startup.ordinary': '평소 기동',
-  'diag.startup.afterUpdate': '업데이트 뒤 첫 기동(이전 {previous})',
+  'diag.startup.head': '- 시작 {time} · {version} · {kind} · 첫 화면 {paint} · 입력 가능 {input} · 멈춤 {stalls}회(합계 {stalled})',
+  'diag.startup.ordinary': '일반 시작',
+  'diag.startup.afterUpdate': '업데이트 후 첫 시작(이전 {previous})',
   'diag.startup.seconds': '{value}초',
   'diag.startup.unknown': '모름',
   'diag.startup.stage.appCode': '앱 코드 시작까지',
-  'diag.startup.stage.backend': '실행부 시작까지',
+  'diag.startup.stage.backend': '백그라운드 프로세스 시작까지',
   'diag.startup.stage.open': '저장소 열기',
   'diag.startup.stage.backup': '업데이트 전 백업',
   'diag.startup.stage.convert': '형식 변환',
   'diag.startup.stage.compact': '압축',
   'diag.startup.stage.load': '대화 목록 읽기',
-  'diag.startup.stage.prepare': '실행부 준비',
+  'diag.startup.stage.prepare': '백그라운드 프로세스 준비',
   'diag.startup.stage.ready': '준비됨',
   'diag.startup.format': '  - 저장 형식 {from} → {to}',
-  'diag.startup.stalls': '기동 중과 준비 뒤 3분 동안의 멈춤(기동 뒤 시각·위치·길이)',
-  'diag.startup.longestStalls': '기동 중과 준비 뒤 3분 동안 가장 긴 멈춤(기동 뒤 시각·위치·길이)',
+  'diag.startup.stalls': '시작 중과 준비 후 3분 동안의 멈춤(시작 후 경과 시간·위치·길이)',
+  'diag.startup.longestStalls': '시작 중과 준비 후 3분 동안 가장 긴 멈춤(시작 후 경과 시간·위치·길이)',
   'diag.startup.place.screen': '화면',
   'diag.startup.place.main': '앱 본체',
-  'diag.startup.place.backend': '실행부',
+  'diag.startup.place.backend': '백그라운드 프로세스',
   'diag.startup.cleanup': '  - 결과 파일 정리: +{start} 시작 · +{end} 끝 · 파일 {files}개 중 {matched}개 정리',
   'diag.startup.cleanupRunning': '  - 결과 파일 정리: +{start} 시작 · 끝나지 않음 · 파일 {files}개',
-  'diag.startup.sizes': '  - 대화 {chats}개 · 요청 {requests}개 · 메모리 앱 전체 {app}, 실행부 {backend}, 컴퓨터 여유 {free}/{total} · 디스크 여유 {disk}',
+  'diag.startup.sizes': '  - 대화 {chats}개 · 요청 {requests}개 · 메모리 앱 전체 {app}, 백그라운드 프로세스 {backend}, 컴퓨터 여유 {free}/{total} · 디스크 여유 {disk}',
 
   // Limit window names
   'diag.window.weekly': '주간',
@@ -109,7 +109,7 @@ const ko = defineKo({
   'diag.engine.resetsAt': '한도 해제 예정 {time}',
   'diag.engine.checked': '확인 {time}',
   'diag.engine.limits': '  - 구독 한도 사용: {list}',
-  'diag.engine.windowReset': ' · 새로 시작 {time}',
+  'diag.engine.windowReset': ' · 초기화 {time}',
   'diag.engine.limitError': '  - 한도 조회 실패: {error}',
   'diag.engine.detail': '  - 설명: {detail}',
   'diag.engine.empty': '- 엔진 정보 없음',
@@ -133,7 +133,7 @@ const ko = defineKo({
   'diag.source.shell': '셸 명령',
 
   // App errors during this run
-  'diag.errors.note': '실행부가 요청을 처리하다 돌려준 오류와, 화면·음성 처리가 끝나 버린 것처럼 주 프로세스가 알린 오류입니다. 메모리에만 두고 앱을 다시 시작하면 비워집니다. 지난 실행의 일은 최근 로그에서 보세요.',
+  'diag.errors.note': '백그라운드 프로세스가 요청을 처리하다 돌려준 오류와, 화면·음성 처리가 갑자기 종료된 것처럼 앱 본체가 알린 오류입니다. 메모리에만 두고 앱을 다시 시작하면 비워집니다. 지난 실행의 일은 최근 로그에서 보세요.',
   'diag.errors.empty': '- 없음',
   'diag.errors.unknownKind': '알 수 없는 요청',
 
@@ -144,7 +144,7 @@ const ko = defineKo({
   'diag.settings.autoCompactTokens': '{value} 토큰',
   'diag.settings.delegation': '- 위임: {value}',
   'diag.settings.claudeMcp': '- 내 Claude Code MCP도 쓰기: {value}',
-  'diag.settings.mcp': '- 앱 MCP 서버: {servers}개 중 {enabled}개 켜짐 · Codex 자체 설정 MCP {codex} (명령·주소·환경·헤더 값은 싣지 않습니다)',
+  'diag.settings.mcp': '- 앱 MCP 서버: {servers}개 중 {enabled}개 켜짐 · Codex 자체 설정 MCP {codex} (명령·주소·환경·헤더 값은 포함하지 않습니다)',
   'diag.settings.notifications': '- 운영체제 알림: {value}',
   'diag.on': '켜짐',
   'diag.off': '꺼짐',
@@ -159,7 +159,7 @@ const ko = defineKo({
   'diag.log.files': '- 파일: {files}',
   'diag.log.filesNone': '아직 없음',
   'diag.log.readError': '- 읽지 못함: {error}',
-  'diag.log.tail': '- 마지막 {count}줄(최대 200줄, 줄마다 500자까지). 로그에는 대화 내용을 쓰지 않지만 오류 글에 경로가 섞일 수 있습니다.',
+  'diag.log.tail': '- 마지막 {count}줄(최대 200줄, 줄마다 500자까지). 로그에는 대화 내용을 기록하지 않지만 오류 글에 경로가 섞일 수 있습니다.',
 });
 
 const en = defineEn(ko, {

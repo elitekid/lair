@@ -1709,7 +1709,7 @@ export class AppActionRunner {
     }
     const { chainId, from } = info;
     const chainLimitRefusal = (limit: number): { refuse: Refusal } => {
-      const message = tx(language, `AI 간 지시가 한 사슬에서 ${limit}번을 넘어 보내지 않았습니다. 사용자가 직접 이어서 보내야 합니다.`,
+      const message = tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 보내지 않았습니다. 사용자가 직접 이어서 보내야 합니다.`,
         `AI-to-AI instructions exceeded ${limit} in one chain; not sent. The user has to continue.`);
       return { refuse: { code: 'chain-limit', message, display: { outcome: 'failed', detail: message, detailI18n: wire('wireWork.appAction.chainLimit', { limit }) } } };
     };
@@ -1779,10 +1779,10 @@ export class AppActionRunner {
       const shownIn = this.host.textLanguageOf(session);
       // Apply the plan's hide function to names and the next message, including provider key masking.
       const hidden = hide ?? ((value: string): string => this.host.redact(value));
-      const card: AppActionCard = { action: 'chain.continue', title: clip(tx(shownIn, 'AI 간 지시가 한도에 닿았습니다. 계속할까요?', 'AI-to-AI instructions reached the limit. Continue?'), 500),
+      const card: AppActionCard = { action: 'chain.continue', title: clip(tx(shownIn, 'AI 간 지시가 한도에 도달했습니다. 계속할까요?', 'AI-to-AI instructions reached the limit. Continue?'), 500),
         chain: { count, limit, extend: APP_ACTION_CHAIN_EXTEND, path: names.slice(-CHAIN_PATH_MAX).map(hidden),
           ...(text ? { next: clip(hidden(text), CHAIN_NEXT_MAX) } : {}) } };
-      const answer = await this.ask(session, turn, signal, card, tx(shownIn, `AI 간 지시 한도에 닿았습니다 · ${count}번째`, `AI-to-AI instruction limit reached · #${count}`), undefined, wire('wireWork.appAction.chainBody', { count }));
+      const answer = await this.ask(session, turn, signal, card, tx(shownIn, `AI 간 지시 한도에 도달했습니다 · ${count}번째`, `AI-to-AI instruction limit reached · #${count}`), undefined, wire('wireWork.appAction.chainBody', { count }));
       if (answer !== 'accepted' || this.host.closed(session, turn, signal)) return false;
       // Skip extension if another path already raised the same limit.
       const now = this.limits.get(chainId) ?? APP_ACTION_CHAIN_LIMIT;
@@ -2428,7 +2428,7 @@ export class AppActionRunner {
       const chain = info ? { chainId: info.chainId, from: info.from } : { chainId: sentBy!.via === 'ai' ? sentBy!.chainId : turn.id, from: sentBy! };
       const limit = this.limits.get(chain.chainId) ?? APP_ACTION_CHAIN_LIMIT;
       if (this.chainCountOf(chain.chainId, chain.from) + planned > limit && !autoApproves(turn.execution?.approval, this.host.consented())) {
-        return stop('chain-limit', tx(language, `AI 간 지시가 한 사슬에서 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
+        return stop('chain-limit', tx(language, `AI끼리 이어진 지시가 ${limit}번을 넘어 계획을 실행하지 않았습니다.`, `AI-to-AI instructions would exceed ${limit} in one chain; the plan was not run.`), wire('wireWork.appAction.planChainLimit', { limit }));
       }
     }
 
@@ -3120,6 +3120,6 @@ export function recordAppActionActivity(session: Session, turn: Turn, record: Ap
   appendAppActionRecord(turn, record);
   // Save only this request row to avoid serializing the entire conversation.
   try { deps.saveTurn(session, turn.id); }
-  catch (error) { deps.reportError(`앱 동작 기록을 저장하지 못했어. ${message(error)}`); }
+  catch (error) { deps.reportError(`앱 동작 기록을 저장하지 못했습니다. ${message(error)}`); }
   deps.changed(session.id);
 }

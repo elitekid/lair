@@ -1012,31 +1012,31 @@ function normalizeWebBindingList(mapped: unknown[], packaged = false, sshHttp = 
   if (!mapped.length) return { ok: true, bindings: [] };
   const out: WebBinding[] = [];
   for (const item of mapped) {
-    if (!item || typeof item !== 'object') return { ok: false, problem: '웹 출처 설정 모양이 올바르지 않아.', problemKey: 'desktopRemote.host.webShape' };
+    if (!item || typeof item !== 'object') return { ok: false, problem: '웹 출처 설정 형식이 올바르지 않습니다.', problemKey: 'desktopRemote.host.webShape' };
     const tunnel = (item as WebBinding).tunnel;
-    if (tunnel !== 'tailscale' && tunnel !== 'cloudflare') return { ok: false, problem: '웹 출처 통로가 올바르지 않아.', problemKey: 'desktopRemote.host.webTunnel' };
+    if (tunnel !== 'tailscale' && tunnel !== 'cloudflare') return { ok: false, problem: '웹 출처의 연결 방식이 올바르지 않습니다.', problemKey: 'desktopRemote.host.webTunnel' };
     const development = (item as WebBinding).development === true;
     const ssh = (item as WebBinding).ssh === true;
-    if (development && packaged) return { ok: false, problem: '설치 버전에서는 개발 loopback 웹 출처를 쓸 수 없어.', problemKey: 'desktopRemote.host.webDevPackaged' };
-    if (ssh && (development || tunnel !== 'cloudflare')) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처는 개발 표식과 함께 쓸 수 없고 외부 통로(47882) 자리에만 둘 수 있어.', problemKey: 'desktopRemote.host.webSshShape' };
-    if (ssh && !sshHttp) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처는 외부 통로가 켜져 있고 통로 종류가 ssh 일 때만 쓸 수 있어.', problemKey: 'desktopRemote.host.webSshOff' };
-    if (sshHttp && tunnel === 'cloudflare' && !ssh) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 모드에서는 https 웹 출처를 같은 통로에 함께 둘 수 없어.', problemKey: 'desktopRemote.host.webSshMixed' };
+    if (development && packaged) return { ok: false, problem: '설치 버전에서는 개발 loopback 웹 출처를 사용할 수 없습니다.', problemKey: 'desktopRemote.host.webDevPackaged' };
+    if (ssh && (development || tunnel !== 'cloudflare')) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처는 개발용 설정과 함께 사용할 수 없으며 외부용 연결(47882)에만 지정할 수 있습니다.', problemKey: 'desktopRemote.host.webSshShape' };
+    if (ssh && !sshHttp) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처는 외부용 연결이 켜져 있고 연결 방식이 ssh일 때만 사용할 수 있습니다.', problemKey: 'desktopRemote.host.webSshOff' };
+    if (sshHttp && tunnel === 'cloudflare' && !ssh) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 모드에서는 같은 연결에 https 웹 출처를 함께 지정할 수 없습니다.', problemKey: 'desktopRemote.host.webSshMixed' };
     const channelOriginValue = typeof (item as WebBinding).channelOrigin === 'string' ? (item as WebBinding).channelOrigin : '';
     const upstreamHost = typeof (item as WebBinding).upstreamHost === 'string' ? (item as WebBinding).upstreamHost.trim().toLowerCase() : '';
     const channel = development ? developmentLoopbackOrigin(channelOriginValue) : ssh ? sshTunnelOrigin(channelOriginValue) : channelOrigin(channelOriginValue);
-    if (!channel) return { ok: false, problem: '웹 channelOrigin이 올바르지 않아.', problemKey: ssh ? 'desktopRemote.host.webSshOrigin' : 'desktopRemote.host.webChannelOrigin' };
-    if (!upstreamHost || upstreamHost.length > 253) return { ok: false, problem: '웹 upstreamHost가 올바르지 않아.', problemKey: 'desktopRemote.host.webUpstreamHost' };
-    if (ssh && upstreamHost !== new URL(channel).host) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처의 upstreamHost 는 channelOrigin 의 host:포트와 정확히 같아야 해.', problemKey: 'desktopRemote.host.webSshOrigin' };
-    if (development && !/^http:\/\//.test(channel)) return { ok: false, problem: '개발 loopback은 http://127.0.0.1 또는 http://localhost 만 허용해.', problemKey: 'desktopRemote.host.webDevLoopback' };
-    if (!development && !ssh && !/^https:\/\//.test(channel)) return { ok: false, problem: '운영 웹 출처는 https만 허용해.', problemKey: 'desktopRemote.host.webHttpsOnly' };
+    if (!channel) return { ok: false, problem: '웹 channelOrigin 값이 올바르지 않습니다.', problemKey: ssh ? 'desktopRemote.host.webSshOrigin' : 'desktopRemote.host.webChannelOrigin' };
+    if (!upstreamHost || upstreamHost.length > 253) return { ok: false, problem: '웹 upstreamHost 값이 올바르지 않습니다.', problemKey: 'desktopRemote.host.webUpstreamHost' };
+    if (ssh && upstreamHost !== new URL(channel).host) return { ok: false, problem: /* i18n-keep: Original CLI text. The UI uses problemKey. */ 'SSH 웹 출처의 upstreamHost 값은 channelOrigin의 host:포트와 정확히 같아야 합니다.', problemKey: 'desktopRemote.host.webSshOrigin' };
+    if (development && !/^http:\/\//.test(channel)) return { ok: false, problem: '개발 loopback 주소는 http://127.0.0.1 또는 http://localhost만 허용합니다.', problemKey: 'desktopRemote.host.webDevLoopback' };
+    if (!development && !ssh && !/^https:\/\//.test(channel)) return { ok: false, problem: '개발용이 아닌 웹 출처는 https 주소만 허용합니다.', problemKey: 'desktopRemote.host.webHttpsOnly' };
     out.push({ tunnel, channelOrigin: channel, upstreamHost, ...(development ? { development: true } : {}), ...(ssh ? { ssh: true } : {}) });
   }
   const ts = out.filter(item => item.tunnel === 'tailscale');
   const cf = out.filter(item => item.tunnel === 'cloudflare');
-  if (ts.length > 1 && new Set(ts.map(item => item.channelOrigin)).size !== ts.length) return { ok: false, problem: '테일스케일 웹 출처는 통로마다 하나씩만 저장해.', problemKey: 'desktopRemote.host.webTailscaleOnce' };
-  if (cf.length > 1 && new Set(cf.map(item => item.channelOrigin)).size !== cf.length) return { ok: false, problem: '클라우드플레어 웹 출처는 통로마다 하나씩만 저장해.', problemKey: 'desktopRemote.host.webCloudflareOnce' };
+  if (ts.length > 1 && new Set(ts.map(item => item.channelOrigin)).size !== ts.length) return { ok: false, problem: '테일스케일 웹 출처는 연결마다 하나씩만 저장할 수 있습니다.', problemKey: 'desktopRemote.host.webTailscaleOnce' };
+  if (cf.length > 1 && new Set(cf.map(item => item.channelOrigin)).size !== cf.length) return { ok: false, problem: '클라우드플레어 웹 출처는 연결마다 하나씩만 저장할 수 있습니다.', problemKey: 'desktopRemote.host.webCloudflareOnce' };
   if (ts.some(item => item.channelOrigin === 'all' || item.upstreamHost === 'all') || cf.some(item => item.channelOrigin === 'all' || item.upstreamHost === 'all')) {
-    return { ok: false, problem: '두 포트에 공통 all 주소는 허용하지 않아.', problemKey: 'desktopRemote.host.webSharedAll' };
+    return { ok: false, problem: '두 포트에 공통인 all 주소는 허용하지 않습니다.', problemKey: 'desktopRemote.host.webSharedAll' };
   }
   return { ok: true, bindings: out.slice(0, 16) };
 }

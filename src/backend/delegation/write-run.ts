@@ -332,7 +332,7 @@ export class WriteRunner {
     // Initialize used with only the actual candidate target index, defaulting to the delegation index without distribution.
     const usedSlot = new Map<string, number>();
     if (spread) delegation.write!.attempts.forEach((attempt, position) => { const index = slots[position].target.index; if (index !== undefined) usedSlot.set(attempt.id, index); });
-    const done = this.runWrite(sessionId, id, controller, languageLine, baselineDone, handoff, usedSlot, human, useCredits).catch(error => this.deps.reportError(`쓰기 위임 처리 중 오류가 났어. ${message(error)}`));
+    const done = this.runWrite(sessionId, id, controller, languageLine, baselineDone, handoff, usedSlot, human, useCredits).catch(error => this.deps.reportError(`쓰기 위임 처리 중 오류가 났습니다. ${message(error)}`));
     this.deps.trackRun(id, { sessionId, controller, done, write: true });
     this.deps.delegationStarted(sessionId, id);
     this.deps.changed();

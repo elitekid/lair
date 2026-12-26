@@ -626,7 +626,7 @@ export function createPhone(host: PhoneHost) {
   };
   /** Hide temporary session names and IDs based on the backend temporary flag, independent of the name. */
   const TEMPORARY_TITLE = '임시 대화';
-  const TEMPORARY_NOTE = '함께 돈 임시 대화가 바꾼 파일이야.';
+  const TEMPORARY_NOTE = '함께 실행한 임시 대화가 바꾼 파일입니다.';
   /**
    * For rewind and undo with pendingTrash, move files to trash on the PC and report restore-trashed as in desktop restore-ui.ts runRestore.
    * Hide the trash step from phones. Report unknown on call failure or missing response. Set trashed false only on explicit refusal.
@@ -640,7 +640,7 @@ export function createPhone(host: PhoneHost) {
           const done = await main(ctx, 'lair:project-files', { kind: 'trash', folder: item.folder, path: item.path, restoreOp: result.opId }) as ProjectFilesResult;
           if (done.trashed === true) moved.push({ path: item.path, trashed: true });
           else if (done.trashed === false) moved.push({ path: item.path, trashed: false, reason: done.reason ?? '' });
-          else moved.push({ path: item.path, trashed: false, unknown: true, reason: '이동 결과를 받지 못했어.' });
+          else moved.push({ path: item.path, trashed: false, unknown: true, reason: '이동 결과를 받지 못했습니다.' });
         } catch (error) {
           moved.push({ path: item.path, trashed: false, unknown: true, reason: plain(error instanceof Error ? error.message : String(error)) });
         }
@@ -649,7 +649,7 @@ export function createPhone(host: PhoneHost) {
       catch (error) {
         // Recording the outcome failed after trash processing. Warn that files may already have moved.
         const text = plain(error instanceof Error ? error.message : String(error));
-        const note = '파일은 이미 옮겼을 수 있어. 대화를 다시 열어 되돌리기 기록을 확인해 줘.';
+        const note = '파일은 이미 옮겨졌을 수 있습니다. 대화를 다시 열어 되돌리기 기록을 확인해 주세요.';
         if (error instanceof PhoneRefusal) { error.message = `${text} ${note}`; throw error; }
         throw new Error(`${text} ${note}`);
       }
@@ -763,7 +763,7 @@ export function createPhone(host: PhoneHost) {
     const busy = new Map(status.map(item => [item.id, item]));
     return list.map(item => {
       const out: Json = { terminalId: item.id, kind: item.kind, label: item.label, cwd: item.cwd, state: item.state, cols: item.cols, rows: item.rows,
-        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '도는 중'}` };
+        summary: `${item.label} · ${item.state === 'ended' ? '끝남' : '실행 중'}` };
       if (item.sessionId) out.sessionId = item.sessionId;
       if (item.engine) out.engine = item.engine;
       if (item.shellId) out.shellId = item.shellId;
@@ -855,7 +855,7 @@ export function createPhone(host: PhoneHost) {
   async function sourceList(ctx: Ctx, list: ProjectSourceList): Promise<unknown> {
     return sourceListOf(list, await projectFolderOf(ctx, list.projectId));
   }
-  const SOURCE_OUTSIDE = '프로젝트 폴더 안 파일만 자료로 넣을 수 있어.';
+  const SOURCE_OUTSIDE = '프로젝트 폴더 안 파일만 자료로 넣을 수 있습니다.';
 
   const actions: Record<ActionName, (ctx: Ctx) => Promise<unknown>> = {
     // Device management and receipt lookup
@@ -992,12 +992,12 @@ export function createPhone(host: PhoneHost) {
     'session.detachParent': async ctx => none(request(ctx, 'session-detach-parent', { sessionId: ctx.args.sessionId })),
     'folder.remove': async ctx => {
       await request(ctx, 'remove-session-folder', { folderId: ctx.args.folderId });
-      host.notice(`${ctx.device.name}에서 대화 폴더를 지웠어.`);
+      host.notice(`${ctx.device.name}에서 대화 폴더를 삭제했습니다.`);
       return undefined;
     },
     'session.delete': async ctx => {
       await request(ctx, 'delete-session', { sessionId: ctx.args.sessionId });
-      host.notice(`${ctx.device.name}에서 대화를 휴지통으로 옮겼어.`);
+      host.notice(`${ctx.device.name}에서 대화를 휴지통으로 옮겼습니다.`);
       return { undoUntil: new Date(Date.now() + 12_000).toISOString() };
     },
     'session.undoDelete': async ctx => none(request(ctx, 'undo-delete-session', { sessionId: ctx.args.sessionId })),
@@ -1063,7 +1063,7 @@ export function createPhone(host: PhoneHost) {
       if (plan.turnId) out.turnId = plan.turnId;
       if (plan.opId) out.opId = plan.opId;
       if (plan.items.length > RESTORE_ITEM_LIMIT) {
-        return { ...out, ok: false, reason: '바뀐 파일이 너무 많아 폰에서는 되돌릴 수 없어. PC 에서 해 줘.', hash: '', items: [], otherSessions: [] };
+        return { ...out, ok: false, reason: '바뀐 파일이 너무 많아 폰에서는 되돌릴 수 없습니다. PC에서 진행해 주세요.', hash: '', items: [], otherSessions: [] };
       }
       return { ...out,
         items: plan.items.map(item => {
@@ -1125,7 +1125,7 @@ export function createPhone(host: PhoneHost) {
     'session.relocate': async ctx => {
       const destination = ctx.args.noFolder === true ? { noFolder: true } : { projectPath: onePath(ctx, ctx.args, ['relocate']) };
       await request(ctx, 'relocate-session', { sessionId: ctx.args.sessionId, ...destination });
-      host.notice(`${ctx.device.name}에서 대화의 작업 폴더를 옮겼어.`);
+      host.notice(`${ctx.device.name}에서 대화의 작업 폴더를 옮겼습니다.`);
       return undefined;
     },
 
@@ -1167,7 +1167,7 @@ export function createPhone(host: PhoneHost) {
     'queue.resume': async ctx => none(request(ctx, 'queue-resume', { sessionId: ctx.args.sessionId })),
     'queue.clear': async ctx => {
       await request(ctx, 'queue-clear', { sessionId: ctx.args.sessionId });
-      host.notice(`${ctx.device.name}에서 멈춘 대기를 비웠어.`);
+      host.notice(`${ctx.device.name}에서 멈춘 대기 요청을 비웠습니다.`);
       return undefined;
     },
     'draft.save': async ctx => {
@@ -1371,13 +1371,13 @@ export function createPhone(host: PhoneHost) {
     'files.sessions': async ctx => main(ctx, 'lair:list-file-sessions'),
     'files.removeUnused': async ctx => {
       const result = await main(ctx, 'lair:remove-unused-files', ctx.args.targets);
-      host.notice(`${ctx.device.name}에서 쓰지 않는 첨부 파일을 정리했어.`);
+      host.notice(`${ctx.device.name}에서 쓰지 않는 첨부 파일을 정리했습니다.`);
       return result;
     },
     'files.restoreLeftovers': async ctx => main(ctx, 'lair:list-restore-leftovers'),
     'files.removeRestoreLeftover': async ctx => {
       const result = await main(ctx, 'lair:remove-restore-leftover', ctx.args.name) as { bytes: number };
-      host.notice(`${ctx.device.name}에서 복원 뒤 옛 기록 폴더를 지웠어.`);
+      host.notice(`${ctx.device.name}에서 복원 후 남은 이전 기록 폴더를 삭제했습니다.`);
       return { bytes: result.bytes };
     },
 
@@ -1442,7 +1442,7 @@ export function createPhone(host: PhoneHost) {
     'dictation.cancelDownload': async ctx => main(ctx, 'remote:speech', { kind: 'cancel-download' }),
     'dictation.delete': async ctx => {
       const result = await main(ctx, 'remote:speech', { kind: 'delete' });
-      host.notice(`${ctx.device.name}에서 받아쓰기 모델을 지웠어.`);
+      host.notice(`${ctx.device.name}에서 받아쓰기 모델을 삭제했습니다.`);
       return result;
     },
     'dictation.setLanguage': async ctx => main(ctx, 'remote:speech', { kind: 'set-language', language: ctx.args.language }),
@@ -1469,8 +1469,8 @@ export function createPhone(host: PhoneHost) {
         const by = (await engines(ctx))[engine]?.source?.update?.by;
         if (by === 'app') return undefined;
         return refuseWire(409, 'engine-update', wire(by ? 'wireDoor.refuse.engineUpdateElsewhere' : 'wireDoor.refuse.engineInstallUnknown'), by
-          ? '이 설치본은 앱에서 업데이트할 수 없어. 그 컴퓨터에서 설치한 방법대로 업데이트해 줘.'
-          : '설치본을 아직 확인하지 못했어. 잠시 뒤 다시 해 줘.');
+          ? '이 설치본은 앱에서 업데이트할 수 없습니다. 그 컴퓨터에서 설치한 방법대로 업데이트해 주세요.'
+          : '설치본을 아직 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
       };
       const refused = await guide();
       if (refused) throw refused;
@@ -1512,7 +1512,7 @@ export function createPhone(host: PhoneHost) {
     'login.logout': async ctx => {
       if (ctx.args.accountId) await request(ctx, 'account-login', { accountId: ctx.args.accountId, action: 'logout' });
       else await request(ctx, 'engine-login', { engine: ctx.args.engine, action: 'logout' });
-      host.notice(`${ctx.device.name}에서 엔진 로그아웃을 했어.`);
+      host.notice(`${ctx.device.name}에서 엔진 로그아웃을 진행했습니다.`);
       return undefined;
     },
     'account.create': async ctx => {
@@ -1527,7 +1527,7 @@ export function createPhone(host: PhoneHost) {
     'account.delete': async ctx => {
       // The backend rejects removing a new-chat default without a replacement and supplies a wire key. Forward replacement only when explicitly supplied.
       await request(ctx, 'account-delete', { accountId: ctx.args.accountId, ...(ctx.args.replacement !== undefined ? { replacement: ctx.args.replacement } : {}) });
-      host.notice(`${ctx.device.name}에서 엔진 추가 계정을 지웠어.`);
+      host.notice(`${ctx.device.name}에서 엔진 추가 계정을 삭제했습니다.`);
       return undefined;
     },
     // For v2 account management, account 'default' means engine sign-in.
@@ -1586,7 +1586,7 @@ export function createPhone(host: PhoneHost) {
       if (busy.length && resolve.closeTerminals !== true) throw refuseWire(200, 'pc-blocked', wire('wireDoor.refuse.projectTerminalsBusy', { n: busy.length }), `이 프로젝트에 프로그램이 도는 터미널이 ${busy.length}개 있어.`, { blockers: [{ kind: 'busy-terminals', items: busy }] });
       for (const item of busy) await main(ctx, 'lair:terminal-kill', item.terminalId);
       await request(ctx, 'remove-project', { projectId: ctx.args.projectId });
-      host.notice(`${ctx.device.name}에서 프로젝트 등록을 해제했어.`);
+      host.notice(`${ctx.device.name}에서 프로젝트 등록을 해제했습니다.`);
       return undefined;
     },
     // Resolve paths with the project.add picker purpose. The PC gateway and backend check picker evidence, external paths, broad scope and count limits.
@@ -1741,18 +1741,18 @@ export function createPhone(host: PhoneHost) {
     'git.unstageAll': async ctx => none(main(ctx, 'lair:changes', { kind: 'unstage-all', folder: ctx.args.folder })),
     'git.revert': async ctx => {
       await main(ctx, 'lair:changes', { kind: 'revert-file', folder: ctx.args.folder, path: ctx.args.path });
-      host.notice(`${ctx.device.name}에서 Git 변경을 되돌렸어.`);
+      host.notice(`${ctx.device.name}에서 Git 변경을 되돌렸습니다.`);
       return undefined;
     },
     'git.commit': async ctx => {
       const result = await main(ctx, 'lair:changes', { kind: 'commit', folder: ctx.args.folder, message: ctx.args.message }) as ChangesResult;
       if (result.failed?.terminalCommand) gitFailures.set(String(ctx.args.folder), result.failed.terminalCommand);
-      return result.committed ? { committed: result.committed } : { failed: result.failed ?? { reason: '커밋하지 못했어.', output: '' } };
+      return result.committed ? { committed: result.committed } : { failed: result.failed ?? { reason: '커밋하지 못했습니다.', output: '' } };
     },
     'git.push': async ctx => {
       const result = await main(ctx, 'lair:changes', { kind: 'push', folder: ctx.args.folder }) as ChangesResult;
       if (result.failed?.terminalCommand) gitFailures.set(String(ctx.args.folder), result.failed.terminalCommand);
-      return result.pushed ? { pushed: result.pushed } : { failed: result.failed ?? { reason: '푸시하지 못했어.', output: '' } };
+      return result.pushed ? { pushed: result.pushed } : { failed: result.failed ?? { reason: '푸시하지 못했습니다.', output: '' } };
     },
     'git.runInTerminal': async ctx => {
       const folder = String(ctx.args.folder);
@@ -1820,7 +1820,7 @@ export function createPhone(host: PhoneHost) {
     },
     'memory.forget': async ctx => {
       const result = await main(ctx, 'lair:memory', { kind: 'forget', sessionId: ctx.args.sessionId, turnId: ctx.args.turnId, name: ctx.args.name, version: ctx.args.version }) as MemoryResult;
-      if (result.forgot) host.notice(`${ctx.device.name}에서 기억 파일을 잊었어.`);
+      if (result.forgot) host.notice(`${ctx.device.name}에서 기억 파일 하나를 지웠습니다.`);
       return result.conflict ? { conflict: result.conflict } : { forgot: result.forgot };
     },
     // Call lair:request directly for document evidence and project source reads so read-only phones can use source-view.
@@ -1917,7 +1917,7 @@ export function createPhone(host: PhoneHost) {
     },
     'settings.setWorkspace': async ctx => {
       const snapshot = await request(ctx, 'set-workspace', { path: onePath(ctx, ctx.args, ['workspace']) });
-      host.notice(`${ctx.device.name}에서 앱 작업 폴더를 바꿨어.`);
+      host.notice(`${ctx.device.name}에서 앱 작업 폴더를 바꿨습니다.`);
       return { restartRequired: snapshot.workspace.restartRequired };
     },
     'settings.setNewChatDefault': async ctx => none(request(ctx, 'set-new-chat-default', { engine: ctx.args.engine, model: ctx.args.model, ...('account' in ctx.args ? { account: ctx.args.account } : {}),
@@ -2126,7 +2126,7 @@ export function createPhone(host: PhoneHost) {
     'backup.create': async ctx => main(ctx, 'remote:backup', { path: pick(ctx, ctx.args.pickId, ['backup'])[0] }),
     'restore.start': async ctx => {
       const result = await main(ctx, 'remote:restore', { path: pick(ctx, ctx.args.pickId, ['backup'])[0], confirmed: true, resolve: ctx.args.resolve });
-      host.notice(`${ctx.device.name}에서 기록 복원을 시작했어. 앱이 다시 켜져.`);
+      host.notice(`${ctx.device.name}에서 기록 복원을 시작했습니다. 앱이 다시 시작됩니다.`);
       return result;
     },
     'import.preview': async ctx => main(ctx, 'remote:import-inspect', { folder: pick(ctx, ctx.args.pickId, ['import'])[0],
@@ -2134,12 +2134,12 @@ export function createPhone(host: PhoneHost) {
     'import.run': async ctx => {
       const result = await main(ctx, 'remote:import-run', { folder: pick(ctx, ctx.args.pickId, ['import'])[0], confirmed: true,
         ...(ctx.args.uploadsPickId ? { uploads: pick(ctx, ctx.args.uploadsPickId, ['import'])[0] } : {}) });
-      host.notice(`${ctx.device.name}에서 운영 Lair 기록을 가져왔어.`);
+      host.notice(`${ctx.device.name}에서 이전 Lair의 기록을 가져왔습니다.`);
       return result;
     },
     'app.restart': async ctx => {
       const result = await main(ctx, 'remote:restart', { resolve: ctx.args.resolve });
-      host.notice(`${ctx.device.name}에서 앱을 다시 시작했어.`);
+      host.notice(`${ctx.device.name}에서 앱을 다시 시작했습니다.`);
       return result;
     },
     'app.lastRestore': async ctx => {

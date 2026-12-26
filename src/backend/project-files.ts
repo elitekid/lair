@@ -408,8 +408,8 @@ export class ProjectFiles {
       files.push({ path, version: result.version, matches: found });
       matchTotal += found.length;
       output += fileOutput;
-      if (matchTotal >= REPLACE_MATCHES) { truncatedReason = `일치가 ${REPLACE_MATCHES}곳에 닿았어.`; truncatedI18n = wire('wireWork.projectFiles.truncated.matchesReached', { count: REPLACE_MATCHES }); }
-      else if (files.length >= REPLACE_FILES) { truncatedReason = `파일이 ${REPLACE_FILES}개에 닿았어.`; truncatedI18n = wire('wireWork.projectFiles.truncated.filesReached', { count: REPLACE_FILES }); }
+      if (matchTotal >= REPLACE_MATCHES) { truncatedReason = `일치가 ${REPLACE_MATCHES}곳에 도달했어.`; truncatedI18n = wire('wireWork.projectFiles.truncated.matchesReached', { count: REPLACE_MATCHES }); }
+      else if (files.length >= REPLACE_FILES) { truncatedReason = `파일이 ${REPLACE_FILES}개에 도달했어.`; truncatedI18n = wire('wireWork.projectFiles.truncated.filesReached', { count: REPLACE_FILES }); }
     }
     // On size or time truncation show partial results and disable only replace-all.
     if (!truncatedReason && listing.cut) { truncatedReason = '파일 목록이 한도나 시간에 걸려 일부만 봤어.'; truncatedI18n = wire('wireWork.projectFiles.truncated.list'); }

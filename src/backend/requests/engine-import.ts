@@ -58,7 +58,7 @@ function importFailure(error: unknown): never {
   if (error instanceof EngineImportError) {
     switch (error.code) {
       case 'not-found': throw new WireError(wire('wireWork.engineImport.notFound'), '터미널 대화를 찾을 수 없어.');
-      case 'codex-unsupported': throw new WireError(wire('wireWork.engineImport.codexUnsupported'), '이 Codex 버전은 바깥 대화 읽기를 지원하지 않아.');
+      case 'codex-unsupported': throw new WireError(wire('wireWork.engineImport.codexUnsupported'), '이 Codex 버전은 외부 대화 읽기를 지원하지 않아.');
       case 'grok-exists': throw new WireError(wire('wireWork.engineImport.grokExists'), 'Lair 의 Grok 폴더에 같은 번호의 대화가 이미 있어.');
       case 'grok-load-failed': throw new WireError(wire('wireWork.engineImport.grokLoadFailed'), '복사한 Grok 대화를 열지 못했어.');
       case 'timeout': throw new WireError(wire('wireWork.engineImport.timeout'), '터미널 대화를 읽는 데 시간이 너무 오래 걸렸어.');
