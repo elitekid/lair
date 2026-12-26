@@ -15,6 +15,11 @@
         "kind": "fixed",
         "ko": "macOS·Linux에서 대화 기록 파일이 읽기 전용이 됐다가 권한을 되돌려도 앱이 켜지지 않던 문제를 고쳤습니다.",
         "en": "Fixed the app still failing to start on macOS and Linux after a read-only history file was made writable again."
+      },
+      {
+        "kind": "fixed",
+        "ko": "ARM64 Linux에서 AI가 검색어로 앱 기능을 찾으면 실패하던 문제를 고쳤습니다.",
+        "en": "Fixed the AI failing when it searched for app actions by keyword on ARM64 Linux."
       }
     ]
   },
