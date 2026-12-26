@@ -134,6 +134,7 @@ export interface HistoryRequestDeps {
   /** Look up the service conversation Map and call buildSessionBrief, or return null if missing. */
   sessionBrief(sessionId: string, recent: number): SessionBrief | null;
   readDraft(sessionId: string): Draft;
+  copyHome(sessionId: string): string | undefined;
   listSessionFiles(sessionId: unknown, filter: unknown, from?: number): Promise<SessionFileList>;
   listFileSessions(): SessionFileCount[];
   removeUnusedFiles(targets: unknown): Promise<UnusedCleanup>;
@@ -645,7 +646,7 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
     const from = offsetOf(offset);
     const list = await deps.listSessionFiles(sessionId, filter, from);
     const items: Array<Record<string, unknown> & { name: string; note?: string }> = list.items.map(item => ({ sessionId: item.sessionId, turnId: item.turnId, kind: item.kind, attachmentId: item.attachmentId, resultSource: item.resultSource,
-      name: item.name, path: recordPath(item), size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
+      name: item.name, path: recordPath(item, deps.copyHome(item.sessionId)), size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
     // For oversized single items shorten only display fields name and note. Preserve operational path, attachmentId, sessionId and turnId.
     const page = pageOf(items, 0, (item, chars) => {
       const name = clipChars(item.name, chars);

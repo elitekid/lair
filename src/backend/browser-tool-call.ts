@@ -27,6 +27,7 @@ export interface BrowserToolCallDeps {
   engineLanguageOf(session: Pick<Session, 'instructionLanguage'> | undefined): InstructionLanguage;
   isCurrent(session: Session, turn: Turn): boolean;
   filesFor(sessionId: string | null | undefined): Pick<FileAccess, 'resolve'>;
+  copyHome(sessionId: string): string | undefined;
   browserExchange(session: Session, turn: Turn, action: BrowserAction, signal?: AbortSignal, unlimited?: boolean, stepImage?: boolean): Promise<BrowserResult | 'ended' | 'timeout'>;
   finishBrowserCall(session: Session, turn: Turn, action: BrowserAction, result: BrowserResult): Promise<BrowserCallReply>;
   askOrigin: BrowserOrigins['ask'];
@@ -92,7 +93,7 @@ export async function browserToolCallInner(deps: BrowserToolCallDeps, sessionId:
       turnId,
       workFolder: live.turn.execution?.projectPath ?? live.session.projectPath,
       files: action.files,
-      attachments: createUploadAttachmentFinder(live.session, file => deps.filesFor(sessionId).resolve(deps.workspacePath()!, sessionId, file)),
+      attachments: createUploadAttachmentFinder(live.session, file => deps.filesFor(sessionId).resolve(deps.workspacePath()!, sessionId, file), deps.copyHome(sessionId)),
       language: deps.engineLanguageOf(live.session),
       signal,
       jobs: deps.browserPrepares,

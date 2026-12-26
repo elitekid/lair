@@ -55,6 +55,16 @@
         "kind": "fixed",
         "ko": "COM¹, LPT²처럼 위 첨자 숫자가 붙은 Windows 장치 이름이 파일 이름으로 허용되던 문제를 고쳤습니다.",
         "en": "Fixed Windows device names with superscript digits, such as COM¹ and LPT², being accepted as file names."
+      },
+      {
+       "kind": "fixed",
+       "ko": "백업을 다른 위치나 컴퓨터에 복원하면 예전 첨부가 AI에게 전달되지 않고 파일 목록에 없음으로 나오던 문제를 고쳤습니다.",
+       "en": "Fixed earlier attachments not reaching the AI and showing as missing after restoring a backup to another folder or computer."
+      },
+      {
+       "kind": "fixed",
+       "ko": "Windows에서 이름 끝에 점이나 공백이 남은 옛 첨부 사본이 '안 쓰는 파일'에 나오지 않던 문제를 고쳤습니다.",
+       "en": "Fixed Windows copies of earlier attachments with a trailing dot or space being left out of Unused files."
       }
     ]
   },

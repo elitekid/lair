@@ -6,7 +6,7 @@ import { dirname, relative, sep } from 'node:path';
 import { wire } from '../shared/i18n/wire';
 import type { SessionFileItem } from '../shared/contracts';
 import { sensitivePath } from './sensitive-paths';
-import { copyOnDisk, plainPaths, withinPath } from './path-compare';
+import { copyOnDisk, plainPaths, recordPath, withinPath } from './path-compare';
 import { within } from './workspace';
 import { mapLimit } from './engine-import';
 
@@ -15,7 +15,8 @@ const SESSION_FILE_CHECK_CONCURRENCY = 32;
 
 export async function checkSessionFileItems(items: SessionFileItem[], deps: { root: string | undefined | null; forRestart: boolean | undefined; dataDir: string; outsideProject: (path: string) => unknown;
   /** Where the file is when it is not at its recorded path. */
-  storedAt?: (item: SessionFileItem) => string | undefined }): Promise<void> {
+  storedAt?: (item: SessionFileItem) => string | undefined;
+  copyHome: (sessionId: string) => string | undefined }): Promise<void> {
   const root = deps.root;
   // Cache per-path checks only within this call. Each subsequent query checks disk afresh.
   const memo = <T>(cache: Map<string, Promise<T>>, path: string, read: () => Promise<T>): Promise<T> => {
@@ -38,8 +39,9 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
     // For restart confirmation, check only existence for files in this session's history even outside the root (such as /tmp). Preserve open and preview boundaries.
     // External files can also open if regular, outside sensitive locations and free of links. The outside-workspace label is informational.
     const outside = !deps.forRestart && !(item.kind === 'attachment' && item.mode === 'copy') && !(root && (within(root, item.path) || deps.outsideProject(item.path)));
-    const recorded = deps.storedAt?.(item) ?? item.path;
-    const at = item.kind === 'attachment' && item.mode === 'copy' ? copyOnDisk(recorded) : recorded;
+    const stored = deps.storedAt?.(item);
+    const at = item.kind !== 'attachment' ? stored ?? item.path
+      : stored !== undefined && item.mode === 'copy' ? copyOnDisk(stored) : recordPath(item, deps.copyHome(item.sessionId));
     const { info, code: failedCode } = await memo(stats, at, async () => await parentMissing(at) ? { info: null, code: 'ENOENT' } : lstat(at).then(found => ({ info: found }), (error: NodeJS.ErrnoException) => ({ info: null, code: error?.code })));
     const failed = { code: failedCode };
     item.available = Boolean(info?.isFile() && !info.isSymbolicLink());

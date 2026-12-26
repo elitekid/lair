@@ -268,6 +268,7 @@ import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocStateView
   type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
 import type { ProjectSourceRecord } from './store';
 import { recordPath, samePath, withinPath } from './path-compare';
+import { knownDocuments, restartDocuments } from './restart-documents';
 import { createApprovalRoute } from './approval-route';
 import { checkDelegationCommandApproval } from './delegation-command-approval';
 import { createProjectSourceAdd, sourceHandlers } from './project-sources';
@@ -312,7 +313,7 @@ import { startCommandRequest, type CommandStartDeps } from './command-start';
 import { prepareShellDelegationGuard } from './shell-delegation-guard';
 import { childEnvironment as codexEnvironment, findCodex } from './codex-engine';
 import type { EngineLaunch } from '../shared/terminal-protocol';
-import { readAppRequest, refuseSearchName, RESTART_DOCUMENT_LIMIT, SEARCH_NAME_MAX, type RequestInputContext } from './inputs/app-request';
+import { readAppRequest, refuseSearchName, SEARCH_NAME_MAX, type RequestInputContext } from './inputs/app-request';
 import { changesAction } from './inputs/changes';
 import { projectFilesAction } from './inputs/project-files';
 import { sessionFileFilter } from './inputs/session-files';
@@ -1177,7 +1178,7 @@ export class SessionService {
       sessions: this.sessions, kept: this.kept, index: this.contentIndex, preparing: this.preparing, importing: () => Boolean(this.importing),
       copyKept: turn => this.copyKept(turn), eventSeq: id => this.fileEventSeq.get(id) ?? 0, scanCopies: known => this.files.scanCopies(known), trashed: id => this.trash.has(id),
       workspacePath: () => this.workspace.path, dataDir: () => this.store.directory, outsideProject: path => this.outsideProject(path),
-      copyPath: this.archive.copyPath,
+      copyPath: this.archive.copyPath, copyHome: id => this.copyHome(id),
     });
     this.unusedFiles = createUnusedFileRemoval({
       refuse: () => this.refuseUnusedFileRemoval(), files: this.files, sessionFiles: this.sessionFiles, sessions: this.sessions,
@@ -2315,6 +2316,7 @@ export class SessionService {
     engineLanguageOf: session => this.languages.engineLanguageOf(session),
     isCurrent: (session, turn) => this.isCurrent(session, turn),
     filesFor: sessionId => this.filesFor(sessionId),
+    copyHome: sessionId => this.copyHome(sessionId),
     browserExchange: (...args) => this.browserExchanger.exchange(...args),
     finishBrowserCall: (session, turn, action, result) => this.finishBrowserCall(session, turn, action, result),
     askOrigin: (...args) => this.browserOrigins.ask(...args),
@@ -6081,12 +6083,12 @@ export class SessionService {
     }
     const refs = item && !outcome ? this.chatRefRecords(origin, originTurn, text) : [];
     const written = item ? steerText(text, this.engineInputDeps.appActionsOn() ? item.sentFrom : undefined, origin.id, this.languages.engineLanguageOf(origin), this.engineInputDeps.appActionsOn() ? this.engineInputDeps.stopContext(origin, { id }, this.languages.engineLanguageOf(origin)) : undefined, this.chatRefContext(refs, origin)) : text;
-    if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments) } : {}) }); } catch { outcome = undefined; }
+    if (!outcome) try { if (delivery) started = markSteerStart(chain, id); outcome = await active.steer!({ id, text: written, ...(attachments?.length ? { attachments: await sheetAttachments(attachments, this.copyHome(origin.id)) } : {}) }); } catch { outcome = undefined; }
     // Use only the current session object at response time because it may have changed after completion.
     const session = this.sessions.get(origin.id);
     const turn = session?.turns.find(item => item.id === originTurn.id);
     if (!session || !turn) return;
-    if (outcome?.kind === 'accepted' && attachments?.length) void noteSteerImages(turn, turn.execution?.engine ?? 'codex', attachments).then(noted => { if (noted) this.changed(session.id); });
+    if (outcome?.kind === 'accepted' && attachments?.length) void noteSteerImages(turn, turn.execution?.engine ?? 'codex', attachments, this.copyHome(origin.id)).then(noted => { if (noted) this.changed(session.id); });
     const steer = turn.steers?.find(item => item.id === id);
     if (!steer) return;
     // Only engine-accepted human text supplies an originless turn's origin. Save just the origin if already delivered. Leave unset on rejection or silence.
@@ -7495,8 +7497,8 @@ export class SessionService {
     // Include restart fields if this engine has no conversation yet after restart.
     const restarted = restart && mode === 'full' ? { compactionId: restart.record.id, engine: restart.record.engine, text: restart.record.summary ?? '',
       documents: restart.record.restart?.documents ?? [], collapsed: restart.index + 1, ...(restart.record.restart?.newWork ? { newWork: true } : { last: { sessionId: session.id, turn: prior[restart.index]! }, canRead: appActionToolsOn(this.appActionsOn(), session, engine) }) } : undefined;
-    const fill = (turns: Turn[]) => this.store.fillDetails(session, turns);
-    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, fill) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, fill, importedSourceOf(session.compactions, engine, account)), importedSkipped); }
+    const fill = (turns: Turn[]) => this.store.fillDetails(session, turns), home = this.copyHome(session.id);
+    try { return withImportedSkipped(mode === 'delta' ? buildHandoff(handed, 'delta', this.languages.engineLanguageOf(session), false, source, unknown, undefined, fill, undefined, home) : buildHandoff(handed, 'full', this.languages.engineLanguageOf(session), recovered, source, unknown, restarted, fill, importedSourceOf(session.compactions, engine, account), home), importedSkipped); }
     catch (error) {
       if (!(error instanceof HandoffTooLargeError)) throw error;
       throw new WireError(wire('wireRequests.service.handoffOverLimit', { engine: withJosa(ENGINE_LABELS[engine], '으로/로'), ...{ engineEn: ENGINE_LABELS[engine] } }), `보존할 결정·제약과 첨부 목록만으로 인계 한도(8만 자)를 넘어 ${withJosa(ENGINE_LABELS[engine], '으로/로')} 보내지 않았어. 원래 엔진으로 돌아가거나 새 대화에서 이어 가 줘.`);
@@ -7773,7 +7775,7 @@ export class SessionService {
     // Prior requests and input for app history summaries. Coverage ends at the last request read.
     const recordJob = (engine: EngineId, model: string, account?: string): SummaryJob => {
       const fill = (turns: Turn[]) => this.store.fillDetails(session, turns);
-      const scope = Math.max(1, summaryScope(plan.handed, plan.mode, this.languages.engineLanguageOf(session), unknown, fill));
+      const scope = Math.max(1, summaryScope(plan.handed, plan.mode, this.languages.engineLanguageOf(session), unknown, fill, this.copyHome(session.id)));
       const input = summaryInput(plan.handed.slice(0, scope), this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns));
       return { engine, ...(account ? { account } : {}), model, prompt: summaryPrompt(this.languages.engineLanguageOf(session), input, 'handoff', this.answerLanguageNameFor(session)), coversTurnId: plan.handed[scope - 1]!.id,
         inputTurns: input.turns, skippedTurns: input.skipped };
@@ -7883,33 +7885,6 @@ export class SessionService {
     return this.snapshot(next.id);
   }
 
-  /** Attachments and results eligible as restart documents, deduplicated by path with first occurrence winning. */
-  private knownDocuments(session: Session): Map<string, RestartDocument> {
-    const known = new Map<string, RestartDocument>();
-    for (const turn of session.turns) {
-      for (const file of turn.attachments ?? []) if (!known.has(file.path)) known.set(file.path, { name: file.name, path: file.path, source: 'attachment', mode: file.mode });
-      for (const file of turn.resultFiles ?? []) if (!known.has(file.path)) known.set(file.path, { name: basename(file.path), path: file.path, source: 'result' });
-    }
-    return known;
-  }
-
-  /**
-   * Accept only this session's attachments and results plus documents from any restart suggestion, including project sources.
-   * Accept at most 120. Reject excess without silent truncation.
-   */
-  private restartDocuments(session: Session, paths: string[], asked: RestartDocument[] = []): RestartDocument[] {
-    const known = this.knownDocuments(session);
-    for (const doc of asked) if (!known.has(doc.path)) known.set(doc.path, doc);
-    const chosen: RestartDocument[] = [];
-    for (const path of new Set(paths)) {
-      const doc = known.get(path) ?? [...known.values()].find(item => recordPath(item) === path);
-      if (!doc) throw new WireError(wire('wireRequests.service.restartDocMissing'), '고른 문서를 이 대화의 첨부·결과 파일에서 찾지 못했어. 목록을 다시 열어 골라 줘.');
-      chosen.push(doc);
-    }
-    if (chosen.length > RESTART_DOCUMENT_LIMIT) throw new WireError(wire('wireWork.request.restartDocLimit', { limit: RESTART_DOCUMENT_LIMIT }), `새로 시작에 넘길 문서는 ${RESTART_DOCUMENT_LIMIT}개까지야. 줄여서 다시 골라 줘.`);
-    return chosen;
-  }
-
   /** Restart clears all engine conversation bindings so the next request starts a fresh conversation. */
   private applyRestart(session: Session): void {
     delete session.engineThreads;
@@ -7977,9 +7952,9 @@ export class SessionService {
     if (copiedTurn(last)) throw new WireError(wire('wireRequests.service.restartAfterCopied'), '분기 대화가 복사해 온 요청 뒤에서는 새로 시작할 수 없어. 이 대화에서 첫 요청을 보낸 뒤 해 줘.');
     const { base, restart: previous } = this.handedFor(session, session.turns, to, false, toAccount);
     if (previous?.record.afterTurnId === last.id) throw new WireError(wire('wireRequests.service.restartAlreadyHere'), '이미 여기서 새로 시작했어.');
-    const documents = spec.documents ?? this.restartDocuments(session, spec.paths ?? [], spec.ask?.documents);
+    const documents = spec.documents ?? restartDocuments(session, spec.paths ?? [], spec.ask?.documents, this.copyHome(session.id));
     // Reject selected documents exceeding the handoff character cap now without silently dropping them.
-    if (!restartDocumentsFit(documents, this.languages.engineLanguageOf(session),spec.ask?.kind === 'new_work')) throw new WireError(wire('wireRequests.service.restartDocsTooMany'), '고른 문서가 많아 새 대화에 다 넘길 수 없습니다. 줄이세요.');
+    if (!restartDocumentsFit(documents, this.languages.engineLanguageOf(session),spec.ask?.kind === 'new_work', this.copyHome(session.id))) throw new WireError(wire('wireRequests.service.restartDocsTooMany'), '고른 문서가 많아 새 대화에 다 넘길 수 없습니다. 줄이세요.');
     this.checkedProject(session.projectPath);
     // For suggested restarts include ID and reason. Include next instructions for automatic restarts or when send is selected.
     const restart: NonNullable<Compaction['restart']> = { documents,
@@ -8197,7 +8172,7 @@ export class SessionService {
     const paths = args.documents === undefined ? [] : args.documents;
     if (!Array.isArray(paths) || paths.length > RESTART_ASK_DOCUMENT_LIMIT) return refuse(R.documentsLimit(RESTART_ASK_DOCUMENT_LIMIT));
     const first = alive()!;
-    const known = this.knownDocuments(first.session);
+    const known = knownDocuments(first.session);
     const projectPath = first.session.projectPath;
     const documents: RestartDocument[] = [];
     const outside: string[] = [];
@@ -8212,7 +8187,7 @@ export class SessionService {
       if (seen.has(real)) continue;
       seen.add(real);
       // Use existing session attachment or result records when available, then files inside the workspace. Name anything else, links leading outside included, by path only.
-      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(recordPath(doc), real));
+      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(recordPath(doc, this.copyHome(first.session.id)), real));
       if (recorded) { documents.push(recorded); continue; }
       let root: string;
       try { root = await realpath(projectPath); } catch { return refuse(R.folderUnknown); }
@@ -8976,6 +8951,7 @@ export class SessionService {
       await fitTurnImages({
         shrinkImage: (path, signal) => this.documents.shrinkImage(path, signal),
         priorAttachments: () => priorAttachmentsFor(this.engineRunDeps(), session, turn),
+        copyHome: this.copyHome(session.id),
         setFit: fit => { const run = this.active.get(session.id); if (run?.turnId === turn.id) run.imageFit = fit; },
       }, session, turn, controller.signal);
       await this.prepareSources(session, turn, controller);
@@ -9251,6 +9227,7 @@ const viaDelegation = steers.filter(item => item.delivery).length;
       writableFilesFor: sessionId => this.writableFilesFor(sessionId),
       resolveAttachment: (sessionId, file) => this.filesFor(sessionId).resolve(attachmentRoot(this.fileTargetDeps, sessionId), sessionId, file),
       attachmentFolder: async sessionId => (await this.writableFilesFor(sessionId)).attachmentFolder(sessionId),
+      copyHome: sessionId => this.copyHome(sessionId),
       changed: sessionId => this.changed(sessionId),
       steerOpened: session => this.steerOpened(session),
       markDispatched: (session, turn, controller) => this.markDispatched(session, turn, controller),
@@ -9525,6 +9502,9 @@ const viaDelegation = steers.filter(item => item.delivery).length;
    * Trust the registered external project when opening results or workspace files inside it. Otherwise trust the app workspace.
    * External attachments are always copied, so reference attachments stay inside the app workspace.
    */
+  /** Where a conversation's stored copies are now. Temporary ones never move, so their records already say. */
+  copyHome(sessionId: string): string | undefined { return this.store.isTemporary(sessionId) ? undefined : this.files.directory; }
+
   /** Select FileAccess by session ID. Temporary sessions use temporary storage and others use the data directory. */
   private filesFor(sessionId: string | null | undefined): FileAccess {
     if (!sessionId || !this.store.isTemporary(sessionId)) return this.files;

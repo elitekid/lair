@@ -198,7 +198,7 @@ function clip(block: string, limit: number, language: InstructionLanguage): stri
   return first + note(block.length - first.length - last.length) + last;
 }
 
-function retainedLines(turns: Turn[], language: InstructionLanguage): { decisions: string[]; files: string[] } {
+function retainedLines(turns: Turn[], language: InstructionLanguage, home?: string): { decisions: string[]; files: string[] } {
   const decisions = new Set<string>();
   for (const turn of turns) {
     const texts = [asyncReplyDisplay(turn.prompt), ...(turn.steers ?? []).filter(steer => steer.status !== 'sending').map(steer => asyncReplyDisplay(steer.text)), turn.reply];
@@ -216,7 +216,7 @@ function retainedLines(turns: Turn[], language: InstructionLanguage): { decision
     for (const file of turn.attachments ?? []) {
       if (files.has(file.path)) continue;
       const kind = file.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-      const path = recordPath(file);
+      const path = recordPath(file, home);
       files.set(file.path, T(language).attachedLine(file.name, path, kind, existsSync(path) ? '' : T(language).fileGone));
     }
   }
@@ -275,10 +275,10 @@ function importedSummaryBlock(imported: HandoffImportedSource, language: Instruc
 }
 
 /** Restart document lines. Match the input limit of 120 documents in the handoff. */
-function restartDocLines(documents: RestartDocument[], language: InstructionLanguage): string[] {
+function restartDocLines(documents: RestartDocument[], language: InstructionLanguage, home?: string): string[] {
   return documents.slice(0, 120).map(doc => {
     const kind = doc.source === 'result' ? T(language).fileResult : doc.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-    const path = recordPath(doc);
+    const path = recordPath(doc, home);
     return T(language).docLine(doc.name, path, kind, existsSync(path) ? '' : T(language).fileGone);
   });
 }
@@ -287,11 +287,11 @@ function restartDocLines(documents: RestartDocument[], language: InstructionLang
  * Preflight selected document fit at restart request time assuming the longest summary (SUMMARY_LIMIT).
  * Measure only restart guidance, summary and document list. Earlier history folds into the summary.
  */
-export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false): boolean {
+export function restartDocumentsFit(documents: RestartDocument[], language: InstructionLanguage, newWork = false, home?: string): boolean {
   if (!documents.length) return true;
   // The first handoff after restart includes only subsequent turns. Exclude retained sections of history about to be summarized.
   const prefix = `${OPEN}\n${T(language).intro}`;
-  const docs = restartDocLines(documents, language).join('\n').length;
+  const docs = restartDocLines(documents, language, home).join('\n').length;
   // Reserve separate final user and reply allowances except for new work handoffs, which omit the final turn.
   const block = newWork ? docs + 400 : SUMMARY_LIMIT + docs + 400 + 2 * RESTART_LAST_LIMIT + 600;
   return block + NOTE_RESERVE < HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
@@ -314,9 +314,9 @@ function restartLastBlock(last: NonNullable<HandoffRestartSource['last']>, unkno
   return lines.length ? `${T(language).restartLastHead(turn.id)}\n${lines.join('\n')}\n\n` : '';
 }
 
-function restartBlock(restart: HandoffRestartSource, language: InstructionLanguage, unknown = 'codex', canRead = false): string {
+function restartBlock(restart: HandoffRestartSource, language: InstructionLanguage, unknown = 'codex', canRead = false, home?: string): string {
   const body = restart.text.trim();
-  const docs = restartDocLines(restart.documents, language);
+  const docs = restartDocLines(restart.documents, language, home);
   // For new work include only one guidance line and documents without a previous work summary.
   if (restart.newWork) return `${T(language).restartNewWorkNote(restart.collapsed)}\n\n` + (docs.length ? `${T(language).restartDocsHead}\n${docs.join('\n')}\n\n` : '');
   return `${T(language).restartNote(restart.collapsed)} ${canRead ? T(language).restartCheckNote : T(language).restartCheckAsk}\n\n`
@@ -361,10 +361,10 @@ function pickRecent(turns: Turn[], limit: number, unknown: string, language: Ins
 }
 
 /** Handoff heading, retained section and room for recent verbatim text. Throw HandoffTooLargeError if retained content alone exceeds the limit. */
-function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage) {
+function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, home?: string) {
   const prefix = `${OPEN}\n${T(language).intro}${mode === 'delta' ? `\n${T(language).deltaIntro}` : ''}`;
   const bodyLimit = HANDOFF_LIMIT - prefix.length - CLOSE.length - 2;
-  const { decisions, files } = retainedLines(turns, language);
+  const { decisions, files } = retainedLines(turns, language, home);
   const retained = decisions.length || files.length ? `${T(language).retainedHead}\n${[...decisions, ...files].join('\n')}\n\n` : '';
   if (retained.length + NOTE_RESERVE >= bodyLimit) throw new HandoffTooLargeError(T(language).retainedTooLarge);
   return { prefix, decisions, files, retained, recentLimit: bodyLimit - retained.length - NOTE_RESERVE };
@@ -375,11 +375,11 @@ function layout(turns: Turn[], mode: 'full' | 'delta', language: InstructionLang
  * and imported legacy turns with their source app.
  */
 export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, recovered = false, source?: HandoffSummarySource, unknown = 'codex',
-  restart?: HandoffRestartSource, fill?: (turns: Turn[]) => void, imported?: HandoffImportedSource): Handoff | undefined {
+  restart?: HandoffRestartSource, fill?: (turns: Turn[]) => void, imported?: HandoffImportedSource, home?: string): Handoff | undefined {
   if (!turns.length && !restart && !imported) return undefined;
-  const { prefix, decisions, files, retained: kept, recentLimit: room } = layout(turns, mode, language);
+  const { prefix, decisions, files, retained: kept, recentLimit: room } = layout(turns, mode, language, home);
   // After restart prepend the restart section to the handoff of subsequent turns.
-  const restarted = restart ? restartBlock(restart, language, unknown, restart.canRead) : '';
+  const restarted = restart ? restartBlock(restart, language, unknown, restart.canRead, home) : '';
   if (restarted && kept.length + restarted.length + NOTE_RESERVE >= HANDOFF_LIMIT - prefix.length - CLOSE.length - 2) {
     throw new HandoffTooLargeError(T(language).restartTooLarge);
   }
@@ -436,9 +436,9 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
  * Count leading turns that no longer fit verbatim once the summary occupies space. Read that many leading turns when
  * generating a handoff summary from app history. Throw HandoffTooLargeError if retained content alone exceeds the limit.
  */
-export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, unknown = 'codex', fill?: (turns: Turn[]) => void): number {
+export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: InstructionLanguage, unknown = 'codex', fill?: (turns: Turn[]) => void, home?: string): number {
   if (!turns.length) return 0;
-  const { recentLimit } = layout(turns, mode, language);
+  const { recentLimit } = layout(turns, mode, language, home);
   const room = recentLimit - SUMMARY_LIMIT - SUMMARY_HEAD;
   return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill).omitted;
 }

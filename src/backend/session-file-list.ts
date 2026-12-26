@@ -28,6 +28,7 @@ interface SessionFilesDeps {
   scanCopies(known: (sessionId: string, attachmentId: string) => boolean): Promise<LooseCopy[]>;
   workspacePath(): string | undefined | null;
   dataDir(): string;
+  copyHome(sessionId: string): string | undefined;
   outsideProject(path: string): unknown;
   /** Where the copy of an attachment lies while its conversation is archived. */
   copyPath?(sessionId: string, attachmentId: string, name: string): string | undefined;
@@ -161,7 +162,7 @@ export function createSessionFiles(deps: SessionFilesDeps) {
   }
 
   const check = (items: SessionFileItem[], filter: SessionFileFilter) => checkSessionFileItems(items, { root: deps.workspacePath(), forRestart: filter.forRestart,
-    dataDir: deps.dataDir(), outsideProject: path => deps.outsideProject(path),
+    dataDir: deps.dataDir(), copyHome: id => deps.copyHome(id), outsideProject: path => deps.outsideProject(path),
     storedAt: item => item.kind === 'attachment' && item.mode === 'copy' && item.attachmentId ? deps.copyPath?.(item.sessionId, item.attachmentId, item.name) : undefined });
 
   const place = (shown: SessionFileItem[], sessions: Session[]) => placeFileItems(shown, sessions.map(session => ({ id: session.id, projectPath: session.projectPath })));

@@ -3,7 +3,7 @@
 // Check each component separately with lstat. Node reports both symlinks and Windows junctions via isSymbolicLink.
 import { piecePlanNative, pathStateMemoNative, pathStateNative, pathStatesNative, pathStateSyncNative, writeIoError, type PathMemo } from './checkpoint-native';
 import { existsSync } from 'node:fs';
-import { posix, toNamespacedPath, win32 } from 'node:path';
+import { join, posix, toNamespacedPath, win32 } from 'node:path';
 
 export type { PathMemo };
 
@@ -36,9 +36,15 @@ export function nativePath(path: string): string {
   return cutName(path) === path ? path : toNamespacedPath(path);
 }
 
-/** The path to hand out or compare for an attachment or document record. Only stored copies differ from the record. */
-export function recordPath(record: { mode?: string; path: string }): string {
-  return record.mode === 'copy' ? copyOnDisk(record.path) : record.path;
+/**
+ * The path to hand out or compare for an attachment or document record. Only stored copies differ from the record.
+ * A copy is kept in attachments/<chat>/<attachment>/<name> under the folder that stores the chat's files now. A restored backup keeps records
+ * with the folder or computer it was made on, so only those last parts are taken from the record. Without home the recorded folder is used.
+ */
+export function recordPath(record: { mode?: string; path: string }, home: string | undefined): string {
+  if (record.mode !== 'copy') return record.path;
+  const tail = record.path.split(/[\\/]/).slice(-4);
+  return copyOnDisk(home !== undefined && tail[0] === 'attachments' ? join(home, ...tail) : record.path);
 }
 
 /** Normalize only equivalent Windows spellings. Return null for incomparable paths such as drive-relative paths or other device namespaces. */

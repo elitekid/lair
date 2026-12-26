@@ -331,7 +331,7 @@ export function unusedFailure(name: string, error: unknown): UnusedCleanup['fail
 const sideBySide = (files: readonly Attachment[]): number => files.some(file => file.size > 8 * 1024 * 1024) ? 2 : 4;
 
 export class FileAccess {
-  private readonly directory: string;
+  readonly directory: string;
   private readonly store: FileStore;
   /** App data directory for sensitive location checks (engine-homes, secrets and remote). Temporary storage is supplied separately. */
   private readonly dataDir: string;
@@ -541,6 +541,12 @@ export class FileAccess {
     return this.copy(sessionId, safeNameNative(redactProviderKeys(source.name)), source.path);
   }
 
+  /** The store in its \\?\ form. Windows drops trailing dots and spaces from plain paths, so a copy that kept them is only reached this way. */
+  private longStore(): FileStore { return { ...this.store, storage: toNamespacedPath(this.store.storage) }; }
+
+  /** A path the long store answered with, written the way the rest of the app writes it. */
+  private plainPath(path: string): string { return this.store.storage + path.slice(toNamespacedPath(this.store.storage).length); }
+
   /**
    * Find stored copies that skip does not select.
    * Count only attachment ID directories containing exactly one matching regular file. Skip ambiguous temporary files, multiple files and links.
@@ -551,8 +557,8 @@ export class FileAccess {
     const sessions: string[] = [], ids: string[] = [];
     for (const [index, session] of all.sessions.entries()) if (!skip(session, all.ids[index])) { sessions.push(session); ids.push(all.ids[index]); }
     if (!ids.length) return [];
-    const found = await attachInspectNative(this.store, sessions, ids);
-    return found.names.map((name, index) => ({ sessionId: sessions[found.picks[index]], attachmentId: ids[found.picks[index]], name, path: found.paths[index],
+    const found = await attachInspectNative(this.longStore(), sessions, ids);
+    return found.names.map((name, index) => ({ sessionId: sessions[found.picks[index]], attachmentId: ids[found.picks[index]], name, path: this.plainPath(found.paths[index]!),
       size: found.sizes[index], modifiedAt: new Date(found.times[index]).toISOString() }));
   }
 
@@ -563,11 +569,11 @@ export class FileAccess {
   async describeCopy(sessionId: string, attachmentId: string): Promise<Attachment> {
     requireId(sessionId);
     requireId(attachmentId);
-    const copy = await attachDescribeNative(this.store, sessionId, attachmentId);
+    const copy = await attachDescribeNative(this.longStore(), sessionId, attachmentId);
     if (copy.code === FILE_CODE.notEmpty) throw new WireError(wire('wireWork.unused.copyGone'), '사본이 이미 없어. 목록을 새로 고쳐 줘.');
     if (copy.code === FILE_CODE.shape) throw new WireError(wire('wireWork.unused.copyShape'), '사본 폴더의 모양이 달라 열지 않았어.');
     if (copy.code) throw fileError(copy);
-    return { id: attachmentId, name: copy.name, path: copy.path, mode: 'copy', size: copy.size, sha256: copy.sha, createdAt: new Date(copy.ms).toISOString() };
+    return { id: attachmentId, name: copy.name, path: this.plainPath(copy.path), mode: 'copy', size: copy.size, sha256: copy.sha, createdAt: new Date(copy.ms).toISOString() };
   }
 
   /**
@@ -579,7 +585,7 @@ export class FileAccess {
     requireId(sessionId);
     requireId(attachmentId);
     // A copy that keeps such a tail on disk is reached only through the \\?\ form of the store.
-    const store = name !== null && cutName(name) !== name ? { ...this.store, storage: toNamespacedPath(this.store.storage) } : this.store;
+    const store = name !== null && cutName(name) !== name ? this.longStore() : this.store;
     const reply = await attachRemoveNative(store, sessionId, attachmentId, name, dropSession);
     if (reply.code <= 1) return reply.code ? 'missing' : 'removed';
     if (!reply.why.call) switch (reply.code) {
