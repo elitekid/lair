@@ -12,6 +12,7 @@ export async function writeRustNotices(outfile, modules) {
   // Cargo.lock includes unbuilt platforms. Collect only pinned versions listed in rustc dependency files (.d).
   // Read all target directories because releases cross-compile Linux under zig-<hash>/ before building the server on Mac.
   // Read remaining dependency files even without binaries because only Linux packages include OCR.
+  // Cargo 1.100+ writes them to release/build/<package>/<hash>/out/ instead of release/deps/.
   const binaries = await readdir('dist/documents/native');
   const crates = new Map();
   for (const module of modules ?? await lockedModules()) {
@@ -20,7 +21,9 @@ export async function writeRustNotices(outfile, modules) {
       .map(([, name, version]) => `${name}-${version}`));
     const cwd = process.env.CARGO_TARGET_DIR || '.local/cargo';
     let found = false;
-    for await (const file of glob(['', 'zig-*/', 'mingw/'].flatMap(root => [`${root}${module}/release/deps/*.d`, `${root}${module}/*/release/deps/*.d`]), { cwd })) {
+    const patterns = ['', 'zig-*/', 'mingw/'].flatMap(root => [`${root}${module}`, `${root}${module}/*`])
+      .flatMap(dir => [`${dir}/release/deps/*.d`, `${dir}/release/build/*/*/out/*.d`]);
+    for await (const file of glob(patterns, { cwd })) {
       const info = await readFile(`${cwd}/${file}`, 'utf8');
       // Windows dependency paths start with C:\ and use backslashes.
       const match = /^((?:[A-Za-z]:)?[\\/][^\n]*?[\\/]registry[\\/]src[\\/][^\\/\n]+[\\/]([^\\/\n]+))[\\/][^\n]*:\r?$/m.exec(info);

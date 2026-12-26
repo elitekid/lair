@@ -33,6 +33,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "Rust 1.100 이상에서 Lair를 소스로 빌드하면 라이선스 고지 단계에서 멈추던 문제를 고쳤습니다.",
+        "en": "Fixed building Lair from source with Rust 1.100 or later stopping at the license notice step."
+      },
+      {
+        "kind": "fixed",
         "ko": "HTTP로 연결한 MCP 서버의 아주 큰 응답을 읽는 데 오래 걸리던 문제를 고쳤습니다.",
         "en": "Fixed very large responses from MCP servers connected over HTTP taking a long time to read."
       },
