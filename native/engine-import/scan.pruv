@@ -15,6 +15,9 @@ trusted rust fn absolute(s: str) -> bool ensures true = "::pruv_str::io::absolut
 trusted rust fn windows() -> bool ensures true = "::pruv_str::io::windows";
 trusted rust fn lower(s: str) -> String ! alloc ensures true = "::pruv_str::io::lower";
 trusted rust fn cancelled() -> bool ! fs ensures true = "::pruv_str::io::cancelled";
+trusted rust type Halt = "::pruv_str::io::Halt" drop ! fs;
+trusted rust fn halt() -> Halt ! fs ensures true = "::pruv_str::io::halt";
+trusted rust fn halted(flag: Halt) -> bool ! fs ensures true = "::pruv_str::io::halted";
 
 /// Recent files sampled per folder.
 const NEWEST: i64 = 8;
@@ -455,9 +458,10 @@ const SPREAD: i64 = 32;
 /// The time of a path that is not a regular file.
 const NO_FILE: f64 = -1.0e300;
 
-fn file_time(paths: Vec<String>, i: i64) -> f64 ! fs
+fn file_time(paths: Vec<String>, flag: Halt, i: i64) -> f64 ! fs
   requires 0 <= i && i < len(paths)
 {
+  if halted(flag) { return NO_FILE; }
   let Some(info) = look(vec_get::<String>(paths, i)) else { return NO_FILE; };
   if info.kind != 1 { return NO_FILE; }
   return info.time;
@@ -467,12 +471,13 @@ fn file_time(paths: Vec<String>, i: i64) -> f64 ! fs
 fn file_times(paths: Vec<String>) -> [f64] ! fs, alloc {
   let count: i64 = len(paths);
   let mut times: [f64] = alloc(count, NO_FILE);
+  let flag: Halt = halt();
   if count >= SPREAD && windows() {
-    par for i in 0..count workers 4 { times[i] = file_time(paths, i); }
+    par for i in 0..count workers 4 { times[i] = file_time(paths, flag, i); }
   } else {
     for i in 0..count {
       if i >= len(times) { break; }
-      times[i] = file_time(paths, i);
+      times[i] = file_time(paths, flag, i);
     }
   }
   return move times;
@@ -505,6 +510,12 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
   }
   let count: i64 = len(paths);
   let mut times: [f64] = file_times(paths);
+  // A cancelled read leaves times out, so the step is taken back whole.
+  if cancelled() {
+    w.at = first;
+    out.done = false;
+    return move out;
+  }
   for i in 0..count {
     if i >= len(times) || i >= len(paths) { break; }
     let time: f64 = times[i];

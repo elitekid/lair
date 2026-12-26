@@ -22,6 +22,9 @@ pub fn under_home(a: &str, b: &str) -> bool { unreachable!() }
 pub fn lower(s: &str) -> String { unreachable!() }
 pub fn env(s: &str) -> String { unreachable!() }
 pub fn cancelled() -> bool { unreachable!() }
+pub struct Halt;
+pub fn halt() -> Halt { unreachable!() }
+pub fn halted(flag: &Halt) -> bool { unreachable!() }
 pub fn alive(pid: i64) -> bool { unreachable!() }
 pub fn database(path: &str) -> bool { unreachable!() }
 pub fn query(sql: &str, a: &str, b: &str, texts: i64, slot: i64, limit: i64, err: &mut i64) -> Vec<Row> { unreachable!() }

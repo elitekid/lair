@@ -88,6 +88,14 @@ pub fn env(s: &str) -> String {
 pub fn cancelled() -> bool {
     current(|s| s.cancel.load(Ordering::Relaxed))
 }
+/// The cancel flag of the running walk, for work spread over threads that have no scope.
+pub struct Halt(Arc<AtomicBool>);
+pub fn halt() -> Halt {
+    current(|s| Halt(s.cancel.clone()))
+}
+pub fn halted(flag: &Halt) -> bool {
+    flag.0.load(Ordering::Relaxed)
+}
 pub fn alive(pid: i64) -> bool {
     if !(1..=i32::MAX as i64).contains(&pid) {
         return false;
