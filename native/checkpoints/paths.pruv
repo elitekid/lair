@@ -10,8 +10,11 @@ fn target_absolute(p: str, platform: i64) -> bool {
   let win: bool = platform == 2;
   return (len(p) > 0 && path_sep(p[0],win)) || (win && len(p) >= 3 && drive_letter(p[0]) && p[1] == 58 && path_sep(p[2],true));
 }
-fn target_clean(p: str) -> bool {
-  for i in 0..len(p) { if p[i] == 0 { return false; } }
+fn target_clean(p: str) -> bool
+  ensures result ==> forall i in 0..len(p): p[i] != 0
+  ensures (forall i in 0..len(p): p[i] != 0) ==> result
+{
+  for i in 0..len(p) invariant forall k in 0..i: p[k] != 0 { if p[i] == 0 { return false; } }
   return true;
 }
 pub fn attachment_location(root: str, path: str, platform: i64) -> i64 ! fs, alloc {
@@ -239,9 +242,43 @@ fn save_reserved(name: [u8]) -> bool {
     && ((a == 99 && b == 111 && c == 109) || (a == 108 && b == 112 && c == 116));
 }
 
-fn save_name_valid(name: str) -> bool {
+// Contract vocabulary only: no code is generated, and public contracts may not call private functions.
+pub pred fn plain_file_name(name: str) -> bool {
+  // At most 180 bytes (not characters).
+  return 0 < len(name) && len(name) <= 180
+    // No ASCII control byte and none of / \ : < > " | ? *, so the name cannot reach another folder, drive or stream.
+    && (forall i in 0..len(name): name[i] >= 32 && name[i] != 127
+      && name[i] != 47 && name[i] != 92 && name[i] != 58 && name[i] != 60 && name[i] != 62
+      && name[i] != 34 && name[i] != 124 && name[i] != 63 && name[i] != 42)
+    // Windows drops a trailing dot or space. This also rules out "." and "..".
+    && name[len(name)-1] != 46 && name[len(name)-1] != 32;
+}
+pub pred fn three_letters(name: str, word: str) -> bool {
+  return len(name) >= 3 && len(word) == 3 && (name[0] == word[0] || name[0] == word[0] + 32)
+    && (name[1] == word[1] || name[1] == word[1] + 32) && (name[2] == word[2] || name[2] == word[2] + 32);
+}
+// The Windows device names, in either case, alone or followed by a dot: CON PRN AUX NUL COM1-9 LPT1-9.
+// The superscript digit forms (COM¹ and the like) are not in this list.
+pub pred fn device_name(name: str) -> bool {
+  return len(name) >= 3 && (((len(name) == 3 || name[3] == 46)
+      && (three_letters(name,"CON") || three_letters(name,"PRN") || three_letters(name,"AUX") || three_letters(name,"NUL")))
+    || (len(name) >= 4 && name[3] >= 49 && name[3] <= 57 && (len(name) == 4 || name[4] == 46)
+      && (three_letters(name,"COM") || three_letters(name,"LPT"))));
+}
+pub pred fn absolute_path(p: str, platform: i64) -> bool {
+  return (len(p) > 0 && (p[0] == 47 || (platform == 2 && p[0] == 92)))
+    || (platform == 2 && len(p) >= 3 && ((65 <= p[0] && p[0] <= 90) || (97 <= p[0] && p[0] <= 122))
+      && p[1] == 58 && (p[2] == 47 || p[2] == 92));
+}
+
+fn save_name_valid(name: str) -> bool
+  // Allowed exactly when the name is plain and is not a device name.
+  ensures result ==> plain_file_name(name) && !device_name(name)
+  ensures plain_file_name(name) && !device_name(name) ==> result
+{
   if len(name) == 0 || len(name) > SAVE_LIMIT || save_tail(name[len(name)-1]) { return false; }
-  for i in 0..len(name) {
+  for i in 0..len(name)
+    invariant forall k in 0..i: !save_forbidden(name[k]) {
     if save_forbidden(name[i]) { return false; }
   }
   return !save_reserved(str_bytes(name));
@@ -272,7 +309,16 @@ pub fn safe_name(name: str) -> String ! alloc {
   return lossy(subview(part,0,w_cut(part)));
 }
 
-pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc {
+// Necessary conditions for allowing a save, not sufficient ones.
+// Not stated yet: the length limit (the public contract cannot call the private too_long), and on macOS and Windows
+// that path, normalized and joined name the same place (path_form allocates, so a contract cannot call it).
+pub fn save_path_valid(path: str, normalized: str, joined: str, name: str, limit: i64, platform: i64) -> bool ! alloc
+  ensures result ==> absolute_path(path,platform)
+  ensures result ==> forall i in 0..len(path): path[i] != 0
+  ensures result ==> plain_file_name(name) && !device_name(name)
+  // Elsewhere than macOS and Windows the three spellings are identical.
+  ensures result && platform != 1 && platform != 2 ==> string_eq(path,normalized) && string_eq(path,joined)
+{
   if !target_absolute(path,platform) || too_long(path,limit) || !target_clean(path) || !save_name_valid(name) { return false; }
   // On Windows, windows_form can reject even identical path strings.
   if platform != 2 && string_eq(path,normalized) && string_eq(path,joined) { return true; }
@@ -303,9 +349,19 @@ pub fn image_remap(root: str, project: str, path: str, platform: i64) -> bool ! 
   return within_key(given,key,true,platform);
 }
 
-pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc {
+// Only judges; the restore itself happens in the caller. True means: the backup is named "file-" and digits, and the
+// path has an absolute form ("..", NUL and links are not examined by these clauses). The code also requires the path
+// to be under root, but that is not stated: within_path has effects, so a contract cannot call it.
+pub fn restore_location(root: str, path: str, backup: str, platform: i64) -> bool ! fs, alloc
+  ensures result ==> 6 <= len(backup) && len(backup) <= 14 && eq_range(backup,0,"file-",0,5)
+  ensures result ==> forall i in 5..len(backup): 48 <= backup[i] && backup[i] <= 57
+  ensures result ==> absolute_path(path,platform)
+{
   if len(backup) < 6 || len(backup) > 14 || !backup.starts_with("file-") { return false; }
-  for i in 5..len(backup) { if backup[i] < 48 || backup[i] > 57 { return false; } }
+  for i in 5..len(backup)
+    invariant forall k in 5..i: 48 <= backup[k] && backup[k] <= 57 {
+    if backup[i] < 48 || backup[i] > 57 { return false; }
+  }
   return target_absolute(path,platform) && within_path(root,path,false,platform);
 }
 

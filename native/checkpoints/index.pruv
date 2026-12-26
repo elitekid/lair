@@ -2903,7 +2903,10 @@ fn windows_form(path: str) -> Option<String> ! alloc {
   return Some::<String>(lossy(subview(p,start,len(p))));
 }
 
-fn path_form(path: str, platform: i64) -> Option<String> ! alloc {
+fn path_form(path: str, platform: i64) -> Option<String> ! alloc
+  // Neither macOS nor Windows: a path is its own form.
+  ensures platform != 1 && platform != 2 ==> is_some(result) && string_eq(some_val(result),path)
+{
   if platform == 2 { return windows_form(path); }
   if platform == 1 && !text_nfc_same(path) { return Some::<String>(path.nfc()); }
   return Some::<String>(string_from(path));
@@ -3096,7 +3099,19 @@ fn inside_key(path: str, platform: i64) -> Option<String> ! fs, alloc {
   return Some::<String>(move key);
 }
 
-fn within_key(root: str, path: str, allow_same: bool, platform: i64) -> bool {
+// Compares bytes only. See inside_key for resolving ".." and for Windows case folding. Links are not checked here.
+fn within_key(root: str, path: str, allow_same: bool, platform: i64) -> bool
+  // A path judged inside starts with the whole folder key.
+  ensures result ==> len(root) <= len(path) && eq_range(path,0,root,0,len(root))
+  // The folder itself counts exactly when the caller allows it.
+  ensures string_eq(root,path) ==> result == allow_same
+  // A longer path continues at a separator, so a sibling such as "/a/bc" is not inside "/a/b".
+  ensures result && len(path) > len(root) ==> len(root) > 0
+    && (path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2))
+  // Nothing under the folder is turned away.
+  ensures len(root) > 0 && len(path) > len(root) && eq_range(path,0,root,0,len(root))
+    && (path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2)) ==> result
+{
   if string_eq(root,path) { return allow_same; }
   if len(root) == 0 || len(path) <= len(root) || !path.starts_with(root) { return false; }
   return path_sep(root[len(root)-1],platform == 2) || path_sep(path[len(root)],platform == 2);
