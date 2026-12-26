@@ -13,8 +13,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "Windows에서 대체 방식으로 엔진을 설치하다 실패하면 화면에 진단 안내가 빠지던 문제를 고쳤습니다.",
-        "en": "Fixed a failed engine install through the Windows fallback method leaving its diagnostic note off the screen."
+        "ko": "Windows에서 대체 방식으로 엔진을 설치하거나 업데이트하다 실패하면 화면에 진단 안내가 빠지던 문제를 고쳤습니다.",
+        "en": "Fixed a failed engine install or update through the Windows fallback method leaving its diagnostic note off the screen."
       },
       {
         "kind": "fixed",

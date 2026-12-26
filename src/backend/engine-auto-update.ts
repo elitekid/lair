@@ -223,7 +223,7 @@ export function createEngineAutoUpdate(deps: EngineAutoUpdateDeps) {
       clear(id);
     } else if (note?.code === 'cancelled') {
       clear(id);
-    } else if (note && !note.ok && note.textI18n && HELD_KEYS.has(note.textI18n.key)) {
+    } else if (note && !note.ok && note.textI18n && HELD_KEYS.has(String(note.textI18n.args?.of ?? note.textI18n.key))) {
       // File in use. Retry next cycle without counting a failure.
       setItem(id, { state: 'held', at: deps.now(), note });
     } else fail(id, target, note ? { note } : { code: 'no-result' });
