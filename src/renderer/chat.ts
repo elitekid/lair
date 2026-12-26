@@ -19,7 +19,7 @@ import { syncCancelNotice } from './send-cancel.js';
 import { engineIdOf } from './engine-label.js';
 import { displayText, foldsAsProgress, narrationOn, splitProgress, turnDisplay, type TurnDisplay } from '../logic/narration.js';
 import { activityLog, finishedElapsed, followActivityLogs, logOpen, setLogOpen, paintCollected, replyTailNoteId, setWorkFilesOpen, tailLine, viewedImageSlot, workFilesOpen } from './activity.js';
-import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, steerStateText, usageText, usageTitle } from './delegation.js';
+import { ensureDelegationTicker, repaintBundleFolds, progressDelegationName, approvalLine, startDelegationTicker, delegationCards, delegationKey, openDelegation, delegationBusyKey, directDelegationCards, directDelegationsOf, delegationsOf, deliveryLabel, deliveryOnly, openDelivery, openSteerDelivery, steerDeliveryIds, usageText, usageTitle } from './delegation.js';
 import { delegationChangeBlock } from './direct-delegation.js';
 import { settingsProposalCards,settingsProposalKey, settingsProposalsOf } from './settings-proposal.js';
 import { settingsStartBlock } from './settings-assistant-start.js';
@@ -1518,7 +1518,7 @@ function headNodes(pane: Pane, session: Session, turn: Turn, divider: boolean, c
   const handoff = handoffNote(session, turn);
   if (handoff) nodes.push(handoff);
   if (turn.delivery && !deliveryOnly(turn)) {
-    nodes.push(node('p', 'lair-inline-note lair-handoff-note', deliveryLabel(session, turn.delivery.delegationIds, 'sentWith', '', turn.delivery.childIds)));
+    nodes.push(node('p', 'lair-inline-note lair-handoff-note', deliveryLabel(session, turn.delivery.delegationIds, 'sentWith', turn.delivery.childIds)));
   }
   if (reports.length) {
     const [result, ...results] = reports;
@@ -1583,7 +1583,7 @@ function steerNode(pane: Pane, session: Session, turn: Turn, steer: Steer, ids: 
     const nodes = [card];
     const status = steerStatusNote(steer, running, engine);
     if (status) card.append(status);
-    else if (ids.length && !steer.cancelled) card.append(node('p', 'lair-inline-note', deliveryLabel(session, ids, 'steer', steerStateText(steer.status))));
+    else if (ids.length && !steer.cancelled) card.append(node('p', 'lair-inline-note', deliveryLabel(session, ids, 'steer')));
     if (cancel) nodes.push(cancelOnlyActions(session, { turnId: turn.id, steerId: steer.id }, running));
     if (steer.attachments?.length) {
       const attachments = steerMessage(session.id, turn.id, { ...steer, text: '' }, running, engine, true);

@@ -185,7 +185,6 @@ const ko = defineKo({
   'result.deleg.delivery.unknown': '전달 여부 확인 못 함',
   'result.deleg.delivery.sendingTurn': '결과 보내는 중',
   'result.deleg.delivery.cancelled': '대기 줄에서 취소해 결과를 보내지 않았습니다.',
-  'result.deleg.delivery.steerDelivered': '이 요청에 추가됨',
   // Usage
   // outputN is the raw count for English plural selection. output holds the formatted text.
   'result.deleg.usage.plain': (p: { input: string; output: string; outputN: number }) => `입력 ${p.input} · 출력 ${p.output} 토큰`,
@@ -408,7 +407,7 @@ const ko = defineKo({
   'result.deleg.card.sentWith': (p: { n: number }) => `위임 결과 ${p.n}건을 함께 보냈습니다 `,
   'result.deleg.card.queued': (p: { n: number }) => `위임 결과 ${p.n}건`,
   'result.deleg.card.queuedWaiting': (p: { n: number }) => `위임 결과 ${p.n}건 · 앞 요청이 끝나면 보냅니다`,
-  'result.deleg.card.steer': (p: { n: number; state: string }) => `위임 결과 ${p.n}건 · ${p.state} `,
+  'result.deleg.card.steer': (p: { n: number }) => `위임 결과 ${p.n}건`,
   // Deliveries with IDs in session.childResults. Sub counts only child results (n). Mixed counts delegation results (n) and child results (sub).
   'result.deleg.card.arrivedSub': (p: { n: number }) => `하위 대화 결과 ${p.n}건 도착`,
   'result.deleg.card.arrivedMixed': (p: { n: number; sub: number }) => `위임 결과 ${p.n}건과 하위 대화 결과 ${p.sub}건 도착`,
@@ -418,8 +417,8 @@ const ko = defineKo({
   'result.deleg.card.queuedMixed': (p: { n: number; sub: number }) => `위임 결과 ${p.n}건 · 하위 대화 결과 ${p.sub}건`,
   'result.deleg.card.queuedWaitingSub': (p: { n: number }) => `하위 대화 결과 ${p.n}건 · 앞 요청이 끝나면 보냅니다`,
   'result.deleg.card.queuedWaitingMixed': (p: { n: number; sub: number }) => `위임 결과 ${p.n}건 · 하위 대화 결과 ${p.sub}건 · 앞 요청이 끝나면 보냅니다`,
-  'result.deleg.card.steerSub': (p: { n: number; state: string }) => `하위 대화 결과 ${p.n}건 · ${p.state} `,
-  'result.deleg.card.steerMixed': (p: { n: number; sub: number; state: string }) => `위임 결과 ${p.n}건 · 하위 대화 결과 ${p.sub}건 · ${p.state} `,
+  'result.deleg.card.steerSub': (p: { n: number }) => `하위 대화 결과 ${p.n}건`,
+  'result.deleg.card.steerMixed': (p: { n: number; sub: number }) => `위임 결과 ${p.n}건 · 하위 대화 결과 ${p.sub}건`,
   'result.deleg.card.subResultLine': (p: { title: string }) => `하위 대화 결과: ${p.title}`,
   // Card results (src/renderer/delegation-result.ts)
   'result.deleg.result.loading': '결과를 불러오는 중입니다',
@@ -634,7 +633,6 @@ const en = defineEn(ko, {
   'result.deleg.delivery.unknown': 'Unknown if delivered',
   'result.deleg.delivery.sendingTurn': 'Sending result',
   'result.deleg.delivery.cancelled': 'Canceled from the queue, so the result was not sent.',
-  'result.deleg.delivery.steerDelivered': 'Added to this request',
   // Usage
   'result.deleg.usage.plain': (p: { input: string; output: string; outputN: number }) => `Input ${p.input} · output ${p.output} ${p.outputN === 1 ? 'token' : 'tokens'}`,
   'result.deleg.usage.cached': (p: { input: string; cached: string; output: string; outputN: number }) => `Input ${p.input} + cache ${p.cached} · output ${p.output} ${p.outputN === 1 ? 'token' : 'tokens'}`,
@@ -855,7 +853,7 @@ const en = defineEn(ko, {
   'result.deleg.card.sentWith': (p: { n: number }) => `Sent ${p.n} delegation ${p.n === 1 ? 'result' : 'results'} with this request `,
   'result.deleg.card.queued': (p: { n: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'}`,
   'result.deleg.card.queuedWaiting': (p: { n: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · Sends when the earlier request finishes`,
-  'result.deleg.card.steer': (p: { n: number; state: string }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · ${p.state} `,
+  'result.deleg.card.steer': (p: { n: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'}`,
   'result.deleg.card.arrivedSub': (p: { n: number }) => `${p.n} sub-conversation ${p.n === 1 ? 'result' : 'results'} arrived`,
   'result.deleg.card.arrivedMixed': (p: { n: number; sub: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} and ${p.sub} sub-conversation ${p.sub === 1 ? 'result' : 'results'} arrived`,
   'result.deleg.card.sentWithSub': (p: { n: number }) => `Sent ${p.n} sub-conversation ${p.n === 1 ? 'result' : 'results'} with this request `,
@@ -864,8 +862,8 @@ const en = defineEn(ko, {
   'result.deleg.card.queuedMixed': (p: { n: number; sub: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · ${p.sub} sub-conversation ${p.sub === 1 ? 'result' : 'results'}`,
   'result.deleg.card.queuedWaitingSub': (p: { n: number }) => `${p.n} sub-conversation ${p.n === 1 ? 'result' : 'results'} · Sends when the earlier request finishes`,
   'result.deleg.card.queuedWaitingMixed': (p: { n: number; sub: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · ${p.sub} sub-conversation ${p.sub === 1 ? 'result' : 'results'} · Sends when the earlier request finishes`,
-  'result.deleg.card.steerSub': (p: { n: number; state: string }) => `${p.n} sub-conversation ${p.n === 1 ? 'result' : 'results'} · ${p.state} `,
-  'result.deleg.card.steerMixed': (p: { n: number; sub: number; state: string }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · ${p.sub} sub-conversation ${p.sub === 1 ? 'result' : 'results'} · ${p.state} `,
+  'result.deleg.card.steerSub': (p: { n: number }) => `${p.n} sub-conversation ${p.n === 1 ? 'result' : 'results'}`,
+  'result.deleg.card.steerMixed': (p: { n: number; sub: number }) => `${p.n} delegation ${p.n === 1 ? 'result' : 'results'} · ${p.sub} sub-conversation ${p.sub === 1 ? 'result' : 'results'}`,
   'result.deleg.card.subResultLine': (p: { title: string }) => `Sub-conversation result: ${p.title}`,
   'result.deleg.result.loading': 'Loading the result',
   'result.deleg.result.loadFailed': "Couldn't load the result",
