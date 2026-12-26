@@ -20,6 +20,11 @@
         "kind": "fixed",
         "ko": "ARM64 Linux에서 AI가 검색어로 앱 기능을 찾으면 실패하던 문제를 고쳤습니다.",
         "en": "Fixed the AI failing when it searched for app actions by keyword on ARM64 Linux."
+      },
+      {
+        "kind": "fixed",
+        "ko": "소스에서 직접 만든 Lair 서버 꾸러미에서 'lair host update'와 AI의 앱 기능 검색이 실패하던 문제를 고쳤습니다.",
+        "en": "Fixed 'lair host update' and the AI's app-action search failing in Lair server packages built from source."
       }
     ]
   },
