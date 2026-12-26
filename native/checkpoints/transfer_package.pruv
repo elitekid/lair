@@ -222,6 +222,10 @@ fn tf_write_body(inout dest: TfOutput, header: [u8], files: Vec<String>, blobs: 
   }
   return 0;
 }
+// The destination is a new package id, so nothing is replaced. Windows takes the exclusive rename, which skips the
+// write-through of rename_replace. Unix keeps rename_replace: some file systems have no exclusive rename.
+trusted rust fn tf_rename_new(from: str, to: str, inout err: i64) -> () ! fs ensures true = "::pruv_fs::filesystem::rename_exclusive";
+
 pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
   let mut why: FileFault = c_fault();
   let temp: String = add_text(string_from(path),".part");
@@ -235,7 +239,8 @@ pub fn tf_write_package(path: str, header: [u8], files: Vec<String>, blobs: Vec<
   tf_finish(move dest,inout err);
   if err != 0 { code = c_fail(inout why,"close","",err); }
   if code == 0 {
-    w_rename(temp,path,inout err);
+    if is_windows() { tf_rename_new(temp,path,inout err); }
+    else { w_rename(temp,path,inout err); }
     if err != 0 { code = c_fail(inout why,"rename",temp,err); }
   }
   if code != 0 {
@@ -253,8 +258,11 @@ pub fn tf_stage_small(path: str, base: i64, blobs: Vec<TfPart>, dir: str) -> TfS
 pub fn tf_hash_small(files: Vec<String>, limit: i64) -> TfHashes ! fs, alloc {
   return tf_hash_sources(files,limit);
 }
-pub fn tf_write_small(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> TfExtraction ! fs, alloc {
-  return tf_write_package(path,header,files,blobs);
+// Success returns null, so a small package builds no result objects.
+pub fn tf_write_small(path: str, header: [u8], files: Vec<String>, blobs: Vec<TfPart>) -> Option<TfExtraction> ! fs, alloc {
+  let done: TfExtraction = tf_write_package(path,header,files,blobs);
+  if done.code == 0 { return None; }
+  return Some(move done);
 }
 
 trusted rust fn tf_readdir(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc ensures true = "::pruv_fs::filesystem::readdir";

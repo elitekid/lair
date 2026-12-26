@@ -304,8 +304,9 @@ async function writePackage(root: string, packageId: string, manifest: TransferM
   const header = Buffer.from(JSON.stringify(manifest));
   if (header.length > MAX_HEADER || 12 + header.length + offset > MAX_BYTES) throw new Error('transfer-too-large');
   const path = packagePath(root, 'out', packageId);
-  checkPackage(small && header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
-    : await api.tfWritePackage(path, header, paths, manifest.blobs), path);
+  const written = small && header.length <= SMALL_PACKAGE.bytes ? api.tfWriteSmall(path, header, paths, manifest.blobs)
+    : await api.tfWritePackage(path, header, paths, manifest.blobs);
+  if (written) checkPackage(written, path);
   return { packageId, bytes: 12 + header.length + offset, itemCount: manifest.themes?.length ?? manifest.notes?.length ?? manifest.paneSets?.length ?? manifest.sessions?.length ?? manifest.mcp?.length ?? manifest.boards?.reduce((n, board) => n + board.cards.length, 0) ?? 0,
     ...(manifest.excluded?.length ? { excluded: manifest.excluded } : {}) };
 }
