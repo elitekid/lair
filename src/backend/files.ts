@@ -10,7 +10,7 @@ import { OFFICE_THUMBNAIL_EXTENSIONS, fileKind } from '../shared/file-types';
 import { ATTACHMENTS_PER_REQUEST } from '../shared/session-run';
 import { PATH_MAX } from './input-limits';
 import { redactProviderKeys } from './provider-accounts';
-import { pathState, samePath, withinPath } from './path-compare';
+import { copyOnDisk, pathState, samePath, withinPath } from './path-compare';
 import { abandonPending, assertNotSource, commitPending, openPending, parseSaveTarget, refusedBeforeWrite, SAVE_REFUSED, SAVE_VERIFY_FAILED, sameFile, saveBytes } from './save-commit';
 import { isToolResultFile, sensitivePath, SENSITIVE_MESSAGE } from './sensitive-paths';
 import { svgCandidateHead, svgImage, SVG_LIMIT } from './svg-image';
@@ -625,8 +625,7 @@ export class FileAccess {
     } else throw new WireError(wire('wireWork.file.storageModeUnknown'));
     // Open stored copies relative to the current data directory. Recheck contents with SHA-256 below.
     // A packed copy is named by its hash. Name and type still come from the attachment record.
-    // Windows dropped the trailing dots and spaces of some earlier copies on disk; use the name that is there.
-    const stored = process.platform === 'win32' ? attachment.name.replace(/[. ]+$/, '') : attachment.name;
+    const stored = copyOnDisk(attachment.name);
     const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, stored) : undefined;
     return { outside, path: packed ? await packed : attachment.mode === 'copy'
       ? join(this.directory, 'attachments', sessionId, attachment.id, stored) : attachment.path };

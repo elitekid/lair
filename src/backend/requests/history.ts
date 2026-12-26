@@ -11,6 +11,7 @@ import type { QueuedRequest } from '../../shared/queued-request';
 import type { ScheduleRun, ScheduleView } from '../../shared/schedules';
 import { WireError, wire, type WireText } from '../../shared/i18n/wire';
 import type { ContextReading } from '../context-cap';
+import { recordPath } from '../path-compare';
 import { attemptAccount, writeApplyWaiting, writeWaitingPick } from '../delegation-write';
 import { delegationRowUsage } from '../delegation/usage';
 import { describeReceived } from '../inputs/common';
@@ -644,7 +645,7 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
     const from = offsetOf(offset);
     const list = await deps.listSessionFiles(sessionId, filter, from);
     const items: Array<Record<string, unknown> & { name: string; note?: string }> = list.items.map(item => ({ sessionId: item.sessionId, turnId: item.turnId, kind: item.kind, attachmentId: item.attachmentId, resultSource: item.resultSource,
-      name: item.name, path: item.path, size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
+      name: item.name, path: recordPath(item), size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
     // For oversized single items shorten only display fields name and note. Preserve operational path, attachmentId, sessionId and turnId.
     const page = pageOf(items, 0, (item, chars) => {
       const name = clipChars(item.name, chars);

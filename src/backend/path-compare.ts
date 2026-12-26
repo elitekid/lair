@@ -16,6 +16,16 @@ export const CASE_MESSAGE = '경로의 대소문자가 실제 이름과 달라 �
 
 const DRIVE_RELATIVE = /^[A-Za-z]:(?![\\/])/;
 
+/** The path or file name an attachment copy has on disk. Windows dropped the trailing dots and spaces of some earlier copies, while their records keep them. */
+export function copyOnDisk(path: string): string {
+  return process.platform === 'win32' ? path.replace(/[. ]+$/, '') : path;
+}
+
+/** The path to hand out or compare for an attachment or document record. Only stored copies differ from the record. */
+export function recordPath(record: { mode?: string; path: string }): string {
+  return record.mode === 'copy' ? copyOnDisk(record.path) : record.path;
+}
+
 /** Normalize only equivalent Windows spellings. Return null for incomparable paths such as drive-relative paths or other device namespaces. */
 export function windowsForm(path: string): string | null {
   let value = path.replace(/\//g, '\\');

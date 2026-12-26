@@ -6,7 +6,7 @@ import { dirname, relative, sep } from 'node:path';
 import { wire } from '../shared/i18n/wire';
 import type { SessionFileItem } from '../shared/contracts';
 import { sensitivePath } from './sensitive-paths';
-import { plainPaths, withinPath } from './path-compare';
+import { copyOnDisk, plainPaths, withinPath } from './path-compare';
 import { within } from './workspace';
 import { mapLimit } from './engine-import';
 
@@ -39,8 +39,7 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
     // External files can also open if regular, outside sensitive locations and free of links. The outside-workspace label is informational.
     const outside = !deps.forRestart && !(item.kind === 'attachment' && item.mode === 'copy') && !(root && (within(root, item.path) || deps.outsideProject(item.path)));
     const recorded = deps.storedAt?.(item) ?? item.path;
-    // Windows dropped the trailing dots and spaces of some earlier attachment copies on disk.
-    const at = process.platform === 'win32' && item.kind === 'attachment' && item.mode === 'copy' ? recorded.replace(/[. ]+$/, '') : recorded;
+    const at = item.kind === 'attachment' && item.mode === 'copy' ? copyOnDisk(recorded) : recorded;
     const { info, code: failedCode } = await memo(stats, at, async () => await parentMissing(at) ? { info: null, code: 'ENOENT' } : lstat(at).then(found => ({ info: found }), (error: NodeJS.ErrnoException) => ({ info: null, code: error?.code })));
     const failed = { code: failedCode };
     item.available = Boolean(info?.isFile() && !info.isSymbolicLink());

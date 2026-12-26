@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { BOARD_CLIP_SHEET_CELLS } from '../shared/board-video';
 import type { Attachment } from '../shared/contracts';
 import { stamp } from './clip-notice';
+import { recordPath } from './path-compare';
 
 const CELLS_PER_SHEET = BOARD_CLIP_SHEET_CELLS;
 const IDLE_MS = 30_000;
@@ -134,9 +135,12 @@ async function sheetsOf(frames: SceneAttachment[]): Promise<Attachment[]> {
 /**
  * Replace outgoing scene attachments grouped by clipId with contact sheets at each group's first position.
  * Preserve other attachments and their order. Log failures once and send individual frames for that video without blocking delivery.
- * Return the original input when there are no scenes.
+ * Every engine call takes its list from here, so attachment copies also get the path that is on disk.
+ * Return the original input when there is nothing to change.
  */
-export async function sheetAttachments(attachments: Attachment[] | undefined): Promise<Attachment[] | undefined> {
+export async function sheetAttachments(input: Attachment[] | undefined): Promise<Attachment[] | undefined> {
+  const moved = (file: Attachment) => recordPath(file) !== file.path;
+  const attachments = input?.some(moved) ? input.map(file => moved(file) ? { ...file, path: recordPath(file) } : file) : input;
   if (!attachments?.some(file => file.scene)) return attachments;
   const groups = new Map<string, SceneAttachment[]>();
   for (const file of attachments) {

@@ -267,7 +267,7 @@ import { checkElicitationContent, checkElicitationResponse, sameElicitationConte
 import { EVIDENCE_LIMITS, PROJECT_SOURCE_LIMIT, type Activity, type DocStateView, type EvidenceCite,
   type ProjectSourceHealth, type ProjectSourceList, type ProjectSourceView, type SnapshotDocuments } from '../shared/contracts';
 import type { ProjectSourceRecord } from './store';
-import { samePath, withinPath } from './path-compare';
+import { recordPath, samePath, withinPath } from './path-compare';
 import { createApprovalRoute } from './approval-route';
 import { checkDelegationCommandApproval } from './delegation-command-approval';
 import { createProjectSourceAdd, sourceHandlers } from './project-sources';
@@ -7902,7 +7902,7 @@ export class SessionService {
     for (const doc of asked) if (!known.has(doc.path)) known.set(doc.path, doc);
     const chosen: RestartDocument[] = [];
     for (const path of new Set(paths)) {
-      const doc = known.get(path);
+      const doc = known.get(path) ?? [...known.values()].find(item => recordPath(item) === path);
       if (!doc) throw new WireError(wire('wireRequests.service.restartDocMissing'), '고른 문서를 이 대화의 첨부·결과 파일에서 찾지 못했어. 목록을 다시 열어 골라 줘.');
       chosen.push(doc);
     }
@@ -8212,7 +8212,7 @@ export class SessionService {
       if (seen.has(real)) continue;
       seen.add(real);
       // Use existing session attachment or result records when available, then files inside the workspace. Name anything else, links leading outside included, by path only.
-      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(doc.path, real));
+      const recorded = known.get(path) ?? [...known.values()].find(doc => samePath(recordPath(doc), real));
       if (recorded) { documents.push(recorded); continue; }
       let root: string;
       try { root = await realpath(projectPath); } catch { return refuse(R.folderUnknown); }

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { asyncReplyDisplay } from '../shared/async-reply';
 import { ENGINE_LABELS, type Compaction, type EngineId, type Handoff, type RestartDocument, type Session, type Turn } from '../shared/contracts';
 import { originLabel } from './engine-names';
+import { recordPath } from './path-compare';
 import { restartUserInput } from './restart-tool';
 import { clipNotice } from './clip-notice';
 import type { QueuedRequest } from '../shared/queued-request';
@@ -215,7 +216,8 @@ function retainedLines(turns: Turn[], language: InstructionLanguage): { decision
     for (const file of turn.attachments ?? []) {
       if (files.has(file.path)) continue;
       const kind = file.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-      files.set(file.path, T(language).attachedLine(file.name, file.path, kind, existsSync(file.path) ? '' : T(language).fileGone));
+      const path = recordPath(file);
+      files.set(file.path, T(language).attachedLine(file.name, path, kind, existsSync(path) ? '' : T(language).fileGone));
     }
   }
   return { decisions: [...decisions], files: [...files.values()] };
@@ -276,7 +278,8 @@ function importedSummaryBlock(imported: HandoffImportedSource, language: Instruc
 function restartDocLines(documents: RestartDocument[], language: InstructionLanguage): string[] {
   return documents.slice(0, 120).map(doc => {
     const kind = doc.source === 'result' ? T(language).fileResult : doc.mode === 'copy' ? T(language).fileCopy : T(language).fileReference;
-    return T(language).docLine(doc.name, doc.path, kind, existsSync(doc.path) ? '' : T(language).fileGone);
+    const path = recordPath(doc);
+    return T(language).docLine(doc.name, path, kind, existsSync(path) ? '' : T(language).fileGone);
   });
 }
 

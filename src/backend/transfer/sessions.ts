@@ -18,6 +18,7 @@ import type { TransferManifest, TransferSession } from '../../shared/requests/tr
 import { createConversationTagRequests, type ConversationTagDraft } from '../requests/conversation-tags';
 import type { SessionStore } from '../store';
 import type { Origin, UndoRow } from '../store-transfer';
+import { copyOnDisk } from '../path-compare';
 import { screenWorkOf } from '../sub-sessions';
 import { directory, safeId, type CollectedSessions } from './package';
 import { ID, plainFileName, transferFileName } from './schema';
@@ -199,7 +200,8 @@ export function collectSessions(store: SessionTransferStore, deps: TransferSessi
       // Sanitize local-only names containing characters such as ?, * or : for other operating systems. Read files using original names.
       const sent = transferFileName(attachment.name);
       const name = `${session.id}/${attachment.id}/${sent}`;
-      const path = deps.copyPath?.(session.id, attachment.id, attachment.name) ?? join(store.directory, 'attachments', session.id, attachment.id, attachment.name);
+      const stored = copyOnDisk(attachment.name);
+      const path = deps.copyPath?.(session.id, attachment.id, stored) ?? join(store.directory, 'attachments', session.id, attachment.id, stored);
       if (!ID.test(session.id) || !ID.test(attachment.id) || !plainFileName(sent) || attachment.name.length > 255 || attachment.name.includes('/')
         || (nameOf.get(attachment.id) ?? sent) !== sent || (!fileNames.has(name) && !existsSync(path))) {
         attachment.mode = 'reference';
