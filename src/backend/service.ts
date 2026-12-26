@@ -167,7 +167,7 @@ import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, qu
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { attachActivity, createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, resumeQueuedAsAi, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -6545,10 +6545,7 @@ export class SessionService {
     } else if (request.kind === 'queue-resume') {
       if (!queue.some(entry => entry.state === 'held')) return this.snapshot(session.id);
       // On AI resume, assign the AI origin to released items so drain/startTurn enforce narrower approval and chain limits.
-      for (const item of queue) if (item.state === 'held') {
-        item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
-        if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
-      }
+      this.deliveryBatches.resume(queue, sentFrom);
       // Clear scheduled continuation when the user resumes the queue.
       this.invalidatePlanning(session.id);
       cancelRecoveryIn(next);

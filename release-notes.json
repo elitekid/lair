@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "요청이 도는 중에 멈춘 결과를 '이어서 실행'하면, 그 요청이 끝날 때 다시 멈출 수 있던 문제를 고쳤습니다.",
+        "en": "Fixed a held result that you resumed while a request was running being held again when that request finished."
+      },
+      {
+        "kind": "fixed",
         "ko": "다른 대화에서 빌린 예산으로 맡긴 파일 변경을, 그 대화에서 '여기서 끝내기'로 결과가 전달되기 전에 끝낸 뒤 새 요청을 보내고 적용하면 새 차례가 시작되던 문제를 고쳤습니다. 결과는 멈춰 둡니다.",
         "en": "Fixed applying file changes starting a new turn when another chat lent the budget, ended the request before the result was delivered and then sent a new one. The result is now held."
       },

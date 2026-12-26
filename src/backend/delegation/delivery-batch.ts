@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Delegation, QueuedRequest, Session, Steer, Turn } from '../../shared/contracts';
+import type { Delegation, QueuedRequest, SentFrom, Session, Steer, Turn } from '../../shared/contracts';
 import type { DeliveryAttempt } from '../../shared/delegation-types';
 import { wire, type WireText } from '../../shared/i18n/wire';
 import { logLine } from '../app-log';
 import { clearUnconfirmedCorrection, holdRestored } from '../delegation-restore';
-import { childResultOf, composeDelivery, queueDelivery, type DeliveryDeps } from '../delivery-queue';
+import { childResultOf, composeDelivery, queueDelivery, resumeQueuedAsAi, type DeliveryDeps } from '../delivery-queue';
 import { RUNNING, message } from '../requests/common';
 import { attemptExtra, deliveryPending, markChildDelivered, markDelivered, recordDeliveryAttempt } from '../run-record';
 import { queueHoldAfter } from '../run-end';
@@ -252,8 +252,19 @@ function waitingOf(session: Session, turnId?: string): Delegation[] {
  */
 export class DeliveryBatches {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Items the user resumed, in memory only. A run that ends without taking one must not hold it again. */
+  private readonly resumed = new Set<string>();
 
   constructor(private readonly deps: BatchDeps) {}
+
+  /** Put held items back to pending on the user's or an AI's resume. An AI resume takes over their origin. */
+  resume(queue: QueuedRequest[], sentFrom: SentFrom | undefined): void {
+    for (const item of queue) if (item.state === 'held') {
+      item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
+      if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
+      this.resumed.add(item.id);
+    }
+  }
 
   /** Mark a finished delegation and check its batch. The calling finish function handles persistence, notification, steering and new requests after queueing. */
   settle(session: Session, id: string): void {
@@ -296,7 +307,7 @@ export class DeliveryBatches {
   /** Results queued for the finished request but not taken by it follow the idle rule again: hold those of a paused or ended budget. */
   private holdLeftOver(session: Session): void {
     for (const item of session.queue ?? []) {
-      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
+      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length || this.resumed.has(item.id)) continue;
       const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
       item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
