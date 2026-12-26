@@ -909,9 +909,11 @@ export function flushLayoutSave() {
   if (!setsLink || mark) saveLayout(app.tree, layoutFocus().id, layoutPanes(app.panes), mark?.setId, mark?.base);
 }
 
-/** Persist IDs only for attached terminals or those awaiting reattachment. Idle or failed panes reopen fresh terminals next time. */
+/** Persist IDs only for attached terminals, those awaiting reattachment and shells still connecting, whose set must be findable
+ * by ID if it is left before the connection. Suspended or failed panes reopen fresh terminals next time. */
 export function savedTerminalId(terminal: NonNullable<Pane['terminal']>) {
-  return !terminal.resting && terminal.status !== 'failed' && (terminal.attached || terminal.reattach) ? terminal.id : undefined;
+  const connecting = terminal.status === 'starting' && !terminal.sessionId;
+  return !terminal.resting && terminal.status !== 'failed' && (terminal.attached || terminal.reattach || connecting) ? terminal.id : undefined;
 }
 
 function layoutPanes(list: Pane[]): SavedLayout['panes'] {
