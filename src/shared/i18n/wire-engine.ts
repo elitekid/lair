@@ -39,8 +39,8 @@ export const ko = defineKo({
   "wireEngine.latest.network": "최신 버전 조회 서버에 연결하지 못했습니다. 연결 상태를 확인한 뒤 다시 확인하세요.",
   // Installation and update failures and rejections (src/backend/engine-install.ts and engine-children.ts)
   // A failure reason followed by the Windows job object fallback note. Send {text} for ko and {textEn} for en.
-  "wireEngine.install.fail.jobFallback": "{text}",
-  "wireEngine.install.fail.cancelJobFallback": "{text}",
+  "wireEngine.install.fail.jobFallback": "{text} {note}",
+  "wireEngine.install.fail.cancelJobFallback": "{text} {note}",
   "wireEngine.install.fail.download": "다운로드에 실패했습니다.{line}",
   "wireEngine.install.fail.downloadPolicy": "다운로드에 실패했습니다.{line} 회사 컴퓨터라면 관리자가 허용한 설치 방법을 사용하세요. 직접 설치: {command}",
   "wireEngine.install.fail.downloadCurl": "다운로드에 실패했습니다. curl이 파일을 받지 못했습니다.",
@@ -677,8 +677,8 @@ export const en = defineEn(ko, {
   "wireEngine.latest.invalidFormat": "Couldn't read the format of the latest-version response. Check again.",
   "wireEngine.latest.network": "Couldn't connect to the latest-version server. Check your connection, then check again.",
   // Installation and update failures and rejections (src/backend/engine-install.ts and engine-children.ts)
-  "wireEngine.install.fail.jobFallback": "{textEn}" as unknown as "{text}",
-  "wireEngine.install.fail.cancelJobFallback": "{textEn}" as unknown as "{text}",
+  "wireEngine.install.fail.jobFallback": "{textEn} {noteEn}" as unknown as "{text} {note}",
+  "wireEngine.install.fail.cancelJobFallback": "{textEn} {noteEn}" as unknown as "{text} {note}",
   "wireEngine.install.fail.download": "Download failed.{line}",
   "wireEngine.install.fail.downloadPolicy": "Download failed.{line} On a work computer, use an install method your administrator allows. Manual install: {command}",
   "wireEngine.install.fail.downloadCurl": "Download failed. The download tool could not fetch the file.",

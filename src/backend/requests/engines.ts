@@ -53,10 +53,19 @@ function noteFallback(outcome: InstallResult, detail: string): string {
 /** The screen renders the key instead of detail, so the fallback note has to be part of the key's text. `of` keeps the reason's own key. */
 function notedWire(outcome: InstallResult, reason: WireText): WireText {
   if (!outcome.jobFallback) return reason;
-  const render = (language: 'ko' | 'en') => `${wireLocal(reason, '', language)} ${wireLocal(wire('wireSetup.install.jobFallback'), '', language)}`;
+  // Separate arguments: the phone cuts a reason at its first path, and the note has to survive that.
+  const render = (part: WireText, language: 'ko' | 'en') => wireLocal(part, '', language);
+  const note = wire('wireSetup.install.jobFallback');
+  // The company advice of a Policy reason ends it, after output that may hold a path. It goes with the note to survive too.
+  const plain = reason.key.endsWith('Policy') ? { ...reason, key: reason.key.slice(0, -'Policy'.length) } as WireText : reason;
+  const parts = (language: 'ko' | 'en') => {
+    const text = render(plain, language);
+    return { text, note: `${render(note, language)}${render(reason, language).slice(text.length)}` };
+  };
+  const ko = parts('ko'), en = parts('en');
   // The engine row picks failures by key prefix and leaves out cancellations.
   const key = reason.key.startsWith('wireEngine.install.fail.cancel') ? 'wireEngine.install.fail.cancelJobFallback' : 'wireEngine.install.fail.jobFallback';
-  return wire(key, { text: render('ko'), textEn: render('en'), of: reason.key } as { text: string });
+  return wire(key, { text: ko.text, textEn: en.text, note: ko.note, noteEn: en.note, of: reason.key } as { text: string; note: string });
 }
 
 /** A failed update that ran on the job object fallback says so too, also when the installer itself succeeded. */

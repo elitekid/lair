@@ -167,7 +167,7 @@ import { cancelRecoveryIn, holdForRecovery, queueHoldAfter, arrivedAfterStop, qu
 import { markRunStep } from './run-steps';
 import { archiveDelegations, archivedTask, delegationReplyPath, keepDelegationIds, readDelegationBody, runningTurnIdSet, viewDelegation, type DelegationTextTable } from './delegation-texts';
 import { attachActivity, createDelegationActivity } from './delegation-activity';
-import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, resumeQueuedAsAi, undelivered, type DeliveryDeps } from './delivery-queue';
+import { appActionToolsOn, canReadMoreOn, childQuiet, clearsOnSteer, changeQueuedItem, composeDelivery, inFlightDelivery, queueDelivery, quietStart, readTurnPart, undelivered, type DeliveryDeps } from './delivery-queue';
 import { ChildIndex, IndexedSessions, checkReport, childrenOf, childWait, deliveryStart, dropResults, recoverAtBoot, releaseChildren, syncChildPane, syncTerminalMove, runningLimitOf, type SubSessionDeps } from './sub-sessions';
 import { bodylessParts } from './session-view';
 import { pickRecords, recordsOfTurns, slimCompactions, slimDelegations, type DelegationViewLookups } from './session-record-view';
@@ -556,7 +556,7 @@ export class SessionService {
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied),
+  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied), applyOnly: this.applyOnlyDelivery,
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -1498,7 +1498,7 @@ export class SessionService {
       save: session => this.saveSessionQuietly(session), saveHead: session => this.saveHead(session), changed: () => this.changed(),
       stopMain: sessionId => this.stop(sessionId, 'budget'),
       stopDelegation: (sessionId, id) => stopDelegationRun(this.delegationRuns, this.delegationApprovals, this.sessions, this.orphanRecovered, sessionId, id),
-      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session),
+      holdQueue: (session, reason, i18n) => this.holdQueue(session, reason, false, undefined, i18n), drain: session => this.drain(session), resultsEnded: (session, ids, held) => this.deliveryBatches.ended(session, ids, held),
       cancelRecovery: session => { this.dropRecovery(session, 'cancelled'); },
       busy: id => this.active.has(id) || this.preparing.has(id) || this.sendPreparing.has(id) || this.restarting.has(id) || this.planning.has(id),
       preparingBudget: id => this.sendPreparing.get(id)?.budget,
@@ -2885,7 +2885,7 @@ export class SessionService {
     // Shutdown interruptions require a marker to qualify for delivery (undelivered).
     if (item.status === 'interrupted') item.restartNotice = true;
     const running = Boolean(this.steering(session));
-    queueDelivery(session, [item.id], running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
+    this.deliveryBatches.queueNews(session, item.id, running ? 'pending' : 'held', running ? undefined : '결과 불명으로 알렸던 위임의 결과가 뒤늦게 확인돼 정정 알림을 멈춰 뒀어. 이어서 실행하면 메인이 알아.',
       running ? undefined : wire('wireWork.held.correctedDelegation'));
     return running;
   }
@@ -6545,10 +6545,7 @@ export class SessionService {
     } else if (request.kind === 'queue-resume') {
       if (!queue.some(entry => entry.state === 'held')) return this.snapshot(session.id);
       // On AI resume, assign the AI origin to released items so drain/startTurn enforce narrower approval and chain limits.
-      for (const item of queue) if (item.state === 'held') {
-        item.state = 'pending'; delete item.heldReason; delete item.heldReasonI18n; delete item.heldFor;
-        if (sentFrom?.via === 'ai') resumeQueuedAsAi(item, sentFrom);
-      }
+      this.deliveryBatches.resume(queue, sentFrom);
       // Clear scheduled continuation when the user resumes the queue.
       this.invalidatePlanning(session.id);
       cancelRecoveryIn(next);
