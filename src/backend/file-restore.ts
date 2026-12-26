@@ -7,7 +7,7 @@
 import { safeParts } from './delegation-paths';
 import { fileKind, snapshotBatchNative, snapshotWriteNative, writeIoError, type StepResult } from './checkpoint-native';
 import { createHash, randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { lstat, readlink, realpath, stat, symlink, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CheckpointExcludeReason, type CheckpointRecord, type RestoreFileResult, type RestoreKind, type RestoreMark, type RestoreOp, type RestorePlan, type RestorePlanItem, type RestoreProtectReason, type ProjectTrashApproval, type RestoreRunResult, type RestoreStage, type Session, type Turn } from '../shared/contracts';
 import { copiedTurn } from '../logic/records';
@@ -202,6 +202,25 @@ export async function placeSnapshotFile(root: string, parts: string[], wanted: S
   const path = parts.join('/');
   const result = await snapshotWriteNative({ root, path, to: wanted, cloneRoot, guarded: false, backed: false });
   return snapshotReason(result, path);
+}
+
+/**
+ * Windows needs a folder link for a folder, and a link written before its target is there becomes a file link.
+ * Call once everything is written: remakes the links among paths that lead to a folder, also through other links.
+ */
+export async function remakeFolderLinks(root: string, paths: string[]): Promise<void> {
+  if (process.platform !== 'win32') return;
+  for (const path of paths) {
+    const full = join(root, ...path.split('/'));
+    try {
+      if (!(await lstat(full)).isSymbolicLink()) continue;
+      // Windows answers EPERM for a file link that ends at a folder. Links that open are left alone.
+      if (await stat(full).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'EPERM')) continue;
+      const target = await readlink(full);
+      await unlink(full);
+      await symlink(target, full, 'dir').catch(() => symlink(target, full, 'file'));
+    } catch { /* the link stays as written */ }
+  }
 }
 
 /** Translate shared write results into existing restore and delegation messages. */
@@ -902,6 +921,7 @@ export class RestoreService {
         }
       }
     }
+    await remakeFolderLinks(target.kept ? target.dir : target.key, results.filter(item => item.outcome === 'written').map(item => item.path));
     op.results = results;
     if (omitted?.length) op.omittedPaths = omitted;
     op.updatedAt = new Date().toISOString();
