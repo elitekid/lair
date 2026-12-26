@@ -280,16 +280,16 @@ export class BudgetWiring {
 
   /**
    * Determine why to hold a delegation result during batch insertion. Use the delegation's budgetId and owner so direct human delegations work without a Turn.
-   * Use budget.attention.note for limit halts and budget.held.ended for late results after termination or replacement. Otherwise return undefined, including unbudgeted delegations.
+   * Use budget.attention.note for limit halts and budget.held.ended for late results after a user end, or after this chat's own budget was replaced.
+   * A borrowed budget of another chat that is gone or replaced does not end this chat's request. Otherwise return undefined, including unbudgeted delegations.
    */
   deliveryHold(session: Session, item: Delegation): { text: string; i18n: WireText } | undefined {
     const ref = delegationBudgetRef(session, item);
     if (!ref) return undefined;
     const budget = this.budgets.current(ref);
     if (budget?.state === 'halted') return { text: HOLD_REASON, i18n: HOLD_I18N };
-    // Allow other chats' results to follow replacement budgets. Keep late results in the same chat held.
-    if (!budget && ref.sessionId !== session.id && this.followedRef(ref)) return undefined;
-    return !budget || budget.ended?.how === 'user-end' ? { text: ENDED_REASON, i18n: ENDED_I18N } : undefined;
+    const ended = budget ? budget.ended?.how === 'user-end' : ref.sessionId === session.id;
+    return ended ? { text: ENDED_REASON, i18n: ENDED_I18N } : undefined;
   }
 
   // ---- Turn lifecycle ----

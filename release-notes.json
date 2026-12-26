@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "다른 대화가 보낸 메시지로 시작한 요청에서 맡긴 작업의 결과가, 그 대화를 치운 뒤에는 '끝낸 요청의 결과'로 멈추던 문제를 고쳤습니다.",
+        "en": "Fixed results of work delegated in a request started by another chat's message being held as belonging to an ended request once that chat was removed."
+      },
+      {
+        "kind": "fixed",
         "ko": "Antigravity 대화의 진행 표시에 update_steps, view_file 같은 도구 원래 이름이 보이던 문제를 고쳤습니다. 단계 목록은 계획으로, 나머지 도구는 파일 읽기·명령 실행처럼 읽기 쉬운 말로 나옵니다.",
         "en": "Fixed Antigravity chats showing internal tool names (update_steps, view_file …) in progress lines. Step lists now appear as a plan, and other tools use readable names."
       },
