@@ -96,6 +96,7 @@ const ko = defineKo({
   'desktopRemote.check.someLair': '주소 {total}개 중 {hits}개에서 Lair 응답을 확인했습니다.',
   // host-keeper.ts
   'desktopRemote.keeper.noAutostart': '이 운영체제에서는 로그인할 때 켜기를 아직 지원하지 않습니다.',
+  'desktopRemote.keeper.switchedOff': 'macOS 시스템 설정에서 Lair가 꺼져 있습니다. 시스템 설정 > 일반 > 로그인 항목에서 Lair를 켜세요.',
   // screen-host.ts shows a local overlay during remote viewing. Put the device name last because the banner truncates the end.
   'desktopRemote.screen.indicatorTitle': 'Lair 원격 화면 표시',
   'desktopRemote.screen.indicator': '원격 화면: {name}',
@@ -353,6 +354,7 @@ const en = defineEn(ko, {
   'desktopRemote.check.noAddress': 'There is no saved address.',
   'desktopRemote.check.someLair': 'Lair responded at {hits} of {total} addresses.',
   'desktopRemote.keeper.noAutostart': 'Starting at login is not supported on this operating system yet.',
+  'desktopRemote.keeper.switchedOff': 'Lair is turned off in macOS System Settings. Turn it on in System Settings > General > Login Items.',
   'desktopRemote.screen.indicatorTitle': 'Lair remote screen indicator',
   'desktopRemote.screen.indicator': 'Remote screen: {name}',
   'desktopRemote.screen.indicatorNotReadable': 'Could not open the screen. If started as administrator, start Lair again normally · Remote screen: {name}',

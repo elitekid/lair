@@ -31,6 +31,9 @@ function missingFile(path: string): boolean {
   try { statSync(path); return false; } catch (error) { const code = (error as NodeJS.ErrnoException).code; return code === 'ENOENT' || code === 'ENOTDIR'; }
 }
 
+/** SMAppService status of a LaunchAgent plist. 2 (requiresApproval) is off in System Settings, which leaves the plist and launchctl as they were. */
+const LEGACY_STATUS = "ObjC.import('ServiceManagement'); function run(argv) { return String($.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(argv[0]))); }";
+
 const xml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export class HostKeeper {
@@ -39,6 +42,10 @@ export class HostKeeper {
   private readonly plistPath: string;
   private readonly autostartPath: string;
   private cached: { fileVault: HostEnvironment['fileVault']; autoLogin: HostEnvironment['autoLogin']; at: number } = { fileVault: 'unknown', autoLogin: 'unknown', at: 0 };
+  /** macOS only. Kept from the last read because reading it starts a process and the status is built often. */
+  private switchedOff = false;
+  /** The user may come back from changing it in System Settings. */
+  private readonly onFocus = (): void => { void this.readLoginSwitch(); };
 
   constructor(private readonly options: { dataDirectory: string; defaultDataDirectory: boolean; log(line: string): void; changed(): void }) {
     // Use one name for the default data directory and a distinct name per test directory.
@@ -50,6 +57,7 @@ export class HostKeeper {
     this.autostartPath = join(configHome, 'autostart', `${options.defaultDataDirectory ? 'dev.lair.next.host' : `dev.lair.next.host.${createHash('sha256').update(options.dataDirectory).digest('hex').slice(0, 8)}`}.desktop`);
     this.repairAutostart();
     void this.refresh();
+    if (process.platform === 'darwin') { app.on('browser-window-focus', this.onFocus); void this.readLoginSwitch(); }
   }
 
   /**
@@ -95,9 +103,9 @@ export class HostKeeper {
   get agentLabel(): string { return this.label; }
   private launchedByAgent(): boolean { return process.platform === 'darwin' && process.env[LAUNCH_AGENT_ENV] === '1'; }
 
-  /** Windows and Linux keep the entry when the user turns it off in the OS settings, so read that switch too. */
+  /** The OS keeps the entry when the user turns it off in its settings, so read that switch too. */
   private openAtLogin(): boolean {
-    if (process.platform === 'darwin') return existsSync(this.plistPath);
+    if (process.platform === 'darwin') return existsSync(this.plistPath) && !this.switchedOff;
     if (process.platform === 'win32') {
       try {
         const settings = app.getLoginItemSettings({ path: process.execPath, args: this.launchArguments() });
@@ -108,6 +116,15 @@ export class HostKeeper {
       try { return !/^[ \t]*(Hidden[ \t]*=[ \t]*true|X-GNOME-Autostart-enabled[ \t]*=[ \t]*false)[ \t\r]*$/m.test(readFileSync(this.autostartPath, 'utf8')); } catch { return false; }
     }
     return false;
+  }
+
+  /** Read the macOS System Settings switch again. Without the API (before macOS 13) or on a failed read the plist alone decides. */
+  async readLoginSwitch(): Promise<void> {
+    if (process.platform !== 'darwin' || !existsSync(this.plistPath)) return;
+    const off = (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', LEGACY_STATUS, this.plistPath])).trim() === '2';
+    if (off === this.switchedOff) return;
+    this.switchedOff = off;
+    this.options.changed();
   }
 
   environment(preventSleep: boolean): HostEnvironment {
@@ -186,6 +203,9 @@ export class HostKeeper {
     writeFileSync(temp, plist, { mode: 0o644 });
     renameSync(temp, this.plistPath);
     this.options.log(`사람 없는 호스트 · 로그인할 때 켜기(${this.label}): ${readFileSync(this.plistPath, 'utf8').length}바이트`);
+    // Writing the plist does not flip a switch the user turned off, and only they can.
+    await this.readLoginSwitch();
+    if (this.switchedOff) throw new Error(t('desktopRemote.keeper.switchedOff'));
   }
 
   /** Write or remove the Linux XDG autostart file for the next login. */
@@ -207,5 +227,8 @@ X-GNOME-Autostart-enabled=true
     this.options.log(`사람 없는 호스트 · 로그인할 때 켜기(XDG 자동 시작): ${entry.length}바이트`);
   }
 
-  stop(): void { if (this.blocker) { powerSaveBlocker.stop(this.blocker.id); this.blocker = null; } }
+  stop(): void {
+    app.removeListener('browser-window-focus', this.onFocus);
+    if (this.blocker) { powerSaveBlocker.stop(this.blocker.id); this.blocker = null; }
+  }
 }

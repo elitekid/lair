@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "macOS 시스템 설정에서 Lair 로그인 항목을 꺼도 '로그인할 때 켜기'가 켜진 것으로 보이던 문제를 고쳤습니다. 꺼 둔 상태에서 켜면 시스템 설정에서 켜라고 알려 줍니다.",
+        "en": "Fixed \"Open at login\" showing as on after Lair was turned off in macOS System Settings. Turning it on from Lair now tells you to enable it in System Settings."
+      },
+      {
+        "kind": "fixed",
         "ko": "요청이 도는 중에 멈춘 결과를 '이어서 실행'하면, 그 요청이 끝날 때 다시 멈출 수 있던 문제를 고쳤습니다.",
         "en": "Fixed a held result that you resumed while a request was running being held again when that request finished."
       },

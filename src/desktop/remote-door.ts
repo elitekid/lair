@@ -143,6 +143,7 @@ export function createRemoteDoor(deps: RemoteDoorDependencies): RemoteHost {
     sshLinkInfo: collectSshLinkInfo,
     hostChanged: state => deps.keeper.update(state),
     setOpenAtLogin: enabled => deps.keeper.setOpenAtLogin(enabled),
+    readLoginSwitch: () => deps.keeper.readLoginSwitch(),
     onScreen: message => deps.screens().onDoor(message),
     onDoorExit: () => {
       // Release previous door page watches in the runtime before starting a new door.
