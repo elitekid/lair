@@ -13,10 +13,10 @@ import type {
 } from '../../shared/requests/migrate';
 import { COMMON_MEMORY_LIMITS, sensitiveReason } from '../../shared/common-memory';
 import type { CommonRulesView } from '../../shared/rules-types';
-import { COMMON_RULES_LIMIT, rulesOverLimit } from '../common-rules';
+import { COMMON_RULES_LIMIT } from '../common-rules';
 import type { FileAccess } from '../files';
 import type { MigrateLedger } from '../store-migrate';
-import { migrateNative, platformCode, type NativeRulePlan, type NativeRulePlanAsk, type NativeRuleWrite } from './native';
+import { migrateNative, platformCode, type NativeRulePlan, type NativeRulePlanAsk, type NativeRulePlanner, type NativeRuleRef, type NativeRuleWrite } from './native';
 import { DETAIL_LIMIT, RULE_FILE_LIMIT, TOOL_RULE_NAMES, collectToolRules } from './other-tool-rules';
 import type { CheckupRulesFacts } from './work-checkup';
 
@@ -73,10 +73,6 @@ export function lastRulesScan(): LastRulesScan | undefined { return lastScan; }
 
 // Planning runs in native/checkpoints/work_rules.pruv. It reads the targets and builds their text there.
 
-export const HIDDEN = new RegExp(
-  `[${span(0x200b, 0x200f)}${span(0x202a, 0x202e)}${span(0x2060, 0x2064)}${span(0x2066, 0x2069)}${String.fromCodePoint(0xfeff)}]|[${span(0xe0000, 0xe007f)}]`, 'gu',
-);
-
 interface Plan {
   candidate: RuleCandidate;
   writes: NativeRuleWrite[];
@@ -93,6 +89,8 @@ interface Found {
   problems: RuleScanProblem[];
   more: boolean;
   common?: RuleCommonView;
+  /** The planner holding the plans for apply. */
+  state?: NativeRulePlanner;
 }
 
 function planOf(plan: NativeRulePlan, revision: number): Plan {
@@ -118,7 +116,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
   const home = homedir();
 
   /** Rediscover candidates for scans, diffs and apply by key. Reuse check verdicts when facts is supplied. */
-  async function findPlans(line: WorkScanRow, known?: CheckupRulesFacts, want: { preview?: string; body?: boolean } = {}): Promise<Found> {
+  async function findPlans(line: WorkScanRow, known?: CheckupRulesFacts, want: { preview?: string; body?: boolean; keep?: boolean } = {}): Promise<Found> {
     const { enabled, allowed } = deps.selection();
     const facts = known ?? await deps.facts(line);
     const lineEngines = facts.lineEngines.filter(enabled);
@@ -150,7 +148,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
         codexUnread: codexVerdict === 'none' || codexVerdict === 'unread', codexAbove: facts.codexAbove,
         fileLimit: RULE_FILE_LIMIT, codexLimit: COMMON_RULES_LIMIT, itemLimit: COMMON_MEMORY_LIMITS.item, scopeLimit: COMMON_MEMORY_LIMITS.scope,
         detailLimit: DETAIL_LIMIT, ...TOOL_RULE_NAMES,
-        previewKey: want.preview ?? '', hasPreview: want.preview !== undefined, wantBody: want.body === true,
+        previewKey: want.preview ?? '', hasPreview: want.preview !== undefined, wantBody: want.body === true, keep: want.keep === true,
       };
     const native = migrateNative();
     const state = native.wrNew();
@@ -172,7 +170,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
       }
       : undefined;
     return {
-      plans: built.plans.map(plan => planOf(plan, revision)), more: collected.more, ...(common ? { common } : {}),
+      plans: built.plans.map(plan => planOf(plan, revision)), more: collected.more, ...(common ? { common } : {}), ...(want.keep ? { state } : {}),
       problems: built.problems.map(item => ({ tool: item.tool as RuleToolId, display: item.display, code: 'unreadable' as const })),
     };
   }
@@ -226,251 +224,118 @@ export function createWorkRules(deps: WorkRulesDeps) {
   const decode = (bytes: Buffer | undefined): string => (bytes ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : '');
   const encode = (text: string, bom: boolean): Buffer => (bom ? Buffer.concat([BOM, Buffer.from(text, 'utf8')]) : Buffer.from(text, 'utf8'));
 
-  /** Group candidates by file for one write per file. */
-  interface FileJob {
-    path: string;
-    version: string | null;
-    entries: Array<{ plan: Plan; write: NativeRuleWrite }>;
+  /** Replace after checking the version. Count exceptions as success if the file already contains the new text. */
+  async function replaceNow(path: string, version: string | null, next: Buffer): Promise<0 | 1 | 2> {
+    try {
+      if (!deps.selection().allowed(path)) return 2;
+      const done = await deps.replaceFile(path, version, () => next);
+      return done.conflict ? 1 : 0;
+    } catch {
+      try { const now = await readBytes(path); if (now?.equals(next)) return 0; } catch { /* Fall through to failed. */ }
+      return 2;
+    }
   }
 
-  /** Progress for one candidate. */
-  interface PlanState { written: string[]; code?: RuleApplyCode; need?: true; common?: true; done?: true }
+  const refsOf = (sources: NativeRuleRef[]): Array<{ key: string; display: string; tool?: RuleToolId; conditionLost?: true }> => sources.map(source => ({
+    key: source.key, display: source.display, ...(source.tool ? { tool: source.tool as RuleToolId } : {}), ...(source.lost ? { conditionLost: true as const } : {}),
+  }));
 
-  const sourceOf = (plan: Plan): { key: string; display: string; tool?: RuleToolId; conditionLost?: true } => ({
-    key: plan.candidate.key, display: plan.candidate.display, ...(plan.candidate.tool ? { tool: plan.candidate.tool } : {}),
-    ...(plan.candidate.condition !== 'always' ? { conditionLost: true as const } : {}),
-  });
-
+  /** Run the ledger, file and shared rule steps that work_rules_apply.pruv asks for, in its order. */
   async function applyRules(line: WorkScanRow, request: MigrateRulesApplyRequest): Promise<MigrateRulesApplyResult> {
     const folder = line.folder;
-    const found = await findPlans(line, undefined, { body: true });
-    const byKey = new Map(found.plans.map(plan => [plan.candidate.key, plan]));
+    const found = await findPlans(line, undefined, { body: true, keep: true });
+    const native = migrateNative();
     const { enabled } = deps.selection();
-    const commonEngines = (request.commonEngines ?? []).filter((engine, at, list) => (engine === 'claude' || engine === 'codex') && enabled(engine) && list.indexOf(engine) === at);
-    const keys = [...new Set(request.keys)];
-
-    const early = new Map<string, RuleApplyOutcome>();
-    const states = new Map<Plan, PlanState>();
-    const stateOf = (plan: Plan): PlanState => {
-      let state = states.get(plan);
-      if (!state) { state = { written: [] }; states.set(plan, state); }
-      return state;
-    };
-    const fail = (plan: Plan, code: RuleApplyCode, need = false): void => {
-      const state = stateOf(plan);
-      state.code ??= code;
-      if (need) state.need = true;
-    };
-
-    // 1. Rediscover and filter candidates by key.
-    const accepted: Plan[] = [];
-    const groups = new Set<string>();
-    for (const key of keys) {
-      const plan = byKey.get(key);
-      if (!plan) { early.set(key, { key, result: 'failed', code: 'rule-stale' }); continue; }
-      const candidate = plan.candidate;
-      if (candidate.verdict === 'refused') { early.set(key, { key, result: 'failed', code: candidate.refused ?? 'rule-stale' }); continue; }
-      if (candidate.verdict === 'already') { early.set(key, { key, result: 'already' }); continue; }
-      if (candidate.group && groups.has(candidate.group)) { early.set(key, { key, result: 'failed', code: 'rule-stale' }); continue; }
-      const user = candidate.kind === 'user-move' || candidate.kind === 'user-copy';
-      if (user && (commonEngines.length === 0 || (candidate.kind === 'user-move' && (!candidate.sourceEngine || !commonEngines.includes(candidate.sourceEngine))))) {
-        early.set(key, { key, result: 'failed', code: 'common-not-applied' });
-        continue;
-      }
-      if (candidate.group) groups.add(candidate.group);
-      accepted.push(plan);
-    }
-
-    // Create the ledger run when recording the first item.
-    let runId: string | undefined;
-    let items = 0;
-    let seqNo = 0;
+    // A folder that could not be planned has no plans, so every key is stale.
+    const run = native.wrApplyStart(found.state ?? native.wrNew(), request.keys, request.commonEngines ?? [], (['claude', 'codex'] as const).filter(enabled));
     const ledger = (): MigrateLedger => deps.ledger();
-    const begin = (): boolean => {
-      if (runId) return true;
-      try {
-        const id = randomUUID();
-        ledger().insertRun({ id, kind: 'rules', startedAt: new Date().toISOString(), folders: 1 });
-        runId = id;
-        return true;
-      } catch { return false; }
-    };
-    /** Log item and undo metadata before writing. Return undefined on failure so the caller skips the file. */
-    const record = (kind: 'rule-file' | 'common-rule', sourceRef: string, detail: Record<string, unknown>, undo: Record<string, unknown>): number | undefined => {
-      if (!begin()) return undefined;
-      const id = runId as string;
-      const seq = ++seqNo;
-      try { ledger().insertItem(id, { seq, kind, sourceRef, detail }); } catch { return undefined; }
-      items++;
-      try { ledger().setItemUndo(id, seq, undo); } catch {
-        quiet(() => ledger().completeItem(id, seq, { outcome: 'failed', code: 'write-failed' }));
-        return undefined;
-      }
-      return seq;
-    };
-    const setUndo = (seq: number, undo: unknown): void => quiet(() => ledger().setItemUndo(runId as string, seq, undo));
-    const complete = (seq: number, outcome: string, code?: string, extra: { targetRef?: string; detail?: Record<string, unknown> } = {}): void =>
-      quiet(() => ledger().completeItem(runId as string, seq, { outcome, ...(code ? { code } : {}), ...extra }));
-    /** Clear undo metadata and close unwritten items. */
-    const drop = (seq: number, code: RuleApplyCode, outcome: 'failed' | 'needs_action' = 'failed'): void => { setUndo(seq, {}); complete(seq, outcome, code); };
-
-    /** Replace after checking the version. Count exceptions as success if the file already contains the new text. */
-    async function replaceNow(path: string, version: string | null, next: Buffer): Promise<'ok' | 'conflict' | 'failed'> {
-      try {
-        if (!deps.selection().allowed(path)) return 'failed';
-        const done = await deps.replaceFile(path, version, () => next);
-        return done.conflict ? 'conflict' : 'ok';
-      } catch {
-        try { const now = await readBytes(path); if (now?.equals(next)) return 'ok'; } catch { /* Fall through to failed. */ }
-        return 'failed';
-      }
-    }
-
-    /** Map move candidates to written file sequence numbers and numbers to saved undo metadata for adding pair references. */
-    const moveSeqs = new Map<Plan, number[]>();
     const undoBySeq = new Map<number, Record<string, unknown>>();
+    let runId = '';
+    let bytes: Buffer | undefined;
+    let next: Buffer = Buffer.alloc(0);
+    let current: CommonRulesView['scopes']['user'] | undefined;
+    const kept = (): CommonRulesView['scopes']['user']['blocks'] => (current!.updatedAt ? current!.blocks : []);
 
-    /** For each project file check the version, apply candidate transforms in order, log and write. */
-    async function writeJob(job: FileJob): Promise<{ code?: RuleApplyCode; wrote: boolean }> {
-      const { path } = job;
-      let bytes: Buffer | undefined;
-      try { bytes = await readBytes(path); } catch { return { code: 'rule-stale', wrote: false }; }
-      if (job.version === null ? bytes !== undefined : bytes === undefined || sha256(bytes) !== job.version) return { code: 'rule-stale', wrote: false };
-      if (!(await stillReal(path, bytes !== undefined))) return { code: 'rule-stale', wrote: false };
-      if (bytes && bytes.length > RULE_FILE_LIMIT) return { code: 'target-too-large', wrote: false };
-      let next: Buffer;
-      try {
-        const edits = job.entries.map(({ plan, write }) => ({ op: write.op, from: write.from, hasFrom: write.hasFrom, line: write.line, body: plan.body }));
-        next = encode(migrateNative().wrApplyEdits(decode(bytes), edits), bomOf(bytes));
-      } catch { return { code: 'rule-stale', wrote: false }; }
-      if (next.length > RULE_FILE_LIMIT) return { code: 'target-too-large', wrote: false };
-      if (bytes?.equals(next)) return { wrote: false };
-
-      const first = job.entries[0].write;
-      const sources = [...new Map(job.entries.map(entry => [entry.plan.candidate.key, sourceOf(entry.plan)])).values()];
-      // Cross-reference the AGENTS.md copy and source via pairSeqs so undo restores the source first and leaves the copy intact on failure.
-      const moves = [...new Set(job.entries.filter(entry => entry.plan.candidate.kind === 'move').map(entry => entry.plan))];
-      const pairs = [...new Set(moves.flatMap(plan => moveSeqs.get(plan) ?? []))];
-      const undo: Record<string, unknown> = {
-        created: true, existed: bytes !== undefined, path,
-        ...(bytes ? { before: bytes.toString('base64'), beforeHash: sha256(bytes) } : {}), afterHash: sha256(next),
-        ...(pairs.length ? { pairSeqs: pairs } : {}),
-      };
-      // Mark items removing text as replace-link so undo restores sources first.
-      const action = job.entries.some(entry => entry.write.action === 'replace-link') ? 'replace-link' : first.action;
-      const seq = record('rule-file', first.display, { folder, title: first.display, display: first.display, action, sources }, undo);
-      if (seq === undefined) return { code: 'write-failed', wrote: false };
-      undoBySeq.set(seq, undo);
-      for (const plan of moves) moveSeqs.set(plan, [...(moveSeqs.get(plan) ?? []), seq]);
-      // Add this number to the earlier paired record before writing.
-      for (const other of pairs) {
-        const prev = undoBySeq.get(other);
-        if (!prev) continue;
-        const merged = { ...prev, pairSeqs: [...new Set([...(Array.isArray(prev.pairSeqs) ? prev.pairSeqs as number[] : []), seq])] };
-        undoBySeq.set(other, merged);
-        setUndo(other, merged);
-      }
-      const outcome = await replaceNow(path, job.version, next);
-      if (outcome === 'ok') { complete(seq, 'imported', undefined, { targetRef: path }); return { wrote: true }; }
-      const code: RuleApplyCode = outcome === 'conflict' ? 'conflict' : 'write-failed';
-      drop(seq, code);
-      return { code, wrote: false };
-    }
-
+    let action = native.wrApplyFirst(run);
     try {
-      // 2. Write each project file once. Write destinations before removing source text (replace-link).
-      const projectPlans = accepted.filter(plan => plan.candidate.kind !== 'user-move' && plan.candidate.kind !== 'user-copy');
-      const jobs = new Map<string, FileJob>();
-      for (const plan of projectPlans) {
-        for (const write of plan.writes) {
-          const job = jobs.get(write.path) ?? { path: write.path, version: write.hasVersion ? write.version : null, entries: [] };
-          job.entries.push({ plan, write });
-          jobs.set(write.path, job);
-        }
-      }
-      for (const lossy of [false, true]) {
-        for (const job of jobs.values()) {
-          if (job.entries.some(entry => entry.write.action === 'replace-link') !== lossy) continue;
-          // Prevent data loss by retaining source text for candidates with failed earlier writes.
-          if (lossy) job.entries = job.entries.filter(entry => !stateOf(entry.plan).code);
-          if (!job.entries.length) continue;
-          const result = await writeJob(job);
-          for (const entry of job.entries) {
-            const state = stateOf(entry.plan);
-            if (result.code) fail(entry.plan, result.code);
-            else if (result.wrote) state.written.push(entry.write.display);
+      while (action.op !== 0) {
+        let status = 0;
+        if (action.hasNext) next = encode(action.next, bomOf(bytes));
+        if (action.op === 1) {
+          try { bytes = await readBytes(action.path); } catch { action = native.wrApplyNext(run, 2); continue; }
+          const real = await stillReal(action.path, bytes !== undefined);
+          let text = '';
+          let textOk = true;
+          if (!bytes || bytes.length <= RULE_FILE_LIMIT) {
+            try { text = decode(bytes); } catch { textOk = false; }
           }
+          action = native.wrApplyRead(run, bytes !== undefined, real, bytes?.length ?? 0, bytes ? sha256(bytes) : '', text, textOk, bomOf(bytes), RULE_FILE_LIMIT);
+          continue;
         }
+        if (action.op === 9) {
+          try { current = (await deps.commonRules({ kind: 'read' })).scopes.user; } catch {
+            action = native.wrApplyCommon(run, 1, 0, 0, [], [], 0, 0);
+            continue;
+          }
+          const selection = deps.selection();
+          action = native.wrApplyCommon(run, 0, current.revision, found.common?.revision ?? 0,
+            kept().map(block => ({ text: block.text, project: block.projectId ?? '', hasProject: block.projectId !== undefined })),
+            (['claude', 'codex'] as const).filter(selection.enabled), COMMON_MEMORY_LIMITS.item, COMMON_MEMORY_LIMITS.scope);
+          continue;
+        }
+        try {
+          if (action.op === 2) {
+            const id = randomUUID();
+            ledger().insertRun({ id, kind: 'rules', startedAt: new Date().toISOString(), folders: 1 });
+            runId = id;
+          } else if (action.op === 3) {
+            const sources = refsOf(action.sources);
+            ledger().insertItem(runId, action.shared
+              ? { seq: action.seq, kind: 'common-rule', sourceRef: 'user', detail: { folder, title: 'user', sources } }
+              : { seq: action.seq, kind: 'rule-file', sourceRef: action.title, detail: { folder, title: action.title, display: action.title, action: action.act, sources } });
+          } else if (action.op === 4) {
+            const undo: Record<string, unknown> = action.shared
+              ? { created: true, scope: 'user', before: { revision: current!.revision, blocks: current!.blocks }, afterRevision: current!.revision + 1, sourceSeqs: [] }
+              : {
+                created: true, existed: bytes !== undefined, path: action.path,
+                ...(bytes ? { before: bytes.toString('base64'), beforeHash: sha256(bytes) } : {}), afterHash: sha256(next),
+                ...(action.pairs.length ? { pairSeqs: action.pairs } : {}),
+              };
+            ledger().setItemUndo(runId, action.seq, undo);
+            undoBySeq.set(action.seq, undo);
+          } else if (action.op === 5) {
+            const merged = { ...undoBySeq.get(action.seq), pairSeqs: action.pairs };
+            undoBySeq.set(action.seq, merged);
+            ledger().setItemUndo(runId, action.seq, merged);
+          } else if (action.op === 6) {
+            status = await replaceNow(action.path, action.hasVersion ? action.version : null, next);
+          } else if (action.op === 7) {
+            ledger().completeItem(runId, action.seq, {
+              outcome: action.outcome, ...(action.code ? { code: action.code } : {}), ...(action.target ? { targetRef: action.target } : {}),
+              ...(action.detail ? { detail: { folder, title: action.title, sources: refsOf(action.sources) } } : {}),
+            });
+          } else if (action.op === 8) {
+            ledger().setItemUndo(runId, action.seq, {});
+          } else {
+            await deps.commonRules({
+              kind: 'save', scope: 'user', expectedRevision: current!.revision,
+              blocks: [...kept(), ...action.blocks.map(block => ({ text: block.text, engines: block.engines as Array<'claude' | 'codex'>, enabled: true, imported: true }))],
+            });
+          }
+        } catch { status = 2; }
+        action = native.wrApplyNext(run, status);
       }
-      for (const plan of projectPlans) stateOf(plan).done = true;
-
-      // 3. Shared rules (user-*)
-      const userPlans = accepted.filter(plan => plan.candidate.kind === 'user-move' || plan.candidate.kind === 'user-copy');
-      if (userPlans.length) await commonPhase(userPlans);
-      for (const plan of userPlans) stateOf(plan).done = true;
-      return finish();
     } catch {
-      return finish();
+      action = native.wrApplyNext(run, -1);
     }
 
-    /** Copy text from engine files only into settings. Continue reading existing undo ledgers unchanged. */
-    async function commonPhase(userPlans: Plan[]): Promise<void> {
-      const failAll = (code: RuleApplyCode): void => { for (const plan of userPlans) fail(plan, code); };
-      let current: CommonRulesView['scopes']['user'];
-      try { current = (await deps.commonRules({ kind: 'read' })).scopes.user; } catch { return failAll('rule-stale'); }
-      const revision = userPlans[0].common?.revision ?? 0;
-      if (current.revision !== revision) return failAll('rule-stale');
-      const blocks = current.updatedAt ? [...current.blocks] : [];
-      const kept: Plan[] = [];
-      for (const plan of userPlans) {
-        const engines = commonEngines.filter(engine => !plan.common?.covered.has(engine));
-        if (!engines.length || !plan.common) continue;
-        const currentSelection = deps.selection();
-        if (!engines.every(currentSelection.enabled)) { fail(plan, 'rule-stale'); continue; }
-        const text = plan.common.after;
-        if (rulesOverLimit([...blocks, { text }])) { fail(plan, 'common-too-large'); continue; }
-        blocks.push({ text, engines, enabled: true, imported: true });
-        kept.push(plan);
-      }
-      if (!kept.length) return;
-      const commonSeq = record('common-rule', 'user', { folder, title: 'user', sources: kept.map(sourceOf) }, {
-        created: true, scope: 'user',
-        before: { revision: current.revision, blocks: current.blocks },
-        afterRevision: revision + 1, sourceSeqs: [],
-      });
-      if (commonSeq === undefined) {
-        for (const plan of kept) fail(plan, 'write-failed');
-        return;
-      }
-      try {
-        await deps.commonRules({ kind: 'save', scope: 'user', blocks, expectedRevision: revision });
-      } catch {
-        drop(commonSeq, 'rule-stale');
-        for (const plan of kept) fail(plan, 'rule-stale');
-        return;
-      }
-      complete(commonSeq, 'imported', undefined, { targetRef: 'user', detail: { folder, title: 'user', sources: kept.map(sourceOf) } });
-      for (const plan of kept) stateOf(plan).common = true;
-    }
-
-    /** Collect results in key order and close the run. */
-    function finish(): MigrateRulesApplyResult {
-      const results: RuleApplyOutcome[] = keys.map((key): RuleApplyOutcome => {
-        const earlyResult = early.get(key);
-        if (earlyResult) return earlyResult;
-        const plan = byKey.get(key) as Plan;
-        const state = stateOf(plan);
-        const lost = plan.candidate.condition !== 'always' ? { conditionLost: true as const } : {};
-        const writes = state.written.length ? { writes: [...state.written] } : {};
-        // Report unfinished candidates after exceptions as write failures.
-        if (!state.done && !state.code) return { key, result: 'failed', code: 'write-failed', ...lost, ...writes };
-        if (state.code) return { key, result: state.need ? 'needs_action' : 'failed', code: state.code, ...lost, ...writes };
-        return { key, result: state.written.length || state.common ? 'written' : 'already', ...lost, ...writes };
-      });
-      if (runId) quiet(() => ledger().finishRun(runId as string, 'done', new Date().toISOString()));
-      if (!runId || items === 0) return { refused: 'none', results };
-      return { run: deps.read(runId, 0), results };
-    }
+    const results = action.results.map((entry): RuleApplyOutcome => ({
+      key: entry.key, result: entry.result as RuleApplyOutcome['result'], ...(entry.code ? { code: entry.code as RuleApplyCode } : {}),
+      ...(entry.lost ? { conditionLost: true as const } : {}), ...(entry.writes.length ? { writes: entry.writes } : {}),
+    }));
+    if (action.ran) quiet(() => ledger().finishRun(runId, 'done', new Date().toISOString()));
+    if (!action.ran || action.inserted === 0) return { refused: 'none', results };
+    return { run: deps.read(runId, 0), results };
   }
 
   return {

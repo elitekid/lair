@@ -14,7 +14,7 @@ pub struct WrAsk {
   has: WrHas, claude_above: bool, linked: bool, claude_changed: bool, agents_shadowed: bool, codex_unread: bool, codex_above: i64,
   file_limit: i64, codex_limit: i64, item_limit: i64, scope_limit: i64, detail_limit: i64,
   file_names: Vec<String>, file_prefixes: Vec<String>, dir_fragments: Vec<String>, dir_prefixes: Vec<String>,
-  preview_key: String, has_preview: bool, want_body: bool
+  preview_key: String, has_preview: bool, want_body: bool, keep: bool
 }
 
 // ---- Output
@@ -44,10 +44,11 @@ pub struct WrRead {
   size: i64, has_size: bool, text: String, has_text: bool, version: String, has_version: bool
 }
 // Only the resolved targets are kept between the two calls. The input and the collected files come with each call.
-pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64> }
+// plans are kept only for apply, which work_rules_apply.pruv takes over.
+pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64>, plans: Vec<WrPlan> }
 
 pub fn wr_new() -> WrState ! alloc {
-  return WrState { ran: false, real_folder: string_new(), reads: vec_new::<WrRead>(), at: map_new::<String, i64>() };
+  return WrState { ran: false, real_folder: string_new(), reads: vec_new::<WrRead>(), at: map_new::<String, i64>(), plans: vec_new::<WrPlan>() };
 }
 
 // ---- Text
@@ -257,7 +258,7 @@ fn wr_apply_text(text: str, op: i64, from: str, has_from: bool, line: str, body:
 pub struct WrEdit { op: i64, from: String, has_from: bool, line: String, body: String }
 
 // Apply the edits of one file in order. One call keeps the growing text on this side.
-pub fn wr_apply_edits(text: str, edits: Vec<WrEdit>) -> String ! alloc {
+fn wr_apply_edits(text: str, edits: Vec<WrEdit>) -> String ! alloc {
   let mut out: String = string_from(text);
   for i in 0..len(edits) {
     let edit: ref WrEdit = vec_get::<WrEdit>(edits,i);
@@ -1318,7 +1319,11 @@ pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, pro
     }
   }
   let mut failed: String = string_new();
-  let plans: Vec<WrPlan> = wr_plans(s,ask,files,inout failed);
+  let mut plans: Vec<WrPlan> = wr_plans(s,ask,files,inout failed);
+  if ask.keep {
+    s.plans = move plans;
+    plans = vec_new::<WrPlan>();
+  }
   let mut problems: Vec<WrProblem> = vec_new::<WrProblem>();
   for i in 0..len(problem_tools) {
     if i >= len(problem_paths) || len(problems) >= MAX_LEN { break; }

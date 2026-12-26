@@ -1,0 +1,776 @@
+// Applying rule import candidates (migrate/work-rules.ts). The planner keeps its plans, and this decides which
+// selections apply, the order of file writes, ledger rows and undo records, the shared rule change and the
+// results. TS reads and replaces files and runs the ledger and shared rule calls.
+
+pub struct WrRef { key: String, display: String, tool: String, lost: bool }
+pub struct WrNewBlock { engines: Vec<String>, text: String }
+pub struct WrLimitBlock { text: String, project: String, has_project: bool }
+pub struct WrOutcome { key: String, result: String, code: String, lost: bool, writes: Vec<String> }
+// op: 0 done, 1 read path, 2 start a run, 3 log the planned row, 4 save its undo record, 5 save the paired
+// numbers of an earlier row, 6 replace path, 7 complete the row, 8 clear its undo record, 9 read the shared
+// rules, 10 save the shared rules with blocks added. next is the new file text once has_next is set.
+pub struct WrAction {
+  op: i64, path: String, version: String, has_version: bool, next: String, has_next: bool, seq: i64, pairs: Vec<i64>,
+  shared: bool, title: String, act: String, sources: Vec<WrRef>, outcome: String, code: String, target: String,
+  detail: bool, blocks: Vec<WrNewBlock>, results: Vec<WrOutcome>, ran: bool, inserted: i64
+}
+
+// Stages: 0 next job, 1 reading, 2 starting a run, 3 logging, 4 saving undo, 5 pairing, 6 writing,
+// 7 completing, 8 clearing, 9 completing a failed row, 10 completing a row whose undo could not be saved.
+// 20 reading shared rules, 21 starting a run, 22 logging, 23 saving undo, 24 saving, 25 completing,
+// 26 clearing, 27 completing a failed row, 28 completing a row whose undo could not be saved.
+// code is the first failure, common marks a saved shared rule and done a finished candidate.
+pub struct WrPlanState { code: String, common: bool, done: bool }
+pub struct WrKeyState { key: String, plan: i64, result: String, code: String }
+pub struct WrJob { path: String, version: String, has_version: bool }
+pub struct WrEntry { job: i64, plan: i64, write: i64 }
+pub struct WrMove { plan: i64, seq: i64 }
+pub struct WrPair { seq: i64, pairs: Vec<i64> }
+pub struct WrWritten { plan: i64, display: String }
+pub struct WrRun {
+  plans: Vec<WrPlan>, keys: Vec<WrKeyState>, engines: Vec<String>, accepted: Vec<i64>, states: Vec<WrPlanState>,
+  written: Vec<WrWritten>, jobs: Vec<WrJob>, entries: Vec<WrEntry>, live: Vec<i64>, moves: Vec<WrMove>, records: Vec<WrPair>,
+  pairs: Vec<i64>, kept: Vec<i64>, blocks: Vec<WrNewBlock>, stage: i64, pass: i64, job: i64, seq: i64, inserted: i64,
+  ran: bool, pair_at: i64, job_code: String, job_wrote: bool, next: String, revision: i64
+}
+
+fn wr_run_empty() -> WrRun ! alloc {
+  return WrRun {
+    plans: vec_new::<WrPlan>(), keys: vec_new::<WrKeyState>(), engines: vec_new::<String>(), accepted: vec_new::<i64>(), states: vec_new::<WrPlanState>(), written: vec_new::<WrWritten>(), jobs: vec_new::<WrJob>(),
+    entries: vec_new::<WrEntry>(), live: vec_new::<i64>(), moves: vec_new::<WrMove>(), records: vec_new::<WrPair>(),
+    pairs: vec_new::<i64>(), kept: vec_new::<i64>(), blocks: vec_new::<WrNewBlock>(), stage: 0, pass: 0, job: 0, seq: 0,
+    inserted: 0, ran: false, pair_at: 0, job_code: string_new(), job_wrote: false, next: string_new(), revision: 0
+  };
+}
+
+fn wr_action(op: i64) -> WrAction ! alloc {
+  return WrAction {
+    op: op, path: string_new(), version: string_new(), has_version: false, next: string_new(), has_next: false, seq: 0,
+    pairs: vec_new::<i64>(), shared: false, title: string_new(), act: string_new(), sources: vec_new::<WrRef>(),
+    outcome: string_new(), code: string_new(), target: string_new(), detail: false, blocks: vec_new::<WrNewBlock>(),
+    results: vec_new::<WrOutcome>(), ran: false, inserted: 0
+  };
+}
+
+fn wr_int(inout out: Vec<i64>, n: i64) -> () ! alloc {
+  if len(out) < MAX_LEN { out = vec_push::<i64>(move out,n); }
+}
+
+fn wr_has_int(list: Vec<i64>, n: i64) -> bool {
+  for i in 0..len(list) { if vec_get::<i64>(list,i) == n { return true; } }
+  return false;
+}
+
+fn wr_ints(list: Vec<i64>) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(list) { wr_int(inout out,vec_get::<i64>(list,i)); }
+  return move out;
+}
+
+fn wr_copy_strings(list: Vec<String>) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  for i in 0..len(list) { if len(out) < MAX_LEN { out = vec_push::<String>(move out,string_from(vec_get::<String>(list,i))); } }
+  return move out;
+}
+
+fn wr_user_kind(kind: str) -> bool {
+  return string_eq(kind,"user-move") || string_eq(kind,"user-copy");
+}
+
+fn wr_fail_plan(inout r: WrRun, plan: i64, code: str) -> () ! alloc {
+  if let Some(state) = vec_at_mut::<WrPlanState>(inout r.states,plan) {
+    if len(state.code) == 0 { state.code = string_from(code); }
+  }
+}
+
+fn wr_failed(r: WrRun, plan: i64) -> bool {
+  return plan >= 0 && plan < len(r.states) && len(vec_get::<WrPlanState>(r.states,plan).code) > 0;
+}
+
+fn wr_find_plan(plans: Vec<WrPlan>, key: str) -> i64 ensures -1 <= result && result < len(plans) {
+  let mut at: i64 = -1;
+  for i in 0..len(plans) invariant -1 <= at && at < i {
+    if string_eq(vec_get::<WrPlan>(plans,i).key,key) { at = i; }
+  }
+  return at;
+}
+
+// Choose the selections that still apply, group their writes by file and keep the shared ones for later.
+fn wr_select(take plans: Vec<WrPlan>, keys: Vec<String>, requested: Vec<String>, enabled: Vec<String>) -> WrRun ! alloc {
+  let mut r: WrRun = wr_run_empty();
+  for i in 0..len(requested) {
+    let engine: ref str = vec_get::<String>(requested,i);
+    if !string_eq(engine,"claude") && !string_eq(engine,"codex") { continue; }
+    if !wr_one_of(enabled,engine) || wr_one_of(r.engines,engine) { continue; }
+    if len(r.engines) < MAX_LEN { r.engines = vec_push::<String>(move r.engines,string_from(engine)); }
+  }
+  for i in 0..len(plans) {
+    if len(r.states) >= MAX_LEN { break; }
+    r.states = vec_push::<WrPlanState>(move r.states,WrPlanState { code: string_new(), common: false, done: false });
+  }
+  let mut seen: HashMap<String, bool> = map_new::<String, bool>();
+  let mut groups: Vec<String> = vec_new::<String>();
+  for i in 0..len(keys) {
+    let key: ref str = vec_get::<String>(keys,i);
+    if let Some(before) = map_get::<String, bool>(seen,key) { if before { continue; } }
+    if len(seen) < MAX_LEN { seen = map_insert::<String, bool>(move seen,string_from(key),true); }
+    let at: i64 = wr_find_plan(plans,key);
+    let mut result: String = string_new();
+    let mut code: String = string_new();
+    if at < 0 {
+      result = string_from("failed");
+      code = string_from("rule-stale");
+    } else {
+      let plan: ref WrPlan = vec_get::<WrPlan>(plans,at);
+      let user: bool = wr_user_kind(plan.kind);
+      let move_kind: bool = string_eq(plan.kind,"user-move");
+      if string_eq(plan.verdict,"refused") {
+        result = string_from("failed");
+        code = if len(plan.refused) > 0 { string_from(plan.refused) } else { string_from("rule-stale") };
+      } else if string_eq(plan.verdict,"already") {
+        result = string_from("already");
+      } else if len(plan.group) > 0 && wr_one_of(groups,plan.group) {
+        result = string_from("failed");
+        code = string_from("rule-stale");
+      } else if user && (len(r.engines) == 0 || (move_kind && (len(plan.source_engine) == 0 || !wr_one_of(r.engines,plan.source_engine)))) {
+        result = string_from("failed");
+        code = string_from("common-not-applied");
+      } else {
+        if len(plan.group) > 0 && len(groups) < MAX_LEN { groups = vec_push::<String>(move groups,string_from(plan.group)); }
+        wr_int(inout r.accepted,at);
+      }
+    }
+    if len(r.keys) < MAX_LEN { r.keys = vec_push::<WrKeyState>(move r.keys,WrKeyState { key: string_from(key), plan: at, result: move result, code: move code }); }
+  }
+  let mut paths: HashMap<String, i64> = map_new::<String, i64>();
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    let plan: ref WrPlan = vec_get::<WrPlan>(plans,at);
+    if wr_user_kind(plan.kind) { continue; }
+    for w in 0..len(plan.writes) {
+      let write: ref WrWrite = vec_get::<WrWrite>(plan.writes,w);
+      let mut job: i64 = -1;
+      if let Some(found) = map_get::<String, i64>(paths,write.path) { job = found; }
+      if job < 0 {
+        job = len(r.jobs);
+        if len(r.jobs) >= MAX_LEN { break; }
+        r.jobs = vec_push::<WrJob>(move r.jobs,WrJob { path: string_from(write.path), version: string_from(write.version), has_version: write.has_version });
+        if len(paths) < MAX_LEN { paths = map_insert::<String, i64>(move paths,string_from(write.path),job); }
+      }
+      if len(r.entries) < MAX_LEN { r.entries = vec_push::<WrEntry>(move r.entries,WrEntry { job: job, plan: at, write: w }); }
+    }
+  }
+  r.plans = move plans;
+  return move r;
+}
+
+// Entries of the current job, keeping only candidates without earlier failures when the job removes source text.
+fn wr_live(plans: Vec<WrPlan>, inout r: WrRun) -> bool ! alloc {
+  let mut lossy: bool = false;
+  for i in 0..len(r.entries) {
+    let e: ref WrEntry = vec_get::<WrEntry>(r.entries,i);
+    if e.job != r.job || e.plan < 0 || e.plan >= len(plans) { continue; }
+    let plan: ref WrPlan = vec_get::<WrPlan>(plans,e.plan);
+    if e.write < 0 || e.write >= len(plan.writes) { continue; }
+    if string_eq(vec_get::<WrWrite>(plan.writes,e.write).action,"replace-link") { lossy = true; }
+  }
+  if lossy != (r.pass == 1) { return false; }
+  let mut live: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(r.entries) {
+    let e: ref WrEntry = vec_get::<WrEntry>(r.entries,i);
+    if e.job != r.job { continue; }
+    if lossy && wr_failed(r,e.plan) { continue; }
+    wr_int(inout live,i);
+  }
+  r.live = move live;
+  return len(r.live) > 0;
+}
+
+// The write of entry i in the live list.
+fn wr_first_write(plans: Vec<WrPlan>, r: WrRun, i: i64) -> WrWrite ! alloc {
+  let mut found: WrWrite = WrWrite {
+    path: string_new(), display: string_new(), action: string_new(), added_lines: 0, removed_lines: 0, present: false,
+    version: string_new(), has_version: false, op: 0, from: string_new(), has_from: false, line: string_new(),
+    before: string_new(), after: string_new()
+  };
+  if i < 0 || i >= len(r.live) { return move found; }
+  let at: i64 = vec_get::<i64>(r.live,i);
+  if at < 0 || at >= len(r.entries) { return move found; }
+  let e: ref WrEntry = vec_get::<WrEntry>(r.entries,at);
+  if e.plan < 0 || e.plan >= len(plans) { return move found; }
+  let plan: ref WrPlan = vec_get::<WrPlan>(plans,e.plan);
+  if e.write < 0 || e.write >= len(plan.writes) { return move found; }
+  let w: ref WrWrite = vec_get::<WrWrite>(plan.writes,e.write);
+  found.path = string_from(w.path);
+  found.display = string_from(w.display);
+  found.action = string_from(w.action);
+  found.op = w.op;
+  found.from = string_from(w.from);
+  found.has_from = w.has_from;
+  found.line = string_from(w.line);
+  return move found;
+}
+
+fn wr_live_plan(r: WrRun, i: i64) -> i64 {
+  if i < 0 || i >= len(r.live) { return -1; }
+  let at: i64 = vec_get::<i64>(r.live,i);
+  if at < 0 || at >= len(r.entries) { return -1; }
+  return vec_get::<WrEntry>(r.entries,at).plan;
+}
+
+fn wr_ref(plans: Vec<WrPlan>, r: WrRun, plan: i64) -> WrRef ! alloc {
+  let mut out: WrRef = WrRef { key: string_new(), display: string_new(), tool: string_new(), lost: false };
+  if plan < 0 || plan >= len(plans) { return move out; }
+  let p: ref WrPlan = vec_get::<WrPlan>(plans,plan);
+  out.key = string_from(p.key);
+  out.display = string_from(p.display);
+  out.tool = string_from(p.tool);
+  out.lost = !string_eq(p.condition,"always");
+  return move out;
+}
+
+// One source per candidate key, in first-seen order with the last value, as a Map built from the entries does.
+fn wr_sources(plans: Vec<WrPlan>, r: WrRun, list: Vec<i64>) -> Vec<WrRef> ! alloc {
+  let mut out: Vec<WrRef> = vec_new::<WrRef>();
+  let mut seen: HashMap<String, bool> = map_new::<String, bool>();
+  for i in 0..len(list) {
+    let at: i64 = vec_get::<i64>(list,i);
+    let source: WrRef = wr_ref(plans,r,at);
+    let key: String = string_from(source.key);
+    let view: ref str = key;
+    if let Some(before) = map_get::<String, bool>(seen,view) { if before { continue; } }
+    if len(seen) < MAX_LEN { seen = map_insert::<String, bool>(move seen,string_from(view),true); }
+    if len(out) < MAX_LEN { out = vec_push::<WrRef>(move out,move source); }
+  }
+  return move out;
+}
+
+fn wr_live_plans(r: WrRun) -> Vec<i64> ! alloc {
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(r.live) { wr_int(inout out,wr_live_plan(r,i)); }
+  return move out;
+}
+
+fn wr_is_move(plans: Vec<WrPlan>, r: WrRun, plan: i64) -> bool {
+  return plan >= 0 && plan < len(plans) && string_eq(vec_get::<WrPlan>(plans,plan).kind,"move");
+}
+
+// Sequence numbers already written for the move candidates of this job, each once, in candidate order.
+fn wr_pairs(plans: Vec<WrPlan>, r: WrRun) -> Vec<i64> ! alloc {
+  let mut marks: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(r.live) {
+    let plan: i64 = wr_live_plan(r,i);
+    if wr_is_move(plans,r,plan) && !wr_has_int(marks,plan) { wr_int(inout marks,plan); }
+  }
+  let mut out: Vec<i64> = vec_new::<i64>();
+  for i in 0..len(marks) {
+    let plan: i64 = vec_get::<i64>(marks,i);
+    for m in 0..len(r.moves) {
+      let moved: ref WrMove = vec_get::<WrMove>(r.moves,m);
+      if moved.plan == plan && !wr_has_int(out,moved.seq) { wr_int(inout out,moved.seq); }
+    }
+  }
+  return move out;
+}
+
+fn wr_finish_job(plans: Vec<WrPlan>, inout r: WrRun) -> () ! alloc {
+  for i in 0..len(r.live) {
+    let plan: i64 = wr_live_plan(r,i);
+    if len(r.job_code) > 0 {
+      let code: String = string_from(r.job_code);
+      wr_fail_plan(inout r,plan,code);
+    } else if r.job_wrote {
+      let write: WrWrite = wr_first_write(plans,r,i);
+      if len(r.written) < MAX_LEN { r.written = vec_push::<WrWritten>(move r.written,WrWritten { plan: plan, display: string_from(write.display) }); }
+    }
+  }
+  if r.job < MAX_LEN { r.job = r.job+1; }
+  r.stage = 0;
+}
+
+fn wr_read_action(r: WrRun) -> WrAction ! alloc {
+  let mut a: WrAction = wr_action(1);
+  if r.job >= 0 && r.job < len(r.jobs) {
+    let job: ref WrJob = vec_get::<WrJob>(r.jobs,r.job);
+    a.path = string_from(job.path);
+    a.version = string_from(job.version);
+    a.has_version = job.has_version;
+  }
+  return move a;
+}
+
+// Move to the next file job with something to write, or to the shared rules, or finish.
+fn wr_next_job(plans: Vec<WrPlan>, inout r: WrRun) -> WrAction ! alloc {
+  for turn in 0..ar_add(ar_add(len(r.jobs),len(r.jobs)),2) {
+    if r.pass > 1 { break; }
+    if r.job >= len(r.jobs) {
+      r.pass = if r.pass == 0 { 1 } else { 2 };
+      r.job = 0;
+      continue;
+    }
+    r.job_code = string_new();
+    r.job_wrote = false;
+    r.live = vec_new::<i64>();
+    if wr_live(plans,inout r) {
+      r.stage = 1;
+      return wr_read_action(r);
+    }
+    if r.job < MAX_LEN { r.job = r.job+1; }
+  }
+  // Candidates that write no file finished their part.
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    if !wr_user_kind(vec_get::<WrPlan>(plans,at).kind) {
+      if let Some(state) = vec_at_mut::<WrPlanState>(inout r.states,at) { state.done = true; }
+    }
+  }
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    if wr_user_kind(vec_get::<WrPlan>(plans,at).kind) {
+      r.stage = 20;
+      return wr_action(9);
+    }
+  }
+  return wr_done(plans,r,false);
+}
+
+// Results in selection order. An aborted run leaves unfinished candidates as failed writes.
+fn wr_done(plans: Vec<WrPlan>, r: WrRun, aborted: bool) -> WrAction ! alloc {
+  let mut a: WrAction = wr_action(0);
+  a.ran = r.ran;
+  a.inserted = r.inserted;
+  for i in 0..len(r.keys) {
+    let k: ref WrKeyState = vec_get::<WrKeyState>(r.keys,i);
+    let mut out: WrOutcome = WrOutcome { key: string_from(k.key), result: string_from(k.result), code: string_from(k.code), lost: false, writes: vec_new::<String>() };
+    if len(k.result) == 0 && k.plan >= 0 && k.plan < len(plans) {
+      let plan: ref WrPlan = vec_get::<WrPlan>(plans,k.plan);
+      out.lost = !string_eq(plan.condition,"always");
+      for w in 0..len(r.written) {
+        let written: ref WrWritten = vec_get::<WrWritten>(r.written,w);
+        if written.plan == k.plan && len(out.writes) < MAX_LEN { out.writes = vec_push::<String>(move out.writes,string_from(written.display)); }
+      }
+      let failed: bool = wr_failed(r,k.plan);
+      let mut done: bool = false;
+      let mut common: bool = false;
+      if k.plan < len(r.states) {
+        let state: ref WrPlanState = vec_get::<WrPlanState>(r.states,k.plan);
+        done = state.done;
+        common = state.common;
+      }
+      if !done && !failed {
+        out.result = string_from("failed");
+        out.code = string_from("write-failed");
+      } else if failed {
+        out.result = string_from("failed");
+        if k.plan < len(r.states) { out.code = string_from(vec_get::<WrPlanState>(r.states,k.plan).code); }
+      } else {
+        out.result = string_from(if len(out.writes) > 0 || common { "written" } else { "already" });
+      }
+    }
+    if len(a.results) < MAX_LEN { a.results = vec_push::<WrOutcome>(move a.results,move out); }
+  }
+  return move a;
+}
+
+fn wr_complete(seq: i64, outcome: str, code: str, target: str) -> WrAction ! alloc {
+  let mut a: WrAction = wr_action(7);
+  a.seq = seq;
+  a.outcome = string_from(outcome);
+  a.code = string_from(code);
+  a.target = string_from(target);
+  return move a;
+}
+
+fn wr_insert(plans: Vec<WrPlan>, inout r: WrRun) -> WrAction ! alloc {
+  if r.seq < MAX_LEN { r.seq = r.seq+1; }
+  r.stage = 3;
+  let first: WrWrite = wr_first_write(plans,r,0);
+  let mut a: WrAction = wr_action(3);
+  a.seq = r.seq;
+  a.title = string_from(first.display);
+  let mut act: String = string_from(first.action);
+  for i in 0..len(r.live) {
+    let w: WrWrite = wr_first_write(plans,r,i);
+    if string_eq(w.action,"replace-link") { act = string_from("replace-link"); }
+  }
+  a.act = move act;
+  let marks: Vec<i64> = wr_live_plans(r);
+  a.sources = wr_sources(plans,r,marks);
+  return move a;
+}
+
+// What the current job's file became. Start the ledger rows when it changes.
+fn wr_apply_read_in(plans: Vec<WrPlan>, inout r: WrRun, present: bool, real: bool, size: i64, hash: str, text: str, text_ok: bool, bom: bool, limit: i64) -> WrAction ! alloc {
+  let mut code: String = string_new();
+  let mut has_version: bool = false;
+  let mut version: String = string_new();
+  if r.job >= 0 && r.job < len(r.jobs) {
+    let job: ref WrJob = vec_get::<WrJob>(r.jobs,r.job);
+    has_version = job.has_version;
+    version = string_from(job.version);
+  }
+  let stale: bool = if has_version { !present || !string_eq(hash,version) } else { present };
+  if stale || !real { code = string_from("rule-stale"); }
+  else if present && size > limit { code = string_from("target-too-large"); }
+  else if !text_ok { code = string_from("rule-stale"); }
+  let mut a: WrAction = wr_action(0);
+  if len(code) == 0 {
+    let mut edits: Vec<WrEdit> = vec_new::<WrEdit>();
+    for i in 0..len(r.live) {
+      let w: WrWrite = wr_first_write(plans,r,i);
+      let plan: i64 = wr_live_plan(r,i);
+      let mut body: String = string_new();
+      if plan >= 0 && plan < len(plans) { body = string_from(vec_get::<WrPlan>(plans,plan).body); }
+      if len(edits) < MAX_LEN { edits = vec_push::<WrEdit>(move edits,WrEdit { op: w.op, from: string_from(w.from), has_from: w.has_from, line: string_from(w.line), body: move body }); }
+    }
+    let next: String = wr_apply_edits(text,edits);
+    let extra: i64 = if bom { 3 } else { 0 };
+    if len(next) > limit || len(next) > limit-extra { code = string_from("target-too-large"); }
+    else if present && string_eq(next,text) {
+      wr_finish_job(plans,inout r);
+      return wr_next_job(plans,inout r);
+    } else {
+      r.next = string_from(next);
+      r.pairs = wr_pairs(plans,r);
+      if r.ran {
+        a = wr_insert(plans,inout r);
+      } else {
+        r.stage = 2;
+        a = wr_action(2);
+      }
+      a.next = move next;
+      a.has_next = true;
+      return move a;
+    }
+  }
+  r.job_code = move code;
+  wr_finish_job(plans,inout r);
+  return wr_next_job(plans,inout r);
+}
+
+pub fn wr_apply_read(inout r: WrRun, present: bool, real: bool, size: i64, hash: str, text: str, text_ok: bool, bom: bool, limit: i64) -> WrAction ! alloc {
+  let plans: Vec<WrPlan> = replace(inout r.plans,vec_new::<WrPlan>());
+  let a: WrAction = wr_apply_read_in(plans,inout r, present, real, size, hash, text, text_ok, bom, limit);
+  r.plans = move plans;
+  return move a;
+}
+
+fn wr_job_failed(plans: Vec<WrPlan>, inout r: WrRun, code: str) -> WrAction ! alloc {
+  r.job_code = string_from(code);
+  wr_finish_job(plans,inout r);
+  return wr_next_job(plans,inout r);
+}
+
+fn wr_add_pair(inout r: WrRun, seq: i64, pairs: Vec<i64>) -> () ! alloc {
+  if len(r.records) < MAX_LEN { r.records = vec_push::<WrPair>(move r.records,WrPair { seq: seq, pairs: wr_ints(pairs) }); }
+}
+
+// Add this number to the earlier paired record, one at a time, then write the file.
+fn wr_pair_next(inout r: WrRun) -> WrAction ! alloc {
+  for turn in 0..ar_add(len(r.pairs),1) {
+    if r.pair_at < 0 || r.pair_at >= len(r.pairs) { break; }
+    let other: i64 = vec_get::<i64>(r.pairs,r.pair_at);
+    if r.pair_at < MAX_LEN { r.pair_at = r.pair_at+1; }
+    for i in 0..len(r.records) {
+      if i >= len(r.records) { break; }
+      if vec_get::<WrPair>(r.records,i).seq != other { continue; }
+      let mut merged: Vec<i64> = vec_new::<i64>();
+      if i >= len(r.records) { break; }
+      let record: ref WrPair = vec_get::<WrPair>(r.records,i);
+      for p in 0..len(record.pairs) {
+        let n: i64 = vec_get::<i64>(record.pairs,p);
+        if !wr_has_int(merged,n) { wr_int(inout merged,n); }
+      }
+      if !wr_has_int(merged,r.seq) { wr_int(inout merged,r.seq); }
+      let copy: Vec<i64> = wr_ints(merged);
+      if let Some(slot) = vec_at_mut::<WrPair>(inout r.records,i) { slot.pairs = move copy; }
+      r.stage = 5;
+      let mut a: WrAction = wr_action(5);
+      a.seq = other;
+      a.pairs = move merged;
+      return move a;
+    }
+  }
+  r.stage = 6;
+  let mut a: WrAction = wr_read_action(r);
+  a.op = 6;
+  a.next = string_from(r.next);
+  a.has_next = true;
+  return move a;
+}
+
+fn wr_shared_refs(plans: Vec<WrPlan>, r: WrRun) -> Vec<WrRef> ! alloc {
+  let mut out: Vec<WrRef> = vec_new::<WrRef>();
+  for i in 0..len(r.kept) { if len(out) < MAX_LEN { out = vec_push::<WrRef>(move out,wr_ref(plans,r,vec_get::<i64>(r.kept,i))); } }
+  return move out;
+}
+
+fn wr_shared_insert(plans: Vec<WrPlan>, inout r: WrRun) -> WrAction ! alloc {
+  if r.seq < MAX_LEN { r.seq = r.seq+1; }
+  r.stage = 22;
+  let mut a: WrAction = wr_action(3);
+  a.seq = r.seq;
+  a.shared = true;
+  a.title = string_from("user");
+  a.sources = wr_shared_refs(plans,r);
+  return move a;
+}
+
+fn wr_fail_kept(plans: Vec<WrPlan>, inout r: WrRun, code: str) -> WrAction ! alloc {
+  for i in 0..len(r.kept) {
+    if i >= len(r.kept) { break; }
+    let at: i64 = vec_get::<i64>(r.kept,i);
+    wr_fail_plan(inout r,at,code);
+  }
+  return wr_shared_end(plans,inout r);
+}
+
+fn wr_shared_end(plans: Vec<WrPlan>, inout r: WrRun) -> WrAction ! alloc {
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    if wr_user_kind(vec_get::<WrPlan>(plans,at).kind) {
+      if let Some(state) = vec_at_mut::<WrPlanState>(inout r.states,at) { state.done = true; }
+    }
+  }
+  return wr_done(plans,r,false);
+}
+
+fn wr_fail_users(plans: Vec<WrPlan>, inout r: WrRun, code: str) -> WrAction ! alloc {
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    if wr_user_kind(vec_get::<WrPlan>(plans,at).kind) { wr_fail_plan(inout r,at,code); }
+  }
+  return wr_shared_end(plans,inout r);
+}
+
+fn wr_over(blocks: Vec<WrLimitBlock>, added: Vec<WrNewBlock>, text: str, item: i64, scope: i64) -> bool ! alloc {
+  let mut totals: HashMap<String, i64> = map_new::<String, i64>();
+  let total_len: i64 = ar_add(ar_add(len(blocks),len(added)),1);
+  for i in 0..total_len {
+    let mut key: String = string_new();
+    let mut size: i64 = 0;
+    if i < len(blocks) {
+      let block: ref WrLimitBlock = vec_get::<WrLimitBlock>(blocks,i);
+      if block.has_project { key = string_from("p"); wr_add(inout key,block.project); }
+      size = wr_count_points(block.text);
+    } else if i-len(blocks) < len(added) {
+      size = wr_count_points(vec_get::<WrNewBlock>(added,i-len(blocks)).text);
+    } else {
+      size = wr_count_points(text);
+    }
+    let mut total: i64 = size;
+    if let Some(before) = map_get::<String, i64>(totals,key) { total = ar_add(before,size); }
+    if len(totals) < MAX_LEN { totals = map_insert::<String, i64>(move totals,move key,total); }
+    if size > item || total > scope { return true; }
+  }
+  return false;
+}
+
+// status 0 read, 1 failed. blocks are the shared rules that stay (none before the first save), enabled the
+// engines switched on now. planned is the revision the candidates were built from.
+fn wr_apply_common_in(plans: Vec<WrPlan>, inout r: WrRun, status: i64, revision: i64, planned: i64, blocks: Vec<WrLimitBlock>, enabled: Vec<String>, item: i64, scope: i64) -> WrAction ! alloc {
+  if status != 0 { return wr_fail_users(plans,inout r,"rule-stale"); }
+  let mut expected: i64 = 0;
+  let mut first: bool = true;
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    let plan: ref WrPlan = vec_get::<WrPlan>(plans,at);
+    if !wr_user_kind(plan.kind) || !first { continue; }
+    first = false;
+    if plan.has_common { expected = planned; }
+  }
+  if revision != expected { return wr_fail_users(plans,inout r,"rule-stale"); }
+  r.revision = expected;
+  for i in 0..len(r.accepted) {
+    if i >= len(r.accepted) { break; }
+    let at: i64 = vec_get::<i64>(r.accepted,i);
+    if at < 0 || at >= len(plans) { continue; }
+    let plan: ref WrPlan = vec_get::<WrPlan>(plans,at);
+    if !wr_user_kind(plan.kind) { continue; }
+    let mut engines: Vec<String> = vec_new::<String>();
+    let mut on: bool = true;
+    for e in 0..len(r.engines) {
+      let engine: ref str = vec_get::<String>(r.engines,e);
+      if wr_one_of(plan.covered,engine) { continue; }
+      if !wr_one_of(enabled,engine) { on = false; }
+      if len(engines) < MAX_LEN { engines = vec_push::<String>(move engines,string_from(engine)); }
+    }
+    if len(engines) == 0 || !plan.has_common { continue; }
+    if !on { wr_fail_plan(inout r,at,"rule-stale"); continue; }
+    if wr_over(blocks,r.blocks,plan.common_after,item,scope) { wr_fail_plan(inout r,at,"common-too-large"); continue; }
+    let text: String = string_from(plan.common_after);
+    if len(r.blocks) < MAX_LEN { r.blocks = vec_push::<WrNewBlock>(move r.blocks,WrNewBlock { engines: move engines, text: move text }); }
+    wr_int(inout r.kept,at);
+  }
+  if len(r.kept) == 0 { return wr_shared_end(plans,inout r); }
+  if r.ran { return wr_shared_insert(plans,inout r); }
+  r.stage = 21;
+  return wr_action(2);
+}
+
+pub fn wr_apply_common(inout r: WrRun, status: i64, revision: i64, planned: i64, blocks: Vec<WrLimitBlock>, enabled: Vec<String>, item: i64, scope: i64) -> WrAction ! alloc {
+  let plans: Vec<WrPlan> = replace(inout r.plans,vec_new::<WrPlan>());
+  let a: WrAction = wr_apply_common_in(plans,inout r, status, revision, planned, blocks, enabled, item, scope);
+  r.plans = move plans;
+  return move a;
+}
+
+// Plan every write from the planner's kept plans. requested are the engines the user chose for shared rules.
+pub fn wr_apply_start(inout s: WrState, keys: Vec<String>, requested: Vec<String>, enabled: Vec<String>) -> WrRun ! alloc {
+  let plans: Vec<WrPlan> = replace(inout s.plans,vec_new::<WrPlan>());
+  return wr_select(move plans,keys,requested,enabled);
+}
+
+fn wr_apply_first_in(plans: Vec<WrPlan>, inout r: WrRun) -> WrAction ! alloc {
+  return wr_next_job(plans,inout r);
+}
+
+pub fn wr_apply_first(inout r: WrRun) -> WrAction ! alloc {
+  let plans: Vec<WrPlan> = replace(inout r.plans,vec_new::<WrPlan>());
+  let a: WrAction = wr_apply_first_in(plans,inout r);
+  r.plans = move plans;
+  return move a;
+}
+
+// status answers the previous action: 0 done, 1 refused by a version conflict, 2 failed. A negative status
+// abandons the run after an unexpected error.
+fn wr_apply_next_in(plans: Vec<WrPlan>, inout r: WrRun, status: i64) -> WrAction ! alloc {
+  if status < 0 { return wr_done(plans,r,true); }
+  let stage: i64 = r.stage;
+  if stage == 1 { return wr_job_failed(plans,inout r,"rule-stale"); }
+  if stage == 2 {
+    if status != 0 { return wr_job_failed(plans,inout r,"write-failed"); }
+    r.ran = true;
+    return wr_insert(plans,inout r);
+  }
+  if stage == 3 {
+    if status != 0 { return wr_job_failed(plans,inout r,"write-failed"); }
+    if r.inserted < MAX_LEN { r.inserted = r.inserted+1; }
+    r.stage = 4;
+    let mut a: WrAction = wr_read_action(r);
+    a.op = 4;
+    a.seq = r.seq;
+    a.pairs = wr_ints(r.pairs);
+    a.next = string_from(r.next);
+    a.has_next = true;
+    return move a;
+  }
+  if stage == 4 {
+    if status != 0 {
+      r.stage = 10;
+      return wr_complete(r.seq,"failed","write-failed","");
+    }
+    let pairs: Vec<i64> = wr_ints(r.pairs);
+    let seq: i64 = r.seq;
+    wr_add_pair(inout r,seq,pairs);
+    let mut moved: Vec<i64> = vec_new::<i64>();
+    for i in 0..len(r.live) {
+      let plan: i64 = wr_live_plan(r,i);
+      if wr_is_move(plans,r,plan) && !wr_has_int(moved,plan) {
+        wr_int(inout moved,plan);
+        let number: i64 = r.seq;
+        if len(r.moves) < MAX_LEN { r.moves = vec_push::<WrMove>(move r.moves,WrMove { plan: plan, seq: number }); }
+      }
+    }
+    r.pair_at = 0;
+    return wr_pair_next(inout r);
+  }
+  if stage == 5 { return wr_pair_next(inout r); }
+  if stage == 6 {
+    if status == 0 {
+      r.stage = 7;
+      r.job_wrote = true;
+      let job: WrAction = wr_read_action(r);
+      return wr_complete(r.seq,"imported","",job.path);
+    }
+    r.job_code = string_from(if status == 1 { "conflict" } else { "write-failed" });
+    r.stage = 8;
+    let mut a: WrAction = wr_action(8);
+    a.seq = r.seq;
+    return move a;
+  }
+  if stage == 7 || stage == 9 {
+    wr_finish_job(plans,inout r);
+    return wr_next_job(plans,inout r);
+  }
+  if stage == 8 {
+    r.stage = 9;
+    return wr_complete(r.seq,"failed",r.job_code,"");
+  }
+  if stage == 10 { return wr_job_failed(plans,inout r,"write-failed"); }
+  if stage == 21 {
+    if status != 0 { return wr_fail_kept(plans,inout r,"write-failed"); }
+    r.ran = true;
+    return wr_shared_insert(plans,inout r);
+  }
+  if stage == 22 {
+    if status != 0 { return wr_fail_kept(plans,inout r,"write-failed"); }
+    if r.inserted < MAX_LEN { r.inserted = r.inserted+1; }
+    r.stage = 23;
+    let mut a: WrAction = wr_action(4);
+    a.seq = r.seq;
+    a.shared = true;
+    return move a;
+  }
+  if stage == 23 {
+    if status != 0 {
+      r.stage = 28;
+      return wr_complete(r.seq,"failed","write-failed","");
+    }
+    r.stage = 24;
+    let mut a: WrAction = wr_action(10);
+    for i in 0..len(r.blocks) {
+      let b: ref WrNewBlock = vec_get::<WrNewBlock>(r.blocks,i);
+      if len(a.blocks) < MAX_LEN { a.blocks = vec_push::<WrNewBlock>(move a.blocks,WrNewBlock { engines: wr_copy_strings(b.engines), text: string_from(b.text) }); }
+    }
+    return move a;
+  }
+  if stage == 24 {
+    if status != 0 {
+      r.stage = 26;
+      let mut a: WrAction = wr_action(8);
+      a.seq = r.seq;
+      return move a;
+    }
+    r.stage = 25;
+    let mut a: WrAction = wr_complete(r.seq,"imported","","user");
+    a.detail = true;
+    a.title = string_from("user");
+    a.sources = wr_shared_refs(plans,r);
+    return move a;
+  }
+  if stage == 25 {
+    for i in 0..len(r.kept) {
+      if i >= len(r.kept) { break; }
+      let at: i64 = vec_get::<i64>(r.kept,i);
+      if let Some(state) = vec_at_mut::<WrPlanState>(inout r.states,at) { state.common = true; }
+    }
+    return wr_shared_end(plans,inout r);
+  }
+  if stage == 26 {
+    r.stage = 27;
+    return wr_complete(r.seq,"failed","rule-stale","");
+  }
+  if stage == 27 { return wr_fail_kept(plans,inout r,"rule-stale"); }
+  if stage == 28 { return wr_fail_kept(plans,inout r,"write-failed"); }
+  return wr_done(plans,r,true);
+}
+pub fn wr_apply_next(inout r: WrRun, status: i64) -> WrAction ! alloc {
+  let plans: Vec<WrPlan> = replace(inout r.plans,vec_new::<WrPlan>());
+  let a: WrAction = wr_apply_next_in(plans,inout r, status);
+  r.plans = move plans;
+  return move a;
+}
+

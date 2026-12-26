@@ -28,7 +28,7 @@ export interface NativeRulePlanAsk {
   has: NativeRuleHas; claudeAbove: boolean; linked: boolean; claudeChanged: boolean; agentsShadowed: boolean; codexUnread: boolean; codexAbove: number;
   fileLimit: number; codexLimit: number; itemLimit: number; scopeLimit: number; detailLimit: number;
   fileNames: string[]; filePrefixes: string[]; dirFragments: string[]; dirPrefixes: string[];
-  previewKey: string; hasPreview: boolean; wantBody: boolean;
+  previewKey: string; hasPreview: boolean; wantBody: boolean; keep: boolean;
 }
 /** op: 0 unchanged, 1 append the body with a source comment, 2 append the line, 3 keep only the line and the managed block. */
 export interface NativeRuleWrite {
@@ -75,6 +75,15 @@ export interface NativeMemoryAction {
 }
 export interface NativeMemoryApply { readonly __wmApply: unique symbol }
 
+export interface NativeRuleRun { readonly __wrRun: unique symbol }
+export interface NativeRuleRef { key: string; display: string; tool: string; lost: boolean }
+export interface NativeRuleAction {
+  op: number; path: string; version: string; hasVersion: boolean; next: string; hasNext: boolean; seq: number; pairs: number[];
+  shared: boolean; title: string; act: string; sources: NativeRuleRef[]; outcome: string; code: string; target: string; detail: boolean;
+  blocks: Array<{ engines: string[]; text: string }>;
+  results: Array<{ key: string; result: string; code: string; lost: boolean; writes: string[] }>; ran: boolean; inserted: number;
+}
+
 export interface NativeCheckEngine {
   name: string; walk: number; files: string[]; first: boolean; fallback: string[]; folders: string[]; rootOnly: string[];
   hasLimit: boolean; limit: number; hasHome: boolean; home: string; homeFiles: string[]; homeFolders: string[]; homeFirst: boolean;
@@ -118,7 +127,11 @@ interface Native {
   wrNew(): NativeRulePlanner;
   wrGather(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, project: boolean): Promise<NativeRulePaths>;
   wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, files: NativeRuleFile[], problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
-  wrApplyEdits(text: string, edits: Array<{ op: number; from: string; hasFrom: boolean; line: string; body: string }>): string;
+  wrApplyStart(state: NativeRulePlanner, keys: string[], requested: string[], enabled: string[]): NativeRuleRun;
+  wrApplyFirst(run: NativeRuleRun): NativeRuleAction;
+  wrApplyRead(run: NativeRuleRun, present: boolean, real: boolean, size: number, hash: string, text: string, textOk: boolean, bom: boolean, limit: number): NativeRuleAction;
+  wrApplyCommon(run: NativeRuleRun, status: number, revision: number, planned: number, blocks: Array<{ text: string; project: string; hasProject: boolean }>, enabled: string[], item: number, scope: number): NativeRuleAction;
+  wrApplyNext(run: NativeRuleRun, status: number): NativeRuleAction;
   memoryBases(flag: Stop, folder: string, home: string, platform: number, depth: number): Promise<{ bases: string[]; repo: number }>;
   memoryFacts(flag: Stop, claudeHome: string, codexHome: string, home: string, forced: string, limit: number): Promise<{ claude: number; codex: number; autoDir: string }>;
   omMemoryNew(ask: NativeMemoryAsk): NativeMemory;
