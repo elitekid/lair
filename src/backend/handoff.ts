@@ -150,7 +150,7 @@ function askedLines(turn: Turn, language: InstructionLanguage): string[] {
 }
 
 /** Order each turn as user text, steering, engine-labeled reply, status, then tools, changed files and work report. */
-function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage): string {
+function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage, home?: string): string {
   const files = turn.attachments?.length ? T(language).attachedNames(turn.attachments.map(file => file.name).join(', ')) : '';
   const prompt = strip(asyncReplyDisplay(turn.prompt)).trim();
   // Record only receipt of delegation results. The reply that used them follows.
@@ -161,12 +161,12 @@ function turnBlock(turn: Turn, unknown: string, language: InstructionLanguage): 
   const lines = prompt || files || !delivered ? [T(language).userLine(prompt || T(language).noTextAttachOnly, `${files}${refs}`)] : [];
   if (delivered) lines.unshift(delivered);
   // Add video scene times and types only when scenes exist since user text omits them.
-  const turnClips = clipNotice(turn.attachments ?? [], language);
+  const turnClips = clipNotice(turn.attachments ?? [], language, home);
   if (turnClips) lines.push(turnClips);
   for (const steer of turn.steers ?? []) {
     if (steer.status === 'sending') continue;
     lines.push(T(language).steerLine(steer.status === 'unknown' || steer.cancelled === true, asyncReplyDisplay(steer.text).trim()));
-    const steerClips = clipNotice(steer.attachments ?? [], language);
+    const steerClips = clipNotice(steer.attachments ?? [], language, home);
     if (steerClips) lines.push(steerClips);
   }
   if (sent(turn)) {
@@ -344,14 +344,14 @@ export function immediateRestartRecord(compactions: Compaction[], lastId: string
 }
 
 /** Select verbatim turns newest first up to the limit. Trim the middle to fit the first selected turn even if oversized. */
-function pickRecent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, fill?: (turns: Turn[]) => void) {
+function pickRecent(turns: Turn[], limit: number, unknown: string, language: InstructionLanguage, fill?: (turns: Turn[]) => void, home?: string) {
   const picked: string[] = [];
   let used = 0;
   let omitted = 0;
   let clipped = false;
   for (let index = turns.length - 1; index >= 0; index--) {
     fill?.([turns[index]!]); // Fill skeletal turn details before measuring
-    let block = turnBlock(turns[index]!, unknown, language);
+    let block = turnBlock(turns[index]!, unknown, language, home);
     if (picked.length && used + block.length + 2 > limit) { omitted = index + 1; break; }
     if (block.length > limit) { block = clip(block, limit, language); clipped = true; }
     picked.push(block);
@@ -390,7 +390,7 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
     throw new HandoffTooLargeError(T(language).importedTooLarge);
   }
   const recentLimit = room - restarted.length - importedBlock.length;
-  let recent = pickRecent(turns, recentLimit, unknown, language, fill);
+  let recent = pickRecent(turns, recentLimit, unknown, language, fill, home);
   // Include a compaction summary covering earlier turns only if limits omitted them. Otherwise verbatim text is more detailed.
   let summaryBlock = '';
   let summary: Handoff['summary'];
@@ -402,7 +402,7 @@ export function buildHandoff(turns: Turn[], mode: 'full' | 'delta', language: In
       summaryBlock = block;
       const remaining = recentLimit - block.length;
       if (recent.clipped || recent.picked.at(-1)!.length > remaining) {
-        recent = pickRecent(turns, remaining, unknown, language, fill);
+        recent = pickRecent(turns, remaining, unknown, language, fill, home);
       } else {
         // Keep the latest turn if it fits without the separator, matching pickRecent.
         let drop = 0;
@@ -440,14 +440,14 @@ export function summaryScope(turns: Turn[], mode: 'full' | 'delta', language: In
   if (!turns.length) return 0;
   const { recentLimit } = layout(turns, mode, language, home);
   const room = recentLimit - SUMMARY_LIMIT - SUMMARY_HEAD;
-  return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill).omitted;
+  return pickRecent(turns, room >= SUMMARY_MIN_RECENT ? room : recentLimit, unknown, language, fill, home).omitted;
 }
 
 /**
  * Format app history for summarization in handoff turn units. Above 180,000 characters reserve 35% for the beginning and the rest for the end,
  * omitting middle turns. Trim an individual turn's middle if it exceeds its share.
  */
-export function summaryInput(turns: Turn[], language: InstructionLanguage, unknown = 'codex', detail?: (turns: Turn[]) => Turn[]): { text: string; turns: number; skipped: number } {
+export function summaryInput(turns: Turn[], language: InstructionLanguage, unknown = 'codex', detail?: (turns: Turn[]) => Turn[], home?: string): { text: string; turns: number; skipped: number } {
   // Collect text from populated copies then discard them without attaching details to in-memory turns.
   const blocks: string[] = [];
   const headLimit = Math.floor(SUMMARY_INPUT_LIMIT * SUMMARY_INPUT_HEAD);
@@ -457,7 +457,7 @@ export function summaryInput(turns: Turn[], language: InstructionLanguage, unkno
   for (let start = 0; start < turns.length; start += 50) {
     const slice = turns.slice(start, start + 50);
     for (const turn of detail ? detail(slice) : slice) {
-      const block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language)}`;
+      const block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
       blocks.push(block);
       total += block.length + 2;
     }
@@ -479,7 +479,7 @@ export function summaryInput(turns: Turn[], language: InstructionLanguage, unkno
           batch = detail ? detail(slice) : slice;
         }
         const turn = batch[index - from];
-        block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language)}`;
+        block = `${T(language).summaryTurnMark(turn.id)}\n${turnBlock(turn, unknown, language, home)}`;
       }
       if (picked.length && used + block.length + 2 > limit) break;
       const kept = block.length > limit ? clip(block, limit, language) : block;

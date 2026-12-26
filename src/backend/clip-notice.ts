@@ -1,5 +1,6 @@
 import type { Attachment } from '../shared/contracts';
 import { engineText, ENGINE_TEXT, type InstructionLanguage } from '../shared/engine-text';
+import { keptPath } from './path-compare';
 
 /** Format as 0:03.2 with tenths of a second. */
 export function stamp(ms: number): string {
@@ -17,7 +18,7 @@ interface ClipEntry { frames: SceneAttachment[]; sheets: SheetAttachment[] }
  * Join headers and frame lines with newlines. Ignore attachments without frames and return empty text if none qualify.
  * For contact sheets sent to the engine, include a header, cell descriptions, source video and instructions for extracting more frames.
  */
-export function clipNotice(attachments: Attachment[], language: InstructionLanguage): string {
+export function clipNotice(attachments: Attachment[], language: InstructionLanguage, home?: string): string {
   const clips = new Map<string, ClipEntry>();
   for (const file of attachments) {
     const clipId = file.scene?.clipId ?? file.sheet?.clipId;
@@ -51,7 +52,7 @@ export function clipNotice(attachments: Attachment[], language: InstructionLangu
     return [
       text.clipHeader((frames[0]!.scene.durationMs / 1000).toFixed(1), frames.length),
       ...frames.map(frame => `${stamp(frame.scene.ms)} ${frame.name} ${text.kinds[frame.scene.kind]}`),
-      ...(video ? [text.sheetVideo(video)] : []),
+      ...(video ? [text.sheetVideo(keptPath(video, home, 'boards', 3))] : []),
       ...(cardId ? [text.sheetMore(cardId)] : []),
     ].join('\n');
   }).join('\n');

@@ -7776,7 +7776,7 @@ export class SessionService {
     const recordJob = (engine: EngineId, model: string, account?: string): SummaryJob => {
       const fill = (turns: Turn[]) => this.store.fillDetails(session, turns);
       const scope = Math.max(1, summaryScope(plan.handed, plan.mode, this.languages.engineLanguageOf(session), unknown, fill, this.copyHome(session.id)));
-      const input = summaryInput(plan.handed.slice(0, scope), this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns));
+      const input = summaryInput(plan.handed.slice(0, scope), this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns), this.copyHome(session.id));
       return { engine, ...(account ? { account } : {}), model, prompt: summaryPrompt(this.languages.engineLanguageOf(session), input, 'handoff', this.answerLanguageNameFor(session)), coversTurnId: plan.handed[scope - 1]!.id,
         inputTurns: input.turns, skippedTurns: input.skipped };
     };
@@ -7980,7 +7980,7 @@ export class SessionService {
     // Summarize via a fork of the original engine or use current engine and full app history if unavailable. Prefix the previous restart summary if any.
     const unknown = session.importedFrom?.source === 'lair' ? LAIR_ORIGIN : 'codex';
     const recordJob = (engine: EngineId, model: string, account?: string): SummaryJob => {
-      const input = summaryInput(dropImported(base).handed, this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns));
+      const input = summaryInput(dropImported(base).handed, this.languages.engineLanguageOf(session), unknown, turns => this.store.filledCopies(session, turns), this.copyHome(session.id));
       const earlier = previous?.record.summary ? `${engineText(SERVICE_ENGINE_TEXT.earlierRestartSummaryHead, this.languages.engineLanguageOf(session))}\n${previous.record.summary.trim()}\n\n` : '';
       return { engine, ...(account ? { account } : {}), model, prompt: summaryPrompt(this.languages.engineLanguageOf(session), { text: `${earlier}${input.text}` }, 'restart', this.answerLanguageNameFor(session)), coversTurnId: last.id,
         inputTurns: input.turns, skippedTurns: input.skipped };
