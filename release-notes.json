@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Antigravity 대화의 진행 표시에 update_steps, view_file 같은 도구 원래 이름이 보이던 문제를 고쳤습니다. 단계 목록은 계획으로, 나머지 도구는 파일 읽기·명령 실행처럼 읽기 쉬운 말로 나옵니다.",
+        "en": "Fixed Antigravity chats showing internal tool names (update_steps, view_file …) in progress lines. Step lists now appear as a plan, and other tools use readable names."
+      },
+      {
+        "kind": "fixed",
         "ko": "Antigravity 대화의 진행 표시에 도구 원래 이름(call_mcp_tool …)이 그대로 보이던 문제를 고쳤습니다. 휴대폰 진행 알림의 브라우저 동작 이름도 읽기 쉬운 말로 나옵니다.",
         "en": "Fixed Antigravity chats showing internal tool names (call_mcp_tool …) in progress lines. Browser actions in phone progress notifications now use readable names too."
       },

@@ -1689,7 +1689,14 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
       }
       if len(name)>0 {
         kind=13;
-        target=agy_target(a,params,string_eq(name,"call_mcp_tool"));
+        // update_steps carries a list, so pass its parameters through as JSON.
+        if string_eq(name,"update_steps") {
+          let mut p:i64=params;
+          if p>=0 && p<len(a) { if over(a,inout p) {
+            let span:ref [u8]=subview(a,params,p);
+            target=string_from_utf8_lossy(span);
+          } }
+        } else { target=agy_target(a,params,string_eq(name,"call_mcp_tool")); }
         let status:String=state_text(a,f);
         if upper_is(status,"ACTIVE") { mask=mask+16; }
         else if upper_is(status,"DONE") { mask=mask+32; }

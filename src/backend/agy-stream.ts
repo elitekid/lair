@@ -1,9 +1,10 @@
 // Parse agy stream-json events and launch the process.
 // Events include init (conversation_id, model, cwd), step_update (agent_response text_delta or tool_name, tool_info.parameters and state for tool steps), and result (status, response, usage, denied_actions).
 // The format is undocumented. Accept fields at the top level or inside step or data.
+import type { Activity } from '../shared/contracts';
 import type { WorkerActivityKind } from '../shared/delegation-types';
 import type { UiLanguage } from '../shared/i18n/core';
-import { wire, wireLocal, WireError } from '../shared/i18n/wire';
+import { wire, wireKo, wireLocal, WireError, type WireKey, type WireText } from '../shared/i18n/wire';
 import { spawnEngine } from './engine-children';
 import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
@@ -24,6 +25,52 @@ const CLOSE_AFTER_REAP_MS = 2_000;
  */
 const AGY_TOOL_KIND: Record<string, WorkerActivityKind> = { view_file: 'read', list_dir: 'list' };
 export function agyActivityKind(name: string): WorkerActivityKind { return AGY_TOOL_KIND[name] ?? 'other'; }
+
+/** agy's own tools that map to the activity kinds other engines use. The row then shows the tool kind and its input. */
+const AGY_TOOL_SHAPE: Record<string, Pick<Activity, 'kind' | 'action'>> = {
+  run_command: { kind: 'command' }, view_file: { kind: 'command', action: 'read' }, read_file: { kind: 'command', action: 'read' },
+  grep_search: { kind: 'command', action: 'search' }, find_by_name: { kind: 'command', action: 'search' }, list_dir: { kind: 'command', action: 'list' },
+  write_to_file: { kind: 'file-change' }, write_file: { kind: 'file-change' }, edit_file: { kind: 'file-change' }, sed_file: { kind: 'file-change' },
+  replace_file_content: { kind: 'file-change' }, multi_replace_file_content: { kind: 'file-change' }, notebook_edit: { kind: 'file-change' },
+  search_web: { kind: 'web-search' }, read_url_content: { kind: 'web-search' },
+  invoke_subagent: { kind: 'agent' }, define_subagent: { kind: 'agent' }, manage_subagents: { kind: 'agent' }, browser_subagent: { kind: 'agent' },
+};
+
+/** The other tools agy declares in its init event. Each gets a label instead of its raw name. */
+const AGY_TOOL_LABEL: Record<string, WireKey> = {
+  ask_question: 'wireWork.activity.agyTool.askQuestion', ask_permission: 'wireWork.activity.agyTool.permission',
+  ask_custom_permission: 'wireWork.activity.agyTool.permission', list_permissions: 'wireWork.activity.agyTool.permissionList',
+  manage_task: 'wireWork.activity.agyTool.task', command_status: 'wireWork.activity.agyTool.commandStatus',
+  send_command_input: 'wireWork.activity.agyTool.commandInput', wait: 'wireWork.activity.agyTool.wait', wait_5_seconds: 'wireWork.activity.agyTool.wait',
+  schedule: 'wireWork.activity.agyTool.schedule', send_message: 'wireWork.activity.agyTool.message', manage_inbox: 'wireWork.activity.agyTool.inbox',
+  list_resources: 'wireWork.activity.agyTool.resource', read_resource: 'wireWork.activity.agyTool.resource',
+  list_plugin_accounts: 'wireWork.activity.agyTool.plugin', search_marketplace: 'wireWork.activity.agyTool.plugin',
+  generate_image: 'wireWork.activity.agyTool.image', run_workflow: 'wireWork.activity.agyTool.workflow',
+  notebook_execution: 'wireWork.activity.agyTool.notebook', delete_knowledge: 'wireWork.activity.agyTool.knowledge', finish: 'wireWork.activity.agyTool.finish',
+};
+const AGY_BROWSER_TOOL = /^(?:browser_|capture_browser_|click_browser_|execute_browser_|list_browser_|open_browser_|read_browser_)/;
+
+type AgyActivity = Pick<Activity, 'kind' | 'action' | 'title' | 'titleI18n' | 'detail'>;
+const labelled = (titleI18n: WireText): Pick<Activity, 'title' | 'titleI18n'> => ({ title: wireKo(titleI18n), titleI18n });
+
+/** agy's step checklist, shown as the plan row of other engines. */
+function agyPlan(steps: unknown): AgyActivity {
+  const list = (Array.isArray(steps) ? steps : []) as Array<{ status?: unknown; title?: unknown } | null>;
+  if (!list.length) return { kind: 'plan', ...labelled(wire('wireWork.activity.acp.plan')) };
+  const done = list.filter(step => step?.status === 'done').length;
+  const mark = (status: unknown) => status === 'done' ? '[x]' : status === 'in_progress' ? '[>]' : '[ ]';
+  return { kind: 'plan', ...labelled(wire('wireWork.activity.stepsDone', { done, total: list.length })),
+    detail: list.map(step => `${mark(step?.status)} ${String(step?.title ?? '')}`).join('\n') };
+}
+
+/** Describe one of agy's own tools for the chat. Unknown names keep agy's name and input. */
+export function agyToolActivity(name: string, target = '', steps?: unknown): AgyActivity {
+  if (name === 'update_steps') return agyPlan(steps);
+  const shape = AGY_TOOL_SHAPE[name];
+  if (shape) return { ...shape, title: target };
+  const label = AGY_BROWSER_TOOL.test(name) ? 'wireWork.activity.agyTool.browser' : AGY_TOOL_LABEL[name];
+  return label ? { kind: 'tool', ...labelled(wire(label)) } : { kind: 'tool', title: target ? `${name} ${target}` : name };
+}
 
 /** Format denied actions for display, keeping agy's names for unknown actions. */
 function deniedName(item: AgyDenied, language: UiLanguage): string {
