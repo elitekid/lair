@@ -28,7 +28,6 @@ import { hostSupports, onHostFeaturesChange } from './host-features.js';
 import { wireGitSettings } from './git-settings-view.js';
 import { icon } from './icon-render.js';
 import { setInert } from './inert.js';
-import { wireSettingsCompare } from './settings-compare.js';
 import { confirmDialog, setActionGate, setModalFocusReturn, toast } from './modals.js';
 import { closeRemoteScreen, onRemoteScreenClosed, onRemoteScreenOpened, remoteScreenOpen } from './remote-screen.js';
 import { START_GATED, startBlocked, startFocus, startGateClosed } from './start-gate.js';
@@ -1266,7 +1265,6 @@ export function wireSettingsView(): void {
   $('eng-detail-back')?.addEventListener('click', closeEngineDetail);
   wireAboutLinks();
   wireGitSettings();
-  wireSettingsCompare();
   // Resync Git navigation when handshake capabilities arrive late or change.
   onHostFeaturesChange(() => { if (open) renderAll(); });
   wireKeys();

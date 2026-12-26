@@ -4,11 +4,6 @@
 import { defineKo, defineEn, makeText } from './core';
 
 const ko = defineKo({
-  'settingsCompare.open': '다른 컴퓨터와 비교…',
-  'settingsCompare.section': '설정 비교',
-  'settingsCompare.sectionHint': '연결한 다른 컴퓨터와 공개 설정을 나란히 보고, 줄마다 어느 쪽 값으로 맞출지 고릅니다.',
-  'settingsCompare.openOutdated': '상대 컴퓨터의 Lair를 업데이트해야 비교할 수 있습니다.',
-  'settingsCompare.openOffline': '연결된 다른 컴퓨터가 없습니다. 먼저 컴퓨터에 연결하세요.',
   'settingsCompare.title': '다른 컴퓨터와 설정 비교',
   'settingsCompare.computer': '컴퓨터',
   'settingsCompare.outdated': '상대 컴퓨터의 Lair를 업데이트해야 합니다',
@@ -97,11 +92,6 @@ const ko = defineKo({
 });
 
 const en = defineEn(ko, {
-  'settingsCompare.open': 'Compare with another computer…',
-  'settingsCompare.section': 'Compare settings',
-  'settingsCompare.sectionHint': 'See the public settings of a connected computer side by side and choose, row by row, which value to match.',
-  'settingsCompare.openOutdated': 'The other Lair needs to be updated to the new version to compare.',
-  'settingsCompare.openOffline': 'No other computer is connected. Connect to a computer first.',
   'settingsCompare.title': 'Compare settings with another computer',
   'settingsCompare.computer': 'Computer',
   'settingsCompare.outdated': 'The other Lair needs to be updated to the new version',

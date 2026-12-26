@@ -59,7 +59,7 @@ const commands: Record<CommandId, string> = {
   'settings-mcp': 'puzzle-piece', 'settings-skills': 'puzzle-piece', 'settings-conversation': 'chat-circle',
   'settings-delegation': 'flow-arrow', 'settings-workspace': 'folder', 'settings-terminal': 'terminal-window',
   'settings-speech': 'microphone', 'settings-remote': 'monitor', 'settings-notify': 'bell', 'notify-os-on': 'bell',
-  'notify-os-off': 'bell-slash', 'settings-data': 'package', 'ui-language': 'translate', 'remote-connect': 'arrow-square-out',
+  'notify-os-off': 'bell-slash', 'settings-data': 'package', 'settings-compare': 'arrows-clockwise', 'ui-language': 'translate', 'remote-connect': 'arrow-square-out',
   'remote-popover': 'info', 'open-work-window': 'arrow-square-out', backup: 'database', restore: 'arrow-counter-clockwise',
   'import-lair': 'download-simple', diagnostics: 'wrench', 'remote-backup': 'database', 'remote-restore': 'arrow-counter-clockwise',
   'remote-import': 'download-simple', 'remote-restart': 'arrows-clockwise', 'remote-diagnostics': 'wrench',

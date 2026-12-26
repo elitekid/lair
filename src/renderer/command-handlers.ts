@@ -50,6 +50,7 @@ import { schedulePanelOpen } from './schedule-panel.js';
 import { notepadPanelOpen } from './notepad-panel.js';
 import { afterLeavingSettings, settingsHasPage, settingsOpen, revealSetting, type SettingsPage } from './settings-view.js';
 import { openQuickOpen } from './files-panel.js';
+import { openSettingsCompare, settingsCompareBridge } from './settings-compare.js';
 import { remoteTempOpen } from './remote-secrets.js';
 import { sessionCommands, setSidebar } from './sidebar.js';
 import { openStartBoard } from './start-view.js';
@@ -607,6 +608,7 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   'notify-os-on': notifyOsHandler(true),
   'notify-os-off': notifyOsHandler(false),
   'settings-data': settingsHandler('data-backup'),
+  'settings-compare': { run: openSettingsCompare, visible: () => settingsCompareBridge() !== null },
   'ui-language': { run: () => revealSetting({ page: 'general', row: 'row-ui-language' }), visible: () => settingsHasPage('general') },
   // Show in every non-web window because shortcuts.ts opens connection settings in both local and connected windows.
   'remote-connect': viaApp('remote-connect', () => window.lair.remote.mode === 'local' || !isWebClient()),
