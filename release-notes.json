@@ -65,6 +65,16 @@
        "kind": "fixed",
        "ko": "Windows에서 이름 끝에 점이나 공백이 남은 옛 첨부 사본이 '안 쓰는 파일'에 나오지 않던 문제를 고쳤습니다.",
        "en": "Fixed Windows copies of earlier attachments with a trailing dot or space being left out of Unused files."
+      },
+      {
+       "kind": "fixed",
+       "ko": "보관한 대화의 첨부를 AI 파일 목록이 '사용 가능'으로 보여 주면서 없는 위치를 알려 주던 문제를 고쳤습니다.",
+       "en": "Fixed the AI file list giving a location with no file for attachments of archived chats."
+      },
+      {
+       "kind": "fixed",
+       "ko": "백업을 복원한 뒤 새로 시작 창과 파일 툴팁에 예전 저장 위치가 보이던 문제를 고쳤습니다. 저장 사본의 첨부 칩 툴팁에는 이름만 보입니다.",
+       "en": "Fixed the start-fresh window and file tooltips showing the old folder after a restore. Saved-copy attachment tooltips now show the name only."
       }
     ]
   },

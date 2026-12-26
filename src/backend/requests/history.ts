@@ -2,7 +2,7 @@
 // runtime.ts routes AI history and UI effect history requests here for paged or summarized results.
 // Use narrow bound service methods and paging helpers from ai-result.ts.
 import { createHash } from 'node:crypto';
-import type { AttentionItem, Delegation, DelegationActivity, DelegationApplyOp, Draft, EngineId, HandoffPlan, Session, SessionFileCount, SessionFileList, SessionFolder, SessionUsage, UnusedCleanup, WorktreeView } from '../../shared/contracts';
+import type { AttentionItem, Delegation, DelegationActivity, DelegationApplyOp, Draft, EngineId, HandoffPlan, Session, SessionFileCount, SessionFileItem, SessionFileList, SessionFolder, SessionUsage, UnusedCleanup, WorktreeView } from '../../shared/contracts';
 import { sortedFolders } from '../session-folder-order';
 import type { ConversationTag } from '../../shared/conversation-color';
 import type { ProjectFilter, ProjectGroup } from '../../shared/requests/project-groups';
@@ -135,6 +135,8 @@ export interface HistoryRequestDeps {
   sessionBrief(sessionId: string, recent: number): SessionBrief | null;
   readDraft(sessionId: string): Draft;
   copyHome(sessionId: string): string | undefined;
+  /** Where an archived chat's copy lies in its pack. Undefined when it is in the usual place. */
+  copyPath(sessionId: string, attachmentId: string, name: string): string | undefined;
   listSessionFiles(sessionId: unknown, filter: unknown, from?: number): Promise<SessionFileList>;
   listFileSessions(): SessionFileCount[];
   removeUnusedFiles(targets: unknown): Promise<UnusedCleanup>;
@@ -643,10 +645,12 @@ export function createHistoryRequests(deps: HistoryRequestDeps) {
 
   /** Page from the start of the service window of up to 1,000 items at from. Report offset, nextOffset, total and matched against all filtered items. */
   async function listSessionFiles(sessionId: unknown, filter: unknown, offset: unknown): Promise<Record<string, unknown>> {
+    const fileAt = (item: SessionFileItem) => (item.mode === 'copy' && item.attachmentId ? deps.copyPath(item.sessionId, item.attachmentId, item.name) : undefined)
+      ?? recordPath(item, deps.copyHome(item.sessionId));
     const from = offsetOf(offset);
     const list = await deps.listSessionFiles(sessionId, filter, from);
     const items: Array<Record<string, unknown> & { name: string; note?: string }> = list.items.map(item => ({ sessionId: item.sessionId, turnId: item.turnId, kind: item.kind, attachmentId: item.attachmentId, resultSource: item.resultSource,
-      name: item.name, path: recordPath(item, deps.copyHome(item.sessionId)), size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
+      name: item.name, path: fileAt(item), size: item.size, createdAt: item.createdAt, available: item.available, ...(item.note ? { note: item.note } : {}) }));
     // For oversized single items shorten only display fields name and note. Preserve operational path, attachmentId, sessionId and turnId.
     const page = pageOf(items, 0, (item, chars) => {
       const name = clipChars(item.name, chars);

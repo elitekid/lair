@@ -174,7 +174,7 @@ export async function openCompaction(sessionId: string, item: Compaction, opener
     setTextMeta({ parts: [headLine], lines: restLines.filter(Boolean), notices: [notice] });
     el('file-preview-content').replaceChildren(
       ...(docs.length ? [node('p', 'lair-preview-notice lair-restart-doclist', `${fpText('filePreview.compaction.docsHeading')}\n${docs.map(doc => `${doc.name} (${fpText(doc.source === 'result' ? 'filePreview.compaction.docResult'
-        : doc.source === 'project' ? 'filePreview.compaction.docProject' : doc.mode === 'copy' ? 'filePreview.compaction.docCopy' : 'filePreview.compaction.docReference')}) · ${doc.path}`).join('\n')}`)] : []),
+        : doc.source === 'project' ? 'filePreview.compaction.docProject' : doc.mode === 'copy' ? 'filePreview.compaction.docCopy' : 'filePreview.compaction.docReference')})${doc.mode === 'copy' ? '' : ` · ${doc.path}`}`).join('\n')}`)] : []),
       // Next instructions left by AI
       ...(item.restart?.next ? [node('p', 'lair-preview-notice lair-restart-next-title', fpText('filePreview.compaction.nextTitle')), node('p', 'lair-preview-notice lair-restart-doclist', item.restart.next)] : []),
       node('pre', 'lair-preview-text', text));

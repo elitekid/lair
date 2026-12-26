@@ -8,7 +8,7 @@ import { OFFICE_THUMBNAIL_EXTENSIONS, fileExt, fileKind } from '../shared/file-t
 import { fileBadgeIcon, fileIcon } from './icon-render.js';
 import { app } from './state.js';
 import { createThumbCache, fileThumbnailRemembered } from './thumbs.js';
-import { formatSize, node } from './util.js';
+import { attachmentTitle, formatSize, node } from './util.js';
 import { t as chatText } from '../shared/i18n/chat.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 
@@ -288,7 +288,7 @@ function chipHooks(el: HTMLButtonElement, attachment: Attachment, sessionId: str
   el.dataset.attachmentId = attachment.id;
   if (turnId) el.dataset.turnId = turnId;
   el.dataset.attachMode = attachment.mode;
-  el.title = `${attachment.name}\n${attachment.path}`;
+  el.title = attachmentTitle(attachment);
   el.disabled = app.backendUnavailable || app.restarting;
 }
 

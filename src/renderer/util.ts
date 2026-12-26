@@ -44,6 +44,11 @@ export function messageOf(reason: unknown): string {
   return message;
 }
 
+/** Attachment tooltip. A stored copy's recorded path is inside the app data and can name an earlier folder, so only an original shows its path. */
+export function attachmentTitle(attachment: { name: string; mode: string; path: string }): string {
+  return attachment.mode === 'copy' ? attachment.name : `${attachment.name}\n${attachment.path}`;
+}
+
 /** File size for library cards and older history settings. Return empty for zero or unknown sizes. */
 export function formatSize(bytes: number | null | undefined): string {
   if (!bytes) return '';

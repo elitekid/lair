@@ -256,6 +256,7 @@ export async function startBackendRuntime(options: BackendRuntimeStartOptions): 
     sessionBrief: (sessionId, recent) => service.sessionBrief(sessionId, recent),
     readDraft: sessionId => store.readDraft(sessionId),
     copyHome: sessionId => service.copyHome(sessionId),
+    copyPath: (sessionId, attachmentId, name) => service.archive.copyPath(sessionId, attachmentId, name),
     isTemporary: sessionId => store.isTemporary(sessionId),
     listSessionFiles: (sessionId, filter, from) => service.listSessionFiles(sessionId, filter, from),
     listFileSessions: () => service.listFileSessions(),

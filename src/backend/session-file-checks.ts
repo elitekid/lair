@@ -82,7 +82,7 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
  * Populate SessionFileItem.place for each session file to group entries in the restart confirmation dialog.
  * Compare resolved directory boundaries, never string prefixes. temporary means inside resolved os.tmpdir() or also /private/tmp on macOS.
  */
-export async function placeFileItems(items: SessionFileItem[], roots: Array<{ id: string; projectPath: string }>): Promise<void> {
+export async function placeFileItems(items: SessionFileItem[], roots: Array<{ id: string; projectPath: string }>, pathOf: (item: SessionFileItem) => string): Promise<void> {
   const cache = new Map<string, Promise<string>>();
   const real = (path: string): Promise<string> => {
     let hit = cache.get(path);
@@ -93,12 +93,13 @@ export async function placeFileItems(items: SessionFileItem[], roots: Array<{ id
   const rootMap = new Map<string, string>();
   for (const entry of roots) rootMap.set(entry.id, await real(entry.projectPath));
   await mapLimit(items, SESSION_FILE_CHECK_CONCURRENCY, async item => {
-    const folder = await real(dirname(item.path));
+    const path = pathOf(item);
+    const folder = await real(dirname(path));
     const root = rootMap.get(item.sessionId);
     const inside = Boolean(root && withinPath(root, folder));
     const sub = inside ? relative(root!, folder) : '';
     // Treat files inside the session working directory as session files even when that directory is under a temporary directory.
-    item.place = { temporary: !inside && temps.some(temp => withinPath(temp, folder)), inside, realPath: await real(item.path),
+    item.place = { temporary: !inside && temps.some(temp => withinPath(temp, folder)), inside, realPath: await real(path),
       folder: inside ? (sub === '.' ? '' : sub.split(sep).join('/')) : folder };
   });
 }

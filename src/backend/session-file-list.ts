@@ -5,6 +5,7 @@ import { fileKind, matchesFileName, normalizeQuery } from '../shared/file-types'
 import type { ContentIndex } from './content-index';
 import { fileItemKey } from './file-item-key';
 import { copyKey } from './inputs/session-files';
+import { recordPath } from './path-compare';
 import { checkSessionFileItems, placeFileItems } from './session-file-checks';
 import { turnFileItems, waitingFileItems } from './session-file-items';
 import type { FileQuery } from './store-native-index';
@@ -165,7 +166,8 @@ export function createSessionFiles(deps: SessionFilesDeps) {
     dataDir: deps.dataDir(), copyHome: id => deps.copyHome(id), outsideProject: path => deps.outsideProject(path),
     storedAt: item => item.kind === 'attachment' && item.mode === 'copy' && item.attachmentId ? deps.copyPath?.(item.sessionId, item.attachmentId, item.name) : undefined });
 
-  const place = (shown: SessionFileItem[], sessions: Session[]) => placeFileItems(shown, sessions.map(session => ({ id: session.id, projectPath: session.projectPath })));
+  const place = (shown: SessionFileItem[], sessions: Session[]) => placeFileItems(shown, sessions.map(session => ({ id: session.id, projectPath: session.projectPath })),
+    item => recordPath(item, deps.copyHome(item.sessionId)));
 
   /** The indexed part of the listing for all conversations. */
   function indexedFiles(filter: SessionFileFilter) {

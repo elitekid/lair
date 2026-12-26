@@ -486,7 +486,7 @@ export function wireChatContextMenus(): void {
     build: (el, ctx) => {
       const chip = el as HTMLButtonElement;
       const busy = chip.disabled ? contextText('contextMenu.blocked.busy') : undefined;
-      // Attachment tooltips contain name followed by newline and path. Other chips show just the path (fileChip and attachmentChip in chat.ts).
+      // Attachment tooltips contain name, then newline and path for original references only. Other chips show just the path (fileChip and attachmentChip in chat.ts).
       const lines = chip.title.split('\n');
       const path = (chip.dataset.kind === 'attachment' ? lines[1] : lines[0]) ?? '';
       const download = chip.parentElement?.querySelector<HTMLButtonElement>(':scope > .lair-file-chip-download') ?? null;

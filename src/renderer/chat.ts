@@ -70,7 +70,7 @@ import { inputOpen } from './view-only.js';
 import { hostSupports } from './host-features.js';
 import { GUEST_FEATURE_COMMAND_ALLOWS } from '../remote/shared.js';
 import { forgetSessionSignature } from './snapshot-diff.js';
-import { flashMessage, basename, dateKey, dateLabel, formatSize, messageJumpAt, messageOf, node, timeElement } from './util.js';
+import { attachmentTitle, flashMessage, basename, dateKey, dateLabel, formatSize, messageJumpAt, messageOf, node, timeElement } from './util.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { priorRecordsRow, tailRestart } from './restart-tail.js';
 import { startChoiceRow } from './start-choice-view.js';
@@ -198,7 +198,7 @@ function attachmentChip(sessionId: string, attachment: Attachment, turnId?: stri
       sourceMode: attachment.mode,
       showFollowUp: attachment.mode === 'reference',
     }, [fileType(attachment.name), formatSize(attachment.size), chatText(attachment.origin === 'ai' ? 'chat.attachment.ai' : 'chat.attachment.mine')].filter(Boolean));
-  chip.title = `${attachment.name}\n${attachment.path}`;
+  chip.title = attachmentTitle(attachment);
   // Target data for the shared enlarge action, used only for image attachments.
   chip.dataset.sessionId = sessionId;
   chip.dataset.attachmentId = attachment.id;
@@ -753,6 +753,8 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
     if (folder === root) return chatText('chat.restart.workFolder');
     return root && (folder.startsWith(`${root}/`) || folder.startsWith(`${root}\\`)) ? folder.slice(root.length + 1) : folder;
   };
+  // A stored copy's record can name an earlier data folder. The listing knows where it is now.
+  const shownPath = (file: SessionFileItem) => file.mode === 'copy' && file.place ? file.place.realPath : file.path;
   const placeFolder = (file: SessionFileItem) => !file.place ? folderOfPath(file.path) : file.place.inside ? file.place.folder || chatText('chat.restart.workFolder') : file.place.folder;
   // Deduplicate by host real path, assigning each to the first matching group in order of suggestions, session and temporary files.
   type DocKind = 'result' | 'attachment' | 'asked';
@@ -761,17 +763,18 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
   const take = (key: string) => { if (seen.has(key)) return false; seen.add(key); return true; };
   const byPath = new Map(files.map(file => [file.path, file]));
   const asked = (ask?.documents ?? []).filter(doc => take(realOf(byPath.get(doc.path), doc.path))).map(doc => ({ path: doc.path, name: doc.name,
-    kind: (doc.source === 'result' ? 'result' : doc.source === 'attachment' ? 'attachment' : 'asked') as DocKind, folder: byPath.get(doc.path) ? placeFolder(byPath.get(doc.path)!) : folderOfPath(doc.path) }));
+    kind: (doc.source === 'result' ? 'result' : doc.source === 'attachment' ? 'attachment' : 'asked') as DocKind, folder: byPath.get(doc.path) ? placeFolder(byPath.get(doc.path)!) : folderOfPath(doc.path),
+    shown: byPath.get(doc.path) ? shownPath(byPath.get(doc.path)!) : doc.path }));
   // Sort newest first and keep the first entry per path.
   const listed = files.filter(file => !file.loose).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const latest = new Map<string, SessionFileItem>();
   for (const file of listed) { const key = realOf(file, file.path); if (!latest.has(key)) latest.set(key, file); }
   const recent = (items: SessionFileItem[]) => items.slice(0, 50)
-    .map(file => ({ path: file.path, name: file.name, kind: (file.kind === 'result' ? 'result' : 'attachment') as DocKind, folder: placeFolder(file) }));
+    .map(file => ({ path: file.path, name: file.name, kind: (file.kind === 'result' ? 'result' : 'attachment') as DocKind, folder: placeFolder(file), shown: shownPath(file) }));
   const fresh = [...latest.entries()].filter(([key]) => take(key)).map(([, file]) => file);
   const conversation = recent(fresh.filter(file => !file.place?.temporary));
   const temporary = recent(fresh.filter(file => file.place?.temporary));
-  type DocRow = { path: string; name: string; kind: DocKind; folder: string };
+  type DocRow = { path: string; name: string; kind: DocKind; folder: string; shown: string };
   const list = node('div', 'lair-restart-docs');
   list.setAttribute('role', 'group');
   list.setAttribute('aria-label', chatText('chat.restart.docsAria'));
@@ -781,7 +784,7 @@ async function restartHereRun(pane: Pane, sessionId: string, step: BusyStep) {
     input.type = 'checkbox';
     input.value = doc.path;
     input.checked = checked;
-    label.title = doc.path;
+    label.title = doc.shown;
     label.append(input, node('span', 'lair-restart-doc-kind', chatText(`chat.restart.kind.${doc.kind}`)), node('span', 'lair-restart-doc-name', doc.name), node('span', 'lair-restart-doc-folder', doc.folder));
     return label;
   };
