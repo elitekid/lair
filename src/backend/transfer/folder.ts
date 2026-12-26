@@ -162,21 +162,21 @@ export async function applyFolder(manifest: TransferManifest, plan: FolderPlan, 
   const blobs = new Map(manifest.blobs.map(blob => [blob.name, blob]));
   const result: FolderApplyResult = { counts: { create: plan.dirs.length, copy: 0, skip: 0, overwrite: 0, append: 0 }, items: [], overwritten: false };
   const chosen: TransferChoice[] = [];
-  const items = plan.items.map(({ preview, entry, dest, copyName }) => {
-    const choice = choices.get(preview.key) ?? preview.defaultChoice;
-    chosen.push(choice);
-    const blob = entry.blob ? blobs.get(entry.blob) : undefined;
-    return { dest, copyName, choice, link: entry.type === 'link', target: entry.linkTarget ?? '', blob: blob !== undefined,
-      offset: blob?.offset ?? 0, bytes: blob?.bytes ?? 0, sha256: blob?.sha256 ?? '', mtime: Math.floor(entry.mtime), executable: entry.executable ?? false };
-  });
-  const done = await applyNative({ workRoot: input.workRoot, root: plan.base, platform: platformCode(platform), pathLimit: WINDOWS_PATH_LIMIT,
-    source: input.packageFile, blobStart: input.blobStart, dirs: plan.dirs, items }, input);
-  done.results.forEach(({ code, dest }, index) => {
-    const choice = chosen[index], key = plan.items[index].preview.key;
-    if (code) result.items.push({ key, choice, localId: null, errorCode: code as 'missing-file' | 'hash-mismatch' | 'write-failed' });
-    else { result.counts[choice]++; result.items.push({ key, choice, localId: choice === 'skip' ? null : dest }); }
-  });
-  result.overwritten = done.overwritten;
+  result.overwritten = await applyNative({ workRoot: input.workRoot, root: plan.base, platform: platformCode(platform), pathLimit: WINDOWS_PATH_LIMIT,
+    source: input.packageFile, blobStart: input.blobStart, dirs: plan.dirs, count: plan.items.length,
+    item: index => {
+      const { preview, entry, dest, copyName } = plan.items[index];
+      const choice = choices.get(preview.key) ?? preview.defaultChoice;
+      chosen[index] = choice;
+      const blob = entry.blob ? blobs.get(entry.blob) : undefined;
+      return { dest, copyName, choice, link: entry.type === 'link', target: entry.linkTarget ?? '', blob: blob !== undefined,
+        offset: blob?.offset ?? 0, bytes: blob?.bytes ?? 0, sha256: blob?.sha256 ?? '', mtime: Math.floor(entry.mtime), executable: entry.executable ?? false };
+    },
+    result: (index, code, dest) => {
+      const choice = chosen[index], key = plan.items[index].preview.key;
+      if (code) result.items.push({ key, choice, localId: null, errorCode: code as 'missing-file' | 'hash-mismatch' | 'write-failed' });
+      else { result.counts[choice]++; result.items.push({ key, choice, localId: choice === 'skip' ? null : dest }); }
+    } }, input);
   return result;
 }
 

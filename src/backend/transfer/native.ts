@@ -168,18 +168,24 @@ const APPLY_SLICE = 500;
 
 /**
  * Write the assessed entries natively. The walk returns after each backup copy so its undo row is saved before the file
- * is overwritten. Returns '' or an error code and the destination for each item.
+ * is overwritten. result receives '' or an error code and the destination for each item. Items and results cross in
+ * slices so a large folder does not hold this thread. Returns whether any file was overwritten.
  */
-export async function applyNative(request: { workRoot: string; root: string; platform: number; pathLimit: number; source: string; blobStart: number; dirs: string[]; items: ApplyItem[] }, host: ApplyHost) {
+export async function applyNative(request: { workRoot: string; root: string; platform: number; pathLimit: number; source: string; blobStart: number; dirs: string[]; count: number;
+  item(index: number): ApplyItem; result(index: number, code: string, dest: string): void }, host: ApplyHost) {
   const api = folderNative();
   const flag = new api.PruvCancel();
   const job = api.tfApplyBegin(request.workRoot, request.root, request.platform, request.pathLimit, request.source, request.blobStart, request.dirs);
   // Registered for the whole import: a quit between the slices must still cancel the first step.
   copying.add(flag);
   try {
-    for (let at = 0; at < request.items.length; at += APPLY_SLICE) {
-      if (at) await new Promise<void>(resolve => setImmediate(resolve));
-      api.tfApplyAdd(job, request.items.slice(at, at + APPLY_SLICE));
+    let slice: ApplyItem[] = [];
+    for (let index = 0; index < request.count; index++) {
+      slice.push(request.item(index));
+      if (slice.length < APPLY_SLICE && index + 1 < request.count) continue;
+      api.tfApplyAdd(job, slice);
+      slice = [];
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
     let undo = '', fail = false;
     for (;;) {
@@ -187,9 +193,11 @@ export async function applyNative(request: { workRoot: string; root: string; pla
       fail = false;
       if (step.kind === 0) {
         const { more, next: field } = fieldReader(step.results);
-        const results: { code: string; dest: string }[] = [];
-        while (more()) results.push({ code: field(), dest: field() });
-        return { results, overwritten: step.overwritten };
+        for (let index = 0; more(); index++) {
+          if (index && index % APPLY_SLICE === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          request.result(index, field(), field());
+        }
+        return step.overwritten;
       }
       if (step.kind === 4) throw new Error('write-failed');
       if (step.kind === 5) throw new Error('cancelled');
