@@ -748,7 +748,12 @@ export function createHistoryPane(deps: HistoryDeps): HistoryPane {
       : run.kind === 'rules' ? t('migrate.hist.rules', { n: fmt(total) })
       : run.kind === 'memory' ? t('migrate.hist.memory', { n: fmt(total) })
       : t('migrate.hist.folders', { n: fmt(run.folders) }));
-    const parts = ([['migrate.hist.part.imported', imported], ['migrate.hist.part.already', already], ['migrate.hist.part.need', needsAction], ['migrate.hist.part.fail', failed]] as const)
+    // A work run brings over chats and new projects, so each is counted by name. Older hosts send one total.
+    const projects = run.counts.importedProjects;
+    const brought = run.kind === 'work' && projects !== undefined
+      ? [['migrate.hist.part.chats', imported - projects], ['migrate.hist.part.projects', projects]] as const
+      : [['migrate.hist.part.imported', imported]] as const;
+    const parts = ([...brought, ['migrate.hist.part.already', already], ['migrate.hist.part.need', needsAction], ['migrate.hist.part.fail', failed]] as const)
       .filter(([, n]) => n > 0).map(([key, n]) => t(key, { n: fmt(n) }));
     const desc = node('span', 'cv-desc', [formatRelativeTime(run.startedAt), ...parts].join(' · '));
     const label = stateLabel(run);
@@ -776,7 +781,7 @@ export function createHistoryPane(deps: HistoryDeps): HistoryPane {
     more.hidden = !hasMore || phase !== 'ready';
     const label = t('migrate.hist.more');
     if (more.textContent !== label) more.textContent = label;
-    const key = `${uiLanguage()}|${runs.map(run => `${run.id}:${run.state}:${run.counts.imported}.${run.counts.already}.${run.counts.needsAction}.${run.counts.failed}.${run.counts.undone}.${run.counts.undoable}`).join(',')}`;
+    const key = `${uiLanguage()}|${runs.map(run => `${run.id}:${run.state}:${run.counts.imported}.${run.counts.importedProjects}.${run.counts.already}.${run.counts.needsAction}.${run.counts.failed}.${run.counts.undone}.${run.counts.undoable}`).join(',')}`;
     if (key !== builtKey) {
       builtKey = key;
       list.replaceChildren(...runs.map(rowEl));

@@ -418,7 +418,7 @@ export type MigrateUndoCode =
   | 'memory-changed'
   | 'unknown';
 
-export interface MigrateRunCounts { imported: number; already: number; needsAction: number; failed: number; planned: number; undone: number; undoable: number }
+export interface MigrateRunCounts { imported: number; /** The new projects among `imported`; older hosts send none. */ importedProjects?: number; already: number; needsAction: number; failed: number; planned: number; undone: number; undoable: number }
 
 export interface MigrateRunSummary {
   id: string;

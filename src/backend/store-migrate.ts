@@ -7,7 +7,7 @@ import { calls } from './store-native-settings-calls';
  */
 
 /** Four outcome counts and unfinished count. failed includes failed and skipped outcomes. */
-export interface MigrateLedgerCounts { imported: number; already: number; needsAction: number; failed: number; planned: number; undone: number; undoable: number }
+export interface MigrateLedgerCounts { imported: number; importedProjects: number; already: number; needsAction: number; failed: number; planned: number; undone: number; undoable: number }
 /** Run row with totals. */
 export interface MigrateRunRow {
   id: string;

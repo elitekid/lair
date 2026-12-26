@@ -158,7 +158,7 @@ interface ListedRow {
   engines: MigrateThreadsView['engines'];
 }
 
-const zeroCounts = { imported: 0, already: 0, needsAction: 0, failed: 0, planned: 0, undone: 0, undoable: 0 };
+const zeroCounts = { imported: 0, importedProjects: 0, already: 0, needsAction: 0, failed: 0, planned: 0, undone: 0, undoable: 0 };
 
 export function createWorkRuns(deps: WorkRunDeps) {
   let disposed = false;

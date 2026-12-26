@@ -85,6 +85,11 @@
         "kind": "improved",
         "ko": "기억 글자 수는 한도의 80%부터 보입니다.",
         "en": "Memory character counts now appear from 80% of the limit."
+      },
+      {
+        "kind": "fixed",
+        "ko": "옮겨 오기 지난 기록의 '가져옴' 수가 프로젝트와 대화를 합쳐 보이던 것을 대화 수와 새 프로젝트 수로 나눠 보여 줍니다.",
+        "en": "Past moves now count the chats brought over and the new projects apart, instead of adding them into one number."
       }
     ]
   },
