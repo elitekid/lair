@@ -237,7 +237,7 @@ function acked(state: TerminalState, id: string, count: number) {
 let refusedAt = 0;
 
 /** Set the state change callback for header and composer rendering and start receiving bridge events. */
-export function wireTerminals(onChange: (state: TerminalState) => void) {
+export function wireTerminals(onChange: (state: TerminalState) => void, onReplaced: (from: string, to: string) => void) {
   notifyChange = onChange;
   const bridge = window.lair.terminal;
   // Preserve legacy phone looks through the merge so automatic colors use the old palette.
@@ -330,6 +330,8 @@ export function wireTerminals(onChange: (state: TerminalState) => void) {
       return;
     }
     state.id = `t-${crypto.randomUUID()}`;
+    // Only the set on screen is saved again. A pane of another set was saved with the old ID.
+    onReplaced(id, state.id);
     void start(state);
   });
   bridge.onRefused((_id, message) => {

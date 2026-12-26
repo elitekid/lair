@@ -56,7 +56,7 @@ import { wireKeybindingsView } from './keybindings-view.js';
 import { wireScreenCommands, type CatchUpResult } from './screen-commands.js';
 import { closeProgress, noteChildProgress } from './work-delegation-line.js';
 import { focusCurrentPane, forgetPaneView, holdPaneViews, renderPanes, renderSessionPanes, restorePaneView, setPaneOpenMore, setPaneSolo, toggleSoloPane } from './panes.js';
-import { flushPaneSets, initPaneSets, startLayout } from './pane-sets.js';
+import { flushPaneSets, initPaneSets, renameHeldShell, startLayout } from './pane-sets.js';
 import { restoreShells } from './shell-terminals.js';
 import { rememberOpenShells } from './sidebar-terminals.js';
 import { wirePaneSetsSidebar } from './pane-sets-sidebar.js';
@@ -480,7 +480,7 @@ function start() {
   if (window.lair) wireTerminals(terminal => {
     scheduleRender();
     if (terminal !== peekPane?.terminal) scheduleLayoutSave();
-  });
+  }, renameHeldShell);
   restorePanes(startLayout);
   // Load pane sets with the restored layout as current, creating the first set if needed. Remove handlers on teardown.
   window.addEventListener('pagehide', initPaneSets({ focusCurrentPane, holdPaneViews, forgetPaneView, restorePaneView }), { once: true });

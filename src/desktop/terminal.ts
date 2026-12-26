@@ -195,6 +195,8 @@ export function registerTerminal(options: {
   const hidden = new Map<string, (event: HiddenPtyEventMessage) => void>();
   /** Hidden PTYs awaiting helper readiness before creation. If stopped while waiting, report completion without creating them. */
   const hiddenPending = new Set<string>();
+  /** Shells asked for but not yet in the helper. A reloaded window waits for them, or it lists and attaches too early. */
+  const opening = new Set<Promise<unknown>>();
   /** Open terminal and shell IDs. Remove on shell exit or close request. */
   const live = new Map<string, number>();
   /** Map terminal IDs to launching pages for routing detected development server URLs to their browsers. Remove on exit. */
@@ -353,7 +355,8 @@ export function registerTerminal(options: {
     // Pin the requesting page now. Skip port transfer if it changes or closes while the terminal process starts.
     const ctx = options.fromSender(event);
     if (!ctx) return;
-    void start().then(() => {
+    // Wait first: a helper that exits during the wait is started again instead of handing the page a dead port.
+    void Promise.allSettled(opening).then(() => start()).then(() => {
       const { port1, port2 } = new MessageChannelMain();
       // Recheck immediately before transfer. On mismatch close both ends without passing a port to the helper so no page stream remains.
       const page = options.entry(ctx);
@@ -375,7 +378,18 @@ export function registerTerminal(options: {
    * Open a terminal if folderOk permits it. Host windows use allowFolder. Remote devices may also use folders picked for terminal use.
    * Phones omit dimensions, so default to 80×24.
    */
-  async function create(id: unknown, request: unknown, folderOk: (path: string) => Promise<boolean> = options.allowFolder, beforeSend?: () => void): Promise<TerminalCreated> {
+  function create(id: unknown, request: unknown, folderOk: (path: string) => Promise<boolean> = options.allowFolder, beforeSend?: () => void): Promise<TerminalCreated> {
+    const made = openTerminal(id, request, folderOk, beforeSend);
+    // Engine CLIs are left out: making room for one reads the list.
+    if ((request as { sessionId?: unknown } | null)?.sessionId === undefined) {
+      opening.add(made);
+      const done = () => { opening.delete(made); };
+      void made.then(done, done);
+    }
+    return made;
+  }
+
+  async function openTerminal(id: unknown, request: unknown, folderOk: (path: string) => Promise<boolean>, beforeSend?: () => void): Promise<TerminalCreated> {
     const value = request as { shellId?: unknown; cwd?: unknown; cols?: unknown; rows?: unknown; sessionId?: unknown } | null;
     if (typeof id !== 'string' || !TERMINAL_ID.test(id)) throw new Error(t('desktopSystem.terminal.badId'));
     const cols = value?.cols === undefined ? 80 : Number(value.cols), rows = value?.rows === undefined ? 24 : Number(value.rows);
@@ -582,6 +596,9 @@ export function registerTerminal(options: {
     });
   }
 
+  /** The list for windows and remote devices. Engine bookkeeping reads list() directly and never waits for a shell. */
+  const listOpened = () => Promise.allSettled(opening).then(list);
+
   /** Suspend engine CLIs after 10 minutes hidden from all viewers and waiting for input. */
   async function restIdle() {
     const current = [...engines].filter(([, item]) => live.has(item.id));
@@ -638,7 +655,7 @@ export function registerTerminal(options: {
   options.handle('lair:terminal-command', (_event, shellId: unknown, text: unknown) => command(shellId, text));
   options.handle('lair:terminal-kill', (_event, id: unknown) => { kill(id); });
   options.handle('lair:terminal-status', () => status());
-  options.handle('lair:terminal-list', () => list());
+  options.handle('lair:terminal-list', () => listOpened());
 
   // Open only web URLs from terminal output in the default browser.
   options.handle('lair:open-link', async (_event, url: unknown) => {
@@ -647,7 +664,7 @@ export function registerTerminal(options: {
   });
 
   return {
-    shells: shellList, create, command, kill, status, list, connectRemote, hiddenPty,
+    shells: shellList, create, command, kill, status, list: listOpened, connectRemote, hiddenPty,
     /**
      * Decide whether to prompt before exit using shell child processes or engine hook state. Skip prompts for resumable input waits.
      * Treat unknown states as potentially active, including Windows Claude or Grok without hooks and Windows shells with unreadable process state.

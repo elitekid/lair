@@ -901,6 +901,16 @@ export function setHoldingShell(terminalId: string): { setId: string; paneId: st
   return null;
 }
 
+/** A missing shell was reopened under a new ID. Move the sets not on screen to it, or returning to one opens yet another shell. */
+export function renameHeldShell(from: string, to: string): void {
+  for (let found = setHoldingShell(from); found; found = setHoldingShell(from)) {
+    const set = findSet(found.setId)!;
+    const entry = set.layout.panes[found.paneId]!;
+    set.layout = { ...set.layout, panes: { ...set.layout.panes, [found.paneId]: { ...entry, terminal: { ...entry.terminal!, id: to } } } };
+    writeStore();
+  }
+}
+
 /** Shells that sets not on screen still hold in memory, including ones their layout no longer shows. */
 export function stashedShells() {
   return [...stashes.values()].flatMap(panes => panes.flatMap(pane => pane.terminal && !pane.terminal.engine ? [pane.terminal] : []));
