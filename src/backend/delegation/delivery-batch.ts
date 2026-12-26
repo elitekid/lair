@@ -230,7 +230,7 @@ export interface BatchDeps {
   /** Whether a request is running on an engine that takes input mid-run. */
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
-  budgetHold?: (session: Session, item: Delegation) => { text: string; i18n: WireText } | undefined;
+  budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
@@ -259,6 +259,17 @@ export class DeliveryBatches {
     if (!item) return;
     item.deliveryWait = true;
     this.queueReady(session, item.turnId);
+  }
+
+  /** Queue the apply result of an already delivered candidate at once. A paused or ended budget holds it like any late result. */
+  queueApplied(session: Session, id: string): void {
+    const item = session.delegations?.find(entry => entry.id === id);
+    if (!item) return;
+    const hold = this.deps.steering(session) ? undefined : this.deps.budgetHold?.(session, item, true);
+    const before = session.queue?.length ?? 0;
+    queueDelivery(session, [id], hold ? 'held' : 'pending', hold?.text, hold?.i18n);
+    const fresh = hold && (session.queue?.length ?? 0) > before ? session.queue?.at(-1) : undefined;
+    if (fresh) this.announceHeld(session, fresh.id);
   }
 
   /** The channel of a running request opened. Queue results still waiting for their batch so they go in with it. */

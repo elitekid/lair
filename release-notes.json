@@ -3,6 +3,26 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "다른 대화에서 빌린 요청 예산이 사라진 뒤에 온 위임 결과가, 이 대화의 예산이 멈춰 있을 때 '늘려서 계속'·'여기서 끝내기'에 반응하지 않던 문제를 고쳤습니다.",
+        "en": "Fixed delegation results that arrived after a budget borrowed from another chat was gone not responding to raising or ending this chat's stopped budget."
+      },
+      {
+        "kind": "fixed",
+        "ko": "예산을 빌려준 대화를 삭제하면, 한도 때문에 멈춰 둔 결과에 고를 수 없는 '늘려서 계속' 안내가 남던 문제를 고쳤습니다. 결과는 멈춘 채로 있고 이어서 실행할 수 있습니다.",
+        "en": "Fixed results held at a limit still offering to raise or end a budget after the chat that lent it was deleted. They stay held and can be resumed."
+      },
+      {
+        "kind": "fixed",
+        "ko": "예산을 빌려준 대화를 요청 도중에 삭제하면 그 뒤에 맡긴 작업이 사용량과 한도에 잡히지 않던 문제를 고쳤습니다.",
+        "en": "Fixed work delegated after the lending chat was deleted mid-request not counting toward usage and limits."
+      },
+      {
+        "kind": "fixed",
+        "ko": "'여기서 끝내기' 뒤에 그 요청의 파일 변경을 적용하면 결과 때문에 새 요청이 시작되던 문제를 고쳤습니다. 새 요청을 보내기 전이면 결과는 멈춰 둡니다.",
+        "en": "Fixed applying the file changes of a request right after ending it starting a new turn. Until you send another request, the result is now held."
+      },
+      {
+        "kind": "fixed",
         "ko": "다른 대화가 보낸 메시지로 시작한 요청에서 맡긴 작업의 결과가, 그 대화를 치운 뒤에는 '끝낸 요청의 결과'로 멈추던 문제를 고쳤습니다.",
         "en": "Fixed results of work delegated in a request started by another chat's message being held as belonging to an ended request once that chat was removed."
       },

@@ -287,6 +287,11 @@ export class RequestBudgets {
     this.refresh(ref);
   }
 
+  /** Whether an attached run is only waiting for the user, or undefined if no such run is being timed. */
+  runState(budgetId: string, runKey: string): boolean | undefined {
+    return this.clocks.get(budgetId)?.runs.get(runKey)?.waiting;
+  }
+
   runEnded(ref: BudgetRef, runKey: string): void {
     const clock = this.clocks.get(ref.budgetId);
     if (!clock || !clock.runs.delete(runKey)) return;

@@ -556,7 +556,7 @@ export class SessionService {
     steerFiles: turn => this.steerFiles(turn), refused: active => this.steerChains.get(active)?.refused, raise: (turn, item, session) => this.budget.raise(turn.budget, item.budgetSize, turn.budget?.sessionId === session.id),
     deliverSteer: (session, turn, id, text, active, delivery, item) => this.deliverSteer(session, turn, id, text, active, delivery, item) };
   private readonly releaseSteerDeps: ReleaseSteerDeps = { session: id => this.sessions.get(id), save: session => this.store.save(session), storageFailed: text => this.storage.set(text), reportError: text => this.reportError(text) };
-  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item) => this.budget.deliveryHold(session, item),
+  private readonly deliveryBatches = new DeliveryBatches({ session: id => this.sessions.get(id), closing: () => this.closing, save: session => this.saveSessionQuietly(session), changed: () => this.changed(), steering: session => Boolean(this.steering(session)), drain: session => this.drain(session), budgetHold: (session, item, applied) => this.budget.deliveryHold(session, item, applied),
     held: (session, queueItemId, reason, reasonI18n) => { this.announce(session, heldNotice(queueItemId, reason, reasonI18n)); checkReport(session.id, this.subSessionDeps); } });
   /** Request-wide budget wiring (src/backend/budget-wiring.ts). Created once in the constructor. */
   private readonly budget: BudgetWiring;
@@ -697,7 +697,7 @@ export class SessionService {
     folderBusy: (root, running, own) => Boolean(this.branchBlocked(root, running, undefined, undefined, own)),
     mutateWrite: (sessionId, id, change) => this.mutateWrite(sessionId, id, change), writeItem: (sessionId, id) => this.writeItem(sessionId, id),
     delegationView: request => this.delegationView(request, true), delegationChange: request => this.delegationChange(request, 'main', { merge: true }),
-    textLanguageOf: this.languages.textLanguageOf, settleBatch: (session, id) => this.deliveryBatches.settle(session, id),
+    textLanguageOf: this.languages.textLanguageOf, batches: this.deliveryBatches,
     steerQueued: session => this.steerQueued(session), saveSessionQuietly: session => this.saveSessionQuietly(session),
     drain: session => this.drain(session), changed: () => this.changed(), reportError: text => this.reportError(text),
   });
