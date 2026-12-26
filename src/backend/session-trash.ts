@@ -24,7 +24,7 @@ export interface SessionTrashDeps {
   aiCall(): boolean;
   /** Drop what memory holds for the conversation besides `sessions`. */
   forget(session: Session): void;
-  /** Take up a restored conversation that is already in `sessions`. */
+  /** Take up a restored conversation. Called once everything restored together is in `sessions`. */
   adopt(session: Session): void;
   cleanup: Pick<SessionRemovalCleanup, 'cancel' | 'finish'>;
   goodCopy(location: string, sha256: string): Promise<string | null>;
@@ -89,7 +89,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     };
   }
 
-  async function restoreOne(sessionId: string): Promise<void> {
+  async function restoreOne(sessionId: string): Promise<Session> {
     deps.refuseRestore();
     if (!trash.sessions.has(sessionId)) throw new WireError(wire('wireWork.undo.expired'));
     const session = await trash.restore(sessionId);
@@ -104,8 +104,7 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     const origin = originOf(session);
     if (origin) removedImports.delete(origin);
     if (detached) store.saveHead(session, false);
-    deps.adopt(session);
-    deps.changed();
+    return session;
   }
 
   /** Delegated screen work that went to the trash along with a conversation. What was deleted earlier by itself is left out. */
@@ -152,12 +151,15 @@ export function createSessionTrash(deps: SessionTrashDeps) {
     /** Delegated screen work that went to the trash along with the conversation comes back with it. */
     async restore(sessionId: string): Promise<Snapshot> {
       const together = trashedWith()(sessionId);
-      await restoreOne(sessionId);
+      const back = [await restoreOne(sessionId)];
       for (const { id } of together) {
         // What cannot come back stays in the trash, where it can be restored by itself.
-        try { if (trash.sessions.has(id)) await restoreOne(id); }
+        try { if (trash.sessions.has(id)) back.push(await restoreOne(id)); }
         catch (error) { logLine('backend', `trash: screen work not restored with its conversation: ${error}`); }
       }
+      // Only now, so a chat coming back with the one it borrowed from does not take it for removed.
+      for (const session of back) deps.adopt(session);
+      deps.changed();
       return deps.snapshot();
     },
     view,
