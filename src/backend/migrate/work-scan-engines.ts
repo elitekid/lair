@@ -115,7 +115,7 @@ function scanCodex(context: ScanContext): Promise<void> {
 /** Count the agy or OpenCode database by folder and charge the rows read. */
 function scanDatabase(context: ScanContext): Promise<void> {
   return withScanner(context, async scanner => {
-    const { count, adds } = await scanRows(context.source, scanner, context.env, context.signal);
+    const { count, adds } = await pooled(() => scanRows(context.source, scanner, context.env, context.signal));
     context.signal.throwIfAborted();
     if (count === 0) return;
     await context.budget.spend(count);
