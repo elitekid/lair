@@ -23,6 +23,8 @@ import { GUEST_FEATURE_ACCOUNTS_V2, GUEST_FEATURE_SESSION_PROJECT, GUEST_FEATURE
 import { NO_FOLDER_CHATS_DIR, NO_FOLDER_LEGACY_DIR } from '../shared/no-folder-names.js';
 import { t as composerText } from '../shared/i18n/composer.js';
 import { busyTerminals, disposeTerminal, newEngineTerminalState, newTerminalState, setTerminalVisible, type TerminalState } from './terminal.js';
+import { parkShell, shellEnded, takeParkedShell } from './shell-terminals.js';
+import { setTerminalDest } from '../logic/set-terminal-dest.js';
 import { messageOf } from './util.js';
 import { t as workMiscText } from '../shared/i18n/work-misc.js';
 import { t as panesText } from '../shared/i18n/panes.js';
@@ -316,6 +318,8 @@ export function bindGridReset(reset: typeof resetGrid) { resetGrid = reset; }
 let peekTerminal: (sessionId: string) => boolean = () => false;
 /** Bind panes.ts tryPeek for temporary engine terminal conversation previews. Return true if opened. */
 export function bindTerminalPeek(open: typeof peekTerminal) { peekTerminal = open; }
+let shellPeek: (terminal: TerminalState) => boolean = () => false;
+export function bindShellPeek(open: typeof shellPeek) { shellPeek = open; }
 /** How a user action opens a new chat. dest comes from a sidebar folder; keepChoice keeps the selected engine and model. */
 type NewChatOpen = { temporary: boolean; dest?: NewChatDest; keepChoice?: boolean };
 let peekNewChat: (open: NewChatOpen) => boolean = () => false;
@@ -628,15 +632,29 @@ export function beginPeek(summary: SessionSummary, peek: PeekControls): Pane {
   return pane;
 }
 
+export function beginShellPeek(terminal: TerminalState, peek: PeekControls): Pane {
+  drafts.flushScheduled(focusedPane().sessionId);
+  clearMultiPanes();
+  const pane = Object.assign(makePane(false, `peek-${++paneCounter}`), { peek });
+  pane.terminal = terminal;
+  peekPane = pane;
+  hooks.onPeekChange();
+  hooks.syncComposer();
+  scheduleRender();
+  return pane;
+}
+
 export function endPeek(pane: Pane) {
   if (peekPane !== pane) return;
   drafts.flushScheduled(pane.sessionId);
   if (pane.showingNew && !pane.terminal && hasNewChatInput(pane)) heldNewChat = newChatInput(pane);
   peekPane = null;
   hooks.onPeekChange();
-  // Keep the CLI awaiting approval even after outside clicks or opening another notification.
+  // Keep the CLI awaiting approval even after outside clicks or opening another notification. A running shell stays open in the sidebar list.
   if (pane.terminal) {
-    disposeTerminal(pane.terminal, 'detach');
+    if (pane.terminal.sessionId) disposeTerminal(pane.terminal, 'detach');
+    else if (shellEnded(pane.terminal)) disposeTerminal(pane.terminal);
+    else parkShell(pane.terminal);
     pane.terminal = undefined;
   }
   discardPane(pane);
@@ -842,7 +860,8 @@ function realignEngineTerminalCwds() {
 
 /** Restore saved terminal state by ID if available. Open a new terminal if another pane already uses it. */
 function savedTerminalState(terminal: SavedTerminal, restored: boolean): TerminalState {
-  const adopted = terminal.sessionId && terminal.engine ? adoptPeekTerminal(terminal.sessionId) : null;
+  const adopted = terminal.sessionId && terminal.engine ? adoptPeekTerminal(held => held.sessionId === terminal.sessionId)
+    : terminal.id ? takeParkedShell(terminal.id) ?? adoptPeekTerminal(held => !held.sessionId && held.id === terminal.id) : null;
   if (adopted) return adopted;
   const state = terminal.sessionId && terminal.engine
     ? { ...newEngineTerminalState(terminal.sessionId, terminal.engine, currentEngineCwd(terminal.sessionId, terminal.cwd)), restored } : newTerminalState(terminal.cwd, terminal.shellId);
@@ -2518,11 +2537,11 @@ export function checkMissingTerminal(pane: Pane) {
   void refreshPane(pane);
 }
 
-/** Transfer a matching previewed engine terminal's state to the pane and close the drawer so two listeners cannot compete or disconnect the shared shell on closure. */
-function adoptPeekTerminal(sessionId: string): TerminalState | null {
+/** Transfer a matching previewed terminal's state to the pane and close the drawer so two listeners cannot compete or disconnect the shared shell on closure. */
+function adoptPeekTerminal(same: (terminal: TerminalState) => boolean): TerminalState | null {
   const pane = peekPane;
   const terminal = pane?.terminal;
-  if (!pane || !terminal || terminal.disposed || terminal.sessionId !== sessionId) return null;
+  if (!pane || !terminal || terminal.disposed || !same(terminal)) return null;
   pane.terminal = undefined;
   // Use the drawer's own close path to clean up the composer, listeners and layer together.
   pane.peek.close();
@@ -2531,7 +2550,7 @@ function adoptPeekTerminal(sessionId: string): TerminalState | null {
 
 function takeEngineTerminal(summary: SessionSummary) {
   const sessionId = summary.id;
-  const adopted = adoptPeekTerminal(sessionId);
+  const adopted = adoptPeekTerminal(terminal => terminal.sessionId === sessionId);
   if (adopted) return adopted;
   // Claim matching engine terminal state parked in another set to avoid duplicate attachments replacing output listeners or closing the shared shell when one is removed.
   const held = setsLink?.claimTerminal(sessionId);
@@ -2559,11 +2578,25 @@ function engineTerminalDest(from: Pane, cwd: string): { path: string; projectId?
   return { path: cwd, ...(project && insideFolder(cwd, project.path) ? { projectId: project.id } : {}) };
 }
 
+/** setTerminalDest over the chats of the panes in the current set, excluding the preview. */
+function currentSetDest() {
+  const chats = app.panes.flatMap(pane => pane.terminal ? pane.terminal.sessionId ?? [] : !pane.showingNew && pane.sessionId ? pane.sessionId : []);
+  return setTerminalDest(chats, app.snapshot?.sessions ?? [], app.snapshot?.projects ?? []);
+}
+
 /**
- * Create an engine terminal conversation in the selected pane's directory and open its pane.
- * Use the engine's default new chat account and model. engineTerminalDest resolves path, membership and organizational folder together. Preserve new chat destinations.
- * For other panes use their folder and saved conversation membership, or a selected sidebar project containing that folder.
- * Sidebar selection alone never assigns unrelated folders to a project.
+ * A terminal a user opens goes to the preview when the set has several panes, unless it fills an empty new chat pane,
+ * and whenever it is opened from the preview. An account login prefers the preview over an empty new chat.
+ */
+export function prefersPeek(from: Pane, login = false): boolean {
+  if (!setsLink?.currentSetId()) return false;
+  return from === peekPane || app.panes.length > 1 && (login || !(from.showingNew && !from.terminal && !hasNewChatInput(from)));
+}
+
+/**
+ * Create an engine terminal conversation and open its pane.
+ * Use the engine's default new chat account and model. A user's terminal follows the pane set (currentSetDest).
+ * AI commands keep their dest, or the calling pane's folder and membership (engineTerminalDest).
  */
 export async function openEngineTerminal(engine: EngineId, from = focusedPane(), accountId?: string | null, options: { inPlaceWhenFull?: boolean; peek?: boolean } = {}) {
   const result = await createEngineTerminal(engine, from, accountId, options);
@@ -2586,10 +2619,11 @@ export async function createEngineTerminal(engine: EngineId, from = focusedPane(
   if (app.backendUnavailable || app.creating) return terminalOpenFailure('unavailable');
   // Explain ongoing AI creation to users trying to open a terminal because only manual creation visibly disables buttons and menus.
   if (quietTerminalCreating) return terminalOpenFailure('unavailable', options.keepFocus ? '' : workMiscText('workMisc.state.terminalBusy'));
-  const cwd = options.dest ? options.dest.path : paneFolder(from);
+  const given = options.dest ?? (options.keepFocus ? undefined : currentSetDest());
+  const cwd = given ? given.path : paneFolder(from);
   const snapshot = app.snapshot;
-  // Before a folderless pane's first send, pass noFolder instead of a path so the backend assigns a dedicated neutral directory.
-  const noFolder = options.dest ? options.dest.noFolder === true : newPaneNoFolder(from);
+  // With no folder, pass noFolder instead of a path so the backend assigns a dedicated neutral directory.
+  const noFolder = given ? given.noFolder === true : newPaneNoFolder(from);
   if ((!cwd && !noFolder) || !snapshot) return terminalOpenFailure('workspace', workMiscText('workMisc.state.block.noWorkspace'));
   // Avoid creating a conversation without pane space to prevent empty list entries.
   // Only account login via inPlaceWhenFull can reuse an existing pane when full to keep login accessible.
@@ -2597,9 +2631,7 @@ export async function createEngineTerminal(engine: EngineId, from = focusedPane(
   const pickInPlacePane = () => app.panes.find(pane => pane.showingNew && !pane.terminal)
     ?? (() => { const focus = layoutFocus(); return focus.terminal ? undefined : focus; })()
     ?? app.panes.find(pane => !pane.terminal);
-  // Keep terminals opened from empty new chats in that pane. Login still prefers a temporary preview.
-  const peek = options.peek === true && app.panes.length > 1 && Boolean(setsLink?.currentSetId())
-    && (options.inPlaceWhenFull === true || !(from.showingNew && !from.terminal && !hasNewChatInput(from)));
+  const peek = options.peek === true && prefersPeek(from, options.inPlaceWhenFull);
   const problem = terminalSlotProblem(from);
   const inPlacePane = problem && options.inPlaceWhenFull ? pickInPlacePane() : undefined;
   const inPlace = Boolean(inPlacePane);
@@ -2615,7 +2647,7 @@ export async function createEngineTerminal(engine: EngineId, from = focusedPane(
   const model = snapshot.newChatDefault.models?.[engine] ?? app.newChat.model;
   const before = new Set(snapshot.sessions.map(item => item.id));
   // Capture the destination before waiting. Sidebar changes during creation cannot alter this request.
-  const dest = options.dest ?? engineTerminalDest(from, cwd);
+  const dest: { path: string; projectId?: string; folderId?: string } = given ?? engineTerminalDest(from, cwd);
   const projectId = dest.projectId;
   const folderId = dest.folderId;
   // Lock new chat input during user-triggered terminal creation only. AI creation leaves input available.
@@ -2687,20 +2719,23 @@ export async function openLegacyTerminal(saved: SavedTerminal, from = focusedPan
 
 /** Use options.cwd if supplied and type command immediately after shell startup only for commands selected by the user via buttons. */
 export function openShellTerminal(from = focusedPane(), options: { cwd?: string; command?: string; /** Type without pressing Enter for terminal login. */ typeOnly?: boolean; /** Login only. Reuse a nonterminal pane when full. */ inPlaceWhenFull?: boolean } = {}) {
-  const result = createShellTerminal(from, options);
+  const result = createShellTerminal(from, { ...options, peek: true });
   if (!result.ok && result.message) toast(result.message, result.toastMs);
 }
 
 /** Create a shell pane for openShellTerminal using the configured shell when shellId is absent. Return results without notifications. Access the attached terminal via pane.terminal. */
-export function createShellTerminal(from = focusedPane(), options: { cwd?: string; shellId?: string; command?: string; typeOnly?: boolean; /** Login only. Reuse a nonterminal pane when full. */ inPlaceWhenFull?: boolean; /** Preserve pane focus for AI screen commands. */ keepFocus?: boolean } = {}): TerminalOpenResult {
+export function createShellTerminal(from = focusedPane(), options: { cwd?: string; shellId?: string; command?: string; typeOnly?: boolean; /** Login only. Reuse a nonterminal pane when full. */ inPlaceWhenFull?: boolean; /** A user's terminal: open it in the preview when prefersPeek says so. */ peek?: boolean; /** Preserve pane focus for AI screen commands. */ keepFocus?: boolean } = {}): TerminalOpenResult {
 
-  // Reject folderless panes before first send because no conversation directory exists. Never fall back to the app work root.
-  // Allow inPlaceWhenFull login at the app work root because CLI login does not use a directory.
-  const loginEntry = options.inPlaceWhenFull === true && !options.cwd;
-  if (!options.cwd && !loginEntry && newPaneNoFolder(from)) return terminalOpenFailure('workspace', commonText('common.noWorkFolderChat'));
-  const cwd = options.cwd || (loginEntry && newPaneNoFolder(from) ? app.snapshot?.workspace.path ?? '' : paneFolder(from));
+  // Without a given folder follow the pane set. A shell needs a directory, so one with no folder starts at the app work root.
+  const cwd = options.cwd || currentSetDest().path || app.snapshot?.workspace.path || '';
   if (!cwd) return terminalOpenFailure('workspace', workMiscText('workMisc.state.block.noWorkspace'));
-  // As in terminalSlot, a shell opened from the preview goes into the set behind it.
+  const newState = () => {
+    const terminal = newTerminalState(cwd, options.shellId);
+    if (options.command) { terminal.pendingCommand = options.command; terminal.pendingTypeOnly = options.typeOnly; }
+    return terminal;
+  };
+  if (options.peek && prefersPeek(from, options.inPlaceWhenFull) && shellPeek(newState()) && peekPane) return { ok: true, pane: peekPane };
+  // As in terminalSlot, a shell placed from the preview goes into the set behind it.
   const fromPeek = from === peekPane;
   if (fromPeek) {
     peekPane!.peek.close();
@@ -2725,17 +2760,26 @@ export function createShellTerminal(from = focusedPane(), options: { cwd?: strin
       resetDisplay([from.id, pane.id]);
     }
   }
-  pane.terminal = newTerminalState(cwd, options.shellId);
-  if (options.command) { pane.terminal.pendingCommand = options.command; pane.terminal.pendingTypeOnly = options.typeOnly; }
-  pane.showingNew = false; pane.dest = undefined; pane.sessionId = undefined; pane.session = null; pane.lockReason = ''; pane.run = null; pane.relocatable = false; pane.handoffPlan = null; pane.renderedKey = '';
-  resetWindow(pane);
-  ++pane.ticket;
-  clearNavPending(pane.id); notePaneAssignment(); invalidateNav();
-  if (!options.keepFocus) setFocusedId(pane.id);
-  if (!options.keepFocus || app.focusedId === pane.id) hooks.syncComposer();
-  scheduleRender();
-  scheduleLayoutSave();
+  showTerminal(pane, newState(), options.keepFocus);
   return { ok: true, pane };
+}
+
+/** Open a shell that no pane shows, by the same placement rule as a new terminal. */
+export function reopenShell(terminal: TerminalState) {
+  const from = focusedPane();
+  takeParkedShell(terminal.id);
+  if (prefersPeek(from) && shellPeek(terminal)) return;
+  const pane = terminalSlot(from);
+  if (pane) showTerminal(pane, terminal);
+  else parkShell(terminal);
+}
+
+/** Add a previewed shell to a set pane. */
+export function placeShellTerminal(terminal: TerminalState, pane: Pane): boolean {
+  if (terminal.disposed || !app.panes.includes(pane) || pane.terminal) return false;
+  takeParkedShell(terminal.id);
+  showTerminal(pane, terminal);
+  return true;
 }
 
 export function focusPane(pane: Pane) {
@@ -2975,7 +3019,7 @@ export function splitVertically(pane: Pane) {
  * Prompt before closing terminals running programs beyond the shell, such as development servers or CLIs. Closing terminates the shell and its descendants.
  * Skip prompting when only the shell awaits input.
  */
-export async function confirmCloseTerminals(panes: Pane[]): Promise<boolean> {
+export async function confirmCloseTerminals(panes: readonly Pick<Pane, 'terminal'>[]): Promise<boolean> {
   // Use hook status for engine terminals. Prompt during work or approval waits, but skip while awaiting input. Conversations remain listed for resumption.
   // Prompt on unknown status such as Claude or Grok without Windows hooks. Never assume idle input.
   const working: string[] = [];
@@ -3467,6 +3511,11 @@ export function discardPane(pane: Pane, endTerminal = false) {
   app.budgetChoice.delete(`pane:${pane.id}`);
   // Only detach conversation-bound engine terminals during layout or set sync to preserve CLIs shared across windows or devices. Stop only on confirmed closure or conversation deletion.
   if (pane.terminal) disposeTerminal(pane.terminal, pane.terminal.sessionId && !endTerminal ? 'detach' : 'kill');
+}
+
+/** Take the terminal off a detached pane so discarding the pane leaves the shell running. */
+export function unseatTerminal(pane: Pane) {
+  pane.terminal = undefined;
 }
 
 /** Transfer matching terminal state parked by another set into the newly created destination pane. Discard its unopened initial state. */

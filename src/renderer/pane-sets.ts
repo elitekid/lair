@@ -16,7 +16,7 @@ import { homeProject } from './project-paths.js';
 import { PANE_SET_LAST_CHOSEN_KEY, PANE_SETS_IMPORT_MAX, PANE_SETS_MAX, PANE_SETS_STORAGE_KEY, PANE_SET_NAME_MAX } from '../shared/pane-sets-policy.js';
 import type { PaneSetRecord } from '../shared/requests/pane-sets.js';
 import { createPaneSetsSync, PaneSetsAck, type PaneSetsImportSource, type PaneSetsSync } from './pane-sets-sync.js';
-import { adoptTerminal, app, attachPanes, budgetChoiceKey, carryNewText, confirmCloseTerminals, currentLayout, detachPanes, discardPane, flushLayoutSave, flushPendingLayoutSave, focusedPane, isTemporarySession, lightRefreshMarked, linkPaneSets, listedSessions, newChatText, newPaneId, onStateAccepted, paneShowing, peekPane, seenAsTemporary, refreshPane, savedTerminalId, setPaneDest, showNewChat, type Pane, type PaneScrollMemory, type SetSwitchSource } from './state.js';
+import { adoptTerminal, app, attachPanes, budgetChoiceKey, carryNewText, confirmCloseTerminals, currentLayout, detachPanes, discardPane, flushLayoutSave, flushPendingLayoutSave, focusedPane, isTemporarySession, lightRefreshMarked, linkPaneSets, listedSessions, newChatText, newPaneId, onStateAccepted, paneShowing, peekPane, seenAsTemporary, refreshPane, savedTerminalId, setPaneDest, showNewChat, unseatTerminal, type Pane, type PaneScrollMemory, type SetSwitchSource } from './state.js';
 import { hostScoped } from './storage-scope.js';
 import { invalidateNav, renameNavSet } from './session-history.js';
 
@@ -886,6 +886,37 @@ function claimEngineTerminal(sessionId: string): Pane | null {
 /** Extract any stashed regular terminal with the same PTY ID to prevent duplicate shell attachments even after pane renumbering. */
 function claimTerminalById(terminalId: string): Pane | null {
   return claimStashedTerminal(terminal => !terminal.engine && terminal.id === terminalId);
+}
+
+/** The other set whose saved layout holds this shell, or null. */
+export function setHoldingShell(terminalId: string): { setId: string; paneId: string } | null {
+  for (const set of store?.sets ?? []) {
+    if (set.id === store!.activeId) continue;
+    const paneId = leaves(set.layout.tree).find(id => {
+      const entry = set.layout.panes[id]?.terminal;
+      return entry && !entry.engine && entry.id === terminalId;
+    });
+    if (paneId) return { setId: set.id, paneId };
+  }
+  return null;
+}
+
+/** Shells that sets not on screen still hold in memory, including ones their layout no longer shows. */
+export function stashedShells() {
+  return [...stashes.values()].flatMap(panes => panes.flatMap(pane => pane.terminal && !pane.terminal.engine ? [pane.terminal] : []));
+}
+
+/** Take a shell out of the sets not on screen without stopping it: leave their stashes and close its saved pane. A sole pane stays, empty. */
+export function releaseShell(terminalId: string): void {
+  let found = setHoldingShell(terminalId);
+  const held = claimTerminalById(terminalId);
+  if (held) { unseatTerminal(held); drop(held); }
+  for (; found; found = setHoldingShell(terminalId)) {
+    const set = findSet(found.setId)!;
+    if (removePaneOfSet(set, found.paneId) === 'ok') continue;
+    set.layout = { ...set.layout, panes: { ...set.layout.panes, [found.paneId]: { sessionId: null } } };
+    writeStore();
+  }
 }
 
 /** Discard a stashed pane by clearing its reading position in panes.ts and releasing it in state.ts. */

@@ -2,6 +2,7 @@
 // Keep delete last in the item menu sheet. Use only backend snapshot summaries for list data.
 import { endSessionDrag, SESSION_DRAG_TYPE as DRAG_TYPE, startSessionDrag } from './pane-session-drop.js';
 import { heldInOtherSet, openingPick } from './pane-sets.js';
+import { openShells, shellContent, shellRow } from './sidebar-terminals.js';
 import { isNoWorkspaceReason } from './backend-text.js';
 import { BUSY, isBusy, isWorking, isRowWorking } from './session-working.js';
 import { wireLocal } from '../shared/i18n/wire.js';
@@ -1690,7 +1691,7 @@ let listRevision = 0;
 function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: SessionFolder[], all: SessionSummary[], query: string) {
   // Include live and idle engine terminal states because they appear on the second line.
   const terminals = allPanes().filter(pane => pane.terminal?.sessionId).map(pane => [pane.terminal!.sessionId, pane.terminal!.status, Boolean(pane.terminal!.resting)]);
-  const shells = scopeProject() ? openShells().map(pane => [pane.id, pane.terminal!.cwd, pane.terminal!.shellLabel, pane.terminal!.status]) : [];
+  const shells = openShells(scopeProject()).map(entry => shellContent(entry, uiLanguage()));
   // Scoped counts and empty folder checks use all conversations including those outside the scope.
   const outside = scopeProject() && !query ? [all.length, all.filter(summary => summary.folderId).map(summary => [summary.id, summary.folderId])] : 0;
   // Search depends on query, backend results with matching lines and timestamps, and errors.
@@ -1719,7 +1720,7 @@ function listShape(hasSnapshot: boolean, sessions: SessionSummary[], folders: Se
 function selectionShape() {
   const open = app.panes.filter(pane => !pane.showingNew && pane.sessionId).map(pane => pane.sessionId!).sort();
   const terminalOpen = allPanes().filter(pane => pane.terminal?.sessionId).map(pane => pane.terminal!.sessionId!).sort();
-  const shells = scopeProject() ? openShells().map(pane => [pane.id, pane.id === app.focusedId]) : [];
+  const shells = openShells(scopeProject()).map(entry => [entry.terminal.id, entry.pane?.id === app.focusedId]);
   return JSON.stringify([currentSessionId() ?? null, open, terminalOpen, shells, dockHidesCardChip()]);
 }
 /** Synchronize chips before the time cell in ordinary rows or at the title line end in active cards. */
@@ -2098,11 +2099,11 @@ function activeGroupBlock(busy: SessionSummary[], capped: boolean): Block {
 /** Normal conversation list order outside search and project lists is temporary chats, open shells, active work, favorites, folders, unfiled (dates without folders), then empty guidance. */
 function listBlocks(sessions: SessionSummary[], all: SessionSummary[], folders: SessionFolder[], scope: Project | undefined, hasSnapshot: boolean): Block[] {
   const blocks: Block[] = [...temporaryBlocks()];
-  // In project view put shell terminals open in this workspace at the top.
-  const shells = scope ? openShells() : [];
+  // Open shell terminals go at the top, narrowed to the workspace in project view.
+  const shells = openShells(scope);
   if (shells.length) {
-    blocks.push(...labeledBody('shell', sidebarText('sidebar.list.openTerminals'),
-      shells.map(pane => ({ key: `shell:${pane.id}`, content: shellContent(pane), make: () => shellRow(pane) }))));
+    blocks.push(...labeledBody('shell', sidebarText('sidebar.list.openTerminals'), shells.map(entry => ({ key: `shell:${entry.terminal.id}`,
+      content: shellContent(entry, uiLanguage()), make: () => shellRow(entry, { picked: closeSidebarAfterPick, paneChip: paneIconChipHtml }) }))));
   }
   const busy = sessions.filter(summary => isActiveShadow(summary, delegGrace)).sort(byListOrder);
   const shadows = new Set(busy.map(summary => summary.id));
@@ -2293,47 +2294,6 @@ function searchUnitBlock(summary: SessionSummary, item: SearchSession | null, qu
       return unit;
     },
   };
-}
-
-/** Shell terminal panes for this project or all shells without project selection. Engine terminals appear separately as conversations. */
-function openShells(): Pane[] {
-  const scope = scopeProject();
-  const projects = app.snapshot?.projects ?? [];
-  // Only show shells whose deepest registered project containing their actual working path is this project. Other projects' shells share the same pane layout.
-  return app.panes.filter(pane => pane.terminal && !pane.terminal.sessionId && (!scope || deepestProject(pane.terminal.cwd, projects)?.id === scope.id));
-}
-
-/** Include new shellRow inputs in the open shell content key. applySelection handles current state and chips. */
-function shellContent(pane: Pane) {
-  const terminal = pane.terminal!;
-  return JSON.stringify([pane.id, terminal.cwd, terminal.shellLabel, terminal.status, uiLanguage()]);
-}
-
-/** Click an open shell row to focus its pane. Reuse conversation components and show a pane icon only when unfocused. */
-function shellRow(pane: Pane): HTMLElement {
-  const terminal = pane.terminal!;
-  const focused = pane.id === app.focusedId;
-  const item = node('div', `session-item terminal-item is-single-line${focused ? ' active' : ''}`);
-  item.dataset.terminalPane = pane.id;
-  const body = node('div', 'session-item-body');
-  body.tabIndex = 0;
-  body.setAttribute('role', 'button');
-  const label = `${terminal.shellLabel || sidebarText('sidebar.shell.label')} · ${basename(terminal.cwd)}`;
-  body.setAttribute('aria-label', sidebarText('sidebar.shell.aria', { label }));
-  body.title = terminal.cwd;
-  // Mark ended shells with the conversation activity indicator. The pane remains until closed.
-  const state = terminal.status === 'exited' || terminal.status === 'failed'
-    ? `<span class="session-item-activity tone-queue"><span class="session-item-activity-text">${escapeHtml(sidebarText('sidebar.shell.ended'))}</span></span>` : '';
-  body.innerHTML = `<div class="session-item-row session-item-row-primary"><div class="session-item-r1"><span class="terminal-item-icon" aria-hidden="true">${icon('terminal-window', 13, 'ic-inline')}</span>`
-    + `<div class="session-item-title">${escapeHtml(label)}</div>${state}</div><span class="session-item-time-cell">`
-    + `${focused ? '' : paneIconChipHtml()}</span></div>`;
-  // Reused rows look up the current pane by ID instead of retaining the original pane object.
-  const paneId = pane.id;
-  const pick = () => { const current = app.panes.find(candidate => candidate.id === paneId); if (!current) return; focusPane(current); closeSidebarAfterPick(); };
-  body.addEventListener('click', pick);
-  body.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(); } });
-  item.append(body);
-  return item;
 }
 
 // Project files and conversations sections

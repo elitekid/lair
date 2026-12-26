@@ -6,7 +6,7 @@ import { closeContextMenuIn, type MenuGroup } from './context-menu.js';
 import { t as commonText } from '../shared/i18n/common.js';
 import { beginToolTab, toolPanelCurrent } from './panels.js';
 import { projectTabs, rememberTab } from './project-panel.js';
-import { app, focusedPane, openShellTerminal, scheduleRender } from './state.js';
+import { app, focusedPane, openShellTerminal, peekPane, scheduleRender } from './state.js';
 import { messageOf, node } from './util.js';
 import { inputBlockReason, inputOpen, onInputOpenChange } from './view-only.js';
 import { t as mt } from '../shared/i18n/work-misc.js';
@@ -118,7 +118,7 @@ function scriptRow(state: PanelState, item: ProjectScript, statusLine: HTMLEleme
     const before = app.panes.length;
     openShellTerminal(focusedPane(), { cwd: state.folder, command });
     // openShellTerminal reports split failures due to width or pane count.
-    if (app.panes.length !== before || focusedPane().terminal?.pendingCommand === command) {
+    if (app.panes.length !== before || [focusedPane(), peekPane].some(pane => pane?.terminal?.pendingCommand === command)) {
       statusLine.textContent = mt('workMisc.scripts.ran', { command });
       statusLine.hidden = false;
     }

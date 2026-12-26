@@ -57,6 +57,8 @@ import { wireScreenCommands, type CatchUpResult } from './screen-commands.js';
 import { closeProgress, noteChildProgress } from './work-delegation-line.js';
 import { focusCurrentPane, forgetPaneView, holdPaneViews, renderPanes, renderSessionPanes, restorePaneView, setPaneOpenMore, setPaneSolo, toggleSoloPane } from './panes.js';
 import { flushPaneSets, initPaneSets, startLayout } from './pane-sets.js';
+import { restoreShells } from './shell-terminals.js';
+import { rememberOpenShells } from './sidebar-terminals.js';
 import { wirePaneSetsSidebar } from './pane-sets-sidebar.js';
 import { cancelLeader, wirePaneKeys } from './pane-keys.js';
 import { startDraftNames } from './remote-settings.js';
@@ -482,6 +484,9 @@ function start() {
   restorePanes(startLayout);
   // Load pane sets with the restored layout as current, creating the first set if needed. Remove handlers on teardown.
   window.addEventListener('pagehide', initPaneSets({ focusCurrentPane, holdPaneViews, forgetPaneView, restorePaneView }), { once: true });
+  // Shells no pane shows survive a reload in the terminal process. List them again.
+  if (window.lair) void restoreShells(id => app.panes.some(pane => pane.terminal?.id === id), scheduleRender);
+  window.addEventListener('pagehide', rememberOpenShells, { once: true });
   // Attach the sidebar set name after loading sets. Remove subscriptions and menu registration on teardown.
   window.addEventListener('pagehide', wirePaneSetsSidebar(), { once: true });
   if (!window.lair) {

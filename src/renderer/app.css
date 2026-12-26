@@ -2405,6 +2405,14 @@ html[data-terminal-look="lair"] { --term-ring: inset 0 0 0 1px var(--border-stro
 /* Open shells match single-line chat row height without engine stripes. */
 .session-item.terminal-item { height: 40px; min-height: 40px; padding-top: 10px; padding-bottom: 10px; }
 .terminal-item-icon { flex: none; display: inline-flex; color: var(--text-secondary); }
+/* The close button overlays the row end. With hover it shows on demand and takes the pane icon's place. */
+.session-item.terminal-item > .session-item-actions { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); }
+.session-item.terminal-item .session-item-delete { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; color: var(--text-secondary); }
+@media (hover: hover) {
+  .session-item.terminal-item:not(:hover):not(:focus-within) > .session-item-actions { opacity: 0; }
+  .session-item.terminal-item:is(:hover, :focus-within) .session-item-time-cell { visibility: hidden; }
+}
+@media (hover: none) { .session-item.terminal-item .session-item-r1 { padding-right: 28px; } }
 
 /* Shrink header folder and branch before the title. A spacer keeps status and buttons right-aligned.
    At 1:1000 the title lost over 1/64px and ellipsized with 16 panes. Use 100000 so it shrinks only after the indicator reaches zero. */

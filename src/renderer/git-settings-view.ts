@@ -8,7 +8,7 @@ import { createBusy } from './busy.js';
 import { icon } from './icon-render.js';
 import { confirmDialog, toast } from './modals.js';
 import { afterLeavingSettings, connectedComputerName, onSettingsClose, onSettingsEscape, onSettingsShown, registerSettingsDraft, revealSetting, settingsPageNow, settingsPageVisible } from './settings-view.js';
-import { app, focusedPane, openShellTerminal, paneFolder, paneSession } from './state.js';
+import { app, focusedPane, openShellTerminal, paneFolder, paneSession, prefersPeek } from './state.js';
 import { deepestProject, homeProject } from './project-paths.js';
 import { messageOf, node } from './util.js';
 import { MAX_LEAVES } from '../logic/pane-layout-tree.js';
@@ -452,7 +452,7 @@ function terminalOpenable(folder: string | undefined): boolean {
 
   const pane = focusedPane();
   if (!folder && !paneFolder(pane)) return false;
-  if (pane.showingNew && !pane.terminal) return true;
+  if (prefersPeek(pane) || pane.showingNew && !pane.terminal) return true;
   return Boolean(app.tree) && !app.display.narrow && app.panes.length < MAX_LEAVES;
 }
 

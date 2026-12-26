@@ -5,7 +5,9 @@ import { preferSetOnClick } from './experiments.js';
 import { icon } from './icon-render.js';
 import { MODALS, toast } from './modals.js';
 import { currentSetId, heldInOtherSet, onSetsChange, revealInOtherSet } from './pane-sets.js';
-import { app, beginNewPeek, beginPeek, endPeek, focusedPane, focusPane, growPane, hasNewChatInput, newChatInput, onLayoutChanged, openSession, paneShowing, paneTargetSession, peekPane, placeNewChatInput, placeTerminalSession, scheduleRender, type Pane, type PeekControls } from './state.js';
+import { app, beginNewPeek, beginPeek, beginShellPeek, endPeek, focusedPane, focusPane, growPane, hasNewChatInput, newChatInput, onLayoutChanged, openSession, paneShowing, paneTargetSession, peekPane, placeNewChatInput, placeShellTerminal, placeTerminalSession, scheduleRender, type Pane, type PeekControls } from './state.js';
+import { shellEnded } from './shell-terminals.js';
+import { terminalTitle, type TerminalState } from './terminal.js';
 import { setPeekBack } from './session-history.js';
 import { node } from './util.js';
 
@@ -27,6 +29,13 @@ export function openNewPeek(open: Parameters<typeof beginNewPeek>[0], hosts: Pan
   if (!currentSetId()) return false;
   // renderPane replaces the empty title with the new chat or temporary chat label.
   showPeek({ title: '', begin: controls => beginNewPeek(open, controls), followMode: 'attention', full: app.panes.length < 2 }, hosts);
+  return true;
+}
+
+/** Preview a shell terminal. Closing the preview leaves the shell running. As in other terminal previews, outside clicks keep it. */
+export function openShellPeek(terminal: TerminalState, hosts: PaneHosts): boolean {
+  if (!currentSetId()) return false;
+  showPeek({ title: terminalTitle(terminal), begin: controls => beginShellPeek(terminal, controls), followMode: 'open', keepOnBlur: true, full: app.panes.length < 2 }, hosts);
   return true;
 }
 
@@ -102,6 +111,7 @@ function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, 
   });
   // A new chat gets its ID on the first send, so read it each time. endPeek clears terminal, so remember that here.
   const terminal = Boolean(pane.terminal);
+  const shell = pane.terminal && !pane.terminal.sessionId ? pane.terminal : undefined;
   const currentId = () => paneTargetSession(pane) || undefined;
   const held = () => { const id = currentId(); return id !== undefined && heldInOtherSet(id); };
   const shownInSet = () => { const id = currentId(); return id !== undefined && Boolean(paneShowing(id)); };
@@ -203,6 +213,12 @@ function showPeek({ title: initialTitle, begin, followMode, keepOnBlur = false, 
   }
   function insert(target?: Pane): boolean {
     if (signal.aborted || (target && (!app.panes.includes(target) || !replaceable(target)))) return false;
+    if (shell) {
+      if (shellEnded(shell)) return false;
+      if (!target && growPane({ carry: false }) !== 'ok') { toast(t('panes.peek.short')); return false; }
+      hide();
+      return placeShellTerminal(shell, target ?? focusedPane());
+    }
     const sessionId = currentId();
     // While the first send creates the chat, wait for its ID instead of moving text that is already on its way.
     if (sessionId === undefined ? app.creating : !app.snapshot?.sessions.some(item => item.id === sessionId) || shownInSet() || held()) return false;
