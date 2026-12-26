@@ -264,6 +264,8 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const SHORT_REF = /^[0-9a-f-]{6,35}$/i;
 /** Apply the same short ID expansion and rejection rules to every session ID argument here. */
 const SESSION_REF_FIELDS = ['sessionId', 'parentSessionId', 'sessionIds', 'targetSessionId', 'fromSessionId', 'terminalSessionId'] as const;
+/** Leaving sessionId out of these means no particular conversation, as on screen: only create the tag, or list every conversation. */
+const NO_DEFAULT_SESSION: ReadonlySet<string> = new Set(['request.create-tag', 'history.list-attention', 'history.list-session-files']);
 
 /** Delegation and request ID arguments that take a short ID, looked up inside the target conversation. */
 const INNER_REF_FIELDS = { delegationId: 'delegations', turnId: 'turns', turnIds: 'turns' } as const;
@@ -1465,9 +1467,10 @@ export class AppActionRunner {
       args.targetSessionId = args.sessionId;
       delete args.sessionId;
     }
-    // Both automatic compaction requests target one level only. Skip the session ID default for project or global settings, and for a new chat rule preview.
+    // Skip the session ID default where leaving it out means something else: another settings level, a new chat rule preview or NO_DEFAULT_SESSION.
     const layerOther = (entry.name === 'request.file-favorites' && args.projectId !== undefined) || (entry.name === 'request.auto-compact-read' && args.scope !== 'session') || (entry.name === 'request.set-auto-compact-override' && args.projectId !== undefined)
-      || (entry.name === 'common-rules.read' && args.newChat !== undefined && !sessionIdArg);
+      || (entry.name === 'common-rules.read' && args.newChat !== undefined && !sessionIdArg)
+      || (NO_DEFAULT_SESSION.has(entry.name) && !sessionIdArg);
     if ('sessionId' in entry.params.properties && args.sessionId === undefined && !layerOther) {
       args.sessionId = typeof sessionIdArg === 'string' && sessionIdArg ? sessionIdArg : session.id;
     }

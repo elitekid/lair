@@ -835,7 +835,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     doc: '전체 대화의 확인할 일(승인·질문·실패·보류·결과·위임 대기·계획·검사·예약·예산)을 읽는다(kind·sessionId 로 거르고, 승인 대기는 request.respond-approval 에 넘길 approvalId·attemptId 를 함께 준다(명령 전문은 없다); 결과에 nextOffset 이 있으면 offset 으로 이어 읽는다).',
     args: {
       attentionKind: '확인할 일 종류만(approval·question·failed·unknown·held·result·delegation(위임 명령 승인 대기만)·plan·checks·schedule·budget); 동작 이름 칸 kind 와 겹치지 않게 attenti…',
-      sessionId: '이 대화의 것만',
+      sessionId: '이 대화의 것만. 생략하면 전체 대화',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
   },
@@ -907,6 +907,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   'history.list-session-files': {
     doc: '대화의 첨부·결과 파일 목록을 최신 먼저 읽는다(거른 전체를 쪽으로 준다: items·total·offset·nextOffset·matched·broken; total·matched 는 거른 전체 수, broken 은 열 수 없는 파일 수; nextOffset 이 있으면 offset 으로 이어 읽는다).',
     args: {
+      sessionId: '이 대화의 파일만. 생략하면 전체 대화(임시 대화 제외)',
       filter: '거르기: 파일 이름 query, 출처 source, 종류 kind(image 등), 깨진 것 숨기기 hideBroken, 어느 대화도 안 쓰는 사본만 unused',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
@@ -1168,6 +1169,11 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
   },
   'request.delegation-view': {
     doc: '쓰기 위임 후보 적용 미리보기(보기 요청).',
+  },
+  'request.create-tag': {
+    args: {
+      sessionId: '만든 태그를 붙일 대화. 생략하면 태그만 만든다',
+    },
   },
   'request.delete-session': {
     doc: '대화를 휴지통으로 옮긴다.',

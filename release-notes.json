@@ -35,6 +35,11 @@
         "kind": "fixed",
         "ko": "HTTP로 연결한 MCP 서버가 답을 보냈는데도 가끔 '답을 주지 않았다'며 실패하던 문제를 고쳤습니다.",
         "en": "Fixed MCP servers connected over HTTP sometimes being reported as not answering although they had replied."
+      },
+      {
+        "kind": "fixed",
+        "ko": "AI가 대화를 지정하지 않고 태그를 만들면 그 대화에 붙지 않고, 확인할 일과 파일 목록은 모든 대화를 읽습니다.",
+        "en": "When the AI names no chat, a new tag is no longer attached to its own chat, and to-do and file lists cover all chats."
       }
     ]
   },
