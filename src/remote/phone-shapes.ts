@@ -612,9 +612,6 @@ export function folderStatusOf(status: FolderStatus | undefined): Json | undefin
 
 const STREAMING = new Set(['running', 'stopping', 'waiting-approval']);
 
-const STEER_DELIVERY_STATE: Record<Steer['status'], string> = { sending: '이 요청에 보내는 중', accepted: '엔진이 받음',
-  delivered: '이 요청에 들어감', unknown: '전달 여부 확인 못 함' };
-
 export function steerOf(item: Steer): Json {
   const out = steerBaseOf(item);
   // Attachments included with this steering message use existing attachment targets for file downloads.
@@ -623,9 +620,9 @@ export function steerOf(item: Steer): Json {
 }
 
 function steerBaseOf(item: Steer): Json {
-  // Delegation result batches lack text. Include count and status in text and summary for older clients.
+  // Delegation result batches lack text. Include the count in text and summary for older clients; note only an unconfirmed delivery.
   if (item.delivery?.length) {
-    const text = `위임 결과 ${item.delivery.length}건 · ${STEER_DELIVERY_STATE[item.status]}`;
+    const text = `위임 결과 ${item.delivery.length}건${item.status === 'unknown' ? ' · 전달 여부 확인 못 함' : ''}`;
     // Include the delegation ID array. Older phones ignore the unknown field.
     return { id: item.id, text, createdAt: item.createdAt, status: item.status, summary: cut(text), delivery: [...item.delivery] };
   }
