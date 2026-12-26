@@ -79,7 +79,6 @@ const themeListeners = new Set<(theme: UiThemeState) => void>();
 const updateListeners = new Set<(status: UpdateStatus) => void>();
 listenEvent('lair:update-changed', (_event, status: UpdateStatus) => { for (const listener of updateListeners) listener(status); });
 let currentTheme = argValue('lair-theme') === 'light' ? 'light' : 'dark';
-let currentStyle = argValue('lair-style') === 'line' ? 'line' : 'main';
 // Always apply data-conv-color-style and strength. Start with short lowercase window arguments, let CSS default unknown values and sync updates below.
 const argLetters = (name: string, fallback: string): string => { const value = argValue(name); return value && /^[a-z]{1,16}$/.test(value) ? value : fallback; };
 // Decode the --lair-theme-custom window argument (encodeURIComponent over JSON) into theme.custom.initial for pre-paint variables.
@@ -101,20 +100,20 @@ function readCustomInitial(): ThemeApplyList | null {
       const fits = typeof pack === 'object' && typeof pack.url === 'string' && pack.url.startsWith('lair-theme://icons/') && Number.isInteger(pack.count);
       if (!fits) list.iconPack = null;
     }
+    list.iconSet = 'regular';
     return list as ThemeApplyList;
   } catch { return null; }
 }
 const customInitial = readCustomInitial();
-let currentConvStyle = argLetters('lair-conv-color-style', 'header');
+let currentConvStyle = argValue('lair-conv-color-style') === 'background' ? 'background' : 'header';
 let currentConvStrength = argLetters('lair-conv-color-strength', 'medium');
-function markTheme(effective: string, style: string = currentStyle, convStyle: string = currentConvStyle, convStrength: string = currentConvStrength): void {
+function markTheme(effective: string, convStyle: string = currentConvStyle, convStrength: string = currentConvStrength): void {
   currentTheme = effective;
-  currentStyle = style;
   currentConvStyle = convStyle;
   currentConvStrength = convStrength;
   const root = document.documentElement;
   if (root && root.dataset.theme !== effective) root.dataset.theme = effective;
-  if (root && root.dataset.uiStyle !== style) root.dataset.uiStyle = style;
+  if (root && root.dataset.uiStyle !== 'main') root.dataset.uiStyle = 'main';
   if (root && root.dataset.convColorStyle !== convStyle) root.dataset.convColorStyle = convStyle;
   if (root && root.dataset.convColorStrength !== convStrength) root.dataset.convColorStrength = convStrength;
   // Mark remote windows before first paint so the left header group starts compact.
@@ -126,10 +125,10 @@ else {
   watcher.observe(document, { childList: true });
 }
 // Window arguments can go stale after theme changes and a renderer reload. Fetch current values again.
-void invoke('lair:ui-theme').then((theme: UiThemeState) => { if (theme?.effective === 'light' || theme?.effective === 'dark') markTheme(theme.effective, theme.style === 'line' ? 'line' : 'main', theme.convColor?.style, theme.convColor?.strength); }, () => undefined);
+void invoke('lair:ui-theme').then((theme: UiThemeState) => { if (theme?.effective === 'light' || theme?.effective === 'dark') markTheme(theme.effective, theme.convColor?.style, theme.convColor?.strength); }, () => undefined);
 listenEvent('lair:ui-theme', (_event, theme: UiThemeState) => {
   if (theme?.effective !== 'light' && theme?.effective !== 'dark') return;
-  markTheme(theme.effective, theme.style === 'line' ? 'line' : 'main', theme.convColor?.style, theme.convColor?.strength);
+  markTheme(theme.effective, theme.convColor?.style, theme.convColor?.strength);
   for (const listener of themeListeners) listener(theme);
 });
 
@@ -780,7 +779,6 @@ const bridge: LairBridge = {
   theme: {
     get: () => invoke('lair:ui-theme'),
     set: preference => invoke('lair:set-ui-theme', preference),
-    setStyle: style => invoke('lair:set-ui-style', style),
     setConvColor: display => invoke('lair:set-ui-theme', null, display),
     onChange: listener => { themeListeners.add(listener); return () => themeListeners.delete(listener); },
     custom: {

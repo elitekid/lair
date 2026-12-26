@@ -168,8 +168,6 @@ export function renderDictationMicrophone(): void {
   const connected = !chosen || !list || needPermission || list.devices.some(item => item.deviceId === chosen.deviceId);
   const text = needPermission ? composerText('composer.dict.micPermissionDesc') : !connected ? composerText('composer.dict.micMissingDesc') : notice;
   if (state.textContent !== text) state.textContent = text;
-  const desc = row.querySelector<HTMLElement>('.cv-desc');
-  if (desc) desc.hidden = text !== '';
   select.hidden = needPermission;
   reveal.hidden = !needPermission;
   reveal.disabled = revealing;

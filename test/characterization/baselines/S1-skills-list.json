@@ -214,7 +214,7 @@
         "id": "x"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -229,7 +229,7 @@
         "id": ""
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -244,7 +244,7 @@
         "id": 7
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -295,7 +295,7 @@
         "off": true
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -312,7 +312,7 @@
         "off": "yes"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -330,7 +330,7 @@
         "language": "fr"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -376,7 +376,7 @@
         "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -391,7 +391,7 @@
         "key": ""
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -406,7 +406,7 @@
         "key": 5
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -421,7 +421,7 @@
         "key": "x"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -435,7 +435,7 @@
         "key": "x"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -458,7 +458,7 @@
         "language": "fr"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -472,7 +472,7 @@
         "projectId": "not-a-uuid"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -486,7 +486,7 @@
         "projectId": 5
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -514,7 +514,7 @@
         "refresh": "yes"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },

@@ -211,8 +211,6 @@ export const COMMAND_TABLE = [
   { id: 'theme-custom-off', group: 'view', runs: screen, target: win, web: true, ai: closed },
   { id: 'theme-custom-next', group: 'view', runs: screen, target: win, web: true, ai: closed },
   { id: 'theme-custom-undo', group: 'view', runs: screen, target: win, web: true, ai: closed },
-  { id: 'style-main', group: 'view', runs: screen, target: win, web: true, ai: setting },
-  { id: 'style-line', group: 'view', runs: screen, target: win, web: true, ai: setting },
   { id: 'files-folder-view', group: 'view', runs: screen, target: win, web: true, ai: view },
   { id: 'files-package-view', group: 'view', runs: screen, target: win, web: true, ai: view },
   { id: 'status-bar', group: 'view', runs: screen, target: win, web: true, ai: setting },
@@ -265,6 +263,8 @@ export const COMMAND_TABLE = [
   { id: 'notify-os-on', group: 'settings', runs: screen, target: win, web: true, ai: setting },
   { id: 'notify-os-off', group: 'settings', runs: screen, target: win, web: true, ai: setting },
   { id: 'settings-data', group: 'settings', runs: screen, target: win, web: true, ai: view },
+  // Opens the two-computer comparison dialog, which exists only in local desktop windows.
+  { id: 'settings-compare', group: 'settings', runs: screen, target: win, web: false, guestHidden: true, ai: closed },
   { id: 'ui-language', group: 'settings', runs: screen, target: win, web: true, ai: view },
   // Open new computer connection settings from the computer pill list. The app menu uses the computer switcher.
   { id: 'remote-connect', group: 'settings', runs: screen, target: win, web: false, ai: closed },

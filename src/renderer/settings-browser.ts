@@ -1,4 +1,4 @@
-// Browser settings and two General rows for individual status bar toggles and the default external editor.
+// Browser settings and the General row for the default external editor.
 // Only local windows and web windows with web vault access have the empty index.html section. Build header and body once. Render body and fetch lists only on entry.
 // Web controls the connected computer's browser. Omit vault, profiles and device permissions and disable changes in read-only mode.
 // On exit or settings closure, discard late responses, dispose components and unregister menus and subscriptions. No timers or polling.
@@ -23,7 +23,6 @@ import { EDITOR_KEY, editorLabel } from './external-editor.js';
 import { confirmDialog, toast } from './modals.js';
 import { onSettingsClose, onSettingsShown, settingsPageNow } from './settings-view.js';
 import { app, focusedPane, isNoFolderPathShape, paneFolder } from './state.js';
-import { statusBarCells, toggleCell } from './status-bar.js';
 import { messageOf, node } from './util.js';
 import { onInputOpenChange } from './view-only.js';
 
@@ -37,7 +36,7 @@ type StorageMode = NonNullable<ReturnType<typeof storageModeNow>>;
 interface ProjectPart {
   /** Project key used by these sections. */
   key: string;
-  /** Refresh scope text on storage mode changes. */
+  /** Refresh mode-dependent text on storage mode changes. */
   paint(mode: StorageMode | null): void;
   /** On external vault changes refresh only logins and profiles. Permissions and device permissions subscribe independently. */
   reloadVault(): void;
@@ -51,7 +50,6 @@ interface ProjectChoice { name: string; path: string; key: string }
 
 let page: HTMLElement | null = null;
 let headTitle: HTMLElement | null = null;
-let headDesc: HTMLElement | null = null;
 let body: HTMLElement | null = null;
 /** Whether the browser page is active. */
 let active = false;
@@ -77,33 +75,39 @@ function setText(element: HTMLElement | null, text: string): void {
 
 function drawHead(): void {
   setText(headTitle, t('browser.settings.title'));
-  setText(headDesc, t('browser.settings.desc') + ' ' + t('browser.settings.approvalNote'));
 }
 
-/** Section with a heading and one card. chip contains scope text. */
-function section(title: string, scope: string): { el: HTMLElement; card: HTMLElement; chip: HTMLElement } {
+/** One card, with a heading when titled. */
+function section(title: string): { el: HTMLElement; card: HTMLElement } {
   const el = node('section', 'cv-section');
-  const head = node('div', 'cv-section-head');
-  const chip = node('span', 'cv-chip', scope);
-  head.append(node('h3', '', title), chip);
+  if (title) {
+    const head = node('div', 'cv-section-head');
+    head.append(node('h3', '', title));
+    el.append(head);
+  }
   const card = node('div', 'sp-card cv-card');
-  el.append(head, card);
-  return { el, card, chip };
+  el.append(card);
+  return { el, card };
 }
 
 /** Row with name and description on the left and controls on the right. */
-function row(name: string, desc: string, side: HTMLElement[], chip?: HTMLElement): { el: HTMLElement; desc: HTMLElement } {
+function row(name: string, desc: string, side: HTMLElement[], sideClass = 'cv-side'): { el: HTMLElement; desc: HTMLElement } {
   const el = node('div', 'sp-row');
   const label = node('div', 'sp-label');
-  const nameEl = node('span', 'cv-name');
-  nameEl.append(node('span', '', name));
-  if (chip) nameEl.append(chip);
   const descEl = node('span', 'cv-desc', desc);
-  label.append(nameEl, descEl);
-  const controls = node('div', 'lair-setup-side');
+  descEl.hidden = !desc;
+  label.append(node('span', 'cv-name', name), descEl);
+  const controls = node('div', sideClass);
   controls.append(...side);
   el.append(label, controls);
   return { el, desc: descEl };
+}
+
+/** A card line that says why there is nothing to manage. */
+function emptyRow(text: string): HTMLElement {
+  const el = node('div', 'sp-row');
+  el.append(node('span', 'cv-empty', text));
+  return el;
 }
 
 function button(label: string, run: () => void): HTMLButtonElement {
@@ -115,6 +119,7 @@ function button(label: string, run: () => void): HTMLButtonElement {
 
 function paintStorage(): void {
   const mode = storageModeNow();
+  // The row id is a search target, so the row exists before the mode is read.
   if (storageLine) setText(storageLine, mode ? t(mode === 'shared' ? 'browser.settings.storage.shared' : 'browser.settings.storage.project')
     : t(storageReading ? 'browser.settings.storage.reading' : 'browser.storage.unknown'));
   if (storageButton) {
@@ -127,15 +132,7 @@ function paintStorage(): void {
   projectPart?.paint(mode);
 }
 
-function buildStorage(mine: number): HTMLElement {
-  const sec = section(t('browser.settings.storage.title'), t('browser.settings.scope.app'));
-  const el = node('div', 'sp-row');
-  el.id = 'row-browser-storage';
-  const label = node('div', 'sp-label');
-  storageLine = node('span', 'cv-name');
-  storageLine.setAttribute('role', 'status');
-  label.append(storageLine);
-  const side = node('div', 'lair-setup-side');
+function storageRow(mine: number): HTMLElement {
   storageButton = button('', () => {
     const mode = storageModeNow();
     if (!mode) return;
@@ -143,10 +140,11 @@ function buildStorage(mine: number): HTMLElement {
     switchStorage(mode === 'shared' ? 'project' : 'shared', document, () => { if (active && epoch === mine) paintStorage(); },
       reason => toast(t('browser.storage.failed', { reason: messageOf(reason) }), 5000));
   });
-  side.append(storageButton);
-  el.append(label, side);
-  sec.card.append(el);
-  return sec.el;
+  const built = row(t('browser.settings.storage.name'), t('browser.settings.storage.reading'), [storageButton]);
+  built.el.id = 'row-browser-storage';
+  built.desc.setAttribute('role', 'status');
+  storageLine = built.desc;
+  return built.el;
 }
 
 /** Selected project's site permissions, saved data and clearing sections. */
@@ -159,15 +157,13 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
   const relayWindow = Boolean(window.lair.browser?.relay) || mixedBridge();
 
   // Site permissions and actions belong to this project. Final device permissions apply per storage space.
-  const origins: OriginsSection = createOriginsSection(folder, key, doc, siteSource(key));
+  const origins: OriginsSection = createOriginsSection(folder, key, doc, siteSource(key), true);
   disposers.push(() => origins.dispose());
-  const originsSec = section(t('browser.settings.origins.title'), t('browser.settings.scope.project'));
-  originsSec.card.append(wrapBody(origins.el));
+  const originsSec = section(t('browser.settings.origins.title'));
+  originsSec.card.append(origins.el);
 
   // Logins, two-factor codes, never-save entries and autofill profiles allow only viewing and deletion with manage false.
-  const vaultSec = section(t('browser.settings.vault.title'), t('browser.settings.scope.project'));
-  const sharedNote = node('p', 'browser-origins-note', t('browser.settings.vault.sharedNote'));
-  sharedNote.hidden = true;
+  const vaultSec = section(t('browser.settings.vault.title'));
   const notice = node('p', 'browser-origins-note');
   notice.setAttribute('role', 'status');
   notice.hidden = true;
@@ -198,9 +194,7 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
       pane.hidden = false;
       pane.setAttribute('role', 'group');
     }
-    const loginsHead = node('h4', 'sb-sub', t('browser.library.tab.logins'));
-    const profilesHead = node('h4', 'sb-sub', t('browser.library.tab.profiles'));
-    vaultBox.append(loginsHead, logins.el, profilesHead, profiles.el);
+    vaultBox.append(logins.el, profiles.el);
     const shownLogins = logins;
     const shownProfiles = profiles;
     // Handle context menus only for rows within this section to avoid intercepting vault sheet registrations sharing the selector.
@@ -217,13 +211,11 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
     disposers.push(() => { unregister(); closeContextMenuIn(vaultBox); shownLogins.dispose(); shownProfiles.dispose(); });
     logins.load();
     profiles.load();
-    vaultSec.card.append(sharedNote, notice, vaultBox);
-  } else if (!relayWindow) vaultSec.card.append(node('p', 'browser-origins-note', t('browser.settings.vault.unavailable')));
+    vaultSec.card.append(vaultBox, notice);
+  } else if (!relayWindow) vaultSec.card.append(emptyRow(t('browser.settings.vault.unavailable')));
 
   // Clear data
-  const clearSec = section(t('browser.settings.clear.title'), t('browser.settings.scope.app'));
-  clearSec.chip.hidden = true;
-  const dataChip = node('span', 'cv-chip');
+  const clearSec = section(t('browser.settings.clear.title'));
   let dataBusy = false;
   let historyClearButton: HTMLButtonElement | null = null;
   let historyBusy = false;
@@ -250,11 +242,10 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
       historyClearButton.title = why;
     }
   }
-  const dataRow = row(t('browser.settings.clear.dataLabel'), '', [dataButton], dataChip);
+  const dataRow = row(t('browser.settings.clear.dataLabel'), t('browser.settings.clear.dataProject'), [dataButton]);
   clearSec.card.append(dataRow.el);
 
   const historyApi = historySource(key);
-  const historyChip = node('span', 'cv-chip', t('browser.settings.scope.project'));
   if (historyApi) {
     const rangeSelect = node('select', 'lair-input lair-auto-compact');
     rangeSelect.setAttribute('aria-label', t('browser.history.clearRange'));
@@ -271,7 +262,7 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
       option.value = who;
       whoSelect.append(option);
     }
-    const historyNote = node('p', 'browser-origins-note');
+    const historyNote = node('p', 'cv-below browser-origins-note');
     historyNote.setAttribute('role', 'status');
     historyNote.hidden = true;
     const showNote = (text: string): void => { if (gone) return; historyNote.textContent = text; historyNote.hidden = !text; };
@@ -305,18 +296,15 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
         .finally(() => { historyBusy = false; syncGate(); });
     });
     historyClearButton = clearButton;
-    clearSec.card.append(row(t('browser.settings.clear.historyLabel'), t('browser.settings.clear.historyDesc'), [rangeSelect, whoSelect, clearButton], historyChip).el, historyNote);
-  } else clearSec.card.append(node('p', 'browser-origins-note', t('browser.settings.clear.historyUnavailable')));
+    const historyRow = row(t('browser.settings.clear.historyLabel'), t('browser.settings.clear.historyDesc'), [rangeSelect, whoSelect, clearButton]);
+    historyRow.el.append(historyNote);
+    clearSec.card.append(historyRow.el);
+  } else clearSec.card.append(emptyRow(t('browser.settings.clear.historyUnavailable')));
 
   const part: ProjectPart = {
     key,
     paint(mode) {
-      const shared = mode === 'shared';
-      setText(originsSec.chip, t(shared ? 'browser.settings.scope.projectSiteShared' : 'browser.settings.scope.project'));
-      setText(vaultSec.chip, t(shared ? 'browser.settings.scope.shared' : 'browser.settings.scope.project'));
-      sharedNote.hidden = !shared;
-      setText(dataChip, t(shared ? 'browser.settings.scope.shared' : 'browser.settings.scope.project'));
-      setText(dataRow.desc, t(shared ? 'browser.settings.clear.dataShared' : 'browser.settings.clear.dataProject'));
+      setText(dataRow.desc, t(mode === 'shared' ? 'browser.settings.clear.dataShared' : 'browser.settings.clear.dataProject'));
       syncGate();
     },
     reloadVault() {
@@ -339,13 +327,6 @@ function buildProjectPart(box: HTMLElement, advBox: HTMLElement, projectName: st
   part.paint(storageModeNow());
   origins.load();
   return part;
-}
-
-/** Align permissions content with card padding. */
-function wrapBody(content: HTMLElement): HTMLElement {
-  const wrap = node('div', 'sb-pane');
-  wrap.append(content);
-  return wrap;
 }
 
 /**
@@ -384,11 +365,9 @@ function enter(): void {
 
   const projectBox = node('div', 'sb-projects');
   const parts: HTMLElement[] = [];
+  const overview = section('');
   let select: HTMLSelectElement | null = null;
   if (first) {
-    const picker = node('section', 'cv-section');
-    const pickerCard = node('div', 'sp-card cv-card');
-    picker.append(pickerCard);
     select = node('select', 'lair-input lair-auto-compact');
     select.setAttribute('aria-label', t('browser.settings.projectAria'));
     for (const choice of choices) {
@@ -399,8 +378,7 @@ function enter(): void {
     select.value = first.key;
     const chosen = select;
     chosen.addEventListener('change', () => { if (active && epoch === mine) showProject(chosen.value); });
-    pickerCard.append(row(t('browser.settings.project'), '', [chosen]).el);
-    parts.push(picker);
+    overview.card.append(row(t('browser.settings.project'), '', [chosen]).el);
   } else parts.push(node('p', 'browser-origins-note', t('browser.origins.blocked.none')));
   // Keep Advanced collapsed at the bottom and remember expansion in module state across visits. Hide when no project is selected.
   const advanced = node('details', 'sv-more sv-advanced');
@@ -410,9 +388,12 @@ function enter(): void {
   advanced.addEventListener('toggle', () => { advancedOpen = advanced.open; });
   const advancedBox = node('div', 'sb-projects');
   const advancedBody = node('div', 'sv-more-body');
-  advancedBody.append(node('p', 'sv-adv-browser-hint', t('browser.settings.advanced.hint')), advancedBox);
-  advanced.append(node('summary', '', t('browser.settings.advanced')), advancedBody);
-  parts.push(buildStorage(mine), projectBox, advanced);
+  advancedBody.append(advancedBox);
+  const summary = node('summary');
+  summary.append(node('span', '', t('browser.settings.advanced')), node('span', 'cv-chev'));
+  advanced.append(summary, advancedBody);
+  overview.card.append(storageRow(mine));
+  parts.push(overview.el, projectBox, advanced);
   body.replaceChildren(...parts);
 
   const showProject = (key: string): void => {
@@ -484,63 +465,22 @@ function buildFrame(): void {
   headTitle = node('h2', 'sv-page-title');
   headTitle.id = 'sv-h-browser';
   headTitle.tabIndex = -1;
-  headDesc = node('p', 'sv-page-desc');
-  head.append(headTitle, headDesc);
+  head.append(headTitle);
   body = node('div', 'sb-body');
   page.append(head, body);
   drawHead();
 }
 
 // ---------------------------------------------------------------------------
-// Two General settings rows
+// General settings row
 // ---------------------------------------------------------------------------
 
 let wired = false;
 let generalShown = false;
-/** Increment on exit or close to discard late replies for General rows. */
+/** Increment on exit or close to discard late replies for the General row. */
 let generalEpoch = 0;
-let cellsList: HTMLElement | null = null;
 let editorRow: HTMLElement | null = null;
 let editorSelect: HTMLSelectElement | null = null;
-
-/** Individual status bar item toggles below the status bar row. */
-function buildCellsRow(after: HTMLElement): void {
-  const el = node('div', 'sp-row sp-stack');
-  el.id = 'row-status-cells';
-  const label = node('div', 'sp-label');
-  const name = node('span', 'cv-name');
-  name.append(node('span', '', settingsText('settings.statusCells.label')));
-  label.append(name, node('span', 'cv-desc', settingsText('settings.statusCells.desc')));
-  cellsList = node('div', 'sb-checks');
-  cellsList.setAttribute('role', 'group');
-  cellsList.setAttribute('aria-label', settingsText('settings.statusCells.aria'));
-  el.append(label, cellsList);
-  after.after(el);
-}
-
-function drawCells(): void {
-  if (!cellsList) return;
-  const list = cellsList;
-  const cells = statusBarCells();
-  if (!cells.length) { list.replaceChildren(node('p', 'sp-desc', settingsText('settings.statusCells.empty'))); return; }
-  list.replaceChildren(...cells.map(cell => {
-    const item = node('label', 'sb-check');
-    const input = node('input');
-    input.type = 'checkbox';
-    input.checked = cell.checked;
-    input.dataset.cell = cell.id;
-    input.addEventListener('change', () => {
-      toggleCell(cell.id);
-      // Update only checkboxes to match actual values and preserve focus without rebuilding the list.
-      for (const next of statusBarCells()) {
-        const box = list.querySelector<HTMLInputElement>(`input[data-cell="${next.id}"]`);
-        if (box) box.checked = next.checked;
-      }
-    });
-    item.append(input, node('span', '', cell.label));
-    return item;
-  }));
-}
 
 /** Omit the default external editor row in windows without editor lists. */
 function buildEditorRow(after: HTMLElement): void {
@@ -555,7 +495,7 @@ function buildEditorRow(after: HTMLElement): void {
       else localStorage.removeItem(EDITOR_KEY);
     } catch { /* If persistence fails, apply for this run only. */ }
   });
-  const built = row(settingsText('settings.editor.label'), settingsText('settings.editor.desc'), [select]);
+  const built = row(settingsText('settings.editor.label'), '', [select], 'lair-setup-side');
   built.el.id = 'row-external-editor';
   built.el.hidden = true;
   editorRow = built.el;
@@ -599,13 +539,10 @@ function onGeneralShown(): void {
   if (generalShown) return;
   generalShown = true;
   const mine = ++generalEpoch;
-  drawCells();
   loadEditors(mine);
 }
 
 function wireGeneralRows(): void {
-  const statusRow = document.getElementById('row-status-bar');
-  if (statusRow && !document.getElementById('row-status-cells')) buildCellsRow(statusRow);
   const suggestRow = document.getElementById('row-suggest');
   if (suggestRow && !document.getElementById('row-external-editor')) buildEditorRow(suggestRow);
 }

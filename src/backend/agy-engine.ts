@@ -2,6 +2,7 @@
 // agy-login.ts reads the agy sign-in screen in a hidden PTY.
 import { dirname, relative, isAbsolute, sep } from 'node:path';
 import { APP_MCP_SERVER } from './app-tool-names';
+import { appToolActivityTitle } from './app-action-descriptions';
 import { startAppMcpHttp } from './app-mcp-http';
 import { mkdir, realpath } from 'node:fs/promises';
 import { runCollectedCommand } from './engine-command';
@@ -13,7 +14,7 @@ import { attachmentNotice, takesImage } from './engine-images';
 import { MORE_ENGINE_TEXT } from '../shared/engine-text-more';
 import { appRulesText } from './app-rules-delivery';
 import { agyMcpKey, agyRulePath, agyStoreEnvironment, findAgyBinary, findAgyBinaryForRun, fixedAgyLoginStore, prepareAgyHome, readAgyLoginStore, removeAgyMcp, rulesFor, type AgyLoginStore, type AgyRuleKind } from './agy-home';
-import { deniedNote, launchAgy } from './agy-stream';
+import { agyToolActivity, deniedNote, launchAgy } from './agy-stream';
 import { AGY_EFFORTS, AGY_SUFFIX, agyModelArgs, agyFailed, agyUsage, runAgyWorker } from './agy-worker';
 import { wire, wireKo, wireOf, WireError } from '../shared/i18n/wire';
 import { wireReason } from './wire-reason';
@@ -259,7 +260,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     const tools = auxiliary || input.ephemeral || !input.appTools?.length ? undefined : input.appTools;
     // Relay user MCP servers. As with Claude, skip temporary and auxiliary runs.
     const relays = auxiliary || input.ephemeral || !input.mcpRelays?.length ? undefined : input.mcpRelays;
-    // Scope entries and permissions to this run's names because agy reloads MCP settings while running.
+    // Scope entries and permissions to this run's names because runs sharing HOME share mcp_config.json and its schema folders.
     const mcpKey = agyMcpKey();
     const appServer = `${APP_MCP_SERVER}_${mcpKey}`;
     const mcpNames = [...(tools ? [appServer] : []), ...(relays ?? []).map(relay => `lair_${relay.slug}_${mcpKey}`)];
@@ -346,7 +347,7 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
     // If denial arrives before the tool step, close the next tool that starts.
     let declinePending = false;
     const closeDeclined = () => {
-      const tool = [...seen.values()].reverse().find(activity => activity.kind === 'tool' && activity.status === 'running');
+      const tool = [...seen.values()].reverse().find(activity => activity.status === 'running');
       if (tool) emit({ ...tool, status: 'declined', completedAt: new Date().toISOString() });
       return Boolean(tool);
     };
@@ -372,12 +373,17 @@ export function createAgyEngine(options: { dataDir: string }): CodingEngine {
             reply += event.delta;
             input.onEvent({ kind: 'reply', text: reply });
           } else if (event.kind === 'tool') {
-            const title = `${event.name}${event.target ? ` ${event.target}` : ''}`.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
-            const previous = seen.get(event.id);
+            // agy reaches every MCP tool through call_mcp_tool. Record the called server.tool and label app tools as other engines do.
+            const called = event.name === 'call_mcp_tool' ? event.target : undefined;
+            const shown = called ? { kind: 'tool' as const, title: called, ...appToolActivityTitle(called) } : agyToolActivity(event.name, event.target, event.steps);
+            const title = shown.title.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+            // One plan row that each step update replaces, as for Codex and Grok.
+            const id = shown.kind === 'plan' ? 'plan' : event.id;
+            const previous = seen.get(id);
             // Keep declined tools marked as such even if agy 1.6.1 later reports ERROR.
             if (previous?.status === 'declined') return;
-            const status = event.state === 'done' ? 'completed' : event.state === 'error' ? 'failed' : 'running';
-            emit({ id: event.id, kind: 'tool', status, title, startedAt: previous?.startedAt ?? new Date().toISOString(),
+            const status = shown.kind === 'plan' || event.state === 'done' ? 'completed' : event.state === 'error' ? 'failed' : 'running';
+            emit({ ...shown, id, status, title, startedAt: previous?.startedAt ?? new Date().toISOString(),
               ...(status !== 'running' ? { completedAt: new Date().toISOString() } : {}) });
             if (declinePending && !previous && status === 'running') { declinePending = false; closeDeclined(); }
           }

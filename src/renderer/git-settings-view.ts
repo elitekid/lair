@@ -3,13 +3,12 @@
 import type { GitSettings, GitSettingsAuthor, GitSettingsCheck, GitSettingsHost, Project } from '../shared/contracts.js';
 import { t as gitText } from '../shared/i18n/git-settings.js';
 import { t as commonText } from '../shared/i18n/common.js';
-import { t as modelsText } from '../shared/i18n/models.js';
 import { closeContextMenuIn, registerContextMenu, type MenuGroup, type MenuItem } from './context-menu.js';
 import { createBusy } from './busy.js';
 import { icon } from './icon-render.js';
 import { confirmDialog, toast } from './modals.js';
 import { afterLeavingSettings, connectedComputerName, onSettingsClose, onSettingsEscape, onSettingsShown, registerSettingsDraft, revealSetting, settingsPageNow, settingsPageVisible } from './settings-view.js';
-import { app, approvalUnchosen, focusedPane, openShellTerminal, paneFolder, paneSession } from './state.js';
+import { app, focusedPane, openShellTerminal, paneFolder, paneSession } from './state.js';
 import { deepestProject, homeProject } from './project-paths.js';
 import { messageOf, node } from './util.js';
 import { MAX_LEAVES } from '../logic/pane-layout-tree.js';
@@ -65,12 +64,10 @@ const drawn: Record<Exclude<Area, 'cred'>, string> = { comm: '', author: '', ser
 
 const areas = {} as Record<Area, HTMLElement>;
 let headTitle: HTMLElement | null = null;
-let headDesc: HTMLElement | null = null;
 let headWhen: HTMLElement | null = null;
 let headCheck: HTMLButtonElement | null = null;
 let readErrorLine: HTMLElement | null = null;
 let advSummary: HTMLElement | null = null;
-let advHint: HTMLElement | null = null;
 let root: HTMLElement | null = null;
 
 // ---- Helpers ----
@@ -128,11 +125,10 @@ function card(rows: HTMLElement[]): HTMLElement {
   return box;
 }
 
-function section(title: string, scope: string, rows: HTMLElement[]): HTMLElement {
+function section(title: string, rows: HTMLElement[]): HTMLElement {
   const box = node('section', 'cv-section');
   const head = node('div', 'cv-section-head');
   head.append(node('h3', '', title));
-  if (scope) head.append(node('span', 'cv-scope', scope));
   box.append(head, card(rows));
   return box;
 }
@@ -150,17 +146,14 @@ function checkedText(): string {
   const at = new Date(data.checkedAt);
   const now = new Date();
   const locale = document.documentElement.lang || undefined;
-  const time = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-  if (at.toDateString() === now.toDateString()) return gitText('gitSettings.checkedToday', { time });
-  return gitText('gitSettings.checkedOn', { date: at.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' }), time });
+  if (at.toDateString() === now.toDateString()) return gitText('gitSettings.checkedToday');
+  return gitText('gitSettings.checkedOn', { date: at.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' }) });
 }
 
 function drawHead(): void {
   if (headTitle) headTitle.textContent = gitText('gitSettings.title');
-  if (headDesc) headDesc.textContent = gitText('gitSettings.desc');
   if (headWhen) headWhen.textContent = checkedText();
   if (advSummary) advSummary.textContent = gitText('gitSettings.advanced');
-  if (advHint) advHint.textContent = gitText('gitSettings.advanced.hint');
   if (headCheck) {
     headCheck.replaceChildren();
     headCheck.insertAdjacentHTML('afterbegin', icon('arrows-clockwise', 14));
@@ -191,12 +184,13 @@ function helperText(helper: NonNullable<GitSettings['https']>['helper']): string
 type CommData = GitSettings & Required<Pick<GitSettings, 'git' | 'https' | 'ssh'>>;
 type AuthorData = GitSettings & Required<Pick<GitSettings, 'author'>>;
 
-function commSection(d: CommData): HTMLElement {
+function commRows(d: CommData): HTMLElement[] {
   const rows: HTMLElement[] = [];
   if (d.git.found) {
-    const desc: Array<string | Node> = [gitText('gitSettings.git.desc')];
-    if (d.git.path) desc.push(' ', gitText('gitSettings.git.path'), ' ', code(d.git.path));
-    rows.push(row('Git', [], desc, [status(d.git.version ? gitText('gitSettings.git.found', { version: d.git.version }) : gitText('gitSettings.git.foundNoVersion'))]));
+    const version = d.git.version?.replace(/ \(Apple Git-[\d.]+\)/, '');
+    const found = status(version ? gitText('gitSettings.git.found', { version }) : gitText('gitSettings.git.foundNoVersion'));
+    if (d.git.path) found.title = d.git.path;
+    rows.push(row('Git', [], [], [found]));
   } else {
     // On phones, web and connected computers, link only to official pages without running installers.
     const remote = remoteGuestWindow();
@@ -212,16 +206,18 @@ function commSection(d: CommData): HTMLElement {
   }
   // Keep plaintext HTTPS credential warnings above the collapsed advanced section.
   if (d.git.found && (d.https.helper === 'store' || d.https.plaintext)) rows.push(warnLine(gitText('gitSettings.https.plainWarn')));
-  return section(gitText('gitSettings.comm.title'), gitText('gitSettings.comm.scope'), rows);
+  return rows;
 }
 
-/** Show HTTPS credentials and SSH status as cards under the shared advanced heading. */
+/** Show HTTPS credentials and SSH status under the shared advanced heading. */
 function credSection(d: CommData): HTMLElement {
   const rows: HTMLElement[] = [];
   if (d.git.found) {
     const plain = d.https.helper === 'store' || d.https.plaintext;
-    rows.push(row(gitText('gitSettings.https.title'), [], [gitText('gitSettings.https.desc')], [status(helperText(d.https.helper), plain || d.https.helper === 'none' ? 'warn' : '')]));
-    if (!plain && d.https.helper === 'none') rows.push(warnLine(gitText('gitSettings.https.noneWarn')));
+    const warn = !plain && d.https.helper === 'none' ? node('span', 'git-warn-text', gitText('gitSettings.https.noneWarn')) : null;
+    const helper = status(helperText(d.https.helper), plain || d.https.helper === 'none' ? 'warn' : '');
+    helper.title = gitText('gitSettings.https.desc');
+    rows.push(row(gitText('gitSettings.https.title'), [], warn ? [warn] : [], [helper]));
   } else {
     // Without Git, the credential helper is unknown. Suggest checking after installation and omit status and warnings.
     rows.push(row(gitText('gitSettings.https.title'), [], [gitText('gitSettings.conn.noGit')], []));
@@ -230,11 +226,10 @@ function credSection(d: CommData): HTMLElement {
   const sshText = ssh.agent === 'keys' ? gitText('gitSettings.ssh.keys', { n: ssh.keys ?? 0 })
     : ssh.agent === 'empty' ? gitText('gitSettings.ssh.empty') : ssh.agent === 'none' ? gitText('gitSettings.ssh.none') : gitText('gitSettings.ssh.unknown');
   const sshOk = ssh.agent === 'keys';
-  rows.push(row(gitText('gitSettings.ssh.title'), [], [gitText(sshOk ? 'gitSettings.ssh.descOk' : 'gitSettings.ssh.descNone')],
-    [status(sshText, sshOk ? '' : ssh.agent === 'unknown' ? 'neutral' : 'warn')]));
-  const box = node('section', 'cv-section');
-  box.append(card(rows));
-  return box;
+  const agent = status(sshText, sshOk ? '' : ssh.agent === 'unknown' ? 'neutral' : 'warn');
+  agent.title = gitText(sshOk ? 'gitSettings.ssh.descOk' : 'gitSettings.ssh.descNone');
+  rows.push(row(gitText('gitSettings.ssh.title'), [], [], [agent]));
+  return section(gitText('gitSettings.remote.title'), rows);
 }
 
 // ---- Commit author ----
@@ -318,8 +313,7 @@ function valueSide(field: 'name' | 'email' | 'local', value: string, mono: boole
 function authorRow(field: 'name' | 'email', author: GitSettingsAuthor): HTMLElement {
   const label = gitText(field === 'name' ? 'gitSettings.author.name' : 'gitSettings.author.email');
   const value = author.global[field] ?? '';
-  const item = edit?.kind === field ? editRow(label, [chip(gitText('gitSettings.author.global'))])
-    : row(label, [chip(gitText('gitSettings.author.global'))], [], valueSide(field, value, field === 'email', []));
+  const item = edit?.kind === field ? editRow(label, []) : row(label, [], [], valueSide(field, value, field === 'email', []));
   item.dataset.gitAuthor = field;
   item.tabIndex = 0;
   return item;
@@ -339,9 +333,7 @@ function projectRow(author: GitSettingsAuthor): HTMLElement | null {
     const clear = button(gitText('gitSettings.author.clear'), { small: true, off: blockedReason(), run: () => { void clearLocal(); } });
     item = row(title, [chip(gitText('gitSettings.author.localChip'))], [`${gitText(what)} ${gitText('gitSettings.author.publicEmail')}`], valueSide('local', shownValue, true, [clear]));
   } else {
-    const empty = !author.global.name && !author.global.email;
-    item = row(title, [], [gitText(empty ? 'gitSettings.author.noLocalEmpty' : 'gitSettings.author.noLocal')],
-      [button(gitText('gitSettings.author.addLocal'), { small: true, off: blockedReason(), run: () => startEdit('local') })]);
+    item = row(title, [], [], [button(gitText('gitSettings.author.addLocal'), { small: true, off: blockedReason(), run: () => startEdit('local') })]);
   }
   item.dataset.gitAuthor = 'local';
   item.tabIndex = 0;
@@ -351,7 +343,7 @@ function projectRow(author: GitSettingsAuthor): HTMLElement | null {
 function authorSection(d: AuthorData): HTMLElement {
   // Without Git, author data is unavailable. Omit edit and delete buttons and the data-git-author context menu target.
   if (d.git && !d.git.found) {
-    return section(gitText('gitSettings.author.title'), gitText('gitSettings.author.scope'), [row(gitText('gitSettings.author.noGit'), [], [], [])]);
+    return section(gitText('gitSettings.author.title'), [row(gitText('gitSettings.author.noGit'), [], [], [])]);
   }
   const rows = [authorRow('name', d.author), authorRow('email', d.author)];
   // Use effective project values to predict commit failure. Complete repository overrides leave only other repositories at risk from missing globals.
@@ -363,7 +355,7 @@ function authorSection(d: AuthorData): HTMLElement {
   } else if (!globalFull) rows.push(warnLine(gitText('gitSettings.author.emptyWarn')));
   const project = projectRow(d.author);
   if (project) rows.push(project);
-  return section(gitText('gitSettings.author.title'), gitText('gitSettings.author.scope'), rows);
+  return section(gitText('gitSettings.author.title'), rows);
 }
 
 function setAuthor(next: GitSettingsAuthor, scope: 'global' | 'local'): void {
@@ -787,18 +779,10 @@ function hostBody(h: GitSettingsHost, ghInfo: NonNullable<GitSettings['gh']>): H
   return block;
 }
 
-function servicesSection(hosts: GitSettingsHost[], ghInfo: NonNullable<GitSettings['gh']>): HTMLElement {
-  const blocks = hosts.map(h => hostBlock(h, ghInfo));
-  const rows: HTMLElement[] = blocks.length ? [] : [row(gitText('gitSettings.svc.title'), [], [gitText('gitSettings.svc.empty')], [])];
-  const out = section(gitText('gitSettings.svc.title'), gitText(remoteGuestWindow() ? 'gitSettings.svc.scopeRemote' : 'gitSettings.svc.scope'), rows);
-  out.querySelector('.cv-card')?.append(...blocks);
-  if (blocks.length) {
-    // Explain once that checks require Git if missing, or that checks exclude push permissions otherwise.
-    const note = node('div', 'sp-row');
-    note.append(node('span', 'cv-desc', gitText(data?.git && !data.git.found ? 'gitSettings.conn.noGit' : 'gitSettings.conn.pushNote')));
-    out.querySelector('.cv-card')?.append(note);
-  }
-  return out;
+function servicesRows(hosts: GitSettingsHost[], ghInfo: NonNullable<GitSettings['gh']>): HTMLElement[] {
+  // With hosts, explain once that checks require Git if missing, or that checks exclude push permissions otherwise.
+  const note = !hosts.length ? 'gitSettings.svc.empty' : data?.git && !data.git.found ? 'gitSettings.conn.noGit' : 'gitSettings.conn.pushNote';
+  return [row(gitText('gitSettings.svc.title'), [], [gitText(note)], []), ...hosts.map(h => hostBlock(h, ghInfo))];
 }
 
 /** Redraw only the affected host after gh operations or progress changes. */
@@ -965,23 +949,14 @@ async function copySshKey(gh: boolean): Promise<void> {
 
 // ---- AI command guidance ----
 
-function approvalName(): string {
-  if (app.snapshot && approvalUnchosen(app.snapshot)) return modelsText('models.approval.unset');
-  const mode = app.snapshot?.newChatDefault.approval ?? 'full';
-  return modelsText(mode === 'ask' ? 'models.approval.ask' : mode === 'workspace' ? 'models.approval.workspace' : 'models.approval.full');
-}
+const openApprovalSetting = (): void => { revealSetting({ page: 'conversation', row: 'row-new-chat-approval' }); };
 
-function aiNotice(): HTMLElement {
-  const box = node('div', 'sv2-notice');
-  box.insertAdjacentHTML('afterbegin', icon('info', 14));
-  const text = node('span', '', gitText('gitSettings.ai.text', { mode: approvalName() }));
-  const link = node('button', 'sv2-link', gitText('gitSettings.ai.link'));
-  link.type = 'button';
-  link.insertAdjacentHTML('beforeend', icon('caret-right', 14));
-  link.addEventListener('click', () => { revealSetting({ page: 'conversation', row: 'row-new-chat-approval' }); });
-  text.append(link);
-  box.append(text);
-  return box;
+/** One line about AI pushes. Its context menu opens the approval setting. */
+function aiRow(): HTMLElement {
+  const item = row(gitText('gitSettings.ai.title'), [], [gitText('gitSettings.ai.text')], []);
+  item.dataset.gitAi = '';
+  item.tabIndex = 0;
+  return item;
 }
 
 // ---- Section rendering ----
@@ -990,8 +965,8 @@ const servicesKey = (d: GitSettings): string => JSON.stringify([d.hosts, d.gh, r
   [...checks.values()], [...checking], [...linking], [...installing], [...installBox], d.git?.found ?? null, inputOpen(), lacksActions()]);
 
 /** For missing data show a loading placeholder during reads and an unchecked placeholder afterward. */
-function placeholder(title: string, scope: string, loading: boolean): HTMLElement {
-  return section(title, scope, [row(gitText(loading ? 'gitSettings.loading' : 'gitSettings.notChecked'), [], [], [])]);
+function placeholder(name: string, loading: boolean): HTMLElement {
+  return row(name, [], [gitText(loading ? 'gitSettings.loading' : 'gitSettings.notChecked')], []);
 }
 
 function drawAuthor(force = false): void {
@@ -1001,7 +976,7 @@ function drawAuthor(force = false): void {
   if (!force && (key === drawn.author || edit)) return;
   drawn.author = key;
   dropMenu(areas.author);
-  areas.author.replaceChildren(d ? authorSection(d) : placeholder(gitText('gitSettings.author.title'), gitText('gitSettings.author.scope'), readingLocal));
+  areas.author.replaceChildren(d ? authorSection(d) : section(gitText('gitSettings.author.title'), [placeholder(gitText('gitSettings.author.title'), readingLocal)]));
   // Restore pending deletion indicators on redrawn fields.
   const localRow = areas.author.querySelector<HTMLElement>('[data-git-author="local"]');
   if (localRow) clearBusy.paint(localRow);
@@ -1014,8 +989,8 @@ function drawComm(): void {
   if (key === drawn.comm) return;
   drawn.comm = key;
   dropMenu(areas.comm);
-  areas.comm.replaceChildren(d ? commSection(d) : placeholder(gitText('gitSettings.comm.title'), gitText('gitSettings.comm.scope'), readingLocal));
-  // Leave advanced credentials empty without data. The Git section above handles placeholders.
+  areas.comm.replaceChildren(...(d ? commRows(d) : [placeholder('Git', readingLocal)]));
+  // Leave advanced credentials empty without data. The Git row above handles placeholders.
   if (d) areas.cred.replaceChildren(credSection(d)); else areas.cred.replaceChildren();
 }
 
@@ -1025,14 +1000,13 @@ function drawServices(): void {
   if (key === drawn.services) return;
   drawn.services = key;
   dropMenu(areas.services);
-  areas.services.replaceChildren(d?.hosts && d.gh ? servicesSection(d.hosts, d.gh) : placeholder(gitText('gitSettings.svc.title'), gitText('gitSettings.svc.scope'), readingServices));
+  areas.services.replaceChildren(...(d?.hosts && d.gh ? servicesRows(d.hosts, d.gh) : [placeholder(gitText('gitSettings.svc.title'), readingServices)]));
 }
 
 function drawAi(): void {
-  const key = approvalName();
-  if (key === drawn.ai) return;
-  drawn.ai = key;
-  areas.ai.replaceChildren(aiNotice());
+  if (drawn.ai) return;
+  drawn.ai = 'drawn';
+  areas.ai.replaceChildren(aiRow());
 }
 
 function drawChanged(): void {
@@ -1192,7 +1166,7 @@ function authorMenu(el: Element): MenuGroup[] | null {
 
 // ---- Wiring ----
 
-/** Settings calls once to build the header and four sections and register visibility hooks, menus and unsaved change detection. */
+/** Settings calls once to build the header and five areas and register visibility hooks, menus and unsaved change detection. */
 export function wireGitSettings(): void {
   root = document.querySelector<HTMLElement>('#settings-panel .sv-page[data-page="git"]');
   if (!root || areas.comm) return;
@@ -1201,14 +1175,13 @@ export function wireGitSettings(): void {
   headTitle = node('h2', 'sv-page-title');
   headTitle.id = 'sv-h-git';
   headTitle.tabIndex = -1;
-  headDesc = node('p', 'sv-page-desc');
-  main.append(headTitle, headDesc);
+  main.append(headTitle);
   const aside = node('div', 'cv-head-aside');
   // read skips overlapping requests. drawHead updates aria-disabled.
   headCheck = button(gitText('gitSettings.check'), { icon: 'arrows-clockwise', run: () => { read(true); } });
   headWhen = node('p');
   headWhen.setAttribute('role', 'status');
-  aside.append(headCheck, headWhen);
+  aside.append(headWhen, headCheck);
   head.append(main, aside);
   readErrorLine = warnLine('');
   readErrorLine.hidden = true;
@@ -1219,16 +1192,19 @@ export function wireGitSettings(): void {
     box.id = ids[area];
     areas[area] = box;
   }
-  // Place Git, services and AI guidance above, with repair rows only for problems. Collapse HTTPS credentials, SSH and commit author under Advanced below.
-  // Build the frame once and redraw only inner sections to preserve expansion.
+  // One untitled card holds Git, remote repositories and AI pushes. Remote access and commit author are collapsed under Advanced.
+  // Build the frame once and redraw only inner areas to preserve expansion.
+  const overview = node('section', 'cv-section');
+  overview.append(card([areas.comm, areas.services, areas.ai]));
   const advanced = node('details', 'sv-more sv-advanced');
   advanced.id = 'adv-git';
   const advancedBody = node('div', 'sv-more-body');
-  advHint = node('p', 'sv-adv-git-hint');
-  advSummary = node('summary');
-  advancedBody.append(advHint, areas.cred, areas.author);
-  advanced.append(advSummary, advancedBody);
-  root.append(areas.comm, areas.services, areas.ai, advanced);
+  const summary = node('summary');
+  advSummary = node('span');
+  summary.append(advSummary, node('span', 'cv-chev'));
+  advancedBody.append(areas.cred, areas.author);
+  advanced.append(summary, advancedBody);
+  root.append(overview, advanced);
   drawHead();
 
   const stopShown = onSettingsShown(onShown);
@@ -1265,4 +1241,5 @@ export function wireGitSettings(): void {
   registerContextMenu({ selector: '.sv-page[data-page="git"] [data-git-acct]', longPress: true, build: el => accountMenu(el) });
   registerContextMenu({ selector: '.sv-page[data-page="git"] [data-git-host]', longPress: true, build: el => hostMenu(el) });
   registerContextMenu({ selector: '.sv-page[data-page="git"] [data-git-author]', longPress: true, build: el => authorMenu(el) });
+  registerContextMenu({ selector: '.sv-page[data-page="git"] [data-git-ai]', longPress: true, build: () => [[{ label: gitText('gitSettings.ai.link'), icon: 'gear-six', run: openApprovalSetting }]] });
 }

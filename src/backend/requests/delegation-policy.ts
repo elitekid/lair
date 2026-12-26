@@ -245,14 +245,14 @@ export function createDelegationPolicy(deps: DelegationPolicyDeps) {
       });
     } else if (request.scope === 'project') {
       const project = request.projectId ? deps.project(request.projectId) : undefined;
-      if (!project) throw new Error('프로젝트를 찾을 수 없어.');
+      if (!project) throw new Error('프로젝트를 찾을 수 없습니다.');
       const next: Project & { rolePolicyRaw?: unknown } = { ...project };
       if (policy === null) delete next.rolePolicy; else next.rolePolicy = policy;
       delete next.rolePolicyRaw; delete next.rolePolicyState;
       deps.commitProject(next);
     } else {
       const session = request.sessionId ? deps.session(request.sessionId) : undefined;
-      if (!session) throw new Error('대화를 찾을 수 없어.');
+      if (!session) throw new Error('대화를 찾을 수 없습니다.');
       if (session.temporary || deps.isTemporary(session.id)) throw new WireError(wire('wireRequests.service.temporaryUnavailable'), TEMPORARY_UNAVAILABLE);
       const next: Session & { rolePolicyRaw?: unknown } = { ...session };
       if (policy === null) delete next.rolePolicy; else next.rolePolicy = policy;

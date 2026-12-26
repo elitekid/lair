@@ -655,11 +655,11 @@ function waitUntilGone(signal: ReturnType<typeof cleanupSignals>, untilMs: numbe
 function toResult(targets: CleanupTarget[], descendantState: CleanupResult['descendants'], queryError: string | undefined, at: string, started: number, deadline: number): CleanupResult | Promise<CleanupResult> {
   let pending: Promise<void>[] | undefined;
   const reasons: string[] = [];
-  if (descendantState === 'incomplete') reasons.push(`자손 조회 불완전${queryError ? `(${queryError})` : ''}`);
+  if (descendantState === 'incomplete') reasons.push(`하위 프로세스 조회 불완전${queryError ? `(${queryError})` : ''}`);
   for (const item of targets) {
     if (item.status === 'gone') continue;
     // waitUntilGone probes with signal 0 at least once even at the deadline.
-    item.reason ??= '아직 남아 있어';
+    item.reason ??= '아직 남아 있음';
     reasons.push(`${item.kind === 'group' ? '그룹' : '프로세스'} ${item.id} ${item.reason}`);
     if (item.kind === 'process') {
       pending ??= [];
@@ -713,7 +713,7 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
     await waitUntilGone(cleanupSignals(tracked), Math.min(deadline, now() + HUP_WAIT_MS + VERIFY_MS));
     const result = await toResult(tracked, 'not-queried', undefined, at, started, deadline);
     // Record the missing descendant check as a reason only. Preserve Windows success semantics when PTY exit is confirmed.
-    result.reasons.unshift('이 운영체제에서는 자손을 조회하지 않음');
+    result.reasons.unshift('이 운영체제에서는 하위 프로세스를 조회하지 않음');
     result.confirmed = tracked[0].status === 'gone';
     return result;
   }
@@ -725,7 +725,7 @@ async function endTerm(term: { pty: IPty }, pid: number): Promise<CleanupResult>
   const timeout = Math.floor(Math.min(DESCENDANTS_LIMIT_MS, deadline - now()));
   let table: Buffer | undefined;
   let queryError: string | undefined;
-  if (timeout < 1) queryError = '자손 조회 시간이 남지 않았어';
+  if (timeout < 1) queryError = '하위 프로세스를 조회할 시간이 남지 않음';
   else {
     try { table = await readDescendantTable(timeout); }
     catch (error) {
@@ -793,8 +793,8 @@ function kill(term: Term, reason: 'closed' | 'rested' = 'closed'): Promise<Clean
 }
 
 function create(command: Extract<TerminalHostCommand, { type: 'create' }>) {
-  if (endingAll) { host.postMessage({ type: 'create-failed', id: command.id, error: '터미널을 모두 끝내는 중이라 새로 만들 수 없어.' }); return; }
-  if (terminals.has(command.id)) { host.postMessage({ type: 'create-failed', id: command.id, error: '같은 번호의 터미널이 이미 있어.' }); return; }
+  if (endingAll) { host.postMessage({ type: 'create-failed', id: command.id, error: '터미널을 모두 종료하는 중이어서 새로 만들 수 없습니다.' }); return; }
+  if (terminals.has(command.id)) { host.postMessage({ type: 'create-failed', id: command.id, error: '같은 번호의 터미널이 이미 있습니다.' }); return; }
   let handle: IPty;
   try {
     // Windows uses the OS ConPTY implementation, the only option since node-pty 1.2.
@@ -946,8 +946,8 @@ let hiddenPlan: readonly number[] | undefined;
 let hiddenLimit = 0;
 
 function createHidden(command: Extract<TerminalHostCommand, { type: 'hidden-create' }>) {
-  if (endingAll) { hiddenFailed(command.id, '터미널을 모두 끝내는 중이라 새로 만들 수 없어.'); return; }
-  if (hiddenPtys.has(command.id) || terminals.has(command.id)) { hiddenFailed(command.id, '같은 번호의 숨긴 PTY 가 이미 있어.'); return; }
+  if (endingAll) { hiddenFailed(command.id, '터미널을 모두 종료하는 중이어서 새로 만들 수 없습니다.'); return; }
+  if (hiddenPtys.has(command.id) || terminals.has(command.id)) { hiddenFailed(command.id, '같은 번호의 숨김 터미널이 이미 있습니다.'); return; }
   let handle: IPty;
   try {
     // Read the output limit from the last cleanup plan slot once per process.
@@ -1207,7 +1207,7 @@ function onHostMessage(data: unknown, ports?: TerminalMessagePort[]) {
 
 /** The terminal helper runtime manages PTYs, models and viewer streams. Communication, PTY loading and idle shutdown are injected. */
 export function startTerminalRuntime(options: TerminalRuntimeStartOptions): TerminalRuntimeHandle {
-  if (runtimeStarted) throw new Error('터미널 실행부는 한 번만 시작할 수 있어.');
+  if (runtimeStarted) throw new Error('터미널 프로세스는 한 번만 시작할 수 있습니다.');
   runtimeStarted = true;
   host = options.parentPort;
   pty = options.loadPty();

@@ -1,0 +1,83 @@
+/* Remote settings. The connection form also moves to onboarding and the device page. */
+#settings-panel .sv-page[data-page="remote"] #remote-card > #row-remote-door {
+  padding: 10px 16px;
+}
+#remote-state, #remote-check .cv-desc, #remote-overview-more .cv-desc {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+#remote-route-body .rs-intent-title {
+  padding: 8px 16px 4px;
+  border-top: 1px solid var(--sv2-line);
+  color: var(--text-secondary);
+  font-size: var(--ux-fs-sm);
+}
+#remote-route-body .rs-intent-title + .sp-row { border-top: 0; }
+#settings-panel .sv-page #remote-short-entry { width: 110px; min-width: 0; }
+#remote-qr-preview { max-width: 100%; }
+#settings-panel .sv-page #remote-advanced-body input[inputmode="numeric"] {
+  width: 128px;
+  min-width: 0;
+  max-width: 100%;
+  flex: none;
+}
+#settings-panel .sv-page #remote-route-card input {
+  width: 280px;
+  max-width: 100%;
+  min-width: 0;
+  flex: none;
+}
+#settings-panel .sv-page #more-remote-route-all.sv-advanced {
+  background: transparent;
+  border: 0;
+}
+#settings-panel #more-remote-route-all > summary::before { content: none; }
+#settings-panel #more-remote-overview.cv-fold { margin-top: 0; }
+#remote-advanced-body .rs-command { min-width: 0; width: 100%; }
+#remote-advanced-body .rs-command-text { box-sizing: border-box; max-width: 100%; }
+#remote-advanced-body .cv-side:only-child { margin-left: auto; }
+#remote-advanced-body .rs-cf-field { min-width: 0; }
+#remote-advanced-body .rs-cf-suffix { white-space: normal; overflow-wrap: anywhere; }
+#remote-advanced-body .rs-badge, #remote-check .rs-badge { max-width: 100%; }
+#remote-advanced-body .rs-badge-text, #remote-check .rs-badge-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#remote-pair-card .lair-remote-pair, #remote-advanced-body .lair-remote-password {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+#remote-pair-card canvas { max-width: 100%; height: auto; }
+#settings-panel :is(#remote-screen-body, #remote-keep-body, #remote-advanced-body, #remote-device-slot),
+#settings-panel .sv-page[data-page="remote-connect"] #remote-connect-body {
+  gap: 28px;
+}
+#settings-panel :is(#remote-screen-body, #remote-keep-body, #remote-advanced-body, #remote-device-slot) > .cv-section,
+#settings-panel .sv-page[data-page="remote-connect"] #remote-connect-body > .cv-section {
+  margin-block: 0;
+}
+#settings-panel .sv-page[data-page="remote-connect"] #remote-connect-card {
+  gap: 0;
+  padding: 0;
+}
+#settings-panel .sv-page[data-page="remote-connect"] #remote-connect-card .rs-connect-field .lair-input {
+  box-sizing: border-box;
+  width: 320px;
+  min-width: 0;
+  max-width: 100%;
+  height: 30px;
+  flex: none;
+}
+#settings-panel .sv-page[data-page="remote-connect"] #remote-connect-card .rs-actions.cv-below {
+  justify-content: flex-end;
+  gap: 8px;
+}
+#settings-panel :is(#remote-route-pick, #remote-connect-tunnel) {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+#settings-panel :is(#remote-route-pick, #remote-connect-tunnel) .se-opt {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

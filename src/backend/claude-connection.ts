@@ -303,7 +303,7 @@ export class ClaudeConnection implements EngineConnection {
         const pending = id ? this.controls.take(id) : undefined;
         if (!pending || !id) return;
         if (response?.subtype === 'success') pending.resolve(object(response.response) ?? {});
-        else pending.reject(new Error(text(response?.error) ?? 'Claude가 요청을 거절했어.'));
+        else pending.reject(new Error(text(response?.error) ?? 'Claude가 요청을 거절했습니다.'));
         return;
       }
       case 'control_request': this.controlRequest(message); return;

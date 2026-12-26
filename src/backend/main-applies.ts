@@ -5,7 +5,7 @@ import type { Delegation, DelegationWrite } from '../shared/delegation-types';
 import { ENGINE_TEXT, engineText, type InstructionLanguage } from '../shared/engine-text';
 import { logLine } from './app-log';
 import { mainApplyOutcome } from './delegation-write';
-import { queueDelivery } from './delivery-queue';
+import type { DeliveryBatches } from './delegation/delivery-batch';
 import { message } from './requests/common';
 
 export interface MainAppliesDeps {
@@ -31,7 +31,7 @@ export interface MainAppliesDeps {
   delegationView(request: Extract<AppRequest, { kind: 'delegation-view' }>): Promise<DelegationApplyPreview>;
   delegationChange(request: Extract<AppRequest, { kind: 'delegation-change' }>): Promise<DelegationChangeResult>;
   textLanguageOf(session: Session | undefined): InstructionLanguage;
-  settleBatch(session: Session, id: string): void;
+  batches: Pick<DeliveryBatches, 'settle' | 'queueApplied'>;
   steerQueued(session: Session): void;
   saveSessionQuietly(session: Session): void;
   drain(session: Session): void;
@@ -176,12 +176,12 @@ export function createMainApplies(deps: MainAppliesDeps) {
         item.mainApply = { attempt: plan.attempt, at: new Date().toISOString(), state, ...(conflicts ? { conflicts } : {}), detail: detail.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, ''), ...(plan.by ? { by: plan.by } : {}) };
         delete item.deliveredTurnId;
       });
-    } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했어. ${message(error)}`); return; }
+    } catch (error) { deps.reportError(`메인 적용 결과를 저장하지 못했습니다. ${message(error)}`); return; }
     const session = deps.session(sessionId);
     if (!session) return;
     if (wasDelivered) deps.applyOnlyDelivery.add(id); else deps.applyOnlyDelivery.delete(id);
     // Check batching for undelivered candidate results. Otherwise queue only the apply result immediately.
-    if (wasDelivered) queueDelivery(session, [id], 'pending'); else deps.settleBatch(session, id);
+    if (wasDelivered) deps.batches.queueApplied(session, id); else deps.batches.settle(session, id);
     // Attach results immediately if the active request's engine supports follow-ups.
     deps.steerQueued(session);
     deps.saveSessionQuietly(session);

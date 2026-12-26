@@ -677,7 +677,7 @@ function startPattern(token: number): void {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) { report({ t: 'error', message: '시험 영상 캔버스를 만들지 못했어.' }); return; }
+  if (!ctx) { report({ t: 'error', message: '시험 영상 캔버스를 만들지 못했습니다.' }); return; }
   const patternFps = 30;
   let index = 0;
   report({ t: 'started', method: 'test-pattern', width, height, frameRate: patternFps });
@@ -735,7 +735,7 @@ async function start(command: StartCommand): Promise<void> {
   }
   if (token !== running) { stream.getTracks().forEach(item => item.stop()); return; }
   track = stream.getVideoTracks()[0] ?? null;
-  if (!track) { report({ t: 'error', message: '영상 트랙이 없어.' }); return; }
+  if (!track) { report({ t: 'error', message: '영상 트랙이 없습니다.' }); return; }
   // Prioritize detail over motion to keep text sharp.
   track.contentHint = 'detail';
   track.addEventListener('ended', () => { reportEnded(token); });

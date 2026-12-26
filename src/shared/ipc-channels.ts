@@ -198,7 +198,6 @@ export const IPC_CHANNELS = {
   'lair:browser-profile-fill': INVOKE_APP,
   'lair:ui-theme': INVOKE_APP,
   'lair:set-ui-theme': INVOKE_APP,
-  'lair:set-ui-style': INVOKE_APP,
   // Read and write custom themes (src/desktop/theme/). Only local windows use these device settings.
   'lair:theme-read': INVOKE_APP,
   'lair:theme-request': INVOKE_APP,

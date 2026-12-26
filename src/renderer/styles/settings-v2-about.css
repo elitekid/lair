@@ -67,6 +67,21 @@
 .rn-card-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; overflow-y: auto; min-height: 0; }
 .rn-card-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
+/* Inside the version card the history scrolls on its own and releases are separated by lines, not boxes. */
+[data-page="data-about"] .rn-groups { gap: 0; max-height: 320px; overflow: auto; }
+[data-page="data-about"] .rn-group { flex: none; border: 0; border-radius: 0; }
+[data-page="data-about"] .rn-group + .rn-group { border-top: 1px solid var(--sv2-line); }
+[data-page="data-about"] .rn-group-head { padding-inline: 0; }
+[data-page="data-about"] .rn-body { padding-inline: 0; }
+
+/* Build information and storage paths. */
+[data-page="data-about"] :is(#about-build, #about-data-dir, #about-backup-dir) { font-family: var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+
+/* The archive and trash lists sit inside the settings card of their section. Their rows are not direct card children, so restate row spacing and separators. */
+.sv-page[data-page="data-backup"] .cv-card > :is(#archive-list, #trash-list) { margin-top: 0; }
+.sv-page[data-page="data-backup"] .cv-card > :is(#archive-list, #trash-list) .sp-row { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 10px 20px; border: 0; border-top: 1px solid var(--sv2-line); }
+.sv-page[data-page="data-backup"] .cv-card > :is(#archive-list, #trash-list) > .lair-inline-error { margin: 0; padding: 14px 20px; border-top: 1px solid var(--sv2-line); color: var(--danger); font-size: 12.5px; }
+
 /* Allow selecting and copying paths and raw errors. */
 .upd-selectable { user-select: text; -webkit-user-select: text; cursor: text; }
 

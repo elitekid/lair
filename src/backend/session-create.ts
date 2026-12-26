@@ -59,7 +59,7 @@ export function createSessionCreator(deps: SessionCreateDeps, allowStartCredits 
     }
     deps.assertPickable(request.account);
     if (deps.accountById(request.account)?.engine !== engine) {
-      throw new WireError(wire('wireRequests.service.newSessionAccountMissing'), '새 대화에 고른 계정을 찾을 수 없어. 모델 단추에서 계정을 다시 골라 줘.');
+      throw new WireError(wire('wireRequests.service.newSessionAccountMissing'), '새 대화에 고른 계정을 찾을 수 없어. 모델 버튼에서 계정을 다시 골라 줘.');
     }
     return request.account;
   }

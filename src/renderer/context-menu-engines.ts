@@ -1,11 +1,11 @@
 // Provide context menu items for engine rows in Settings > Engines and accounts. Identify engines by data-engine-row.
-// Keep build synchronous and cheap. Call only engineMenuState (memory only), with no IPC, disk access or list scans. Recheck on execution.
+// Keep build synchronous and cheap. Call only engineMenuState (memory only), with no IPC, disk access or list scans. Check the state again on execution.
 import type { EngineId } from '../shared/contracts.js';
 import { ENGINE_IDS } from '../shared/contracts.js';
 import { t as contextText } from '../shared/i18n/context-menu.js';
 import { t as panelsText } from '../shared/i18n/context-menu-panels.js';
 import { t as hubText } from '../shared/i18n/engines.js';
-import { engineAutoState, engineMenuState, engineSwitchState, setEngineAutoUpdate, isMain, openEngineEntry, recheckEngine, setEngineEnabled, updateEngine } from './acp-engines-view.js';
+import { engineAutoState, engineMenuState, engineSwitchState, setEngineAutoUpdate, isMain, openEngineEntry, setEngineEnabled, updateEngine } from './acp-engines-view.js';
 import { copyText } from './context-menu-actions.js';
 import type { MenuGroup, MenuItem } from './context-menu.js';
 
@@ -18,11 +18,7 @@ export function engineRowMenuGroups(row: Element): MenuGroup[] | null {
   const id = rowEngine(row);
   if (!id) return null;
   const state = engineMenuState(id);
-  const first: MenuItem[] = [{
-    label: panelsText('contextMenu.panels.engine.recheck'),
-    disabled: state.canRecheck ? undefined : contextText('contextMenu.blocked.busy'),
-    run: () => { if (engineMenuState(id).canRecheck) recheckEngine(id); },
-  }];
+  const first: MenuItem[] = [];
   if (state.canUpdate && engineSwitchState(id).on) first.push({
     label: panelsText('contextMenu.panels.engine.update'),
     run: () => { if (engineMenuState(id).canUpdate) updateEngine(id); },

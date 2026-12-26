@@ -605,7 +605,7 @@ export function createWebAuth(deps: WebAuthDeps) {
       scheduleExpiry(done.device.id, done.device.webCredential!.expiresAt);
       deps.pushStatus();
     }
-    if (done.fresh) deps.notifyHost(`새 브라우저 "${done.device.name}"을(를) 연결했어.`);
+    if (done.fresh) deps.notifyHost(`새 브라우저 "${done.device.name}" 기기를 연결했습니다.`);
     return done;
   }
 

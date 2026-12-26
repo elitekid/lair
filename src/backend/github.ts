@@ -508,9 +508,9 @@ export function rateLimitPause(reason: string, now: number): number {
 /** Each check runs gh pr view <number> --repo <host/base> --json <PR fields> and queries required checks for open PRs. Return the reason on failure. */
 async function checkOne(current: Watch, saved: GithubPrRecord): Promise<{ ok: true; changed: boolean } | { ok: false; kind: GhKind; reason: string }> {
   const { store } = current;
-  const stopped = { ok: false as const, kind: 'other' as const, reason: '감시를 멈췄어.' };
+  const stopped = { ok: false as const, kind: 'other' as const, reason: '감시를 멈췄습니다.' };
   const view = await ghRead<GithubPrRecord>({ op: GH_READ.view, host: saved.host, base: saved.baseRepo, head: saved.headRepo, branch: saved.headBranch, number: saved.number,
-    folder: saved.folder ?? '', now: new Date().toISOString() }, { reason: 'gh 출력이 PR 이 아니야.' }, undefined, current.abort.signal);
+    folder: saved.folder ?? '', now: new Date().toISOString() }, { reason: 'gh 출력이 PR 정보가 아닙니다.' }, undefined, current.abort.signal);
   if (current.stopped) return stopped; // Check for shutdown between awaits.
   if (!view.ok) return view;
   const { changed } = await persistPr(store, view.value);

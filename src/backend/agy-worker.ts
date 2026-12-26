@@ -1,5 +1,5 @@
 // Launch one agy worker process per delegation under the account HOME.
-// Serialize startup from writing research, generate, write or check permissions to settings.json through init.
+// Serialize startup from writing research, generate, write or check permissions to settings.json until agy has read them (launchAgy).
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

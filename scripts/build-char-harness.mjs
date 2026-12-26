@@ -1,9 +1,17 @@
 // Build the characterization test harness.
 // Bundle the backend child process and gateway entry points as CommonJS in dist/char/. Git ignores dist.
 import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 
 await mkdir('dist/char', { recursive: true });
+
+// Windows cannot start a script by its header, so the fake engines need a real executable there.
+if (process.platform === 'win32') {
+  const built = spawnSync('rustc', ['--edition', '2021', '-O', '-o', 'dist/char/fake-engine.exe', 'test/characterization/harness/fake-engine.rs'],
+    { stdio: 'inherit', env: { ...process.env, FAKE_ENGINE_NODE: process.execPath } });
+  if (built.status !== 0) throw new Error(`가짜 엔진 실행기를 만들지 못했어: ${built.error?.message ?? `rustc 종료 코드 ${built.status}`}`);
+}
 
 const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', sourcemap: false, external: ['electron', 'original-fs'], logLevel: 'warning' };
 

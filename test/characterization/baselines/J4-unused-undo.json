@@ -45,7 +45,7 @@
           "failed": [
             {
               "name": "gone.txt",
-              "reason": "이미 없는 사본입니다.",
+              "reason": "이미 없어진 사본입니다.",
               "reasonI18n": {
                 "key": "wireWork.unused.missing"
               }
@@ -98,7 +98,7 @@
         "sessionId": "<id-10>"
       },
       "response": {
-        "error": "휴지통에 없는 대화입니다. 이미 되살렸거나 영구 삭제했습니다.",
+        "error": "휴지통에 없는 대화입니다. 이미 복원했거나 영구 삭제했습니다.",
         "i18n": {
           "key": "wireWork.undo.expired"
         },
@@ -112,7 +112,7 @@
         "sessionId": "<id-1>"
       },
       "response": {
-        "error": "휴지통에 없는 대화입니다. 이미 되살렸거나 영구 삭제했습니다.",
+        "error": "휴지통에 없는 대화입니다. 이미 복원했거나 영구 삭제했습니다.",
         "i18n": {
           "key": "wireWork.undo.expired"
         },

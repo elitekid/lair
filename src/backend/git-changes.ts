@@ -812,7 +812,7 @@ export class GitChanges {
   /** Remote URLs, upstream, push target, ahead/behind and last check from stored remote refs without fetching. */
   private async readRemote(folder: string, light = false): Promise<GitRemoteStatus> {
     const git = await findGit();
-    if (!git) return { git: 'missing', note: 'Git 을 찾을 수 없어. Git 을 설치한 뒤 다시 해 줘.', remotes: [] };
+    if (!git) return { git: 'missing', note: 'Git을 찾을 수 없습니다. Git을 설치한 뒤 다시 해 주세요.', remotes: [] };
     // As with badges, treat broad folders (including neutral folders for folderless conversations) as outside repositories to hide ancestor branch and push data.
     if (isBroadRoot(folder)) return { git: 'none', note: NOT_REPO, remotes: [] };
     const repo = await this.repo(git, folder, false);
@@ -832,7 +832,7 @@ export class GitChanges {
       })),
       branch ? syncSummary(repo.top, branch, { remotes: names, config: Promise.resolve(config ?? new Map<string, string>()), refs: Promise.resolve(refsRead) }) : undefined,
     ]);
-    const status: GitRemoteStatus = { git: repo.head ? 'ok' : 'empty', ...(repo.head ? {} : { note: '아직 커밋이 없어.' }), ...(repo.branch ? { branch: repo.branch } : {}), remotes };
+    const status: GitRemoteStatus = { git: repo.head ? 'ok' : 'empty', ...(repo.head ? {} : { note: '아직 커밋이 없습니다.' }), ...(repo.branch ? { branch: repo.branch } : {}), remotes };
     // Exclude only symbolic refs (origin/HEAD). Keep all remote-tracking names even when they share a commit.
     const longest = [...names].sort((a, b) => b.length - a.length);
     let remoteRefs: Array<{ ref: string; oid: string; symref: string }> | undefined = refsRead?.remoteRefs;
@@ -1026,7 +1026,7 @@ export class GitChanges {
    * Git considers tracked files unignored. If the whole open folder is ignored, mark every path ignored.
    */
   private async checkIgnored(folder: string, paths: string[]): Promise<string[]> {
-    if (paths.length > 200) throw new Error('한 번에 200개까지만 무시 여부를 물어볼 수 있어.');
+    if (paths.length > 200) throw new Error('한 번에 200개까지만 무시 여부를 확인할 수 있습니다.');
     const git = await findGit();
     if (!git) return [];
     const repo = await this.repo(git, folder);

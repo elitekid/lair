@@ -1,0 +1,71 @@
+/* Page CSS for the dynamic rows of the "conversation defaults" and "delegation" settings pages
+   (model-picker.ts, reply-summary-settings.ts, auto-compact-settings.ts, recovery-view.ts, role-policy-view.ts).
+   Shared row, card and segmented styles belong to the common settings CSS. Selectors carry an ID or an extra
+   attribute so that they win regardless of where the builders place this file. */
+
+/* Default model: logo, name and change button on the right; notices and the picker open full width below. */
+.sv-page #row-new-chat-model.sp-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.sv-page #row-new-chat-model #new-chat-default { display: contents; }
+.sv-page #row-new-chat-model .cv-side { margin-left: auto; }
+.sv-page #row-new-chat-model .cv-below { flex: 1 0 100%; min-width: 0; margin: 0; }
+.sv-page #row-new-chat-model :is(.cv-below, .cv-picker)[hidden] { display: none; }
+.sv-page #row-new-chat-model .cv-model-summary .cv-logo { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; background: transparent; }
+.sv-page #row-new-chat-model .cv-model-summary .cv-logo img { width: 16px; height: 16px; }
+.sv-page #row-new-chat-model .cv-model-account { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.sv-page #row-new-chat-model .cv-model-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Approval: the row shows only the chosen mode's line, written next to the name. */
+.sv-page #row-new-chat-approval .cv-desc[data-cv-desc] { display: none; }
+.sv-page #row-new-chat-approval .cv-desc.is-warn { color: var(--warn); }
+#settings-panel .sv-page #row-new-chat-approval > #new-chat-approval { display: flex; flex: 0 1 auto; flex-direction: column; align-items: flex-end; margin-left: auto; max-width: 100%; }
+
+/* Reply summary model */
+.sv-page #row-reply-summary-model.sp-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.sv-page #row-reply-summary-model .cv-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-left: auto; }
+.sv-page #row-reply-summary-model .cv-below { flex: 1 0 100%; min-width: 0; }
+.sv-page #row-reply-summary-model .cv-below[hidden] { display: none; }
+
+/* Auto compact: choices and custom input on one row, per-model ranges inside the same card. */
+.sv-page #row-auto-compact.sp-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.sv-page #row-auto-compact > .sp-label { flex: 1 1 180px; min-width: 0; }
+.sv-page #row-auto-compact :is(#auto-compact, #auto-compact-custom-field) { flex: 0 1 auto; max-width: 100%; margin: 0; }
+.sv-page #row-auto-compact :is(#auto-compact-error, #auto-compact-ranges, p.sp-desc) { flex: 1 0 100%; min-width: 0; }
+.sv-page #auto-compact-range-list .lair-compact-range-row { display: flex; padding: 12px 20px; border-top: 1px solid var(--sv2-line); }
+.sv-page #auto-compact-range-list .lair-compact-range-list { flex: 1 0 100%; margin: 4px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+
+/* Recovery ("when it stops"): every setting is its own row. */
+.sv-page #recovery-settings > .sp-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.sv-page #recovery-settings > .sp-row > .sp-label { flex: 1 1 220px; min-width: 0; }
+.sv-page #recovery-settings > .sp-row > .cv-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; max-width: 100%; margin-left: auto; }
+.sv-page #recovery-settings > .sp-row > .cv-below { flex: 1 0 100%; min-width: 0; }
+
+/* Role policy: the editor draws its own section cards, so the hosting row and card must not add a box. */
+.sv-page #row-role-policy.sp-row { display: block; padding: 0; border: 0; background: transparent; }
+.sv-page .sp-card:has(> #row-role-policy) { border: 0; background: transparent; overflow: visible; }
+.sv-page #role-policy-editor .cv-section { margin: 0; min-width: 0; }
+.sv-page #role-policy-editor :is(.cv-section, .cv-note, .rp-custom, .lair-settings-actions) + :is(.cv-section, .rp-custom) { margin-top: 28px; }
+.sv-page #role-policy-editor .rp-custom > :first-child { margin-top: 0; }
+.sv-page #role-policy-editor .rp-custom[hidden] { display: none; }
+.sv-page #role-policy-editor .cv-note { margin: 10px 0 0; }
+.sv-page #role-policy-editor .lair-settings-actions { margin-top: 14px; }
+.sv-page #role-policy-editor .cv-card > .sp-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 20px; }
+.sv-page #role-policy-editor .cv-card > .sp-row + .sp-row { border-top: 1px solid var(--sv2-line); }
+.sv-page #role-policy-editor .cv-card > .sp-row > .sp-label { flex: 1 1 200px; min-width: 0; }
+.sv-page #role-policy-editor .cv-card > .sp-row > .cv-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; max-width: 100%; margin-left: auto; }
+.sv-page #role-policy-editor .cv-card > .sp-row > .cv-side > select { width: auto; min-width: min(160px, 100%); max-width: min(360px, 100%); }
+.sv-page #role-policy-editor .cv-card > .sp-row > .cv-side > .cv-value { min-width: 0; overflow-wrap: anywhere; }
+.sv-page #role-policy-editor .cv-card > .sp-row > .cv-below { display: flex; flex-direction: column; gap: 8px; flex: 1 0 100%; min-width: 0; }
+.sv-page #role-policy-editor .role-policy-target-cell[hidden] { display: none; }
+.sv-page #role-policy-editor .rp-way .cv-desc[hidden] { display: none; }
+.sv-page #role-policy-editor .rp-allowed > .cv-side > .role-policy-target { min-width: min(220px, 100%); }
+.sv-page #role-policy-editor .rp-notes .role-policy-notes { width: 100%; box-sizing: border-box; }
+
+/* The save bar stays at the bottom of the view while there is something to save. */
+.sv-page #role-policy-editor .rp-bar { position: sticky; bottom: 0; z-index: 1; }
+.sv-page #role-policy-editor .rp-bar:empty { display: none; }
+.sv-page #role-policy-editor .rp-bar > .cv-savebar { margin: 10px 0 0; background: linear-gradient(var(--sv2-notice-bg), var(--sv2-notice-bg)), var(--bg-primary); }
+.sv-page #role-policy-editor .rp-bar > .cv-savebar.is-ok { background: linear-gradient(var(--sv2-green-bg), var(--sv2-green-bg)), var(--bg-primary); }
+.sv-page #role-policy-editor .rp-bar .cv-savebar > .btn + .btn { margin-left: 0; }
+
+/* Shell delegation script names: room for the example placeholder. */
+#settings-panel .sv-page #delegation-scripts-input { width: 280px; max-width: 100%; }

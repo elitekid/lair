@@ -1,6 +1,6 @@
 // App-managed agy (Antigravity CLI) account directories and per-run permissions.
 // agy binds logins to HOME, so each account gets its own HOME. agy reads permissions only once at startup from settings.json there.
-// Replace the rules before each launch and serialize startup per HOME from writing rules through spawning the process to receiving init.
+// Replace the rules before each launch and serialize startup per HOME from writing rules until agy has read its settings.
 import { agyToolMatcher } from './agy-hooks';
 import { processes } from './process-native';
 import { homeError, prepareFolders } from './engine-homes';
@@ -18,7 +18,7 @@ import { shellGuardFolder } from './shell-delegation-guard';
 import { wire, WireError, type WireText } from '../shared/i18n/wire';
 import type { WorkerCapabilities } from '../shared/worker-capabilities';
 
-/** Maximum wait for an earlier launch in this HOME before the next launch can proceed without init. */
+/** Maximum wait for a launch's init, and for the earlier launches in this HOME to release the slot. */
 export const AGY_START_WAIT_MS = 60_000;
 
 /** Derive the default app-specific agy directory from the records directory each time. */
@@ -264,7 +264,7 @@ const terminalTurns = new Map<string, { tail: Promise<void>; turn: Promise<void>
 
 export interface AgyStartSection {
   /**
-   * Signal init or confirmed process exit before init. If supplied, wait for the after promise to settle before releasing the slot.
+   * Signal that agy has read its settings or confirmed process exit before that. If supplied, wait for the after promise to settle before releasing the slot.
    * Only the first call counts. If startup throws without calling this, release immediately.
    */
   finish(after?: Promise<unknown>): void;
@@ -273,7 +273,7 @@ export interface AgyStartSection {
 function startAborted(): Error { return Object.assign(new Error('agy 시작 전에 중지했습니다.'), { name: 'AbortError', i18n: wire('wireEngine.agy.startAborted') }); }
 
 /**
- * Serialize startup per HOME. start writes rules, launches the process and waits for init or confirmed exit on failure.
+ * Serialize startup per HOME. start writes rules, launches the process and calls finish once agy read its settings or exit is confirmed.
  * Only finish lets the next launch write rules. After 60 seconds reject just the waiting request without writing any rules.
  * Even rejected slots wait for their predecessors to finish. Skip start if signal was aborted before or just after admission.
  * App terminals sharing default rules share a slot (prepareAgyTerminal).

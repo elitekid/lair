@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { logLine } from './app-log';
 import { processes } from './process-native';
 import { captureStartId, sameProcess, terminateProcessTree } from './process-tree';
+import { holdWindowsJob } from './win-job';
 import { withRunOwner } from './system-resources/owners';
 import { finishRun, trackRun } from './worker-run';
 
@@ -112,6 +113,8 @@ export function createEngineLeftovers(dataDirectory: () => string, exists: (sess
       for (const id of leftovers().keys()) if (!exists(id)) void clear(id);
       await clear(sessionId);
       return withRunOwner(sessionId, work, (child, groupLeader) => {
+        // Windows cannot find what a dead engine left, so tie that to this app's life from the start.
+        holdWindowsJob(child);
         void record(child, groupLeader, sessionId).catch(error => logLine('backend', /* i18n-keep: Backend log. */ `엔진 실행 기록을 남기지 못했어. ${reasonOf(error)}`));
       });
     },

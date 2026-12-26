@@ -5,7 +5,6 @@
 import { loggedIn } from '../logic/engines.js';
 import { LOCAL_MODELS_PUBLIC } from '../shared/engine-release-data.js';
 import { ENGINE_LABELS, type EngineAccountView, type EngineId, type EngineInfo, type EngineLimits, type ProviderConfig, type ProviderKind, type Snapshot } from '../shared/contracts.js';
-import { withJosa } from '../shared/i18n/core.js';
 import { GUEST_FEATURE_ACCOUNTS_V2 } from '../remote/shared.js';
 import { engineLoginBlock, engineLoginBusy, runEngineLogin } from './engine-login.js';
 import { engineInstallBlock, enginePathOutside, installRenderKey } from './engine-install-view.js';
@@ -27,19 +26,19 @@ import { inputBlockReason, inputOpen, onInputOpenChange } from './view-only.js';
 import { uiLocale } from '../shared/i18n/core.js';
 import { wireLocal } from '../shared/i18n/wire.js';
 import { t as accountsText } from '../shared/i18n/acp-engines.js';
-import { t as recoveryText } from '../shared/i18n/recovery.js';
 import { t as policyText } from '../shared/i18n/policy.js';
 import { t as startText } from '../shared/i18n/start.js';
 import type { RolePolicy } from '../shared/role-policy.js';
-import { closeContextMenuIn, type MenuGroup } from './context-menu.js';
+import { closeContextMenuIn, openContextMenuFor, type MenuGroup } from './context-menu.js';
+import { t as contextText } from '../shared/i18n/context-menu.js';
 import { t } from '../shared/i18n/engines.js';
 import { t as common } from '../shared/i18n/common.js';
 import { t as settingsText } from '../shared/i18n/settings.js';
 import { localAccountUrls, localClose, localChoice, localDefaultName, localExisting, localFields, localFormKey, localLoadManual, localOpen, localPickServer, localRescan, localRowEditHtml, localRowsBusy, localRowsEnsure,
   localRowsKey, localRowsRecheck, localRowsSync, localStatusHtml, localSubText, localToggle, toggleModelText, type LocalAction, type LocalUi } from './accounts-local.js';
 
-type Action = 'add' | 'start' | 'open' | 'submit' | 'cancel' | 'dismiss' | 'logout' | 'delete' | 'copy' | 'copy-code' | 'engine-start' | 'terminal-login'
-  | 'set-default' | 'rename-open' | 'rename-save' | 'rename-cancel' | 'remove' | 'restore' | 'cli-terminal' | 'cli-recheck' | 'row-recheck' | 'login-new' | 'entry-cli' | 'entry-later' | 'credit-toggle' | 'reset-credit' | LinkAction;
+type Action = 'add' | 'start' | 'open' | 'submit' | 'cancel' | 'dismiss' | 'logout' | 'delete' | 'copy' | 'copy-code' | 'engine-start' | 'terminal-login' | 'menu'
+  | 'set-default' | 'rename-open' | 'rename-save' | 'rename-cancel' | 'remove' | 'restore' | 'cli-terminal' | 'row-recheck' | 'login-new' | 'entry-cli' | 'entry-later' | 'credit-toggle' | 'reset-credit' | LinkAction;
 /** Connected account buttons use the engine ID on the add row and the account ID on account rows. */
 type LinkAction = 'link-open' | 'link-save' | 'link-save-fetch' | 'link-cancel' | 'key-open' | 'key-save' | 'models-open' | 'models-fetch' | 'models-save' | 'row-cancel' | LocalAction;
 const LINK_ACTIONS: ReadonlySet<string> = new Set<LinkAction>(['link-open', 'link-save', 'link-save-fetch', 'link-cancel', 'key-open', 'key-save', 'models-open', 'models-fetch', 'models-save', 'row-cancel', 'local-rescan', 'local-load', 'row-local-recheck']);
@@ -58,15 +57,10 @@ let keyStatusLoading = false;
 /** Whether keyStatus indicates availability inferred from a remote window flag instead of a response from this computer. */
 let keyStatusRemote = false;
 
-/**
- * Engine-specific wording. Claude defaults to the login on this computer. Grok defaults to
- * the app's Grok folder signed into from Grok settings. Describe actual differences in settings folders, rules, chat history and delegated workers.
- */
+/** Engine-specific wording for the sign-out confirmation: which other logins stay as they are. */
 const TEXT_ENGINES: ReadonlySet<EngineId> = new Set<EngineId>(['claude', 'codex', 'agy', 'grok']);
-function engineTexts(engine: EngineId): { defaultSub: string; otherLogins: string; note: string } | undefined {
-  if (!TEXT_ENGINES.has(engine)) return undefined;
-  const key = engine as 'claude' | 'codex' | 'agy' | 'grok';
-  return { defaultSub: t(`engines.acct.${key}.defaultSub`), otherLogins: t(`engines.acct.${key}.otherLogins`), note: t(`engines.acct.${key}.note`) };
+function otherLoginsText(engine: EngineId): string | undefined {
+  return TEXT_ENGINES.has(engine) ? t(`engines.acct.${engine as 'claude' | 'codex' | 'agy' | 'grok'}.otherLogins`) : undefined;
 }
 function accountDeletable(state: EngineAccountView['state']): boolean {
   return state === 'login-required' || state === 'missing' || state === 'unsupported-version';
@@ -95,14 +89,14 @@ let renderedKey = '';
 /** Show progress only during account requests (busy.ts clears timers). Waiting for browser approval leaves controls unlocked because no request is pending. */
 const accountBusy = createBusyGroup({
   delay: SLOW_CHECK_DELAY,
-  status: from => from.closest<HTMLElement>('.sp-ap-cli, .eng-acct-row, .sv2-entry'),
+  status: from => from.closest<HTMLElement>('.eng-acct-row, .sv2-entry'),
 });
 /** Request buttons exclude copy, expand, open or close input rows, and switch to terminal. */
-const BUSY_ACTIONS: ReadonlySet<Action> = new Set<Action>(['add', 'start', 'open', 'submit', 'cancel', 'dismiss', 'logout', 'delete', 'login-new', 'cli-recheck', 'row-recheck',
+const BUSY_ACTIONS: ReadonlySet<Action> = new Set<Action>(['add', 'start', 'open', 'submit', 'cancel', 'dismiss', 'logout', 'delete', 'login-new', 'row-recheck',
   'set-default', 'rename-save', 'remove', 'restore', 'link-save', 'link-save-fetch', 'key-save', 'models-fetch', 'models-save']);
 /** Give cancellation its own key so it stays available during other requests and blocks only duplicate cancellations. */
 function busyKeyOf(engine: EngineId, action: Action, id: string): string {
-  return `${action === 'cancel' ? 'cancel' : action === 'cli-recheck' || action === 'row-recheck' ? 'cli' : 'acct'}|${engine}|${id}`;
+  return `${action === 'cancel' ? 'cancel' : action === 'row-recheck' ? 'cli' : 'acct'}|${engine}|${id}`;
 }
 /** Apply pending request styles to newly rendered buttons. Restore their rendered lock state on completion. */
 function paintBusy(root: ParentNode, engine: EngineId): void {
@@ -189,17 +183,25 @@ let composing = false;
 let renderDeferred = false;
 const CODEX_PLAN_NAMES: Record<string, string> = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team' };
 
-/** Use status text in place of badges. Ready uses green, login required and limits use warning, errors use danger, checking and unknown use muted text. */
+/** Status text only when the account is not ready. Login required and limits use warning, errors use danger, checking and unknown use muted text. */
 function stateText(state: EngineInfo['state']): string {
   const [kind, label] = engineStateBadge(state);
-  const tone = kind === 'connected' ? 'ok' : kind === 'expired' || state === 'login-required' ? 'warn' : kind === 'error' ? 'danger' : 'muted';
+  if (kind === 'connected') return '';
+  const tone = kind === 'expired' || state === 'login-required' ? 'warn' : kind === 'error' ? 'danger' : 'muted';
   return `<span class="eng-acct-state is-${tone}">${escapeHtml(label)}</span>`;
 }
 function pendingText(label: string): string { return `<span class="eng-acct-state is-muted">${escapeHtml(label)}</span>`; }
 
-/** The 11px line below the row lists status, source, email, plan, etc. Omit empty parts. */
+/** The line below the name lists failure status, email, plan, etc. Omit empty parts and the whole line when nothing remains. */
 function subLine(status: string, parts: string[]): string {
-  return `<div class="sp-ap-sub eng-acct-sub">${status}${parts.filter(Boolean).map(part => `<span>${escapeHtml(part)}</span>`).join('')}</div>`;
+  const list = parts.filter(Boolean).map(part => `<span>${escapeHtml(part)}</span>`).join('');
+  return status || list ? `<div class="sp-ap-sub eng-acct-sub">${status}${list}</div>` : '';
+}
+
+/** Plan name without the engine prefix, since the page already names the engine. */
+function planText(engine: EngineId, plan: string | undefined): string {
+  if (!plan) return '';
+  return engine === 'codex' ? CODEX_PLAN_NAMES[plan] ?? plan : plan.replace(/^Claude /, '');
 }
 
 /** Engine logo in the 38px circular avatar on the left (.is-default when the engine login is the new chat default). */
@@ -214,28 +216,33 @@ function clock(iso: string | undefined): string {
 
 /** Block buttons that modify the connected computer in view-only mode. Copy, expand and close input row are local actions. */
 const CHANGING_ACTIONS: ReadonlySet<Action> = new Set<Action>(['add', 'start', 'open', 'submit', 'cancel', 'dismiss', 'logout', 'delete', 'engine-start', 'terminal-login',
-  'set-default', 'rename-open', 'rename-save', 'remove', 'restore', 'cli-terminal', 'cli-recheck', 'login-new', 'entry-cli', 'credit-toggle', 'reset-credit',
+  'set-default', 'rename-open', 'rename-save', 'remove', 'restore', 'cli-terminal', 'login-new', 'entry-cli', 'credit-toggle', 'reset-credit',
   'link-open', 'link-save', 'link-save-fetch', 'key-open', 'key-save', 'models-open', 'models-fetch', 'models-save']);
 
-/**
- * Button styles. form is a small outlined button in an input row, quiet is a subtle text button on the right, rename adds a pencil to quiet,
- * and trash shows only the bin icon with text in aria-label and title. Never use red fills. danger changes only the text color.
- */
-type ButtonLook = 'form' | 'quiet' | 'rename' | 'trash' | 'primary' | 'solid' | 'plain' | 'soft';
-function button(label: string, action: Action, id: string, disabled: boolean, danger = false, look: ButtonLook = 'form'): string {
+/** Button styles. form is a small outlined button in an input row and quiet is a subtle text button. */
+type ButtonLook = 'form' | 'quiet' | 'primary' | 'solid' | 'plain' | 'soft';
+function button(label: string, action: Action, id: string, disabled: boolean, look: ButtonLook = 'form'): string {
   const locked = CHANGING_ACTIONS.has(action) && !inputOpen();
-  const classes = [look === 'primary' ? 'btn sv2-btn is-primary' : look === 'solid' ? 'btn sv2-btn is-primary' : look === 'plain' ? 'btn sv2-btn' : look === 'soft' ? 'btn sv2-btn is-soft is-small' : 'btn sv2-btn is-small', ...(look === 'quiet' || look === 'rename' || look === 'trash' ? ['is-quiet'] : []), ...(look === 'trash' ? ['is-icon'] : []), ...(danger ? ['is-danger'] : [])].join(' ');
-  const content = look === 'trash' ? icon('trash', 14) : look === 'rename' ? `${icon('pencil-simple', 14)}${escapeHtml(label)}` : look === 'primary' ? `${icon('plus', 14)}${escapeHtml(label)}` : escapeHtml(label);
-  const title = locked ? inputBlockReason() : look === 'trash' ? label : '';
+  const classes = [look === 'primary' ? 'btn sv2-btn is-primary' : look === 'solid' ? 'btn sv2-btn is-primary' : look === 'plain' ? 'btn sv2-btn' : look === 'soft' ? 'btn sv2-btn is-soft is-small' : 'btn sv2-btn is-small', ...(look === 'quiet' ? ['is-quiet'] : [])].join(' ');
+  const content = look === 'primary' ? `${icon('plus', 14)}${escapeHtml(label)}` : escapeHtml(label);
+  const title = locked ? inputBlockReason() : '';
   return `<button type="button" class="${classes}" data-account-action="${action}" data-account-id="${escapeHtml(id)}"`
-    + `${look === 'trash' ? ` aria-label="${escapeHtml(label)}"` : ''}${disabled || locked ? ' disabled' : ''}${title ? ` title="${escapeHtml(title)}"` : ''}>${content}</button>`;
+    + `${disabled || locked ? ' disabled' : ''}${title ? ` title="${escapeHtml(title)}"` : ''}>${content}</button>`;
 }
 
-function grokDefaultSub(info: EngineInfo): string[] {
-  if (info.state === 'login-required') {
-    return [t('engines.acct.grok.loginRequired')];
-  }
-  return [engineTexts('grok')!.defaultSub, info.account?.email ?? '', info.account?.plan ?? ''];
+/** The row's only control. Never disabled so that focus stays on it across renders; the menu items carry their own blocked reasons. */
+function menuButton(id: string, name: string): string {
+  const label = escapeHtml(t('engines.acct2.more', { name }));
+  return `<button type="button" class="btn sv2-btn is-small is-quiet is-icon eng-acct-menu" data-account-action="menu" data-account-id="${escapeHtml(id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${label}" title="${label}">⋯</button>`;
+}
+
+/** Progress of a request started from the row menu, shown beside its button. */
+function rowProgress(id: string): string {
+  if (!busy || busy.id !== id) return '';
+  const text = busy.action === 'row-recheck' ? t('engines.acct2.cli.rechecking') : busy.action === 'logout' ? t('engines.acct.btn.loggingOut')
+    : busy.action === 'set-default' ? t('engines.acct2.defaultSetting') : busy.action === 'start' ? t('engines.acct.btn.getUrl')
+      : busy.action === 'restore' ? t('engines.acct2.restoring') : busy.action === 'delete' || busy.action === 'remove' ? common('common.busy.working') : '';
+  return text ? `<span class="cv-value" role="status">${escapeHtml(text)}</span>` : '';
 }
 
 function grokDefaultBadge(info: EngineInfo): string {
@@ -257,17 +264,11 @@ function renameBlock(engine: EngineId, id: string, name: string): string {
   return renaming && renaming.engine === engine && renaming.id === id ? renameForm(renaming, name) : '';
 }
 
-/** Recheck uses the account ID (including 'default') to report the clicked row's status on completion. Read requests remain available when input is blocked. */
-function recheckButton(id: string, disabled: boolean): string {
-  const checking = busy?.action === 'row-recheck' && busy.id === id;
-  return button(checking ? t('engines.acct2.cli.rechecking') : t('engines.acct2.cli.recheck'), 'row-recheck', id, disabled, false, 'quiet');
-}
-
-/** Row layout with avatar, name and status, actions, then expandable input and login sections below. */
-function rowShell(engine: EngineId, id: string, title: string, sub: string, actions: string[], below: string): string {
-  const list = actions.filter(Boolean);
+/** Row layout with avatar, name and status, the menu button, then expandable input and login sections below. */
+function rowShell(engine: EngineId, id: string, title: string, sub: string, menu: string, below: string): string {
+  const side = rowProgress(id) + menu;
   return `<div class="sp-ap-row eng-acct-row" id="${escapeHtml(engineAccountRowId(engine, id))}" data-account-row="${escapeHtml(id)}" data-account-engine="${escapeHtml(engine)}" role="listitem"><div class="sp-ap-row-main eng-acct-main">${avatar(engine, id)}`
-    + `<div class="sp-ap-meta eng-acct-meta">${title}${sub}</div>${list.length ? `<div class="sp-ap-actions eng-acct-actions">${list.join('')}</div>` : ''}</div>${below}</div>`;
+    + `<div class="sp-ap-meta eng-acct-meta">${title}${sub}</div>${side ? `<div class="sp-ap-actions eng-acct-actions">${side}</div>` : ''}</div>${below}</div>`;
 }
 
 /** Rename supports Korean input. Enter saves and Esc cancels. No authentication prompt. */
@@ -282,83 +283,34 @@ function renameForm(state: Renaming, name: string): string {
     + `${button(common('common.cancel'), 'rename-cancel', state.id, state.saving)}</div></div>`;
 }
 
-/** All rows offer Set as default (a badge if already default) and Rename. Omit both for peers without 'accounts-v2'. */
-function commonControls(engine: EngineId, id: string): string[] {
-  if (!accountsV2()) return [];
-  const disabled = Boolean(busy) || app.backendUnavailable;
-  const list: string[] = [];
-  if (!isDefaultRow(engine, id)) list.push(button(busy?.action === 'set-default' && busy.id === id ? t('engines.acct2.defaultSetting') : t('engines.acct2.setDefault'), 'set-default', id, disabled));
-  if (!(renaming && renaming.engine === engine && renaming.id === id)) list.push(button(t('engines.acct2.rename'), 'rename-open', id, disabled, false, 'rename'));
-  return list;
-}
-
 /**
- * Compact line below Codex accounts showing credit status, credit use after limits with toggle, and reset credit count and expiry with Reset now.
- * Use the same eligibility checks (creditUseOffered, resetCreditOffered) and handlers (toggleCreditUse, useResetCredit) as the popover and menu.
- * Callers omit this line for removed default logins, connected accounts, API key accounts and other engines.
+ * Compact line below Codex accounts showing credit status, credit use after limits, and reset credit count and expiry.
+ * The toggle and Reset now live in the row menu. Callers omit this line for removed default logins, connected accounts, API key accounts and other engines.
  */
 function creditBlock(engine: EngineId, id: string, limits: EngineLimits | undefined, creditUse: boolean): string {
   if (engine !== 'codex') return '';
-  const blocked = Boolean(busy) || app.backendUnavailable;
-  const toggle = creditUseOffered(limits, creditUse)
-    ? button(t(creditUse ? 'engines.acct.credit.turnOff' : 'engines.acct.credit.turnOn'), 'credit-toggle', id, blocked || creditUseSaving, false, 'quiet') : '';
-  const reset = resetCreditOffered(limits)
-    ? button(miscText('workMisc.reset.button'), 'reset-credit', id, blocked || resetCreditBusy(engine, id), false, 'quiet') : '';
   const span = (text: string) => `<span>${escapeHtml(text)}</span>`;
   return `<div class="eng-credit-line" data-credit-line="${escapeHtml(id)}">`
-    + `<span class="eng-credit-group">${span(creditStatusLabel(limits))}${span(t(creditUse ? 'engines.acct.credit.useOn' : 'engines.acct.credit.useOff'))}${toggle}</span>`
-    + `<span class="eng-credit-group">${span(resetCreditsLabel(limits) || miscText('workMisc.reset.countUnknown'))}${reset}</span></div>`;
-}
-
-/** Put Claude and Codex login help in the expandable engine login guide below the card. The app never signs out the local user's CLI session. */
-function cliGuide(engine: EngineId, info: EngineInfo): string {
-  const key = engine === 'claude' ? 'engines.acct2.cli.claude' : 'engines.acct2.cli.codex';
-  const disabled = Boolean(busy) || app.backendUnavailable;
-  const checking = busy?.action === 'cli-recheck' || busy?.action === 'row-recheck';
-  const buttons = [
-    ...(inputOpen() && !info.install && (info.state === 'login-required' || info.state === 'unknown') && !engineLoginRemoved(engine) ? [button(t('engines.loginTerminal.open'), 'cli-terminal', engine, disabled)] : []),
-    button(checking ? t('engines.acct2.cli.rechecking') : t('engines.acct2.cli.recheck'), 'cli-recheck', engine, disabled),
-  ];
-  return `<details class="sv2-collapse" data-collapse="cli"><summary>${escapeHtml(t('engines.acct2.cli.collapse'))}</summary>`
-    + `<div class="sp-ap-cli" data-cli-guide="${engine}"><div class="sp-ap-sub">${escapeHtml(t('engines.acct2.cli.protect'))}</div>`
-    + `<div class="sp-ap-sub">${escapeHtml(t(key))}</div><div class="sp-ap-actions">${buttons.join('')}</div></div></details>`;
+    + `<span class="eng-credit-group">${span(creditStatusLabel(limits))}${span(t(creditUse ? 'engines.acct.credit.useOn' : 'engines.acct.credit.useOff'))}</span>`
+    + `<span class="eng-credit-group">${span(resetCreditsLabel(limits) || miscText('workMisc.reset.countUnknown'))}</span></div>`;
 }
 
 /**
- * Engine login row (formerly default account). Show the alias, CLI login indicator for Claude and Codex, and app login for Grok via engine-login.
- * agy uses the same app login with terminal fallback on failure. After removal from Lair, show only Re-register in place of status and leave the default unchanged.
+ * Engine login row (formerly default account). Show the alias or a short "login on this computer" name, then email and plan.
+ * agy and Grok show their app login panel below only while a login is running or has failed. After removal from Lair, show only the removed status.
  */
 function defaultRow(engine: EngineId, info: EngineInfo): string {
-  const label = ENGINE_LABELS[engine];
   const removed = engineLoginRemoved(engine);
   const name = engineLoginLabel(engine);
-  // Show CLI login as the source for Claude and Codex or the engine's default account description otherwise. Append email and plan if available.
-  const cli = engine === 'claude' || engine === 'codex';
-  const parts = removed ? [t('engines.acct2.removedHint')]
-    : engine === 'grok' ? grokDefaultSub(info)
-      : [cli ? t(remoteWindow() ? 'engines.acct2.cliTagRemote' : 'engines.acct2.cliTag')
-        : remoteWindow() && engine !== 'agy' ? t('engines.acct.defaultSubRemote', { label }) : engineTexts(engine)?.defaultSub ?? t('engines.acct.defaultSubGeneric', { label }),
-      info.account?.email ?? '', info.account?.plan ?? ''];
+  const shownName = app.snapshot?.engineLogins?.[engine]?.name ? name : t(remoteWindow() ? 'engines.acct2.loginShortRemote' : 'engines.acct2.loginShort');
+  const parts = removed ? [t('engines.acct2.removedHint')] : [info.account?.email ?? '', planText(engine, info.account?.plan)];
   // Show the reason for unknown status in the subtitle as for additional accounts.
   if (!removed && info.state === 'unknown' && info.detail) parts.push(wireLocal(info.detailI18n, info.detail));
   const status = removed ? pendingText(t('engines.acct2.removed')) : engine === 'grok' ? grokDefaultBadge(info) : stateText(info.state);
-  const disabled = Boolean(busy) || app.backendUnavailable;
-  const buttons: string[] = [];
-  if (removed) {
-    if (accountsV2()) buttons.push(button(busy?.action === 'restore' ? t('engines.acct2.restoring') : t('engines.acct2.restore'), 'restore', 'default', disabled, false, 'quiet'));
-  } else {
-    buttons.push(...commonControls(engine, 'default'));
-    buttons.push(recheckButton('default', disabled));
-    // Claude and Codex default rows previously required removal and re-adding when login was required. Prefill the command in a new shell and let the user press Enter.
-    // For unknown status, label the same button Sign in again.
-    if (cli && (info.state === 'login-required' || info.state === 'unknown') && !info.install) {
-      buttons.push(button(info.state === 'unknown' ? t('engines.acct.btn.relogin') : t('engines.loginTerminal.open'), 'cli-terminal', engine, Boolean(busy) || app.backendUnavailable || !inputOpen(), false, 'quiet'));
-    }
-    if (accountsV2()) buttons.push(button(t('engines.acct2.remove'), 'remove', 'default', disabled, true, 'trash'));
-  }
+  const menu = !removed || accountsV2() ? menuButton('default', shownName) : '';
   const credit = !removed && subscription(info) && !accountDeletable(info.state) ? creditBlock(engine, 'default', info.limits, app.snapshot?.engineLogins?.[engine]?.creditUse === true) : '';
-  const below = renameBlock(engine, 'default', name) + credit + (!removed && (engine === 'grok' || engine === 'agy') && info.appLogin ? '<div class="sp-ap-grok-login" data-grok-slot></div>' : '');
-  return rowShell(engine, 'default', rowTitle(engine, 'default', name), subLine(status, parts), buttons, below);
+  const below = renameBlock(engine, 'default', name) + credit + (!removed && (engine === 'grok' || engine === 'agy') && info.appLogin && info.login ? '<div class="sp-ap-grok-login" data-grok-slot></div>' : '');
+  return rowShell(engine, 'default', rowTitle(engine, 'default', shownName), subLine(status, parts), menu, below);
 }
 
 /** URL and code for an additional account signing in. Read pasted codes only at submission and never store them in state. */
@@ -374,7 +326,7 @@ function loginBlock(account: EngineAccountView, disabled: boolean): string {
     return `<div class="sp-ap-device"><span class="sp-ap-auth-code-hint lair-setup-error">${escapeHtml((login.error ? wireLocal(login.errorI18n, login.error) : '') || t('engines.acct.login.failed'))}</span>`
       + (terminal ? `<span class="sp-ap-auth-code-hint">${escapeHtml(accountsText('agy.login'))}</span>` : '')
       + `${button(busy?.action === 'start' ? t('engines.acct.btn.getUrl') : t('engines.acct.btn.relogin'), 'start', account.id, disabled)}`
-      + (terminal ? button(accountsText('accounts.agy.terminalLogin'), 'terminal-login', account.id, disabled || !inputOpen(), false, 'quiet') : '')
+      + (terminal ? button(accountsText('accounts.agy.terminalLogin'), 'terminal-login', account.id, disabled || !inputOpen(), 'quiet') : '')
       + `${button(common('common.close'), 'dismiss', account.id, disabled)}</div>`;
   }
   const until = clock(login.expiresAt);
@@ -434,14 +386,7 @@ function loginRequiredSub(account: EngineAccountView): string {
   return '';
 }
 
-/** Single ChatGPT plan and email line for additional Codex accounts, matching accountLabel in codex-engine. */
-function codexAccountLine(email?: string, plan?: string): string {
-  if (!email && !plan) return '';
-  const planLabel = plan ? ` ${CODEX_PLAN_NAMES[plan] ?? plan}` : '';
-  return `ChatGPT${planLabel}${email ? ` · ${email}` : ''}`;
-}
-
-/** Extract only the limit sentence from Codex usage details. accountLine already shows the preceding version and identity. */
+/** Extract only the limit sentence from Codex usage details. The row already shows the identity. */
 function codexUsageLimitNote(account: EngineAccountView): string {
   const i18n = account.detailI18n;
   if (i18n?.key === 'wireEngine.detail.usageLimitUntil' && typeof i18n.args?.until === 'string') return t('engines.acct.sub.usageLimitUntil', { until: i18n.args.until });
@@ -449,28 +394,19 @@ function codexUsageLimitNote(account: EngineAccountView): string {
   return '';
 }
 
-/** Additional account subtitle. Show identity only once for ready or limited Codex accounts. */
-function accountSub(account: EngineAccountView): string {
+/** Additional account subtitle: email, plan and the failure reason. */
+function accountSub(account: EngineAccountView): string[] {
   const login = account.login;
-  const parts: string[] = [];
-  if (account.engine === 'codex' && (account.state === 'ready' || account.state === 'usage-limit') && (account.email || account.plan)) {
-    parts.push(codexAccountLine(account.email, account.plan));
-    if (account.state === 'usage-limit') {
-      const note = codexUsageLimitNote(account);
-      if (note) parts.push(note);
-    }
-  } else {
-    if (account.email) parts.push(account.email);
-    if (account.plan) parts.push(account.plan);
-    if (account.state === 'login-required' && (!login || login.state === 'failed')) {
-      const required = loginRequiredSub(account);
-      if (required) parts.push(required);
-    } else if (account.state !== 'ready' && account.state !== 'login-required' && account.state !== 'checking' && account.detail) {
-      parts.push(wireLocal(account.detailI18n, account.detail));
-    }
+  const parts: string[] = [account.email ?? '', planText(account.engine, account.plan)];
+  // A limited Codex account with a known identity shows only the limit sentence instead of the raw detail.
+  if (account.engine === 'codex' && account.state === 'usage-limit' && (account.email || account.plan)) {
+    parts.push(codexUsageLimitNote(account));
+  } else if (account.state === 'login-required' && (!login || login.state === 'failed')) {
+    parts.push(loginRequiredSub(account));
+  } else if (account.state !== 'ready' && account.state !== 'login-required' && account.state !== 'checking' && account.detail) {
+    parts.push(wireLocal(account.detailI18n, account.detail));
   }
-  if (account.usedBy) parts.push(t('engines.acct.sub.usedBy', { n: account.usedBy }));
-  return parts.filter(Boolean).join(' · ');
+  return parts;
 }
 
 function loadKeyStatus(force = false): void {
@@ -606,10 +542,9 @@ function rowEditHtml(account: EngineAccountView, edit: RowEdit): string {
     + `${button(busy?.action === 'models-save' ? t('engines.acct.link.saving') : common('common.save'), 'models-save', account.id, disabled)}${button(common('common.cancel'), 'row-cancel', account.id, Boolean(busy))}</div></div>`;
 }
 
-/** Connected account row with name, type, status badge and status text. No sign-in or sign-out buttons. */
+/** Connected account row with name, type and failure status. No sign-in or sign-out actions. */
 function linkedRow(account: EngineAccountView): string {
   const config = account.provider;
-  const disabled = Boolean(busy) || app.backendUnavailable;
   // Local model rows show product name and model count in place of the address (localhost and port), plus server running or stopped status (accounts-local.ts).
   const local = config?.kind === 'local';
   const kind = local ? localSubText(account) : kindText(config);
@@ -617,21 +552,10 @@ function linkedRow(account: EngineAccountView): string {
   const kindKeys = ['wireEngine.provider.apiKey', 'wireEngine.provider.custom', 'wireEngine.provider.local'];
   const detailIsKind = Boolean(account.detailI18n && kindKeys.includes(account.detailI18n.key));
   const shownDetail = wireLocal(account.detailI18n, account.detail);
-  const parts = [kind, shownDetail && shownDetail !== kind && !detailIsKind ? shownDetail : '', account.usedBy ? t('engines.acct.sub.usedBy', { n: account.usedBy }) : ''];
+  const parts = [kind, shownDetail && shownDetail !== kind && !detailIsKind ? shownDetail : '', linkRemote() ? t('engines.acct.link.remoteOnly') : ''];
   const status = (local ? localStatusHtml(account.engine, config?.baseUrl ?? '') : '') || stateText(account.state);
   const edit = rowEdits.get(account.id);
-  const list: string[] = [...commonControls(account.engine, account.id)];
-  if (linkRemote()) {
-    list.push(`<span class="sp-ap-unavailable">${escapeHtml(t('engines.acct.link.remoteOnly'))}</span>`);
-  } else {
-    if (config && (config.needsKey || config.kind === 'custom')) list.push(button(account.hasKey ? t('engines.acct.link.changeKey') : t('engines.acct.link.setKey'), 'key-open', account.id, disabled, false, 'quiet'));
-    if (config && config.kind !== 'api-key') list.push(button(t('engines.acct.link.editModels'), 'models-open', account.id, disabled, false, 'quiet'));
-    // Allow this read request even when input is blocked, as with row-recheck.
-    const checking = local && localRowsBusy(account.engine, config.baseUrl ?? '');
-    if (local) list.push(button(checking ? t('engines.acct.local.rechecking') : t('engines.acct.local.recheck'), 'row-local-recheck', account.id, app.backendUnavailable || checking, false, 'quiet'));
-    list.push(button(t('engines.acct2.deleteAria', { name: account.name }), 'delete', account.id, disabled, true, 'trash'));
-  }
-  return rowShell(account.engine, account.id, rowTitle(account.engine, account.id, account.name), subLine(status, parts), list,
+  return rowShell(account.engine, account.id, rowTitle(account.engine, account.id, account.name), subLine(status, parts), menuButton(account.id, account.name),
     renameBlock(account.engine, account.id, account.name) + (edit && !linkRemote() ? rowEditHtml(account, edit) : ''));
 }
 
@@ -663,12 +587,14 @@ function entryBox(engine: EngineId, info: EngineInfo, accounts: EngineAccountVie
   const starting = busy?.action === 'login-new';
   const disabled = Boolean(busy) || app.backendUnavailable;
   const name = entryName(engine);
-  const restore = accountsV2() ? button(busy?.action === 'restore' ? t('engines.acct2.restoring') : t(remote ? 'engines.acct2.entry.restoreCliRemote' : 'engines.acct2.entry.restoreCli'), 'restore', 'default', disabled, false, 'plain') : '';
-  const cli = removed ? restore : extra ? '' : button(t('engines.acct2.entry.useCli'), 'entry-cli', engine, disabled, false, 'plain');
+  const restore = accountsV2() ? button(busy?.action === 'restore' ? t('engines.acct2.restoring') : t(remote ? 'engines.acct2.entry.restoreCliRemote' : 'engines.acct2.entry.restoreCli'), 'restore', 'default', disabled, 'plain') : '';
+  // Offer the CLI login only when the terminal command can be entered now.
+  const cliLoginNeeded = (info.state === 'login-required' || info.state === 'unknown') && !info.install;
+  const cli = removed ? restore : extra || !cliLoginNeeded ? '' : button(t('engines.acct2.entry.useCli'), 'entry-cli', engine, disabled, 'plain');
   const more = link.shown ? `<button type="button" class="sv2-link" data-account-action="link-open" data-account-id="${engine}"${link.blocked ? ' disabled' : ''}${inputOpen() ? '' : ` title="${escapeHtml(inputBlockReason())}"`}>${escapeHtml(t('engines.acct.btn.linkAdd'))}</button>` : '';
   return `<div class="sv2-entry" data-entry-box="${engine}"><h4 class="sv2-entry-title">${escapeHtml(t(extra ? 'engines.acct2.entry.titleExtra' : 'engines.acct2.entry.title', { label }))}</h4>`
     + `<p class="sv2-entry-desc">${escapeHtml(t(extra ? (remote ? 'engines.acct2.entry.descExtraRemote' : 'engines.acct2.entry.descExtra') : (remote ? 'engines.acct2.entry.descRemote' : 'engines.acct2.entry.desc'), { label }))}</p>`
-    + `<div class="sv2-entry-actions">${button(starting ? t('engines.acct2.entry.loggingIn') : t('engines.acct2.entry.login'), 'login-new', engine, disabled, false, extra ? 'plain' : 'solid')}${cli}${more}</div>`
+    + `<div class="sv2-entry-actions">${button(starting ? t('engines.acct2.entry.loggingIn') : t('engines.acct2.entry.login'), 'login-new', engine, disabled, extra ? 'plain' : 'solid')}${cli}${more}</div>`
     + `<p class="sv2-entry-note">${escapeHtml(t(remote ? 'engines.acct2.entry.noteRemote' : 'engines.acct2.entry.note', { name }))}</p></div>`;
 }
 
@@ -677,72 +603,52 @@ function defaultNotice(account: EngineAccountView, disabled: boolean): string {
   if (!accountsV2() || account.login || !loggedIn(account.state)) return '';
   if (!(entryCreated.has(account.id) || startedHere.has(account.id)) || noticeDismissed.has(account.id) || isDefaultRow(account.engine, account.id)) return '';
   return `<div class="sp-ap-entry-done" data-entry-done="${escapeHtml(account.id)}"><span class="sp-ap-auth-code-hint">${escapeHtml(t('engines.acct2.entry.doneTitle'))}</span>`
-    + `<div class="sp-ap-actions">${button(t('engines.acct2.setDefault'), 'set-default', account.id, disabled, false, 'soft')}${button(t('engines.acct2.entry.later'), 'entry-later', account.id, false, false, 'quiet')}</div></div>`;
+    + `<div class="sp-ap-actions">${button(t('engines.acct2.setDefault'), 'set-default', account.id, disabled, 'soft')}${button(t('engines.acct2.entry.later'), 'entry-later', account.id, false, 'quiet')}</div></div>`;
 }
 
-/** Additional account row with name, email, plan, chat count, status badge and sign-in, sign-out and conditional delete actions. */
+/** Additional account row with name, email, plan and failure status. Actions live in the row menu. */
 function accountRow(account: EngineAccountView): string {
   if (account.provider || account.providerInvalid) return linkedRow(account);
   const disabled = Boolean(busy) || app.backendUnavailable;
-  const accountDisabled = disabled || Boolean(account.authBusy);
-  const sub = accountSub(account);
-  const actions: string[] = [...commonControls(account.engine, account.id)];
-  const login = account.login;
-  actions.push(recheckButton(account.id, accountDisabled));
-  if (!login && (account.state === 'login-required' || account.state === 'unknown')) actions.push(button(busy?.action === 'start' && busy.id === account.id ? t('engines.acct.btn.getUrl') : t(account.state === 'unknown' ? 'engines.acct.btn.relogin' : 'engines.acct.btn.login'), 'start', account.id, accountDisabled, false, 'quiet'));
-  if (!login && account.state !== 'login-required' && account.state !== 'checking') {
-    actions.push(button(busy?.action === 'logout' && busy.id === account.id ? t('engines.acct.btn.loggingOut') : t('engines.acct.btn.logout'), 'logout', account.id, accountDisabled, false, 'quiet'));
-  }
-  if (!login && accountDeletable(account.state)) {
-    actions.push(button(t('engines.acct2.deleteAria', { name: account.name }), 'delete', account.id, accountDisabled, true, 'trash'));
-  }
-  return rowShell(account.engine, account.id, rowTitle(account.engine, account.id, account.name), subLine(stateText(account.state), [t('engines.acct2.addedHere'), sub]), actions,
+  return rowShell(account.engine, account.id, rowTitle(account.engine, account.id, account.name), subLine(stateText(account.state), accountSub(account)), menuButton(account.id, account.name),
     renameBlock(account.engine, account.id, account.name) + (accountDeletable(account.state) ? '' : creditBlock(account.engine, account.id, account.limits, account.creditUse === true))
       + loginBlock(account, disabled) + defaultNotice(account, disabled));
 }
 
-/** Static detail header text for back navigation, breadcrumbs, title and connected computer. Write only changes. */
+/** Static detail header text for back navigation, title and connected computer. Write only changes. */
 function paintDetailHead(engine: EngineId): void {
   const label = ENGINE_LABELS[engine];
   const put = (id: string, text: string) => { const element = document.getElementById(id); if (element && element.textContent !== text) element.textContent = text; };
-  // Preserve focus and selection by reusing icon and logo containers when their generated key matches.
-  const paint = (element: HTMLElement | null, key: string, build: () => void) => { if (element && element.dataset.paintKey !== key) { element.dataset.paintKey = key; build(); } };
+  // Preserve focus and selection by reusing the back button contents when their generated key matches.
   const back = document.getElementById('eng-detail-back');
-  paint(back, `${uiLocale()}`, () => { if (back) back.innerHTML = `${icon('caret-left', 14)}<span>${escapeHtml(t('engines.acct2.back'))}</span>`; });
+  if (back && back.dataset.paintKey !== uiLocale()) {
+    back.dataset.paintKey = uiLocale();
+    back.innerHTML = `${icon('caret-left', 14)}<span>${escapeHtml(t('engines.acct2.back'))}</span>`;
+  }
   back?.setAttribute('aria-label', t('engines.acct2.backAria'));
-  // The final breadcrumb in Settings / Engines and accounts / <engine> is the current location.
   const crumb = document.getElementById('eng-detail-crumb');
-  crumb?.classList.add('sv2-crumb');
-  paint(crumb, `${uiLocale()}|${engine}`, () => {
-    const names = t('engines.acct2.crumb', { label }).split(' / ');
-    crumb?.replaceChildren(...names.flatMap((name, index) => {
-      const item = node('span', 'sv2-crumb-item', name);
-      if (index === names.length - 1) item.setAttribute('aria-current', 'page');
-      if (!index) return [item];
-      const sep = node('span', 'sv2-crumb-sep', '/');
-      sep.setAttribute('aria-hidden', 'true');
-      return [sep, item];
-    }));
-  });
-  // Title row with a 28px engine logo and engine account title, plus Add account on the right.
+  if (crumb) crumb.hidden = true;
+  // Title row with the engine account title and Add account on the right.
   document.getElementById('eng-detail-title')?.closest('.eng-detail-head')?.classList.add('sv2-head');
   document.getElementById('eng-detail-actions')?.classList.add('sv2-head-actions');
-  const title = document.getElementById('eng-detail-title');
-  paint(title, `${uiLocale()}|${engine}`, () => { if (title) title.innerHTML = `<span class="eng-detail-logo" aria-hidden="true">${engineBrand(engine, 28)}</span><span class="eng-detail-name">${escapeHtml(t('engines.acct.row.title', { label }))}</span>`; });
+  put('eng-detail-title', t('engines.acct.row.title', { label }));
   const lead = document.getElementById('eng-detail-lead');
-  if (lead) { lead.hidden = false; put('eng-detail-lead', t('engines.acct2.lead')); }
+  if (lead) lead.hidden = true;
   // In remote windows always identify the computer owning the accounts below the title.
   const host = connectedComputerName();
   const hostLine = document.getElementById('eng-detail-host');
   if (hostLine) { hostLine.hidden = !host; put('eng-detail-host', host ? t('engines.acct2.onHost', { host }) : ''); }
 }
 
+/** The user's last choice for the executable and update fold, kept across renders. */
+let installFold: { engine: EngineId; open: boolean } | null = null;
+
 /**
- * Show the top engine card only when action is relevant, such as missing installation, unsupported version, installation or update progress, or manual update instructions.
- * Hide it during normal operation (installed, current or version check only). The overview row provides update and version check buttons.
+ * Show the bottom fold only when it has content, such as missing installation, unsupported version, installation or update progress, or manual update instructions.
+ * Hide it during normal operation (installed, current or version check only). It starts open while something needs attention.
  */
 function renderDetailInstall(engine: EngineId, info: EngineInfo | undefined, host: HTMLElement): void {
-  const key = info ? `detail|${installRenderKey(engine, info)}` : '';
+  const key = info ? `detail|${uiLocale()}|${installRenderKey(engine, info)}` : '';
   if (host.dataset.installKey === key) return;
   host.dataset.installKey = key;
   let block = info ? engineInstallBlock(engine, info, 'overview') : null;
@@ -765,7 +671,24 @@ function renderDetailInstall(engine: EngineId, info: EngineInfo | undefined, hos
   }
   const shown = block && block.childElementCount ? block : null;
   host.hidden = !shown;
-  host.replaceChildren(...(shown ? [shown] : []));
+  if (!shown) { host.replaceChildren(); return; }
+  const focused = host.querySelector(':scope > details > summary') === document.activeElement;
+  const fold = node('details', 'cv-fold');
+  fold.open = installFold?.engine === engine ? installFold.open
+    : Boolean(info?.install) || info?.state === 'missing' || info?.state === 'unsupported-version' || info?.sandbox?.state === 'blocked';
+  const summary = node('summary', 'sp-row');
+  const label = node('div', 'sp-label');
+  label.append(node('span', 'cv-name', t('engines.acct2.installFold')));
+  summary.append(label, node('span', 'cv-chev'));
+  // click also fires for keyboard activation and runs before the open state flips.
+  summary.addEventListener('click', () => { installFold = { engine, open: !fold.open }; });
+  const body = node('div', 'cv-fold-body');
+  const line = node('div', 'sp-row eng-install-body');
+  line.append(shown);
+  body.append(line);
+  fold.append(summary, body);
+  host.replaceChildren(fold);
+  if (focused) summary.focus();
 }
 
 /**
@@ -811,9 +734,16 @@ export function renderAccountDetail(): void {
   const info = app.snapshot?.engines?.[engine];
   const install = document.getElementById('eng-detail-install');
   // Reuse overview components for installation and update stages (waiting, downloading, installing, checking) and trailing content. Do not invent numeric progress.
-  if (install) renderDetailInstall(engine, info, install);
+  if (install) {
+    install.classList.add('cv-card');
+    // The fold sits below the account card and its note.
+    if (install.previousElementSibling !== list) list.after(install);
+    renderDetailInstall(engine, info, install);
+  }
+  // The policy boxes and guides are gone. The element stays because index.html and work.html still declare it.
   const policy = document.getElementById('eng-detail-policy');
-  if (!info?.capabilities?.accounts) { list.replaceChildren(); actions.replaceChildren(); policy?.replaceChildren(); renderedKey = ''; return; }
+  if (policy) policy.hidden = true;
+  if (!info?.capabilities?.accounts) { list.replaceChildren(); actions.replaceChildren(); renderedKey = ''; return; }
   // Render once after Korean IME composition ends to avoid interrupting input.
   if (composing) { renderDeferred = true; return; }
   // When local connections are hidden in release builds (LOCAL_MODELS_PUBLIC), skip local account rows and server checks.
@@ -831,6 +761,8 @@ export function renderAccountDetail(): void {
     [...entryCreated], [...startedHere], [...noticeDismissed]]);
   if (renderedKey === key && !renameFocusPending) return;
   renderedKey = key;
+  // Close context menus opened from these rows before replacing the list. Closing returns focus to the row button, which the code below then keeps.
+  closeContextMenuIn(list);
   const active = document.activeElement as HTMLElement | null;
   // Keep model field focus details (form type, engine/account ID, field name, selection, scroll) within this call. Restore only to the same ID after rendering.
   const focusedField = active && box.contains(active) && (active.dataset.linkField || active.dataset.editField)
@@ -855,35 +787,21 @@ export function renderAccountDetail(): void {
   const pressed = active && box.contains(active) && active.dataset.accountAction ? { action: active.dataset.accountAction, id: active.dataset.accountId ?? '' } : undefined;
   const label = ENGINE_LABELS[engine];
   const disabled = Boolean(busy) || app.backendUnavailable;
-  actions.innerHTML = button(busy?.action === 'add' ? t('engines.acct.btn.adding') : t('engines.acct.btn.add'), 'add', engine, disabled, false, 'primary');
-  const v2 = accountsV2();
+  actions.innerHTML = button(busy?.action === 'add' ? t('engines.acct.btn.adding') : t('engines.acct.btn.add'), 'add', engine, disabled, 'primary');
   const refNone = defaultRef(engine).kind === 'none';
-  const notes = v2 && refNone ? `<p class="lair-setup-error eng-detail-note" role="status">${escapeHtml(t('engines.acct2.noDefaultBanner'))}</p>` : '';
-  // Footer strip with help and Add connection (formerly in the header). Hide the link for unsupported engines such as agy.
+  const notes = accountsV2() && refNone ? `<p class="lair-setup-error eng-detail-note" role="status">${escapeHtml(t('engines.acct2.noDefaultBanner'))}</p>` : '';
+  // Row for adding a connection. Hide it for unsupported engines such as agy.
   const linkAddShown = engine !== 'agy' && keyStatus && !linkRemote();
   const linkAddBlocked = disabled || Boolean(draft) || !inputOpen();
-  const foot = `<div class="sv2-foot"><span>${escapeHtml(t(!linkAddShown ? 'engines.acct2.footLoginOnly' : LOCAL_MODELS_PUBLIC ? 'engines.acct2.foot' : 'engines.acct2.footNoLocal'))}</span>`
-    + `${linkAddShown ? `<button type="button" class="sv2-link" data-account-action="link-open" data-account-id="${engine}"${linkAddBlocked ? ' disabled' : ''}${inputOpen() ? '' : ` title="${escapeHtml(inputBlockReason())}"`}>${escapeHtml(t('engines.acct.btn.linkAdd'))}</button>` : ''}</div>`;
-  const limitsNote = `<p class="eng-detail-note sv2-entry-note">${escapeHtml(recoveryText('recovery.accounts.multiAccountTerms'))}</p>`;
-  list.classList.add('sv2-card');
+  const linkRow = linkAddShown
+    ? `<div class="sp-row eng-acct-link" id="row-eng-link-add"><div class="sp-label"><span class="cv-name">${escapeHtml(t('engines.acct2.otherWay'))}</span><span class="cv-desc">${escapeHtml(t('engines.acct2.otherWayDesc'))}</span></div>`
+      + `<div class="cv-side">${button(t('engines.acct.btn.linkAdd'), 'link-open', engine, linkAddBlocked)}</div></div>` : '';
+  // The list element is only the host: the card and the note under it are drawn inside.
+  list.classList.remove('sp-card');
   list.setAttribute('aria-label', t('engines.acct2.listAria', { label }));
-  // Close context menus opened from these rows before replacing the entire list because their targets disappear.
-  closeContextMenuIn(list);
-  list.innerHTML =notes + entryBox(engine, info, accounts, { shown: Boolean(linkAddShown), blocked: linkAddBlocked }) + `<div role="list" class="eng-acct-list">${draft ? linkForm(engine, draft) : ''}${defaultRow(engine, info)}${accounts.map(accountRow).join('')}</div>${limitsNote}${foot}`;
-  // Below the card, show two policy columns, the Claude and Codex CLI login guide and existing detail sections. Preserve expanded sections across renders.
-  if (policy) {
-    const opened = new Set(Array.from(policy.querySelectorAll<HTMLDetailsElement>('details[open][data-collapse]')).map(item => item.dataset.collapse));
-    const box = (title: string, body: string[]) => `<div class="eng-policy-box"><h4 class="eng-policy-title">${escapeHtml(title)}</h4>${body.map(line => `<p class="eng-policy-body">${escapeHtml(line)}</p>`).join('')}</div>`;
-    const cliShown = !engineLoginRemoved(engine) && (engine === 'claude' || engine === 'codex');
-    // Collapse additional account folder and rule explanations under Details, including settings inheritance and isolation.
-    const collapse = (id: string, summary: string, text: string) => `<details class="sv2-collapse" data-collapse="${id}"><summary>${escapeHtml(summary)}</summary><p class="sp-desc">${escapeHtml(text)}</p></details>`;
-    policy.innerHTML = (v2 ? `<div class="eng-policy-grid">${box(t('engines.acct2.policy.deleteTitle'), [t('engines.acct2.policy.deleteBody'), t('engines.acct2.intro')])}`
-        + `${box(t('engines.acct2.policy.protectTitle'), [t('engines.acct2.defaultScope'), t('engines.acct2.policy.protectBody')])}</div>` : '')
-      + (cliShown ? cliGuide(engine, info) : '')
-      + (engineTexts(engine) ? collapse('folders', t('engines.acct.details.folders'), engineTexts(engine)!.note) : '')
-      + (engine === 'agy' ? '' : collapse('links', t('engines.acct.details.links'), t('engines.acct.linkNote')));
-    policy.querySelectorAll<HTMLDetailsElement>('details[data-collapse]').forEach(item => { if (opened.has(item.dataset.collapse)) item.open = true; });
-  }
+  list.innerHTML = `<div class="sp-card cv-card eng-acct-card">${notes}${entryBox(engine, info, accounts, { shown: Boolean(linkAddShown), blocked: linkAddBlocked })}`
+    + `<div role="list" class="eng-acct-list">${draft ? linkForm(engine, draft) : ''}${defaultRow(engine, info)}${accounts.map(accountRow).join('')}</div>${linkRow}</div>`
+    + `<p class="cv-note eng-acct-note">${escapeHtml(t('engines.acct2.terms'))}</p>`;
   // Reuse engine-login.ts for Grok. Disable modification buttons in view-only mode.
   const slot = list.querySelector<HTMLElement>('[data-grok-slot]');
   if (slot) {
@@ -903,7 +821,6 @@ export function renderAccountDetail(): void {
   }
   paintBusy(actions, engine);
   paintBusy(list, engine);
-  if (policy) paintBusy(policy, engine);
   // Reuse the existing key element only if the form type and engine/account ID still match. Never leak it to another account.
   list.querySelectorAll<HTMLInputElement>('input[type="password"][data-link-key]').forEach(fresh => {
     const old = keys.get(`${fresh.closest('[data-link-form]') ? 'link' : 'edit'}|${fresh.dataset.linkKey ?? ''}`);
@@ -1208,14 +1125,14 @@ function runLoginRechecks(): void {
   if (!loginRecheck.size) queueMicrotask(() => { if (!loginRecheck.size) { stopRecheckHook?.(); stopRecheckHook = undefined; } });
 }
 
-/** Handle default, rename, engine login removal or re-registration and CLI guide buttons. Peers without 'accounts-v2' lack these buttons and never reach here. */
+/** Handle default, rename, engine login removal or re-registration, recheck and CLI login. Peers without 'accounts-v2' lack the first three actions. */
 async function runV2(action: Action, id: string, host: HTMLElement): Promise<void> {
   const engine = (host.dataset.engine ?? 'claude') as EngineId;
   const info = app.snapshot?.engines?.[engine];
   if (action === 'rename-cancel') {
     if (renaming?.saving) return;
     renaming = null;
-    pendingButtonFocus = { action: 'rename-open', id };
+    pendingButtonFocus = { action: 'menu', id };
     scheduleRender();
     return;
   }
@@ -1256,7 +1173,7 @@ async function runV2(action: Action, id: string, host: HTMLElement): Promise<voi
         accepted = acceptResult(await window.lair.request({ kind: 'account-rename', engine, account: id === 'default' ? 'default' : id, name }));
       });
       renaming = null;
-      pendingButtonFocus = { action: 'rename-open', id };
+      pendingButtonFocus = { action: 'menu', id };
       toast(t('engines.acct2.renamed'));
     } catch (reason) {
       state.error = t('engines.acct2.renameFail', { reason: messageOf(reason) });
@@ -1281,7 +1198,7 @@ async function runV2(action: Action, id: string, host: HTMLElement): Promise<voi
   let accepted = false;
   let rechecked = false;
   try {
-    // Only cli-recheck shows waiting text beside the button after three seconds. Other actions just lock the button and show a spinner.
+    // The row shows its own progress text beside the menu button.
     await accountBusy.run(busyKeyOf(engine, action, id), action, async step => {
       if (action === 'set-default') {
         accepted = acceptResult(await window.lair.request({ kind: 'set-default-account', engine, account: id === 'default' ? 'default' : id }));
@@ -1292,23 +1209,22 @@ async function runV2(action: Action, id: string, host: HTMLElement): Promise<voi
       } else if (action === 'remove') {
         accepted = acceptResult(await window.lair.request({ kind: 'engine-login-remove', engine, ...removal }));
         toast(t('engines.acct2.removeDone'));
-      } else if (action === 'cli-recheck' || action === 'row-recheck') {
+      } else if (action === 'row-recheck') {
         await step(t('engines.progress.checking'), window.lair.request({ kind: 'check-engine', engine }).then(result => { accepted = acceptResult(result); }));
         rechecked = true;
       }
-    }, { manual: action === 'cli-recheck' || action === 'row-recheck' });
+    }, { manual: action === 'row-recheck' });
   } catch (reason) {
     const text = messageOf(reason);
     toast(action === 'set-default' ? t('engines.acct2.defaultFail', { reason: text }) : action === 'restore' ? t('engines.acct2.restoreFail', { reason: text })
       : action === 'remove' ? t('engines.acct2.removeFail', { reason: text }) : text, 6000);
   } finally {
-    // After rechecking, announce the clicked row's status. The guide's cli-recheck button reports the engine login row.
+    // After rechecking, announce the chosen row's status.
     await finish(accepted, () => {
       if (!rechecked) return;
-      const rowId = action === 'row-recheck' ? id : 'default';
       const latest = app.snapshot?.engines?.[engine];
-      const state = rowId === 'default' ? latest?.state : latest?.accounts?.find(item => item.id === rowId)?.state;
-      if (state) toast(t('engines.acct2.recheck.result', { name: rowId === 'default' ? engineLoginLabel(engine) : nameOf(), state: engineStateBadge(state)[1] }));
+      const state = id === 'default' ? latest?.state : latest?.accounts?.find(item => item.id === id)?.state;
+      if (state) toast(t('engines.acct2.recheck.result', { name: nameOf(), state: engineStateBadge(state)[1] }));
     });
   }
 }
@@ -1326,20 +1242,7 @@ export function dismissAccountNotice(accountId: string): boolean {
   return true;
 }
 
-/**
- * AI screen command account-cli-guide toggles the guide only when that engine's details are visible and the guide exists. Leave its buttons unfocused.
- * Return 'hidden' if invisible or missing, 'same' if already in the requested state.
- */
-export function setCliGuideOpen(engine: string, open: boolean): 'hidden' | 'same' | 'changed' {
-  if (!settingsPageVisible() || engineDetailNow() !== engine) return 'hidden';
-  const guide = document.querySelector<HTMLDetailsElement>('#eng-detail-policy details[data-collapse="cli"]');
-  if (!guide) return 'hidden';
-  if (guide.open === open) return 'same';
-  guide.open = open;
-  return 'changed';
-}
-
-const V2_ACTIONS: ReadonlySet<Action> = new Set<Action>(['set-default', 'rename-open', 'rename-save', 'rename-cancel', 'remove', 'restore', 'cli-terminal', 'cli-recheck', 'row-recheck']);
+const V2_ACTIONS: ReadonlySet<Action> = new Set<Action>(['set-default', 'rename-open', 'rename-save', 'rename-cancel', 'remove', 'restore', 'cli-terminal', 'row-recheck']);
 
 async function run(action: Action, id: string, host: HTMLElement): Promise<void> {
   // Guard again even with the button disabled because Enter in the code field also reaches here.
@@ -1349,10 +1252,12 @@ async function run(action: Action, id: string, host: HTMLElement): Promise<void>
   if (action === 'credit-toggle' || action === 'reset-credit') { await runCredit(action, (host.dataset.engine ?? 'codex') as EngineId, id); return; }
   if (action === 'login-new') { await loginNew((host.dataset.engine ?? 'claude') as EngineId); return; }
   if (action === 'entry-later') { noticeDismissed.add(id); scheduleRender(); return; }
-  if (action === 'entry-cli') {
-    // Expand the engine login guide and focus its first button.
-    const guide = document.querySelector<HTMLDetailsElement>('#eng-detail-policy details[data-collapse="cli"]');
-    if (guide) { guide.open = true; guide.querySelector<HTMLElement>('button:not([disabled])')?.focus(); }
+  // Using the CLI login means signing in from a terminal. The id on this button is the engine.
+  if (action === 'entry-cli') { await runV2('cli-terminal', id, host); return; }
+  if (action === 'menu') {
+    const row = host.querySelector<HTMLElement>(`[data-account-row="${CSS.escape(id)}"]`);
+    const trigger = row?.querySelector<HTMLElement>('[data-account-action="menu"]');
+    if (row && trigger) openContextMenuFor(row, trigger);
     return;
   }
   if (action === 'terminal-login') {
@@ -1422,7 +1327,7 @@ async function run(action: Action, id: string, host: HTMLElement): Promise<void>
     if (!code) { toast(t('engines.acct.toast.pasteCode')); return; }
   }
   if (action === 'logout' && !await confirmDialog({ title: t('engines.acct.confirm.logoutTitle', { name: account?.name ?? label }),
-    body: t('engines.acct.confirm.logoutBody', { name: account?.name ?? '', others: engineTexts(engine)?.otherLogins ?? t('engines.acct.otherLoginsGeneric', { label }) }), confirmLabel: t('engines.acct.confirm.logoutButton') })) return;
+    body: t('engines.acct.confirm.logoutBody', { name: account?.name ?? '', others: otherLoginsText(engine) ?? t('engines.acct.otherLoginsGeneric', { label }) }), confirmLabel: t('engines.acct.confirm.logoutButton') })) return;
   // Before deleting the new chat default, select its replacement. Show backend rejection reasons verbatim.
   let replacement: string | null | undefined;
   if (action === 'delete') {
@@ -1674,23 +1579,36 @@ export function accountRowMenuGroups(el: Element): MenuGroup[] | null {
   if (!info || !capabilities?.accounts) return null;
   const removedDefault = id === 'default' && engineLoginRemoved(engine);
   const groups: MenuGroup[] = [];
-  // Recheck and sign in again mirror row button conditions and actions. Omit entries for connected accounts and removed engine logins that lack these buttons.
+  // This menu is the only way to act on a row. Items appear only when they apply to the account; temporary blocks show as a disabled reason.
   const host = document.getElementById('eng-detail');
   const account = id === 'default' ? undefined : info.accounts?.find(item => item.id === id);
+  if (id !== 'default' && !account) return null;
   const linked = Boolean(account && (account.provider || account.providerInvalid));
-  if (host && !removedDefault && !linked && !account?.authBusy && (id === 'default' || account)) {
-    const group: MenuGroup = [{ label: t('engines.acct2.cli.recheck'), run: () => { void run('row-recheck', id, host); } }];
+  const unavailable = app.backendUnavailable ? contextText('contextMenu.blocked.busy') : undefined;
+  // Actions that change the connected computer.
+  const blocked = (): string | undefined => !inputOpen() ? inputBlockReason() : busy || unavailable ? contextText('contextMenu.blocked.busy') : undefined;
+  const item = (label: string, action: Action, target: string, extra: Partial<MenuGroup[number]> = {}): MenuGroup[number] =>
+    ({ label, run: () => { if (host) void run(action, target, host); }, ...extra });
+  if (host && accountsV2() && !removedDefault) {
+    const identity: MenuGroup = [];
+    if (!isDefaultRow(engine, id)) identity.push(item(t('engines.acct2.setDefault'), 'set-default', id, { disabled: blocked() }));
+    if (!(renaming && renaming.engine === engine && renaming.id === id)) identity.push(item(t('engines.acct2.rename'), 'rename-open', id, { disabled: blocked() }));
+    if (identity.length) groups.push(identity);
+  }
+  if (host && !removedDefault && !linked) {
     const state = account ? account.state : info.state;
     const needs = state === 'login-required' || state === 'unknown';
     const cli = engine === 'claude' || engine === 'codex';
+    // Checking again only reads state, so blocked input does not stop it.
+    const session: MenuGroup = [item(t('engines.acct2.cli.recheck'), 'row-recheck', id, { disabled: busy || unavailable || account?.authBusy ? contextText('contextMenu.blocked.busy') : undefined })];
     // Default Claude and Codex use cli-terminal, default agy and Grok use engine-login start, and additional accounts use account-login start.
     const loginKind = id === 'default'
       ? (cli ? (needs && !info.install ? 'cli' : undefined) : info.appLogin && needs && !info.login ? 'engine' : undefined)
       : (account && !account.login && needs ? 'account' : undefined);
     if (loginKind) {
-      group.push({
+      session.push({
         label: state === 'unknown' ? t('engines.acct.btn.relogin') : t('engines.acct.btn.login'),
-        disabled: inputOpen() ? undefined : inputBlockReason(),
+        disabled: account?.authBusy ? contextText('contextMenu.blocked.busy') : blocked(),
         run: () => {
           if (loginKind === 'cli') void run('cli-terminal', engine, host);
           else if (loginKind === 'engine') void runEngineLogin(engine, 'start');
@@ -1698,14 +1616,31 @@ export function accountRowMenuGroups(el: Element): MenuGroup[] | null {
         },
       });
     }
-    groups.push(group);
+    if (account && !account.login && state !== 'login-required' && state !== 'checking') {
+      session.push(item(t('engines.acct.btn.logout'), 'logout', id, { disabled: account.authBusy ? contextText('contextMenu.blocked.busy') : blocked() }));
+    }
+    // agy and Grok sign their engine login out through the app. runEngineLogin asks for confirmation itself.
+    if (id === 'default' && info.appLogin && !info.login && info.account && info.account.kind !== 'none' && state !== 'login-required' && state !== 'checking') {
+      session.push({
+        label: t('engines.acct.btn.logout'),
+        disabled: engineLoginBusy() ? contextText('contextMenu.blocked.busy') : blocked(),
+        run: () => { void runEngineLogin(engine, 'logout'); },
+      });
+    }
+    groups.push(session);
   }
-  // Local model rows mirror the edit models and recheck buttons. Omit entries in remote windows where connected accounts cannot be edited and buttons are absent.
-  if (host && account?.provider?.kind === 'local' && !linkRemote()) {
-    groups.push([
-      { label: t('engines.acct.link.editModels'), disabled: inputOpen() ? undefined : inputBlockReason(), run: () => { void run('models-open', id, host); } },
-      { label: t('engines.acct.local.recheck'), disabled: localRowsBusy(engine, account.provider.baseUrl ?? '') ? t('engines.acct.local.rechecking') : undefined, run: () => { void run('row-local-recheck', id, host); } },
-    ]);
+  // Keys and models of connected accounts. Remote windows cannot edit them.
+  if (host && account?.provider && !linkRemote()) {
+    const provider = account.provider;
+    const connection: MenuGroup = [];
+    if (provider.needsKey || provider.kind === 'custom') {
+      connection.push(item(t(account.hasKey ? 'engines.acct.link.changeKey' : 'engines.acct.link.setKey'), 'key-open', id, { disabled: blocked() }));
+    }
+    if (provider.kind !== 'api-key') connection.push(item(t('engines.acct.link.editModels'), 'models-open', id, { disabled: blocked() }));
+    if (provider.kind === 'local') {
+      connection.push(item(t('engines.acct.local.recheck'), 'row-local-recheck', id, { disabled: localRowsBusy(engine, provider.baseUrl ?? '') ? t('engines.acct.local.rechecking') : undefined }));
+    }
+    if (connection.length) groups.push(connection);
   }
   if (engine === 'codex' && !removedDefault && !linked) {
     const creditOn = id === 'default' ? snapshot.engineLogins?.[engine]?.creditUse === true : account?.creditUse === true;
@@ -1739,6 +1674,19 @@ export function accountRowMenuGroups(el: Element): MenuGroup[] | null {
       disabled: why,
       run: () => { void setRepresentative(engine, id); },
     }]);
+  }
+  // Destructive items come last. 'delete' erases an added account; 'remove' and 'restore' act on Lair's use of the engine login.
+  if (host) {
+    const removal: MenuGroup = [];
+    if (account && (linked ? !linkRemote() : !account.login && accountDeletable(account.state))) {
+      removal.push(item(t('engines.acct.btn.delete'), 'delete', id, { danger: true, disabled: account.authBusy ? contextText('contextMenu.blocked.busy') : blocked() }));
+    }
+    if (id === 'default' && accountsV2()) {
+      removal.push(removedDefault
+        ? item(t('engines.acct2.restore'), 'restore', 'default', { disabled: blocked() })
+        : item(t('engines.acct2.remove'), 'remove', 'default', { danger: true, disabled: blocked() }));
+    }
+    if (removal.length) groups.push(removal);
   }
   return groups.length ? groups : null;
 }

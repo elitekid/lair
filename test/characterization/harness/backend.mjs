@@ -25,9 +25,9 @@ const REQUEST_LIMIT_MS = 30_000;
 /** Create the data directory and isolated home under one temporary root. */
 export async function makeSandbox() {
   // The app treats macOS and Linux temporary paths (/var and /tmp) as system directories. Rejecting default folders under isolated homes there changes stored rows compared with Windows or real homes.
-  // Use .cache/lair-char under the user home on macOS and Linux. Windows temporary paths already fall under AppData.
+  // It also marks files under os.tmpdir() as temporary on every platform, Windows included. So use .cache/lair-char under the user home.
   // Fall back to temporary storage for unwritable homes such as HOME=/nonexistent. System directory checks may then affect app and delegation settings tests.
-  let base = process.platform === 'win32' ? tmpdir() : join(homedir(), '.cache', 'lair-char');
+  let base = join(homedir(), '.cache', 'lair-char');
   try { await mkdir(base, { recursive: true }); } catch { base = tmpdir(); }
   // Resolve the macOS /var symlink to /private/var so attachment and export checks allow the paths.
   const root = await realpath(await mkdtemp(join(base, 'lair-char-')));
@@ -35,7 +35,9 @@ export async function makeSandbox() {
   const directory = join(root, 'data');
   await mkdir(home, { recursive: true });
   await mkdir(directory, { recursive: true });
-  return { root, home, directory, remove: () => rm(root, { recursive: true, force: true }) };
+  // A fake engine's .exe stays locked on Windows until its process is gone. Retry the removal there.
+  const retry = process.platform === 'win32' ? { maxRetries: 10, retryDelay: 100 } : {};
+  return { root, home, directory, remove: () => rm(root, { recursive: true, force: true, ...retry }) };
 }
 
 /** Restrict the environment to temporary storage to avoid reading the user home, engine CLIs or login files. */
@@ -48,7 +50,12 @@ function isolatedEnv(home, root) {
   };
   // Point each engine at a missing temporary file. Unusable explicit paths disable automatic discovery
   // (src/backend/engine-locate.ts), preventing local engine CLIs from running.
-  for (const engine of ENGINE_IDS) env[`LAIR_NEXT_${engine.toUpperCase()}_BIN`] = join(root, 'no-engine', engine);
+  // Windows starts an installed fake only as <engine>.exe (talking-engines.mjs installs it before the backend starts).
+  // Without one, keep the missing path as it is, since recordings may contain it.
+  for (const engine of ENGINE_IDS) {
+    const path = join(root, 'no-engine', engine);
+    env[`LAIR_NEXT_${engine.toUpperCase()}_BIN`] = process.platform === 'win32' && existsSync(`${path}.exe`) ? `${path}.exe` : path;
+  }
   // Windows needs this value to load system libraries. It points to no user files.
   if (process.platform === 'win32' && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   // On Windows findGit in src/backend/git-changes.ts also checks Git\cmd under both directories.

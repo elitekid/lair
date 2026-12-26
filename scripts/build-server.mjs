@@ -30,6 +30,7 @@ const bundles = await Promise.all([
     platform: 'node',
     format: 'cjs',
     target: 'node22',
+    external: ['original-fs'],
     sourcemap: false,
   }),
   build({
@@ -102,7 +103,7 @@ await writeBundledNotices(bundles, 'dist/server/LICENSE-bundled.txt');
 
 // The document processing worker shares dist/documents with backend-worker in server mode.
 await buildDocuments();
-const modules = ['bm25', 'engine-import', 'documents', 'processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'ocr'];
+const modules = ['bm25', 'engine-import', 'documents', 'jpeg', 'assets', 'action-search', 'processes', 'checkpoints', 'codex-events', 'engine-events', 'agent-tools', 'ocr'];
 await buildNative('dist/documents', modules);
 
 await writeRustNotices('dist/server/LICENSE-rust.txt', modules);

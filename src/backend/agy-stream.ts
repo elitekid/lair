@@ -1,9 +1,10 @@
 // Parse agy stream-json events and launch the process.
 // Events include init (conversation_id, model, cwd), step_update (agent_response text_delta or tool_name, tool_info.parameters and state for tool steps), and result (status, response, usage, denied_actions).
 // The format is undocumented. Accept fields at the top level or inside step or data.
+import type { Activity } from '../shared/contracts';
 import type { WorkerActivityKind } from '../shared/delegation-types';
 import type { UiLanguage } from '../shared/i18n/core';
-import { wire, wireLocal, WireError } from '../shared/i18n/wire';
+import { wire, wireKo, wireLocal, WireError, type WireKey, type WireText } from '../shared/i18n/wire';
 import { spawnEngine } from './engine-children';
 import { trackWorkerRun } from './worker-run';
 import { captureStartId, terminateProcessTree, type StartId, type TerminateResult } from './process-tree';
@@ -24,6 +25,56 @@ const CLOSE_AFTER_REAP_MS = 2_000;
  */
 const AGY_TOOL_KIND: Record<string, WorkerActivityKind> = { view_file: 'read', list_dir: 'list' };
 export function agyActivityKind(name: string): WorkerActivityKind { return AGY_TOOL_KIND[name] ?? 'other'; }
+
+/** agy's own tools that map to the activity kinds other engines use. The row then shows the tool kind and its input. */
+const AGY_TOOL_SHAPE: Record<string, Pick<Activity, 'kind' | 'action'>> = {
+  run_command: { kind: 'command' }, view_file: { kind: 'command', action: 'read' }, read_file: { kind: 'command', action: 'read' },
+  grep_search: { kind: 'command', action: 'search' }, find_by_name: { kind: 'command', action: 'search' }, list_dir: { kind: 'command', action: 'list' },
+  write_to_file: { kind: 'file-change' }, write_file: { kind: 'file-change' }, edit_file: { kind: 'file-change' }, sed_file: { kind: 'file-change' },
+  replace_file_content: { kind: 'file-change' }, multi_replace_file_content: { kind: 'file-change' }, notebook_edit: { kind: 'file-change' },
+  search_web: { kind: 'web-search' }, read_url_content: { kind: 'web-search' },
+  invoke_subagent: { kind: 'agent' }, define_subagent: { kind: 'agent' }, manage_subagents: { kind: 'agent' }, browser_subagent: { kind: 'agent' },
+};
+
+/** The other tools agy declares in its init event. Each gets a label instead of its raw name. */
+const AGY_TOOL_LABEL: Record<string, WireKey> = {
+  ask_question: 'wireWork.activity.agyTool.askQuestion', ask_permission: 'wireWork.activity.agyTool.permission',
+  ask_custom_permission: 'wireWork.activity.agyTool.permission', list_permissions: 'wireWork.activity.agyTool.permissionList',
+  manage_task: 'wireWork.activity.agyTool.task', command_status: 'wireWork.activity.agyTool.commandStatus',
+  send_command_input: 'wireWork.activity.agyTool.commandInput', wait: 'wireWork.activity.agyTool.wait', wait_5_seconds: 'wireWork.activity.agyTool.wait',
+  schedule: 'wireWork.activity.agyTool.schedule', send_message: 'wireWork.activity.agyTool.message', manage_inbox: 'wireWork.activity.agyTool.inbox',
+  list_resources: 'wireWork.activity.agyTool.resource', read_resource: 'wireWork.activity.agyTool.resource',
+  list_plugin_accounts: 'wireWork.activity.agyTool.plugin', search_marketplace: 'wireWork.activity.agyTool.plugin',
+  generate_image: 'wireWork.activity.agyTool.image', run_workflow: 'wireWork.activity.agyTool.workflow',
+  notebook_execution: 'wireWork.activity.agyTool.notebook', delete_knowledge: 'wireWork.activity.agyTool.knowledge', finish: 'wireWork.activity.agyTool.finish',
+};
+const AGY_BROWSER_TOOL = /^(?:browser_|capture_browser_|click_browser_|execute_browser_|list_browser_|open_browser_|read_browser_)/;
+
+type AgyActivity = Pick<Activity, 'kind' | 'action' | 'title' | 'titleCut' | 'titleI18n' | 'detail'>;
+const labelled = (titleI18n: WireText): Pick<Activity, 'title' | 'titleI18n'> => ({ title: wireKo(titleI18n), titleI18n });
+
+/** agy's step checklist, shown as the plan row of other engines. */
+function agyPlan(steps: unknown): AgyActivity {
+  // Leave out skipped steps so a finished request does not list them as remaining.
+  const list = ((Array.isArray(steps) ? steps : []) as Array<{ status?: unknown; title?: unknown } | null>).filter(step => step?.status !== 'skipped');
+  if (!list.length) return { kind: 'plan', ...labelled(wire('wireWork.activity.acp.plan')) };
+  const done = list.filter(step => step?.status === 'done').length;
+  const mark = (status: unknown) => status === 'done' ? '[x]' : status === 'in_progress' ? '[>]' : '[ ]';
+  return { kind: 'plan', ...labelled(wire('wireWork.activity.stepsDone', { done, total: list.length })),
+    detail: list.map(step => `${mark(step?.status)} ${String(step?.title ?? '')}`).join('\n') };
+}
+
+/** Describe one of agy's own tools for the chat. Unknown names keep agy's name and input. */
+export function agyToolActivity(name: string, target = '', steps?: unknown): AgyActivity {
+  if (name === 'update_steps') return agyPlan(steps);
+  const shape = AGY_TOOL_SHAPE[name];
+  // The parser ends a cut target with an ellipsis.
+  if (shape?.kind === 'command') return { ...shape, title: target, titleCut: target.endsWith('…') };
+  if (shape?.kind === 'agent' && !target) return { ...shape, ...labelled(wire('wireWork.activity.agyTool.subagent')) };
+  if (shape) return { ...shape, title: target };
+  const label = AGY_BROWSER_TOOL.test(name) ? 'wireWork.activity.agyTool.browser' : AGY_TOOL_LABEL[name];
+  return label ? { kind: 'tool', ...labelled(wire(label)) } : { kind: 'tool', title: target ? `${name} ${target}` : name };
+}
 
 /** Format denied actions for display, keeping agy's names for unknown actions. */
 function deniedName(item: AgyDenied, language: UiLanguage): string {
@@ -50,7 +101,7 @@ export interface AgyLaunch {
   home: string;
   rules: AgyRules;
   prepareHooks?(): Promise<{ env: NodeJS.ProcessEnv; rules: AgyRules } | undefined>;
-  /** Add this run's MCP entries to mcp_config.json before launch. The caller that opened the gateway calls removeAgyMcp after the run. */
+  /** This run's MCP entries, the only app entries left in mcp_config.json at launch. The caller that opened the gateway calls removeAgyMcp after the run. */
   mcp?: AgyMcpEntry[];
   signal?: AbortSignal;
   /** Report PID and start time (ms) immediately after spawn, before init. */
@@ -82,6 +133,7 @@ export interface AgyRun {
 /**
  * Serialize rule writes and launches per HOME. Start agy and wait for init, exit or failure.
  * Kill the process and throw if init takes over 60 seconds. run.done settles on process exit.
+ * The next launch waits longer, until agy records the request: agy reads mcp_config.json again right after init.
  */
 export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
   const aborted = () => Object.assign(new Error('agy 시작 전에 중지했습니다.'), { name: 'AbortError', i18n: wire('wireEngine.agy.startAborted') });
@@ -94,7 +146,8 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
     }
     if (hooks) Object.assign(env, hooks.env);
     await writeAgyRules(launch.home, hooks?.rules ?? launch.rules);
-    if (launch.mcp?.length) await addAgyMcp(launch.home, launch.mcp);
+    // Runs without MCP servers also clear other runs' entries. A broken config does not stop them.
+    await addAgyMcp(launch.home, launch.mcp ?? []).catch(error => { if (launch.mcp?.length) throw error; });
     // Skip launch if cancelled while writing rules. The next launch overwrites them.
     if (launch.signal?.aborted) throw aborted();
     return new Promise<AgyRun>((resolveRun, rejectRun) => {
@@ -118,22 +171,24 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       let failure: Error | undefined;
       let result: AgyResult | undefined;
       let started = false;
-      // Startup ends on init (markStarted) or pre-init termination (close or error). On timeout, wait for confirmed exit.
-      const markStarted = () => { section.finish(); if (started) return; started = true; clearTimeout(startTimer); resolveRun(run); };
+      // The caller resumes on init. The HOME slot is released by the next event, or by termination. On timeout, wait for confirmed exit.
+      const markStarted = () => { if (started) return; started = true; resolveRun(run); };
+      const release = () => { clearTimeout(startTimer); section.finish(); markStarted(); };
       const parser = agyReader(MAX_LINE, event => {
         if (event.kind === 'init') markStarted();
-        else if (event.kind === 'result') result = event.result;
+        else release();
+        if (event.kind === 'result') result = event.result;
         launch.onEvent(event);
       });
       const done = new Promise<AgyOutcome>(settle => {
-        child.once('error', error => { failure = new WireError(wire('wireEngine.agy.launchFailed', { reason: error.message }), `agy 를 실행하지 못했습니다. ${error.message}`); markStarted(); settle({ exitCode: null, stderr, failure }); });
+        child.once('error', error => { failure = new WireError(wire('wireEngine.agy.launchFailed', { reason: error.message }), `agy 를 실행하지 못했습니다. ${error.message}`); release(); settle({ exitCode: null, stderr, failure }); });
         let finished = false;
         const finish = (code: number | null) => {
           if (finished) return;
           finished = true;
           parser.end();
           if (parser.overflow && !failure) failure = new WireError(wire('wireEngine.agy.lineTooLong'), 'agy 가 너무 긴 한 줄을 보냈습니다.');
-          markStarted();
+          release();
           // Reap leftover descendants such as test servers even on normal worker exit via process groups or Windows jobs. terminateProcessTree checks start time.
           if (child.pid) reaping ??= terminateProcessTree(child.pid, { graceMs: 1_500, startId, trackKey, owned: () => child.exitCode === null && child.signalCode === null });
           void (reaping ?? Promise.resolve(undefined)).then(cleanup => {
@@ -161,7 +216,8 @@ export function launchAgy(launch: AgyLaunch): Promise<AgyRun> {
       });
       const run: AgyRun = { pid: child.pid, startedAt, startId, stop, done };
       const startTimer = setTimeout(() => {
-        if (started) return;
+        // Init arrived but nothing after it: let the next launch go and keep this run.
+        if (started) { section.finish(); return; }
         started = true;
         stop();
         section.finish(done);

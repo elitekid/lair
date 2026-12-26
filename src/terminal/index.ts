@@ -39,7 +39,7 @@ function adaptParentPort(electron: ElectronParentPort): TerminalRuntimeParentPor
 }
 
 const electronParent = (process as typeof process & { parentPort?: ElectronParentPort }).parentPort;
-if (!electronParent) throw new Error('터미널은 Lair 앱에서만 시작할 수 있어.');
+if (!electronParent) throw new Error('터미널은 Lair 앱에서만 시작할 수 있습니다.');
 
 startTerminalRuntime({
   parentPort: adaptParentPort(electronParent),

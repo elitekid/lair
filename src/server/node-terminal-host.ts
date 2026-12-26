@@ -205,11 +205,11 @@ export async function startNodeTerminalHost(options: {
 
   const failStartup = async (error: Error): Promise<never> => {
     const helper = await terminate();
-    const detail = helper.exited ? '' : ` 자식(PID ${child.pid ?? '?'}) 종료를 확인하지 못했어.`;
+    const detail = helper.exited ? '' : ` 하위 프로세스(PID ${child.pid ?? '?'})의 종료를 확인하지 못했습니다.`;
     throw Object.assign(new Error(`${error.message}${detail}`), { helper }) as TerminalStartupError;
   };
 
-  if (!child.pid) return failStartup(new Error('터미널 자식 PID를 확인하지 못했어.'));
+  if (!child.pid) return failStartup(new Error('터미널 하위 프로세스의 PID를 확인하지 못했습니다.'));
   const pid = child.pid;
   // Register immediately after fork. If the start marker is unavailable, record that and continue startup.
   const startId = readProcessStartId(pid) ?? UNKNOWN_ID;
@@ -217,13 +217,13 @@ export async function startNodeTerminalHost(options: {
     options.onSpawn?.({ pid, startId, bootId: readBootId() });
   } catch (error) {
     // If the initial write fails, reap the untracked child and fail startup.
-    return failStartup(new Error(`잠금 기록에 보조 프로세스 항목을 저장하지 못했어 · ${error instanceof Error ? error.message : String(error)}`));
+    return failStartup(new Error(`잠금 기록에 보조 프로세스 항목을 저장하지 못했습니다 ·${error instanceof Error ? error.message : String(error)}`));
   }
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('터미널 자식 준비 시간 제한을 넘었어.')), 30_000);
-      const onAbort = () => { clearTimeout(timer); reject(new Error('이 서버가 끝나는 중이라 터미널 자식 기동을 멈췄어.')); };
+      const timer = setTimeout(() => reject(new Error('터미널 하위 프로세스 준비 시간이 초과되었습니다.')), 30_000);
+      const onAbort = () => { clearTimeout(timer); reject(new Error('이 서버가 종료 중이어서 터미널 하위 프로세스의 시작을 중단했습니다.')); };
       if (options.signal?.aborted) { onAbort(); return; }
       options.signal?.addEventListener('abort', onAbort, { once: true });
       const onMessage = (data: unknown) => {
@@ -236,13 +236,13 @@ export async function startNodeTerminalHost(options: {
       };
       child.on('message', onMessage);
       child.once('error', error => { clearTimeout(timer); reject(error); });
-      child.once('exit', code => { clearTimeout(timer); reject(new Error(`터미널 자식이 준비 전에 끝났어(${code}).`)); });
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`터미널 하위 프로세스가 준비 전에 종료되었습니다(${code}).`)); });
     });
 
     const bindId = randomUUID();
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('터미널 출력 소켓 연결 시간 제한을 넘었어.')), 15_000);
-      const onAbort = () => { clearTimeout(timer); reject(new Error('이 서버가 끝나는 중이라 터미널 자식 기동을 멈췄어.')); };
+      const timer = setTimeout(() => reject(new Error('터미널 출력 소켓 연결 시간이 초과되었습니다.')), 15_000);
+      const onAbort = () => { clearTimeout(timer); reject(new Error('이 서버가 종료 중이어서 터미널 하위 프로세스의 시작을 중단했습니다.')); };
       if (options.signal?.aborted) { onAbort(); return; }
       options.signal?.addEventListener('abort', onAbort, { once: true });
       const onBind = (data: unknown) => {
@@ -255,7 +255,7 @@ export async function startNodeTerminalHost(options: {
         resolve();
       };
       child.on('message', onBind);
-      child.once('exit', code => { clearTimeout(timer); reject(new Error(`터미널 자식이 출력 소켓 연결 전에 끝났어(${code}).`)); });
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`터미널 하위 프로세스가 출력 소켓 연결 전에 종료되었습니다(${code}).`)); });
       child.send({ type: 'bind-output-socket', socketPath, bootSecret, bootEpoch: options.bootEpoch, bindId });
     });
   } catch (error) {
@@ -312,24 +312,24 @@ export async function startNodeTerminalHost(options: {
   });
 
   const send = (command: TerminalHostCommand) => {
-    if (!child.connected) throw new Error('터미널 자식과 연결이 끊겼어.');
+    if (!child.connected) throw new Error('터미널 하위 프로세스와 연결이 끊어졌습니다.');
     child.send(command);
   };
 
   const ask = <T,>(requestId: string, timeoutMs: number): Promise<T> => new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(requestId);
-      reject(new Error('터미널 응답 시간 제한을 넘었어.'));
+      reject(new Error('터미널 응답 시간이 초과되었습니다.'));
     }, timeoutMs);
     pending.set(requestId, { resolve: resolve as (value: unknown) => void, reject, timer });
   });
 
   const createEngine = async (id: string, sessionId: unknown, cols: number, rows: number, allowFolder: (path: string) => Promise<boolean>, beforeSend: () => void): Promise<{ id: string; pid: number; shell: TerminalShell; resumed?: boolean }> => {
-    if (typeof sessionId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(sessionId)) throw new Error('엔진 터미널 대화 번호가 올바르지 않아.');
-    if (!options.engineGuard || !options.engineLaunch) throw new Error('엔진 터미널을 이 서버에서 열 수 없어.');
+    if (typeof sessionId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(sessionId)) throw new Error('엔진 터미널 대화 번호가 올바르지 않습니다.');
+    if (!options.engineGuard || !options.engineLaunch) throw new Error('엔진 터미널을 이 서버에서 열 수 없습니다.');
     await options.engineGuard(sessionId);
     const launch = await options.engineLaunch(sessionId);
-    if (!await allowFolder(launch.cwd)) throw new Error('이 폴더에서 터미널을 열 수 없어.');
+    if (!await allowFolder(launch.cwd)) throw new Error('이 폴더에서 터미널을 열 수 없습니다.');
     beforeSend();
     const env = terminalEnv();
     for (const [key, value] of Object.entries(launch.set)) env[key] = value;
@@ -363,18 +363,18 @@ export async function startNodeTerminalHost(options: {
     },
     create: async (id, request, allowFolder, beforeSend) => {
       const req = request as { cwd?: unknown; shellId?: unknown; cols?: unknown; rows?: unknown; sessionId?: unknown };
-      if (typeof id !== 'string' || !TERMINAL_ID.test(id)) throw new Error('터미널 번호가 올바르지 않아.');
+      if (typeof id !== 'string' || !TERMINAL_ID.test(id)) throw new Error('터미널 번호가 올바르지 않습니다.');
       const cols = req.cols === undefined ? 80 : Number(req.cols);
       const rows = req.rows === undefined ? 24 : Number(req.rows);
-      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1 || cols > 1000 || rows > 500) throw new Error('터미널 크기가 올바르지 않아.');
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1 || cols > 1000 || rows > 500) throw new Error('터미널 크기가 올바르지 않습니다.');
       if (req.sessionId !== undefined) return createEngine(id, req.sessionId, cols, rows, allowFolder, beforeSend);
       const entry = detected.shells.find(item => item.id === req.shellId) ?? detected.shells.find(item => item.id === detected.defaultId);
-      if (!entry) throw new Error('이 컴퓨터에서 쓸 수 있는 셸을 찾지 못했어.');
-      if (typeof req.cwd !== 'string' || !req.cwd) throw new Error('터미널을 열 폴더가 없어.');
+      if (!entry) throw new Error('이 컴퓨터에서 쓸 수 있는 셸을 찾지 못했습니다.');
+      if (typeof req.cwd !== 'string' || !req.cwd) throw new Error('터미널을 열 폴더가 없습니다.');
       let cwd: string;
-      try { cwd = realpathSync(req.cwd); } catch { throw new Error('터미널을 열 폴더를 찾지 못했어.'); }
-      if (!statSync(cwd).isDirectory()) throw new Error('터미널은 폴더에서만 열 수 있어.');
-      if (!await allowFolder(cwd)) throw new Error('앱 작업 폴더나 등록한 프로젝트 안에서만 터미널을 열 수 있어.');
+      try { cwd = realpathSync(req.cwd); } catch { throw new Error('터미널을 열 폴더를 찾지 못했습니다.'); }
+      if (!statSync(cwd).isDirectory()) throw new Error('터미널은 폴더에서만 열 수 있습니다.');
+      if (!await allowFolder(cwd)) throw new Error('앱 작업 폴더나 등록한 프로젝트 안에서만 터미널을 열 수 있습니다.');
       beforeSend();
       send({
         type: 'create', id,
@@ -384,12 +384,12 @@ export async function startNodeTerminalHost(options: {
       const pid = await ask<number>(id, 30_000);
       return { id, pid, shell: { id: entry.id, label: entry.label } };
     },
-    command: async () => { throw new Error('연결한 컴퓨터는 터미널 command IPC를 아직 지원하지 않아.'); },
+    command: async () => { throw new Error('연결한 컴퓨터에서는 터미널 명령 전달을 아직 지원하지 않습니다.'); },
     kill: id => send({ type: 'kill', id }),
     hiddenPty: (request, reply) => {
       const failed = (error: string) => { hidden.delete(request.id); reply({ kind: 'hidden-pty-event', id: request.id, event: 'failed', error }); };
       if (request.op !== 'start') { if (hidden.has(request.id)) { try { send(hiddenPtyCommand(request)); } catch { /* Child exiting */ } } return; }
-      if (hidden.has(request.id)) { failed('같은 번호의 숨긴 PTY 가 이미 있어.'); return; }
+      if (hidden.has(request.id)) { failed('같은 번호의 숨김 터미널이 이미 있습니다.'); return; }
       hidden.set(request.id, reply);
       try { send(hiddenPtyCommand(request)); } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
     },

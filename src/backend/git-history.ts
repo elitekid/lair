@@ -569,14 +569,14 @@ async function blobSide(folder: string, oid: string, path: string): Promise<Side
   if (info.incomplete) return { reason: info.incomplete, ...(info.incompleteI18n ? { reasonI18n: info.incompleteI18n } : {}) };
   if (!line || /\bmissing$/.test(line)) return { missing: true };
   const match = /^[0-9a-f]+ (\w+) (\d+)$/.exec(line);
-  if (!match) return { reason: '파일 정보를 읽지 못했어.' };
-  if (match[1] !== 'blob') return { reason: match[1] === 'commit' ? '하위 모듈이라 비교를 보일 수 없어.' : '파일이 아니라 비교를 보일 수 없어.' };
-  if (Number(match[2]) > TEXT_LIMIT) return { reason: `파일이 ${Math.round(TEXT_LIMIT / 1024 / 1024)} MiB 를 넘어 비교를 보일 수 없어.` };
+  if (!match) return { reason: '파일 정보를 읽지 못했습니다.' };
+  if (match[1] !== 'blob') return { reason: match[1] === 'commit' ? '하위 모듈이라 비교를 표시할 수 없습니다.' : '파일이 아니라 비교를 표시할 수 없습니다.' };
+  if (Number(match[2]) > TEXT_LIMIT) return { reason: `파일이 ${Math.round(TEXT_LIMIT / 1024 / 1024)} MiB를 넘어 비교를 표시할 수 없습니다.` };
   const blob = await run(folder, ['cat-file', 'blob', spec], { limit: TEXT_LIMIT + 1 });
-  if (blob.incomplete || blob.code !== 0) return { reason: blob.incomplete ?? `파일을 읽지 못했어. Git: ${firstLine(blob.err)}`, ...(blob.incomplete && blob.incompleteI18n ? { reasonI18n: blob.incompleteI18n } : {}) };
-  if (blob.bytes.subarray(0, 8000).includes(0)) return { reason: '이진 파일이라 비교를 보일 수 없어.' };
+  if (blob.incomplete || blob.code !== 0) return { reason: blob.incomplete ?? `파일을 읽지 못했습니다. Git: ${firstLine(blob.err)}`, ...(blob.incomplete && blob.incompleteI18n ? { reasonI18n: blob.incompleteI18n } : {}) };
+  if (blob.bytes.subarray(0, 8000).includes(0)) return { reason: '이진 파일이라 비교를 표시할 수 없습니다.' };
   let text: string;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(blob.bytes); } catch { return { reason: 'UTF-8 글이 아니라 비교를 보일 수 없어.' }; }
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(blob.bytes); } catch { return { reason: 'UTF-8 텍스트가 아니라 비교를 표시할 수 없습니다.' }; }
   return { text: text.charCodeAt(0) === 0xfeff ? text.slice(1) : text };
 }
 

@@ -14,17 +14,17 @@ const ko = defineKo({
     '      --engine <엔진>  --model <모델>  --folder <폴더>',
     '  send <대화 번호|lair://session/번호> (<글> | -)',
     '                                    그 대화에 보낼 글을 앱에 채웁니다. 앱에서 \'보내기\'를 눌러야 전송됩니다.',
-    '  status                            실행 중인 요청과 답할 일, 위임 수를 보입니다.',
-    '  list [--limit N]                  최근 대화를 보입니다(기본 20개).',
+    '  status                            실행 중인 요청과 답할 일, 위임 수를 표시합니다.',
+    '  list [--limit N]                  최근 대화를 표시합니다(기본 20개).',
     '',
     '옵션:',
     '  --no-wait                         new·send에서 글을 채운 뒤 보내기를 기다리지 않고 끝냅니다.',
-    '  --json                            결과를 한 줄 JSON으로 냅니다.',
+    '  --json                            결과를 한 줄 JSON으로 출력합니다.',
     '  --data-dir <폴더>                 사용할 데이터 폴더(기본: 환경 변수 LAIR_NEXT_DATA_DIR, 없으면 앱 기본 폴더).',
     '  --help, --version',
     '',
     '글 자리에 -를 쓰면 표준 입력에서 읽습니다(60,000자까지). 긴 글은 표준 입력을 쓰세요.',
-    '종료 코드: 0 성공, 1 실패, 2 사용법, 3 앱에 닿지 못함, 4 앱이 거절, 5 사람이 취소, 6 시간 초과, 7 결과 모름.',
+    '종료 코드: 0 성공, 1 실패, 2 사용법, 3 앱 연결 실패, 4 앱이 거절, 5 사용자가 취소, 6 시간 초과, 7 결과 확인 안 됨.',
   ].join('\n'),
 
   // Usage errors (exit code 2)
@@ -43,20 +43,20 @@ const ko = defineKo({
   'cli.usage.dataDirEmpty': '--data-dir에 폴더를 적으세요.',
 
   // Connecting to the app
-  'cli.fail.launch': (p: { seconds: number }) => `Lair 앱을 띄웠지만 ${p.seconds}초 안에 연결하지 못했습니다.`,
-  'cli.fail.launchStart': (p: { reason: string }) => `Lair 앱을 띄우지 못했습니다. ${p.reason}`,
+  'cli.fail.launch': (p: { seconds: number }) => `Lair 앱을 실행했지만 ${p.seconds}초 안에 연결하지 못했습니다.`,
+  'cli.fail.launchStart': (p: { reason: string }) => `Lair 앱을 실행하지 못했습니다. ${p.reason}`,
   'cli.fail.notElectron': 'Lair 앱에 포함된 lair 실행 파일로 이 명령을 실행해야 앱을 열 수 있습니다. 앱을 먼저 켜세요.',
   'cli.fail.connect': (p: { reason: string }) => `앱에 연결하지 못했습니다. ${p.reason}`,
   'cli.fail.noDataDir': (p: { path: string }) => `데이터 폴더로 쓸 수 없는 경로입니다: ${p.path}. --data-dir 옵션이 폴더를 가리키는지 확인하세요.`,
   'cli.fail.permission': (p: { path: string }) => `권한이 없어 열지 못했습니다: ${p.path}`,
-  'cli.fail.recordUnsafe': '문 기록의 소유자나 권한이 안전하지 않아 쓰지 않았습니다.',
-  'cli.fail.recordBroken': '문 기록을 읽지 못했습니다.',
-  'cli.fail.protocol': '앱과 명령의 버전이 맞지 않습니다. 앱과 같은 꾸러미의 lair를 쓰세요.',
+  'cli.fail.recordUnsafe': '앱 연결 정보 파일의 소유자나 권한이 안전하지 않아 사용하지 않았습니다.',
+  'cli.fail.recordBroken': '앱 연결 정보 파일을 읽지 못했습니다.',
+  'cli.fail.protocol': '앱과 명령의 버전이 맞지 않습니다. 앱에 함께 들어 있는 lair를 쓰세요.',
   'cli.fail.dataDirMismatch': '연결된 앱이 다른 데이터 폴더를 쓰고 있어 보내지 않았습니다.',
   'cli.fail.responseTooLong': '앱의 응답이 너무 길어 연결을 끊었습니다.',
   'cli.fail.responseBroken': '앱의 응답을 해석하지 못했습니다.',
   'cli.fail.lost': '요청을 보낸 뒤 연결이 끊겨 결과를 알 수 없습니다. 다시 보내지 않았으니 앱에서 확인하세요.',
-  'cli.fail.timeout': '앱의 응답을 기다리다 시간이 지났습니다.',
+  'cli.fail.timeout': '앱의 응답을 기다리다 시간이 초과됐습니다.',
   'cli.fail.unknown': '알 수 없는 오류로 끝났습니다.',
 
   // Messages by code returned by the app
@@ -66,11 +66,11 @@ const ko = defineKo({
   'cli.code.unknown-op': '앱이 이 동작을 알지 못합니다.',
   'cli.code.not-found': '그 대화를 찾지 못했습니다.',
   'cli.code.folder': '쓸 수 없는 폴더입니다. 앱에서 폴더를 고르세요.',
-  'cli.code.busy': '앱이 다른 요청을 처리 중입니다. 잠시 뒤 다시 하세요.',
-  'cli.code.closing': '앱이 끝나는 중입니다.',
+  'cli.code.busy': '앱이 다른 요청을 처리 중입니다. 잠시 뒤 다시 시도하세요.',
+  'cli.code.closing': '앱이 종료되는 중입니다.',
   'cli.code.timeout': '10분 안에 \'보내기\'를 누르지 않아 끝냈습니다. 입력창의 글은 그대로 있습니다.',
   'cli.code.cancelled': '앱에서 보내지 않고 취소했습니다.',
-  'cli.code.refused': '앱 화면이 준비를 받아들이지 못했습니다. 앱에서 상태를 확인하고 다시 하세요.',
+  'cli.code.refused': '앱 화면에서 준비를 마치지 못했습니다. 앱에서 상태를 확인하고 다시 시도하세요.',
   'cli.code.internal': '앱 안에서 오류가 났습니다.',
 
   // Success messages
@@ -82,7 +82,7 @@ const ko = defineKo({
   'cli.ok.noSessions': '대화가 없습니다.',
   'cli.ok.noBusySessions': '지금 실행 중인 대화나 답할 일이 없습니다.',
   'cli.ok.statusCounts': (p: { running: number; queued: number; asking: number; approvals: number; delegating: number }) =>
-    `도는 요청 ${p.running} · 대기 ${p.queued} · 답할 일 ${p.asking} · 승인 ${p.approvals} · 위임 ${p.delegating}`,
+    `실행 중인 요청 ${p.running} ·대기 ${p.queued} · 답할 일 ${p.asking} · 승인 ${p.approvals} · 위임 ${p.delegating}`,
 });
 
 const en = defineEn(ko, {

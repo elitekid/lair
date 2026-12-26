@@ -19,7 +19,7 @@ export interface CloudflareDeps extends SshKeysDeps {
   status(): RemoteStatus | null;
   cvSection(id: string, title: string, ...content: Node[]): HTMLElement;
   run(action: RemoteHostAction): Promise<RemoteHostResult | null>;
-  /** Save cloudflare route, enabled state and https://<hostname> via existing save-settings without confirmation. True on success. */
+  /** Save cloudflare route, enabled state and https://<hostname> via the shared route change confirmation. True on success. */
   saveCloudflareRoute(address: string): Promise<boolean>;
 }
 
@@ -479,6 +479,7 @@ function textField(id: string, aria: string, value: string, disabled: boolean, o
   const element = node('input', 'lair-input lair-remote-input');
   element.id = id;
   element.type = options.secret ? 'password' : 'text';
+  if (options.secret) element.dataset.secret = '';
   element.value = value;
   element.placeholder = options.placeholder ?? '';
   element.setAttribute('aria-label', aria);
@@ -556,22 +557,22 @@ export function cloudflareStepExtra(stepId: string, running: boolean, reset: () 
 /** Place branch selection and branch-specific fields below the wizard selector. reset clears blocks and blockStep records one on a step. */
 export function cloudflareOptionRows(d: CloudflareDeps, running: boolean, reset: () => void, blockStep: (step: string, reason: string) => void): HTMLElement[] {
   const s = cur();
-  const pick = node('div', 'sp-row sp-stack');
-  pick.id = 'row-remote-cf-branch';
-  pick.append(branchPick(running, reset, blockStep));
+  const pick = d.cvRow('row-remote-cf-branch', t('remote.cf.branch.aria'), [], branchPick(running, reset, blockStep));
   const rows: HTMLElement[] = [pick];
   if (branch === 'named') {
     const row = d.cvRow('row-remote-cf-address', t('remote.cf.addr.title'), [d.descText(t('remote.cf.addr.desc'))]);
-    row.classList.add('sp-stack');
     // Fields needing correction in the blocked tunnel creation and address linking step appear inside that row via cloudflareStepExtra.
-    if (!createFieldsInRow()) row.append(createFields(running));
+    if (!createFieldsInRow()) {
+      const fields = createFields(running);
+      fields.classList.add('cv-side');
+      row.append(fields);
+    }
     rows.push(row);
   } else if (s?.mode === 'token' && s.tokenSaved) {
     rows.push(d.cvRow('row-remote-cf-token', t('remote.cf.token.title'), [d.descText(t('remote.cf.token.saved', { host: s.hostname ?? '-' }))]));
   } else {
     const row = d.cvRow('row-remote-cf-token', t('remote.cf.token.title'), [d.descText(t('remote.cf.token.desc'))]);
-    row.classList.add('sp-stack');
-    const field = node('div', 'rs-cf-field');
+    const field = node('div', 'rs-cf-field cv-below');
     // Never put token input in variables or keys. Reuse its node to preserve typing across renders and read and clear it on Start.
     if (!tokenField) tokenField = textField('remote-cf-token', t('remote.cf.token.tokenAria'), '', running, () => { /* Secret value must never be retained. */ }, { secret: true });
     tokenField.disabled = running;
@@ -653,7 +654,7 @@ export function cloudflareSection(d: CloudflareDeps): HTMLElement | null {
     buttons.push(link);
   }
   if (buttons.length) {
-    const actions = node('div', 'rs-actions rs-wiz-actions');
+    const actions = node('div', 'rs-actions rs-wiz-actions cv-side');
     actions.append(...buttons);
     const holder = node('div', 'sp-row');
     holder.id = 'row-remote-cf-actions';

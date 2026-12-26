@@ -22,10 +22,10 @@ interface NativeModule {
 }
 
 const parent = (process as typeof process & { parentPort?: ParentPort }).parentPort;
-if (!parent) throw new Error('음성 처리는 Lair 앱에서만 시작할 수 있어.');
+if (!parent) throw new Error('음성 처리는 Lair 앱에서만 시작할 수 있습니다.');
 const port = parent;
 const modelPath = process.env.LAIR_SPEECH_MODEL;
-if (!modelPath) throw new Error('음성 인식 모델 경로가 지정되지 않았어.');
+if (!modelPath) throw new Error('음성 인식 모델 경로가 지정되지 않았습니다.');
 const natives = JSON.parse(process.env.LAIR_SPEECH_NATIVE || '[]') as { path: string; fastWindow: boolean }[];
 const load = createRequire(__filename);
 const IDLE_MS = 10 * 60_000;
@@ -49,7 +49,7 @@ let warmed = false;
 function context(): Promise<{ context: WhisperContext; fastWindow: boolean; path: string }> {
   if (!loaded) {
     const attempt = (async () => {
-      let failure: unknown = new Error('이 빌드에는 기기 안 음성 인식 부품이 없어.');
+      let failure: unknown = new Error('이 빌드에는 기기 안 음성 인식 부품이 없습니다.');
       for (const native of natives) {
         try {
           const module = load(native.path) as NativeModule;
@@ -123,7 +123,7 @@ async function handle(request: { kind?: unknown; pcm?: unknown; prompt?: unknown
     if (!warmed) { warmed = true; await transcribe(new ArrayBuffer(16_000 * 2), '', language); }
     return {};
   }
-  if (request.kind !== 'transcribe' || !(request.pcm instanceof ArrayBuffer)) throw new Error('지원하지 않는 음성 요청이야.');
+  if (request.kind !== 'transcribe' || !(request.pcm instanceof ArrayBuffer)) throw new Error('지원하지 않는 음성 요청입니다.');
   if (!await hasSpeech(request.pcm)) return { text: '', ms: 0 };
   return transcribe(request.pcm, typeof request.prompt === 'string' ? request.prompt : '', language, request.partial === true ? onPartial : undefined);
 }

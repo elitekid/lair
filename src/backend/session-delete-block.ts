@@ -4,7 +4,7 @@ import { wire, WireError } from '../shared/i18n/wire';
 import { hasOpenTurn, unreadFacts } from './turn-facts';
 
 export function deleteBlocker(session: Session, state: { importing: boolean; preparing: boolean; active: boolean; delegationRunning: () => boolean; pendingResult: () => boolean }): WireError | undefined {
-  if (state.importing) return new WireError(wire('wireRequests.deleteBlock.importing'), '운영 Lair 기록을 가져오는 중이야. 끝난 뒤 다시 지워 줘.');
+  if (state.importing) return new WireError(wire('wireRequests.deleteBlock.importing'), '이전 Lair 기록을 가져오는 중이야. 끝난 뒤 다시 지워 줘.');
   if (state.preparing) return new WireError(wire('wireRequests.deleteBlock.preparing'), '첨부나 전송을 준비하고 있어. 끝난 뒤 다시 지워 줘.');
   const running = session.compactions?.find(item => item.status === 'running');
   if (running) {

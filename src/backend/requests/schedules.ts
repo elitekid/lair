@@ -697,19 +697,19 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
           if (current.repeat.kind === 'github') {
             if (!current.github?.pending.length || current.deferred) continue;
             try { launchPendingEvent(current, now, paths); }
-            catch (error) { deps.reportError(`예약 "${current.name}" 의 이벤트를 처리하지 못했어. ${message(error)}`); }
+            catch (error) { deps.reportError(`"${current.name}" 예약의 이벤트를 처리하지 못했습니다. ${message(error)}`); }
           } else if (current.nextAt && Date.parse(current.nextAt) <= now) processScheduleDue(current, now, paths);
         }
-        catch (error) { deps.reportError(`예약 "${item.name}" 을 처리하지 못했어. ${message(error)}`); }
+        catch (error) { deps.reportError(`"${item.name}" 예약을 처리하지 못했습니다. ${message(error)}`); }
       }
     }
     if (!deps.maintenance() && !githubRound) {
-      const round = githubPollRound(now).catch(error => deps.reportError(`GitHub 이벤트 조회를 처리하지 못했어. ${message(error)}`)).finally(() => { if (githubRound === round) githubRound = undefined; });
+      const round = githubPollRound(now).catch(error => deps.reportError(`GitHub 이벤트 조회를 처리하지 못했습니다. ${message(error)}`)).finally(() => { if (githubRound === round) githubRound = undefined; });
       githubRound = round;
     }
     schedulePrevTick = now;
     try { deps.store.saveScheduleClock(new Date(now).toISOString()); }
-    catch (error) { deps.reportError(`예약 확인 시각을 저장하지 못했어. ${message(error)}`); }
+    catch (error) { deps.reportError(`예약 확인 시각을 저장하지 못했습니다. ${message(error)}`); }
   }
 
   /** Select timed runs as for AI, but record acceptance in the command slot or event queue. */
@@ -887,7 +887,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
         let verdict: PrecheckVerdict;
         try { verdict = await runSchedulePrecheck(scheduleId, run); }
         catch (error) {
-          deps.reportError(`예약 사전 검사를 처리하지 못했어. ${message(error)}`);
+          deps.reportError(`예약 사전 검사를 처리하지 못했습니다. ${message(error)}`);
           verdict = { go: false };
         }
         if (!verdict.go) { scheduleStarting.delete(scheduleId); resumeRuns.delete(run.id); newChatRuns.delete(run.id); return; }
@@ -1560,7 +1560,7 @@ export function createScheduleRequests(deps: ScheduleRequestDeps) {
       deps.changed();
       return deps.snapshot();
     }
-    if (!engineAny && input.account && input.account !== 'auto' && deps.accountById(input.account)?.engine !== input.engine) throw new WireError(wire('wireGithub.schedule.accountMissing'), '예약에 고른 계정을 찾을 수 없어. 모델 단추에서 계정을 다시 골라 줘.');
+    if (!engineAny && input.account && input.account !== 'auto' && deps.accountById(input.account)?.engine !== input.engine) throw new WireError(wire('wireGithub.schedule.accountMissing'), '예약에 고른 계정을 찾을 수 없어. 모델 버튼에서 계정을 다시 골라 줘.');
     if (input.account && input.account !== 'auto' && deps.accountById(input.account)?.provider?.kind === 'local') assertLocalModelsPublic();
     // Reject newly selected removed logins. Allow unrelated edits for schedules already using them and reject at runtime.
     // A linked schedule following the session account resolves it at runtime, so a removed engine login need not block saving.

@@ -139,7 +139,7 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
   }
   if (route.kind === 7) {
     // Allow reply images only for previews, thumbnails and saved copies via resolveReplyImage. Allow saving copies even outside the workspace. Reject attachments.
-    if (route.denied) throw new Error('답 안 그림은 미리보기나 사본 저장으로만 열 수 있어.');
+    if (route.denied) throw new Error('답 안 그림은 미리보기나 사본 저장으로만 열 수 있습니다.');
     if (!turn) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
     const project = turn.execution?.projectPath ?? session.projectPath;
     const found = resolveReplyImage(project, target.replyImage, deps.dataDir(),
@@ -153,7 +153,7 @@ function openTarget(deps: FileTargetDeps, value: unknown, { route, session, kept
   if (route.kind === 8) {
     // Likewise allow reply paths only for previews, thumbnails and copies. Reject attachments.
     // Use the result file {path} flow for opening, boundary and sensitive location checks.
-    if (route.denied) throw new Error('답에 적힌 경로는 미리보기나 사본 저장으로만 열 수 있어.');
+    if (route.denied) throw new Error('답에 적힌 경로는 미리보기나 사본 저장으로만 열 수 있습니다.');
     if (!turn && !route.delegate) throw new WireError(wire('wireExtra.files.requestMissing'), '파일이 연결된 요청을 찾을 수 없어.');
     if (turn && !route.delegate) deps.fillTurn(session, turn); // Reply paths read activity, so populate partial turns.
     const project = turn?.execution?.projectPath ?? session.projectPath;

@@ -10,6 +10,7 @@ import { t as contextText } from '../shared/i18n/context-menu.js';
 import { isHostTabId, previewBridge } from './browser-bridge.js';
 import { browserImportAvailable, openBrowserImport } from './browser-import.js';
 import { openCodeForm, openFillPreview, originOfUrl } from './browser-profiles.js';
+import { settingsListRow } from './browser-site-permission.js';
 import { notifyBrowserManaged } from './browser-manage-sync.js';
 import { closeContextMenuIn, openContextMenu, type MenuGroup, type MenuItem } from './context-menu.js';
 import { icon } from './icon-render.js';
@@ -78,7 +79,7 @@ export interface LoginsPaneDeps {
   fallbackFocus(): HTMLElement | undefined;
   /** Current local panel tab for two-factor code registration by origin, or null for absent or connected tabs */
   activeTab?(): { id: string; url: string; projectKey: string } | null;
-  /** Defaults to true. False hides registration, site opening, code copying and code setup or replacement controls and menu entries, leaving view and delete in settings. */
+  /** Defaults to true. False is the settings layout: two named rows (logins, never-ask sites) without registration, site opening, code copying or code setup, leaving view and delete. */
   manage?: boolean;
 }
 
@@ -122,15 +123,19 @@ export function createLoginsPane(deps: LoginsPaneDeps): LoginsPane {
   searchBar.append(searchInput);
   const body = node('div', 'browser-vault-body');
   const manage = deps.manage !== false;
-  // In view/delete mode the body takes focus without a code registration row. Keep a separate button row when needed for import in settings.
-  const importBar = node('div', 'browser-autofill-bar');
-  importBar.hidden = true;
-  if (manage) el.append(stateLine, bar, searchBar, body);
-  else {
+  // Settings show never-ask sites in their own row. The sheet keeps both lists in one body.
+  const loginsRow = manage ? null : settingsListRow(t('browser.library.tab.logins'));
+  const neverSitesRow = manage ? null : settingsListRow(t('browser.vault.neverTitle'));
+  const neverBody = neverSitesRow ? node('div', 'browser-vault-body') : body;
+  if (loginsRow && neverSitesRow) {
+    // The body takes focus when no row is left to hold it.
     body.tabIndex = -1;
-    importBar.append(importButton);
-    el.append(stateLine, importBar, searchBar, body);
-  }
+    loginsRow.desc.setAttribute('role', 'status');
+    loginsRow.side.append(importButton);
+    loginsRow.below.append(searchBar, body);
+    neverSitesRow.below.append(neverBody);
+    el.append(loginsRow.el, neverSitesRow.el);
+  } else el.append(stateLine, bar, searchBar, body);
 
   let data: PreviewVaultList | null = null;
   /** Index received items by ID and collect never-ask origins. Context menus use only these lookups without scanning the list. */
@@ -201,21 +206,39 @@ export function createLoginsPane(deps: LoginsPaneDeps): LoginsPane {
     return row;
   }
 
+  const allRows = (): HTMLElement[] => Array.from(el.querySelectorAll<HTMLElement>('.browser-library-row'));
+
+  /** Row descriptions and values in settings. "None" only after a successful read of an open vault. */
+  function paintSettingsRows(): void {
+    if (!loginsRow || !neverSitesRow) return;
+    const readable = Boolean(data) && data!.state === 'ready' && !failure;
+    // Keep the DPAPI limit visible. Other ready backends need no line.
+    const status = failure ? t('browser.vault.loadFailed', { reason: failure })
+      : !data ? (loading ? t('browser.vault.loading') : '')
+        : data.state !== 'ready' || data.backend === 'dpapi' ? stateText(data) : '';
+    const empty = readable && !data!.items.length ? t('browser.settings.vault.loginsEmpty') : '';
+    loginsRow.set([empty, status].filter(Boolean).join(' · '), '');
+    neverSitesRow.set('', data?.never.length ? '' : t(readable ? 'browser.settings.value.none' : loading && !data ? 'browser.settings.value.reading' : 'browser.settings.value.unknown'));
+    loginsRow.below.hidden = searchBar.hidden && !body.childElementCount;
+    neverSitesRow.below.hidden = !neverBody.childElementCount;
+  }
+
   function render(): void {
     closeContextMenuIn(body);
+    if (neverBody !== body) closeContextMenuIn(neverBody);
     const active = el.ownerDocument.activeElement;
-    const hadFocus = body.contains(active);
+    const hadFocus = body.contains(active) || neverBody.contains(active);
     const focusedKey = hadFocus ? (active as HTMLElement).closest<HTMLElement>('.browser-library-row')?.dataset : undefined;
     stateLine.textContent = failure ? t('browser.vault.loadFailed', { reason: failure }) : data ? stateText(data) : loading ? t('browser.vault.loading') : '';
     const canImport = Boolean(deps.source()) && browserImportAvailable();
     importButton.hidden = !canImport;
-    importBar.hidden = !canImport;
     const big = Boolean(data && data.items.length > PAGE);
     searchBar.hidden = !big;
     if (!big && (query || searchInput.value)) { query = ''; searchInput.value = ''; }
     const parts: HTMLElement[] = [];
+    const neverParts: HTMLElement[] = [];
     if (data) {
-      if (!data.items.length) parts.push(node('p', 'browser-library-empty', t('browser.vault.empty')));
+      if (!data.items.length) { if (manage) parts.push(node('p', 'browser-library-empty', t('browser.vault.empty'))); }
       else {
         // For 301 or more entries filter by query and render up to the visible limit. Render all entries unchanged for 300 or fewer.
         const matched = big && query ? data.items.filter(item => item.origin.toLowerCase().includes(query) || item.username.toLowerCase().includes(query)) : data.items;
@@ -250,29 +273,31 @@ export function createLoginsPane(deps: LoginsPaneDeps): LoginsPane {
           parts.push(more);
         }
       }
-      parts.push(node('div', 'browser-vault-title', t('browser.vault.neverTitle')), node('p', 'browser-vault-note', t('browser.vault.neverNote')));
-      if (!data.never.length) parts.push(node('p', 'browser-library-empty', t('browser.vault.neverEmpty')));
+      if (manage) neverParts.push(node('div', 'browser-vault-title', t('browser.vault.neverTitle')), node('p', 'browser-vault-note', t('browser.vault.neverNote')));
+      if (!data.never.length) { if (manage) neverParts.push(node('p', 'browser-library-empty', t('browser.vault.neverEmpty'))); }
       else {
         const never = node('div', 'browser-vault-list');
         never.setAttribute('role', 'list');
         never.setAttribute('aria-label', t('browser.vault.neverListAria'));
         never.append(...data.never.map(neverRow));
-        parts.push(never);
+        neverParts.push(never);
       }
     }
-    body.replaceChildren(...parts);
+    if (neverBody === body) body.replaceChildren(...parts, ...neverParts);
+    else { body.replaceChildren(...parts); neverBody.replaceChildren(...neverParts); }
+    paintSettingsRows();
     const first = firstRow();
     if (first) first.tabIndex = 0;
     if (!hadFocus) return;
     // Restore focus to the same item, falling back to the first row and then the sheet's target.
     const same = focusedKey
-      ? Array.from(body.querySelectorAll<HTMLElement>('.browser-library-row')).find(row => (focusedKey.id ? row.dataset.id === focusedKey.id : row.dataset.origin === focusedKey.origin))
+      ? allRows().find(row => (focusedKey.id ? row.dataset.id === focusedKey.id : row.dataset.origin === focusedKey.origin))
       : undefined;
     (same ?? first ?? deps.fallbackFocus() ?? (manage ? undefined : body))?.focus();
   }
 
   function firstRow(): HTMLElement | null {
-    return body.querySelector<HTMLElement>('.browser-library-row');
+    return el.querySelector<HTMLElement>('.browser-library-row');
   }
 
   function load(): void {
@@ -388,15 +413,17 @@ export function createLoginsPane(deps: LoginsPaneDeps): LoginsPane {
   const removeItem = async (id: string): Promise<void> => { await change(id, source => source.remove([id])); };
   const forgetOrigin = async (origin: string): Promise<void> => { await change(origin, source => source.forget([origin])); };
 
-  body.addEventListener('keydown', event => {
+  const onArrow = (event: KeyboardEvent): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const row = (event.target as HTMLElement).closest<HTMLElement>('.browser-library-row');
     if (!row || event.target !== row) return;
-    const rows = Array.from(body.querySelectorAll<HTMLElement>('.browser-library-row'));
+    const rows = allRows();
     const next = rows[rows.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)];
     event.preventDefault();
     if (next) next.focus();
-  });
+  };
+  body.addEventListener('keydown', onArrow);
+  if (neverBody !== body) neverBody.addEventListener('keydown', onArrow);
 
   return {
     el,

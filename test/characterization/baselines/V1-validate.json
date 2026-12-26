@@ -15,7 +15,7 @@
       "step": "kind-missing",
       "request": {},
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -28,7 +28,7 @@
         "kind": 5
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -41,7 +41,7 @@
         "kind": "no-such-kind"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -55,7 +55,7 @@
         "sessionId": "not-a-uuid"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -69,7 +69,7 @@
         "turnLimit": 0
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -83,7 +83,7 @@
         "turnLimit": 1.5
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -99,7 +99,7 @@
         "opId": "<id-3>"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -113,7 +113,7 @@
         "sessionId": "<id-1>"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -128,7 +128,7 @@
         "turnId": "<id-2>"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -143,7 +143,7 @@
         "turnId": "abc"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -226,7 +226,7 @@
         "sessionId": "abc"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -241,7 +241,7 @@
         "pinned": "yes"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },
@@ -255,7 +255,7 @@
         "path": "relative/path"
       },
       "response": {
-        "error": "요청 내용을 확인하세요. 칸 이름이나 값의 형식·길이가 맞지 않습니다.",
+        "error": "요청 내용을 확인하세요. 항목 이름이나 값의 형식·길이가 맞지 않습니다.",
         "i18n": {
           "key": "wireWork.request.inputShape"
         },

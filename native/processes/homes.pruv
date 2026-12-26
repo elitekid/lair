@@ -535,6 +535,10 @@ fn ho_cleanup(home: str, stale: Vec<String>, scan: bool) -> () ! proc, fs, alloc
   }
 }
 
+// Adding keeps only the launching run's app entries. agy connects every listed server, so the model could pick
+// another run's, which this run's rules reject. agy reads this file at startup and right after init (launches
+// wait for both) and keeps its connections afterwards (checked with 1.6.4). It still reads the schema folders
+// later, so only dead runs' folders are removed.
 fn ho_merge(inout servers: HoFields, changes: HoFields, adding: bool) -> Vec<String> ! proc, alloc {
   let mut stale: Vec<String> = vec_new::<String>();
   if adding {
@@ -544,7 +548,7 @@ fn ho_merge(inout servers: HoFields, changes: HoFields, adding: bool) -> Vec<Str
       let name: ref str = ho_unquote(key);
       if ho_stale(name) {
         if len(stale) < ES_MAX { stale = vec_push::<String>(move stale,string_from(name)); }
-      } else {
+      } else if ho_pid(name) < 0 {
         let value: String = ho_get(servers,key);
         ho_set(inout kept,key,value);
       }

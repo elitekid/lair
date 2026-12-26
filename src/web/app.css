@@ -17,7 +17,6 @@ body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; 
    Left offset is padding + 28px menu button + gap, or 16+28+12 at 961px and up and 8+28+4 below (work.css). Hide at 375px and below.
    The line style loses 1px of height to the bottom border. Reserve an empty menu button slot. */
 :root { --web-logo-left: 56px; --web-logo-line: 48px; }
-:root[data-ui-style="line"] { --web-logo-line: 47px; }
 .web-header { position: fixed; top: 0; left: 0; right: 0; height: 48px; z-index: 1; }
 /* Back the logo only while registration or session panels are visible so scrolling text cannot show through. */
 .web-shell:has(> .web-card:not([hidden])) .web-header { background: var(--bg); }

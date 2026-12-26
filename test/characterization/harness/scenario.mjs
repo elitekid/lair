@@ -21,8 +21,9 @@ export async function untilClockMoves(since = Date.now()) {
 /**
  * Compare or record baselines. Write only with LAIR_CHAR_RECORD=1 and refuse to overwrite existing files.
  * Normal runs fail if the baseline is missing.
+ * adjust(expected) returns the value to compare with where a platform differs from the recording. Recording ignores it.
  */
-export function checkBaseline(name, actual) {
+export function checkBaseline(name, actual, adjust) {
   const file = join(baselineDir(), `${name}.json`);
   const plain = JSON.parse(JSON.stringify(actual));
   if (recording()) {
@@ -32,7 +33,8 @@ export function checkBaseline(name, actual) {
     return;
   }
   if (!existsSync(file)) assert.fail(`기준값 없음: ${file} (LAIR_CHAR_RECORD=1 로 한 번 기록해)`);
-  assert.deepStrictEqual(plain, JSON.parse(readFileSync(file, 'utf8')));
+  const expected = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(plain, adjust ? adjust(expected) : expected);
 }
 
 /**

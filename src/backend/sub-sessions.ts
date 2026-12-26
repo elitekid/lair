@@ -448,7 +448,7 @@ export function deliveryStart(session: Session, queued: QueuedRequest[], given: 
   const approval = narrowerApproval(inheritedApproval, results.approval);
   if (!queued.some(item => item.chainHeld) && results.sentFrom.chainCount > deps.chainLimitOf(results.sentFrom.chainId)
     && !autoApproves(approval, deps.consented())) {
-    return { hold: holdForChainLimit(session.queue, queued, 'AI 간 지시 사슬 상한에 닿아 멈췄어. 이어서 실행하면 보내.', wire('wireWork.held.chainLimit')) };
+    return { hold: holdForChainLimit(session.queue, queued, 'AI끼리 이어진 지시가 상한에 도달해 멈췄어. 이어서 실행하면 보내.', wire('wireWork.held.chainLimit')) };
   }
   return { origin, approval };
 }

@@ -2,7 +2,7 @@ import { isLegacyThemeTransfer } from '../backend/transfer/package';
 import { themeTransferDevice, themeTransferSource } from '../host/remote-channels/files';
 import { transferPackageId } from '../host/transfer-files';
 import type { BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, open as openFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChangesResult, FileInfo, FilePreview, ThumbnailSource } from '../shared/contracts';
@@ -65,28 +65,41 @@ const SCREEN_THEMES: readonly string[] = terminalStyleIds.themes;
 /** Read host window storage using the window's terminalSettings and sidebarMode rules. Without a window, use the last values or defaults. */
 async function readScreenSettings(dataDirectory: string, owner: BrowserWindow | null): Promise<{ terminal: { shellId?: string; look: string; theme: string; fontSize: number; composer: boolean }; sidebarMode: string }> {
   const cache = join(dataDirectory, 'remote', 'screen-settings.json');
+  // The phone contract still requires a look. Keep it in the response and cache only.
+  const screenTerminal = (saved: Record<string, unknown>) => {
+    const { shellId, ...settings } = readTerminalSettings(saved, SCREEN_THEMES);
+    return { ...(shellId ? { shellId } : {}), look: 'lair', ...settings };
+  };
+  const saveCache = (value: unknown): void => {
+    try {
+      const text = JSON.stringify(value);
+      if (existsSync(cache) && readFileSync(cache, 'utf8') === text) return;
+      mkdirSync(join(dataDirectory, 'remote'), { recursive: true, mode: 0o700 });
+      writeFileSync(`${cache}.tmp`, text, { mode: 0o600 });
+      renameSync(`${cache}.tmp`, cache);
+    } catch { /* Caching is optional. */ }
+  };
   if (owner) {
     try {
       const raw = JSON.parse(await screenContentsOf(owner).executeJavaScript(`JSON.stringify({ t: localStorage.getItem(${JSON.stringify(TERMINAL_SETTINGS_KEY)}), s: localStorage.getItem('lair-next.sidebar.mode') })`) as string) as { t: string | null; s: string | null };
-      const saved = JSON.parse(raw.t || '{}') as Record<string, unknown>;
-      const read = readTerminalSettings(saved, SCREEN_LOOKS, SCREEN_THEMES);
-      const terminal = {
-        ...(read.shellId ? { shellId: read.shellId } : {}),
-        look: read.look,
-        theme: read.theme,
-        fontSize: read.fontSize,
-        composer: read.composer,
-      };
-      const value = { terminal, sidebarMode: raw.s === 'overlay' ? 'overlay' : 'push' };
-      try { mkdirSync(join(dataDirectory, 'remote'), { recursive: true, mode: 0o700 }); writeFileSync(cache, JSON.stringify(value), { mode: 0o600 }); } catch { /* Caching is optional. */ }
-      return value;
+      const saved = JSON.parse(raw.t ?? '{}') as Record<string, unknown>;
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        const value = { terminal: screenTerminal(saved), sidebarMode: raw.s === 'overlay' ? 'overlay' : 'push' };
+        saveCache(value);
+        return value;
+      }
     } catch { /* Fall back to the last values below. */ }
   }
-  try { return JSON.parse(readFileSync(cache, 'utf8')) as Awaited<ReturnType<typeof readScreenSettings>>; }
-  catch {
-    const { look, theme, fontSize, composer } = TERMINAL_SETTINGS_DEFAULTS;
-    return { terminal: { look, theme, fontSize, composer }, sidebarMode: 'push' };
-  }
+  try {
+    const cached = JSON.parse(readFileSync(cache, 'utf8')) as { terminal: Record<string, unknown>; sidebarMode: string };
+    const saved = cached.terminal;
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      const value = { ...cached, terminal: screenTerminal(saved), sidebarMode: cached.sidebarMode === 'overlay' ? 'overlay' : 'push' };
+      if (saved.look !== 'lair' || 'style' in saved) saveCache(value);
+      return value;
+    }
+  } catch { /* Missing or invalid cache. */ }
+  return { terminal: screenTerminal(TERMINAL_SETTINGS_DEFAULTS), sidebarMode: 'push' };
 }
 
 export interface PcDependencies {

@@ -118,7 +118,7 @@ function textInput(id: string, placeholder: string, key: keyof typeof draft): HT
 export function sshKeysCard(next: SshKeysDeps): HTMLElement {
   deps = next;
   const d = next;
-  const slot = document.getElementById('remote-route-body');
+  const slot = document.getElementById('remote-advanced-body');
   if (slot) closeContextMenuIn(slot, '.rs-sshkey-row');
   const rows: Node[] = [];
   const locked = d.locked() || working;
@@ -139,18 +139,18 @@ export function sshKeysCard(next: SshKeysDeps): HTMLElement {
     // Display underscores as spaces only in the list. Preserve stored names.
     name.append(node('span', '', entry.name.replace(/_/g, ' ')));
     label.append(name, node('span', 'cv-desc sp-desc lair-wrap', entry.keyType));
-    const side = node('div', 'lair-setup-side rs-item-side');
+    const side = node('div', 'cv-side rs-item-side');
     side.append(d.button(t('remote.ssh.keys.delete'), () => { void remove(entry); }, { danger: true, disabled: locked, role: `ssh-key-delete-${entry.id}` }));
     row.append(label, side);
     rows.push(row);
   }
-  const addRow = node('div', 'sp-row sp-stack');
+  const addRow = node('div', 'sp-row');
   addRow.id = 'row-remote-ssh-key-add';
   const addLabel = node('div', 'sp-label');
   const addName = node('span', 'cv-name');
   addName.append(node('span', '', t('remote.ssh.keys.addTitle')));
   addLabel.append(addName, node('span', 'cv-desc sp-desc lair-wrap', t('remote.ssh.keys.addDesc')));
-  const fields = node('div', 'rs-field');
+  const fields = node('div', 'rs-field cv-below');
   fields.append(textInput('remote-ssh-key-public', 'ssh-ed25519 AAAA…', 'publicKey'), textInput('remote-ssh-key-name', t('remote.ssh.keys.namePlaceholder'), 'name'),
     d.button(t('remote.ssh.keys.add'), () => { void add(); }, { primary: true, disabled: locked, role: 'ssh-key-add' }));
   addRow.append(addLabel, fields);

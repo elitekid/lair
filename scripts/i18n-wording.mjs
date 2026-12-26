@@ -1,5 +1,6 @@
 // check-structure.mjs checks Korean UI wording (docs/design/ui-voice.md). Run directly to see every flagged line.
 // banmal detects informal, conversational polite and plain endings. josa flags fixed or paired particles after variables. vars compares Korean and English variable names.
+// plain flags expressions people don't use day to day (docs/design/ui-voice.md). Only confirmed ones are listed; keep each narrow enough to pass ordinary Korean.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,8 @@ const ENDING_ALLOWED = /(?:세요|주세요|시오|바다|판다)$/u;
 const ENDING_BARE = /(?:했어|됐어|없어|있어|않아|해 줘|해줘|이야|거야|어요|아요|해요|돼요|예요|에요|네요|까요|나요|했다|한다|된다|없다|있다|않다)$/u;
 const JOSA_AFTER_HOLE = /\}['’"”』」)\]]*(?:은|는|이|가|을|를|과|와|으로|로)(?![가-힣(])/u;
 const JOSA_PAIR = /은\(는\)|는\(은\)|이\(가\)|가\(이\)|을\(를\)|를\(을\)|과\(와\)|와\(과\)|\(으\)로/u;
+
+const PLAIN = /손이? ?필요|못 옮|단추|갈래|까닭|실행부|확인표|공급처|보호값|초점 칸|첨부 실물|실물 (?:파일|폴더)|원본 실물|종류 거름|거름을|싣[지습]|실립니다|한도에 닿|결과 불명|설치된 Lair/u;
 
 // Exclude engine instructions and AI quotation prefixes. Put example user prompts in double quotes or under the keys below.
 const EXEMPT = /^(?:commands\.ai\.|policy\.lairRules$|changes\.quote\.|wireWork\.taskRun\.judge|workGit\.wt\.merge\.fixRequest$|migrate\.memPaste\.prompt$|browser\.quote\.|migrate\.import\.card\.(?:fill|organize)Text$|settings\.rules\.placeholder$)/u;
@@ -91,6 +94,8 @@ export function checkWording() {
       const hit = kind => problems.push({ kind, at, text: all.join(' ⏎ ') });
       if (!/^settings\.search\..+\.words$/u.test(property.name.text) && all.some(text => /문맥|컨텍스트/u.test(text))) hit('context');
       if (all.some(banmal)) hit('banmal');
+      // Search keywords keep old words so people can still find a setting by them.
+      if (!/\.words$|^commands\.kw\./u.test(property.name.text) && all.some(text => PLAIN.test(text))) hit('plain');
       // {} marks template substitutions and {name} marks string placeholders.
       if (all.some(text => JOSA_AFTER_HOLE.test(text) || JOSA_PAIR.test(text))) hit('josa');
       const other = english.get(property.name.text);

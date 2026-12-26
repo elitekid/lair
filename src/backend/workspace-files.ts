@@ -12,6 +12,9 @@ import type { FolderEntry, FolderListing, WorkspaceFile, WorkspaceListing } from
 const MAX_MATCHES = 200;
 const RECENT_FILES = 100;
 
+/** Name nested files with / as project file requests do. Scan rows use the platform separator. */
+const listedName = (relative: string): string => sep === '/' ? relative : relative.replaceAll(sep, '/');
+
 /**
  * Search regular files within the workspace by filename or directory path. Without a query return recently modified files.
  * Skip hidden entries and dependency directories. Never follow symlinks. Flag truncated on depth, entry count or time limits.
@@ -48,7 +51,7 @@ export async function listWorkspace(root: string, query: string): Promise<Worksp
     });
   }
   // Format dates only for returned entries, rounding like Stats.mtime and the workspace-scan index.
-  const item = ({ file, size, modifiedMs }: typeof found[number]): WorkspaceFile => ({ path: file.path, relative: file.relative, name: file.name,
+  const item = ({ file, size, modifiedMs }: typeof found[number]): WorkspaceFile => ({ path: file.path, relative: listedName(file.relative), name: file.name,
     size, modifiedAt: new Date(Math.round(modifiedMs)).toISOString() });
   // Rank recent files by modification time before constructing only the entries to return.
   if (!terms.length) return listingOf(root, truncated, rankRecent(found).map(i => item(found[i])), found.length > RECENT_FILES ? 'recent' : cut);
@@ -94,7 +97,7 @@ function listingOf(root: string, truncated: boolean, items: WorkspaceFile[], cut
 
 /** Produce the same response from a complete index without scanning disk. Rank recent files directly in the index and build only returned entries. */
 function answerFromIndex(root: string, terms: string[], files: IndexedFile[]): WorkspaceListing {
-  const file = ({ path, relative, name, size, modifiedAt }: IndexedFile): WorkspaceFile => ({ path, relative, name, size, modifiedAt });
+  const file = ({ path, relative, name, size, modifiedAt }: IndexedFile): WorkspaceFile => ({ path, relative: listedName(relative), name, size, modifiedAt });
   if (!terms.length) return listingOf(root, false, rankRecent(files).map(i => file(files[i])), files.length > RECENT_FILES ? 'recent' : undefined);
   const picked = pickCandidates(files, terms);
   return listingOf(root, picked.cut !== undefined, picked.candidates.map(file), picked.cut);

@@ -53,6 +53,28 @@ export function attachWindowsJob(child: ChildProcess, log: Log = defaultLog): vo
   log(`작업 개체에 작업자를 넣었어(PID ${pid})`);
 }
 
+/**
+ * Put a chat engine and what it starts in a job the OS ends when this app dies, however it dies.
+ * An engine that ends by itself releases the job, so the commands it leaves keep running while the app does.
+ * The app's own job (libuv) still ends them when the app exits. No breakaway is allowed: Git Bash would take it.
+ */
+export function holdWindowsJob(child: ChildProcess, log: Log = defaultLog): void {
+  const pid = child.pid;
+  if (process.platform !== 'win32' || !pid) return;
+  try {
+    const api = processes();
+    const job = api.joAttach(pid);
+    const error = api.joError(job);
+    if (error) throw new Error(`Win32 ${error}`);
+    child.once('exit', () => {
+      const failed = api.joRelease(job);
+      if (failed) log(/* i18n-keep: Backend log. */ `끝난 엔진의 작업 개체를 풀지 못했어(PID ${pid}): Win32 ${failed}`);
+    });
+  } catch (error) {
+    log(/* i18n-keep: Backend log. */ `엔진을 작업 개체에 넣지 못해 앱이 강제 종료되면 띄운 명령이 남을 수 있어(PID ${pid}): ${(error as Error).message}`);
+  }
+}
+
 /** The job fallback also terminates shell descendants and waits for taskkill to exit. */
 export function killWindowsTree(pid: number): Promise<void> {
   return new Promise((resolve, reject) => {

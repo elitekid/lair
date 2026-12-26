@@ -44,7 +44,6 @@ const ko = defineKo({
   'replySummary.toast.noTarget': '요약할 AI 답이 없습니다',
   // Conversation settings row
   'replySummary.settings.label': '답 요약 모델',
-  'replySummary.settings.desc': '답 요약에 사용할 모델입니다. 자동은 엔진마다 가장 가벼운 모델을 씁니다.',
   'replySummary.settings.auto': '자동',
   'replySummary.settings.expand': '엔진별로 바꾸기',
   'replySummary.settings.allAuto': '모두 자동',
@@ -89,7 +88,6 @@ const en = defineEn(ko, {
   'replySummary.error.failed': "Couldn't summarize",
   'replySummary.toast.noTarget': 'There is no AI reply to summarize',
   'replySummary.settings.label': 'Reply summary model',
-  'replySummary.settings.desc': "Model used for reply summaries. Auto uses each engine's lightest model.",
   'replySummary.settings.auto': 'Auto',
   'replySummary.settings.expand': 'Change per engine',
   'replySummary.settings.allAuto': 'All auto',

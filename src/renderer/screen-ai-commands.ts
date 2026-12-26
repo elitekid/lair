@@ -33,7 +33,7 @@ import { currentSetId, heldInOtherSet, listSets, paneKeysOfSet, removeNumberedFr
 import { leaves, type DockEdge } from '../logic/pane-layout-tree.js';
 import { app, peekPane, closePane, livePane, paneSession, paneTargetSession, paneVisible, refreshFailureCount, movePanes, refreshPane, restorePaneSizes, splitPane, swapPanes, undoPaneMoveById, type Pane } from './state.js';
 import { isDockCollapsed, isHistoryCollapsed, isWorkingExpanded, setDockCollapsed, setHistoryCollapsed, setWorkingExpanded } from './sidebar-fold.js';
-import { saveTerminalSettings, TERMINAL_LOOK_IDS, TERMINAL_THEME_IDS, terminalSettings, terminalShells } from './terminal.js';
+import { saveTerminalSettings, TERMINAL_THEME_IDS, terminalSettings, terminalShells } from './terminal.js';
 import { browserClearData, browserClose, browserNavHistory, browserNavigate, browserOpen, browserTabs } from './screen-ai-browser.js';
 import { browserDuplicate, browserFind, browserFindResult, browserKeep, browserMove, browserMute, browserPin, browserReopen, browserSitePermissionForget, browserSitePermissions, browserVaultForget, browserZoom } from './screen-ai-browser-tabs.js';
 import { browserDownloadControl, browserDownloads } from './screen-ai-browser-downloads.js';
@@ -52,7 +52,7 @@ import { composerHeight } from './composer-resize.js';
 import { libraryHideBroken, libraryNotice, libraryState } from './screen-ai-library.js';
 import { selectLibraryTabForAi } from './file-library.js';
 import { isLibraryTab } from './file-library-tabs.js';
-import { accountCliGuide, accountNoticeDismiss } from './screen-ai-accounts.js';
+import { accountNoticeDismiss } from './screen-ai-accounts.js';
 import { engineDetail } from './screen-ai-engines.js';
 import { scanRemoteQr, disconnectComputer, openComputerWindow, openLocalWindow, switchComputer } from './screen-ai-computers.js';
 import { boardPanelState } from './screen-ai-board.js';
@@ -472,26 +472,24 @@ const setUiLanguage: Handler = async args => {
 
 const terminalSettingsCommand: Handler = async args => {
   const shell = str(args, 'shell');
-  const style = str(args, 'style');
   const theme = str(args, 'theme');
   const fontSize = num(args, 'fontSize');
-  if (shell === undefined && style === undefined && theme === undefined && fontSize === undefined) return fail('failed', st('appActions.screen.noChange'));
+  if (shell === undefined && theme === undefined && fontSize === undefined) return fail('failed', st('appActions.screen.noChange'));
   if (shell !== undefined) {
     let list: Awaited<ReturnType<typeof terminalShells>>;
     try { list = await terminalShells(); } catch { return fail('failed', st('appActions.screen.readFailed')); }
     // An empty value selects the OS default shell.
     if (shell !== '' && !list.shells.some(item => item.id === shell)) return invalid('shell');
   }
-  if (style !== undefined && !TERMINAL_LOOK_IDS.includes(style)) return invalid('style', TERMINAL_LOOK_IDS);
   if (theme !== undefined && !TERMINAL_THEME_IDS.includes(theme)) return invalid('theme', TERMINAL_THEME_IDS);
   if (fontSize !== undefined && !validTerminalFontSize(fontSize)) return invalid('fontSize');
   const saved = saveTerminalSettings({
-    ...(shell !== undefined ? { shellId: shell } : {}), ...(style !== undefined ? { look: style as ReturnType<typeof terminalSettings>['look'] } : {}),
+    ...(shell !== undefined ? { shellId: shell } : {}),
     ...(theme !== undefined ? { theme: theme as ReturnType<typeof terminalSettings>['theme'] } : {}), ...(fontSize !== undefined ? { fontSize } : {}),
   });
   if (!saved) return fail('failed', st('appActions.screen.notSaved'));
   const now = terminalSettings();
-  return done({ shell: now.shellId, style: now.look, theme: now.theme, fontSize: now.fontSize });
+  return done({ shell: now.shellId, theme: now.theme, fontSize: now.fontSize });
 };
 
 /** Conversation color mode and background strength for this view. Accept known values only, then reread and report actual settings. Preserve strength if omitted. */
@@ -657,7 +655,7 @@ const screenSettings: Handler = async args => {
     convColor,
     uiLanguage: { setting: uiLanguageSettingNow(), options: UI_LANGUAGE_SETTINGS },
     terminal: {
-      shell: terminal.shellId, shells: shells?.list ?? [], style: terminal.look, styles: TERMINAL_LOOK_IDS, theme: terminal.theme, themes: TERMINAL_THEME_IDS,
+      shell: terminal.shellId, shells: shells?.list ?? [], theme: terminal.theme, themes: TERMINAL_THEME_IDS,
       fontSize: terminal.fontSize, fontSizeMin: TERMINAL_FONT_SIZE_MIN, fontSizeMax: TERMINAL_FONT_SIZE_MAX, composer: terminal.composer,
     },
     preferSet: preferSetOnClick(),
@@ -923,7 +921,6 @@ export const SCREEN_AI_HANDLERS: Record<ScreenAiCommandId, Handler> = {
   'library-notice': libraryNotice,
   'library-tab': libraryTab,
   'account-notice-dismiss': accountNoticeDismiss,
-  'account-cli-guide': accountCliGuide,
   'engine-detail': engineDetail,
   'image-viewer-open': imageViewerOpen,
   'image-viewer-state': imageViewerState,

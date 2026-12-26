@@ -75,11 +75,8 @@
   border: var(--ui-active-width) solid var(--ui-active-color);
   border-radius: var(--ui-active-radius);
 }
-/* Keep inactive terminal panes undimmed and use the regular border color for the card's blue inner focus outline. */
+/* Keep inactive terminal panes undimmed. */
 [data-ui-style] .pane-grid.is-split .pane-host.is-terminal:not(.focused) .terminal-mount { opacity: 1; }
-html[data-terminal-look="card"] .pane-host.is-terminal.focused .terminal-body.terminal-body.terminal-body {
-  border-color: color-mix(in srgb, var(--terminal-fg, var(--text-primary)) 16%, var(--terminal-bg, var(--bg-primary)));
-}
 
 /* Suggested follow-up questions after the response
    Place .next-suggest-wrap directly after the message list in .chat-container. No chips, backgrounds, shadows or pills. Match response left edge and width up to 48rem. */
@@ -148,14 +145,6 @@ html[data-terminal-look="card"] .pane-host.is-terminal.focused .terminal-body.te
 @media (max-width: 768px) {
   [data-ui-style] #app .right-split-panel:not(.docs-fullscreen) { border-radius: 0; }
 }
-
-/* Settings preview tiles depict their own style regardless of the current style using selectors independent of document root attributes. */
-.sv-theme-tile .sv-theme-preview.is-style-main { box-sizing: border-box; grid-template-columns: 26% 1fr; gap: 4px; padding: 5px 5px 5px 0; border-radius: 6px; background: #f2f2f0; }
-.sv-theme-tile .sv-theme-preview.is-style-main > span:first-child { background: linear-gradient(#cfcfca, #cfcfca) 8px 8px / 60% 3px no-repeat, linear-gradient(#cfcfca, #cfcfca) 8px 16px / 45% 3px no-repeat; }
-.sv-theme-tile .sv-theme-preview.is-style-main > span:last-child { border-radius: 5px; background: #fdfdfc; box-shadow: 0 1px 2px rgba(29, 29, 27, 0.10); }
-.sv-theme-tile .sv-theme-preview.is-style-line { box-sizing: border-box; grid-template-columns: 26% 1fr; gap: 0; padding: 0; border-radius: 2px; background: #f9f9f7; }
-.sv-theme-tile .sv-theme-preview.is-style-line > span:first-child { border-right: 1px solid #d5d5d0; background: linear-gradient(#cfcfca, #cfcfca) 8px 8px / 60% 1px no-repeat, linear-gradient(#cfcfca, #cfcfca) 8px 16px / 45% 1px no-repeat; }
-.sv-theme-tile .sv-theme-preview.is-style-line > span:last-child { background: linear-gradient(#d5d5d0, #d5d5d0) 0 13px / 100% 1px no-repeat, #f9f9f7; }
 
 /* Share VS Code Git extension default colors across main and line with separate dark and light values. Dim ignored names without status letters. */
 [data-theme="dark"] { --git-modified: #E2C08D; --git-untracked: #73C991; --git-added: #81b88b; --git-deleted: #c74e39; --git-renamed: #73C991; --git-conflict: #e4676b; --git-ignored: #8C8C8C; }

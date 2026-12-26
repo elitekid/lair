@@ -2,7 +2,7 @@
  * Convert a custom theme file to CSS variables for both main process window arguments and renderer broadcasts.
  * Validation runs before saving. Convert only listed names, skip unknown values and let CSS supply defaults for missing variables.
  */
-import { THEME_BG_AREAS, THEME_ICON_SETS, THEME_TOKENS, type ThemeApplyList, type ThemeBackground, type ThemeFile } from '../shared/theme-catalog';
+import { THEME_BG_AREAS, THEME_TOKENS, type ThemeApplyList, type ThemeBackground, type ThemeFile } from '../shared/theme-catalog';
 import { MONO_FALLBACK, SANS_FALLBACK } from './theme-fonts';
 import { cssValueOf, parseColor, parseFileIconMap, themeAssetUrl } from './theme-values';
 
@@ -10,8 +10,8 @@ import { cssValueOf, parseColor, parseFileIconMap, themeAssetUrl } from './theme
 const styleDerived = ["status.warn --warn-rgb","accent.action --action-rgb --accent-rgb --focus-rgb"] as const;
 const styleFits = ["cover cover no-repeat","contain contain no-repeat","tile auto repeat","center auto no-repeat"] as const;
 const styleKeys = ["font.ui","font.body","font.mono","font.terminal","title.sidebar","title.pane","text.scale","text.bodyScale","text.monoScale","icons.set","icons.scale","icons.files","icons.fileLabel","regular","off","terminal.","code.","--term-{scheme}"] as const;
-const [ui, body, mono, terminal, sidebar, pane, scale, bodyScale, monoScale,
-  setKey, scaleKey, filesKey, labelKey, DEFAULT_ICON_SET, labelOff, terminalPrefix, codePrefix, termVariable] = styleKeys;
+const [ui, body, mono, terminal, sidebar, pane, scale, bodyScale, monoScale, ,
+  scaleKey, filesKey, labelKey, DEFAULT_ICON_SET, labelOff, terminalPrefix, codePrefix, termVariable] = styleKeys;
 const styleBackground = '0021';
 const stylePair = '02684578';
 const styleMarks = '02222222133333331333333313333333';
@@ -108,7 +108,7 @@ function palettes(file: ThemeFile, web: boolean) {
   return { light, dark, layers };
 }
 
-// Check only shared icon settings. Preserve separate scaling and per-file overrides even for invalid names.
+// The generated table also handles legacy sets. Leave that bit unset and preserve scale and file labels.
 const styleIcons = '10325476';
 /** Use web host URLs for images and imported icons when web is true. Default to desktop-only URLs. */
 export function buildThemeApply(file: ThemeFile | null, web = false): ThemeApplyList {
@@ -128,12 +128,10 @@ export function buildThemeApply(file: ThemeFile | null, web = false): ThemeApply
   const marks = Number(styleMarks[present]);
   const { light, dark, layers } = palettes(file, web);
   const font = file.values[terminal];
-  const set = file.values[setKey];
   const ratio = file.values[scaleKey];
   const files = file.values[filesKey];
-  const known = typeof set === 'string' && (THEME_ICON_SETS as readonly string[]).includes(set);
   const finite = typeof ratio === 'number' && Number.isFinite(ratio);
-  const icons = Number(styleIcons[Number(known) * 4 + Number(finite) * 2 + Number(file.values[labelKey] === labelOff)]);
+  const icons = Number(styleIcons[Number(finite) * 2 + Number(file.values[labelKey] === labelOff)]);
   const colorKey = [...colors].sort()
     .map(key => `${key}=${JSON.stringify([file.values[key], file.light[key], file.dark[key]])}`).join(';');
   return {
@@ -149,7 +147,7 @@ export function buildThemeApply(file: ThemeFile | null, web = false): ThemeApply
       panelImage: !!file.backgrounds.panel?.image,
     },
     terminalFont: terminalRow && Array.isArray(font) ? cssValueOf(terminalRow, font) : null,
-    iconSet: icons & 4 ? set as string : DEFAULT_ICON_SET,
+    iconSet: DEFAULT_ICON_SET,
     iconPack: file.icons ? { url: themeAssetUrl('icons', file.icons.file, file.id, web), count: file.icons.count } : null,
     iconScale: icons & 2 ? ratio as number : null,
     fileIcons: typeof files === 'string' ? parseFileIconMap(files).map : {},

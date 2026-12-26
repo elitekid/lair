@@ -17,7 +17,7 @@ export interface TerminalOutputSocketOptions {
 }
 
 function assertDir(path: string): void {
-  if (Buffer.byteLength(path, 'utf8') > MAX_SOCK_PATH) throw new Error(`터미널 출력 소켓 경로가 너무 길어(${Buffer.byteLength(path, 'utf8')} > ${MAX_SOCK_PATH}).`);
+  if (Buffer.byteLength(path, 'utf8') > MAX_SOCK_PATH) throw new Error(`터미널 출력 소켓 경로가 너무 깁니다(${Buffer.byteLength(path, 'utf8')} > ${MAX_SOCK_PATH}).`);
   const dir = dirname(path);
   try {
     mkdirSync(dir, { mode: 0o700 });
@@ -25,19 +25,19 @@ function assertDir(path: string): void {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   const stat = lstatSync(dir);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('터미널 출력 소켓 폴더가 올바르지 않아.');
-  if ((stat.mode & 0o777) !== 0o700) throw new Error('터미널 출력 소켓 폴더 권한이 0700이 아니야.');
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('터미널 출력 소켓 폴더가 올바르지 않습니다.');
+  if ((stat.mode & 0o777) !== 0o700) throw new Error('터미널 출력 소켓 폴더 권한이 0700이 아닙니다.');
   const expectedUid = process.getuid?.();
-  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('터미널 출력 소켓 폴더 소유자가 현재 사용자와 달라.');
+  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('터미널 출력 소켓 폴더 소유자가 현재 사용자와 다릅니다.');
 }
 
 function assertSocketFile(path: string): void {
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) throw new Error('터미널 출력 소켓 경로에 심볼릭 링크가 있어.');
-  if ((stat.mode & constants.S_IFMT) !== constants.S_IFSOCK) throw new Error('터미널 출력 소켓 파일 종류가 맞지 않아.');
-  if ((stat.mode & 0o777) !== 0o600) throw new Error('터미널 출력 소켓 권한이 0600이 아니야.');
+  if (stat.isSymbolicLink()) throw new Error('터미널 출력 소켓 경로에 심볼릭 링크가 있습니다.');
+  if ((stat.mode & constants.S_IFMT) !== constants.S_IFSOCK) throw new Error('터미널 출력 소켓 파일 종류가 맞지 않습니다.');
+  if ((stat.mode & 0o777) !== 0o600) throw new Error('터미널 출력 소켓 권한이 0600이 아닙니다.');
   const expectedUid = process.getuid?.();
-  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('터미널 출력 소켓 소유자가 현재 사용자와 달라.');
+  if (expectedUid !== undefined && stat.uid !== expectedUid) throw new Error('터미널 출력 소켓 소유자가 현재 사용자와 다릅니다.');
 }
 
 function removeStaleSocket(path: string): void {
@@ -195,7 +195,7 @@ export function openTerminalOutputSocket(options: TerminalOutputSocketOptions): 
   };
 
   const whenListening = (): Promise<void> => {
-    if (closed) return Promise.reject(new Error('터미널 출력 소켓이 이미 닫혔어.'));
+    if (closed) return Promise.reject(new Error('터미널 출력 소켓이 이미 닫혔습니다.'));
     if (listenPromise) return listenPromise;
     listenPromise = new Promise<void>((resolve, reject) => {
       const next = createServer(accept);

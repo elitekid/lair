@@ -1,7 +1,7 @@
 // Shared rules for reading saved terminal settings in renderer/terminal and desktop/remote-pc.
 export const TERMINAL_SETTINGS_KEY = 'lair-next.terminal.v1';
 
-export const TERMINAL_SETTINGS_DEFAULTS = { shellId: '', fontSize: 13, composer: true, look: 'lair', theme: 'auto' } as const;
+export const TERMINAL_SETTINGS_DEFAULTS = { shellId: '', fontSize: 13, composer: true, theme: 'auto' } as const;
 /** Font size range. ScreenTerminalArgs in src/remote/phone-contract.ts repeats these bounds to keep the fixed mobile app contract separate. */
 export const TERMINAL_FONT_SIZE_MIN = 10;
 export const TERMINAL_FONT_SIZE_MAX = 24;
@@ -11,21 +11,21 @@ export function validTerminalFontSize(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= TERMINAL_FONT_SIZE_MIN && Number(value) <= TERMINAL_FONT_SIZE_MAX;
 }
 
-/** Split the legacy combined style setting into [appearance, color]. */
-const LEGACY_STYLE: Record<string, readonly [string, string]> = {
-  lair: ['lair', 'auto'], editor: ['editor', 'auto'], card: ['card', 'auto'], minimal: ['minimal', 'auto'],
-  campbell: ['wt', 'auto'], paper: ['card', 'paper'], d2coding: ['d2coding', 'auto'],
-};
+/** The old single style combined a look and its default palette. Paper alone had an explicit color. */
+const LOOK_COLORS = new Map<string, string>([
+  ['editor', 'vscode'], ['card', 'tokyo'], ['minimal', 'catppuccin'], ['wt', 'campbell'], ['d2coding', 'app'],
+]);
 
-/** Use valid saved fields and default each invalid field. The caller catches the exception when saved is null. */
-export function readTerminalSettings(saved: Record<string, unknown>, looks: readonly string[], themes: readonly string[]): { shellId: string; fontSize: number; composer: boolean; look: string; theme: string } {
+/** Resolve automatic colors before dropping the look. Older phones may still send a look. */
+export function readTerminalSettings(saved: Record<string, unknown>, themes: readonly string[]) {
   const defaults = TERMINAL_SETTINGS_DEFAULTS;
-  const legacy = saved.look === undefined && typeof saved.style === 'string' ? LEGACY_STYLE[saved.style] : undefined;
+  const legacy = saved.look === undefined ? saved.style : undefined;
+  const look = saved.look ?? (legacy === 'campbell' ? 'wt' : legacy === 'paper' ? 'card' : legacy);
+  const theme = typeof saved.theme === 'string' && themes.includes(saved.theme) ? saved.theme : legacy === 'paper' ? 'paper' : defaults.theme;
   return {
     shellId: typeof saved.shellId === 'string' ? saved.shellId : defaults.shellId,
     fontSize: validTerminalFontSize(saved.fontSize) ? saved.fontSize : defaults.fontSize,
     composer: typeof saved.composer === 'boolean' ? saved.composer : defaults.composer,
-    look: typeof saved.look === 'string' && looks.includes(saved.look) ? saved.look : legacy?.[0] ?? defaults.look,
-    theme: typeof saved.theme === 'string' && themes.includes(saved.theme) ? saved.theme : legacy?.[1] ?? defaults.theme,
+    theme: theme === 'auto' && typeof look === 'string' ? LOOK_COLORS.get(look) ?? theme : theme,
   };
 }

@@ -126,7 +126,7 @@ export function normalizeProviderModels(value: unknown): { models: string[] } | 
 export function buildProviderConfig(engine: EngineId, input: unknown): { provider: ProviderConfig } | ProviderRefusal {
   if (!record(input)) return { error: '연결 설정 모양이 틀렸어.', errorI18n: wire('wireEngine.provider.configShape') };
   const kind = input.kind;
-  if (kind !== 'api-key' && kind !== 'custom' && kind !== 'local') return { error: '연결 갈래를 골라 줘.', errorI18n: wire('wireEngine.provider.kindRequired') };
+  if (kind !== 'api-key' && kind !== 'custom' && kind !== 'local') return { error: '연결 종류를 골라 줘.', errorI18n: wire('wireEngine.provider.kindRequired') };
   const listed = normalizeProviderModels(input.models);
   if ('error' in listed) return listed;
   if (input.needsKey !== undefined && typeof input.needsKey !== 'boolean') return { error: '키 필요 여부 모양이 틀렸어.', errorI18n: wire('wireEngine.provider.needsKeyShape') };

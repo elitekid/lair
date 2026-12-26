@@ -791,7 +791,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       try {
         const result = object(await request('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId: request_.id,
           input: steerInput }));
-        if (result?.turnId !== turnId) throw new Error('Codex가 다른 실행에 추가 지시를 받았다고 답했어.');
+        if (result?.turnId !== turnId) throw new Error('Codex가 다른 실행에 추가 지시를 받았다고 답했습니다.');
         return { kind: 'accepted' };
       } catch (error) {
         if (error instanceof RpcResponseError) return { kind: 'rejected', reason: error.message, sent: true };
@@ -1134,7 +1134,7 @@ function openCodexConnection(spec: CodexSpec, opener: EngineInput, fingerprint =
       void Promise.resolve().then(() => controller.signal.aborted ? undefined : input.onElicitation!({ request, signal: controller.signal }))
         .then(decision => {
           if (!decision || gen !== generation || controller.signal.aborted || terminal || closed || elicitations.get(idKey) !== controller) return;
-          if (!['accept', 'decline', 'cancel'].includes(decision.action)) throw new Error('지원하지 않는 도구 요청 응답이야.');
+          if (!['accept', 'decline', 'cancel'].includes(decision.action)) throw new Error('지원하지 않는 도구 요청 응답입니다.');
           // Include content only for accepted forms. URL acceptance, denial and cancellation use null.
           write({ id, result: { action: decision.action, content: decision.action === 'accept' && request.mode === 'form' ? decision.content ?? null : null, _meta: null } });
           elicitations.delete(idKey);

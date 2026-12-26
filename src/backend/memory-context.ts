@@ -100,7 +100,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
         chars: picked.reduce((sum, item) => sum + deliveryChars(item.text), 0) };
       memoryPins.set(turn.id, pin);
     } catch (error) {
-      deps.reportError(`공통 기억을 읽지 못해 이번 요청에는 싣지 않아. ${message(error)}`);
+      deps.reportError(`공통 기억을 읽지 못해 이번 요청에는 포함하지 않습니다. ${message(error)}`);
       delete turn.memory;
     }
   }
@@ -135,7 +135,7 @@ export function createMemoryContext(deps: MemoryContextDeps) {
       const name = projectId ? deps.project(projectId)?.name ?? '' : '';
       return engineText(ENGINE_TEXT.commonMemory, deps.engineLanguageOf(session)).block(memory.version,global, project.length ? { name, items: project } : undefined, own);
     } catch (error) {
-      deps.reportError(`공통 기억 글을 다시 만들지 못해 이번 요청에는 싣지 않아. ${message(error)}`);
+      deps.reportError(`공통 기억 글을 다시 만들지 못해 이번 요청에는 포함하지 않습니다. ${message(error)}`);
       return undefined;
     }
   }

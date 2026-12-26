@@ -50,6 +50,7 @@ import { schedulePanelOpen } from './schedule-panel.js';
 import { notepadPanelOpen } from './notepad-panel.js';
 import { afterLeavingSettings, settingsHasPage, settingsOpen, revealSetting, type SettingsPage } from './settings-view.js';
 import { openQuickOpen } from './files-panel.js';
+import { openSettingsCompare, settingsCompareBridge } from './settings-compare.js';
 import { remoteTempOpen } from './remote-secrets.js';
 import { sessionCommands, setSidebar } from './sidebar.js';
 import { openStartBoard } from './start-view.js';
@@ -274,11 +275,6 @@ const themeCustomHandlers: Record<'theme-custom-off' | 'theme-custom-next' | 'th
   'theme-custom-next': themeCustomHandler(switchToNextTheme, name => themeText('settings.themeList.toast.switched', { name: name ?? '' })),
   'theme-custom-undo': themeCustomHandler(undoTheme, name => themeText('settings.themeList.toast.undone', { name: name ?? '' })),
 };
-const styleHandler = (value: 'main' | 'line'): Handler => ({
-  run: () => { void window.lair.theme.setStyle(value).catch(() => undefined); },
-  checked: () => Boolean(document.querySelector(`[data-ui-style-choice="${value}"].active`)),
-});
-
 const engineTerminal = (engine: EngineId): Handler => ({
   run: () => { if (!inputOpen()) { toast(inputBlockReason(), 4000); return; } void openEngineTerminal(engine, undefined, undefined, { peek: true }); },
   visible: () => {
@@ -547,8 +543,6 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   'theme-dark': themeHandler('dark'),
   'theme-system': themeHandler('system'),
   ...themeCustomHandlers,
-  'style-main': styleHandler('main'),
-  'style-line': styleHandler('line'),
   'files-folder-view': { run: () => setPackageView(false), checked: () => !packageViewOn() },
   'files-package-view': { run: () => setPackageView(true), checked: packageViewOn },
   // Toggle resources via the visible status bar button to avoid importing the status bar, as with the status bar toggle. Hide the command if the cell is hidden or the bar disabled.
@@ -607,6 +601,7 @@ export const HANDLERS: Record<Exclude<ScreenCommandId, RemovedCommand>, Handler>
   'notify-os-on': notifyOsHandler(true),
   'notify-os-off': notifyOsHandler(false),
   'settings-data': settingsHandler('data-backup'),
+  'settings-compare': { run: openSettingsCompare, visible: () => settingsCompareBridge() !== null },
   'ui-language': { run: () => revealSetting({ page: 'general', row: 'row-ui-language' }), visible: () => settingsHasPage('general') },
   // Show in every non-web window because shortcuts.ts opens connection settings in both local and connected windows.
   'remote-connect': viaApp('remote-connect', () => window.lair.remote.mode === 'local' || !isWebClient()),

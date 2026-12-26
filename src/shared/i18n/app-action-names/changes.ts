@@ -4,7 +4,7 @@ export const APP_ACTION_NAMES_CHANGES_KO = {
   'appActions.name.changes.generated-attach': '생성된 이미지 대화에 첨부하기',
   'appActions.name.changes.git-settings-author': 'Git 커밋 작성자 바꾸기',
   'appActions.name.changes.git-settings-ssh-key': 'SSH 공개키 읽기',
-  'appActions.name.changes.link-issue': 'GitHub 이슈를 대화에 잇기',
+  'appActions.name.changes.link-issue': 'GitHub 이슈를 대화에 연결하기',
   'appActions.name.changes.list-file-versions': '파일 버전 목록 읽기',
   'appActions.name.changes.read-check-log': 'PR 검사 실패 기록 읽기',
   'appActions.name.changes.read-file-version': '파일 버전 하나 읽기',

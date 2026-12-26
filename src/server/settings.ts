@@ -75,17 +75,17 @@ interface ParsedSettings { settings: RemoteSettings; parsed: Partial<RemoteSetti
 
 /** Read and normalize without writing. A missing file yields defaults and null for parsed. */
 function parseSettingsFile(path: string, hostId: string, hostName: string): ParsedSettings {
-  if (!HOST_ID.test(hostId)) throw new Error('serverconfig hostId 형식이 올바르지 않아.');
+  if (!HOST_ID.test(hostId)) throw new Error('serverconfig hostId 형식이 올바르지 않습니다.');
   const fixedHostId = hostId.toLowerCase();
   if (!existsSync(path)) return { settings: numberWebOrigins(defaultSettings(fixedHostId, hostName), SERVER_PACKAGED), parsed: null, changed: true };
   let parsed: Partial<RemoteSettings>;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<RemoteSettings>;
   } catch {
-    throw new Error('remote/settings.json 형식이 올바르지 않아.');
+    throw new Error('remote/settings.json 형식이 올바르지 않습니다.');
   }
   if (typeof parsed.hostId === 'string' && parsed.hostId.toLowerCase() !== fixedHostId) {
-    throw new Error('remote/settings.json hostId가 serverconfig와 달라. 수동으로 맞춘 뒤 다시 시작해.');
+    throw new Error('remote/settings.json hostId가 serverconfig와 다릅니다. 두 값을 직접 맞춘 뒤 다시 시작해 주세요.');
   }
   const settings = normalizeSettings(parsed, fixedHostId, hostName);
   return { settings, parsed, changed: parsed.hostId !== fixedHostId || JSON.stringify(parsed) !== JSON.stringify(settings) };

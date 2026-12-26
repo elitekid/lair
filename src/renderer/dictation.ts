@@ -1352,11 +1352,12 @@ function webPath(path: string): string {
 
 function statusText(status: SpeechStatus): string {
   if (!status.available) return status.unavailable ?? composerText('composer.dict.noBuild');
-  const state = status.state === 'ready' ? composerText('composer.dict.stateReady', { size: megabytes(status.bytes), path: webPath(status.path) })
+  const state = status.state === 'ready' ? composerText('composer.dict.stateReady', { size: megabytes(status.bytes) })
     : status.state === 'downloading' ? composerText('composer.dict.stateDownloading', { percent: percent(status), received: megabytes(status.received), total: megabytes(status.bytes) })
       : status.state === 'verifying' ? composerText('composer.dict.stateVerifying')
-        : status.received > 0 ? composerText('composer.dict.statePaused', { percent: percent(status), path: webPath(status.path) })
-          : composerText('composer.dict.stateMissing', { size: megabytes(status.bytes), path: webPath(status.path) });
+        : status.received > 0 ? composerText('composer.dict.statePaused', { percent: percent(status) })
+          // The web reports the host's model. A desktop window reports its own model and may send recordings to the host.
+          : composerText(isWeb() ? 'composer.dict.stateMissingHost' : status.runner?.where === 'host' ? 'composer.dict.stateMissingSent' : 'composer.dict.stateMissing', { size: megabytes(status.bytes) });
   return status.error ? composerText('composer.dict.stateLastError', { state, error: status.error }) : state;
 }
 

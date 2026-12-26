@@ -620,6 +620,11 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     const applied = checked.applied;
     const pre = Array.isArray(req.preRejected) ? req.preRejected.filter(item => typeof item?.key === 'string' && (item.code === 'font-missing' || item.code === 'bad-license')) : [];
     const rejected = [...pre, ...ingested.rejected, ...checked.rejected];
+    // File validators retain legacy weights for import, but edits cannot select them.
+    if (Object.hasOwn(applied, 'icons.set')) {
+      delete applied['icons.set'];
+      rejected.push({ key: 'icons.set', code: 'unknown-key' });
+    }
     // Apply selected keys and remove unused font rows. Share this calculation between placeFonts size checks and the final revision.
     const compose = (picked: Record<string, unknown>, fonts: Record<string, ThemeFontFile>): ThemeFile => {
       const values: ThemeValueMap = { ...base.values };
@@ -736,12 +741,12 @@ export function createThemeStore(deps: ThemeStoreDeps) {
     if (storeReset[mode] === '0') return { ok: false, code: 'bad-request' };
     if (req.scope === 'all') {
       next = touch(base, { values: {}, light: {}, dark: {}, backgrounds: {}, fonts: {} });
-      // A full reset also clears imported icons and scenes, keeping only the weight set.
+      // A full reset also clears imported icons and scenes.
       delete next.icons;
       delete next.scene;
     } else {
       const keys = new Set<string>();
-      for (const key of req.keys ?? []) { if (themeToken(key)) keys.add(key); else rejected.push({ key, code: 'unknown-key' }); }
+      for (const key of req.keys ?? []) { if (key !== 'icons.set' && themeToken(key)) keys.add(key); else rejected.push({ key, code: 'unknown-key' }); }
       const backgrounds = { ...base.backgrounds };
       for (const area of req.areas ?? []) {
         if (!(THEME_BG_AREAS as readonly string[]).includes(area)) { rejected.push({ key: area, code: 'unknown-key' }); continue; }

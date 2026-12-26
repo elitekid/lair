@@ -34,7 +34,7 @@ function closedBackupOutcome(item: { backup?: boolean; deferredError?: string; d
   const base = { ...(outcome?.folder ? { folder: outcome.folder } : {}), ...(outcome?.deleted !== undefined ? { deleted: outcome.deleted } : {}) };
   const causeI18n = outcome?.detailI18n ? { causeI18n: outcome.detailI18n } : {};
   if (outcome?.kind === 'aborted') return { kind: 'aborted', ...base };
-  if (outcome?.kind === 'failed') return { kind: 'failed', ...base, cause: item.deferredError ?? outcome.detail ?? '백업이 실패했어.', ...causeI18n };
+  if (outcome?.kind === 'failed') return { kind: 'failed', ...base, cause: item.deferredError ?? outcome.detail ?? '백업이 실패했습니다.', ...causeI18n };
   if (outcome?.kind === 'unknown' || (!outcome?.kind && !closeInfo.confirmed)) return { kind: 'unknown', ...base, ...(outcome?.detail ? { cause: outcome.detail } : {}), ...causeI18n };
   return null;
 }
@@ -44,14 +44,14 @@ function closedRequestMessage(item: { deferredError?: string; deferredOutcome?: 
   closeInfo: { confirmed: boolean }): string {
   const outcome = item.deferredOutcome;
   if (outcome?.kind === 'aborted') {
-    const cleaned = outcome.folder ? (outcome.deleted ? ` 미완성 백업 폴더 ${outcome.folder} 는 지웠어.` : ` 미완성 백업 폴더 ${outcome.folder} 는 지우지 못했어. 직접 확인해 줘.`) : '';
-    return `이 서버가 종료되면서 백업이 중단됐어.${cleaned}`;
+    const cleaned = outcome.folder ? (outcome.deleted ? ` 미완성 백업 폴더 ${outcome.folder} 는 지웠습니다.` : ` 미완성 백업 폴더 ${outcome.folder} 는 지우지 못했습니다. 직접 확인해 주세요.`) : '';
+    return `이 서버가 종료되면서 백업이 중단되었습니다.${cleaned}`;
   }
-  if (outcome?.kind === 'failed') return item.deferredError ?? outcome.detail ?? '백업이 실패했어.';
+  if (outcome?.kind === 'failed') return item.deferredError ?? outcome.detail ?? '백업이 실패했습니다.';
   if (outcome?.kind === 'unknown' || (!outcome?.kind && item.deferredError !== undefined && !closeInfo.confirmed)) {
-    return '결과를 확인하지 못했어. 백업 폴더에 완성 표지(manifest.json)가 있는지 확인해 줘.';
+    return '결과를 확인하지 못했습니다. 백업 폴더에 완료 확인 파일(manifest.json)이 있는지 확인해 주세요.';
   }
-  return item.deferredError ? `이 서버가 끝나 요청을 마치지 못했어. (${item.deferredError})` : '이 서버가 끝나 요청을 마치지 못했어.';
+  return item.deferredError ? `이 서버가 종료되어 요청을 마치지 못했습니다. (${item.deferredError})` : '이 서버가 종료되어 요청을 마치지 못했습니다.';
 }
 
 /**
@@ -493,10 +493,10 @@ export async function startHostController(options: HostControllerOptions): Promi
     log(`터미널 자식 종료 · code=${code ?? 'null'} signal=${signal ?? 'null'}${info.kind ? ` (${info.kind})` : ''}`);
     if (!(signal === null && (code === 0 || code === 3))) { void shutdownInternal('terminal-child-exit'); return; }
     // Warn on code 3 or a missing result. handleCleanupResult already recorded any result received.
-    if (!info.result) noteUnconfirmed('missing', ['정리 결과를 받지 못했어(결과 미수신)'], null, entryId);
-    else if (code === 3 && info.result.confirmed) noteUnconfirmed('exit', ['종료 코드 3 · 정리 결과 전달을 확인하지 못했어'], info.result, entryId);
+    if (!info.result) noteUnconfirmed('missing', ['정리 결과를 받지 못했습니다(결과 미수신)'], null, entryId);
+    else if (code === 3 && info.result.confirmed) noteUnconfirmed('exit', ['종료 코드 3 · 정리 결과 전달을 확인하지 못했습니다'], info.result, entryId);
     if (publishedId === entryId) { terminal = null; publishedId = null; }
-    if (preparingEntryId === entryId) rejectSocketWaiters('터미널 보조 프로세스가 준비 도중 끝났어.');
+    if (preparingEntryId === entryId) rejectSocketWaiters('터미널 보조 프로세스가 준비 도중 종료되었습니다.');
   };
 
   const spawnTerminal = (): { entryId: string; started: Promise<NodeTerminalHost> } => {
@@ -529,7 +529,7 @@ export async function startHostController(options: HostControllerOptions): Promi
   };
 
   const retryError = (reason: string, retryAtIso: string, leftMs: number): Error => Object.assign(
-    new Error(`터미널을 준비하지 못했어(${reason}). ${Math.max(1, Math.ceil(leftMs / 1000))}초 뒤(${new Date(retryAtIso).toLocaleTimeString('ko-KR', { hour12: false })})에 다시 시도할 수 있어.`),
+    new Error(`터미널을 준비하지 못했습니다(${reason}). ${Math.max(1, Math.ceil(leftMs / 1000))}초 뒤(${new Date(retryAtIso).toLocaleTimeString('ko-KR', { hour12: false })})에 다시 시도할 수 있습니다.`),
     { detail: { retryAt: retryAtIso } },
   );
 
@@ -544,7 +544,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     const last = lock.metadata.lastCleanup;
     const hasResult = last?.helperId === entry.id && last.source !== 'close' && last.source !== 'forgotten';
     if (!spawnedIds.has(entry.id) && !hasResult) {
-      noteUnconfirmed('missing', [`정리 결과를 받지 못했어(결과 미수신) · 이전 터미널 보조 프로세스(${entry.pid})가 결과를 남기지 못하고 사라졌어`], null, entry.id);
+      noteUnconfirmed('missing', [`정리 결과를 받지 못했습니다(결과 미수신) · 이전 터미널 보조 프로세스(${entry.pid})가 결과를 남기지 못하고 사라졌습니다`], null, entry.id);
     }
     if (memoryHelper?.id === entry.id) memoryHelper = null;
     safeLock('터미널 보조 프로세스 항목 삭제', () => { lock.clearTerminalHelper(entry.id); });
@@ -583,11 +583,11 @@ export async function startHostController(options: HostControllerOptions): Promi
   /** Setup cleanup issues to report via exit code and stderr, or null if none. */
   const prepareLeftover = (reason: string, helper: TerminalHelperOutcome | null): string | null => {
     if (!helper) return null;
-    if (!helper.exited) return `${reason} · 준비 회수에서 터미널 보조 프로세스의 종료를 확인하지 못했어.`;
-    if (helper.forced) return `${reason} · 준비 회수에서 터미널 보조 프로세스를 강제로 끝냈어.`;
-    if (!(helper.signal === null && (helper.code === 0 || helper.code === 3))) return `${reason} · 준비 회수 중 터미널 보조 프로세스가 종료 코드 ${helper.code ?? helper.signal ?? '알 수 없음'}로 끝났어.`;
-    if (!helper.result) return `${reason} · 준비 회수에서 터미널 정리 결과를 받지 못했어(결과 미수신).`;
-    if (!helper.result.confirmed || helper.code === 3) return `${reason} · 준비 회수에서 터미널 정리를 다 확인하지 못했어(${helper.result.reasons.join('; ') || '이유 없음'}).`;
+    if (!helper.exited) return `${reason} · 준비 실패 정리에서 터미널 보조 프로세스의 종료를 확인하지 못했습니다.`;
+    if (helper.forced) return `${reason} · 준비 실패 정리에서 터미널 보조 프로세스를 강제로 종료했습니다.`;
+    if (!(helper.signal === null && (helper.code === 0 || helper.code === 3))) return `${reason} · 준비 실패 정리 중 터미널 보조 프로세스가 비정상 종료되었습니다(종료 코드 ${helper.code ?? helper.signal ?? '알 수 없음'}).`;
+    if (!helper.result) return `${reason} · 준비 실패 정리에서 터미널 정리 결과를 받지 못했습니다(결과 미수신).`;
+    if (!helper.result.confirmed || helper.code === 3) return `${reason} · 준비 실패 정리에서 터미널 정리를 다 확인하지 못했습니다(${helper.result.reasons.join('; ') || '이유 없음'}).`;
     return null;
   };
 
@@ -610,7 +610,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     const failure = error instanceof Error ? error : new Error(reason);
     if (helper && !helper.exited) {
       safeLock('터미널 보조 프로세스 항목', () => { lock.updateTerminalHelper(entryId, 'unconfirmed'); });
-      noteUnconfirmed('prepare', [`${reason} · 터미널 보조 프로세스의 종료를 확인하지 못했어`], helper.result, entryId);
+      noteUnconfirmed('prepare', [`${reason} · 터미널 보조 프로세스의 종료를 확인하지 못했습니다`], helper.result, entryId);
       return failure;
     }
     if (helper?.selfExit && !(helper.signal === null && (helper.code === 0 || helper.code === 3))) {
@@ -619,7 +619,7 @@ export async function startHostController(options: HostControllerOptions): Promi
       return failure;
     }
     if (helper && (helper.forced || !helper.result || !helper.result.confirmed || helper.code === 3)) {
-      noteUnconfirmed('prepare', [`${reason} · ${helper.forced ? '보조 프로세스를 강제 종료했어' : helper.result ? '정리 결과가 확인됨이 아니야' : '정리 결과를 받지 못했어'}`], helper.result, entryId);
+      noteUnconfirmed('prepare', [`${reason} · ${helper.forced ? '보조 프로세스를 강제 종료했습니다' : helper.result ? '정리 결과가 확인되지 않았습니다' : '정리 결과를 받지 못했습니다'}`], helper.result, entryId);
     }
     // Suppress retryable status once host shutdown starts.
     if (quitting) return failure;
@@ -677,7 +677,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     return run;
   };
 
-  const failureText = () => terminalFailure ? `터미널을 준비하지 못했어(${terminalFailure.reason}).` : '';
+  const failureText = () => terminalFailure ? `터미널을 준비하지 못했습니다(${terminalFailure.reason}).` : '';
 
   /** Keep the response shape while idle. Only creation starts setup. Queries after failure return the reason without relaunching. */
   /** Hidden PTYs waiting for child readiness. If stopped while waiting, report completion without creating the PTY. */
@@ -831,7 +831,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     });
     backendWorker.on('error', error => { backendFailure = error.message; log(`백엔드 오류 · ${error.message}`); });
     backendWorker.on('exit', code => {
-      if (!quitting && code !== 0) { backendFailure = `백엔드가 끝났어(${code}).`; void shutdownInternal('backend-exit'); }
+      if (!quitting && code !== 0) { backendFailure = `백엔드가 종료되었습니다(${code}).`; void shutdownInternal('backend-exit'); }
     });
 
     remoteWorker.on('message', (data: { message?: unknown; ports?: MessagePort[]; port?: MessagePort; terminalSocketResult?: { id: string; attempt: number; ok: boolean; error?: string }; terminalSocketClosed?: { attempt: number } }) => {
@@ -847,7 +847,7 @@ export async function startHostController(options: HostControllerOptions): Promi
         terminalSocketWaiters.delete(result.attempt);
         clearTimeout(waiter.timer);
         if (result.ok) waiter.resolve();
-        else waiter.reject(new Error(result.error ?? '원격 터미널 출력 포트를 준비하지 못했어.'));
+        else waiter.reject(new Error(result.error ?? '원격 터미널 출력 포트를 준비하지 못했습니다.'));
         return;
       }
       handleDoorOutbound((data.message ?? data) as DoorOutbound);
@@ -856,7 +856,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     remoteWorker.on('exit', code => { if (!quitting && code !== 0) void shutdownInternal(`remote-exit-${code}`); });
 
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('백엔드 준비 시간 제한을 넘었어.')), 120_000);
+      const timer = setTimeout(() => reject(new Error('백엔드 준비 시간 제한을 넘었습니다.')), 120_000);
       const check = setInterval(() => {
         if (backendReady) { clearInterval(check); clearTimeout(timer); resolve(); }
         if (backendFailure) { clearInterval(check); clearTimeout(timer); reject(new Error(backendFailure)); }
@@ -865,7 +865,7 @@ export async function startHostController(options: HostControllerOptions): Promi
 
     const snapshot = await callBackend({ kind: 'snapshot' }) as { workspace: { path: string | null } };
     // host init completes workspace trust and first-run setup. Skip the UI flow here.
-    if (!snapshot.workspace.path) throw new Error('작업 폴더가 준비되지 않았어. 이 데이터 폴더는 host init 으로 만든 것이 아닐 수 있어.');
+    if (!snapshot.workspace.path) throw new Error('작업 폴더가 준비되지 않았습니다. 이 데이터 폴더는 host init 으로 만든 것이 아닐 수 있습니다.');
 
     // Defer terminal setup until the first create request.
     postRemote({
@@ -879,7 +879,7 @@ export async function startHostController(options: HostControllerOptions): Promi
     log(`종료 중 · ${reason}`);
     // The shutdown flag blocks new setup attempts and ACK waiters. Reject all existing ACK waiters first,
     // cancel and clean up every pending setup stage, then stop the ready child.
-    rejectSocketWaiters('이 서버가 끝나는 중이야.');
+    rejectSocketWaiters('이 서버가 종료 중입니다.');
     spawnAbort.abort();
     if (preparing) await preparing.catch(() => undefined);
     let cleanupError: unknown = null;
@@ -900,13 +900,13 @@ export async function startHostController(options: HostControllerOptions): Promi
         const outcome = await helper.shutdown();
         if (!outcome.exited) {
           if (entryId) safeLock('터미널 보조 프로세스 항목', () => { lock.updateTerminalHelper(entryId, 'unconfirmed'); });
-          problems.push(`터미널 보조 프로세스(pid ${helper.pid})의 종료를 확인하지 못했어. 항목은 잠금 기록에 남겼어.`);
+          problems.push(`터미널 보조 프로세스(pid ${helper.pid})의 종료를 확인하지 못했습니다. 항목은 잠금 기록에 남겼습니다.`);
         } else {
-          if (outcome.forced) problems.push('터미널 보조 프로세스가 종료 요청에 끝나지 않아 강제로 끝냈어.');
-          else if (outcome.code !== 0) problems.push(`터미널 보조 프로세스가 종료 코드 ${outcome.code ?? outcome.signal ?? '알 수 없음'}로 끝났어.`);
-          if (!outcome.result) problems.push('터미널 정리 결과를 받지 못했어.');
-          else if (!outcome.result.confirmed) problems.push(`터미널 정리를 다 확인하지 못했어(${outcome.result.reasons.join('; ') || '이유 없음'}).`);
-          if (outcome.forced || !outcome.result) noteUnconfirmed(outcome.result ? 'exit' : 'missing', [outcome.forced ? '보조 프로세스를 강제 종료했어' : '정리 결과를 받지 못했어(결과 미수신)'], outcome.result);
+          if (outcome.forced) problems.push('터미널 보조 프로세스가 종료 요청에도 종료되지 않아 강제로 종료했습니다.');
+          else if (outcome.code !== 0) problems.push(`터미널 보조 프로세스가 비정상 종료되었습니다(종료 코드 ${outcome.code ?? outcome.signal ?? '알 수 없음'}).`);
+          if (!outcome.result) problems.push('터미널 정리 결과를 받지 못했습니다.');
+          else if (!outcome.result.confirmed) problems.push(`터미널 정리를 다 확인하지 못했습니다(${outcome.result.reasons.join('; ') || '이유 없음'}).`);
+          if (outcome.forced || !outcome.result) noteUnconfirmed(outcome.result ? 'exit' : 'missing', [outcome.forced ? '보조 프로세스를 강제 종료했습니다' : '정리 결과를 받지 못했습니다(결과 미수신)'], outcome.result);
         }
       }
       backendClosing = true;
@@ -918,7 +918,7 @@ export async function startHostController(options: HostControllerOptions): Promi
           // Unconfirmed backup abort, completion or deletion arrives as a structured result. Continue shutdown and record the reason.
           if (closed?.backupUnconfirmed) {
             const item = closed.backupUnconfirmed;
-            problems.push(`백업을 끝까지 확인하지 못했어. 폴더 ${item.folder} · ${item.detail}`);
+            problems.push(`백업을 끝까지 확인하지 못했습니다. 폴더 ${item.folder} · ${item.detail}`);
           }
         } catch (error) { cleanupError = cleanupError ?? error; }
       }
@@ -941,8 +941,8 @@ export async function startHostController(options: HostControllerOptions): Promi
       const detail = `백엔드 ${exitText(backendExit)}, 원격 ${exitText(remoteExit)}`;
       const workerError = new WorkerExitError(
         unconfirmed
-          ? `실행부 종료를 확인하지 못했어. 잠금 기록을 남겨 둘게. (${detail})`
-          : `실행부를 강제로 끝냈어. (${detail})`,
+          ? `백그라운드 프로세스 종료를 확인하지 못했습니다. 잠금 기록을 남겨 둡니다. (${detail})`
+          : `백그라운드 프로세스를 강제로 종료했습니다. (${detail})`,
         unconfirmed,
       );
       // Preserve unconfirmed exit status even after an earlier error.
@@ -976,7 +976,7 @@ export async function startHostController(options: HostControllerOptions): Promi
   try {
     await startWorkers();
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('원격 문 준비 시간 제한을 넘었어.')), 60_000);
+      const timer = setTimeout(() => reject(new Error('원격 접속 준비 시간 제한을 넘었습니다.')), 60_000);
       const check = setInterval(() => {
         if (remoteDoorInstanceId) { clearInterval(check); clearTimeout(timer); resolve(); }
         if (backendFailure) { clearInterval(check); clearTimeout(timer); reject(new Error(backendFailure)); }
@@ -994,7 +994,7 @@ export async function startHostController(options: HostControllerOptions): Promi
       terminal: terminalReport(),
       phase: backendFailure ? 'failed' : quitting ? 'stopping' : 'ready', running: !quitting && !backendFailure, hostId, hostName, workspace, remote: remoteStatus,
       backendReady, backendFailure, enginesWaiting: false,
-      message: backendFailure ?? (quitting ? '이 서버가 끝나는 중이야.' : remoteStatus?.state === 'on' ? 'backend·remote가 연결됐어. 터미널은 처음 쓸 때 준비해.' : '원격 문을 켜는 중이야.'),
+      message: backendFailure ?? (quitting ? '이 서버가 종료 중입니다.' : remoteStatus?.state === 'on' ? 'backend·remote가 연결되었습니다. 터미널은 처음 사용할 때 준비합니다.' : '원격 접속을 켜는 중입니다.'),
     }),
     runHostOp: (id, request) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => { hostWaiters.delete(id); reject(new WireError(wire('wireDoor.server.hostOpTimeout'), '이 서버 동작 응답 시간 제한을 넘었어.')); }, 30_000);
@@ -1036,29 +1036,29 @@ export async function startHostController(options: HostControllerOptions): Promi
     forgetTerminalHelper: expectedId => {
       // Allow explicit forget by matching ID even for in-memory entries whose exit could not be confirmed during setup cleanup.
       const entry = currentHelper();
-      if (!entry) return { ok: false, message: '지울 터미널 보조 프로세스 항목이 없어.' };
-      if (entry.id !== expectedId) return { ok: false, message: '확인한 항목과 지금 항목이 달라(식별자가 바뀌었어). 다시 확인해 줘.' };
-      if (publishedId === entry.id || preparingEntryId === entry.id) return { ok: false, message: '지금 이 서버가 쓰는 보조 프로세스라 잊을 수 없어.' };
+      if (!entry) return { ok: false, message: '지울 터미널 보조 프로세스 항목이 없습니다.' };
+      if (entry.id !== expectedId) return { ok: false, message: '확인한 항목과 지금 항목이 다릅니다(식별자가 바뀌었습니다). 다시 확인해 주세요.' };
+      if (publishedId === entry.id || preparingEntryId === entry.id) return { ok: false, message: '지금 이 서버가 사용하는 보조 프로세스라 지울 수 없습니다.' };
       // Update the lock record first. Throw on write failure to keep the in-memory entry and report failure.
       if (lock.terminalHelper()?.id === entry.id) lock.clearTerminalHelper(entry.id);
       if (memoryHelper?.id === entry.id) memoryHelper = null;
       safeLock('마지막 정리 결과', () => putLastCleanup({
         at: new Date().toISOString(), source: 'forgotten', confirmed: false,
         remaining: [{ kind: 'process', id: entry.pid, ...(entry.startId !== UNKNOWN_ID ? { startId: entry.startId } : {}) }],
-        reasons: ['사용자가 종료를 확인하지 못한 채 보조 프로세스 항목을 잊었어(미확인을 감수한 결정)'],
+        reasons: ['사용자가 종료를 확인하지 못한 채 보조 프로세스 항목을 지웠습니다(미확인을 감수한 결정)'],
       }));
       // The user accepts an unverified exit. This neither confirms exit nor kills the process.
       log(`사용자가 터미널 보조 프로세스 항목을 잊었어(pid ${entry.pid}, 시작 표지 ${entry.startId}, 기록 ${entry.recordedAt}). 종료 확인이 아니라 미확인을 감수한 결정이야. 프로세스는 건드리지 않았어.`);
-      return { ok: true, message: `터미널 보조 프로세스 항목(pid ${entry.pid})을 지웠어. 종료를 확인한 것이 아니야.` };
+      return { ok: true, message: `터미널 보조 프로세스 항목(pid ${entry.pid})을 지웠습니다. 종료를 확인한 것은 아닙니다.` };
     },
     acknowledgeLastCleanup: expectedResultId => {
       const last = lock.metadata.lastCleanup;
-      if (!last) return { ok: false, message: '지울 마지막 정리 결과가 없어.' };
+      if (!last) return { ok: false, message: '지울 마지막 정리 결과가 없습니다.' };
       // An empty string means the observed result lacked an ID. Clear only if the current result also lacks one.
-      if (expectedResultId !== undefined && (last.resultId ?? '') !== expectedResultId) return { ok: false, message: '확인한 정리 결과와 지금 결과가 달라(새 결과가 기록됐어). 다시 확인해 줘.' };
+      if (expectedResultId !== undefined && (last.resultId ?? '') !== expectedResultId) return { ok: false, message: '확인한 정리 결과와 지금 결과가 다릅니다(새 결과가 기록되었습니다). 다시 확인해 주세요.' };
       lock.setLastCleanup(null);
       log('사용자가 마지막 터미널 정리 결과를 확인했다고 지웠어.');
-      return { ok: true, message: '마지막 정리 결과를 지웠어.' };
+      return { ok: true, message: '마지막 정리 결과를 지웠습니다.' };
     },
     backendMaintenance: request => callBackend(request),
     backendOpsSummary: () => callBackend({ kind: 'ops-summary' }),

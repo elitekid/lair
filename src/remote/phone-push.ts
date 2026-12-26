@@ -20,12 +20,12 @@ type PushLanguage = (typeof PUSH_LANGUAGES)[number];
 const SEND_URL = 'https://exp.host/--/api/v2/push/send';
 const RECEIPT_URL = 'https://exp.host/--/api/v2/push/getReceipts';
 const BODY: Record<string, string> = {
-  approval: '승인이 필요해', question: '질문에 답해 줘', failed: '요청이 실패했어', unknown: '결과를 확인해 줘', result: '답이 끝났어',
-  held: '대기 요청이 멈췄어', delegation: '위임이 명령 승인을 기다려', ended: '터미널이 끝났어',
-  budget: /* i18n-keep: Fixed text for legacy phones without a language. Localize via wireRemote.push.budget. */ '예산 한도에 닿았어',
+  approval: '승인이 필요합니다', question: '질문에 답해 주세요', failed: '요청이 실패했습니다', unknown: '결과를 확인해 주세요', result: '답변이 끝났습니다',
+  held: '대기 요청이 멈췄습니다', delegation: '위임이 명령 승인을 기다립니다', ended: '터미널이 종료되었습니다',
+  budget: /* i18n-keep: Fixed text for legacy phones without a language. Localize via wireRemote.push.budget. */ '예산 한도에 도달했습니다',
 };
 /** Send check notifications only for failures and only to phones that supplied prefs. */
-const CHECKS_BODY = '검사가 실패했어';
+const CHECKS_BODY = '검사가 실패했습니다';
 type CheckOutcome = 'pass' | 'fail';
 /** Wire keys by kind for the phone's language. Use other for kinds missing from BODY. */
 const BODY_KEYS = {
@@ -58,7 +58,7 @@ const PROGRESS_STATE: Readonly<Record<string, ProgressState>> = {
   running: 'running', 'waiting-approval': 'running', stopping: 'running', completed: 'done', failed: 'failed', unknown: 'failed', interrupted: 'stopped',
 };
 /** Fields from the last remote-open turn used for progress pushes. */
-export interface ProgressTurn { id: string; status: string; createdAt: string; completedAt?: string; activity?: Array<{ title: string; status: string }>; activityDropped?: number }
+export interface ProgressTurn { id: string; status: string; createdAt: string; completedAt?: string; activity?: Array<{ title: string; titleI18n?: unknown; status: string }>; activityDropped?: number }
 /** Main process PC status. Treat unavailable status (null) as inactive. */
 export interface PcState { windowInFront: boolean; locked: boolean; idleSeconds: number; observedAt: number }
 
@@ -152,7 +152,7 @@ export interface BuildInput {
  */
 export function buildPushMessage(input: BuildInput): Json {
   const { token, hostId, kind, target, title, prefs } = input;
-  const koBody = kind === 'checks' && prefs ? CHECKS_BODY : BODY[kind] ?? '확인할 일이 있어';
+  const koBody = kind === 'checks' && prefs ? CHECKS_BODY : BODY[kind] ?? '확인할 일이 있습니다';
   const body = input.language ? wireLocal(wire(bodyKey(kind, prefs !== undefined)), koBody, input.language) : koBody;
   if (!prefs) {
     // Omit checksNumber to keep legacy messages byte-identical.
@@ -185,7 +185,7 @@ export function buildProgressMessage(input: ProgressInput): Json {
 }
 
 /** Derive progress from the last turn or return null for unknown states. step is the one-line title of the running or last activity. */
-function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState; startedAt: string; updatedAt: string; steps?: number; step?: string } | null {
+function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState; startedAt: string; updatedAt: string; steps?: number; step?: string; stepI18n?: unknown } | null {
   const state = PROGRESS_STATE[turn.status];
   if (!state) return null;
   const list = turn.activity;
@@ -193,7 +193,7 @@ function progressOf(turn: ProgressTurn): { turnId: string; state: ProgressState;
   for (let at = (list?.length ?? 0) - 1; at >= 0; at--) if (list![at]!.status === 'running') { current = list![at]; break; }
   const now = new Date().toISOString();
   return { turnId: turn.id, state, startedAt: turn.createdAt, updatedAt: state === 'running' ? now : turn.completedAt ?? now,
-    ...(list ? { steps: list.length + (turn.activityDropped ?? 0) } : {}), ...(current?.title ? { step: clip(current.title) } : {}) };
+    ...(list ? { steps: list.length + (turn.activityDropped ?? 0) } : {}), ...(current?.title ? { step: current.title, stepI18n: current.titleI18n } : {}) };
 }
 
 export interface PushTarget { sessionId: string; turnId?: string; queueItemId?: string; approvalId?: string; delegationId?: string; terminal?: boolean; checksNumber?: number }
@@ -968,7 +968,8 @@ export function createPush(host: PushHost) {
       ? buildProgressMessage({ token, hostId, sessionId, turnId: info.turnId, state: info.state, startedAt: info.startedAt, updatedAt: info.updatedAt,
         ...(info.steps !== undefined ? { steps: info.steps } : {}),
         // Share the current activity title only when content is beyond kind and titles are enabled.
-        ...(info.step && entry.prefs.content !== 'kind' && entry.includeTitle ? { step: info.step } : {}) })
+        // Recorded titles can be raw tool IDs, so render the display key in the device language.
+        ...(info.step && entry.prefs.content !== 'kind' && entry.includeTitle ? { step: clip(wireLocal(info.stepI18n, info.step, entry.language ?? 'ko')) } : {}) })
       : null }) : 0;
     host.log(/* i18n-keep: PC log */ `폰 진행 푸시 · 상태 ${info.state} · 대상 ${to.length}대 · 성공 ${sent}`);
   }

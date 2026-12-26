@@ -31,7 +31,7 @@ pub struct State { session:String, ignore:bool, skip_thought:bool,
 // append 2 (parts), replace 3 (reply), thinking start 5 and stop 6 (message id; the first number is its row),
 // call start 7 (model), call usage 8, raw piece 9 (as 1, but the line goes on; a first piece with its text here ends at a character).
 // RPC reuses 1, 2 and 9. Kind 10 extends a thought. Antigravity uses 11 init, 12 text, 13 tool,
-// 14 usage, 15 result and 16 denied action (before the result).
+// 14 usage, 15 result, 16 denied action (before the result) and 17 recorded request.
 // Mask of 7 and 8: numbers present 1, 2, 4, 8, usage present 16.
 // Claude tools: 20 tool call (id, message id, title, detail), 21 text before a call (message id, title, detail), 22 web result
 // (id, query or URL, final URL, error, then a URL and a title for each result), 24 chain message (uuid, error), 25 echo (uuid).
@@ -1590,7 +1590,10 @@ fn target_line(t:str) -> String ! alloc {
   let end:i64=find_byte(b,10,l,h);
   let k:i64=prefix(subview(b,l,end),200);
   let span:ref [u8]=subview(b,l,l+k);
-  return string_from_utf8_lossy(span);
+  let mut line:String=string_from_utf8_lossy(span);
+  // Mark a cut value: a longer line or more lines followed.
+  if l+k<h && len(line)<1099511627000 { line=string_push_str(move line,"…"); }
+  return move line;
 }
 fn agy_target(a:[u8],params:i64,mcp:bool) -> String ! alloc
 {
@@ -1689,7 +1692,14 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
       }
       if len(name)>0 {
         kind=13;
-        target=agy_target(a,params,string_eq(name,"call_mcp_tool"));
+        // update_steps carries a list, so pass its parameters through as JSON.
+        if string_eq(name,"update_steps") {
+          let mut p:i64=params;
+          if p>=0 && p<len(a) { if over(a,inout p) {
+            let span:ref [u8]=subview(a,params,p);
+            target=string_from_utf8_lossy(span);
+          } }
+        } else { target=agy_target(a,params,string_eq(name,"call_mcp_tool")); }
         let status:String=state_text(a,f);
         if upper_is(status,"ACTIVE") { mask=mask+16; }
         else if upper_is(status,"DONE") { mask=mask+32; }
@@ -1697,6 +1707,8 @@ fn agy_step(a:[u8],f:[i64],inout o:Out,inout out:[f64]) -> () ! alloc
       }
     }
   }
+  // The recorded request: agy has read its settings for the turn.
+  if word(a,f,10,"user_input") { kind=17; }
   if kind==14 && mask==0 { return; }
   open(inout o,inout out,kind,0);
   if is_object(f,7) { agy_usage(a,u,inout o,inout out); }

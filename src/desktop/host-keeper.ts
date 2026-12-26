@@ -54,7 +54,7 @@ export class HostKeeper {
 
   /**
    * Replace only the first Exec field in an enabled XDG autostart file if the executable disappeared after a move, e.g. .tar.gz to .deb.
-   * File existence alone indicates enabled status, so stale paths silently prevent startup. Preserve other lines, disable flags and arguments.
+   * The app counts the file as the login item unless a disable flag is set, so stale paths silently prevent startup. Preserve other lines, disable flags and arguments.
    */
   private repairAutostart(): void {
     if (process.platform !== 'linux' || !app.isPackaged) return;
@@ -95,12 +95,18 @@ export class HostKeeper {
   get agentLabel(): string { return this.label; }
   private launchedByAgent(): boolean { return process.platform === 'darwin' && process.env[LAUNCH_AGENT_ENV] === '1'; }
 
+  /** Windows and Linux keep the entry when the user turns it off in the OS settings, so read that switch too. */
   private openAtLogin(): boolean {
     if (process.platform === 'darwin') return existsSync(this.plistPath);
     if (process.platform === 'win32') {
-      try { return app.getLoginItemSettings({ path: process.execPath, args: this.launchArguments() }).openAtLogin; } catch { return false; }
+      try {
+        const settings = app.getLoginItemSettings({ path: process.execPath, args: this.launchArguments() });
+        return settings.openAtLogin && settings.executableWillLaunchAtLogin;
+      } catch { return false; }
     }
-    if (process.platform === 'linux') return existsSync(this.autostartPath);
+    if (process.platform === 'linux') {
+      try { return !/^[ \t]*(Hidden[ \t]*=[ \t]*true|X-GNOME-Autostart-enabled[ \t]*=[ \t]*false)[ \t\r]*$/m.test(readFileSync(this.autostartPath, 'utf8')); } catch { return false; }
+    }
     return false;
   }
 

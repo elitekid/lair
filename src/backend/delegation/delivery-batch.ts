@@ -92,7 +92,7 @@ export function steerQueued<Active extends { controller: AbortController; canRea
   const next: Session = { ...session, turns: session.turns.map(entry => entry.id === turn.id ? { ...entry, steers } : entry), updatedAt: now };
   if (queue.length) next.queue = queue; else delete next.queue;
   try { deps.save(next); }
-  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았어. ${message(error)}`); return; }
+  catch (error) { deps.reportError(`대기 중인 글을 이 요청에 넣는 기록을 저장하지 못해 보내지 않았습니다. ${message(error)}`); return; }
   // Assign the same saved arrays to the active objects so completion writes preserve these changes.
   if (queue.length) session.queue = queue; else delete session.queue;
   session.updatedAt = now;
@@ -212,7 +212,7 @@ export function releaseSteers(deps: ReleaseSteerDeps, session: Session, turn: Tu
   }
   if (live !== session) {
     try { deps.save(live); }
-    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했어. ${message(error)}`); }
+    catch (error) { deps.storageFailed(error); deps.reportError(`되돌린 추가 지시를 저장하지 못했습니다. ${message(error)}`); }
   }
 }
 
@@ -230,7 +230,7 @@ export interface BatchDeps {
   /** Whether a request is running on an engine that takes input mid-run. */
   steering: (session: Session) => boolean;
   /** Reason for holding results while the request budget is paused, otherwise undefined. */
-  budgetHold?: (session: Session, item: Delegation) => { text: string; i18n: WireText } | undefined;
+  budgetHold?: (session: Session, item: Delegation, applied?: boolean) => { text: string; i18n: WireText } | undefined;
   /** Called once after saving a newly held entry. The service connects review notifications and child reports to parents. */
   held?: (session: Session, queueItemId: string, reason: string, reasonI18n: WireText | undefined) => void;
 }
@@ -259,6 +259,17 @@ export class DeliveryBatches {
     if (!item) return;
     item.deliveryWait = true;
     this.queueReady(session, item.turnId);
+  }
+
+  /** Queue the apply result of an already delivered candidate at once. A paused or ended budget holds it like any late result. */
+  queueApplied(session: Session, id: string): void {
+    const item = session.delegations?.find(entry => entry.id === id);
+    if (!item) return;
+    const hold = this.deps.steering(session) ? undefined : this.deps.budgetHold?.(session, item, true);
+    const before = session.queue?.length ?? 0;
+    queueDelivery(session, [id], hold ? 'held' : 'pending', hold?.text, hold?.i18n);
+    const fresh = hold && (session.queue?.length ?? 0) > before ? session.queue?.at(-1) : undefined;
+    if (fresh) this.announceHeld(session, fresh.id);
   }
 
   /** The channel of a running request opened. Queue results still waiting for their batch so they go in with it. */

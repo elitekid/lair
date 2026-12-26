@@ -9,21 +9,16 @@ import { nativeTheme, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { t } from '../shared/i18n/desktop';
+import { t as settingsText } from '../shared/i18n/settings';
 import { CONVERSATION_COLOR_STRENGTHS, CONVERSATION_COLOR_STYLES, DEFAULT_CONVERSATION_COLOR_STRENGTH, type ConversationColorStrength, type ConversationColorStyle } from '../shared/conversation-color';
 import type { ThemeApplyList } from '../shared/theme-catalog';
-import type { ConvColorDisplay } from '../shared/ui-theme-types';
+import type { ConvColorDisplay, UiStyle } from '../shared/ui-theme-types';
 
 export type UiThemePreference = 'system' | 'light' | 'dark';
-/** UI style is independent of brightness. Default missing or unknown styles to main. */
-export type UiStyle = 'main' | 'line';
 export interface UiTheme { preference: UiThemePreference; effective: 'light' | 'dark'; style: UiStyle; convColor: ConvColorDisplay }
 const DEFAULT_CONV_COLOR: ConvColorDisplay = { style: CONVERSATION_COLOR_STYLES[0], strength: DEFAULT_CONVERSATION_COLOR_STRENGTH };
 
-/** Window backgrounds by style. Main uses the outer frame (--tm-frame) and line uses a uniform canvas (--bg-canvas). */
-const STYLE_BACKGROUNDS = {
-  main: { light: '#f2f2f0', dark: '#0d1117' },
-  line: { light: '#f9f9f7', dark: '#0d1117' },
-} as const;
+const BACKGROUNDS = { light: '#f2f2f0', dark: '#0d1117' } as const;
 
 /** Detect existing installations by backend records on hosts or connection settings on client-only machines. */
 const EXISTING_MARKS = ['lair.sqlite', 'remote-client.json', 'remote'];
@@ -50,8 +45,6 @@ function isPreference(value: unknown): value is UiThemePreference {
   return value === 'system' || value === 'light' || value === 'dark';
 }
 
-function readStyle(value: unknown): UiStyle { return value === 'line' ? 'line' : 'main'; }
-
 /** Accept only known stored conversation color settings. Use defaults otherwise. */
 function readConvColor(style: unknown, strength: unknown): ConvColorDisplay {
   return {
@@ -61,13 +54,13 @@ function readConvColor(style: unknown, strength: unknown): ConvColorDisplay {
 }
 
 /** Save brightness, style and conversation colors together to preserve unchanged preferences. */
-function writeTheme(dataDirectory: string, theme: UiThemePreference, reason: string, style: UiStyle = 'main', convColor: ConvColorDisplay = DEFAULT_CONV_COLOR): void {
+function writeTheme(dataDirectory: string, theme: UiThemePreference, reason: string, convColor: ConvColorDisplay, previous?: Record<string, unknown>): void {
   const path = join(dataDirectory, 'ui-theme.json');
   const temp = `${path}.tmp`;
   try {
     // This may create the records directory before mkdirSync in main.ts, so use the same 0700 mode.
     mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
-    writeFileSync(temp, JSON.stringify({ theme, style, convColorStyle: convColor.style, convColorStrength: convColor.strength, reason, at: new Date().toISOString() }), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify({ ...previous, theme, style: 'main', convColorStyle: convColor.style, convColorStrength: convColor.strength, reason, at: new Date().toISOString() }), { mode: 0o600 });
     renameSync(temp, path);
   } catch { /* Retry initialization on next launch if saving fails. */ }
 }
@@ -75,79 +68,69 @@ function writeTheme(dataDirectory: string, theme: UiThemePreference, reason: str
 /**
  * Initialize early in the main process before backend or remote setup creates data files that would disguise a new installation.
  */
-export function decideUiTheme(dataDirectory: string): void {
+export function decideUiTheme(dataDirectory: string): Pick<UiTheme, 'preference' | 'convColor'> {
+  let convColor = DEFAULT_CONV_COLOR;
   try {
-    const saved = JSON.parse(readFileSync(join(dataDirectory, 'ui-theme.json'), 'utf8')) as { theme?: unknown };
-    if (isPreference(saved.theme)) return;
+    const saved = JSON.parse(readFileSync(join(dataDirectory, 'ui-theme.json'), 'utf8')) as {
+      theme?: unknown; style?: unknown; convColorStyle?: unknown; convColorStrength?: unknown;
+    };
+    convColor = readConvColor(saved.convColorStyle, saved.convColorStrength);
+    if (isPreference(saved.theme)) {
+      if (saved.style === 'line' || saved.convColorStyle === 'accent' || saved.convColorStyle === 'gradient') {
+        writeTheme(dataDirectory, saved.theme, 'display-migration', convColor, saved);
+      }
+      return { preference: saved.theme, convColor };
+    }
   } catch { /* First launch or unreadable file. */ }
   const existing = EXISTING_MARKS.some(name => existsSync(join(dataDirectory, name)));
-  writeTheme(dataDirectory, existing ? 'dark' : 'system', existing ? 'existing-install' : 'new-install');
+  const preference = existing ? 'dark' : 'system';
+  writeTheme(dataDirectory, preference, existing ? 'existing-install' : 'new-install', convColor);
+  return { preference, convColor };
 }
 
 export class UiThemeStore {
   private preference: UiThemePreference;
-  private style: UiStyle;
   private convColor: ConvColorDisplay;
   private readonly listeners = new Set<(theme: UiTheme) => void>();
 
   /** toAll broadcasts to workspace pages via targets/send.ts. Pass customList, the active custom theme variables or null, at window creation. */
   constructor(private readonly dataDirectory: string, private readonly toAll: (channel: 'lair:ui-theme', theme: UiTheme) => void,
     private readonly customList: () => ThemeApplyList | null = () => null) {
-    const saved = this.read();
+    const saved = decideUiTheme(dataDirectory);
     this.preference = saved.preference;
-    this.style = saved.style;
     this.convColor = saved.convColor;
     nativeTheme.themeSource = this.preference;
     // Notify on preference changes and OS theme changes when following the system.
     nativeTheme.on('updated', () => { const theme = this.get(); for (const listener of this.listeners) listener(theme); });
   }
 
-  private path(): string { return join(this.dataDirectory, 'ui-theme.json'); }
-
-  private read(): { preference: UiThemePreference; style: UiStyle; convColor: ConvColorDisplay } {
-    decideUiTheme(this.dataDirectory);
-    try {
-      const saved = JSON.parse(readFileSync(this.path(), 'utf8')) as { theme?: unknown; style?: unknown; convColorStyle?: unknown; convColorStrength?: unknown };
-      if (isPreference(saved.theme)) return { preference: saved.theme, style: readStyle(saved.style), convColor: readConvColor(saved.convColorStyle, saved.convColorStrength) };
-    } catch { /* Initial save failed. */ }
-    return { preference: 'dark', style: 'main', convColor: DEFAULT_CONV_COLOR };
-  }
-
-  get(): UiTheme { return { preference: this.preference, effective: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', style: this.style, convColor: this.convColor }; }
+  get(): UiTheme { return { preference: this.preference, effective: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', style: 'main', convColor: this.convColor }; }
 
   set(value: unknown): UiTheme {
     if (!isPreference(value)) throw new Error(t('desktop.theme.invalid'));
     this.preference = value;
-    writeTheme(this.dataDirectory, value, 'chosen', this.style, this.convColor);
+    writeTheme(this.dataDirectory, value, 'chosen', this.convColor);
     // Changing themeSource triggers 'updated' for windows and pages. Return immediately even if an unchanged value emits no event.
     nativeTheme.themeSource = value;
-    return this.get();
-  }
-
-  /** Save the new style while preserving brightness. apply sends the same notification. */
-  setStyle(value: unknown): UiTheme {
-    if (value !== 'main' && value !== 'line') throw new Error(t('desktop.theme.invalidStyle'));
-    this.style = value;
-    writeTheme(this.dataDirectory, this.preference, 'chosen-style', value, this.convColor);
     return this.get();
   }
 
   /** Save conversation colors while preserving brightness and style. apply sends the same event. Throw for unknown values. */
   setConvColor(value: unknown): UiTheme {
     const candidate = value as Partial<ConvColorDisplay> | null | undefined;
-    if (!candidate || !(CONVERSATION_COLOR_STYLES as readonly unknown[]).includes(candidate.style) || !(CONVERSATION_COLOR_STRENGTHS as readonly unknown[]).includes(candidate.strength)) throw new Error(t('desktop.theme.invalidStyle'));
+    if (!candidate || !(CONVERSATION_COLOR_STYLES as readonly unknown[]).includes(candidate.style) || !(CONVERSATION_COLOR_STRENGTHS as readonly unknown[]).includes(candidate.strength)) throw new Error(settingsText('settings.themeList.err.badValue'));
     this.convColor = { style: candidate.style as ConversationColorStyle, strength: candidate.strength as ConversationColorStrength };
-    writeTheme(this.dataDirectory, this.preference, 'chosen-conv-color', this.style, this.convColor);
+    writeTheme(this.dataDirectory, this.preference, 'chosen-conv-color', this.convColor);
     return this.get();
   }
 
   onChange(listener: (theme: UiTheme) => void): void { this.listeners.add(listener); }
 
   /** Background color and pre-paint theme arguments for new windows. */
-  windowOptions(): { backgroundColor: string; argument: string; styleArgument: string; convColorArguments: string[]; customArguments: string[] } {
-    const { effective, style, convColor } = this.get();
-    return { backgroundColor: STYLE_BACKGROUNDS[style][effective],
-      argument: `--lair-theme=${effective}`, styleArgument: `--lair-style=${style}`,
+  windowOptions(): { backgroundColor: string; argument: string; convColorArguments: string[]; customArguments: string[] } {
+    const { effective, convColor } = this.get();
+    return { backgroundColor: BACKGROUNDS[effective],
+      argument: `--lair-theme=${effective}`,
       convColorArguments: [`--lair-conv-color-style=${convColor.style}`, `--lair-conv-color-strength=${convColor.strength}`],
       customArguments: themeCustomArgument(this.customList(), effective) };
   }

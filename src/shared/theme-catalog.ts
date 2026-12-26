@@ -36,7 +36,8 @@ const CODE_KEYS: ReadonlyArray<readonly [string, string]> = [
   ['match', 'match'], ['matchSelected', 'match-selected'],
 ];
 
-export const THEME_ICON_SETS = ['regular', 'thin', 'light', 'bold', 'fill', 'duotone'] as const;
+/** Legacy values accepted during theme import and validation only. */
+const THEME_ICON_SETS = ['regular', 'thin', 'light', 'bold', 'fill', 'duotone'] as const;
 /** File kinds with --kind-<kind> colors for row icons, large thumbnails and the library. */
 export const THEME_FILE_KINDS = ['pdf', 'doc', 'sheet', 'slide', 'code', 'video', 'audio', 'archive'] as const;
 /** Extension text on large thumbnails defaults to on. */
@@ -187,7 +188,7 @@ export const THEME_TOKENS: readonly ThemeTokenRow[] = [
   color('terminal.foreground', ['--term-{scheme}-fg'], 'per', 0.7),
   color('terminal.cursor', ['--term-{scheme}-cursor']),
   ...CODE_KEYS.map(([key, css]) => color(`code.${key}`, [`--code-${css}`])),
-  /** Send the icon set via ThemeApplyList.iconSet instead of CSS variables. */
+  /** Keep existing theme files readable. New edits cannot select a weight. */
   { key: 'icons.set', vars: [], kind: 'enum', scheme: 'both', options: THEME_ICON_SETS },
   /** ThemeApplyList.iconScale multiplies imported icon size. When absent, adjust automatically for integer cells and stroke width. */
   number('icons.scale', [], 0.75, 1.75, 0.05),
@@ -465,8 +466,8 @@ export interface ThemeApplyList {
   attrs: { layers: boolean; windowImage: boolean; title: boolean; text: boolean; setImage: boolean; sidebarImage?: boolean; panelImage?: boolean };
   /** Quoted CSS font list for font.terminal or null for terminal style defaults. */
   terminalFont: string | null;
-  /** THEME_ICON_SETS selection, defaulting to 'regular' for missing or unknown values. */
-  iconSet: string;
+  /** Compatibility field for theme consumers. */
+  iconSet: 'regular';
   /** Imported icon bundle URL (lair-theme://icons/<theme id>/<hash>.json) and count, or null. Older lists may omit this. */
   iconPack?: { url: string; count: number } | null;
   /** icons.scale or null for automatic imported icon adjustment. Older lists may omit this. */

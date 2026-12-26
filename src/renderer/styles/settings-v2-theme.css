@@ -38,25 +38,9 @@ html[data-settings-colored] body {
   --sv2-badge-fg: color-mix(in srgb, var(--sv2-accent) 35%, var(--text-primary));
   --sv2-link: var(--link);
 }
-/* Selected theme tile with an action-colored circle and contrasting check. */
-html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"] { border-color: var(--sv2-accent); box-shadow: 0 0 0 1px var(--sv2-accent); }
-html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::after { background: var(--sv2-accent); }
-html[data-settings-colored] .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::before {
-  content: ""; position: absolute; top: 6px; right: 6px; z-index: 1; width: 16px; height: 16px; background: var(--sv2-on-accent);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
-}
 /* Apply theme status.success to settings green when supplied. */
 html[style*="--success:"],
 html[style*="--success:"] body {
   --sv2-green: var(--success);
   --sv2-green-bg: color-mix(in srgb, var(--success) 14%, transparent);
-}
-/* White checks disappear on bright success colors. Choose black or white by success brightness. Customized settings use the action rule above. */
-html[style*="--success:"]:not([data-settings-colored]) .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::after { background: var(--sv2-green); }
-html[style*="--success:"]:not([data-settings-colored]) .sv-page[data-page="general"] .sv-theme-tile[aria-pressed="true"]::before {
-  content: ""; position: absolute; top: 6px; right: 6px; z-index: 1; width: 16px; height: 16px;
-  background: oklch(from var(--success) round(nearest, clamp(0, (0.65 - l) * 1000 + 0.5, 1), 1) 0 0 / 1);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.2 2.2L8 3.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
 }
