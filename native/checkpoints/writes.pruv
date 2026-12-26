@@ -556,7 +556,67 @@ fn w_leads_to(link: str, target: str) -> i64 ! fs, alloc {
   return if info.kind == 2 { 2 } else { 1 };
 }
 
-fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, was_folder: bool, inout created: bool) -> i64 ! fs, alloc {
+// The path under root ("" for root itself) that a link at rel with this target names. None when it leaves root.
+fn w_inside(root: str, rel: str, target: str) -> Option<String> ! fs, alloc {
+  let plain: String = target.replace("\\","/");
+  let text: ref str = plain;
+  let mut out: String = string_new();
+  let mut start: i64 = 0;
+  if w_absolute(true,text) {
+    let base: String = root.replace("\\","/");
+    let n: i64 = len(base);
+    if len(text) < n || !string_eq(path_view(text,0,n).to_lowercase(),base.to_lowercase()) { return None; }
+    if len(text) > n && text[n] != 47 { return None; }
+    start = n;
+  } else {
+    let mut cut: i64 = len(rel);
+    while cut > 0 && rel[cut-1] != 47
+      invariant 0 <= cut && cut <= len(rel)
+      decreases cut { cut = cut-1; }
+    out = string_from(path_view(rel,0,if cut > 0 { cut-1 } else { 0 }));
+  }
+  while start < len(text)
+    invariant 0 <= start
+    decreases len(text)-start {
+    let stop: i64 = find_byte(str_bytes(text),47,start,len(text));
+    if stop < start || stop > len(text) { return None; }
+    let part: ref str = path_view(text,start,stop);
+    if string_eq(part,"..") {
+      if len(out) == 0 { return None; }
+      let mut end: i64 = len(out);
+      while end > 0 && out[end-1] != 47
+        invariant 0 <= end && end <= len(out)
+        decreases end { end = end-1; }
+      let kept: String = string_from(path_view(out,0,if end > 0 { end-1 } else { 0 }));
+      out = move kept;
+    } else if len(part) > 0 && !string_eq(part,".") {
+      if len(out) >= MAX_LEN || len(part) >= MAX_LEN-len(out) { return None; }
+      if len(out) > 0 { out = string_push_str(move out,"/"); }
+      out = string_push_str(move out,part);
+    }
+    start = stop+1;
+  }
+  return Some::<String>(move out);
+}
+
+// What a batch writes at dir: 2 a folder, since it writes something below, 1 a file, 0 nothing.
+fn w_listed(b: SnapshotBatch, dir: str) -> i64 ! fs, alloc {
+  if len(dir) == 0 { return 2; }
+  let want: String = dir.to_lowercase();
+  let mut under: String = string_from(want);
+  if len(under) >= MAX_LEN { return 0; }
+  under = string_push_str(move under,"/");
+  let prefix: ref str = under;
+  for i in 0..len(b.paths) {
+    let other: String = vec_get::<String>(b.paths,i).to_lowercase();
+    if other.starts_with(prefix) { return 2; }
+    if string_eq(other,want) && i < len(b.kinds) && !string_eq(vec_get::<String>(b.kinds,i),"link") { return 1; }
+  }
+  return 0;
+}
+
+// named is what the written state holds where a link leads (2 a folder, 1 a file, 0 unknown). It outranks the disk, which may still change.
+fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, was_folder: bool, named: i64, inout created: bool) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
   if string_eq(q.to_kind,"link") {
     let mut target: String = lossy(data);
@@ -566,7 +626,7 @@ fn w_stage(q: WriteRequest, data: [u8], temp: str, mode: i64, was_folder: bool, 
       target = target.replace("/","\\");
       let found: i64 = w_leads_to(temp,target);
       // A folder restored after its link is not there yet, so the replaced link tells the kind.
-      dir = found == 2 || (found == 0 && was_folder);
+      dir = named == 2 || (named == 0 && (found == 2 || (found == 0 && was_folder)));
     }
     w_link(target,temp,dir,inout err);
     if err == 0 { created = true; return 0; }
@@ -626,7 +686,7 @@ fn w_clash(flag: Stop, folder: str, name: str, inout detail: String) -> bool ! f
   return false;
 }
 
-fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: HashSet<String>,
+fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, named: i64, inout seen: HashSet<String>,
     inout out: CompareResult, inout detail: String) -> i64 ! fs, alloc {
   let win: bool = is_windows();
   if !inspect && (q.merge_limit != 0 || q.prefer_sha || q.preview) { return 31; }
@@ -711,7 +771,7 @@ fn w_apply(flag: Stop, q: WriteRequest, data: [u8], inspect: bool, inout seen: H
   tmp = string_push_str(move tmp,".tmp");
   let temp: String = join(win,folder,tmp);
   let mut created: bool = false;
-  let mut code: i64 = w_stage(q,data,temp,mode,was_folder,inout created);
+  let mut code: i64 = w_stage(q,data,temp,mode,was_folder,named,inout created);
   if code == 0 {
     if cancelled(flag) { code = STOP; }
     else {
@@ -740,7 +800,7 @@ pub fn snapshot_write(flag: Stop, q: WriteRequest) -> WriteResult ! fs, alloc {
   let scope: CancelScope = enter_cancel(flag);
   let mut out: CompareResult = w_empty();
   let mut seen: HashSet<String> = set_new::<String>();
-  let code: i64 = w_apply(flag,q,q.data,false,inout seen,inout out,inout detail);
+  let code: i64 = w_apply(flag,q,q.data,false,0,inout seen,inout out,inout detail);
   leave_cancel(move scope);
   return WriteResult { code: code, detail: move detail };
 }
@@ -750,7 +810,7 @@ pub fn snapshot_compare(flag: Stop, q: WriteRequest) -> CompareResult ! fs, allo
   let mut detail: String = string_new();
   let mut seen: HashSet<String> = set_new::<String>();
   let scope: CancelScope = enter_cancel(flag);
-  let code: i64 = w_apply(flag,q,q.data,true,inout seen,inout out,inout detail);
+  let code: i64 = w_apply(flag,q,q.data,true,0,inout seen,inout out,inout detail);
   leave_cancel(move scope);
   out.code = code;
   return move out;
@@ -838,9 +898,18 @@ fn w_group(inout state: CheckpointStore, flag: Stop, b: SnapshotBatch, start: i6
       }
     }
     if code == 0 {
+      let mut named: i64 = 0;
+      if is_windows() && string_eq(q.to_kind,"link") {
+        let target: String = lossy(data);
+        let rel: ref str = q.path;
+        if let Some(dir) = w_inside(q.root,rel,target) {
+          let inside: ref str = dir;
+          named = w_listed(b,inside);
+        }
+      }
       let mut current: CompareResult = w_empty();
       let scope: CancelScope = enter_cancel(flag);
-      code = w_apply(flag,q,data,false,inout seen,inout current,inout detail);
+      code = w_apply(flag,q,data,false,named,inout seen,inout current,inout detail);
       leave_cancel(move scope);
       if cancelled(flag) { return STOP; }
     }

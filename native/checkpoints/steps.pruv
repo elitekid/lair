@@ -194,6 +194,68 @@ fn step_digest(kind: i64, data: [u8]) -> String ! alloc {
   return w_sha(data);
 }
 
+// One name of the way to dir at a time. Some is the path to look at instead, since a recorded link stands on the way;
+// otherwise found is 2 for a folder, 1 for a file and stays 0 when neither is recorded.
+fn step_hop(inout s: Store, flag: Stop, commit: str, at: i64, root: str, dir: str, inout cur: StepCursor,
+    inout found: i64) -> Option<String> ! fs, alloc {
+  let mut from: i64 = 0;
+  while from < len(dir)
+    invariant 0 <= from && from <= len(dir)
+    decreases len(dir)-from {
+    let stop: i64 = find_byte(str_bytes(dir),47,from,len(dir));
+    if stop < from || stop > len(dir) { return None; }
+    let prefix: ref str = path_view(dir,0,stop);
+    let hit: Hit = step_lookup(inout s,flag,commit,at,prefix,inout cur);
+    if s.code != 0 { return None; }
+    if hit.kind == 3 {
+      let data: [u8] = object(inout s,flag,hit.id,3);
+      if s.code != 0 { return None; }
+      let target: String = lossy(data);
+      let Some(next) = w_inside(root,prefix,target) else { return None; };
+      if stop == len(dir) { return Some::<String>(move next); }
+      if len(next) == 0 { return Some::<String>(string_from(path_view(dir,stop+1,len(dir)))); }
+      let rest: ref str = path_view(dir,stop,len(dir));
+      if len(next) >= MAX_LEN || len(rest) > MAX_LEN-len(next) { return None; }
+      return Some::<String>(string_push_str(move next,rest));
+    }
+    if stop == len(dir) && (hit.kind == 1 || hit.kind == 2) { found = 1; return None; }
+    from = if stop < len(dir) { stop+1 } else { len(dir) };
+  }
+  step_folder(inout s,flag,commit,at,dir,inout cur);
+  if s.code == 0 && cur.found { found = 2; }
+  return None;
+}
+
+// What commit holds where a link at path with this target leads: 2 a folder, 1 a file, 0 neither is recorded.
+fn step_leads_to(inout s: Store, flag: Stop, inout ready: i64, commit: str, at: i64, root: str, path: str, target: str,
+    inout cur: StepCursor) -> i64 ! fs, alloc {
+  let Some(first) = w_inside(root,path,target) else { return 0; };
+  let mut dir: String = move first;
+  let mut found: i64 = 0;
+  let mut more: bool = true;
+  let mut hops: i64 = 0;
+  s.near = cur.near;
+  while more && hops < 16
+    invariant 0 <= hops && hops <= 16
+    decreases 16-hops {
+    hops = hops+1;
+    if len(dir) == 0 { found = 2; more = false; }
+    else {
+      let here: String = string_from(dir);
+      let text: ref str = here;
+      if let Some(next) = step_hop(inout s,flag,commit,at,root,text,inout cur,inout found) { dir = move next; }
+      else { more = false; }
+    }
+  }
+  cur.near = s.near;
+  if s.code != 0 {
+    s.code = 0;
+    cur.commit = -1;
+    ready = reset(inout s,flag);
+  }
+  return found;
+}
+
 // matchesSnapshot of file-restore.ts: an unreadable path counts as absent and the executable bit is not compared.
 fn step_matches(abs: str, kind: i64, data: [u8], inout here: i64) -> bool ! fs, alloc {
   let mut err: i64 = 0;
@@ -211,7 +273,7 @@ fn step_matches(abs: str, kind: i64, data: [u8], inout here: i64) -> bool ! fs, 
 }
 
 fn step_restore(flag: Stop, ask: StepAsk, i: i64, inout s: Store, inout ready: i64, inout cur: StepCursor,
-    inout q: WriteRequest, inout seen: HashSet<String>, inout was: StepFile, inout will: StepFile,
+    inout q: WriteRequest, inout seen: HashSet<String>, inout was: StepFile, inout will: StepFile, inout probe: StepCursor,
     inout state: CompareResult, inout detail: String, inout fail: i64) -> i64 ! fs, alloc
   requires 0 <= i && i < len(ask.paths) && i < len(ask.after) && i < len(ask.marks)
 {
@@ -228,7 +290,12 @@ fn step_restore(flag: Stop, ask: StepAsk, i: i64, inout s: Store, inout ready: i
   if will.kind == 0 { return 42; }
   q.guarded = false;
   q.to_kind = step_kind(will.kind);
-  return w_apply(flag,q,will.data,false,inout seen,inout state,inout detail);
+  let mut named: i64 = 0;
+  if win && will.kind == 3 && source < len(ask.commits) {
+    let target: String = lossy(will.data);
+    named = step_leads_to(inout s,flag,inout ready,vec_get::<String>(ask.commits,source),source,ask.root,path,target,inout probe);
+  }
+  return w_apply(flag,q,will.data,false,named,inout seen,inout state,inout detail);
 }
 
 fn step_blank(op: i64, inout out: StepReply) -> bool ! alloc {
@@ -297,7 +364,7 @@ fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: Ste
         out.digests = vec_push::<String>(move out.digests,string_new());
       }
       q.path = string_from(path);
-      code = step_restore(flag,ask,i,inout s,inout ready,inout right,inout q,inout seen,inout was,inout will,inout state,inout detail,inout fail);
+      code = step_restore(flag,ask,i,inout s,inout ready,inout right,inout q,inout seen,inout was,inout will,inout spare,inout state,inout detail,inout fail);
     } else {
       let late: i64 = step_side(inout s,flag,inout ready,ask,vec_get::<i64>(ask.after,i),path,vec_get::<String>(ask.after_ids,i),vec_get::<i64>(ask.after_kinds,i),inout right,inout will);
       if fail == 0 { fail = late; }
@@ -327,7 +394,13 @@ fn step_run(inout s: Store, flag: Stop, start: i64, ask: StepAsk, inout out: Ste
         q.sha_kind = string_from(vec_get::<String>(ask.sha_kinds,i));
         q.prefer_sha = marked;
         q.backed = backed;
-        code = w_apply(flag,q,q.data,ask.op != STEP_APPLY,inout seen,inout state,inout detail);
+        let mut named: i64 = 0;
+        let to: i64 = vec_get::<i64>(ask.after,i);
+        if ask.op == STEP_APPLY && is_windows() && will.kind == 3 && to >= 0 && to < len(ask.commits) {
+          let target: String = lossy(q.data);
+          named = step_leads_to(inout s,flag,inout ready,vec_get::<String>(ask.commits,to),to,ask.root,path,target,inout spare);
+        }
+        code = w_apply(flag,q,q.data,ask.op != STEP_APPLY,named,inout seen,inout state,inout detail);
         if ask.op == STEP_JUDGE {
           out.digests = vec_push::<String>(move out.digests,string_from(state.digest));
           if code == 0 && will.kind != 0 {
