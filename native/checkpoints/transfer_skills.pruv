@@ -66,7 +66,7 @@ fn tf_skill_secret(rel: str) -> bool {
 // bytewise follows the order of Node's readdir on POSIX. Otherwise use JS string order.
 fn tf_skill_children(abs: str, rel: str, win: bool, bytewise: bool, inout stack: Vec<TfPending>, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let mut names: Vec<DirItem> = tf_readdir(abs,inout err);
+  let mut names: Vec<DirItem> = tf_names(abs,inout err);
   if err != 0 { return c_fail(inout why,"scandir",abs,err); }
   if bytewise { vec_sort_unstable_by::<DirItem>(inout names,item_order); }
   else { vec_sort_unstable_by::<DirItem>(inout names,entry_u16_order); }

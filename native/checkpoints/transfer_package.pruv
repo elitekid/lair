@@ -36,7 +36,7 @@ fn tf_fifo(path: str) -> bool ! fs, alloc {
   let mut err: i64 = 0;
   let Some(info) = tf_lstat(path,inout err) else { return false; };
   if info.kind != 4 || (info.mode & 61440) != 4096 { return false; }
-  return path_access(path,4,inout err);
+  return tf_access(path,4,inout err);
 }
 
 pub struct TfLegacy { code: i64, why: FileFault, legacy: bool }
@@ -285,7 +285,7 @@ fn tf_expired(info: Info, keep: i64) -> bool ! fs {
 }
 fn tf_sweep_stage(path: str, keep: i64, inout why: FileFault) -> i64 ! fs, alloc {
   let mut err: i64 = 0;
-  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
+  let mut items: Vec<DirItem> = tf_names(path,inout err);
   if err != 0 { return c_fail(inout why,"scandir",path,err); }
   vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
   for i in 0..len(items) {
@@ -304,14 +304,14 @@ fn tf_sweep_side(transfer: str, side: str, keep: i64, inout why: FileFault) -> i
   let mut err: i64 = 0;
   let themes: bool = side == "theme-staging";
   if themes {
-    let present: bool = path_access(path,0,inout err);
+    let present: bool = tf_access(path,0,inout err);
     if !present { return 0; }
   }
   let parent: i64 = tf_sweep_dir(transfer,inout why);
   if parent != 0 { return parent; }
   let child: i64 = tf_sweep_dir(path,inout why);
   if child != 0 { return child; }
-  let mut items: Vec<DirItem> = tf_readdir(path,inout err);
+  let mut items: Vec<DirItem> = tf_names(path,inout err);
   if err != 0 { return c_fail(inout why,"scandir",path,err); }
   vec_sort_unstable_by::<DirItem>(inout items,entry_u16_order);
   for i in 0..len(items) {

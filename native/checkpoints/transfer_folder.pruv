@@ -267,6 +267,8 @@ fn tf_lstat(path: str, inout err: i64) -> Option<Info> ! fs, alloc { let full: S
 fn tf_open(path: str, inout err: i64) -> Option<ReadFile> ! fs, alloc { let full: String = tf_os(path); return open_read(full,inout err); }
 fn tf_create(path: str, inout err: i64) -> Option<WriteFile> ! fs, alloc { let full: String = tf_os(path); return create_new_mode(full,384,inout err); }
 fn tf_list(path: str, flag: Stop, inout err: i64) -> Vec<DirItem> ! fs, alloc { let full: String = tf_os(path); return readdir_cancel(full,flag,inout err); }
+fn tf_names(path: str, inout err: i64) -> Vec<DirItem> ! fs, alloc { let full: String = tf_os(path); return tf_readdir(full,inout err); }
+fn tf_access(path: str, mode: i64, inout err: i64) -> bool ! fs, alloc { let full: String = tf_os(path); return path_access(full,mode,inout err); }
 fn tf_readlink(path: str, inout err: i64) -> String ! fs, alloc { let full: String = tf_os(path); return w_target(full,inout err); }
 fn tf_unlink(path: str, inout err: i64) -> () ! fs, alloc { let full: String = tf_os(path); w_unlink(full,inout err); }
 fn tf_remove(path: str, inout err: i64) -> () ! fs, alloc { let full: String = tf_os(path); w_remove(full,true,inout err); }

@@ -191,8 +191,11 @@ interface PackageNative {
   tfHashSmall(files: string[], limit: number): Status & { total: number; blobs: PackagePart[] };
   tfWriteSmall(path: string, header: Buffer, files: string[], blobs: TransferBlob[]): Status | null;
 }
-/** Packages up to this size and file count are handled on the calling thread. */
-export const SMALL_PACKAGE = { bytes: 1024 * 1024, files: 16 } as const;
+/**
+ * Packages up to this size and file count are handled on the calling thread. Windows file calls block for tens of
+ * milliseconds, so only packages without files stay there.
+ */
+export const SMALL_PACKAGE = { bytes: 1024 * 1024, files: process.platform === 'win32' ? 0 : 16 } as const;
 export const packageNative = (): PackageNative => checkpoints() as unknown as PackageNative;
 
 const PACKAGE_ERRORS = ['', 'missing-file', 'hash-mismatch', 'transfer-invalid-file', 'transfer-invalid-size',
