@@ -863,7 +863,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     args: {
       sessionId: '이 대화의 위임만(없는 대화면 오류)',
       delegationId: '이 위임 하나만(sessionId 의 대화에서 찾고, waiting 을 생략하면 상태와 상관없이 준다)',
-      waiting: 'true 면 대기 중인 것만(sessionId 를 안 주면 늘 대기 중인 것만)',
+      waiting: 'true 면 대기 중인 것만',
       offset: '결과의 nextOffset 을 offset 으로 넘긴다; 항목 위치',
     },
   },

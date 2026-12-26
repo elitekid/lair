@@ -138,7 +138,7 @@ export const APP_ACTION_ARGS_ENGLISH: Readonly<Record<string, string>> = {
   '이 대화에 붙은 태그 번호를 결과의 tagId 로 함께 받는다(없는 대화면 오류). 생략하면 이 요청의 대화': "also returns this chat's tag id as tagId (error if the chat does not exist). omit for this request's chat",
   '그룹 번호 또는 PROJECT_GROUP_NONE.': "group ids, or 'none' for no group.",
   '이 대화의 위임만(없는 대화면 오류). 생략하면 이 요청의 대화':"this chat's delegations only (error if the chat does not exist). omit for this request's chat",
-  'true 면 대기 중인 것만(sessionId 를 안 주면 늘 대기 중인 것만)': 'if true, only pending ones (without sessionId, always only pending ones)',
+  'true 면 대기 중인 것만': 'if true, only pending ones',
   '이 위임 하나만(sessionId 의 대화에서 찾고, waiting 을 생략하면 상태와 상관없이 준다)': 'only this one delegation (looked up in the sessionId chat; returned in any state when waiting is omitted)',
   '이름·프롬프트에 든 글(대소문자 무시 부분 일치)': 'text in the name or prompt (case-insensitive partial match)',
   '거르기: 파일 이름 query, 출처 source, 종류 kind(image 등), 깨진 것 숨기기 hideBroken, 어느 대화도 안 쓰는 사본만 unused': 'filter: file name query, origin source, type kind (image etc.), hide broken ones hideBroken, only copies no chat uses unused',
