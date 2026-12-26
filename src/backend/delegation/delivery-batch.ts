@@ -316,11 +316,19 @@ export class DeliveryBatches {
   /** Results queued for the finished request but not taken by it follow the idle rule again: hold those of a paused or ended budget. */
   private holdLeftOver(session: Session): void {
     for (const item of session.queue ?? []) {
-      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length || item.delivery.every(id => this.resumed.has(id))) continue;
-      const hold = (session.delegations ?? []).filter(entry => item.delivery!.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
+      if (item.state !== 'pending' || !item.delivery || item.text || item.attachments?.length) continue;
+      // A returned steer can bundle resumed results with others. Only the others are judged.
+      const rest = item.delivery.filter(id => !this.resumed.has(id));
+      const hold = (session.delegations ?? []).filter(entry => rest.includes(entry.id)).map(entry => this.deps.budgetHold?.(session, entry, this.deps.applyOnly?.has(entry.id))).find(Boolean);
       if (!hold) continue;
-      item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
-      this.announceHeld(session, item.id);
+      if (rest.length === item.delivery.length) {
+        item.state = 'held'; item.heldReason = hold.text; item.heldReasonI18n = hold.i18n;
+        this.announceHeld(session, item.id);
+      } else {
+        item.delivery = item.delivery.filter(id => this.resumed.has(id));
+        queueDelivery(session, rest, 'held', hold.text, hold.i18n);
+        this.announceHeld(session, session.queue!.at(-1)!.id);
+      }
       this.afterQueued(session, 'held', false);
     }
   }
