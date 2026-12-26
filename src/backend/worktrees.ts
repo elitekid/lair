@@ -153,6 +153,7 @@ export async function reproduceStartState(dir: string, origin: CheckpointRecord,
   let deleted = 0;
   const wanted: Array<{ path: string; parts: string[]; entry: BlobRequest }> = [];
   const same: string[] = [];
+  const unlinked: string[] = [];
   const wantedOf = (path: string, entry: { oid: string; kind: BlobRequest['kind']; size?: number }) => {
     const parts = path.split('/');
     if (parts.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git') || path.includes('\0')) { skipped.push({ path, reason: '쓸 수 없는 경로야.', reasonI18n: wire('wireWork.deleg.item.unsafePath') }); return; }
@@ -161,7 +162,12 @@ export async function reproduceStartState(dir: string, origin: CheckpointRecord,
   };
   for (const [path, entry] of snapshot) {
     const there = head.get(path);
-    if (there && there.oid === entry.oid && modeKind(there.mode) === entry.kind) { if (entry.kind !== 'link') same.push(path); continue; }
+    if (there && there.oid === entry.oid && modeKind(there.mode) === entry.kind) {
+      if (entry.kind !== 'link') same.push(path);
+      // With core.symlinks off (the Git for Windows default) the checkout holds a plain file where the snapshot has a real link.
+      else if (!(await lstat(join(dir, path)).catch(() => undefined))?.isSymbolicLink()) unlinked.push(path);
+      continue;
+    }
     wantedOf(path, entry);
   }
   // Even files skipped for matching OIDs may differ on disk after checkout conversions (eol, text, ident, filter, working-tree-encoding).
@@ -199,6 +205,18 @@ export async function reproduceStartState(dir: string, origin: CheckpointRecord,
     }
   }, cloneRoot, signal, deadlineAt);
   signal?.throwIfAborted();
+  if (unlinked.length > 0) {
+    // Git remakes them once every target is written: it picks folder or file links, also through other links.
+    for (const path of unlinked) await rm(join(dir, path), { force: true });
+    const made = await gitRunBytes(dir, ['-c', 'core.symlinks=true', 'checkout-index', '-f', '-z', '--stdin'],
+      { timeoutMs: waitMs(), input: Buffer.from(unlinked.join('\0') + '\0', 'utf8'), signal });
+    signal?.throwIfAborted();
+    if (made.code === 0 && !made.timedOut) written += unlinked.length;
+    else {
+      const reasonI18n = wire('wireWork.deleg.change.linkUnsupported');
+      for (const path of unlinked) skipped.push({ path, reason: wireKo(reasonI18n), reasonI18n });
+    }
+  }
   for (const [path, entry] of head) {
     signal?.throwIfAborted();
     if (snapshot.has(path) || entry.mode === '160000' || origin.excludedTruncated || excluded(path)) continue;

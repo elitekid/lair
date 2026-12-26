@@ -3,6 +3,11 @@
     "items": [
       {
         "kind": "fixed",
+        "ko": "Windows에서 Git 링크 설정이 꺼져 있으면(기본 설치) 직접 만든 링크가 커밋된 저장소에서 쓰기 위임 사본 준비가 실패하던 문제를 고쳤습니다.",
+        "en": "Fixed write delegations failing to prepare on Windows when the repository has a real symbolic link and Git's symlink setting is off, as by default."
+      },
+      {
+        "kind": "fixed",
         "ko": "셸 터미널이 다시 연결되거나 켜지는 중에 새로고침하거나 세트를 바꾸면 셸이 하나 더 생기거나 안 보이는 채 남던 문제를 고쳤습니다.",
         "en": "Fixed a reload or set switch while a shell terminal was connecting leaving an extra or unlisted shell running."
       },
