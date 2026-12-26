@@ -122,11 +122,14 @@ async function temporaryRoots(dataDir: string): Promise<string[]> {
   return roots.map(root => resolve(root));
 }
 
+const emptyMoveTotals = { moveCount: 0, moveFolders: 0, moveApprox: false };
+
 function toRow(row: ScanRow): WorkScanRow {
   return {
     id: row.id, folder: row.folder, name: row.name,
     ...(row.lastMs !== undefined ? { lastAt: new Date(row.lastMs).toISOString() } : {}),
     engines: row.engines,
+    moveCount: row.moveCount,
     lairCount: row.lairCount,
     ...(row.branch ? { branch: row.branch } : {}),
     ...(row.repo ? { repo: row.repo } : {}),
@@ -240,14 +243,14 @@ class WorkScan {
     const page = this.board.mainPage(whole(offset));
     const rows = page.rows.map(toRow).map((row): WorkScanMainRow => ({
       id: row.id, folder: row.folder, name: row.name, ...(row.lastAt ? { lastAt: row.lastAt } : {}),
-      engines: row.engines, lairCount: row.lairCount, ...(row.branch ? { branch: row.branch } : {}),
+      engines: row.engines, moveCount: row.moveCount, lairCount: row.lairCount, ...(row.branch ? { branch: row.branch } : {}),
     }));
-    return { id: this.id, state: this.state, rows, nextOffset: page.end, more: page.more, total: page.total, folded: page.folded, conversations: this.conversations, guideEngines: [...this.guides] };
+    return { id: this.id, state: this.state, rows, nextOffset: page.end, more: page.more, total: page.total, folded: page.folded, conversations: this.conversations, ...this.board.moveTotals(), guideEngines: [...this.guides] };
   }
 
   private view(rows: WorkScanRow[], nextOffset: number, more: boolean): WorkScanView {
     return {
-      id: this.id, state: this.state, rows, nextOffset, more, folders: this.folders, conversations: this.conversations,
+      id: this.id, state: this.state, rows, nextOffset, more, folders: this.folders, conversations: this.conversations, ...this.board.moveTotals(),
       engineStates: this.engines.map(entry => ({ ...entry })), wslNote: process.platform === 'win32', guideEngines: [...this.guides],
       ...(this.suggest.length ? { suggestFolders: [...this.suggest] } : {}),
     };
@@ -350,7 +353,7 @@ class WorkScan {
 }
 
 function goneView(id: string, offset: number): WorkScanView {
-  return { id, state: 'gone', rows: [], nextOffset: offset, more: false, folders: 0, conversations: 0, engineStates: [], wslNote: false, guideEngines: [] };
+  return { id, state: 'gone', rows: [], nextOffset: offset, more: false, folders: 0, conversations: 0, ...emptyMoveTotals, engineStates: [], wslNote: false, guideEngines: [] };
 }
 
 /** Manage prior work scans in an in-memory Map without persistence. */
@@ -383,7 +386,7 @@ export function createWorkScans(deps: WorkScanDeps) {
     /** Return main rows newest first in pages of 40 with only a count for collapsed rows. */
     main(id: string, offset: number): WorkScanMainView {
       const scan = scans.get(id);
-      if (!scan) return { id, state: 'gone', rows: [], nextOffset: offset, more: false, total: 0, folded: 0, conversations: 0, guideEngines: [] };
+      if (!scan) return { id, state: 'gone', rows: [], nextOffset: offset, more: false, total: 0, folded: 0, conversations: 0, ...emptyMoveTotals, guideEngines: [] };
       scan.touch();
       return scan.mainPage(offset);
     },

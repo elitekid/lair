@@ -54,12 +54,12 @@ pub fn text_is(text: str, ends: Vec<i64>, i: i64, s: str) -> bool {
   return eq_range(str_bytes(text), from, str_bytes(s), 0, len(s));
 }
 
-pub struct Use { engine: i64, count: i64, approx: bool, next: i64 }
+pub struct Use { engine: i64, count: i64, move_count: i64, approx: bool, next: i64 }
 
 // Strings are text indices, -1 when empty. Engine counts are a list in first-added order.
 pub struct Line {
   folder: i64, comp: i64, log_at: i64, last: f64, has_last: bool, first: i64, tail: i64,
-  lair: i64, human: i64, inspected: bool, broad: bool,
+  move_count: i64, move_approx: bool, lair: i64, human: i64, inspected: bool, broad: bool,
   other: i64, branch: i64, repo: bool, key: i64, root: i64, label: i64
 }
 
@@ -71,11 +71,11 @@ pub struct Board {
   table: Vec<Cell>, consumed: i64, conversations: i64
 }
 
-pub struct Tally { engine: String, count: i64, approx: bool }
+pub struct Tally { engine: String, count: i64, move_count: i64, approx: bool }
 
 pub struct Row {
   id: i64, folder: String, name: String, last: f64, has_last: bool, uses: Vec<Tally>,
-  lair: i64, branch: String, repo: bool, key: String, root: String, label: String,
+  move_count: i64, lair: i64, branch: String, repo: bool, key: String, root: String, label: String,
   other: String, broad: bool
 }
 
@@ -171,7 +171,7 @@ fn place(inout b: Board, folder: str) -> i64 ! alloc {
   let name: i64 = text_push(inout b.text, inout b.ends, folder);
   let key: i64 = text_push(inout b.text, inout b.ends, comp);
   b.lines = vec_push::<Line>(move b.lines, Line { folder: name, comp: key, log_at: -1, last: 0.0, has_last: false,
-    first: -1, tail: -1, lair: 0, human: 0, inspected: false, broad: false,
+    first: -1, tail: -1, move_count: 0, move_approx: false, lair: 0, human: 0, inspected: false, broad: false,
     other: -1, branch: -1, repo: false, key: -1, root: -1, label: -1 });
   fill(inout b, at, i);
   return i;
@@ -195,6 +195,21 @@ fn used(b: Board, first: i64, engine: str) -> i64 {
 // Whether a line belongs to the main list. Automated means nobody opened any of it.
 fn listed(line: Line) -> bool { return line.other < 0 && !(line.lair == 0 && line.human == 0); }
 
+pub struct MoveTotals { move_count: i64, move_folders: i64, move_approx: bool }
+
+/// Count all inspected main rows with movable conversations, independent of the page.
+pub fn move_totals(b: Board) -> MoveTotals {
+  let mut totals: MoveTotals = MoveTotals { move_count: 0, move_folders: 0, move_approx: false };
+  for i in 0..len(b.lines) {
+    let line: ref Line = vec_get::<Line>(b.lines, i);
+    if !line.inspected || line.move_count <= 0 || !listed(line) { continue; }
+    totals.move_folders = sum(totals.move_folders, 1);
+    totals.move_count = sum(totals.move_count, line.move_count);
+    totals.move_approx = totals.move_approx || line.move_approx;
+  }
+  return move totals;
+}
+
 // Log a changed row unless an unread entry already covers it.
 fn publish(inout b: Board, i: i64) -> bool ! alloc
   requires 0 <= i
@@ -214,7 +229,7 @@ fn publish(inout b: Board, i: i64) -> bool ! alloc
 pub fn line_count(b: Board) -> i64 { return len(b.lines); }
 
 /// Add scanner counts to the folder row, creating it when new.
-pub fn add(inout b: Board, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> Added ! alloc {
+pub fn add(inout b: Board, folder: str, engine: str, count: i64, move_count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> Added ! alloc {
   let before: i64 = len(b.lines);
   let at: i64 = place(inout b, folder);
   if at < 0 || at >= len(b.lines) { return Added { line: -1, fresh: false, suggest: false, folders: len(b.lines), conversations: b.conversations }; }
@@ -224,6 +239,8 @@ pub fn add(inout b: Board, folder: str, engine: str, count: i64, approx: bool, l
   match vec_at_mut::<Line>(inout b.lines, at) { Some(line) => {
     first = line.first;
     tail = line.tail;
+    line.move_count = sum(line.move_count, move_count);
+    line.move_approx = line.move_approx || (approx && move_count > 0);
     line.lair = sum(line.lair, lair);
     line.human = sum(line.human, human);
     if has_last && (!line.has_last || last > line.last) {
@@ -237,6 +254,7 @@ pub fn add(inout b: Board, folder: str, engine: str, count: i64, approx: bool, l
     match vec_at_mut::<Use>(inout b.uses, slot) {
       Some(entry) => {
         entry.count = sum(entry.count, count);
+        entry.move_count = sum(entry.move_count, move_count);
         entry.approx = entry.approx || approx;
       }
       None => {}
@@ -244,7 +262,7 @@ pub fn add(inout b: Board, folder: str, engine: str, count: i64, approx: bool, l
   } else if len(b.uses) < MAX {
     let entry: i64 = len(b.uses);
     let name: i64 = text_push(inout b.text, inout b.ends, engine);
-    b.uses = vec_push::<Use>(move b.uses, Use { engine: name, count: count, approx: approx, next: -1 });
+    b.uses = vec_push::<Use>(move b.uses, Use { engine: name, count: count, move_count: move_count, approx: approx, next: -1 });
     if tail >= 0 {
       match vec_at_mut::<Use>(inout b.uses, tail) { Some(prior) => { prior.next = entry; } None => {} }
     }
@@ -312,14 +330,17 @@ fn row(b: Board, i: i64) -> Row ! alloc
     decreases len(b.uses) - seen
   {
     let entry: ref Use = vec_get::<Use>(b.uses, at);
-    if len(uses) < MAX { uses = vec_push::<Tally>(move uses, Tally { engine: text_at(b.text, b.ends, entry.engine), count: entry.count, approx: entry.approx }); }
+    if len(uses) < MAX {
+      uses = vec_push::<Tally>(move uses, Tally { engine: text_at(b.text, b.ends, entry.engine),
+        count: entry.count, move_count: entry.move_count, approx: entry.approx });
+    }
     at = entry.next;
     seen = seen + 1;
   }
   let mut other: String = text_at(b.text, b.ends, line.other);
   if line.other < 0 && !listed(line) { other = string_from("automated"); }
   return Row { id: i + 1, folder: move folder, name: move name, last: line.last, has_last: line.has_last,
-    uses: move uses, lair: line.lair, branch: text_at(b.text, b.ends, line.branch), repo: line.repo,
+    uses: move uses, move_count: line.move_count, lair: line.lair, branch: text_at(b.text, b.ends, line.branch), repo: line.repo,
     key: text_at(b.text, b.ends, line.key), root: text_at(b.text, b.ends, line.root), label: text_at(b.text, b.ends, line.label),
     other: move other, broad: line.broad };
 }

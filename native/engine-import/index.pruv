@@ -199,19 +199,19 @@ pub fn scan_walk(kind: str, name: str, first: i64, stride: i64) -> crate::scan::
 pub fn scan_step(inout w: crate::scan::Walk, s: crate::scan::Scanner) -> crate::scan::Step ! fs, alloc {
   return crate::scan::step(s, inout w);
 }
-pub fn scan_threads(s: crate::scan::Scanner, rows: Vec<crate::scan::Thread>) -> Vec<crate::scan::Add> ! alloc {
-  return crate::scan::tally_threads(s, rows);
+pub fn scan_threads(s: crate::scan::Scanner, text: str, ends: Vec<i64>, rows: Vec<crate::scan::Thread>) -> crate::scan::Adds ! alloc {
+  return crate::scan::tally_threads(s, text, ends, rows);
 }
-pub fn scan_conversations(s: crate::scan::Scanner, rows: Vec<crate::scan::Conversation>) -> Vec<crate::scan::Add> ! fs, alloc {
-  return crate::scan::group(s, rows);
+pub fn scan_conversations(s: crate::scan::Scanner, text: str, ends: Vec<i64>, rows: Vec<crate::scan::Conversation>) -> crate::scan::Adds ! fs, alloc {
+  return crate::scan::group(s, text, ends, rows);
 }
 pub fn scan_guides(home: str, kiro: str) -> crate::scan::Guides ! fs, alloc { return crate::scan::guides(home, kiro); }
 pub fn scan_inspect(folder: str, roots: Vec<String>) -> crate::scan::Facts ! fs, alloc { return crate::scan::inspect(folder, roots); }
 
 pub fn board_new() -> crate::board::Board ! alloc { return crate::board::board(); }
-pub fn board_size_of(b: crate::board::Board) -> i64 { return crate::board::line_count(b); }
-pub fn board_add(inout b: crate::board::Board, folder: str, engine: str, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool) -> crate::board::Added ! alloc {
-  return crate::board::add(inout b, folder, engine, count, approx, lair, human, last, has_last);
+pub fn board_move_totals(b: crate::board::Board) -> crate::board::MoveTotals { return crate::board::move_totals(b); }
+pub fn board_add_all(inout b: crate::board::Board, engine: str, adds: crate::scan::Adds) -> crate::scan::Batch ! alloc {
+  return crate::scan::apply(inout b, engine, adds);
 }
 pub fn board_inspected(inout b: crate::board::Board, i: i64, other: str, branch: str, repo: bool, key: str, root: str, label: str, broad: bool) -> bool ! alloc {
   return crate::board::inspected(inout b, i, other, branch, repo, key, root, label, broad);

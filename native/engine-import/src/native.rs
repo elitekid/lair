@@ -104,7 +104,7 @@ pub struct Output {
     pub history: Option<History>,
     /// Rows counted by folder on the worker, when a scanner asked for them.
     pub count: u32,
-    pub adds: Vec<ScanAdd>,
+    pub adds: Option<ScanAdds>,
 }
 #[napi]
 pub struct Job {
@@ -164,13 +164,14 @@ impl Task for FileJob {
         let out = result.output;
         let mut rows = scope.rows;
         let mut count = 0;
-        let mut grouped = Vec::new();
+        let mut grouped = None;
         if let Some(scanner) = &self.group {
+            let mut strings = ScanStrings::default();
             let taken = std::mem::take(&mut rows)
                 .into_iter()
                 .map(|r| kernel::scan::Conversation {
-                    id: r.id,
-                    folder: r.directory,
+                    id: strings.push(&r.id),
+                    folder: strings.push(&r.directory),
                     time: r.updated,
                 })
                 .collect::<Vec<_>>();
@@ -180,9 +181,10 @@ impl Task for FileJob {
                 cancel: self.cancel.clone(),
                 ..Default::default()
             };
-            let (found, _) =
-                guarded(|| io::scoped(scope, || kernel::scan_conversations(scanner, &taken)))?;
-            grouped = adds(found);
+            let (found, _) = guarded(|| {
+                io::scoped(scope, || kernel::scan_conversations(scanner, &strings.text, &strings.ends, &taken))
+            })?;
+            grouped = Some(ScanAdds { state: found });
         }
         Ok(Output {
             error: present(out.error),
@@ -226,33 +228,30 @@ impl Task for FileJob {
 }
 
 // Previous-work scan. The kernel owns rows and walk state. JS owns timers.
-#[napi(object)]
-pub struct ScanAdd {
-    pub folder: String,
-    pub count: f64,
-    pub approx: bool,
-    pub lair: f64,
-    pub human: f64,
-    pub last_ms: Option<f64>,
+#[derive(Default)]
+struct ScanStrings {
+    text: String,
+    ends: Vec<i64>,
 }
-fn adds(list: Vec<kernel::scan::Add>) -> Vec<ScanAdd> {
-    list.into_iter()
-        .map(|a| ScanAdd {
-            folder: a.folder,
-            count: a.count as f64,
-            approx: a.approx,
-            lair: a.lair as f64,
-            human: a.human as f64,
-            last_ms: a.has_last.then_some(a.last),
-        })
-        .collect()
+impl ScanStrings {
+    fn push(&mut self, value: &str) -> i64 {
+        let index = self.ends.len() as i64;
+        self.text.push_str(value);
+        self.ends.push(self.text.len() as i64);
+        index
+    }
+}
+/// Only a handle crosses JS while a walk or database batch awaits its budget.
+#[napi]
+pub struct ScanAdds {
+    state: kernel::scan::Adds,
 }
 #[napi(object, object_from_js = false)]
 pub struct ScanSlice {
     pub spent: u32,
     pub done: bool,
     pub names: Vec<String>,
-    pub adds: Vec<ScanAdd>,
+    pub adds: ScanAdds,
 }
 #[napi(object)]
 pub struct ScanThread {
@@ -298,21 +297,21 @@ impl Scanner {
         board: &mut Board,
         suggested: &mut Suggested,
     ) -> Batch {
+        let mut strings = ScanStrings::default();
         let rows = rows
             .into_iter()
             .map(|r| kernel::scan::Thread {
-                id: r.id,
-                cwd: r.cwd,
+                id: strings.push(&r.id),
+                cwd: strings.push(&r.cwd),
                 ephemeral: r.ephemeral,
                 time: r.time,
-                originator: r.originator.unwrap_or_default(),
-                has_source: r.source.is_some(),
-                source: r.source.unwrap_or_default(),
+                originator: strings.push(r.originator.as_deref().unwrap_or_default()),
+                source: strings.push(r.source.as_deref().unwrap_or_default()),
                 other: r.other,
             })
             .collect::<Vec<_>>();
-        let adds = adds(kernel::scan_threads(&self.shared, &rows));
-        board.add_all("codex".into(), adds, suggested)
+        let adds = kernel::scan_threads(&self.shared, &strings.text, &strings.ends, &rows);
+        board.apply("codex", &adds, suggested)
     }
 }
 #[napi]
@@ -360,7 +359,7 @@ impl Task for WalkStep {
             spent: out.used as u32,
             done: out.done,
             names: out.names,
-            adds: adds(out.adds),
+            adds: ScanAdds { state: out.adds },
         })
     }
 }
@@ -447,6 +446,7 @@ pub fn inspect_folder(folder: String, roots: Vec<String>, flags: i32) -> AsyncTa
 pub struct RowUse {
     pub engine: String,
     pub count: f64,
+    pub move_count: f64,
     pub approx: bool,
 }
 #[napi(object, object_from_js = false)]
@@ -456,6 +456,7 @@ pub struct FolderRow {
     pub name: String,
     pub last_ms: Option<f64>,
     pub engines: Vec<RowUse>,
+    pub move_count: f64,
     pub lair_count: f64,
     pub branch: Option<String>,
     pub repo: Option<Repo>,
@@ -474,9 +475,11 @@ fn row(r: kernel::board::Row) -> FolderRow {
             .map(|u| RowUse {
                 engine: u.engine,
                 count: u.count as f64,
+                move_count: u.move_count as f64,
                 approx: u.approx,
             })
             .collect(),
+        move_count: r.move_count as f64,
         lair_count: r.lair as f64,
         branch: present(r.branch),
         repo: r.repo.then_some(Repo {
@@ -506,6 +509,12 @@ fn page(p: kernel::board::Page) -> RowPage {
     }
 }
 #[napi(object, object_from_js = false)]
+pub struct MoveTotals {
+    pub move_count: f64,
+    pub move_folders: f64,
+    pub move_approx: bool,
+}
+#[napi(object, object_from_js = false)]
 pub struct Batch {
     pub fresh: Vec<f64>,
     pub folders: f64,
@@ -527,14 +536,10 @@ impl Board {
     pub fn add_all(
         &mut self,
         engine: String,
-        adds: Vec<ScanAdd>,
+        adds: &ScanAdds,
         suggested: &mut Suggested,
     ) -> Batch {
-        let adds = adds.into_iter().map(|a| {
-            let last = a.last_ms;
-            (a.folder, a.count as i64, a.approx, a.lair as i64, a.human as i64, last)
-        });
-        self.apply(&engine, adds, suggested)
+        self.apply(&engine, &adds.state, suggested)
     }
     #[napi]
     #[allow(clippy::too_many_arguments)]
@@ -573,6 +578,15 @@ impl Board {
         kernel::board_folder_of(&self.state, line)
     }
     #[napi]
+    pub fn move_totals(&self) -> MoveTotals {
+        let totals = kernel::board_move_totals(&self.state);
+        MoveTotals {
+            move_count: totals.move_count as f64,
+            move_folders: totals.move_folders as f64,
+            move_approx: totals.move_approx,
+        }
+    }
+    #[napi]
     pub fn page(&mut self, offset: i64) -> RowPage {
         page(kernel::board_page(&mut self.state, offset))
     }
@@ -586,39 +600,15 @@ impl Board {
     }
 }
 impl Board {
-    /// Add scanner counts in order, remembering the folders to suggest. Returns the new lines.
-    fn apply(
-        &mut self,
-        engine: &str,
-        adds: impl Iterator<Item = (String, i64, bool, i64, i64, Option<f64>)>,
-        suggested: &mut Suggested,
-    ) -> Batch {
-        let mut fresh = Vec::new();
-        let mut conversations = None;
-        for (folder, count, approx, lair, human, last) in adds {
-            let a = kernel::board_add(
-                &mut self.state,
-                &folder,
-                engine,
-                count,
-                approx,
-                lair,
-                human,
-                last.unwrap_or_default(),
-                last.is_some(),
-            );
-            if a.fresh {
-                fresh.push(a.line as f64);
-            }
-            if a.suggest {
-                self.suggest(a.line, suggested);
-            }
-            conversations = Some(a.conversations as f64);
+    fn apply(&mut self, engine: &str, adds: &kernel::scan::Adds, suggested: &mut Suggested) -> Batch {
+        let batch = kernel::board_add_all(&mut self.state, engine, adds);
+        for line in batch.suggest {
+            self.suggest(line, suggested);
         }
         Batch {
-            fresh,
-            folders: kernel::board_size_of(&self.state) as f64,
-            conversations,
+            fresh: batch.fresh.into_iter().map(|line| line as f64).collect(),
+            folders: batch.folders as f64,
+            conversations: (batch.conversations >= 0).then_some(batch.conversations as f64),
         }
     }
     fn suggest(&self, line: i64, suggested: &mut Suggested) {

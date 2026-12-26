@@ -1,6 +1,7 @@
 // Values exchanged with the import helper. Keep execution rules and limits at their source.
 import type { Session } from '../shared/contracts';
 import type { EngineImportEngine, EngineImportListResult, LastPlan } from '../shared/engine-import';
+import type { WorkScanEngineCount, WorkScanView } from '../shared/requests/migrate';
 
 export const IMPORT_LIMITS: Readonly<{
   window: number; exportBytes: number; line: number; turns: number; reply: number;
@@ -107,7 +108,7 @@ export interface CodexScanRow {
   id: string;
   cwd: string;
   ephemeral: boolean;
-  updatedAt?: number | string;
+  updatedAt?: string;
   originator?: string;
   /** Represent every non-string source value as true. */
   source?: string | true;
@@ -125,6 +126,7 @@ export function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: 
 export interface ScanAdd {
   folder: string;
   count: number;
+  moveCount: number;
   approx: boolean;
   /** Count already bound to Lair conversations. */
   lair: number;
@@ -132,8 +134,11 @@ export interface ScanAdd {
   human: number;
   lastMs?: number;
 }
+/** Opaque native batch. The board reads the packed folder names and counts directly. */
+declare const scanEntries: unique symbol;
+export interface ScanAdds { readonly [scanEntries]: readonly ScanAdd[] }
 /** One bounded slice of a walk. spent counts entries examined, for the budget. */
-export interface ScanSlice { spent: number; done: boolean; names: string[]; adds: ScanAdd[] }
+export interface ScanSlice { spent: number; done: boolean; names: string[]; adds: ScanAdds }
 export interface ScanWalk { step(): Promise<ScanSlice> }
 /** A Codex app server thread reduced to the fields counted. */
 export interface ScanThread {
@@ -160,7 +165,7 @@ export function createScanner(engine: EngineImportEngine, home: string, bound: I
 /** agy and OpenCode databases, counted by folder. count is the number of rows read. */
 export function scanRows(
   source: ImportSource, scanner: Scanner, env: NodeJS.ProcessEnv, signal: AbortSignal,
-): Promise<{ count: number; adds: ScanAdd[] }>;
+): Promise<{ count: number; adds: ScanAdds }>;
 
 export interface ScanRepo { key: string; root: string; name: string }
 export interface ScanFacts { other?: 'unknown' | 'temporary' | 'missing'; branch?: string; repo?: ScanRepo }
@@ -173,7 +178,8 @@ export interface ScanRow {
   folder: string;
   name: string;
   lastMs?: number;
-  engines: Array<{ engine: EngineImportEngine; count: number; approx: boolean }>;
+  engines: WorkScanEngineCount[];
+  moveCount: number;
   lairCount: number;
   branch?: string;
   repo?: ScanRepo;
@@ -184,9 +190,10 @@ export interface ScanPage { rows: ScanRow[]; end: number; more: boolean; total: 
 /** New lines to inspect and the totals after a batch. conversations is absent when nothing was added. */
 export interface ScanBatch { fresh: number[]; folders: number; conversations?: number }
 export interface ScanBoard {
-  addAll(engine: EngineImportEngine, adds: readonly ScanAdd[], suggested: Suggested): ScanBatch;
+  addAll(engine: EngineImportEngine, adds: ScanAdds, suggested: Suggested): ScanBatch;
   inspected(line: number, other: string | undefined, branch: string | undefined, repo: ScanRepo | undefined, broad: boolean, suggested: Suggested): void;
   folderOf(line: number): string;
+  moveTotals(): Pick<WorkScanView, 'moveCount' | 'moveFolders' | 'moveApprox'>;
   page(offset: number): ScanPage;
   mainPage(offset: number): ScanPage;
   /** The row after inspection only. */

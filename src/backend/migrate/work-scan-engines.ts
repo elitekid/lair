@@ -3,13 +3,12 @@
 import type { EngineImportEngine } from '../../shared/engine-import';
 import {
   makeCodexRunDeps, scanCodexPages, createScanner, scanRows, EngineImportError, IMPORT_LIMITS,
-  isoOf, mapLimit, record, str,
-  type ImportSource, type ScanAdd, type ScanSlice, type ScanThread, type ScanWalk, type Scanner,
+  mapLimit, str, type ImportSource, type ScanAdds, type ScanSlice, type ScanThread, type ScanWalk, type Scanner,
 } from '../engine-import';
 
 /** Where per-folder counts go. A folder may appear repeatedly. */
 export interface WorkScanSink {
-  add(engine: EngineImportEngine, adds: readonly ScanAdd[]): void;
+  add(engine: EngineImportEngine, adds: ScanAdds): void;
   /** Count app server rows. Returns whether anything was added. */
   threads(scanner: Scanner, rows: ScanThread[]): boolean;
 }
@@ -38,7 +37,7 @@ const CODEX_FALLBACK_CODES: ReadonlySet<string> = new Set(['engine-missing', 'co
 
 const isAbort = (error: unknown): boolean => (error as Error | undefined)?.name === 'AbortError';
 
-const send = (context: ScanContext, adds: readonly ScanAdd[]): void => context.sink.add(context.source.engine, adds);
+const send = (context: ScanContext, adds: ScanAdds): void => context.sink.add(context.source.engine, adds);
 
 /** Stop every walk of the scanner when the scan is cancelled. */
 async function withScanner(context: ScanContext, work: (scanner: Scanner) => Promise<void>): Promise<void> {
@@ -86,16 +85,10 @@ async function scanCodexServer(context: ScanContext, scanner: Scanner, onAdded: 
   await scanCodexPages({ codex, signal, timeoutMs: CODEX_SCAN_MS }, data => {
     // Skip budget.spend here. The CODEX_SCAN_MS timer continues during budget waits, so waiting for user input
     // could cause timeout before resumption. Only CODEX_SCAN_MS limits app server scanning. Timeout marks this engine failed.
-    const rows = data.flatMap((raw): ScanThread[] => {
-      const thread = record(raw);
-      if (!thread) return [];
-      const updated = isoOf(thread.updatedAt);
-      const from = thread.source;
-      return [{
-        id: str(thread.id) ?? '', cwd: str(thread.cwd) ?? '', ephemeral: thread.ephemeral === true, time: updated ? Date.parse(updated) : 0,
-        originator: str(thread.originator), source: str(from), other: from !== undefined && typeof from !== 'string',
-      }];
-    });
+    const rows = data.map((thread): ScanThread => ({
+      id: thread.id, cwd: thread.cwd, ephemeral: thread.ephemeral, time: thread.updatedAt ? Date.parse(thread.updatedAt) : 0,
+      originator: thread.originator, source: str(thread.source), other: thread.source !== undefined && typeof thread.source !== 'string',
+    }));
     if (context.sink.threads(scanner, rows)) onAdded();
   });
 }

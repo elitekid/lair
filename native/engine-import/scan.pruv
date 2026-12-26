@@ -37,13 +37,16 @@ const MAX: i64 = 1099511627776;
 pub struct Scanner { engine: String, home: String, text: String, ends: Vec<i64>, edge: i64 }
 
 /// Folder counts for the board. A folder may appear repeatedly.
-pub struct Add { folder: String, count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool }
+pub struct Add { count: i64, move_count: i64, approx: bool, lair: i64, human: i64, last: f64, has_last: bool }
 
-pub struct Step { used: i64, done: bool, names: Vec<String>, adds: Vec<Add> }
+// One packed folder per entry. The host holds the batch while waiting for the scan budget.
+pub struct Adds { text: String, ends: Vec<i64>, entries: Vec<Add> }
+
+pub struct Step { used: i64, done: bool, names: Vec<String>, adds: Adds }
 
 pub struct Stamp { index: i64, time: f64 }
-pub struct Pick { path: String, time: f64 }
-pub struct Sample { cwd: String, has_cwd: bool, human: bool, time: f64 }
+pub struct Pick { path: String, time: f64, linked: bool }
+pub struct Sample { cwd: String, has_cwd: bool, human: bool, linked: bool, time: f64 }
 
 pub struct Walk {
   kind: String, name: String, started: bool,
@@ -53,7 +56,7 @@ pub struct Walk {
 }
 
 /// One conversation before counting by folder.
-pub struct Hit { folder: i64, lair: bool, human: bool, time: f64 }
+pub struct Hit { folder: i64, linked: bool, from_lair: bool, automated: bool, time: f64 }
 
 fn ordered(a: String, b: String) -> i64 { return str_cmp(a, b); }
 
@@ -123,8 +126,18 @@ fn release(inout w: Walk) -> () ! alloc {
   w.hit_ends = vec_new::<i64>();
 }
 
+fn empty_adds() -> Adds ! alloc {
+  return Adds { text: string_new(), ends: vec_new::<i64>(), entries: vec_new::<Add>() };
+}
+
+fn push_add(inout out: Adds, folder: str, take entry: Add) -> () ! alloc {
+  if len(out.entries) >= MAX { return; }
+  let at: i64 = crate::board::text_push(inout out.text, inout out.ends, folder);
+  if at >= 0 && len(out.entries) < MAX { out.entries = vec_push::<Add>(move out.entries, move entry); }
+}
+
 fn blank() -> Step ! alloc {
-  return Step { used: 0, done: true, names: vec_new::<String>(), adds: vec_new::<Add>() };
+  return Step { used: 0, done: true, names: vec_new::<String>(), adds: empty_adds() };
 }
 
 fn key_of(engine: str, thread: str) -> String ! alloc {
@@ -226,12 +239,12 @@ fn latest(a: Pick, b: Pick) -> i64 {
   return 0;
 }
 
-fn keep(inout list: Vec<Pick>, take path: String, time: f64) -> () ! alloc {
+fn keep(inout list: Vec<Pick>, take path: String, time: f64, linked: bool) -> () ! alloc {
   if len(list) >= NEWEST && NEWEST > 0 {
     let last: ref Pick = vec_get::<Pick>(list, len(list) - 1);
     if !(time > last.time) { return; }
   }
-  if len(list) < MAX { list = vec_push::<Pick>(move list, Pick { path: move path, time: time }); }
+  if len(list) < MAX { list = vec_push::<Pick>(move list, Pick { path: move path, time: time, linked: linked }); }
   vec_sort_by::<Pick>(inout list, latest);
   if len(list) > NEWEST {
     let dropped: Option<Pick> = vec_pop::<Pick>(inout list);
@@ -240,13 +253,13 @@ fn keep(inout list: Vec<Pick>, take path: String, time: f64) -> () ! alloc {
 
 // Math.round(total * weight / sum) for non-negative whole numbers.
 fn rounded(total: i64, weight: i64, sum: i64) -> i64
-  requires 0 <= total && total <= MAX && 0 <= weight && weight <= 8 && 0 < sum && sum <= MAX
+  requires 0 <= total && total <= MAX && 0 <= weight && weight <= NEWEST && 0 < sum && sum <= MAX
   ensures 0 <= result
 {
   return (2 * total * weight + sum) / (2 * sum);
 }
 
-pub struct Group { cwd: String, samples: i64, human: i64, last: f64 }
+pub struct Group { cwd: String, samples: i64, linked: i64, human: i64, last: f64 }
 
 fn count_in(total: i64, groups: Vec<Group>, sum: i64) -> Vec<i64> ! alloc {
   let mut out: Vec<i64> = vec_new::<i64>();
@@ -259,7 +272,7 @@ fn count_in(total: i64, groups: Vec<Group>, sum: i64) -> Vec<i64> ! alloc {
     if total >= 0 && total <= MAX && given <= total {
       let left: i64 = total - given;
       if i == len(groups) - 1 { part = left; }
-      else if group.samples >= 0 && group.samples <= 8 && sum > 0 && sum <= MAX {
+      else if group.samples >= 0 && group.samples <= NEWEST && sum > 0 && sum <= MAX {
         let share: i64 = rounded(total, group.samples, sum);
         part = if share < left { share } else { left };
       }
@@ -270,22 +283,34 @@ fn count_in(total: i64, groups: Vec<Group>, sum: i64) -> Vec<i64> ! alloc {
   return move out;
 }
 
-fn at_or(list: Vec<i64>, i: i64) -> i64
+fn share_at(list: Vec<i64>, i: i64) -> i64
   requires 0 <= i
+  ensures 0 <= result && result <= MAX
 {
-  if i < len(list) { return vec_get::<i64>(list, i); }
+  if i < len(list) {
+    let part: i64 = vec_get::<i64>(list, i);
+    if part >= 0 && part <= MAX { return part; }
+  }
   return 0;
 }
 
-// Distribute totals by sampled cwd. Without any cwd send everything to the fallback folder.
-fn add_sampled(fallback: str, total: i64, lair: i64, samples: Vec<Sample>, approx: bool, inout out: Vec<Add>) -> () ! alloc {
+// Keep known folders and bindings together. Only the unknown remainder is weighted by sample count.
+fn add_sampled(fallback: str, total: i64, lair: i64, samples: Vec<Sample>, approx: bool, inout out: Adds) -> () ! alloc {
+  if lair < 0 || lair > total || total > MAX { return; }
   let mut groups: Vec<Group> = vec_new::<Group>();
+  let mut unknown_linked: i64 = lair;
+  let mut unknown_free: i64 = total - lair;
   let mut sum: i64 = 0;
   for i in 0..len(samples)
     invariant 0 <= sum && sum <= i
+    invariant 0 <= unknown_linked && unknown_linked <= lair
+    invariant 0 <= unknown_free && unknown_free <= total - lair
   {
     let sample: ref Sample = vec_get::<Sample>(samples, i);
     if !sample.has_cwd { continue; }
+    if sample.linked {
+      if unknown_linked > 0 { unknown_linked = unknown_linked - 1; }
+    } else if unknown_free > 0 { unknown_free = unknown_free - 1; }
     sum = sum + 1;
     let mut found: i64 = -1;
     for j in 0..len(groups)
@@ -296,14 +321,15 @@ fn add_sampled(fallback: str, total: i64, lair: i64, samples: Vec<Sample>, appro
     }
     if found < 0 {
       if len(groups) < MAX {
-        groups = vec_push::<Group>(move groups, Group { cwd: string_from(sample.cwd), samples: 0, human: 0, last: 0.0 });
+        groups = vec_push::<Group>(move groups, Group { cwd: string_from(sample.cwd), samples: 0, linked: 0, human: 0, last: 0.0 });
         found = len(groups) - 1;
       }
     }
     match vec_at_mut::<Group>(inout groups, found) {
       Some(group) => {
-        if group.samples >= 0 && group.samples < 8 { group.samples = group.samples + 1; }
-        if sample.human && group.human >= 0 && group.human < 8 { group.human = group.human + 1; }
+        if group.samples >= 0 && group.samples < NEWEST { group.samples = group.samples + 1; }
+        if sample.linked && group.linked >= 0 && group.linked < NEWEST { group.linked = group.linked + 1; }
+        if sample.human && group.human >= 0 && group.human < NEWEST { group.human = group.human + 1; }
         if sample.time > group.last { group.last = sample.time; }
       }
       None => {}
@@ -319,23 +345,21 @@ fn add_sampled(fallback: str, total: i64, lair: i64, samples: Vec<Sample>, appro
       if sample.time > newest { newest = sample.time; }
       if sample.human { human = human + 1; }
     }
-    if len(out) < MAX {
-      out = vec_push::<Add>(move out, Add { folder: string_from(fallback), count: total, approx: approx,
-        lair: lair, human: human, last: newest, has_last: newest > 0.0 });
-    }
+    let entry: Add = Add { count: total, move_count: total - lair, approx: approx,
+      lair: lair, human: human, last: newest, has_last: newest > 0.0 };
+    push_add(inout out, fallback, move entry);
     return;
   }
-  let counts: Vec<i64> = count_in(total, groups, sum);
-  let lairs: Vec<i64> = count_in(lair, groups, sum);
+  let free: Vec<i64> = count_in(unknown_free, groups, sum);
+  let linked: Vec<i64> = count_in(unknown_linked, groups, sum);
   for i in 0..len(groups) {
     let group: ref Group = vec_get::<Group>(groups, i);
-    let count: i64 = at_or(counts, i);
-    let bound: i64 = at_or(lairs, i);
-    // Independent rounding can put lair above count. Clamp without redistributing.
-    if len(out) < MAX {
-      out = vec_push::<Add>(move out, Add { folder: string_from(group.cwd), count: count, approx: approx,
-        lair: if bound < count { bound } else { count }, human: group.human, last: group.last, has_last: true });
-    }
+    if group.linked < 0 || group.linked > group.samples || group.samples > NEWEST { continue; }
+    let bound: i64 = group.linked + share_at(linked, i);
+    let move_count: i64 = group.samples - group.linked + share_at(free, i);
+    let entry: Add = Add { count: move_count + bound, move_count: move_count,
+      approx: approx, lair: bound, human: group.human, last: group.last, has_last: true };
+    push_add(inout out, group.cwd, move entry);
   }
 }
 
@@ -394,22 +418,22 @@ fn start_folder(s: Scanner, inout w: Walk) -> () ! fs, alloc {
   }
 }
 
-fn project_sample(s: Scanner, real_home: str, path: str, time: f64, inout out: Vec<Sample>) -> () ! fs, alloc
+fn project_sample(s: Scanner, real_home: str, pick: Pick, inout out: Vec<Sample>) -> () ! fs, alloc
   requires s.edge > 0 && s.edge < 1000000000
 {
-  let Some(info) = crate::files::checked(real_home, path) else { return; };
-  let Some(b) = crate::files::read(path, info.id, s.edge + 1, 0) else { return; };
+  let Some(info) = crate::files::checked(real_home, pick.path) else { return; };
+  let Some(b) = crate::files::read(pick.path, info.id, s.edge + 1, 0) else { return; };
   let qwen: bool = string_eq(s.engine, "qwen");
   let head: crate::window::Edge = crate::window::edge(b, qwen, false, s.edge);
   let mut human: bool = len(head.title) > 0;
   if !qwen { human = !(head.has_entry && head.entry.starts_with("sdk")); }
   if len(out) < MAX {
-    out = vec_push::<Sample>(move out, Sample { cwd: string_from(head.cwd), has_cwd: head.has_cwd, human: human, time: time });
+    out = vec_push::<Sample>(move out, Sample { cwd: string_from(head.cwd), has_cwd: head.has_cwd, human: human, linked: pick.linked, time: pick.time });
   }
 }
 
-fn summary_sample(real_home: str, path: str, fallback: str, time: f64, inout out: Vec<Sample>) -> () ! fs, alloc {
-  let Some(b) = crate::files::small(real_home, path, SUMMARY) else { return; };
+fn summary_sample(real_home: str, pick: Pick, fallback: str, inout out: Vec<Sample>) -> () ! fs, alloc {
+  let Some(b) = crate::files::small(real_home, pick.path, SUMMARY) else { return; };
   if len(b) == 0 { return; }
   let text: str = string_into_str(string_from_utf8_lossy(b));
   match crate::parse::parse_json(str_bytes(text)) {
@@ -420,7 +444,7 @@ fn summary_sample(real_home: str, path: str, fallback: str, time: f64, inout out
       let at: i64 = if crate::data::kind(d, info) == 6 { crate::data::field(d, info, "cwd") } else { -1 };
       let cwd: String = if crate::data::kind(d, at) == 4 { crate::data::text(d, at) } else { string_from(fallback) };
       if len(out) < MAX {
-        out = vec_push::<Sample>(move out, Sample { cwd: move cwd, has_cwd: true, human: true, time: time });
+        out = vec_push::<Sample>(move out, Sample { cwd: move cwd, has_cwd: true, human: true, linked: pick.linked, time: pick.time });
       }
     }
   }
@@ -492,9 +516,10 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
     if w.total >= 0 && w.total < MAX { w.total = w.total + 1; }
     let thread: String = if grok { string_from(name) } else { stem(name) };
     let key: String = key_of(s.engine, thread);
-    if holds(s, key) && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
+    let linked: bool = holds(s, key);
+    if linked && w.lair >= 0 && w.lair < MAX { w.lair = w.lair + 1; }
     let path: String = string_from(vec_get::<String>(paths, i));
-    keep(inout w.newest, move path, time);
+    keep(inout w.newest, move path, time, linked);
   }
   out.used = n;
   if w.at >= 0 && w.at < len(w.ends) {
@@ -508,8 +533,8 @@ fn step_folder(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
   for i in 0..len(w.newest) {
     if cancelled() { break; }
     let pick: ref Pick = vec_get::<Pick>(w.newest, i);
-    if grok { summary_sample(w.real_home, pick.path, fallback, pick.time, inout samples); }
-    else if s.edge > 0 && s.edge < 1000000000 { project_sample(s, w.real_home, pick.path, pick.time, inout samples); }
+    if grok { summary_sample(w.real_home, pick, fallback, inout samples); }
+    else if s.edge > 0 && s.edge < 1000000000 { project_sample(s, w.real_home, pick, inout samples); }
   }
   let approx: bool = !grok || w.total > len(samples);
   add_sampled(fallback, w.total, w.lair, samples, approx, inout out.adds);
@@ -625,26 +650,29 @@ fn object_source(head: str) -> bool ! alloc {
   return false;
 }
 
-fn automated(originator: str, source: str, has_source: bool, other: bool) -> bool {
-  if originator.starts_with("lair") { return true; }
-  if has_source && string_eq(source, "exec") { return true; }
-  return other;
+// Missing sources are represented by an empty string. Object sources are flagged separately.
+fn automated_source(source: str, other: bool) -> bool {
+  return other || string_eq(source, "exec");
 }
 
-fn tally(inout list: Vec<Add>, inout index: HashMap<String, i64>, folder: str, lair: bool, human: bool, last: f64) -> () ! alloc {
+fn tally(inout list: Adds, inout index: HashMap<String, i64>, folder: str, linked: bool, from_lair: bool, automated: bool, last: f64) -> () ! alloc {
   let mut at: i64 = -1;
   if let Some(found) = map_get::<String, i64>(index, folder) { at = found; }
-  if at < 0 || at >= len(list) {
-    if len(list) >= MAX || len(index) >= MAX { return; }
-    at = len(list);
+  if at < 0 || at >= len(list.entries) {
+    if len(list.entries) >= MAX || len(index) >= MAX { return; }
+    at = len(list.entries);
+    let initial: Add = Add { count: 0, move_count: 0, approx: false, lair: 0, human: 0, last: 0.0, has_last: false };
+    push_add(inout list, folder, move initial);
+    if at >= len(list.entries) { return; }
     index = map_insert::<String, i64>(move index, string_from(folder), at);
-    list = vec_push::<Add>(move list, Add { folder: string_from(folder), count: 0, approx: false, lair: 0, human: 0, last: 0.0, has_last: false });
   }
-  match vec_at_mut::<Add>(inout list, at) {
+  match vec_at_mut::<Add>(inout list.entries, at) {
     Some(entry) => {
       if entry.count >= 0 && entry.count < MAX { entry.count = entry.count + 1; }
-      if lair && entry.lair >= 0 && entry.lair < MAX { entry.lair = entry.lair + 1; }
-      if human && entry.human >= 0 && entry.human < MAX { entry.human = entry.human + 1; }
+      // A Codex conversation created by Lair stays excluded even after its binding is gone.
+      if linked && entry.lair >= 0 && entry.lair < MAX { entry.lair = entry.lair + 1; }
+      if !linked && !from_lair && entry.move_count >= 0 && entry.move_count < MAX { entry.move_count = entry.move_count + 1; }
+      if !from_lair && !automated && entry.human >= 0 && entry.human < MAX { entry.human = entry.human + 1; }
       if last > entry.last { entry.last = last; }
       entry.has_last = entry.last > 0.0;
     }
@@ -653,13 +681,13 @@ fn tally(inout list: Vec<Add>, inout index: HashMap<String, i64>, folder: str, l
 }
 
 // Count hits by folder, in order of first appearance.
-fn by_folder(hits: Vec<Hit>, text: str, ends: Vec<i64>) -> Vec<Add> ! alloc {
-  let mut out: Vec<Add> = vec_new::<Add>();
+fn by_folder(hits: Vec<Hit>, text: str, ends: Vec<i64>) -> Adds ! alloc {
+  let mut out: Adds = empty_adds();
   let mut index: HashMap<String, i64> = map_new::<String, i64>();
   for i in 0..len(hits) {
     let hit: ref Hit = vec_get::<Hit>(hits, i);
     let folder: String = crate::board::text_at(text, ends, hit.folder);
-    tally(inout out, inout index, folder, hit.lair, hit.human, hit.time);
+    tally(inout out, inout index, folder, hit.linked, hit.from_lair, hit.automated, hit.time);
   }
   return move out;
 }
@@ -682,22 +710,22 @@ fn rollout(s: Scanner, inout w: Walk, path: str) -> () ! fs, alloc {
   let Some(thread) = id else { return; };
   let Some(folder) = cwd else { return; };
   if len(thread) == 0 || !valid(thread) || len(folder) == 0 { return; }
-  let mut has_source: bool = false;
   let mut source: String = string_new();
   let other: bool = object_source(head);
   if !other {
     if let Some(value) = head_field(head, "source") {
-      has_source = true;
       source = move value;
     }
   }
   let mut originator: String = string_new();
   if let Some(value) = head_field(head, "originator") { originator = move value; }
-  let human: bool = !automated(originator, source, has_source, other);
   let key: String = key_of("codex", thread);
-  let lair: bool = holds(s, key);
+  let linked: bool = holds(s, key);
   let at: i64 = crate::board::text_push(inout w.hit_text, inout w.hit_ends, folder);
-  if len(w.hits) < MAX { w.hits = vec_push::<Hit>(move w.hits, Hit { folder: at, lair: lair, human: human, time: m.time }); }
+  if len(w.hits) < MAX {
+    w.hits = vec_push::<Hit>(move w.hits, Hit { folder: at, linked: linked, from_lair: originator.starts_with("lair"),
+      automated: automated_source(source, other), time: m.time });
+  }
 }
 
 fn step_day(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
@@ -731,7 +759,7 @@ fn step_day(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
     out.done = false;
     return move out;
   }
-  let finished: Vec<Add> = by_folder(w.hits, w.hit_text, w.hit_ends);
+  let finished: Adds = by_folder(w.hits, w.hit_text, w.hit_ends);
   out.adds = move finished;
   release(inout w);
   return move out;
@@ -747,40 +775,66 @@ pub fn step(s: Scanner, inout w: Walk) -> Step ! fs, alloc {
 
 // ---- rows already read by the app server or a database ----
 
-/// A thread row from the Codex app server.
+/// A thread row from the Codex app server. Strings index the page's packed text.
 pub struct Thread {
-  id: String, cwd: String, ephemeral: bool, time: f64, originator: String,
-  source: String, has_source: bool, other: bool
+  id: i64, cwd: i64, ephemeral: bool, time: f64, originator: i64, source: i64, other: bool
 }
 
-pub fn tally_threads(s: Scanner, rows: Vec<Thread>) -> Vec<Add> ! alloc {
-  let mut out: Vec<Add> = vec_new::<Add>();
+pub fn tally_threads(s: Scanner, text: str, ends: Vec<i64>, rows: Vec<Thread>) -> Adds ! alloc {
+  let mut out: Adds = empty_adds();
   let mut index: HashMap<String, i64> = map_new::<String, i64>();
   for i in 0..len(rows) {
     let row: ref Thread = vec_get::<Thread>(rows, i);
-    if row.ephemeral || len(row.id) == 0 || !valid(row.id) || len(row.cwd) == 0 { continue; }
-    let human: bool = !automated(row.originator, row.source, row.has_source, row.other);
-    let key: String = key_of("codex", row.id);
-    let lair: bool = holds(s, key);
-    tally(inout out, inout index, row.cwd, lair, human, row.time);
+    if row.ephemeral { continue; }
+    let id: String = crate::board::text_at(text, ends, row.id);
+    let cwd: String = crate::board::text_at(text, ends, row.cwd);
+    if len(id) == 0 || !valid(id) || len(cwd) == 0 { continue; }
+    let originator: String = crate::board::text_at(text, ends, row.originator);
+    let source: String = crate::board::text_at(text, ends, row.source);
+    let key: String = key_of("codex", id);
+    let linked: bool = holds(s, key);
+    tally(inout out, inout index, cwd, linked, originator.starts_with("lair"), automated_source(source, row.other), row.time);
   }
   return move out;
 }
 
 /// A conversation row from an engine database. Every row counts as opened by a person.
-pub struct Conversation { id: String, folder: String, time: f64 }
+pub struct Conversation { id: i64, folder: i64, time: f64 }
 
-pub fn group(s: Scanner, rows: Vec<Conversation>) -> Vec<Add> ! fs, alloc {
-  let mut out: Vec<Add> = vec_new::<Add>();
+pub fn group(s: Scanner, text: str, ends: Vec<i64>, rows: Vec<Conversation>) -> Adds ! fs, alloc {
+  let mut out: Adds = empty_adds();
   let mut index: HashMap<String, i64> = map_new::<String, i64>();
   for i in 0..len(rows) {
     if cancelled() { break; }
     let row: ref Conversation = vec_get::<Conversation>(rows, i);
-    let key: String = key_of(s.engine, row.id);
-    let lair: bool = holds(s, key);
-    tally(inout out, inout index, row.folder, lair, true, row.time);
+    let id: String = crate::board::text_at(text, ends, row.id);
+    let folder: String = crate::board::text_at(text, ends, row.folder);
+    let key: String = key_of(s.engine, id);
+    let linked: bool = holds(s, key);
+    tally(inout out, inout index, folder, linked, false, false, row.time);
   }
   return move out;
+}
+
+pub struct Batch { fresh: Vec<i64>, suggest: Vec<i64>, folders: i64, conversations: i64 }
+
+/// Apply a whole batch after the host has charged its budget. An empty batch leaves conversations unset.
+pub fn apply(inout b: crate::board::Board, engine: str, adds: Adds) -> Batch ! alloc {
+  let mut fresh: Vec<i64> = vec_new::<i64>();
+  let mut suggest: Vec<i64> = vec_new::<i64>();
+  let mut conversations: i64 = -1;
+  for i in 0..len(adds.entries)
+    invariant len(fresh) <= i && len(suggest) <= i
+  {
+    let entry: ref Add = vec_get::<Add>(adds.entries, i);
+    let folder: String = crate::board::text_at(adds.text, adds.ends, i);
+    let added: crate::board::Added = crate::board::add(inout b, folder, engine, entry.count, entry.move_count,
+      entry.approx, entry.lair, entry.human, entry.last, entry.has_last);
+    if added.fresh { fresh = vec_push::<i64>(move fresh, added.line); }
+    if added.suggest { suggest = vec_push::<i64>(move suggest, added.line); }
+    conversations = added.conversations;
+  }
+  return Batch { fresh: move fresh, suggest: move suggest, folders: crate::board::line_count(b), conversations: conversations };
 }
 
 // ---- guidance and suggestions ----

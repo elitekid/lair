@@ -323,20 +323,25 @@ fn scan_row(d: crate::json::JsonDocument, at: i64) -> ScanRow ! alloc
   if crate::data::kind(d,src)==4 { source = Some(crate::data::text(d,src)); }
   else if src>=0 { other = Some(true); }
   let time: i64 = crate::data::field(d,at,"updatedAt");
-  let mut numeric: Option<f64> = None::<f64>;
+  // Normalize dates with the page so the host need not call iso_of for each thread.
+  let mut updated: String = string_new();
+  if crate::data::kind(d,time)==4 {
+    let value: String = crate::data::text(d,time);
+    updated = crate::files::iso_of(value);
+  }
   if crate::data::kind(d,time)==3 {
     let span: crate::access::Span = crate::access::raw_span(d,time);
     if span.status==0 {
       let bytes: ref [u8] = subview(d.source,span.start,span.end);
       if utf8_valid(bytes) {
         let raw: ref str = subview(d.source,span.start,span.end);
-        numeric = str_parse_f64(raw);
+        updated = crate::files::iso_of(raw);
       }
     }
   }
   return ScanRow { id: crate::data::get(d,at,"id"), cwd: crate::data::get(d,at,"cwd"),
-    ephemeral: crate::data::flag(d,at,"ephemeral"), updated_at: crate::data::text(d,time),
-    numeric_time: numeric, originator: crate::data::get(d,at,"originator"),
+    ephemeral: crate::data::flag(d,at,"ephemeral"), updated_at: move updated,
+    numeric_time: None::<f64>, originator: crate::data::get(d,at,"originator"),
     source: move source, source_other: other };
 }
 
