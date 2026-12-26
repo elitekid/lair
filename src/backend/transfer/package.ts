@@ -376,6 +376,8 @@ export function openPackage(root: string, packageId: string, side: 'in' | 'out' 
         staged = folder;
         const api = packageNative();
         const small = manifest.blobs.length <= SMALL_PACKAGE.files && manifest.blobs.reduce((sum, blob) => sum + blob.bytes, 0) <= SMALL_PACKAGE.bytes;
+        // Yield first so converting many blobs does not join the caller's turn that parsed the header.
+        if (!small) await new Promise<void>(resolve => setImmediate(resolve));
         const result = small ? api.tfStageSmall(file, 12 + length, manifest.blobs, folder) : await api.tfStagePackage(file, 12 + length, manifest.blobs, folder);
         for (const [index, code] of result.outcomes.entries()) {
           outcome.set(manifest.blobs[index].name, code === -2 ? 'hash-mismatch' : code === -1 ? 'missing-file' : join(folder, String(index)));

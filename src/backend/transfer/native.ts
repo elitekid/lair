@@ -159,15 +159,20 @@ export async function skillHashNative(root: string, limitBytes: number, maxEntri
   try { return await skillNative().tfSkillHash(root, limitBytes, maxEntries) || null; } catch { return null; }
 }
 
+const SKILL_SLICE_ROWS = 250;
+
 /** Visit the entries of one skill folder in walk order. used is the file size total of the folders already read. */
 export async function skillRowsNative(root: string, used: number, limitBytes: number, maxEntries: number,
   visit: (kind: SkillRow, path: string, bytes: number) => void): Promise<void> {
   const result = await skillNative().tfSkillCollect(root, used, limitBytes, maxEntries);
   if (result.code === -1) throw new Error('transfer-too-large');
   checkIo(result);
-  // Three NUL-terminated fields per entry.
+  // Three NUL-terminated fields per entry. Yield between slices so a large skill does not hold the main thread.
   const { more, next: field } = fieldReader(result.rows);
-  while (more()) visit(field() as SkillRow, field(), Number(field()));
+  for (let row = 1; more(); row++) {
+    visit(field() as SkillRow, field(), Number(field()));
+    if (row % SKILL_SLICE_ROWS === 0 && more()) await new Promise<void>(resolve => setImmediate(resolve));
+  }
 }
 
 type PackagePart = Omit<TransferBlob, 'name'>;
