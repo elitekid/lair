@@ -2706,6 +2706,17 @@ const TERMINAL_INPUT_MAX = 1024 * 1024;
 /** Disconnect above this WebSocket backlog limit as a safeguard beyond helper limits. */
 const TERMINAL_BUFFER_MAX = 8 * 1024 * 1024;
 
+/** Terminal opens asked for by remote windows and not answered yet, by terminal ID. */
+const terminalOpening = new Map<string, Promise<void>>();
+
+/** A reloaded window attaches and lists before the shell it asked for is open, so both wait for the answer. */
+function holdTerminal(id: unknown, opened: Promise<unknown>): void {
+  if (typeof id !== 'string') return;
+  const settled = (): void => { if (terminalOpening.get(id) === held) terminalOpening.delete(id); };
+  const held: Promise<void> = opened.then(settled, settled);
+  terminalOpening.set(id, held);
+}
+
 const sendTerminal = (client: TerminalClient, message: unknown) => {
   if (client.stale || client.regEpoch !== registryEpoch || client.socket.readyState !== WebSocket.OPEN) return;
   client.socket.send(JSON.stringify(message));
@@ -2736,7 +2747,7 @@ function setTerminalPort(next: DoorPort): void {
   phoneEvents.terminalPortReady();
 }
 
-function handleTerminalMessage(client: TerminalClient, raw: string): void {
+function handleTerminalMessage(client: TerminalClient, raw: string, waited = false): void {
   if (!terminalClients.has(client.v) || client.stale || client.closing || client.regEpoch !== registryEpoch) return;
   let message: Record<string, unknown>;
   try { message = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
@@ -2750,6 +2761,9 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
   }
   const id = message.id;
   if (typeof id !== 'string' || !TERMINAL_ID.test(id)) return;
+  // Replayed in arrival order once the open is answered, so a size sent after the attach is not dropped.
+  const opening = terminalOpening.get(id);
+  if (opening) { void opening.then(() => handleTerminalMessage(client, raw, waited)); return; }
   // View-only devices may observe but cannot send input or resize.
   if ((t === 'in' || t === 'resize') && client.device.permission !== 'full') {
     if (t === 'in') sendTerminal(client, { t: 'refused', id, code: 'view-only', message: '이 기기는 보기만 할 수 있습니다.' });
@@ -2774,8 +2788,15 @@ function handleTerminalMessage(client: TerminalClient, raw: string): void {
   else if (t === 'resize') forward = { t, id, cols: Number(message.cols), rows: Number(message.rows), v: client.v };
   else if (t === 'ack') forward = { t, id, n: Number(message.n), v: client.v };
   else return;
-  // No terminal helper means no open terminals.
-  if (!terminalPort) { if (t === 'attach') sendTerminal(client, { t: 'gone', id }); return; }
+  // No terminal helper means no open terminals, except one the host window is opening that will start it.
+  if (!terminalPort) {
+    if (t !== 'attach') return;
+    if (waited) { sendTerminal(client, { t: 'gone', id }); return; }
+    // The host's terminal list answers after its pending opens.
+    holdTerminal(id, askMain(DOOR_DEVICE, 'lair:terminal-list', [], DOOR_INTERNAL_READ_CTX));
+    handleTerminalMessage(client, raw, true);
+    return;
+  }
   terminalPort.postMessage(forward);
 }
 
@@ -3625,14 +3646,15 @@ async function handleAppMessage(client: AppClient, raw: string): Promise<void> {
         const value = await askMain(device, channel, args, ctx, client, tracked);
         return typeof value === 'string' && value.length >= APP_BUFFER_MAX ? null : value;
       }
+      if (channel === 'lair:terminal-list') await Promise.all(terminalOpening.values());
       return channel.startsWith('door:') ? runDoorAction(device, channel.slice(5), args[0], ctx, deferUntilReplied) : askMain(device, channel, args, ctx, client, tracked);
     };
     const call = oldMemoryCall ? () => run().then(value => value ? withoutMemoryExpiry(value as CommonMemoryResult) : value) : run;
-    if (typeof message.requestId === 'string') {
-      answer(await once(device.id, uuid(message.requestId), JSON.stringify([channel, args]), call));
-    } else {
-      answer(await call().then(value => ({ ok: true, value }), error => ({ ok: false, error: errorShape(error) })));
-    }
+    const answered = typeof message.requestId === 'string' ? once(device.id, uuid(message.requestId), JSON.stringify([channel, args]), call)
+      : call().then(value => ({ ok: true, value }), error => ({ ok: false, error: errorShape(error) }));
+    // Engine terminals are asked for by session, not by an ID another window could already hold.
+    if (channel === 'lair:terminal-create' && (args[1] as { sessionId?: unknown } | null)?.sessionId === undefined) holdTerminal(args[0], answered);
+    answer(await answered);
   } catch (error) {
     answer({ ok: false, error: errorShape(error) });
   } finally {

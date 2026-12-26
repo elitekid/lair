@@ -170,6 +170,8 @@ let remoteConn: Conn | null = null;
 let connCount = 0;
 const palettes = new Map<string, Palette>();
 let idleTimer: NodeJS.Timeout | undefined;
+/** Shells announced as opening, with the viewer messages to replay once each is created. */
+const announced = new Map<string, Array<{ conn: Conn; v: string | undefined; raw: unknown }>>();
 let changedTimer: NodeJS.Timeout | undefined;
 
 function log(text: string) { host.postMessage({ type: 'log', text }); }
@@ -178,7 +180,7 @@ function armIdle() {
   clearTimeout(idleTimer);
   idleTimer = undefined;
   // Prevent idle exit while hidden PTYs are live or being cleaned up.
-  const idle = () => !terminals.size && !cleaning.size && !hiddenPtys.size;
+  const idle = () => !terminals.size && !cleaning.size && !hiddenPtys.size && !announced.size;
   if (idle()) idleTimer = setTimeout(() => { if (idle()) onIdleExit(); }, IDLE_EXIT_MS);
 }
 
@@ -1059,6 +1061,7 @@ function dropViewers(conn: Conn, v?: string) {
   for (const term of terminals.values()) {
     for (const viewer of [...term.viewers.values()]) if (viewer.conn === conn && (v === undefined || viewer.v === v)) detach(term, viewer);
   }
+  for (const [id, held] of announced) announced.set(id, held.filter(item => item.conn !== conn || (v !== undefined && item.v !== v)));
   if (v !== undefined) palettes.delete(paletteKey(conn, v));
   else for (const key of [...palettes.keys()]) if (key.startsWith(`${conn.key}\0`)) palettes.delete(key);
 }
@@ -1113,6 +1116,8 @@ function onPortMessage(conn: Conn, raw: unknown) {
     return;
   }
   if (typeof message.id !== 'string') return;
+  const held = announced.get(message.id);
+  if (held) { held.push({ conn, v, raw }); return; }
   if (message.t === 'attach') { attach(conn, v, message); return; }
   const term = terminals.get(message.id);
   if (!term) return;
@@ -1142,6 +1147,15 @@ function onPortMessage(conn: Conn, raw: unknown) {
     if (term.owner === viewer) applySize(term, message.cols, message.rows);
     else if (!term.owner) updateOwner(term);
   } else if (message.t === 'ack' && Number.isFinite(message.n) && message.n > 0) ack(viewer, message.n);
+}
+
+/** The announced shell now exists, or never will: handle what its viewers sent meanwhile. */
+function opened(id: string) {
+  const held = announced.get(id);
+  if (!held) return;
+  announced.delete(id);
+  for (const item of held) onPortMessage(item.conn, item.raw);
+  armIdle();
 }
 
 function connect(remote: boolean, port: TerminalMessagePort) {
@@ -1188,7 +1202,12 @@ function killAll(): Promise<CleanupResult> {
 function onHostMessage(data: unknown, ports?: TerminalMessagePort[]) {
   const command = data as TerminalHostCommand;
   if ((command?.type === 'port' || command?.type === 'remote-port') && ports?.[0]) connect(command.type === 'remote-port', ports[0]);
-  else if (command?.type === 'create') create(command);
+  else if (command?.type === 'create') { create(command); opened(command.id); }
+  else if (command?.type === 'opening') {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+    if (!terminals.has(command.id) && !announced.has(command.id)) announced.set(command.id, []);
+  } else if (command?.type === 'open-failed') opened(command.id);
   else if (command?.type === 'kill') {
     const term = terminals.get(command.id);
     if (term) void kill(term, command.reason === 'rested' ? 'rested' : 'closed').then(result => host.postMessage({ type: 'kill-result', id: command.id, result }));

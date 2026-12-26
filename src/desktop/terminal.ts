@@ -385,6 +385,11 @@ export function registerTerminal(options: {
       opening.add(made);
       const done = () => { opening.delete(made); };
       void made.then(done, done);
+      // Another window can learn the ID from the shared layout and attach before the shell exists. Have the helper hold it.
+      if (typeof id === 'string' && TERMINAL_ID.test(id)) {
+        send({ type: 'opening', id });
+        void made.catch(() => send({ type: 'open-failed', id }));
+      }
     }
     return made;
   }
@@ -404,6 +409,8 @@ export function registerTerminal(options: {
     if (!statSync(cwd).isDirectory()) throw new Error(t('desktopSystem.terminal.folderOnly'));
     if (!await folderOk(cwd)) throw new Error(t('desktopSystem.terminal.folderNotAllowed'));
     await start();
+    // The first shell starts the helper, so announce it again now that there is one.
+    send({ type: 'opening', id });
     const worktreeEnv = await options.shellEnv?.(cwd).catch(() => ({} as Record<string, string>)) ?? {};
     beforeSend?.();
     const pid = await new Promise<number>((resolve, reject) => {
