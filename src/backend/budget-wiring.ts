@@ -690,6 +690,13 @@ export class BudgetWiring {
 
   /** A chat back from the trash missed what happened to the budgets it borrowed while it was there. */
   restored(session: Session): Session {
+    // An end that happened meanwhile is noted now, before the lender's next request replaces that budget.
+    const ended = (session.delegations ?? []).filter(item => {
+      const ref = delegationBudgetRef(session, item);
+      return !item.budgetEnded && ref !== undefined && ref.sessionId !== session.id && this.budgets.current(ref)?.ended?.how === 'user-end';
+    });
+    for (const item of ended) item.budgetEnded = true;
+    if (ended.length) this.host.save(session);
     const borrowed = (session.queue ?? []).filter(item => item.budget && item.budget.sessionId !== session.id);
     for (const lenderId of new Set(borrowed.map(item => item.budget!.sessionId))) if (!this.host.session(lenderId)) this.leaveLender(session, lenderId);
     // A lender still here may have raised, ended or replaced its budget. The items stay held for the user to resume or cancel.
@@ -727,7 +734,8 @@ export class BudgetWiring {
       };
       for (const item of items) item.budget = { ...ref };
       for (const item of active) resume(item.budgetId!, `del:${item.id}`);
-      for (const item of delegations) item.budgetId = ref.budgetId;
+      // What the user ended stays on the removed budget, so its late results are still held.
+      for (const item of delegations) if (!item.budgetEnded) item.budgetId = ref.budgetId;
       for (const turn of running) resume(turn.budget!.budgetId, `turn:${turn.id}`);
       // Write candidates are charged to the delegating turn, so a finished one moves with its running delegation.
       const turnIds = new Set([...running.map(turn => turn.id), ...active.map(item => item.turnId)]);
