@@ -6,8 +6,6 @@ interface Stop { cancel(): void }
 /** Pruv platform codes: 0 POSIX, 1 macOS, 2 Windows. */
 export const platformCode = (platform: NodeJS.Platform): number => (platform === 'win32' ? 2 : platform === 'darwin' ? 1 : 0);
 
-export interface NativeMemoryItem { text: string; section: string; noise: boolean }
-export interface NativeMemorySplit { items: NativeMemoryItem[]; dropped: number; more: boolean }
 
 export interface NativeRulePlace { tool: string; judge: string; shape: number; suffix: string[]; depth: number; base: string; path: string }
 export interface NativeRulesAsk {
@@ -52,12 +50,30 @@ export interface NativeMemoryAsk {
   claudeNames: string[]; namePrefix: number; qwenHome: string; qwenRuntime: string; qwenNames: string[]; repoBases: string[];
   fileLimit: number; toolLimit: number; entryLimit: number; totalLimit: number; shortLimit: number; itemLimit: number;
 }
-export interface NativeMemorySource { tool: string; user: boolean; display: string; items: NativeMemoryItem[]; more: boolean; engineReads: boolean }
-export interface NativeMemoryStep {
-  done: boolean; paths: string[]; sources: NativeMemorySource[]; windsurf: boolean;
-  problemTools: string[]; problemDisplays: string[]; problemCodes: number[]; more: boolean;
-}
 export interface NativeMemory { readonly __omCollector: unique symbol }
+
+export interface NativeMemoryOwner { owner: string; text: string; counted: boolean; chars: number }
+export interface NativeMemoryCandidateAsk {
+  salt: string; claude: boolean; codex: boolean; qwen: boolean; grok: boolean; claudeState: number; codexState: number;
+  project: string; hasProject: boolean; memories: NativeMemoryOwner[]; projects: Array<{ id: string; name: string }>; shortLimit: number; limit: number;
+}
+export interface NativeMemoryCandidate {
+  key: string; text: string; chars: number; tool: string; app: string; display: string; section: string; state: number;
+  group: number; usedBy: string; usedUnknown: string; hidden: boolean; link: boolean; inProject: boolean;
+}
+export interface NativeMemoryRow {
+  done: boolean; paths: string[]; candidates: NativeMemoryCandidate[]; scopes: Array<{ project: string; name: string; used: number }>;
+  tools: Array<{ tool: string; count: number; ready: number; inUse: number }>; pending: number; inUse: number;
+  windsurf: boolean; problems: number; truncated: boolean; dropped: number;
+}
+export interface NativeMemoryApplyItem {
+  key: string; found: boolean; hasText: boolean; text: string; project: boolean; owner: string; confirm: boolean; sensitive: boolean;
+}
+export interface NativeMemoryAction {
+  op: number; at: number; seq: number; code: string; results: Array<{ key: string; result: string; code: string; memory: string }>;
+  wrote: boolean; ran: boolean; inserted: number;
+}
+export interface NativeMemoryApply { readonly __wmApply: unique symbol }
 
 export interface NativeCheckEngine {
   name: string; walk: number; files: string[]; first: boolean; fallback: string[]; folders: string[]; rootOnly: string[];
@@ -97,7 +113,6 @@ interface Native {
   cwClaudeNames(flag: Stop, path: string, cached: boolean, mtime: number, size: number): Promise<NativeClaudeNames>;
   cwOutside(text: string): string;
   cwAgentsLink(text: string, rel: string): boolean;
-  memorySplit(input: string, limit: number): NativeMemorySplit;
   otRulesNew(ask: NativeRulesAsk): NativeRules;
   otRulesStep(state: NativeRules, flag: Stop, allowed: boolean[], sensitive: boolean[]): Promise<NativeRulesStep>;
   wrNew(): NativeRulePlanner;
@@ -107,7 +122,12 @@ interface Native {
   memoryBases(flag: Stop, folder: string, home: string, platform: number, depth: number): Promise<{ bases: string[]; repo: number }>;
   memoryFacts(flag: Stop, claudeHome: string, codexHome: string, home: string, forced: string, limit: number): Promise<{ claude: number; codex: number; autoDir: string }>;
   omMemoryNew(ask: NativeMemoryAsk): NativeMemory;
-  omMemoryStep(state: NativeMemory, flag: Stop, sensitive: boolean[]): Promise<NativeMemoryStep>;
+  wmRow(state: NativeMemory, flag: Stop, sensitive: boolean[], ask: NativeMemoryCandidateAsk): Promise<NativeMemoryRow>;
+  wmScopes(ask: NativeMemoryCandidateAsk): NativeMemoryRow['scopes'];
+  wmPaste(app: string, text: string, pasteLimit: number, ask: NativeMemoryCandidateAsk): NativeMemoryRow;
+  wmPasteItems(salt: string, app: string, text: string, pasteLimit: number, limit: number): Array<{ key: string; text: string; section: string; noise: boolean }>;
+  wmApplyNew(items: NativeMemoryApplyItem[], projects: string[], shortLimit: number): NativeMemoryApply;
+  wmApplyNext(state: NativeMemoryApply, status: number, value: string): NativeMemoryAction;
 }
 
 export const migrateNative = () => checkpoints() as unknown as Native;
