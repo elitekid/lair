@@ -608,9 +608,13 @@ export class FileAccess {
     } else if (attachment.mode === 'copy') {
       // Stored paths are absolute at creation. Check only the last four components (attachments/session/attachment/name) so relocated backups work.
       const tail = attachment.path.split(/[\\/]/).slice(-4);
-      // Copies saved before COM¹ and the like counted as device names keep their stored name (safeName now prefixes it).
+      // Copies saved under an earlier safeName keep opening: COM¹ and the like (now prefixed), and a name cut at
+      // 180 bytes that was left ending in dots or spaces (now trimmed).
       const safe = safeNameNative(attachment.name);
-      if ((safe !== attachment.name && !(/^(com|lpt)[¹²³]/i.test(attachment.name) && safe === `_${attachment.name}`))
+      const bytes = Buffer.byteLength(attachment.name);
+      const earlier = (/^(com|lpt)[¹²³]/i.test(attachment.name) && safe === `_${attachment.name}`)
+        || (bytes >= 177 && bytes <= 180 && safe === attachment.name.replace(/[. ]+$/, ''));
+      if ((safe !== attachment.name && !earlier)
         || tail.join('/') !== ['attachments', sessionId, attachment.id, attachment.name].join('/')
         || typeof attachment.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(attachment.sha256)) {
         // A moved store is reported before a bad record. The read checks the store first and then refuses the folder.
@@ -621,9 +625,11 @@ export class FileAccess {
     } else throw new WireError(wire('wireWork.file.storageModeUnknown'));
     // Open stored copies relative to the current data directory. Recheck contents with SHA-256 below.
     // A packed copy is named by its hash. Name and type still come from the attachment record.
-    const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, attachment.name) : undefined;
+    // Windows dropped the trailing dots and spaces of some earlier copies on disk; use the name that is there.
+    const stored = process.platform === 'win32' ? attachment.name.replace(/[. ]+$/, '') : attachment.name;
+    const packed = attachment.mode === 'copy' ? this.packedCopy?.(sessionId, attachment.id, stored) : undefined;
     return { outside, path: packed ? await packed : attachment.mode === 'copy'
-      ? join(this.directory, 'attachments', sessionId, attachment.id, attachment.name) : attachment.path };
+      ? join(this.directory, 'attachments', sessionId, attachment.id, stored) : attachment.path };
   }
 
   /** Open and check one attachment in a single native read. A stored copy must match its record unless check is off. */

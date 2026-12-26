@@ -28,8 +28,8 @@
       },
       {
         "kind": "fixed",
-        "ko": "이름이 긴 파일을 첨부하면 줄인 이름이 점이나 공백으로 끝나 그 첨부를 열거나 지울 수 없던 문제를 고쳤습니다.",
-        "en": "Fixed attachments with long names that could not be opened or removed because the shortened name ended in a dot or space."
+        "ko": "이름이 긴 파일을 첨부하면 줄인 이름이 점이나 공백으로 끝나 그 첨부를 열거나 지울 수 없던 문제를 고쳤습니다. 이미 그렇게 저장된 첨부도 다시 열고 지울 수 있습니다.",
+        "en": "Fixed attachments with long names that could not be opened or removed because the shortened name ended in a dot or space. Ones already saved that way can be opened and removed again."
       },
       {
         "kind": "fixed",

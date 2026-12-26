@@ -393,12 +393,19 @@ fn c_uuid(b: [u8], at: i64) -> bool {
   return c_hex(b,at,at+8) && unit(b,at+8) == 45 && c_hex(b,at+9,at+13) && unit(b,at+13) == 45 && c_hex(b,at+14,at+18)
     && unit(b,at+18) == 45 && c_hex(b,at+19,at+23) && unit(b,at+23) == 45 && c_hex(b,at+24,at+36);
 }
+// Earlier safe_name could leave dots or spaces at the end of a name it cut at 180 bytes. True when full is short plus
+// such a tail. Windows drops the tail on disk, so there the record holds full and the folder holds short.
+fn c_cut_tail(full: str, short: str) -> bool {
+  if len(full) < 177 || len(full) > 180 || len(short) >= len(full) || !full.starts_with(short) { return false; }
+  for i in len(short)..len(full) { if !save_tail(full[i]) { return false; } }
+  return true;
+}
 // The name pattern of the app, never the temporary name an interrupted copy left behind.
 fn c_name(name: str) -> bool ! alloc {
   let safe: String = safe_name(name);
   // Copies saved before COM¹ and the like counted as device names keep their stored name (safe_name now prefixes it).
   let earlier: bool = len(name) >= 5 && name[3] == 194 && len(safe) == len(name)+1 && safe.starts_with("_") && safe.ends_with(name);
-  if !earlier && !string_eq(safe,name) { return false; }
+  if !earlier && !c_cut_tail(name,safe) && !string_eq(safe,name) { return false; }
   let lower: String = name.to_lowercase();
   return !(len(name) == 52 && len(lower) == 52 && lower.starts_with(".import-") && lower.ends_with(".pending") && c_uuid(str_bytes(name),8));
 }
@@ -554,7 +561,7 @@ fn c_remove(flag: Stop, q: StoredAsk, inout why: FileFault) -> i64 ! fs, alloc {
   if len(entries) == 1 {
     let entry: ref DirItem = vec_get::<DirItem>(entries,0);
     if entry.kind != 1 || !c_name(entry.name) { return C_SHAPE; }
-    if q.named && !string_eq(entry.name,q.name) { return C_NAME; }
+    if q.named && !string_eq(entry.name,q.name) && !(is_windows() && c_cut_tail(q.name,entry.name)) { return C_NAME; }
     let path: String = join(win,dir,entry.name);
     let Some(info) = lstat(path,inout err) else { return c_fail(inout why,"lstat",path,err); };
     if info.kind != 1 { return C_NOT_FILE; }

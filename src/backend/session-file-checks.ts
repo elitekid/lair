@@ -38,7 +38,9 @@ export async function checkSessionFileItems(items: SessionFileItem[], deps: { ro
     // For restart confirmation, check only existence for files in this session's history even outside the root (such as /tmp). Preserve open and preview boundaries.
     // External files can also open if regular, outside sensitive locations and free of links. The outside-workspace label is informational.
     const outside = !deps.forRestart && !(item.kind === 'attachment' && item.mode === 'copy') && !(root && (within(root, item.path) || deps.outsideProject(item.path)));
-    const at = deps.storedAt?.(item) ?? item.path;
+    const recorded = deps.storedAt?.(item) ?? item.path;
+    // Windows dropped the trailing dots and spaces of some earlier attachment copies on disk.
+    const at = process.platform === 'win32' && item.kind === 'attachment' && item.mode === 'copy' ? recorded.replace(/[. ]+$/, '') : recorded;
     const { info, code: failedCode } = await memo(stats, at, async () => await parentMissing(at) ? { info: null, code: 'ENOENT' } : lstat(at).then(found => ({ info: found }), (error: NodeJS.ErrnoException) => ({ info: null, code: error?.code })));
     const failed = { code: failedCode };
     item.available = Boolean(info?.isFile() && !info.isSymbolicLink());
