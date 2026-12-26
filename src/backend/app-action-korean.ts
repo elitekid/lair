@@ -905,7 +905,7 @@ export const APP_ACTION_KOREAN: Readonly<Record<string, { doc?: string; args?: R
     },
   },
   'history.list-session-files': {
-    doc: '대화의 첨부·결과 파일 목록을 최신 먼저 읽는다(거른 전체를 쪽으로 준다: items·total·offset·nextOffset·matched·broken; total·matched 는 거른 전체 수, broken 은 열 수 없는 파일 수; nextOffset 이 있으면 offset 으로 이어 읽는다; 보관한 대화 파일의 path 는 확장자가 없으니 읽기만 하고 형식은 name 으로 판단한다).',
+    doc: '대화의 첨부·결과 파일 목록을 최신 먼저 읽는다(거른 전체를 쪽으로 준다: items·total·offset·nextOffset·matched·broken; total·matched 는 거른 전체 수, broken 은 열 수 없는 파일 수; nextOffset 이 있으면 offset 으로 이어 읽는다; 보관한 대화 첨부 사본의 path 는 확장자가 없으니 읽기만 하고 형식은 name 으로 판단한다).',
     args: {
       sessionId: '이 대화의 파일만. 생략하면 전체 대화(임시 대화 제외)',
       filter: '거르기: 파일 이름 query, 출처 source, 종류 kind(image 등), 깨진 것 숨기기 hideBroken, 어느 대화도 안 쓰는 사본만 unused',
