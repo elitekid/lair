@@ -33,6 +33,11 @@
       },
       {
         "kind": "fixed",
+        "ko": "Windows에서 옛 이름 첨부를 복사하고도 누락으로 세어 기록 백업이 실패로 표시되던 문제를 고쳤습니다.",
+        "en": "Fixed records backups on Windows reporting failure for long-named attachments that had been copied."
+      },
+      {
+        "kind": "fixed",
         "ko": "이름이 긴 파일을 첨부하면 줄인 이름이 점이나 공백으로 끝나 그 첨부를 열거나 지울 수 없던 문제를 고쳤습니다. 이미 그렇게 저장된 첨부도 다시 열고 지울 수 있고, 대화 내보내기와 AI 전달에서 빠지지 않습니다.",
         "en": "Fixed long attachment names cut to end in a dot or space, which could not be opened or removed. Ones saved that way now open and remove, and are no longer left out of exports or AI requests."
       },

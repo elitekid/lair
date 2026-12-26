@@ -14,6 +14,7 @@ import type { SessionStore } from './store';
 import type { TrashRow } from './store-trash';
 import { fileLocation } from './trash-files';
 import { within } from './workspace';
+import { copyOnDisk } from './path-compare';
 
 const CHUNK = 256 * 1024;
 /**
@@ -579,6 +580,9 @@ async function fillBackup(store: SessionStore, dataDirectory: string, parent: st
     throw error;
   }
   const copy = await check;
+  // Compare each recorded copy under the name the walk found. Windows dropped the tail of some earlier copies, not of all.
+  const walked = new Set(files.map(file => file.path));
+  copy.copies = copy.copies.map(item => walked.has(attachmentPath(item)) ? item : { ...item, name: copyOnDisk(item.name) });
   const hashes = new Map(files.map(file => [file.path, file.sha256]));
   const absent = expected.filter(file => !file.sha256 || hashes.get(file.path) !== file.sha256);
   const packs = { referenced: expected.length, verified: expected.length - absent.length, missing: absent.map(file => file.path), recovered };
