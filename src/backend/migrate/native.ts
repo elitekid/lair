@@ -6,9 +6,6 @@ interface Stop { cancel(): void }
 /** Pruv platform codes: 0 POSIX, 1 macOS, 2 Windows. */
 export const platformCode = (platform: NodeJS.Platform): number => (platform === 'win32' ? 2 : platform === 'darwin' ? 1 : 0);
 
-export interface NativeFrontValue { key: string; list: boolean; items: string[]; value: string }
-/** bodyUnits is the length of the body, which is always the end of the input. */
-export interface NativeFrontSplit { found: boolean; broken: boolean; values: NativeFrontValue[]; bodyUnits: number }
 export interface NativeMemoryItem { text: string; section: string; noise: boolean }
 export interface NativeMemorySplit { items: NativeMemoryItem[]; dropped: number; more: boolean }
 
@@ -23,6 +20,32 @@ export interface NativeRuleFile {
 }
 export interface NativeRulesStep { done: boolean; paths: string[]; checks: boolean[]; files: NativeRuleFile[]; problemTools: string[]; problemPaths: string[]; more: boolean }
 export interface NativeRules { readonly __otRules: unique symbol }
+export interface NativeRuleBlock { text: string; engines: string[]; enabled: boolean; project: string; hasProject: boolean }
+export interface NativeRuleMember { engine: string; path: string; real: string; hasReal: boolean; present: boolean; state: string; consented: boolean }
+/** Local file presence includes dangling links. above: 0 none, 1 AGENTS.md, 2 CLAUDE.md found by the OpenCode ancestor lookup. */
+export interface NativeRuleHas { agents: boolean; extra: boolean; claude: boolean; nested: boolean; qwen: boolean; local: boolean; above: number }
+export interface NativeRulePlanAsk {
+  folder: string; home: string; platform: number; salt: string; engines: string[]; claudeOn: boolean; codexOn: boolean;
+  commonOn: boolean; revision: number; blocks: NativeRuleBlock[]; members: NativeRuleMember[];
+  has: NativeRuleHas; claudeAbove: boolean; linked: boolean; claudeChanged: boolean; agentsShadowed: boolean; codexUnread: boolean; codexAbove: number;
+  fileLimit: number; codexLimit: number; itemLimit: number; scopeLimit: number; detailLimit: number;
+  fileNames: string[]; filePrefixes: string[]; dirFragments: string[]; dirPrefixes: string[];
+  previewKey: string; hasPreview: boolean; wantBody: boolean;
+}
+/** op: 0 unchanged, 1 append the body with a source comment, 2 append the line, 3 keep only the line and the managed block. */
+export interface NativeRuleWrite {
+  path: string; display: string; action: string; addedLines: number; removedLines: number; present: boolean; version: string; hasVersion: boolean;
+  op: number; from: string; hasFrom: boolean; line: string; before: string; after: string;
+}
+export interface NativeRulePlan {
+  key: string; kind: string; tool: string; scope: string; display: string; verdict: string; refused: string; condition: string; detail: string;
+  size: number; lines: number; excerpt: string; notes: Array<{ code: string; count: number }>; writes: NativeRuleWrite[];
+  hasCommon: boolean; commonAdded: number; group: string; sourceEngine: string; added: string; body: string; commonAfter: string; covered: string[];
+}
+/** ran is false when the folder itself cannot be resolved. paths holds two entries per target. */
+export interface NativeRulePaths { ran: boolean; paths: string[]; checks: boolean[] }
+export interface NativeRulePlanResult { plans: NativeRulePlan[]; problems: Array<{ tool: string; display: string }>; failed: string }
+export interface NativeRulePlanner { readonly __wrState: unique symbol }
 
 export interface NativeMemoryAsk {
   folder: string; home: string; platform: number; claudeHome: string; codexHome: string; autoDir: string;
@@ -74,10 +97,13 @@ interface Native {
   cwClaudeNames(flag: Stop, path: string, cached: boolean, mtime: number, size: number): Promise<NativeClaudeNames>;
   cwOutside(text: string): string;
   cwAgentsLink(text: string, rel: string): boolean;
-  frontSplit(raw: string): NativeFrontSplit;
   memorySplit(input: string, limit: number): NativeMemorySplit;
   otRulesNew(ask: NativeRulesAsk): NativeRules;
   otRulesStep(state: NativeRules, flag: Stop, allowed: boolean[], sensitive: boolean[]): Promise<NativeRulesStep>;
+  wrNew(): NativeRulePlanner;
+  wrGather(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, project: boolean): Promise<NativeRulePaths>;
+  wrPlan(state: NativeRulePlanner, flag: Stop, ask: NativeRulePlanAsk, files: NativeRuleFile[], problemTools: string[], problemPaths: string[], allowed: boolean[], sensitive: boolean[]): Promise<NativeRulePlanResult>;
+  wrApplyText(text: string, op: number, from: string, hasFrom: boolean, line: string, body: string): string;
   memoryBases(flag: Stop, folder: string, home: string, platform: number, depth: number): Promise<{ bases: string[]; repo: number }>;
   memoryFacts(flag: Stop, claudeHome: string, codexHome: string, home: string, forced: string, limit: number): Promise<{ claude: number; codex: number; autoDir: string }>;
   omMemoryNew(ask: NativeMemoryAsk): NativeMemory;

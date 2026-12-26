@@ -6,8 +6,7 @@
 
 // A flat key with a string or a list. Repeated keys keep their entries in order, so the last one wins.
 pub struct FrontValue { key: String, list: bool, items: Vec<String>, value: String }
-// The body is always the end of the input: from is its first byte, and Node gets its length in UTF-16 units.
-pub struct FrontSplit { found: bool, broken: bool, values: Vec<FrontValue>, body_units: i64 }
+// The body is always the end of the input: from is its first byte.
 struct OtSplit { found: bool, broken: bool, values: Vec<FrontValue>, from: i64 }
 struct OtFront { values: Vec<FrontValue>, broken: bool }
 
@@ -336,13 +335,6 @@ fn ot_split(raw: [u8]) -> OtSplit ! alloc
   let mut front: OtFront = ot_yaml(subview(rest,0,cut));
   let values: Vec<FrontValue> = replace(inout front.values,vec_new::<FrontValue>());
   return OtSplit { found: true, broken: front.broken, values: move values, from: base+open+after };
-}
-
-pub fn front_split(raw: str) -> FrontSplit ! alloc {
-  let b: ref [u8] = str_bytes(raw);
-  let mut split: OtSplit = ot_split(b);
-  let values: Vec<FrontValue> = replace(inout split.values,vec_new::<FrontValue>());
-  return FrontSplit { found: split.found, broken: split.broken, values: move values, body_units: ms_units(subview(b,split.from,len(b))) };
 }
 
 // ---- Paths

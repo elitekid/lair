@@ -183,7 +183,7 @@ export function createWorkRuns(deps: WorkRunDeps) {
   const rulesWork = createWorkRules({
     lineOf: deps.lineOf, env: deps.env, sensitive: real => sensitivePath(real, { home: homedir(), dataDir: deps.dataDir, reuse: true }),
     selection: deps.undo.rules.selection,
-    commonRules: value => deps.undo.rules.commonRules(value), readTarget: (path, allowed) => deps.undo.rules.files.readRuleTarget(path, allowed),
+    commonRules: value => deps.undo.rules.commonRules(value),
     facts: line => checkup.rulesFacts(line),
     replaceFile: (path, version, build, kind) => deps.undo.rules.files.replaceRuleFile(path, version, build, kind),
     ledger: deps.ledger, undoRunning: () => undo.running() || active !== undefined || mcpWork.running() || memoryWork.running(), read: (runId, offset) => read(runId, offset),

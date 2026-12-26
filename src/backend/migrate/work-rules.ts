@@ -3,30 +3,27 @@
 // Reuse work-checkup.ts verdicts directly. Scan once when expanding a row and once when opening the panel, keeping bulk listings separate.
 // apply looks up findPlans results by key and groups writes by file. work-rules-undo.ts handles undo.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type {
   CheckupRuleMove, MigrateRulesApplyRequest, MigrateRulesApplyResult, MigrateRulesPreviewView, MigrateRulesScanView, MigrateRunView, RuleApplyCode,
-  RuleApplyOutcome, RuleCandidate, RuleCandidateKind, RuleCandidateWrite, RuleCommonView, RuleCondition, RuleNote, RuleRefuseCode, RuleScanProblem,
-  RuleToolId, RuleWriteAction, RuleWritePreview, WorkScanRow,
+  RuleApplyOutcome, RuleCandidate, RuleCandidateKind, RuleCandidateWrite, RuleCommonView, RuleNote, RuleRefuseCode, RuleScanProblem,
+  RuleToolId, RuleWriteAction, WorkScanRow,
 } from '../../shared/requests/migrate';
-import { sensitiveReason } from '../../shared/common-memory';
+import { COMMON_MEMORY_LIMITS, sensitiveReason } from '../../shared/common-memory';
 import type { CommonRulesView } from '../../shared/rules-types';
-import { COMMON_RULES_LIMIT, RULES_END, findBlock, normalizeBody, removeBlock, rulesOverLimit } from '../common-rules';
+import { COMMON_RULES_LIMIT, rulesOverLimit } from '../common-rules';
 import type { FileAccess } from '../files';
-import { samePath, withinPath } from '../path-compare';
 import type { MigrateLedger } from '../store-migrate';
-import { RULE_FILE_LIMIT, classify, collectToolRules, pointsAtToolRule, splitFrontmatter } from './other-tool-rules';
-import { bridgeSourceOf, hasAgentsLink, linkTargetOf, targetsFor, type TargetFile } from './rule-targets';
+import { migrateNative, platformCode, type NativeRulePlan, type NativeRulePlanAsk, type NativeRuleWrite } from './native';
+import { DETAIL_LIMIT, RULE_FILE_LIMIT, TOOL_RULE_NAMES, collectToolRules } from './other-tool-rules';
 import type { CheckupRulesFacts } from './work-checkup';
 
 /** Per-process salt for candidate stamps. Restarting the app invalidates old keys. */
 const SALT = randomBytes(8).toString('hex');
-/** Added text preview length for approval cards. */
-const ADDED_TEXT_LIMIT = 2000;
-const EXCERPT_LIMIT = 200;
+/** Convert code point ranges to regex character ranges. */
+const span = (from: number, to: number): string => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`;
 
 /** Rule write operations shared with undo (work-undo), including three file access functions and shared rule requests. */
 export interface WorkRulesPort {
@@ -43,8 +40,6 @@ export interface WorkRulesDeps {
   /** Shared rule requests, limited here to reads. */
   commonRules: WorkRulesPort['commonRules'];
   selection: WorkRulesPort['selection'];
-  /** Read a rule file via FileAccess.readRuleTarget. */
-  readTarget: FileAccess['readRuleTarget'];
   /** Check results from work-checkup.ts rulesFacts. */
   facts(line: WorkScanRow): Promise<CheckupRulesFacts>;
   /** Replace a rule file via FileAccess.replaceRuleFile during apply. */
@@ -56,8 +51,6 @@ export interface WorkRulesDeps {
   /** Read the initial run snapshot from the ledger. */
   read(runId: string, offset: number): MigrateRunView;
 }
-
-type TargetRead = Awaited<ReturnType<WorkRulesDeps['readTarget']>>;
 
 // Last scan slot for approval cards
 
@@ -78,101 +71,20 @@ let lastScan: LastRulesScan | undefined;
 
 export function lastRulesScan(): LastRulesScan | undefined { return lastScan; }
 
-// Pure text operations
+// Planning runs in native/checkpoints/work_rules.pruv. It reads the targets and builds their text there.
 
-const LINE_BREAK = /\r\n|\n|\r/;
-const sha16 = (...parts: string[]): string => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
-const slash = (path: string): string => path.split(sep).join('/');
-
-/** Use CRLF if more frequent, otherwise LF. */
-function newlineOf(text: string): string {
-  const crlf = (text.match(/\r\n/g) ?? []).length;
-  const lf = (text.match(/(^|[^\r])\n/g) ?? []).length;
-  return crlf > lf ? '\r\n' : '\n';
-}
-
-function lineCount(text: string): number {
-  return text === '' ? 0 : text.replace(/(?:\r\n|\n|\r)$/, '').split(LINE_BREAK).length;
-}
-
-/** Normalize line endings and trim text for duplicate checks. */
-const flat = (text: string): string => text.replace(/\r\n?/g, '\n').trim();
-const contains = (haystack: string, body: string): boolean => body.trim() !== '' && flat(haystack).includes(flat(body));
-
-/** Source comment with newlines and --> removed from the path. */
-const commentOf = (from: string): string | undefined => (/[\r\n]|-->/.test(from) ? undefined : `<!-- from ${from} -->`);
-
-/** LF body without leading blank lines or trailing line breaks. */
-const bodyOf = (text: string): string => normalizeBody(text).replace(/^(?:[ \t]*\n)+/, '');
-
-/**
- * Append one blank line, an optional source comment when from is present and the fragment. Preserve line endings and existing text including managed blocks.
- * Text excludes the BOM. The writer restores the original byte order mark.
- */
-function appendPiece(before: string, from: string | undefined, piece: string): string {
-  const nl = newlineOf(before);
-  const comment = from === undefined ? undefined : commentOf(from);
-  const lines = [...(comment ? [comment] : []), ...bodyOf(piece).split('\n')].join(nl);
-  if (before.trim() === '') return lines + nl;
-  const trailing = (before.match(/(?:\r\n|\n|\r)*$/)![0].match(/\r\n|\n|\r/g) ?? []).length;
-  return before + nl.repeat(Math.max(0, 2 - trailing)) + lines + nl;
-}
-
-/** Managed block lines only, empty if absent. */
-function blockLinesOf(text: string): string[] {
-  const found = findBlock(text);
-  return found.block ? text.split(LINE_BREAK).slice(found.block.startLine, found.block.endLine + 1) : [];
-}
-
-/** Keep only the import line and managed blocks. */
-function replaceWithLink(before: string, line: string): string {
-  const nl = newlineOf(before);
-  const block = blockLinesOf(before);
-  return [line, ...(block.length ? ['', ...block] : [])].join(nl) + nl;
-}
-
-const hasMarker = (text: string): boolean => text.includes(RULES_END) || /<!--\s*lair:rules:start/.test(text);
-
-/** Convert code point ranges to regex character ranges. */
-const span = (from: number, to: number): string => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`;
-/** Bidirectional controls, zero-width characters and tag characters. */
 export const HIDDEN = new RegExp(
   `[${span(0x200b, 0x200f)}${span(0x202a, 0x202e)}${span(0x2060, 0x2064)}${span(0x2066, 0x2069)}${String.fromCodePoint(0xfeff)}]|[${span(0xe0000, 0xe007f)}]`, 'gu',
 );
-/** Body @path references at line start or after whitespace with / or . in the path. */
-const AT_REFERENCE = /(?:^|\s)@[\w.~/-]*[/.][\w.~/-]*/m;
-
-const excerptOf = (body: string): string => [...body.trim().slice(0, EXCERPT_LIMIT * 2)].slice(0, EXCERPT_LIMIT).join('');
-
-/** Map read problems to candidate rejection reasons. */
-function readProblemCode(read: TargetRead): RuleRefuseCode {
-  const key = read.problemI18n?.key;
-  if (key === 'wireWork.rules.targetTooLarge') return 'too-large';
-  if (key === 'wireWork.rules.targetNotUtf8') return 'not-utf8';
-  return 'unreadable';
-}
-
-// Planning
-
-/** Computed result for one target file. */
-interface PlannedWrite extends RuleWritePreview {
-  exists: boolean;
-  /** Version read (null if absent), required for replacement. */
-  version: string | null;
-  addedLines: number;
-  removedLines: number;
-  /** Apply this candidate to the BOM-free text of the version read. Supports sequential changes to one file. */
-  build: (text: string) => string;
-}
 
 interface Plan {
   candidate: RuleCandidate;
-  writes: PlannedWrite[];
-  /** User shared rule text before and after, plus the version read. */
-  common?: { before: string; after: string; revision: number; covered: Set<string> };
+  writes: NativeRuleWrite[];
+  /** User shared rule text after the change, plus the version read. */
+  common?: { after: string; revision: number; covered: Set<string> };
   /** First 2,000 added characters for the card. */
   added: string;
-  /** Full source body for appending to shared rules. */
+  /** Full source body for the write transforms, filled for apply only. */
   body: string;
 }
 
@@ -183,315 +95,76 @@ interface Found {
   common?: RuleCommonView;
 }
 
-/** Per-file request. body appends text, link adds one import, replace-link substitutes an import for the body. */
-interface StepSpec {
-  op: 'body' | 'link' | 'replace-link';
-  path: string;
-  display: string;
-  /** Path relative to the row folder for the body source comment. */
-  from?: string;
-  /** Line used by link and replace-link. */
-  line?: string;
-  /** Project files must resolve inside the row folder's real path. */
-  inside: boolean;
-  /** Check combined size after writing files read by Codex. */
-  codex?: boolean;
-}
-
-/** Inputs for one candidate. */
-interface Source {
-  kind: RuleCandidateKind;
-  tool?: RuleToolId;
-  scope: 'project' | 'user';
-  display: string;
-  size: number;
-  condition: 'always' | RuleCondition;
-  conditionDetail?: string;
-  body: string;
-  /** Stamp the entire source including front matter so header-only edits also change the key. */
-  raw?: string;
-  /** Text for the line count and first 200 characters even with an empty body. Link candidates preview AGENTS.md. */
-  shown?: string;
-  /** Reason the source is unusable. */
-  problem?: RuleRefuseCode;
-  group?: string;
-  sourceEngine?: 'claude' | 'codex';
-  notes?: RuleNote[];
+function planOf(plan: NativeRulePlan, revision: number): Plan {
+  const writes: RuleCandidateWrite[] = plan.writes.map(item => ({
+    path: item.path, display: item.display, action: item.action as RuleWriteAction, addedLines: item.addedLines, removedLines: item.removedLines,
+  }));
+  const candidate: RuleCandidate = {
+    key: plan.key, kind: plan.kind as RuleCandidateKind, ...(plan.tool ? { tool: plan.tool as RuleToolId } : {}), scope: plan.scope as RuleCandidate['scope'],
+    display: plan.display, verdict: plan.verdict as RuleCandidate['verdict'], ...(plan.refused ? { refused: plan.refused as RuleRefuseCode } : {}),
+    condition: plan.condition as RuleCandidate['condition'], ...(plan.detail ? { conditionDetail: plan.detail } : {}),
+    size: plan.size, lines: plan.lines, excerpt: plan.excerpt,
+    notes: plan.notes.map(note => (note.count < 0 ? { code: note.code } : { code: note.code, count: note.count }) as RuleNote), writes,
+    ...(plan.hasCommon ? { common: { addedLines: plan.commonAdded } } : {}),
+    ...(plan.group ? { group: plan.group } : {}), ...(plan.sourceEngine ? { sourceEngine: plan.sourceEngine as 'claude' | 'codex' } : {}),
+  };
+  return {
+    candidate, writes: plan.writes, added: plan.added, body: plan.body,
+    ...(plan.hasCommon ? { common: { after: plan.commonAfter, revision, covered: new Set(plan.covered) } } : {}),
+  };
 }
 
 export function createWorkRules(deps: WorkRulesDeps) {
   const home = homedir();
 
-  const displayOf = (path: string, folder: string, scope: 'project' | 'user'): string => {
-    if (scope === 'user') {
-      const part = relative(home, path);
-      return part && part !== '..' && !part.startsWith(`..${sep}`) && !/^[A-Za-z]:/.test(part) && !part.startsWith(sep) ? `~/${slash(part)}` : path;
-    }
-    return slash(relative(folder, path));
-  };
-
-  async function writable(read: TargetRead): Promise<boolean> {
-    try { await access(read.exists ? read.realPath : dirname(read.realPath), constants.W_OK); return true; } catch { return false; }
-  }
-
   /** Rediscover candidates for scans, diffs and apply by key. Reuse check verdicts when facts is supplied. */
-  async function findPlans(line: WorkScanRow, known?: CheckupRulesFacts): Promise<Found> {
+  async function findPlans(line: WorkScanRow, known?: CheckupRulesFacts, want: { preview?: string; body?: boolean } = {}): Promise<Found> {
     const { enabled, allowed } = deps.selection();
     const facts = known ?? await deps.facts(line);
     const lineEngines = facts.lineEngines.filter(enabled);
     if (facts.folderProblem) return { plans: [], problems: [], more: false };
     const folder = line.folder;
-    let realFolder: string;
-    try { realFolder = await realpath(folder); } catch { return { plans: [], problems: [], more: false }; }
-
-    const reads = new Map<string, Promise<TargetRead>>();
-    const read = (path: string): Promise<TargetRead> => {
-      let hit = reads.get(path);
-      if (!hit) { hit = deps.readTarget(path, allowed); reads.set(path, hit); }
-      return hit;
-    };
-
-    const collected = await collectToolRules({ enabled, allowed, folder, home, env: deps.env, platform: process.platform, sensitive: real => deps.sensitive(real) });
-    /** Resolve other tools' rule paths once per scan, excluding unresolved files. */
-    let toolReal: Promise<string[]> | undefined;
-    const toolRealPaths = (): Promise<string[]> => {
-      toolReal ??= Promise.all(collected.files.map(async file => { try { return await realpath(file.path); } catch { return undefined; } }))
-        .then(list => list.filter((item): item is string => item !== undefined));
-      return toolReal;
-    };
     let commonView: CommonRulesView['scopes']['user'] | undefined;
     try { commonView = (await deps.commonRules({ kind: 'read' })).scopes.user; } catch { commonView = undefined; }
-    const commonRevision = commonView?.revision ?? 0;
-    const commonTargetsKey = (commonView?.targets ?? []).map(item => `${item.engine}:${item.realPath ?? ''}:${item.state}:${String(item.consented)}`).join('|');
-    const codexLine = lineEngines.includes('codex');
-    const plans: Plan[] = [];
-
-    /** Compute a single file write or return a rejection reason. */
-    async function evaluate(spec: StepSpec, body: string): Promise<{ refuse: RuleRefuseCode; version: string } | { write: PlannedWrite; already: boolean; version: string; codexBytes?: number }> {
-      const target = await read(spec.path);
-      const version = target.version ?? 'none';
-      if (!allowed(spec.path) || !allowed(target.realPath)) return { refuse: 'target-other-tool', version };
-      if (target.problem) return { refuse: target.problemI18n?.key === 'wireWork.rules.targetTooLarge' ? 'target-too-large' : 'target-broken', version };
-      if (spec.inside && !withinPath(realFolder, target.realPath)) return { refuse: 'target-outside', version };
-      // Reject local links pointing to another tool's rules (e.g. .cursorrules) to avoid editing the original.
-      // Exclude differences caused solely by the folder itself being under a link.
-      if (target.realPath !== spec.path && target.realPath !== (spec.inside ? join(realFolder, relative(folder, spec.path)) : spec.path)) {
-        const others = await toolRealPaths();
-        // Also check path components with pointsAtToolRule because capped listings can omit files.
-        if (pointsAtToolRule(target.realPath) || others.some(real => samePath(real, target.realPath))) return { refuse: 'target-other-tool', version };
-      }
-      const before = target.text ?? '';
-      if (findBlock(before).error) return { refuse: 'target-broken', version };
-      let after = before;
-      let action: RuleWriteAction;
-      let already = false;
-      let build: (text: string) => string = text => text;
-      if (spec.op === 'body') {
-        action = target.exists ? 'append' : 'create';
-        already = target.exists && contains(before, body);
-        if (!already) { after = appendPiece(before, spec.from, body); build = text => appendPiece(text, spec.from, body); }
-      } else if (spec.op === 'link') {
-        action = target.exists ? 'link-append' : 'link-create';
-        already = target.exists && hasAgentsLink(before, spec.display);
-        if (!already) { after = appendPiece(before, undefined, spec.line ?? ''); build = text => appendPiece(text, undefined, spec.line ?? ''); }
-      } else {
-        action = 'replace-link';
-        after = replaceWithLink(before, spec.line ?? '');
-        build = text => replaceWithLink(text, spec.line ?? '');
-      }
-      if (!already && Buffer.byteLength(after, 'utf8') > RULE_FILE_LIMIT) return { refuse: 'target-too-large', version };
-      if (!already && !(await writable(target))) return { refuse: 'target-unwritable', version };
-      const beforeLines = lineCount(before);
-      const afterLines = lineCount(after);
-      const addedLines = action === 'replace-link' ? 1 : Math.max(0, afterLines - beforeLines);
-      const removedLines = action === 'replace-link' ? Math.max(0, beforeLines - (afterLines - 1)) : Math.max(0, beforeLines - afterLines);
-      return {
-        write: { path: target.realPath, display: spec.display, action, before, after, exists: target.exists, version: target.version ?? null, addedLines, removedLines, build },
-        already, version, ...(spec.codex ? { codexBytes: Buffer.byteLength(after, 'utf8') } : {}),
-      };
-    }
-
-    /** Evaluate a candidate and build its plan. */
-    async function makePlan(src: Source, specs: StepSpec[], toCommon: boolean): Promise<Plan> {
-      const notes: RuleNote[] = [...(src.notes ?? [])];
-      const hidden = (src.body.match(HIDDEN) ?? []).length;
-      if (hidden) notes.push({ code: 'hidden-chars', count: hidden });
-      if (AT_REFERENCE.test(src.body)) notes.push({ code: 'at-reference' });
-      const fromTool = src.kind === 'tool' || src.kind === 'user-copy';
-      if (fromTool) {
-        if (src.condition !== 'always' && src.condition !== 'off') notes.push({ code: 'condition-lost' });
-        notes.push({ code: 'source-kept' });
-      }
-      if (src.kind === 'user-move') notes.push({ code: 'already-reads' }, { code: 'source-kept' });
-
-      const versions: string[] = [];
-      const writes: PlannedWrite[] = [];
-      let refused: RuleRefuseCode | undefined = src.problem;
-      if (!refused && src.condition === 'off') refused = 'off';
-      if (!refused && hasMarker(src.body)) refused = 'marker';
-      let allAlready = specs.length > 0 || toCommon;
-      let codexBytes: number | undefined;
-      if (!refused) {
-        for (const spec of specs) {
-          const got = await evaluate(spec, src.body);
-          versions.push(got.version);
-          if ('refuse' in got) { refused = got.refuse; break; }
-          writes.push(got.write);
-          if (!got.already) allAlready = false;
-          if (got.codexBytes !== undefined) codexBytes = got.codexBytes;
-        }
-      }
-      let commonPlan: Plan['common'];
-      if (!refused && toCommon) {
-        const after = appendPiece('', src.display, src.body);
-        const covered = new Set(commonView?.blocks.flatMap(block => block.enabled && contains(block.text, src.body) ? block.engines : []));
-        if (!covered.has('claude') || !covered.has('codex')) allAlready = false;
-        if (!allAlready && rulesOverLimit([...commonView?.blocks ?? [], { text: after }])) refused = 'common-too-large';
-        else commonPlan = { before: '', after, revision: commonRevision, covered };
-      }
-      if (codexLine && codexBytes !== undefined && facts.codexAbove + codexBytes > COMMON_RULES_LIMIT) notes.push({ code: 'codex-limit' });
-      // Replacing a body with a link means migration is still needed.
-      if (writes.some(item => item.action === 'replace-link')) allAlready = false;
-
-      const verdict: RuleCandidate['verdict'] = refused ? 'refused' : allAlready ? 'already' : 'ready';
-      // Stamp full source, conditions, target real paths and shapes, plus shared rule targets for user-* so any change invalidates the key.
-      const stamp = sha16(
-        SALT, src.kind, src.display, src.raw ?? src.body, src.body, src.condition, src.conditionDetail ?? '', ...versions,
-        ...writes.map(item => `${item.path}\n${item.action}`), toCommon || src.kind === 'user-move' ? commonTargetsKey : '', String(commonRevision),
-      );
-      const candidateWrites: RuleCandidateWrite[] = refused ? [] : writes.map(item => ({
-        path: item.path, display: item.display, action: item.action, addedLines: item.addedLines, removedLines: item.removedLines,
-      }));
-      const shown = src.shown ?? src.body;
-      const candidate: RuleCandidate = {
-        key: `${src.kind}:${src.display}:${stamp}`, kind: src.kind, ...(src.tool ? { tool: src.tool } : {}), scope: src.scope, display: src.display, verdict,
-        ...(refused ? { refused } : {}), condition: src.condition, ...(src.conditionDetail ? { conditionDetail: src.conditionDetail } : {}),
-        size: src.size, lines: lineCount(shown), excerpt: excerptOf(shown), notes, writes: candidateWrites,
-        ...(commonPlan && !refused ? { common: { addedLines: Math.max(0, lineCount(commonPlan.after) - lineCount(commonPlan.before)) } } : {}),
-        ...(src.group ? { group: src.group } : {}), ...(src.sourceEngine ? { sourceEngine: src.sourceEngine } : {}),
-      };
-      return { candidate, writes: refused ? [] : writes, ...(commonPlan && !refused ? { common: commonPlan } : {}), added: src.body.slice(0, ADDED_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, ''), body: src.body };
-    }
-
-    const stepOf = (file: TargetFile, from: string): StepSpec => {
-      const path = join(folder, ...file.rel.split('/'));
-      if (file.role === 'link') return { op: 'link', path, display: file.rel, line: file.line ?? '', inside: true };
-      const codexFile = file.rel === 'AGENTS.md' || file.rel === 'AGENTS.override.md';
-      return { op: 'body', path, display: file.rel, from, inside: true, ...(codexLine && codexFile ? { codex: true } : {}) };
-    };
-
-    // 1. Link rules this folder's engines cannot read.
+    const revision = commonView?.revision ?? 0;
     const { has } = facts;
-    const claudeLine = lineEngines.includes('claude');
-    if (claudeLine && has.agents && (facts.agentsClaude === 'shadowed' || (facts.agentsClaude === 'unknown' && facts.claudeMode === 'changed'))) {
-      const agents = await read(join(folder, 'AGENTS.md'));
-      const linkFile = linkTargetOf(has);
-      // If AGENTS.md links to this file, the text is identical and an import would reference itself.
-      if (allowed(agents.realPath) && !samePath(agents.realPath, (await read(join(folder, ...linkFile.rel.split('/')))).realPath)) {
-        // Preview AGENTS.md so users can see what the link imports even though no body moves.
-        plans.push(await makePlan({
-          kind: 'link', scope: 'project', display: 'AGENTS.md', size: agents.size ?? 0, condition: 'always', body: '', raw: agents.text ?? '', shown: bodyOf(agents.text ?? ''),
-        }, [stepOf(linkFile, 'AGENTS.md')], false));
-      }
-    }
-
-    // 2. Offer copy and move when Codex cannot read local rules and the folder contains CLAUDE.md.
     const codexVerdict = facts.engines.find(item => item.engine === 'codex')?.verdict;
-    const bridgeFrom = bridgeSourceOf(has);
-    if (codexLine && enabled('claude') && (codexVerdict === 'none' || codexVerdict === 'unread') && bridgeFrom) {
-      const sourcePath = join(folder, ...bridgeFrom.split('/'));
-      const source = await read(sourcePath);
-      let problem: RuleRefuseCode | undefined;
-      let body = '';
-      if (source.problem) problem = readProblemCode(source);
-      else if (!withinPath(realFolder, source.realPath) && deps.sensitive(source.realPath)) problem = 'sensitive';
-      else if ((source.size ?? 0) > RULE_FILE_LIMIT) problem = 'too-large';
-      else {
-        try { body = bodyOf(removeBlock(source.text ?? '')); } catch { problem = 'target-broken'; }
-      }
-      if (allowed(source.realPath) && (problem || body.trim() !== '')) {
-        const base: Source = { kind: 'copy', scope: 'project', display: bridgeFrom, size: source.size ?? 0, condition: 'always', body, raw: source.text ?? '', ...(problem ? { problem } : {}), group: `bridge:${bridgeFrom}` };
-        const agentsStep: StepSpec = { op: 'body', path: join(folder, 'AGENTS.md'), display: 'AGENTS.md', from: bridgeFrom, inside: true, codex: true };
-        plans.push(await makePlan(base, [agentsStep], false));
-        plans.push(await makePlan({ ...base, kind: 'move' }, [agentsStep, { op: 'replace-link', path: sourcePath, display: bridgeFrom, line: bridgeFrom === '.claude/CLAUDE.md' ? '@../AGENTS.md' : '@AGENTS.md', inside: true }], false));
-      }
-    }
 
-    // 3. Other tools' rules use tool for projects and user-copy for user scope.
-    const targetPlan = targetsFor({
-      engines: lineEngines,
-      has: enabled('claude') ? has : {
-        ...has, claude: false, claudeNested: false, claudeLocal: false,
-        opencodeAbove: has.opencodeAbove === 'claude' ? undefined : has.opencodeAbove,
-      },
-      claudeAbove: enabled('claude') && facts.claudeAbove, linked: facts.linked, claudeChanged: facts.claudeMode === 'changed',
-    });
-    const toolNotes: RuleNote[] = targetPlan.notes.map(code => ({ code }));
-    for (const file of collected.files) {
-      const user = file.scope === 'user';
-      if (user ? !commonView || !enabled('claude') && !enabled('codex') : !lineEngines.length) continue;
-      const display = displayOf(file.path, folder, file.scope);
-      const kind: RuleCandidateKind = user ? 'user-copy' : 'tool';
-      if (file.problem) {
-        plans.push(await makePlan({ kind, tool: file.tool, scope: file.scope, display, size: file.size, condition: 'always', body: '', problem: file.problem }, [], false));
-        continue;
-      }
-      // Always-on files such as GEMINI.md lack front matter, so use the entire file as the body.
-      const split = file.judge === 'always' ? { body: file.text ?? '', front: undefined } : splitFrontmatter(file.text ?? '');
-      const body = bodyOf(split.body);
-      if (body.trim() === '') continue;
-      const sorted = classify(file, split.front);
-      // Roo reads .roorules only as a fallback. Mark it off when files under .roo/rules in the same base folder shadow it.
-      const roorulesOff = file.tool === 'roo' && file.scope === 'project' && file.rel === '.roorules'
-        && collected.files.some(other => other.tool === 'roo' && other.scope === 'project' && other.base === file.base && other.rel.startsWith('.roo/rules/'));
-      const sort: { condition: 'always' | RuleCondition; detail?: string } = roorulesOff ? { condition: 'off' } : sorted;
-      const src: Source = {
-        kind, tool: file.tool, scope: file.scope, display, size: file.size, condition: sort.condition, ...(sort.detail ? { conditionDetail: sort.detail } : {}), body, raw: file.text ?? '',
-        ...(user ? {} : { notes: toolNotes }),
+    // The collector reads the other tools' files first; the planner then resolves the targets and builds their text.
+    const collected = await collectToolRules({ enabled, allowed, folder, home, env: deps.env, platform: process.platform, sensitive: real => deps.sensitive(real) });
+    const ask: NativeRulePlanAsk = {
+        folder, home, platform: platformCode(process.platform), salt: SALT, engines: [...lineEngines],
+        claudeOn: enabled('claude'), codexOn: enabled('codex'), commonOn: commonView !== undefined, revision,
+        blocks: (commonView?.blocks ?? []).map(block => ({
+          text: block.text, engines: [...block.engines], enabled: block.enabled, project: block.projectId ?? '', hasProject: block.projectId !== undefined,
+        })),
+        members: (commonView?.targets ?? []).map(item => ({
+          engine: item.engine, path: item.path, real: item.realPath ?? '', hasReal: item.realPath !== undefined, present: item.exists, state: item.state, consented: item.consented,
+        })),
+        has: {
+          agents: has.agents, extra: has.override, claude: has.claude, nested: has.claudeNested, qwen: has.qwen === true, local: has.claudeLocal === true,
+          above: has.opencodeAbove === 'agents' ? 1 : has.opencodeAbove === 'claude' ? 2 : 0,
+        },
+        claudeAbove: facts.claudeAbove, linked: facts.linked, claudeChanged: facts.claudeMode === 'changed',
+        agentsShadowed: facts.agentsClaude === 'shadowed' || (facts.agentsClaude === 'unknown' && facts.claudeMode === 'changed'),
+        codexUnread: codexVerdict === 'none' || codexVerdict === 'unread', codexAbove: facts.codexAbove,
+        fileLimit: RULE_FILE_LIMIT, codexLimit: COMMON_RULES_LIMIT, itemLimit: COMMON_MEMORY_LIMITS.item, scopeLimit: COMMON_MEMORY_LIMITS.scope,
+        detailLimit: DETAIL_LIMIT, ...TOOL_RULE_NAMES,
+        previewKey: want.preview ?? '', hasPreview: want.preview !== undefined, wantBody: want.body === true,
       };
-      plans.push(await makePlan(src, user ? [] : targetPlan.files.map(item => stepOf(item, display)), user));
+    const native = migrateNative();
+    const state = native.wrNew();
+    const targets = await native.wrGather(state, new native.PruvCancel(), ask, collected.files.some(file => !file.user));
+    if (!targets.ran) return { plans: [], problems: [], more: false };
+    const allow = targets.paths.map(path => allowed(path));
+    const secret = targets.paths.map((path, at) => allow[at] === true && targets.checks[at] === true && deps.sensitive(path));
+    const built = await native.wrPlan(state, new native.PruvCancel(), ask, collected.files, collected.problemTools, collected.problemPaths, allow, secret);
+    if (built.failed) {
+      // Report the same file system error as inspecting the entry again.
+      await lstat(built.failed);
+      throw new Error(`cannot inspect ${built.failed}`);
     }
-
-    // 4. Move personal rules into shared rules (user-move) using text outside managed blocks in shared rule targets.
-    if (commonView) {
-      const movable: Array<{ plan: Plan; text: string }> = [];
-      for (const target of commonView.targets) {
-        if ((target.engine !== 'claude' && target.engine !== 'codex') || !target.exists || (target.state !== 'plain' && target.state !== 'block' && target.state !== 'drift')) continue;
-        const targetRead = await read(target.path);
-        if (!allowed(targetRead.realPath) || targetRead.problem || targetRead.text === undefined) continue;
-        const display = displayOf(target.path, folder, 'user');
-        // For links to sensitive locations, neither import nor remove their text.
-        if (targetRead.realPath !== target.path && deps.sensitive(targetRead.realPath)) {
-          plans.push(await makePlan({ kind: 'user-move', scope: 'user', display, size: targetRead.size ?? 0, condition: 'always', body: '', problem: 'sensitive', sourceEngine: target.engine }, [], false));
-          continue;
-        }
-        let outside: string;
-        try { outside = bodyOf(removeBlock(targetRead.text)); } catch { continue; }
-        if (outside.trim() === '') continue;
-        const plan = await makePlan(
-          { kind: 'user-move', scope: 'user', display, size: targetRead.size ?? 0, condition: 'always', body: outside, raw: targetRead.text, sourceEngine: target.engine },
-          [], true,
-        );
-        plans.push(plan);
-        movable.push({ plan, text: outside });
-      }
-      // Flag duplicate text across two target files.
-      for (const item of movable) {
-        if (movable.some(other => other !== item && (contains(other.text, item.text) || contains(item.text, other.text)))) item.plan.candidate.notes.push({ code: 'overlap' });
-      }
-    }
-
-    // Flag candidates with matching bodies except copy and move, which share a source.
-    const sameBody = new Map<string, Plan[]>();
-    for (const plan of plans) {
-      if (plan.candidate.kind !== 'tool' && plan.candidate.kind !== 'user-copy') continue;
-      const key = flat(plan.added);
-      if (!key) continue;
-      sameBody.set(key, [...(sameBody.get(key) ?? []), plan]);
-    }
-    for (const list of sameBody.values()) if (list.length > 1) for (const plan of list) plan.candidate.notes.push({ code: 'same-body' });
-
-    const commonOut: RuleCommonView | undefined = commonView
+    const common: RuleCommonView | undefined = commonView
       ? {
         revision: commonView.revision,
         engines: (['claude', 'codex'] as const).filter(enabled),
@@ -499,8 +172,8 @@ export function createWorkRules(deps: WorkRulesDeps) {
       }
       : undefined;
     return {
-      plans, more: collected.more, ...(commonOut ? { common: commonOut } : {}),
-      problems: collected.problems.map(item => ({ tool: item.tool, display: displayOf(item.path, folder, item.path.startsWith(folder) ? 'project' : 'user'), code: 'unreadable' as const })),
+      plans: built.plans.map(plan => planOf(plan, revision)), more: collected.more, ...(common ? { common } : {}),
+      problems: built.problems.map(item => ({ tool: item.tool as RuleToolId, display: item.display, code: 'unreadable' as const })),
     };
   }
 
@@ -557,7 +230,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
   interface FileJob {
     path: string;
     version: string | null;
-    entries: Array<{ plan: Plan; write: PlannedWrite }>;
+    entries: Array<{ plan: Plan; write: NativeRuleWrite }>;
   }
 
   /** Progress for one candidate. */
@@ -570,7 +243,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
 
   async function applyRules(line: WorkScanRow, request: MigrateRulesApplyRequest): Promise<MigrateRulesApplyResult> {
     const folder = line.folder;
-    const found = await findPlans(line);
+    const found = await findPlans(line, undefined, { body: true });
     const byKey = new Map(found.plans.map(plan => [plan.candidate.key, plan]));
     const { enabled } = deps.selection();
     const commonEngines = (request.commonEngines ?? []).filter((engine, at, list) => (engine === 'claude' || engine === 'codex') && enabled(engine) && list.indexOf(engine) === at);
@@ -668,7 +341,8 @@ export function createWorkRules(deps: WorkRulesDeps) {
       let next: Buffer;
       try {
         let text = decode(bytes);
-        for (const entry of job.entries) text = entry.write.build(text);
+        const native = migrateNative();
+        for (const { plan, write } of job.entries) text = native.wrApplyText(text, write.op, write.from, write.hasFrom, write.line, plan.body);
         next = encode(text, bomOf(bytes));
       } catch { return { code: 'rule-stale', wrote: false }; }
       if (next.length > RULE_FILE_LIMIT) return { code: 'target-too-large', wrote: false };
@@ -711,7 +385,7 @@ export function createWorkRules(deps: WorkRulesDeps) {
       const jobs = new Map<string, FileJob>();
       for (const plan of projectPlans) {
         for (const write of plan.writes) {
-          const job = jobs.get(write.path) ?? { path: write.path, version: write.version, entries: [] };
+          const job = jobs.get(write.path) ?? { path: write.path, version: write.hasVersion ? write.version : null, entries: [] };
           job.entries.push({ plan, write });
           jobs.set(write.path, job);
         }
@@ -817,11 +491,11 @@ export function createWorkRules(deps: WorkRulesDeps) {
     async preview(scanId: string, rowId: string, key: string): Promise<MigrateRulesPreviewView> {
       const line = deps.lineOf(scanId, rowId);
       if (!line) return { gone: true, writes: [] };
-      const plan = (await findPlans(line)).plans.find(item => item.candidate.key === key);
+      const plan = (await findPlans(line, undefined, { preview: key })).plans.find(item => item.candidate.key === key);
       if (!plan || plan.candidate.verdict === 'refused') return { stale: true, writes: [] };
       return {
-        writes: plan.writes.map(item => ({ path: item.path, display: item.display, action: item.action, before: item.before, after: item.after })),
-        ...(plan.common ? { common: { before: plan.common.before, after: plan.common.after } } : {}),
+        writes: plan.writes.map(item => ({ path: item.path, display: item.display, action: item.action as RuleWriteAction, before: item.before, after: item.after })),
+        ...(plan.common ? { common: { before: '', after: plan.common.after } } : {}),
       };
     },
 

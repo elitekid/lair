@@ -417,14 +417,19 @@ fn generate(module: &str) {
         println!("cargo:rerun-if-changed=../bm25/index.pruv");
         let kernel = std::fs::read_to_string("../bm25/index.pruv").unwrap().replace("\r\n", "\n").replace("\npub fn archive(", "\nfn archive(");
         sources.extend(["cjk", "archive"].iter().map(|name| pruv_function(&kernel, name)));
+        // The shared rule block of the agent tools (work_rules.pruv): its entries stay private here.
+        println!("cargo:rerun-if-changed=../agent-tools");
+        let agent = |name: &str| std::fs::read_to_string(format!("../agent-tools/{name}.pruv")).unwrap().replace("\r\n", "\n");
+        sources.push(pruv_function(&agent("index"), "js_space"));
+        sources.push(agent("rules").replace("\npub fn ", "\nfn "));
         sources.push(std::fs::read_to_string("../uv-errors.pruv").unwrap());
         std::fs::write(&input, sources.join("\n")).unwrap();
         let status = command.arg(input).arg("--manifest").arg(manifest)
             .args(["--emit", "napi", "--napi-state", "CheckpointStore", "--napi-state", "PathMemo", "--napi-state", "SessionDb", "--napi-state", "RuleBook", "--napi-sync", "turn_changes", "--napi-owned-output", "--napi-external-string", "--napi-sync", "path_state_sync", "--napi-sync", "path_state_memo"])
             // Archive jobs (archive_job.pruv): the states are created on the JS thread and each step returns a Promise.
             .args(["--napi-state", "ArchiveImport", "--napi-state", "ArchiveDelete", "--napi-sync", "ar_import_new", "--napi-sync", "ar_delete_new"])
-            // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv): states are created and text is split on the JS thread.
-            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector"])
+            // Other tools' rules and memories (other_tool*.pruv, memory_split.pruv, work_rules.pruv): states are created and text is changed on the JS thread.
+            .args(["--napi-state", "OtRules", "--napi-state", "OmCollector", "--napi-state", "WrState"])
             // Git and gh children (github.pruv, candidate.pruv) run side by side on their own lanes.
             .args(["git_identity", "git_draft", "gh_run", "gh_read", "place_need", "merge_three"].iter().flat_map(|name| ["--napi-parallel", name]))
             // Emit synchronous path checks (paths.pruv), relocation (relocate.pruv) and schedule times (due.pruv) for synchronous callers.

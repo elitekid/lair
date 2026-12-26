@@ -1,0 +1,1317 @@
+// Rule import candidates (migrate/work-rules.ts and rule-targets.ts): what a scan row can bring over and the
+// text each target would get. TS supplies the check results, the shared rule view and the location table, and
+// answers the allowed and sensitive judgments for a batch of paths, the same way as the rule collector.
+
+// ---- Input
+
+pub struct WrBlock { text: String, engines: Vec<String>, enabled: bool, project: String, has_project: bool }
+pub struct WrMember { engine: String, path: String, real: String, has_real: bool, present: bool, state: String, consented: bool }
+// Local file presence includes dangling links. above: 0 none, 1 AGENTS.md, 2 CLAUDE.md (OpenCode ancestor lookup).
+pub struct WrHas { agents: bool, extra: bool, claude: bool, nested: bool, qwen: bool, local: bool, above: i64 }
+pub struct WrAsk {
+  folder: String, home: String, platform: i64, salt: String, engines: Vec<String>, claude_on: bool, codex_on: bool,
+  common_on: bool, revision: i64, blocks: Vec<WrBlock>, members: Vec<WrMember>,
+  has: WrHas, claude_above: bool, linked: bool, claude_changed: bool, agents_shadowed: bool, codex_unread: bool, codex_above: i64,
+  file_limit: i64, codex_limit: i64, item_limit: i64, scope_limit: i64, detail_limit: i64,
+  file_names: Vec<String>, file_prefixes: Vec<String>, dir_fragments: Vec<String>, dir_prefixes: Vec<String>,
+  preview_key: String, has_preview: bool, want_body: bool
+}
+
+// ---- Output
+
+pub struct WrNote { code: String, count: i64 }
+// op: 0 unchanged, 1 append the body with a source comment, 2 append the line, 3 keep only the line and the managed block.
+pub struct WrWrite {
+  path: String, display: String, action: String, added_lines: i64, removed_lines: i64, present: bool,
+  version: String, has_version: bool, op: i64, from: String, has_from: bool, line: String, before: String, after: String
+}
+pub struct WrPlan {
+  key: String, kind: String, tool: String, scope: String, display: String, verdict: String, refused: String,
+  condition: String, detail: String, size: i64, lines: i64, excerpt: String, notes: Vec<WrNote>, writes: Vec<WrWrite>,
+  has_common: bool, common_added: i64, group: String, source_engine: String,
+  added: String, body: String, common_after: String, covered: Vec<String>
+}
+pub struct WrProblem { tool: String, display: String }
+// ran is false when the folder itself cannot be resolved. failed names a target whose entry could not be inspected.
+pub struct WrPaths { ran: bool, paths: Vec<String>, checks: Vec<bool> }
+pub struct WrResult { plans: Vec<WrPlan>, problems: Vec<WrProblem>, failed: String }
+
+// ---- State
+
+// problem: 0 none, 1 folder missing, 2 broken link, 3 not allowed, 4 too large, 5 not UTF-8, 6 unreadable.
+pub struct WrRead {
+  path: String, present: bool, real: String, problem: i64, fail: String, path_ok: bool, real_ok: bool, real_sensitive: bool, check: bool,
+  size: i64, has_size: bool, text: String, has_text: bool, version: String, has_version: bool
+}
+// Only the resolved targets are kept between the two calls. The input and the collected files come with each call.
+pub struct WrState { ran: bool, real_folder: String, reads: Vec<WrRead>, at: HashMap<String, i64> }
+
+pub fn wr_new() -> WrState ! alloc {
+  return WrState { ran: false, real_folder: string_new(), reads: vec_new::<WrRead>(), at: map_new::<String, i64>() };
+}
+
+// ---- Text
+
+fn wr_add(inout out: String, s: str) -> () ! alloc {
+  if len(out) <= MAX_LEN-len(s) { out = string_push_str(move out,s); }
+}
+
+fn wr_push(inout out: Vec<String>, take s: String) -> () ! alloc {
+  if len(out) < MAX_LEN { out = vec_push::<String>(move out,move s); }
+}
+
+fn wr_one_of(list: Vec<String>, value: str) -> bool {
+  for i in 0..len(list) { if string_eq(vec_get::<String>(list,i),value) { return true; } }
+  return false;
+}
+
+// Byte span after JS trim.
+struct WrSpan { lo: i64, hi: i64 }
+fn wr_trimmed(b: [u8]) -> WrSpan ensures 0 <= result.lo && result.lo <= result.hi && result.hi <= len(b) {
+  let lo: i64 = skip_spaces(b,0);
+  let mut hi: i64 = len(b);
+  while hi > lo invariant lo <= hi && hi <= len(b) decreases hi {
+    let mut cut: i64 = 0;
+    for w in 1..4 invariant 0 <= cut && cut <= hi-lo {
+      if hi-w >= lo && hi-w <= len(b) && js_space(b,hi-w) == w { cut = w; break; }
+    }
+    if cut == 0 || cut > hi-lo { break; }
+    hi = hi-cut;
+  }
+  return WrSpan { lo: lo, hi: hi };
+}
+
+fn wr_trim(text: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let s: WrSpan = wr_trimmed(b);
+  return lossy(subview(b,s.lo,s.hi));
+}
+
+fn wr_blank(text: str) -> bool {
+  let s: WrSpan = wr_trimmed(str_bytes(text));
+  return s.lo >= s.hi;
+}
+
+// CRLF when more frequent, counted like the TS expressions: a lone LF is consumed together with the byte before it.
+fn wr_crlf(text: str) -> bool {
+  let p: ref [u8] = str_bytes(text);
+  let mut crlf: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) && 0 <= crlf && crlf <= i decreases len(p)-i {
+    if p[i] == 13 && i+1 < len(p) && p[i+1] == 10 { crlf = crlf+1; i = i+2; continue; }
+    i = i+1;
+  }
+  let mut lf: i64 = 0;
+  i = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) && 0 <= lf && lf <= i decreases len(p)-i {
+    if i == 0 && p[0] == 10 { lf = lf+1; i = 1; continue; }
+    if p[i] != 13 && i+1 < len(p) && p[i+1] == 10 { lf = lf+1; i = i+2; continue; }
+    i = i+1;
+  }
+  return crlf > lf;
+}
+
+fn wr_newline(text: str) -> String ! alloc { return string_from(if wr_crlf(text) { "\r\n" } else { "\n" }); }
+
+// Length of the line break ending at hi, or 0.
+fn wr_break_before(p: [u8], hi: i64) -> i64 requires 0 <= hi && hi <= len(p) ensures 0 <= result && result <= hi {
+  if hi >= 2 && p[hi-2] == 13 && p[hi-1] == 10 { return 2; }
+  if hi >= 1 && (p[hi-1] == 10 || p[hi-1] == 13) { return 1; }
+  return 0;
+}
+
+fn wr_line_count(text: str) -> i64 ensures 0 <= result && result <= len(text)+1 {
+  let p: ref [u8] = str_bytes(text);
+  if len(p) == 0 { return 0; }
+  let end: i64 = len(p)-wr_break_before(p,len(p));
+  let mut n: i64 = 1;
+  let mut i: i64 = 0;
+  while i < end invariant 0 <= i && i <= len(p) && 1 <= n && n <= i+1 && end <= len(p) decreases len(p)-i {
+    if p[i] == 13 && i+1 < end && p[i+1] == 10 { n = n+1; i = i+2; continue; }
+    if p[i] == 10 || p[i] == 13 { n = n+1; }
+    i = i+1;
+  }
+  return n;
+}
+
+// Normalize line endings and trim, for duplicate checks.
+fn wr_flat(text: str) -> String ! alloc {
+  let mut a: String = string_from(text);
+  if text.contains("\r") {
+    let p: ref [u8] = str_bytes(text);
+    let mut out: [u8] = no_bytes();
+    let mut i: i64 = 0;
+    while i < len(p) invariant 0 <= i && i <= len(p) decreases len(p)-i {
+      let r: i64 = find_byte(p,13,i,len(p));
+      put_text(inout out,subview(p,i,r));
+      if r == len(p) { break; }
+      put_text(inout out,str_bytes("\n"));
+      i = r+1;
+      if i < len(p) && p[i] == 10 { i = i+1; }
+    }
+    a = lossy(out);
+  }
+  return wr_trim(a);
+}
+
+fn wr_contains(haystack: str, body: str) -> bool ! alloc {
+  if wr_blank(body) { return false; }
+  let h: String = wr_flat(haystack);
+  let n: String = wr_flat(body);
+  return h.contains(n);
+}
+
+// LF body without leading blank lines or trailing line breaks.
+fn wr_body(text: str) -> String ! alloc {
+  let normal: String = rule_body(str_bytes(text));
+  let shown: ref str = normal;
+  let p: ref [u8] = str_bytes(shown);
+  let mut from: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len(p) invariant 0 <= i && i <= len(p) && 0 <= from && from <= i decreases len(p)-i {
+    let c: i64 = p[i];
+    if c == 10 { i = i+1; from = i; continue; }
+    if c != 32 && c != 9 { break; }
+    i = i+1;
+  }
+  return lossy(subview(p,from,len(p)));
+}
+
+// One blank line, the source comment when the path allows one, then the piece. Existing text is kept.
+fn wr_append(before: str, from: str, has_from: bool, piece: str) -> String ! alloc {
+  let nl: String = wr_newline(before);
+  let mut lines: String = string_new();
+  if has_from && !from.contains("\r") && !from.contains("\n") && !from.contains("-->") {
+    wr_add(inout lines,"<!-- from ");
+    wr_add(inout lines,from);
+    wr_add(inout lines," -->");
+    wr_add(inout lines,nl);
+  }
+  let body: String = wr_body(piece);
+  if string_eq(nl,"\n") { wr_add(inout lines,body); }
+  else if len(body) <= 549755813887 {
+    let joined: String = body.replace("\n","\r\n");
+    wr_add(inout lines,joined);
+  }
+  let mut out: String = string_new();
+  if wr_blank(before) {
+    wr_add(inout out,lines);
+    wr_add(inout out,nl);
+    return move out;
+  }
+  let p: ref [u8] = str_bytes(before);
+  let mut end: i64 = len(p);
+  let mut trailing: i64 = 0;
+  while end > 0 invariant 0 <= end && end <= len(p) && 0 <= trailing && trailing <= len(p)-end decreases end {
+    let n: i64 = wr_break_before(p,end);
+    if n == 0 { break; }
+    end = end-n;
+    trailing = trailing+1;
+  }
+  wr_add(inout out,before);
+  for i in trailing..2 { wr_add(inout out,nl); }
+  wr_add(inout out,lines);
+  wr_add(inout out,nl);
+  return move out;
+}
+
+// The line and the managed block, if any.
+fn wr_replace_link(before: str, line: str) -> String ! alloc {
+  let nl: String = wr_newline(before);
+  let mut out: String = string_from(line);
+  if before.contains("lair:rules:start") {
+    let found: RuleScan = rules_find(before);
+    if found.code == 0 && found.start_line >= 0 {
+      wr_add(inout out,nl);
+      let p: ref [u8] = str_bytes(before);
+      let mut from: i64 = 0;
+      let mut row: i64 = 0;
+      let mut i: i64 = 0;
+      while i <= len(p) invariant 0 <= from && from <= i && i <= len(p)+1 && 0 <= row && row <= i decreases len(p)+1-i {
+        if i < len(p) && p[i] != 10 && p[i] != 13 { i = i+1; continue; }
+        let mut next: i64 = i+1;
+        if i < len(p) && p[i] == 13 && i+1 < len(p) && p[i+1] == 10 { next = i+2; }
+        if row >= found.start_line && row <= found.end_line && from <= i && i <= len(p) {
+          wr_add(inout out,nl);
+          let text: String = lossy(subview(p,from,i));
+          wr_add(inout out,text);
+        }
+        row = row+1;
+        from = next;
+        i = next;
+      }
+    }
+  }
+  wr_add(inout out,nl);
+  return move out;
+}
+
+// The transform one write applies to the current text of its target.
+pub fn wr_apply_text(text: str, op: i64, from: str, has_from: bool, line: str, body: str) -> String ! alloc {
+  if op == 1 { return wr_append(text,from,has_from,body); }
+  if op == 2 { return wr_append(text,"",false,line); }
+  if op == 3 { return wr_replace_link(text,line); }
+  return string_from(text);
+}
+
+fn wr_has_marker(text: str) -> bool {
+  if text.contains("<!-- lair:rules:end -->") { return true; }
+  let b: ref [u8] = str_bytes(text);
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) decreases len(b)-i {
+    if text_at(b,i,"<!--") && i <= len(b)-4 {
+      let a: i64 = skip_spaces(b,i+4);
+      if text_at(b,a,"lair:rules:start") { return true; }
+    }
+    i = i+1;
+  }
+  return false;
+}
+
+// Bidirectional controls, zero-width characters and tag characters.
+fn wr_hidden(text: str) -> i64 {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= i {
+    let c: i64 = b[i];
+    if c == 226 && i <= len(b)-3 {
+      let d: i64 = b[i+1];
+      let e: i64 = b[i+2];
+      if (d == 128 && ((139 <= e && e <= 143) || (170 <= e && e <= 174))) || (d == 129 && ((160 <= e && e <= 164) || (166 <= e && e <= 169))) { n = n+1; }
+    } else if c == 239 && i <= len(b)-3 && b[i+1] == 187 && b[i+2] == 191 {
+      n = n+1;
+    } else if c == 243 && i <= len(b)-4 && b[i+1] == 160 && (b[i+2] == 128 || b[i+2] == 129) {
+      n = n+1;
+    }
+  }
+  return n;
+}
+
+fn wr_ref_char(c: i64) -> bool { return word_byte(c) || c == 46 || c == 126 || c == 47 || c == 45; }
+
+// An @path at a line start or after whitespace, with / or . in the path.
+fn wr_at_reference(text: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  let mut open: bool = true;
+  let mut i: i64 = 0;
+  while i < len(b) invariant 0 <= i && i <= len(b) decreases len(b)-i {
+    let space: i64 = js_space(b,i);
+    if space > 0 { open = true; i = i+space; continue; }
+    if b[i] == 64 && open {
+      let mut j: i64 = i+1;
+      while j < len(b) invariant i < j && j <= len(b) decreases len(b)-j {
+        let c: i64 = b[j];
+        if !wr_ref_char(c) { break; }
+        if c == 46 || c == 47 { return true; }
+        j = j+1;
+      }
+    }
+    open = false;
+    i = i+1;
+  }
+  return false;
+}
+
+// The first max code points.
+fn wr_points(text: str, max: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= i {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    if n >= max { return lossy(subview(b,0,i)); }
+    n = n+1;
+  }
+  return string_from(text);
+}
+
+fn wr_count_points(text: str) -> i64 ensures 0 <= result && result <= len(text) {
+  let b: ref [u8] = str_bytes(text);
+  let mut n: i64 = 0;
+  for i in 0..len(b) invariant 0 <= n && n <= i {
+    if b[i] >= 128 && b[i] < 192 { continue; }
+    n = n+1;
+  }
+  return n;
+}
+
+fn wr_excerpt(text: str) -> String ! alloc {
+  let t: String = wr_trim(text);
+  return wr_points(t,200);
+}
+
+// The first 16 hex digits of SHA-256 over the parts joined by NUL.
+fn wr_stamp(parts: Vec<String>) -> String ! alloc {
+  let mut h: WDigest = w_begin();
+  let zero: [u8] = alloc(1,0);
+  for i in 0..len(parts) {
+    if i > 0 { w_update(inout h,zero); }
+    let part: ref str = vec_get::<String>(parts,i);
+    w_update(inout h,str_bytes(part));
+  }
+  let hex: String = w_hex(move h);
+  let view: ref str = hex;
+  let b: ref [u8] = str_bytes(view);
+  if len(b) < 16 { return string_from(hex); }
+  return lossy(subview(b,0,16));
+}
+
+// ---- Conditions
+
+struct WrClass { condition: String, detail: String }
+
+fn wr_front(values: Vec<FrontValue>, key: str) -> i64 ensures -1 <= result && result < len(values) {
+  let mut found: i64 = -1;
+  for i in 0..len(values) invariant -1 <= found && found < len(values) {
+    if string_eq(vec_get::<FrontValue>(values,i).key,key) { found = i; }
+  }
+  return found;
+}
+
+fn wr_text_of(values: Vec<FrontValue>, at: i64) -> String ! alloc {
+  if at < 0 || at >= len(values) || vec_get::<FrontValue>(values,at).list { return string_new(); }
+  return wr_trim(vec_get::<FrontValue>(values,at).value);
+}
+
+// Items of a list without empty ones, or the trimmed text.
+fn wr_list_of(values: Vec<FrontValue>, at: i64) -> Vec<String> ! alloc {
+  let mut out: Vec<String> = vec_new::<String>();
+  if at >= 0 && at < len(values) && vec_get::<FrontValue>(values,at).list {
+    let row: ref FrontValue = vec_get::<FrontValue>(values,at);
+    for i in 0..len(row.items) {
+      if len(vec_get::<String>(row.items,i)) > 0 { wr_push(inout out,string_from(vec_get::<String>(row.items,i))); }
+    }
+    return move out;
+  }
+  let t: String = wr_text_of(values,at);
+  if len(t) > 0 { wr_push(inout out,move t); }
+  return move out;
+}
+
+// Control characters become spaces, then trim and cap.
+fn wr_clean(text: str, limit: i64) -> String ! alloc {
+  let b: ref [u8] = str_bytes(text);
+  let mut out: [u8] = no_bytes();
+  let mut run: bool = false;
+  for i in 0..len(b) {
+    let c: i64 = b[i];
+    if c < 32 || c == 127 {
+      if !run { put_text(inout out,str_bytes(" ")); }
+      run = true;
+      continue;
+    }
+    run = false;
+    put_text(inout out,subview(b,i,i+1));
+  }
+  let all: String = lossy(out);
+  let t: String = wr_trim(all);
+  return wr_points(t,limit);
+}
+
+// The detail of a header value: a list joined by ", " or the text.
+fn wr_detail(values: Vec<FrontValue>, at: i64, limit: i64) -> String ! alloc {
+  if at < 0 || at >= len(values) { return string_new(); }
+  let row: ref FrontValue = vec_get::<FrontValue>(values,at);
+  if !row.list { return wr_clean(row.value,limit); }
+  let mut joined: String = string_new();
+  for i in 0..len(row.items) {
+    if i > 0 { wr_add(inout joined,", "); }
+    wr_add(inout joined,vec_get::<String>(row.items,i));
+  }
+  return wr_clean(joined,limit);
+}
+
+fn wr_class(condition: str, take detail: String) -> WrClass ! alloc {
+  return WrClass { condition: string_from(condition), detail: move detail };
+}
+
+fn wr_trigger(values: Vec<FrontValue>, found: bool, broken: bool, agent_model: bool, limit: i64) -> WrClass ! alloc {
+  if !found || broken { return wr_class("unknown",string_new()); }
+  let raw: String = wr_text_of(values,wr_front(values,"trigger"));
+  let trigger: String = raw.to_lowercase();
+  if string_eq(trigger,"always_on") { return wr_class("always",string_new()); }
+  if string_eq(trigger,"glob") { return wr_class("glob",wr_detail(values,wr_front(values,"globs"),limit)); }
+  if string_eq(trigger,"model_decision") || (agent_model && string_eq(trigger,"agent")) { return wr_class("model",wr_detail(values,wr_front(values,"description"),limit)); }
+  if string_eq(trigger,"manual") { return wr_class("manual",string_new()); }
+  return wr_class("unknown",string_new());
+}
+
+// Whether a rule applies unconditionally, from the location's header policy.
+fn wr_classify(judge: str, mode: str, found: bool, broken: bool, values: Vec<FrontValue>, limit: i64) -> WrClass ! alloc {
+  if string_eq(judge,"mode") { return wr_class("mode",wr_clean(mode,limit)); }
+  if string_eq(judge,"cursor") {
+    if !found || broken { return wr_class("unknown",string_new()); }
+    let flag: String = wr_text_of(values,wr_front(values,"alwaysApply"));
+    let low: String = flag.to_lowercase();
+    if string_eq(low,"true") { return wr_class("always",string_new()); }
+    let globs: Vec<String> = wr_list_of(values,wr_front(values,"globs"));
+    if len(globs) > 0 {
+      let mut joined: String = string_new();
+      for i in 0..len(globs) {
+        if i > 0 { wr_add(inout joined,", "); }
+        wr_add(inout joined,vec_get::<String>(globs,i));
+      }
+      return wr_class("glob",wr_clean(joined,limit));
+    }
+    let at: i64 = wr_front(values,"description");
+    let described: String = wr_text_of(values,at);
+    if len(described) > 0 { return wr_class("model",wr_detail(values,at,limit)); }
+    return wr_class("manual",string_new());
+  }
+  if string_eq(judge,"windsurf") { return wr_trigger(values,found,broken,false,limit); }
+  if string_eq(judge,"devin") { return wr_trigger(values,found,broken,true,limit); }
+  if string_eq(judge,"copilot") {
+    let apply: Vec<String> = if found { wr_list_of(values,wr_front(values,"applyTo")) } else { vec_new::<String>() };
+    if len(apply) == 0 { return wr_class("manual",string_new()); }
+    let mut joined: String = string_new();
+    for i in 0..len(apply) {
+      if i > 0 { wr_add(inout joined,", "); }
+      wr_add(inout joined,vec_get::<String>(apply,i));
+    }
+    return wr_class("glob",wr_clean(joined,limit));
+  }
+  if string_eq(judge,"cline") {
+    if !found { return wr_class("always",string_new()); }
+    if broken { return wr_class("unknown",string_new()); }
+    let at: i64 = wr_front(values,"paths");
+    if at < 0 || at >= len(values) { return wr_class("always",string_new()); }
+    let row: ref FrontValue = vec_get::<FrontValue>(values,at);
+    if row.list {
+      if len(row.items) == 0 { return wr_class("off",string_new()); }
+      return wr_class("glob",wr_detail(values,at,limit));
+    }
+    let text: String = wr_text_of(values,at);
+    if len(text) > 0 { return wr_class("glob",wr_detail(values,at,limit)); }
+    return wr_class("unknown",string_new());
+  }
+  return wr_class("always",string_new());
+}
+
+// ---- Paths
+
+fn wr_last(path: str) -> String ! alloc {
+  let b: ref [u8] = str_bytes(path);
+  let mut from: i64 = 0;
+  for i in 0..len(b) invariant 0 <= from && from <= i { if b[i] == 47 { from = i+1; } }
+  if from > len(b) { return string_new(); }
+  return lossy(subview(b,from,len(b)));
+}
+
+fn wr_starts(text: str, prefix: str) -> bool {
+  let b: ref [u8] = str_bytes(text);
+  return text_at(b,0,prefix);
+}
+
+// Whether the real path names another tool's rule file or folder, also when a capped listing left it out.
+fn wr_tool_rule(real: str, ask: WrAsk) -> bool ! alloc {
+  let mut slashed: String = string_from("/");
+  if len(real) <= 1099511627774 {
+    let forward: String = real.replace("\\","/");
+    wr_add(inout slashed,forward);
+  }
+  let path: String = slashed.to_lowercase();
+  let name: String = wr_last(path);
+  if wr_one_of(ask.file_names,name) { return true; }
+  for i in 0..len(ask.file_prefixes) { if wr_starts(name,vec_get::<String>(ask.file_prefixes,i)) { return true; } }
+  for i in 0..len(ask.dir_fragments) { if path.contains(vec_get::<String>(ask.dir_fragments,i)) { return true; } }
+  for i in 0..len(ask.dir_prefixes) { if path.contains(vec_get::<String>(ask.dir_prefixes,i)) { return true; } }
+  return false;
+}
+
+fn wr_slashes(text: str) -> String ! alloc {
+  if !is_windows() || len(text) > 1099511627775 { return string_from(text); }
+  return text.replace("\\","/");
+}
+
+// ~/ for user paths inside the home folder, the path relative to the row folder otherwise.
+fn wr_display(path: str, folder: str, home: str, user: bool) -> String ! fs, alloc {
+  let win: bool = is_windows();
+  if !user {
+    let rel: String = ot_relative(folder,path,win);
+    return wr_slashes(rel);
+  }
+  let part: String = ot_relative(home,path,win);
+  let view: ref str = part;
+  let b: ref [u8] = str_bytes(view);
+  let outside: bool = len(b) == 0 || string_eq(part,"..") || text_at(b,0,"../") || (len(b) >= 2 && drive_letter(b[0]) && b[1] == 58) || b[0] == 47 || (win && b[0] == 92);
+  if outside { return string_from(path); }
+  let mut out: String = string_from("~/");
+  let forward: String = wr_slashes(part);
+  wr_add(inout out,forward);
+  return move out;
+}
+
+fn wr_dir(path: str) -> String ! alloc { return w_parent(is_windows(),path); }
+
+// ---- Targets
+
+// Where readRuleTarget would look, without reading: the real path, or why it cannot be used.
+fn wr_resolve(path: str, platform: i64) -> WrRead ! fs, alloc {
+  let mut r: WrRead = WrRead {
+    path: string_from(path), present: false, real: string_from(path), problem: 0, fail: string_new(), path_ok: false, real_ok: false,
+    real_sensitive: false, check: false, size: 0, has_size: false, text: string_new(), has_text: false, version: string_new(), has_version: false
+  };
+  let win: bool = is_windows();
+  let mut err: i64 = 0;
+  let info: Option<Info> = lstat(path,inout err);
+  if let Some(found) = info {
+    r.present = true;
+  } else {
+    let why: i64 = fail_code(err);
+    if why != 3 {
+      r.fail = string_from(path);
+      return move r;
+    }
+    let mut lost: i64 = 0;
+    let above: String = wr_dir(path);
+    let folder: String = realpath(above,inout lost);
+    if lost != 0 { r.problem = 1; return move r; }
+    let name: String = basename(win,path);
+    r.real = join(win,folder,name);
+    return move r;
+  }
+  let mut lost: i64 = 0;
+  let real: String = realpath(path,inout lost);
+  if lost != 0 { r.problem = 2; return move r; }
+  r.real = move real;
+  return move r;
+}
+
+// The content half of readRuleTarget, for an existing and allowed real path.
+fn wr_load(inout r: WrRead, flag: Stop, platform: i64) -> () ! fs, alloc {
+  if !r.present || r.problem != 0 || len(r.fail) > 0 { return; }
+  if !r.real_ok { r.problem = 3; return; }
+  let q: RuleRequest = RuleRequest { path: string_from(r.real), platform: platform, action: 0, offset: 0.0, want: 0.0, version: string_new() };
+  let mut got: RuleResult = rule_io(flag,q);
+  if got.code == 17 { r.problem = 4; r.size = got.size; r.has_size = true; return; }
+  if got.code == 21 { r.problem = 5; r.size = got.size; r.has_size = true; return; }
+  if got.code != 0 { r.problem = 6; return; }
+  r.size = got.size;
+  r.has_size = true;
+  r.version = string_from(got.version);
+  r.has_version = true;
+  let data: ref [u8] = got.data;
+  let first: i64 = got.first;
+  if first < 0 || first > len(data) { r.problem = 5; return; }
+  r.text = lossy(subview(data,first,len(data)));
+  r.has_text = true;
+}
+
+fn wr_find(s: WrState, path: str) -> i64 {
+  if let Some(i) = map_get::<String, i64>(s.at,path) { return i; }
+  return -1;
+}
+
+fn wr_want(inout s: WrState, take path: String, platform: i64) -> () ! fs, alloc {
+  if wr_find(s,path) >= 0 || len(s.reads) >= MAX_LEN { return; }
+  let r: WrRead = wr_resolve(path,platform);
+  let slot: i64 = len(s.reads);
+  if len(s.at) < MAX_LEN { s.at = map_insert::<String, i64>(move s.at,string_from(path),slot); }
+  s.reads = vec_push::<WrRead>(move s.reads,move r);
+}
+
+fn wr_claude_file(has: WrHas) -> String ! alloc {
+  return string_from(if !has.claude && has.nested { ".claude/CLAUDE.md" } else { "CLAUDE.md" });
+}
+
+fn wr_exists(has: WrHas, rel: str) -> bool {
+  if string_eq(rel,"AGENTS.md") { return has.agents; }
+  if string_eq(rel,"AGENTS.override.md") { return has.extra; }
+  if string_eq(rel,"CLAUDE.md") { return has.claude; }
+  if string_eq(rel,"QWEN.md") { return has.qwen; }
+  return has.nested;
+}
+
+fn wr_link_line(rel: str) -> String ! alloc {
+  return string_from(if string_eq(rel,".claude/CLAUDE.md") { "@../AGENTS.md" } else { "@AGENTS.md" });
+}
+
+struct WrFile { rel: String, link: bool, line: String }
+struct WrTargets { files: Vec<WrFile>, unknown: bool }
+
+fn wr_set(inout body: Vec<String>, rel: str) -> () ! alloc {
+  if !wr_one_of(body,rel) { wr_push(inout body,string_from(rel)); }
+}
+
+// Targets for tool candidates, in insertion order.
+fn wr_targets_for(ask: WrAsk) -> WrTargets ! alloc {
+  let claude: bool = wr_one_of(ask.engines,"claude");
+  let codex: bool = wr_one_of(ask.engines,"codex");
+  let grok: bool = wr_one_of(ask.engines,"grok");
+  let opencode: bool = wr_one_of(ask.engines,"opencode");
+  let qwen: bool = wr_one_of(ask.engines,"qwen");
+  let has: WrHas = WrHas {
+    agents: ask.has.agents, extra: ask.has.extra, claude: ask.claude_on && ask.has.claude, nested: ask.claude_on && ask.has.nested,
+    qwen: ask.has.qwen, local: ask.claude_on && ask.has.local, above: if !ask.claude_on && ask.has.above == 2 { 0 } else { ask.has.above }
+  };
+  let family: bool = has.claude || has.nested || has.local || (ask.claude_on && ask.claude_above);
+  let claude_file: String = wr_claude_file(has);
+  let mut body: Vec<String> = vec_new::<String>();
+  let mut unknown: bool = false;
+  let mut link: String = string_new();
+  if !family && !has.extra {
+    wr_set(inout body,"AGENTS.md");
+    if claude && ask.claude_changed { unknown = true; }
+  } else {
+    if codex { wr_set(inout body,if has.extra { "AGENTS.override.md" } else { "AGENTS.md" }); }
+    if claude {
+      if !family {
+        wr_set(inout body,"AGENTS.md");
+        if ask.claude_changed { unknown = true; }
+      } else if ask.linked { wr_set(inout body,"AGENTS.md"); }
+      else if codex && !has.extra { link = string_from(claude_file); }
+      else { wr_set(inout body,claude_file); }
+    }
+    if grok && len(link) == 0 {
+      let mut readable: bool = false;
+      for i in 0..len(body) { if !string_eq(vec_get::<String>(body,i),"AGENTS.override.md") { readable = true; } }
+      if !readable {
+        wr_set(inout body,if has.agents { "AGENTS.md" } else if has.claude { "CLAUDE.md" } else if has.nested { ".claude/CLAUDE.md" } else { "AGENTS.md" });
+      }
+    }
+    if opencode && !wr_one_of(body,"AGENTS.md") {
+      wr_set(inout body,if has.agents || has.above == 1 { "AGENTS.md" } else if has.claude || has.above == 2 { "CLAUDE.md" } else { "AGENTS.md" });
+    }
+  }
+  if qwen && !wr_one_of(body,"AGENTS.md") {
+    let shadow: bool = wr_one_of(body,"CLAUDE.md") && opencode;
+    wr_set(inout body,if shadow { "QWEN.md" } else { "AGENTS.md" });
+  }
+  if len(body) == 0 && len(link) == 0 { wr_set(inout body,"AGENTS.md"); }
+  let mut files: Vec<WrFile> = vec_new::<WrFile>();
+  for i in 0..len(body) {
+    if len(files) < MAX_LEN { files = vec_push::<WrFile>(move files,WrFile { rel: string_from(vec_get::<String>(body,i)), link: false, line: string_new() }); }
+  }
+  if len(link) > 0 && len(files) < MAX_LEN {
+    files = vec_push::<WrFile>(move files,WrFile { rel: string_from(link), link: true, line: wr_link_line(link) });
+  }
+  return WrTargets { files: move files, unknown: unknown };
+}
+
+fn wr_bridge(has: WrHas) -> String ! alloc {
+  return string_from(if has.claude { "CLAUDE.md" } else if has.nested { ".claude/CLAUDE.md" } else { "" });
+}
+
+fn wr_link_wanted(ask: WrAsk) -> bool { return wr_one_of(ask.engines,"claude") && ask.has.agents && ask.agents_shadowed; }
+
+fn wr_common_member(m: WrMember) -> bool {
+  return (string_eq(m.engine,"claude") || string_eq(m.engine,"codex")) && m.present
+    && (string_eq(m.state,"plain") || string_eq(m.state,"block") || string_eq(m.state,"drift"));
+}
+
+// Resolve every path the plan may read. Entries are unique by path. project says whether tool files of the
+// folder were collected.
+fn wr_targets_read(inout s: WrState, ask: WrAsk, project: bool) -> () ! fs, alloc {
+  let win: bool = is_windows();
+  let folder: String = string_from(ask.folder);
+  let platform: i64 = ask.platform;
+  if wr_link_wanted(ask) {
+    wr_want(inout s,join(win,folder,"AGENTS.md"),platform);
+    let rel: String = wr_claude_file(ask.has);
+    wr_want(inout s,join(win,folder,rel),platform);
+  }
+  let bridge: String = wr_bridge(ask.has);
+  if wr_one_of(ask.engines,"codex") && ask.claude_on && ask.codex_unread && len(bridge) > 0 {
+    wr_want(inout s,join(win,folder,bridge),platform);
+    wr_want(inout s,join(win,folder,"AGENTS.md"),platform);
+  }
+  if project && len(ask.engines) > 0 {
+    let plan: WrTargets = wr_targets_for(ask);
+    for i in 0..len(plan.files) {
+      let file: ref WrFile = vec_get::<WrFile>(plan.files,i);
+      wr_want(inout s,join(win,folder,file.rel),platform);
+    }
+  }
+  if ask.common_on {
+    for i in 0..len(ask.members) {
+      if !wr_common_member(vec_get::<WrMember>(ask.members,i)) { continue; }
+      wr_want(inout s,string_from(vec_get::<WrMember>(ask.members,i).path),platform);
+    }
+  }
+}
+
+// ---- Planning
+
+struct WrSpec { op: i64, path: String, display: String, from: String, has_from: bool, line: String, inside: bool, codex: bool }
+struct WrSource {
+  kind: String, tool: String, user: bool, display: String, size: i64, condition: String, detail: String, body: String,
+  raw: String, has_raw: bool, shown: String, has_shown: bool, problem: String, group: String, engine: String, notes: Vec<WrNote>
+}
+struct WrGot { refused: String, version: String, already: bool, codex_bytes: i64, write: WrWrite }
+
+fn wr_no_write() -> WrWrite ! alloc {
+  return WrWrite {
+    path: string_new(), display: string_new(), action: string_new(), added_lines: 0, removed_lines: 0, present: false,
+    version: string_new(), has_version: false, op: 0, from: string_new(), has_from: false, line: string_new(), before: string_new(), after: string_new()
+  };
+}
+
+fn wr_refuse(code: str, take version: String) -> WrGot ! alloc {
+  return WrGot { refused: string_from(code), version: move version, already: false, codex_bytes: -1, write: wr_no_write() };
+}
+
+fn wr_writable(r: WrRead) -> bool ! fs, alloc {
+  let mut err: i64 = 0;
+  let target: String = if r.present { string_from(r.real) } else { wr_dir(r.real) };
+  let ok: bool = path_access(target,2,inout err);
+  return ok && err == 0;
+}
+
+fn wr_same(a: str, b: str, platform: i64) -> bool ! alloc { return compare_paths(a,b,platform) == 0; }
+
+// One file write, or the reason it is refused. others are the real paths of the collected rule files.
+fn wr_evaluate(s: WrState, ask: WrAsk, spec: WrSpec, body: str, others: Vec<String>, inout failed: String) -> WrGot ! fs, alloc {
+  let at: i64 = wr_find(s,spec.path);
+  if at < 0 || at >= len(s.reads) { return wr_refuse("target-broken",string_from("none")); }
+  let t: ref WrRead = vec_get::<WrRead>(s.reads,at);
+  if len(t.fail) > 0 { failed = string_from(t.fail); return wr_refuse("target-broken",string_from("none")); }
+  let mut version: String = string_from("none");
+  if t.has_version { version = string_from(t.version); }
+  if !t.path_ok || !t.real_ok { return wr_refuse("target-other-tool",move version); }
+  if t.problem != 0 { return wr_refuse(if t.problem == 4 { "target-too-large" } else { "target-broken" },move version); }
+  let platform: i64 = ask.platform;
+  let win: bool = is_windows();
+  if spec.inside && !within_path(s.real_folder,t.real,true,platform) { return wr_refuse("target-outside",move version); }
+  // Links pointing to another tool's rules would edit the original. A folder that is itself under a link does not count.
+  if !string_eq(t.real,spec.path) {
+    let mut expected: String = string_from(spec.path);
+    if spec.inside {
+      let rel: String = ot_relative(ask.folder,spec.path,win);
+      expected = join(win,s.real_folder,rel);
+    }
+    if !string_eq(t.real,expected) {
+      let mut other: bool = wr_tool_rule(t.real,ask);
+      for i in 0..len(others) { if wr_same(vec_get::<String>(others,i),t.real,platform) { other = true; } }
+      if other { return wr_refuse("target-other-tool",move version); }
+    }
+  }
+  let before: ref str = t.text;
+  if before.contains("lair:rules:start") {
+    let found: RuleScan = rules_find(before);
+    if found.code != 0 { return wr_refuse("target-broken",move version); }
+  }
+  let mut op: i64 = 0;
+  let mut action: String = string_new();
+  let mut already: bool = false;
+  if spec.op == 1 {
+    action = string_from(if t.present { "append" } else { "create" });
+    already = t.present && wr_contains(before,body);
+    if !already { op = 1; }
+  } else if spec.op == 2 {
+    action = string_from(if t.present { "link-append" } else { "link-create" });
+    already = t.present && cw_agents_link(before,spec.display);
+    if !already { op = 2; }
+  } else {
+    action = string_from("replace-link");
+    op = 3;
+  }
+  let after: String = wr_apply_text(before,op,spec.from,spec.has_from,spec.line,body);
+  if !already && len(after) > ask.file_limit { return wr_refuse("target-too-large",move version); }
+  if !already && !wr_writable(t) { return wr_refuse("target-unwritable",move version); }
+  let before_lines: i64 = wr_line_count(before);
+  let after_lines: i64 = wr_line_count(after);
+  let replace: bool = spec.op == 3;
+  let added: i64 = if replace { 1 } else if after_lines > before_lines { after_lines-before_lines } else { 0 };
+  let removed: i64 = if replace {
+    if before_lines > after_lines-1 { before_lines-after_lines+1 } else { 0 }
+  } else if before_lines > after_lines { before_lines-after_lines } else { 0 };
+  let codex_bytes: i64 = if spec.codex { len(after) } else { -1 };
+  let mut write: WrWrite = WrWrite {
+    path: string_from(t.real), display: string_from(spec.display), action: move action, added_lines: added, removed_lines: removed,
+    present: t.present, version: string_from(t.version), has_version: t.has_version, op: op, from: string_from(spec.from),
+    has_from: spec.has_from, line: string_from(spec.line), before: string_from(before), after: move after
+  };
+  return WrGot { refused: string_new(), version: move version, already: already, codex_bytes: codex_bytes, write: move write };
+}
+
+fn wr_note(inout notes: Vec<WrNote>, code: str, count: i64) -> () ! alloc {
+  if len(notes) < MAX_LEN { notes = vec_push::<WrNote>(move notes,WrNote { code: string_from(code), count: count }); }
+}
+
+fn wr_over_limit(ask: WrAsk, after: str) -> bool ! alloc {
+  let mut totals: HashMap<String, i64> = map_new::<String, i64>();
+  let n: i64 = len(ask.blocks);
+  for i in 0..ar_add(n,1) {
+    if i > len(ask.blocks) { break; }
+    let mut key: String = string_new();
+    let mut size: i64 = 0;
+    if i < len(ask.blocks) {
+      let block: ref WrBlock = vec_get::<WrBlock>(ask.blocks,i);
+      if block.has_project { key = string_from("p"); wr_add(inout key,block.project); }
+      size = wr_count_points(block.text);
+    } else {
+      size = wr_count_points(after);
+    }
+    let mut total: i64 = size;
+    if let Some(before) = map_get::<String, i64>(totals,key) { total = ar_add(before,size); }
+    if len(totals) < MAX_LEN { totals = map_insert::<String, i64>(move totals,move key,total); }
+    if size > ask.item_limit || total > ask.scope_limit { return true; }
+  }
+  return false;
+}
+
+struct WrKeys { targets: String, common_lines: i64 }
+
+// Commit one candidate: its writes, the shared rule change and the key that any change invalidates.
+fn wr_make(s: WrState, ask: WrAsk, take given: WrSource, specs: Vec<WrSpec>, to_common: bool, others: Vec<String>, keys: str, codex_line: bool, inout failed: String) -> WrPlan ! fs, alloc {
+  let mut source: WrSource = move given;
+  let mut notes: Vec<WrNote> = replace(inout source.notes,vec_new::<WrNote>());
+  let hidden: i64 = wr_hidden(source.body);
+  if hidden > 0 { wr_note(inout notes,"hidden-chars",hidden); }
+  if wr_at_reference(source.body) { wr_note(inout notes,"at-reference",-1); }
+  let from_tool: bool = string_eq(source.kind,"tool") || string_eq(source.kind,"user-copy");
+  let moving: bool = string_eq(source.kind,"user-move");
+  if from_tool {
+    if !string_eq(source.condition,"always") && !string_eq(source.condition,"off") { wr_note(inout notes,"condition-lost",-1); }
+    wr_note(inout notes,"source-kept",-1);
+  }
+  if moving { wr_note(inout notes,"already-reads",-1); wr_note(inout notes,"source-kept",-1); }
+
+  let mut versions: Vec<String> = vec_new::<String>();
+  let mut writes: Vec<WrWrite> = vec_new::<WrWrite>();
+  let mut refused: String = string_from(source.problem);
+  if len(refused) == 0 && string_eq(source.condition,"off") { refused = string_from("off"); }
+  if len(refused) == 0 && wr_has_marker(source.body) { refused = string_from("marker"); }
+  let mut all_already: bool = len(specs) > 0 || to_common;
+  let mut codex_bytes: i64 = -1;
+  if len(refused) == 0 {
+    for i in 0..len(specs) {
+      let mut got: WrGot = wr_evaluate(s,ask,vec_get::<WrSpec>(specs,i),source.body,others,inout failed);
+      wr_push(inout versions,string_from(got.version));
+      if len(got.refused) > 0 { refused = string_from(got.refused); break; }
+      let write: WrWrite = replace(inout got.write,wr_no_write());
+      if len(writes) < MAX_LEN { writes = vec_push::<WrWrite>(move writes,move write); }
+      if !got.already { all_already = false; }
+      if got.codex_bytes >= 0 { codex_bytes = got.codex_bytes; }
+    }
+  }
+  let mut has_common: bool = false;
+  let mut common_after: String = string_new();
+  let mut covered: Vec<String> = vec_new::<String>();
+  if len(refused) == 0 && to_common {
+    let after: String = wr_append("",source.display,true,source.body);
+    for i in 0..len(ask.blocks) {
+      let block: ref WrBlock = vec_get::<WrBlock>(ask.blocks,i);
+      if !block.enabled || !wr_contains(block.text,source.body) { continue; }
+      for j in 0..len(block.engines) { wr_set(inout covered,vec_get::<String>(block.engines,j)); }
+    }
+    if !wr_one_of(covered,"claude") || !wr_one_of(covered,"codex") { all_already = false; }
+    if !all_already && wr_over_limit(ask,after) { refused = string_from("common-too-large"); }
+    else { has_common = true; common_after = move after; }
+  }
+  if codex_line && codex_bytes >= 0 && ar_add(ask.codex_above,codex_bytes) > ask.codex_limit { wr_note(inout notes,"codex-limit",-1); }
+  for i in 0..len(writes) { if string_eq(vec_get::<WrWrite>(writes,i).action,"replace-link") { all_already = false; } }
+
+  let none: bool = len(refused) > 0;
+  let verdict: String = string_from(if none { "refused" } else if all_already { "already" } else { "ready" });
+  let mut parts: Vec<String> = vec_new::<String>();
+  wr_push(inout parts,string_from(ask.salt));
+  wr_push(inout parts,string_from(source.kind));
+  wr_push(inout parts,string_from(source.display));
+  if source.has_raw { wr_push(inout parts,string_from(source.raw)); } else { wr_push(inout parts,string_from(source.body)); }
+  wr_push(inout parts,string_from(source.body));
+  wr_push(inout parts,string_from(source.condition));
+  wr_push(inout parts,string_from(source.detail));
+  for i in 0..len(versions) { wr_push(inout parts,string_from(vec_get::<String>(versions,i))); }
+  for i in 0..len(writes) {
+    let w: ref WrWrite = vec_get::<WrWrite>(writes,i);
+    let mut item: String = string_from(w.path);
+    wr_add(inout item,"\n");
+    wr_add(inout item,w.action);
+    wr_push(inout parts,move item);
+  }
+  if to_common || moving { wr_push(inout parts,string_from(keys)); } else { wr_push(inout parts,string_new()); }
+  wr_push(inout parts,gh_int(ask.revision));
+  let stamp: String = wr_stamp(parts);
+  let mut key: String = string_from(source.kind);
+  wr_add(inout key,":");
+  wr_add(inout key,source.display);
+  wr_add(inout key,":");
+  wr_add(inout key,stamp);
+
+  let mut shown: String = string_new();
+  if source.has_shown { shown = string_from(source.shown); } else { shown = string_from(source.body); }
+  let lines: i64 = wr_line_count(shown);
+  let excerpt: String = wr_excerpt(shown);
+  let common_added: i64 = if has_common { wr_line_count(common_after) } else { 0 };
+  let want_text: bool = ask.has_preview && string_eq(key,ask.preview_key);
+  if !want_text {
+    for i in 0..len(writes) {
+      if let Some(w) = vec_at_mut::<WrWrite>(inout writes,i) {
+        w.before = string_new();
+        w.after = string_new();
+      }
+    }
+  }
+  let mut kept: Vec<WrWrite> = vec_new::<WrWrite>();
+  if !none { kept = move writes; }
+  if none { has_common = false; common_after = string_new(); covered = vec_new::<String>(); }
+  let added: String = ms_clip(source.body,2000);
+  let mut body: String = string_new();
+  if ask.want_body { body = string_from(source.body); }
+  return WrPlan {
+    key: move key, kind: string_from(source.kind), tool: string_from(source.tool), scope: string_from(if source.user { "user" } else { "project" }),
+    display: string_from(source.display), verdict: move verdict, refused: move refused, condition: string_from(source.condition),
+    detail: string_from(source.detail), size: source.size, lines: lines, excerpt: move excerpt, notes: move notes, writes: move kept,
+    has_common: has_common, common_added: common_added, group: string_from(source.group), source_engine: string_from(source.engine),
+    added: move added, body: move body, common_after: move common_after, covered: move covered
+  };
+}
+
+fn wr_source(kind: str, user: bool, display: str, size: i64, take body: String) -> WrSource ! alloc {
+  return WrSource {
+    kind: string_from(kind), tool: string_new(), user: user, display: string_from(display), size: size, condition: string_from("always"),
+    detail: string_new(), body: move body, raw: string_new(), has_raw: false, shown: string_new(), has_shown: false,
+    problem: string_new(), group: string_new(), engine: string_new(), notes: vec_new::<WrNote>()
+  };
+}
+
+fn wr_spec(op: i64, take path: String, display: str, inside: bool) -> WrSpec ! alloc {
+  return WrSpec { op: op, path: move path, display: string_from(display), from: string_new(), has_from: false, line: string_new(), inside: inside, codex: false };
+}
+
+fn wr_one_spec(take spec: WrSpec) -> Vec<WrSpec> ! alloc {
+  return vec_push::<WrSpec>(vec_new::<WrSpec>(),move spec);
+}
+
+fn wr_step_spec(file: WrFile, folder: str, from: str, codex_line: bool) -> WrSpec ! alloc {
+  let path: String = join(is_windows(),folder,file.rel);
+  if file.link {
+    let mut spec: WrSpec = wr_spec(2,move path,file.rel,true);
+    spec.line = string_from(file.line);
+    return move spec;
+  }
+  let mut spec: WrSpec = wr_spec(1,move path,file.rel,true);
+  spec.from = string_from(from);
+  spec.has_from = true;
+  spec.codex = codex_line && (string_eq(file.rel,"AGENTS.md") || string_eq(file.rel,"AGENTS.override.md"));
+  return move spec;
+}
+
+fn wr_target_specs(plan: WrTargets, folder: str, from: str, codex_line: bool) -> Vec<WrSpec> ! alloc {
+  let mut out: Vec<WrSpec> = vec_new::<WrSpec>();
+  for i in 0..len(plan.files) {
+    if len(out) < MAX_LEN { out = vec_push::<WrSpec>(move out,wr_step_spec(vec_get::<WrFile>(plan.files,i),folder,from,codex_line)); }
+  }
+  return move out;
+}
+
+fn wr_push_plan(inout plans: Vec<WrPlan>, take plan: WrPlan) -> () ! alloc {
+  if len(plans) < MAX_LEN { plans = vec_push::<WrPlan>(move plans,move plan); }
+}
+
+fn wr_roorules_off(files: Vec<OtFile>, file: OtFile) -> bool ! alloc {
+  if !string_eq(file.tool,"roo") || file.user || !string_eq(file.rel,".roorules") { return false; }
+  for i in 0..len(files) {
+    let other: ref OtFile = vec_get::<OtFile>(files,i);
+    if string_eq(other.tool,"roo") && !other.user && string_eq(other.base,file.base) && wr_starts(other.rel,".roo/rules/") { return true; }
+  }
+  return false;
+}
+
+fn wr_keys(ask: WrAsk) -> String ! alloc {
+  let mut out: String = string_new();
+  if !ask.common_on { return move out; }
+  for i in 0..len(ask.members) {
+    let m: ref WrMember = vec_get::<WrMember>(ask.members,i);
+    if i > 0 { wr_add(inout out,"|"); }
+    wr_add(inout out,m.engine);
+    wr_add(inout out,":");
+    if m.has_real { wr_add(inout out,m.real); }
+    wr_add(inout out,":");
+    wr_add(inout out,m.state);
+    wr_add(inout out,":");
+    wr_add(inout out,if m.consented { "true" } else { "false" });
+  }
+  return move out;
+}
+
+fn wr_problem_name(problem: i64) -> String ! alloc {
+  return string_from(if problem == 1 { "too-large" } else if problem == 2 { "not-utf8" } else if problem == 3 { "unreadable" } else if problem == 4 { "sensitive" } else { "" });
+}
+
+fn wr_read_at(s: WrState, path: str) -> i64 ensures -1 <= result && result < len(s.reads) {
+  let at: i64 = wr_find(s,path);
+  if at < 0 || at >= len(s.reads) { return -1; }
+  return at;
+}
+
+fn wr_plans(s: WrState, ask: WrAsk, files: Vec<OtFile>, inout failed: String) -> Vec<WrPlan> ! fs, alloc {
+  let win: bool = is_windows();
+  let folder: String = string_from(ask.folder);
+  let platform: i64 = ask.platform;
+  let codex_line: bool = wr_one_of(ask.engines,"codex");
+  let claude_line: bool = wr_one_of(ask.engines,"claude");
+  // Real paths of the collected files, only needed when a target is a link.
+  let mut others: Vec<String> = vec_new::<String>();
+  let mut linked_target: bool = false;
+  for i in 0..len(s.reads) { if !string_eq(vec_get::<WrRead>(s.reads,i).real,vec_get::<WrRead>(s.reads,i).path) { linked_target = true; } }
+  if linked_target {
+    for i in 0..len(files) {
+      let mut err: i64 = 0;
+      let found: ref OtFile = vec_get::<OtFile>(files,i);
+      let real: String = realpath(found.path,inout err);
+      if err == 0 { wr_push(inout others,move real); }
+    }
+  }
+  let keys: String = wr_keys(ask);
+  let mut plans: Vec<WrPlan> = vec_new::<WrPlan>();
+
+  // 1. Link rules this folder's engines cannot read.
+  if claude_line && wr_link_wanted(ask) {
+    let agents_path: String = join(win,folder,"AGENTS.md");
+    let rel: String = wr_claude_file(ask.has);
+    let link_path: String = join(win,folder,rel);
+    let a: i64 = wr_read_at(s,agents_path);
+    let l: i64 = wr_read_at(s,link_path);
+    if a >= 0 && a < len(s.reads) && l >= 0 && l < len(s.reads) {
+      let agents: ref WrRead = vec_get::<WrRead>(s.reads,a);
+      let link: ref WrRead = vec_get::<WrRead>(s.reads,l);
+      if len(agents.fail) > 0 { failed = string_from(agents.fail); }
+      if len(link.fail) > 0 { failed = string_from(link.fail); }
+      if agents.real_ok && !wr_same(agents.real,link.real,platform) {
+        let mut source: WrSource = wr_source("link",false,"AGENTS.md",if agents.has_size { agents.size } else { 0 },string_new());
+        source.raw = string_from(agents.text);
+        source.has_raw = true;
+        source.shown = wr_body(agents.text);
+        source.has_shown = true;
+        let file: WrFile = WrFile { rel: string_from(rel), link: true, line: wr_link_line(rel) };
+        let specs: Vec<WrSpec> = wr_one_spec(wr_step_spec(file,folder,"AGENTS.md",codex_line));
+        let made: WrPlan = wr_make(s,ask,move source,specs,false,others,keys,codex_line,inout failed);
+        wr_push_plan(inout plans,move made);
+      }
+    }
+  }
+
+  // 2. Offer copy and move when Codex cannot read local rules and the folder contains CLAUDE.md.
+  let bridge: String = wr_bridge(ask.has);
+  if codex_line && ask.claude_on && ask.codex_unread && len(bridge) > 0 {
+    let source_path: String = join(win,folder,bridge);
+    let at: i64 = wr_read_at(s,source_path);
+    if at >= 0 && at < len(s.reads) {
+      let r: ref WrRead = vec_get::<WrRead>(s.reads,at);
+      if len(r.fail) > 0 { failed = string_from(r.fail); }
+      let mut problem: String = string_new();
+      let mut body: String = string_new();
+      let size: i64 = if r.has_size { r.size } else { 0 };
+      if r.problem != 0 { problem = string_from(if r.problem == 4 { "too-large" } else if r.problem == 5 { "not-utf8" } else { "unreadable" }); }
+      else if !within_path(s.real_folder,r.real,true,platform) && r.real_sensitive { problem = string_from("sensitive"); }
+      else if size > ask.file_limit { problem = string_from("too-large"); }
+      else {
+        let removed: RuleRemoval = rules_remove_if(r.text);
+        if removed.code > 0 { problem = string_from("target-broken"); }
+        else { body = wr_body(removed.text); }
+      }
+      if r.real_ok && (len(problem) > 0 || !wr_blank(body)) {
+        let line: str = if string_eq(bridge,".claude/CLAUDE.md") { "@../AGENTS.md" } else { "@AGENTS.md" };
+        for turn in 0..2 {
+          let mut source: WrSource = wr_source(if turn == 0 { "copy" } else { "move" },false,bridge,size,string_from(body));
+          source.raw = string_from(r.text);
+          source.has_raw = true;
+          source.problem = string_from(problem);
+          source.group = string_from("bridge:");
+          wr_add(inout source.group,bridge);
+          let mut agents_step: WrSpec = wr_spec(1,join(win,folder,"AGENTS.md"),"AGENTS.md",true);
+          agents_step.from = string_from(bridge);
+          agents_step.has_from = true;
+          agents_step.codex = true;
+          let mut specs: Vec<WrSpec> = wr_one_spec(move agents_step);
+          if turn == 1 {
+            let mut swap: WrSpec = wr_spec(3,string_from(source_path),bridge,true);
+            swap.line = string_from(line);
+            if len(specs) < MAX_LEN { specs = vec_push::<WrSpec>(move specs,move swap); }
+          }
+          let made: WrPlan = wr_make(s,ask,move source,specs,false,others,keys,codex_line,inout failed);
+          wr_push_plan(inout plans,move made);
+        }
+      }
+    }
+  }
+
+  // 3. Other tools' rules use tool for projects and user-copy for user scope.
+  let target_plan: WrTargets = wr_targets_for(ask);
+  // Project files before user files, each in walk order.
+  for n in 0..ar_add(len(files),len(files)) {
+    let turn: bool = n >= len(files);
+    let i: i64 = if turn { n-len(files) } else { n };
+    if i < 0 || i >= len(files) { continue; }
+    let file: ref OtFile = vec_get::<OtFile>(files,i);
+    let user: bool = file.user;
+    if user != turn { continue; }
+    if user {
+      if !ask.common_on || (!ask.claude_on && !ask.codex_on) { continue; }
+    } else if len(ask.engines) == 0 { continue; }
+    let display: String = wr_display(file.path,folder,ask.home,user);
+    let kind: str = if user { "user-copy" } else { "tool" };
+    if file.problem != 0 {
+      let mut source: WrSource = wr_source(kind,user,display,file.size,string_new());
+      source.tool = string_from(file.tool);
+      source.problem = wr_problem_name(file.problem);
+      let specs: Vec<WrSpec> = vec_new::<WrSpec>();
+      let made: WrPlan = wr_make(s,ask,move source,specs,false,others,keys,codex_line,inout failed);
+      wr_push_plan(inout plans,move made);
+      continue;
+    }
+    let mut found: bool = false;
+    let mut broken: bool = false;
+    let mut values: Vec<FrontValue> = vec_new::<FrontValue>();
+    let mut from: i64 = 0;
+    let original: ref str = file.text;
+    let raw: ref [u8] = str_bytes(original);
+    if !string_eq(file.judge,"always") {
+      let mut split: OtSplit = ot_split(raw);
+      found = split.found;
+      broken = split.broken;
+      from = split.from;
+      values = replace(inout split.values,vec_new::<FrontValue>());
+    }
+    if from < 0 || from > len(raw) { continue; }
+    let rest: String = lossy(subview(raw,from,len(raw)));
+    let body: String = wr_body(rest);
+    if wr_blank(body) { continue; }
+    let sorted: WrClass = wr_classify(file.judge,file.mode,found,broken,values,ask.detail_limit);
+    let off: bool = wr_roorules_off(files,file);
+    let mut source: WrSource = wr_source(kind,user,display,file.size,move body);
+    source.tool = string_from(file.tool);
+    if off { source.condition = string_from("off"); source.detail = string_new(); }
+    else { source.condition = string_from(sorted.condition); source.detail = string_from(sorted.detail); }
+    source.raw = string_from(file.text);
+    source.has_raw = true;
+    let mut specs: Vec<WrSpec> = vec_new::<WrSpec>();
+    if !user {
+      if target_plan.unknown { wr_note(inout source.notes,"link-unknown",-1); }
+      specs = wr_target_specs(target_plan,folder,display,codex_line);
+    }
+    let made: WrPlan = wr_make(s,ask,move source,specs,user,others,keys,codex_line,inout failed);
+    wr_push_plan(inout plans,move made);
+  }
+
+  // 4. Move personal rules into shared rules from the text outside managed blocks of shared rule targets.
+  if ask.common_on {
+    let mut movable: Vec<i64> = vec_new::<i64>();
+    let mut texts: Vec<String> = vec_new::<String>();
+    for i in 0..len(ask.members) {
+      let m: ref WrMember = vec_get::<WrMember>(ask.members,i);
+      if !wr_common_member(m) { continue; }
+      let at: i64 = wr_read_at(s,m.path);
+      if at < 0 || at >= len(s.reads) { continue; }
+      let r: ref WrRead = vec_get::<WrRead>(s.reads,at);
+      if len(r.fail) > 0 { failed = string_from(r.fail); }
+      if !r.real_ok || r.problem != 0 || !r.has_text { continue; }
+      let display: String = wr_display(m.path,folder,ask.home,true);
+      let size: i64 = if r.has_size { r.size } else { 0 };
+      if !string_eq(r.real,m.path) && r.real_sensitive {
+        let mut source: WrSource = wr_source("user-move",true,display,size,string_new());
+        source.problem = string_from("sensitive");
+        source.engine = string_from(m.engine);
+        let specs: Vec<WrSpec> = vec_new::<WrSpec>();
+        let made: WrPlan = wr_make(s,ask,move source,specs,false,others,keys,codex_line,inout failed);
+        wr_push_plan(inout plans,move made);
+        continue;
+      }
+      let removed: RuleRemoval = rules_remove_if(r.text);
+      if removed.code > 0 { continue; }
+      let outside: String = wr_body(removed.text);
+      if wr_blank(outside) { continue; }
+      let mut source: WrSource = wr_source("user-move",true,display,size,string_from(outside));
+      source.raw = string_from(r.text);
+      source.has_raw = true;
+      source.engine = string_from(m.engine);
+      let specs: Vec<WrSpec> = vec_new::<WrSpec>();
+      if len(movable) < MAX_LEN { movable = vec_push::<i64>(move movable,len(plans)); }
+      let made: WrPlan = wr_make(s,ask,move source,specs,true,others,keys,codex_line,inout failed);
+      wr_push_plan(inout plans,move made);
+      wr_push(inout texts,move outside);
+    }
+    // Flag duplicate text across two target files.
+    for i in 0..len(movable) {
+      if i >= len(texts) { break; }
+      let mut overlap: bool = false;
+      for j in 0..len(texts) {
+        if i == j || i >= len(texts) || j >= len(texts) { continue; }
+        if wr_contains(vec_get::<String>(texts,j),vec_get::<String>(texts,i)) || wr_contains(vec_get::<String>(texts,i),vec_get::<String>(texts,j)) { overlap = true; }
+      }
+      if !overlap { continue; }
+      let at: i64 = vec_get::<i64>(movable,i);
+      if let Some(plan) = vec_at_mut::<WrPlan>(inout plans,at) { wr_note(inout plan.notes,"overlap",-1); }
+    }
+  }
+
+  // Flag candidates with matching bodies, except copy and move which share a source.
+  let mut same: HashMap<String, i64> = map_new::<String, i64>();
+  let mut flats: Vec<String> = vec_new::<String>();
+  for i in 0..len(plans) {
+    let plan: ref WrPlan = vec_get::<WrPlan>(plans,i);
+    let tool: bool = string_eq(plan.kind,"tool") || string_eq(plan.kind,"user-copy");
+    let key: String = if tool { wr_flat(plan.added) } else { string_new() };
+    if len(key) > 0 {
+      let mut count: i64 = 1;
+      if let Some(n) = map_get::<String, i64>(same,key) { count = ar_add(n,1); }
+      if len(same) < MAX_LEN { same = map_insert::<String, i64>(move same,string_from(key),count); }
+    }
+    wr_push(inout flats,move key);
+  }
+  for i in 0..len(flats) {
+    if i >= len(flats) || i >= len(plans) { break; }
+    let mut many: bool = false;
+    if let Some(n) = map_get::<String, i64>(same,vec_get::<String>(flats,i)) { many = n > 1; }
+    if !many { continue; }
+    if let Some(plan) = vec_at_mut::<WrPlan>(inout plans,i) { wr_note(inout plan.notes,"same-body",-1); }
+  }
+  return move plans;
+}
+
+// The text with the managed block removed. Code 0 and the text itself without one, above 0 when the block is broken.
+fn rules_remove_if(text: str) -> RuleRemoval ! alloc {
+  if !text.contains("lair:rules:start") { return RuleRemoval { code: 0, text: string_from(text) }; }
+  let mut found: RuleRemoval = rules_remove(text);
+  if found.code < 0 { return RuleRemoval { code: 0, text: string_from(text) }; }
+  return move found;
+}
+
+// First call: resolve the targets and return the paths to judge, two per target. ran is false without a folder.
+pub fn wr_gather(inout s: WrState, flag: Stop, ask: WrAsk, project: bool) -> WrPaths ! fs, alloc {
+  let mut paths: Vec<String> = vec_new::<String>();
+  let mut checks: Vec<bool> = vec_new::<bool>();
+  let mut err: i64 = 0;
+  let real: String = realpath(ask.folder,inout err);
+  if err != 0 || cancelled(flag) { return WrPaths { ran: false, paths: move paths, checks: move checks }; }
+  s.real_folder = move real;
+  s.ran = true;
+  wr_targets_read(inout s,ask,project);
+  for i in 0..len(s.reads) {
+    let r: ref WrRead = vec_get::<WrRead>(s.reads,i);
+    if len(paths) >= MAX_LEN-2 || len(checks) >= MAX_LEN-2 { break; }
+    wr_push(inout paths,string_from(r.path));
+    checks = vec_push::<bool>(move checks,false);
+    wr_push(inout paths,string_from(r.real));
+    // Sensitivity matters for redirected shared rule targets and for a bridge source outside the folder.
+    checks = vec_push::<bool>(move checks,!string_eq(r.real,r.path) || !within_path(s.real_folder,r.real,true,ask.platform));
+  }
+  return WrPaths { ran: true, paths: move paths, checks: move checks };
+}
+
+// Second call: allowed and sensitive answer the paths of wr_gather. Read the targets and build the plans.
+pub fn wr_plan(inout s: WrState, flag: Stop, ask: WrAsk, files: Vec<OtFile>, problem_tools: Vec<String>, problem_paths: Vec<String>, allowed: Vec<bool>, sensitive: Vec<bool>) -> WrResult ! fs, alloc {
+  for i in 0..len(s.reads) {
+    let p: i64 = if i <= 549755813887 { 2*i } else { 0 };
+    let path_ok: bool = p >= 0 && p < len(allowed) && vec_get::<bool>(allowed,p);
+    let real_ok: bool = p >= 0 && p < len(allowed)-1 && vec_get::<bool>(allowed,p+1);
+    let secret: bool = p >= 0 && p < len(sensitive)-1 && vec_get::<bool>(sensitive,p+1);
+    if let Some(r) = vec_at_mut::<WrRead>(inout s.reads,i) {
+      r.path_ok = path_ok;
+      r.real_ok = real_ok;
+      r.real_sensitive = secret;
+      wr_load(inout r,flag,ask.platform);
+    }
+  }
+  let mut failed: String = string_new();
+  let plans: Vec<WrPlan> = wr_plans(s,ask,files,inout failed);
+  let mut problems: Vec<WrProblem> = vec_new::<WrProblem>();
+  for i in 0..len(problem_tools) {
+    if i >= len(problem_paths) || len(problems) >= MAX_LEN { break; }
+    let path: ref str = vec_get::<String>(problem_paths,i);
+    let user: bool = !wr_starts(path,ask.folder);
+    problems = vec_push::<WrProblem>(move problems,WrProblem { tool: string_from(vec_get::<String>(problem_tools,i)), display: wr_display(path,ask.folder,ask.home,user) });
+  }
+  return WrResult { plans: move plans, problems: move problems, failed: move failed };
+}
