@@ -19,6 +19,8 @@ import { checkBaseline, withSession } from './harness/scenario.mjs';
 const MISSING = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const HEADS = /^(요청 처리 오류|요청 거절|기록 저장 막힘|실행부 알림)/;
 const TIME_TEXT = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g;
+// The minute timer of schedules may land in the blocked window of step 3, so its line depends on the clock.
+const TICK = '예약 확인 시각을 저장하지 못했습니다';
 
 test('Z5 로그 줄', async () => {
   await withSession(async session => {
@@ -84,11 +86,11 @@ test('Z5 로그 줄', async () => {
     const built = must(await session.raw({ kind: 'build-diagnostics', sections: ['errors'] }), 'build-diagnostics');
     // Keep only list entries in this section, excluding headers such as creation time and time zone.
     const section = paths(built.text).split('\n## ').find(part => part.startsWith('이번 실행의 앱 오류')) ?? '';
-    const appErrors = section.split('\n').filter(line => line.startsWith('- ')).map(line => line.replace(TIME_TEXT, '<time>'));
+    const appErrors = section.split('\n').filter(line => line.startsWith('- ') && !line.includes(TICK)).map(line => line.replace(TIME_TEXT, '<time>'));
 
     // 5. Output may lag responses. Make another round trip and wait for two consecutive 100 ms intervals with a stable line count, up to 3 seconds.
     must(await session.raw({ kind: 'status' }), 'status');
-    const logLines = () => paths(session.output()).split(/\r?\n/).map(line => line.trimEnd()).filter(line => HEADS.test(line)).sort();
+    const logLines = () => paths(session.output()).split(/\r?\n/).map(line => line.trimEnd()).filter(line => HEADS.test(line) && !line.includes(TICK)).sort();
     let lines = logLines();
     for (let stable = 0, waited = 0; stable < 2 && waited < 3000; waited += 100) {
       await new Promise(resolve => setTimeout(resolve, 100));
