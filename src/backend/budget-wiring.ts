@@ -699,8 +699,10 @@ export class BudgetWiring {
       const ref = delegationBudgetRef(session, item);
       if (item.budgetEnded || ref === undefined || ref.sessionId === session.id || !this.host.session(ref.sessionId)) return false;
       const budget = this.budgets.current(ref);
-      // A new message after a halt continued the request, so its successor says it was not ended.
-      return budget ? budget.ended?.how === 'user-end' : held.has(item.id) && this.host.session(ref.sessionId)?.budget?.follows !== ref.budgetId;
+      if (budget) return budget.ended?.how === 'user-end';
+      // A new message after a halt continued the request, unless the user then ended that successor.
+      const next = this.host.session(ref.sessionId)?.budget;
+      return held.has(item.id) && (next?.follows !== ref.budgetId || next.ended?.how === 'user-end');
     });
     for (const item of ended) item.budgetEnded = true;
     if (ended.length) this.host.save(session);
